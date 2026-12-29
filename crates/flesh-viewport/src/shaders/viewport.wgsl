@@ -224,12 +224,18 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     var heights = vec3f(0.0);
     var aside = gap;
     var rounds = 0;
+    // Looking all along, it goes further than is known to be free, and comes back if that is
+    // too far: how far it went, how much of that was free, and whether it may.
+    var went = 0.0;
+    var free = 0.0;
+    var is_bold = true;
     for (var i = 0; i < MAX_STEPS && t < span.y && steps_left > 0u; i++) {
         let p = origin + ray * t;
         let cell = cell_at(p);
         let goes_on = state == SKIMS || state == WALKS;
         if goes_on && cell.room > leap {
             t += cell.room;
+            went = 0.0;
             close = -1.0;
             passed = 1e30;
             before = vec2f(t, 1e30);
@@ -291,15 +297,19 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                 t += clamp(d / steep, 0.15 * gap, edge);
                 continue;
             }
-            if t > until && d > band {
+            // A step that was too long shows only at the flesh itself.
+            let around = d / steep - blur - view.scar_height;
+            let is_free = went <= free + max(around, 0.0);
+            if is_free && t > until && d > band {
+                went = 0.0;
                 state = SKIMS;
                 close = -1.0;
                 before = vec2f(t, d);
                 continue;
             }
-            let around = d / steep - blur - view.scar_height;
-            if around > 0.0 {
+            if is_free && around > 0.0 {
                 t += clamp(around, 0.1 * blur, edge);
+                went = 0.0;
                 continue;
             }
         }
@@ -309,9 +319,23 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
         // Until the flesh is close, scars cannot matter. This keeps their steeper
         // slope from slowing down the whole ray.
         let clear = (flesh.distance - view.scar_height) / slope;
-        if state == WALKS && clear > 0.002 {
-            t += min(clear, flesh.horizon);
-            continue;
+        if state == WALKS {
+            let room = min(clear, flesh.horizon);
+            if went > free + max(room, 0.0) {
+                t -= went - free;
+                went = 0.0;
+                is_bold = false;
+                continue;
+            }
+            went = 0.0;
+            if clear > 0.002 {
+                free = room;
+                went = select(1.0, BOLD, is_bold) * room;
+                is_bold = true;
+                last = vec2f(t, clear);
+                t += went;
+                continue;
+            }
         }
         if state != WALKS && (takes_care || abs(flesh.distance - solid_distance(p, cell)) > AGREE * gap) {
             // Something here is thinner or sharper than the samples can tell, so there may be
@@ -422,7 +446,11 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
             return t;
         }
         last = vec2f(t, away);
-        t += min(step, flesh.horizon);
+        // Only without scars is it known what is free further on.
+        free = min(max(step, 0.05 * gap), flesh.horizon);
+        went = select(1.0, BOLD, is_bold && view.scar_height == 0.0) * free;
+        is_bold = true;
+        t += went;
     }
     return -1.0;
 }
@@ -437,6 +465,7 @@ var<private> found: Flesh;
 // Where it passes close by, it first looks for how close it gets.
 // How far the samples may be off where a ray relies on them, in gaps between them.
 const AGREE = 0.15;
+const BOLD = 1.6;
 // A ray that only grazes smooth flesh comes and goes no steeper than this. Else it is thin.
 const FLAT = 0.3;
 const SKIMS = 0u;

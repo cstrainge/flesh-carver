@@ -1109,8 +1109,10 @@ impl Renderer {
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
         let parts = studio.seen().parts().len();
-        if change.is_all || parts > self.parts + self.parts / 4 {
+        if change.is_other || parts > self.parts + self.parts / 4 {
             self.strips.doubt();
+        } else if change.is_all {
+            self.strips.doubt_a_little();
         }
         self.parts = parts;
         self.bind_group = bind(
