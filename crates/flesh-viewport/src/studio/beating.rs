@@ -1942,13 +1942,16 @@ fn beating(seed: u64) -> Result<(), String> {
                     None => return Err("an edit took back earlier ones".to_owned()),
                 },
             };
-            for _ in 0..done {
+            // The first paint of a mask goes together with the mask, in one step.
+            let mut taken = 0;
+            while taken < done && (taken == 0 || steps(&studio) > then) {
                 studio.undo();
+                taken += 1;
             }
             if !is_same(&all_of(&studio), &was) {
                 return Err("undo does not bring back what was there".to_owned());
             }
-            for _ in 0..done {
+            for _ in 0..taken {
                 studio.redo();
             }
             if !is_same(&all_of(&studio), &now) {

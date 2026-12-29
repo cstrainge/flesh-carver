@@ -102,7 +102,7 @@ pub(super) enum LimbWork {
 }
 
 /// How many dials there are for a whole limb.
-pub const WHOLE: usize = 3;
+pub const WHOLE: usize = 4;
 
 /// How long and thick a limb was when it was selected.
 #[derive(Clone)]
@@ -112,6 +112,8 @@ pub(super) struct Measure {
     thick: f32,
     /// Where it starts.
     start: f32,
+    /// Where it ends.
+    end: f32,
 }
 
 impl Studio {
@@ -481,6 +483,7 @@ impl Studio {
             length: bones.map(|b| b[0].position.distance(b[1].position)).sum(),
             thick: joints.iter().map(|j| 2.0 * j.radius).sum::<f32>() / joints.len().max(1) as f32,
             start: joints.first().map_or(0.0, |j| 2.0 * j.radius),
+            end: joints.last().map_or(0.0, |j| 2.0 * j.radius),
         }
     }
 
@@ -494,7 +497,8 @@ impl Studio {
                 if base.limb == now.limb
                     && is_in(now.length, base.length * 1.001)
                     && is_in(now.thick, base.thick * 1.001)
-                    && is_in(now.start, base.start * 1.001) =>
+                    && is_in(now.start, base.start * 1.001)
+                    && is_in(now.end, base.end * 1.001) =>
             {
                 base.clone()
             }
@@ -509,6 +513,7 @@ impl Studio {
             dial("Length (cm)", now.length, base.length),
             dial("Thickness (cm)", now.thick, base.thick),
             dial("Thickness at its start (cm)", now.start, base.start),
+            dial("Thickness at its tip (cm)", now.end, base.end),
         ]
     }
 
@@ -553,7 +558,23 @@ impl Studio {
         let joints = if index == 2 { &joints[..1] } else { &joints };
         let thick = joints.iter().map(|joint| 2.0 * radius(*joint)).sum::<f32>();
         let factor = value * joints.len() as f32 / thick.max(1e-6);
-        let shapes = joints.iter().map(|joint| {
+        // A new tip thickens or thins all of it on the way there.
+        let mut far = 0.0;
+        let places = joints
+            .iter()
+            .map(|joint| before.joint_at_rest(*joint).position);
+        let places: Vec<_> = places.collect();
+        let mut along = vec![0.0];
+        for pair in places.windows(2) {
+            far += pair[0].distance(pair[1]);
+            along.push(far);
+        }
+        let tip = value / (2.0 * radius(joints[joints.len() - 1])).max(1e-6);
+        let shapes = joints.iter().zip(along).map(|(joint, along)| {
+            let factor = match index {
+                3 => 1.0 + (tip - 1.0) * along / far.max(1e-6),
+                _ => factor,
+            };
             let shape = Shape {
                 radius: radius(*joint) * factor,
                 aspect: before.aspect(*joint),
@@ -758,6 +779,14 @@ mod tests {
         studio.undo();
         tune(&mut studio, limb, 0, 1.4);
         size(&studio, 1.4, 1.0);
+        assert_even(&studio);
+        studio.undo();
+        let thick = |studio: &Studio, i: usize| {
+            studio.thickness(studio.handle_named(&format!("{limb}.{i}")).unwrap())
+        };
+        let start = thick(&studio, 0);
+        tune(&mut studio, limb, 3, 0.4);
+        assert!((thick(&studio, 0) - start).abs() < 1e-3 * start);
         assert_even(&studio);
         studio.undo();
         tune(&mut studio, limb, 1, 0.7);
