@@ -529,7 +529,7 @@ impl Studio {
     /// Cuts a lock off at a place along it, or takes it out if that is close to the skin.
     pub fn lock_cut(&mut self, [stroke, side]: [usize; 2], along: f32) {
         self.lock_release();
-        let picked = std::mem::replace(&mut self.hair.picked, Some((stroke, side)));
+        let picked = self.hair.picked.replace((stroke, side));
         if along < STUBBLE {
             self.lock_delete();
         } else {

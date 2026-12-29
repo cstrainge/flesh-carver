@@ -238,7 +238,7 @@ impl Studio {
             .unwrap_or(corners[0]);
         Some(Gizmo {
             middle,
-            arrows: arrows.into(),
+            arrows,
             ring: Some(RING),
             knob: plus(middle, knob),
             aim: Some(aim),
@@ -659,7 +659,7 @@ mod tests {
             tune(&mut studio, ray, 1, 1.25);
             keep(&mut studio, &format!("hand-{ray}"));
             // From above, where the palm is below.
-            let mut above = camera.clone();
+            let mut above = camera;
             above.pitch = 1.5;
             pull(&mut studio, &above, ray, Grip::Aim, [0.0, -0.08]);
             pull(&mut studio, &camera, ray, Grip::Turn, [0.085, 0.085 * up]);
@@ -672,7 +672,7 @@ mod tests {
         let fingers = 0.5 * (tip(&studio, rays[1]) + tip(&studio, rays[2]));
         let palm = at(&studio, "limb_left.2").lerp(fingers, 0.55) + Vec3::Z * 0.055;
         let open = [rays[0], rays[3]].map(|ray| tip(&studio, ray).distance(palm));
-        let mut side = camera.clone();
+        let mut side = camera;
         side.yaw = 0.5;
         for ray in [rays[0], rays[3]] {
             let handle = studio.handle_named(&format!("{ray}.3")).unwrap();

@@ -611,7 +611,7 @@ fn seat_of_limb(
         && host.is_some()
         && body.parent_of(parent(&home)?) == host
         && hooks.any(|hook| hook.home == home);
-    Some((Some(home).filter(|_| !is_palm), along))
+    Some(((!is_palm).then_some(home), along))
 }
 
 #[cfg(test)]

@@ -730,6 +730,14 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         });
         let keys = format!("{}+Shift+wheel", command());
         list.push(Setting::Slide(slide.more(keys)));
+        if desk.has_pen && !desk.has_stroke {
+            list.push(Setting::Switch {
+                label: "Pen changes size",
+                more: "A light touch is narrower too, and not only shallower".to_owned(),
+                is_on: brushes.tapers,
+                act: Action::Taper,
+            });
+        }
     }
 }
 
