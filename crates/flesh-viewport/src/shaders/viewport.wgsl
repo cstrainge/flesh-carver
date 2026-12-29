@@ -134,8 +134,10 @@ const SMOOTH = 0.01;
 const SMOOTH_MOVING = 0.03;
 
 fn surface_normal(p: vec3f, h: f32, skin: f32) -> vec3f {
-    // The samples know nothing of scars.
-    if view.scar_height == 0.0 {
+    // The samples know nothing of scars. And where a pixel covers more than they do, the flesh
+    // comes out smoother than they are, which would show as a seam.
+    let gap = map_number(MAP_EDGE) / f32(CELL_SAMPLES);
+    if view.scar_height == 0.0 && h < 0.5 * gap {
         let smoothed = smooth_normal(p);
         if any(smoothed != vec3f(0.0)) {
             return smoothed;
