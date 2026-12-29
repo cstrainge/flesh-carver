@@ -284,6 +284,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   on, the limbs across get it too. One undo takes all of it back. Then change each one as you like.
   Do it again later and they get what is new on the first one. What you added to the others stays,
   but their settings for muscles, creases and the like are set to those of the first again.
+  With an edit layer in hand, the sculpting goes on that layer and hides with it.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
   thighs press flat against each other, with a crease between them. With this tool in hand
   there is a mark wherever two parts touch. Click it and they run into one, click again and
