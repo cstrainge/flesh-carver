@@ -685,6 +685,8 @@ made to be dropped into the Content Browser with nothing to set:
 - Materials, textures and moves start with the creature's name. Two creatures in one folder do
   not take each other's.
 - The clip that bends every joint is left out, and only your own moves come along.
+- If the flesh jiggles, soft parts get bones of their own, with names that end in `_jiggle`.
+  Your moves shift them as the flesh wobbles on the timeline. All other exports have them too.
 
 Color and normals are hooked up in the file. Roughness and light through the skin are not,
 because an `.fbx` has no place for them that Unreal reads: put `skin_orm` and `skin_subsurface`

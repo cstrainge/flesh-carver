@@ -126,7 +126,7 @@ impl Command {
         Self { keys, ..self }
     }
 
-    fn on(self, is_on: bool) -> Self {
+    pub fn on(self, is_on: bool) -> Self {
         Self { is_on, ..self }
     }
 
@@ -609,7 +609,7 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             shows: Some(Sight::Settings),
             ..Command::new(
                 "Show settings",
-                "Unfolds the panel on the right",
+                "The panel on the right, for the tool in hand and what is selected",
                 Action::Undo,
             )
         }
