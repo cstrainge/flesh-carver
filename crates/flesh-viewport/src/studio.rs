@@ -90,6 +90,7 @@ mod strings;
 mod surveys;
 mod takes;
 mod tight;
+mod tints;
 mod trim;
 mod veins;
 mod webbing;
@@ -357,6 +358,7 @@ pub struct Studio {
     /// How hard the pen presses, up to 1.
     press: f32,
     masks: Masks,
+    tints: tints::Tints,
     solid: Solid,
     pads: pads::Pads,
     veins: VeinHand,
@@ -547,6 +549,7 @@ impl Studio {
             brushes: Brushes::default(),
             press: 1.0,
             masks: Masks::default(),
+            tints: tints::Tints::default(),
             solid: Solid::default(),
             pads: pads::Pads::default(),
             veins: VeinHand::default(),
@@ -822,6 +825,7 @@ impl Studio {
             }
             self.set_clean();
             self.shelve_clay();
+            self.shelve_looks();
         }
         Ok(())
     }
