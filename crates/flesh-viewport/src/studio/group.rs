@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use flesh_creature::Document;
 use flesh_kernel::{Field, Follow, JointId, Pattern, Plate, Vec3};
 
 use super::{Body, Change, Studio, group_gizmo::GroupGrip, select::SHAKE, stretch_file};
@@ -438,9 +439,13 @@ impl Studio {
         None
     }
 
-    /// Takes all selected parts off. Limbs close up around their joints. Returns false if
-    /// some had to stay.
+    /// Takes all selected parts off, in one step to undo. Limbs close up around their
+    /// joints. Returns false if some had to stay.
     pub fn delete_group(&mut self) -> bool {
+        self.drop_joint();
+        let before = self.whole();
+        let changes = self.changes.len();
+        let steps = self.document.as_ref().map_or(0, Document::steps);
         let mut leaders = self.leaders(None);
         // From the ends of the limbs back, or the names of the others would change.
         leaders.sort_by_key(|part| match part {
@@ -464,6 +469,14 @@ impl Studio {
                     None => true,
                 },
             };
+        }
+        if self.changes.len() > changes + 1 {
+            self.changes.truncate(changes);
+            let change = Change::Slider(Box::new(before));
+            self.changes.push((self.strokes.len(), change));
+            if let Some(document) = &mut self.document {
+                document.as_one_step(steps);
+            }
         }
         all
     }
@@ -677,7 +690,14 @@ mod tests {
         assert!(studio.handle_named("thumb.1").is_none());
         assert!(studio.handle_named("finger.1").is_none());
         assert!(studio.handle_named("palm.1").is_some());
+        // One step back for all of them, and one to take them off again.
         studio.undo();
+        for (name, old) in joints.iter().zip(before) {
+            assert!(place(&studio, name).distance(old + by) < 5e-3, "{name}");
+        }
+        studio.redo();
+        assert!(studio.handle_named("thumb.1").is_none());
+        assert!(studio.handle_named("finger.1").is_none());
         studio.undo();
         assert!(studio.handle_named("thumb.1").is_some());
 
