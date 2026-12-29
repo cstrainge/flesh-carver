@@ -29,6 +29,7 @@ mod cleave;
 mod combing;
 mod covers;
 mod drags;
+mod edit_layers;
 mod expressions;
 mod eyes;
 mod faces;
@@ -2118,12 +2119,13 @@ impl Studio {
         self.lift();
         self.reflection.clear();
         let twins = self.strokes.last().map(|stroke| self.twin_scars(stroke));
-        if let Some(stroke) = self.strokes.last_mut() {
+        if let Some(mut stroke) = self.strokes.pop() {
             stroke.retain(Scar::is_visible);
             stroke.extend(twins.into_iter().flatten());
-            if stroke.is_empty() {
-                self.strokes.pop();
-            } else {
+            if !stroke.is_empty() {
+                self.onto_layer(&mut stroke);
+                self.strokes.push(stroke);
+                self.dose_strokes();
                 self.undone.clear();
             }
         }

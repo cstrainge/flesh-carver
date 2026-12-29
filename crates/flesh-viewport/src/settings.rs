@@ -251,6 +251,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         .chain([titled((About::Creature, "Hidden parts", hidden(desk)))])
         .chain(expressions::shaping(desk))
         .chain(of_tools.into_iter().map(titled))
+        .chain(sliders::layers(desk))
         .chain(sliders::groups(desk))
         .chain(expressions::group(desk))
         .chain(size::group(desk))

@@ -54,7 +54,7 @@ pub use document::{
 };
 pub use flesh_syntax::Unit;
 pub use graft::{Fit, Piece, arc};
-pub use layers::{Creature, Slider, SliderSetting};
+pub use layers::{Creature, EditLayer, Slider, SliderSetting};
 pub use library::{Library, LoadError};
 pub use reshape::Mismatch;
 

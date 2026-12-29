@@ -424,6 +424,14 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     ui.label(RichText::new(hint).color(DIM).size(12.0));
                     return;
                 }
+                if let Some(layer) = &desk.layer {
+                    // Work on the wrong one is only noticed much later.
+                    let text = match &desk.why_not_on_layer {
+                        Some(why) => format!("{why}, so you can't work on it."),
+                        None => format!("Working on {}", layer.label),
+                    };
+                    ui.label(RichText::new(text).strong());
+                }
                 ui.label(plain::hint(desk));
                 let hint = "Drag beside the creature to turn it, or right-drag to turn around a \
                             spot. Scroll: zoom. Shift-drag: slide.";

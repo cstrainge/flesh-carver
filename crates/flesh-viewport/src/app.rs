@@ -698,6 +698,9 @@ impl App {
     /// What to draw, and whether nothing moves.
     pub fn frame(&mut self) -> (Frame, bool) {
         self.hear_thought();
+        if let Some(why) = self.studio.take_astray() {
+            self.say(format!("{why}, so this went on the plain creature."));
+        }
         let selected = self.selected();
         let is_still = self.drag.is_none()
             && self.playing.is_none()
@@ -1390,6 +1393,8 @@ impl App {
                 Tunes::Nothing => Vec::new(),
             },
             sliders: self.studio.sliders(),
+            layer: self.studio.layer_in_hand(),
+            why_not_on_layer: self.studio.why_not_on_layer(),
             expressions: self.studio.expressions(),
             can_express: self.studio.can_express(),
             shaped: self.studio.shaped().cloned(),
@@ -1991,6 +1996,34 @@ impl App {
             Action::DeleteSlider(name) => {
                 self.stop_playing();
                 self.studio.delete_slider(&name);
+            }
+            Action::NewLayer => {
+                self.stop_playing();
+                if self.studio.add_layer() {
+                    self.say("Everything you do now goes on this edit layer.");
+                }
+            }
+            Action::PickLayer(name) => {
+                self.studio.pick_layer(name.as_deref());
+                self.message = None;
+            }
+            Action::SetLayer(name, state) => {
+                self.stop_playing();
+                self.studio.set_layer(&name, state);
+            }
+            Action::CopyLayer(name) => {
+                self.stop_playing();
+                self.studio.copy_layer(&name);
+            }
+            Action::MergeLayer(name) => {
+                self.stop_playing();
+                if let Err(why) = self.studio.merge_layer(&name) {
+                    self.say(why);
+                }
+            }
+            Action::TurnLayer(name, is_layer) => {
+                self.stop_playing();
+                self.studio.turn_layer(&name, is_layer);
             }
             Action::NameSlider(name) => {
                 self.forms += 1;
@@ -3250,6 +3283,16 @@ impl App {
             return Some(drag);
         }
         if matches!(self.tool, Tool::Select | Tool::Plate) && self.double_click() {
+            return Some(Drag::Done);
+        }
+        // Picking and posing have nothing to do with layers.
+        if !matches!(self.tool, Tool::Select | Tool::Pose)
+            && let Some(why) = self.studio.why_not_on_layer()
+            && self.is_on_skin()
+        {
+            self.say(format!(
+                "{why}. Pick another edit layer, or the plain creature."
+            ));
             return Some(Drag::Done);
         }
         let (eye, ray) = (self.camera.eye(), self.ray(self.cursor));
