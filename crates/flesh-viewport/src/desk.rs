@@ -541,6 +541,8 @@ pub enum Action {
     SendToUnreal,
     /// Asks for another project, and sends it there.
     SendElsewhere,
+    /// Asks for a name, makes a project of that name, and opens it with the creature in it.
+    SendToNew,
     /// Asks how to print the creature.
     AskToPrint,
     /// Changes the answer to that.

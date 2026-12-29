@@ -116,6 +116,10 @@ pub enum Picked {
     },
     /// The Unreal project to send the creature to, from now on.
     Project(PathBuf),
+    /// The folder that Unreal itself is in.
+    Engine(PathBuf),
+    /// Where to make a new project for the creature.
+    NewProject(PathBuf),
     /// Where a limb is kept as a piece.
     Piece(PathBuf),
     /// Where the creature is kept to start others from.
@@ -149,13 +153,20 @@ enum Next {
     Quit,
 }
 
+/// What a dialog asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wants {
+    Open,
+    Save,
+    Folder,
+}
+
 /// Something that the app cannot do by itself. What comes of it goes to [`App::pick_up`].
 pub enum Errand {
     /// Asks for a file.
     File {
         dialog: Box<rfd::AsyncFileDialog>,
-        /// Whether it is for writing.
-        saves: bool,
+        wants: Wants,
         picked: Box<dyn FnOnce(PathBuf) -> Picked + Send>,
     },
     /// Takes a while, so it is done on the side.
