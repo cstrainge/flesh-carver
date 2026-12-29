@@ -567,7 +567,7 @@ impl Studio {
             (*joint, shape)
         });
         let shapes: Vec<_> = shapes.collect();
-        let is_done = self.set_shapes(&before, &shapes);
+        let is_done = self.set_shapes(&before, &shapes, None);
         if let Some(grab) = self.grab.as_mut().filter(|_| is_done) {
             grab.moved = true;
         }

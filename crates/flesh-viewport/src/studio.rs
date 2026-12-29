@@ -1484,10 +1484,8 @@ impl Studio {
                 let (joint, before) = (grab.joint, before.armature.clone());
                 let aspect = before.aspect(joint);
                 self.grab = Some(grab);
-                if self.set_shapes(
-                    &before,
-                    &[(joint, flesh_creature::Shape { radius, aspect })],
-                ) {
+                let shape = flesh_creature::Shape { radius, aspect };
+                if self.set_shapes(&before, &[(joint, shape)], None) {
                     return;
                 }
                 let Some(held) = self.grab.take() else {
