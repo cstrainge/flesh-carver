@@ -14,11 +14,11 @@ use flesh_mesh::{Print, Size};
 use crate::settings::FLOPPY;
 use crate::studio::{Trimmed, WHOLE, Webbed};
 use crate::{
-    Anatomy, Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HairWay,
-    HungString, KnotKind, Light, Looks, Markers, MaskBrush, MuscleHold, OrbitCamera, Part, Pulled,
-    Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
+    Anatomy, Axis, Brushes, Deed, Dial, Face, FacePart, Feature, Frame, Glide, Grip, Ground,
+    HairWay, HungString, KnotKind, Light, Looks, Markers, MaskBrush, MuscleHold, OrbitCamera, Part,
+    Pulled, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
     commands::{self, Always, Hold, Keys, Sight},
-    desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle, Sun},
+    desk::{self, Action, Desk, FaceMark, Limits, Look, Saved, Spin, Spindle, Sun},
     export::{self, Parcel, Settings, export},
     expressions,
     hand::{Bend, CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
@@ -203,7 +203,9 @@ pub enum Errand {
 /// shows its [`Desk`], and draws its [`Frame`].
 ///
 /// Without a file for the creature, it first asks which one to work on.
-pub fn start(creature: Creature, camera: OrbitCamera) -> App {
+pub fn start(mut creature: Creature, camera: OrbitCamera) -> App {
+    // There is nothing wrong with the sample itself. It is there in place of another file.
+    let problem = creature.notices.pop_if(|_| creature.is_sample);
     // It shows once it is whole. The window opens without waiting for that.
     let stand_in = Creature {
         studio: opening::stand_in(),
@@ -215,6 +217,10 @@ pub fn start(creature: Creature, camera: OrbitCamera) -> App {
     let mut app = start_in(recovery::folder(), stand_in, camera, false);
     app.is_bare = true;
     app.finish_first(creature);
+    if let Some(problem) = problem {
+        // For as long as it takes to be read. It goes once something is picked.
+        app.message = Some((problem, app.now() + Duration::from_secs(600)));
+    }
     app
 }
 
@@ -311,6 +317,7 @@ pub fn start_in(
         splits: None,
         grip: None,
         limit: None,
+        face: None,
         hovered: None,
         doomed: Vec::new(),
         hinted: Vec::new(),
@@ -690,6 +697,8 @@ pub struct App {
     grip: Option<Grip>,
     /// The mark on a joint's limits in hand, or the one a click would grab.
     limit: Option<TurnGrip>,
+    /// The part of the face in hand, or the one a drag with Pose would open.
+    face: Option<FacePart>,
     /// The joint in hand, or the one a click would grab.
     hovered: Option<usize>,
     /// What a click would cut off.
@@ -1541,6 +1550,104 @@ pub mod tests {
             drag_new(&mut app, from, Point::new(from.x + 50.0, from.y + 60.0));
             assert_eq!(count(&app), 2 * laid, "{kind:?}");
         }
+    }
+
+    /// Chloë clicked on a lower jaw and nothing told them how to open it.
+    #[test]
+    fn a_jaw_shows_how_it_opens() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../models/crocodile.flesh");
+        let creature = Creature::open(std::path::Path::new(path), &[]).unwrap();
+        let camera = first_view(&creature.studio, false);
+        let mut app = start_in(None, creature, camera, false);
+        app.set_sheet(Sheet {
+            size: [1200, 800],
+            scale: 1.0,
+        });
+        app.act(Action::Pick(Tool::Pose));
+        let open = |app: &App| app.desk().face_dials[0].value;
+        assert_eq!(
+            app.desk().face_dials.len(),
+            2,
+            "one for the jaw, one for the lids"
+        );
+        assert_eq!(open(&app), 0.0);
+
+        for (text, label) in [
+            ("open the mouth", "Open the jaw"),
+            ("open the jaw", "Open the jaw"),
+            ("open jaw", "Open the jaw"),
+            ("jaw", "Pose: Jaw"),
+            ("shut the jaw", "Shut the jaw"),
+        ] {
+            let list = crate::commands::all(&app.desk());
+            let found = crate::find::find(&list, text, &[]);
+            assert_eq!(found[0].command.label, label, "for {text:?}");
+        }
+        // These are the names of expressions too.
+        for (text, label) in [
+            ("close mouth", "Shut the jaw"),
+            ("blink", "Shut the eyelids"),
+        ] {
+            let list = crate::commands::all(&app.desk());
+            let found = crate::find::find(&list, text, &[]);
+            let first: Vec<_> = found.iter().take(3).map(|it| &*it.command.label).collect();
+            assert!(first.contains(&label), "for {text:?}: {first:?}");
+        }
+
+        // On the left of the lower jaw, a little below the middle of the lip.
+        let head = app.studio.flesh().heads()[0].posed;
+        let lip = app.studio.flesh().heads()[0].lower_lip();
+        let on_jaw = lip[8] - head.turn * Vec3::Y * (0.03 * head.length);
+        app.camera.target = on_jaw;
+        app.act(Action::Face(Face::Left));
+        let mut now = Instant::now();
+        for _ in 0..60 {
+            now += Duration::from_millis(30);
+            app.go_on_to(now);
+        }
+        app.camera.target = on_jaw;
+        app.camera.distance = 3.0 * head.length;
+        // It is in the middle of the view.
+        let (x, y) = (600.0, 400.0);
+        app.moved(Point::new(x, y));
+        app.go_on_to(now);
+        let face = app.desk().face.expect("the pointer is on the jaw");
+        assert!(matches!(face.part, FacePart::Jaw(_)));
+        assert!(face.edge.len() > 10 && face.way.len() > 10);
+        assert!(crate::help::help(&app.desk()).now.contains("lower jaw"));
+
+        app.button(MouseButton::Left, true);
+        app.button(MouseButton::Left, false);
+        assert_eq!(open(&app), 0.0);
+        assert!(app.message().unwrap().contains("Drag the jaw"));
+
+        app.button(MouseButton::Left, true);
+        for step in 1..=6 {
+            app.moved(Point::new(x, y + 20.0 * f64::from(step)));
+            now += Duration::from_millis(30);
+            app.go_on_to(now);
+        }
+        app.button(MouseButton::Left, false);
+        assert!(open(&app) > 0.1, "{}", open(&app));
+        app.act(Action::Undo);
+        assert_eq!(open(&app), 0.0);
+
+        app.act(Action::OpenFaces {
+            jaws: true,
+            open: true,
+        });
+        assert!(open(&app) > 0.5);
+        app.act(Action::OpenFaces {
+            jaws: true,
+            open: false,
+        });
+        assert_eq!(open(&app), 0.0);
+        app.act(Action::OpenFace(0, 0.3));
+        app.act(Action::OpenFace(0, 0.4));
+        app.finish_tuning();
+        assert!((open(&app) - 0.4).abs() < 1e-3);
+        app.act(Action::Undo);
+        assert_eq!(open(&app), 0.0);
     }
 
     #[test]
