@@ -129,7 +129,7 @@ enum Work {
 }
 
 /// How a hand moves a place along a muscle.
-struct Slide {
+pub(crate) struct Slide {
     /// The muscle on the image as it was at first, from its start to its end.
     line: Vec<(f32, [f32; 2])>,
     /// Which of these places it is at.
@@ -1170,7 +1170,7 @@ impl Slide {
     /// How many places there are.
     const PLACES: usize = 400;
 
-    fn new(
+    pub(crate) fn new(
         line: &[(f32, Vec3)],
         along: f32,
         camera: &OrbitCamera,
@@ -1192,7 +1192,7 @@ impl Slide {
 
     /// How far along the muscle it is with the pointer at `to`. What the hand does across
     /// the muscle does not count.
-    fn to(&mut self, to: [f32; 2]) -> f32 {
+    pub(crate) fn to(&mut self, to: [f32; 2]) -> f32 {
         let goal = plus(to, self.hold);
         let away = |i: &usize| length(minus(self.line[*i].1, goal));
         loop {
