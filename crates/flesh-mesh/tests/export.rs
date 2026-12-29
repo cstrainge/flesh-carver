@@ -2605,6 +2605,77 @@ fn a_paint_layer_can_tint_what_is_below_instead_of_covering_it() {
 }
 
 #[test]
+fn a_look_can_change_one_thing_and_leave_the_others() {
+    const SIDE: usize = 512;
+    let armature = creature();
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    let with = |finish: Finish| {
+        let coats = Coats {
+            painted: vec![Layer {
+                blend: PaintBlend::Normal,
+                clings: false,
+                strength: 1.0,
+                paint: Mask::new("own".into(), &field),
+                wiped: None,
+                finish: Finish {
+                    keeps_color: true,
+                    keeps_shine: true,
+                    places: Places {
+                        top: 100,
+                        ..Places::default()
+                    },
+                    ..finish
+                },
+            }],
+            ..Coats::default()
+        };
+        coated(&model, [], &[], &coats, SIDE)
+    };
+    let finish = Finish::SCAR;
+    let bare = with(finish);
+    let pixels = |all: &[Texture], shows: &str| {
+        let found = all.iter().find(|texture| texture.shows == shows);
+        found.map(|texture| texture.pixels.clone())
+    };
+    // Which textures of the skin are not as they were.
+    let changed = |finish: Finish| -> Vec<String> {
+        let all = with(finish);
+        let own = all
+            .iter()
+            .filter(|now| pixels(&bare, &now.shows).as_ref() != Some(&now.pixels));
+        own.map(|texture| texture.shows.clone()).collect()
+    };
+    assert!(changed(finish).is_empty());
+    assert_eq!(
+        changed(Finish {
+            light: 80,
+            ..finish
+        }),
+        ["subsurface", "translucency"]
+    );
+    let raised = Finish {
+        raised: 60,
+        ..finish
+    };
+    assert_eq!(changed(raised), ["normal", "height"]);
+    let height = |raised| pixels(&with(Finish { raised, ..finish }), "height").unwrap();
+    // It is all the way up where the look is, or all the way down.
+    let (up, down) = (height(60), height(-60));
+    let most = up
+        .iter()
+        .zip(&down)
+        .filter(|(up, down)| **up > 250 && **down < 5);
+    assert!(most.count() > SIDE);
+    let sum = |light, shows| -> u64 {
+        let all = pixels(&with(Finish { light, ..finish }), shows).unwrap();
+        all.iter().map(|v| u64::from(*v)).sum()
+    };
+    assert!(sum(80, "subsurface") > sum(0, "subsurface"));
+    assert!(sum(-80, "translucency") < sum(0, "translucency"));
+}
+
+#[test]
 fn a_paint_layer_can_follow_the_one_below_it() {
     const SIDE: usize = 512;
     let armature = creature();

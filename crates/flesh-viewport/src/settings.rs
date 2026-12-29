@@ -1429,6 +1429,21 @@ const TIP: [Tipping; 6] = [
     ),
 ];
 
+/// What a look does that only textures show.
+type Depth = (&'static str, &'static str, fn(&mut Finish) -> &mut i8);
+const DEPTHS: [Depth; 2] = [
+    (
+        "Height",
+        "Stands out of the skin, or sinks in. Shows in exported textures",
+        |look| &mut look.raised,
+    ),
+    (
+        "Light through",
+        "Lets more light into the flesh, or less. Shows in exported textures",
+        |look| &mut look.light,
+    ),
+];
+
 /// How a look spreads over its places.
 type Spreading = (&'static str, &'static str, fn(&mut Finish) -> &mut u8);
 const SPREAD: [Spreading; 5] = [
@@ -1475,7 +1490,34 @@ fn finish(finish: Option<Finish>, has_below: bool, list: &mut Vec<Setting>) {
         label: "Material",
         options: materials.into(),
     });
+    let turned = |to: Finish| Action::MaskFinish(Some(to));
+    let color = Finish {
+        keeps_color: !look.keeps_color,
+        ..look
+    };
+    let shine = Finish {
+        keeps_shine: !look.keeps_shine,
+        ..look
+    };
+    list.push(Setting::Choice {
+        label: "It changes",
+        options: vec![
+            Press::new("Color", "Off, the color below stays", turned(color))
+                .picked(!look.keeps_color),
+            Press::new("Shine", "Off, shine, pores and metal stay", turned(shine))
+                .picked(!look.keeps_shine),
+        ],
+    });
     surface(look, list);
+    for (label, more, field) in DEPTHS {
+        let value = f32::from(*field(&mut look.clone())) / 100.0;
+        let slide = Slide::new(label, value, [-1.0, 1.0], move |v| {
+            let mut look = look;
+            *field(&mut look) = (100.0 * v).round() as i8;
+            Action::MaskFinish(Some(look))
+        });
+        list.push(Setting::Slide(slide.more(more)));
+    }
     list.push(hint(
         "Where it goes by itself. Paint for more of it, and Alt wipes it off.",
     ));
@@ -1509,10 +1551,15 @@ fn finish(finish: Option<Finish>, has_below: bool, list: &mut Vec<Setting>) {
 
 /// The color of a look, and how it shines.
 fn surface(look: Finish, list: &mut Vec<Setting>) {
-    list.push(Setting::Colors {
-        colors: vec![("Color", look.light().to_array())],
-        act: |colors| Action::MaskColor(colors[0]),
-    });
+    if !look.keeps_color {
+        list.push(Setting::Colors {
+            colors: vec![("Color", look.light().to_array())],
+            act: |colors| Action::MaskColor(colors[0]),
+        });
+    }
+    if look.keeps_shine {
+        return;
+    }
     let mut slide = |label, more: &str, field: fn(&mut Finish) -> &mut u8| {
         let mut now = look;
         let value = f32::from(*field(&mut now)) / 100.0;

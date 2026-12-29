@@ -283,6 +283,9 @@ fn masks_come_back_with_their_paint() {
     let grimy = Finish {
         metal: 5,
         wears: 40,
+        raised: -30,
+        light: 45,
+        keeps_shine: true,
         spread: Spread {
             contrast: 80,
             ..Spread::default()
@@ -337,7 +340,7 @@ fn masks_come_back_with_their_paint() {
         ),
         "{text}"
     );
-    let line = "\nmask mist-leak look #955F57 0.64 0 metal 0.05 wears 0.4 folds 0.8 seams 0.1 patchy 0.25 contrast 0.8\n";
+    let line = "\nmask mist-leak look #955F57 0.64 0 metal 0.05 wears 0.4 folds 0.8 seams 0.1 patchy 0.25 contrast 0.8 raised -0.3 light 0.45 shineless\n";
     assert!(text.contains(line), "{text}");
     assert!(text.contains("\nmask empty hidden\n"), "{text}");
 
@@ -510,7 +513,7 @@ fn cuts_and_what_they_show_are_kept() {
     for line in [
         "clay 0.02 -0.5 tapers cuts",
         "lift 0.02 -0.5 cuts",
-        "paint tip 0.02 1 tip splatter hard 0.9 apart 1.2 turned 1 sized 0.5 strewn 0.8 fading 0.2 seed 4711 flipped",
+        "paint tip 0.02 1 tip splatter hard 0.9 apart 0.75 turned 1 sized 0.6 strewn 0.9 fading 0.2 seed 4711 flipped",
         "lift 0.02 1",
         "clay 0.02 -0.5 cuts ragged 0.4 burnt 1",
         "clay 0.02 -0.5 cuts slider scabs",

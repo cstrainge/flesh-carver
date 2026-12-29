@@ -71,7 +71,9 @@
 //!   `around` (along the edge of that), each with how much, and `patchy`.
 //!   What is not there is 0. `size`, `contrast`, `blotches` and `seed` say how it spreads there,
 //!   and are 0.5 and for the last one 0 if they are not there. `wears` says how deep it wears the
-//!   surface off, to show what is inside. `paint` is a stroke on one: the name of the mask,
+//!   surface off, to show what is inside. `raised` says how far it stands out of the surface and
+//!   `light` how much more light it lets into the flesh, both down to -1 for the opposite.
+//!   `colorless` and `shineless` leave the color or the shine there as it is. `paint` is a stroke on one: the name of the mask,
 //!   the width, and how much paint, which is negative if it wiped paint off. `tip` after that is
 //!   how the brush touches down: the shape of its stamp, and `hard`, `apart`, `turned`, `sized`,
 //!   `strewn` and `fading` where they are not as in a plain round one, such as
@@ -133,6 +135,12 @@ const PRESS: &str = "press";
 
 /// Says of a stroke that it is narrower where the pen pressed less.
 const TAPERS: &str = "tapers";
+/// What a look does besides its color and shine.
+const RAISED: &str = "raised";
+const LIGHT: &str = "light";
+/// What a look leaves as it is.
+const KEEPS_COLOR: &str = "colorless";
+const KEEPS_SHINE: &str = "shineless";
 /// Before how a brush for paint touches down.
 const TIP: &str = "tip";
 const SEED: &str = "seed";
@@ -717,6 +725,19 @@ fn look(finish: Option<Finish>) -> String {
         for ((word, much), usual) in own.chain(usual) {
             if much != usual {
                 let _ = write!(text, " {word} {}", f32::from(much) / 100.0);
+            }
+        }
+        for (word, much) in [(RAISED, finish.raised), (LIGHT, finish.light)] {
+            if much != 0 {
+                let _ = write!(text, " {word} {}", f32::from(much) / 100.0);
+            }
+        }
+        for (word, keeps) in [
+            (KEEPS_COLOR, finish.keeps_color),
+            (KEEPS_SHINE, finish.keeps_shine),
+        ] {
+            if keeps {
+                let _ = write!(text, " {word}");
             }
         }
         text
@@ -1623,12 +1644,26 @@ fn read_finish<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<Finish> 
         color,
         shine: share(words.next())?,
         pores: share(words.next())?,
-        metal: 0,
-        wears: 0,
-        places: Places::default(),
-        spread: Spread::default(),
+        ..Finish::SCAR
     };
     while let Some(word) = words.next() {
+        match word {
+            KEEPS_COLOR => finish.keeps_color = true,
+            KEEPS_SHINE => finish.keeps_shine = true,
+            RAISED | LIGHT => {
+                let much = read_number(words.next()?)?.clamp(-1.0, 1.0);
+                let much = (100.0 * much).round() as i8;
+                *(if word == LIGHT {
+                    &mut finish.light
+                } else {
+                    &mut finish.raised
+                }) = much;
+            }
+            _ => {}
+        }
+        if matches!(word, KEEPS_COLOR | KEEPS_SHINE | RAISED | LIGHT) {
+            continue;
+        }
         let much = share(words.next())?;
         if word == "metal" {
             finish.metal = much;

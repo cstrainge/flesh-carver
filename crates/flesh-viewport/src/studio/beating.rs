@@ -1123,6 +1123,9 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                                 ..flesh_kernel::Spread::default()
                             },
                             wears: dice.below(101) as u8,
+                            raised: dice.below(201) as i8,
+                            keeps_color: dice.below(3) == 0,
+                            keeps_shine: dice.below(3) == 0,
                             ..flesh_kernel::Finish::SCAR
                         };
                         studio.set_mask_finish((shine > 20).then_some(look));

@@ -27,6 +27,15 @@ pub struct Finish {
     /// How deep it wears the surface off, from 0 for not at all to 100. Then what is inside the
     /// creature shows there and not the look itself.
     pub wears: u8,
+    /// How far it stands out of the surface at 100, or is sunk into it at -100. Only textures
+    /// have that, the shape stays as it is.
+    pub raised: i8,
+    /// From no light getting into the flesh at -100, over as it was, to all of it at 100.
+    pub light: i8,
+    /// Whether it leaves the color there alone.
+    pub keeps_color: bool,
+    /// Whether it leaves the shine, the metal and the pores there alone.
+    pub keeps_shine: bool,
 }
 
 /// How a [`Finish`] spreads over its [`Places`], each from 0 to 100.
@@ -206,6 +215,10 @@ impl Finish {
         places: Places::NOWHERE,
         spread: Spread::EVEN,
         wears: 0,
+        raised: 0,
+        light: 0,
+        keeps_color: false,
+        keeps_shine: false,
     };
 
     /// The light that its color gives off.
