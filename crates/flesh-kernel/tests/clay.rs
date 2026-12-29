@@ -1,5 +1,5 @@
 use flesh_kernel::{
-    Armature, Between, Bone, Brush, Clay, CrossSection, Eye, Field, Joint, Part, Scar,
+    Armature, Between, Bone, Brush, Clay, CrossSection, Eye, Field, Joint, Part, Rooting, Scar,
     TaperedCapsule, Vec3,
 };
 use std::sync::Arc;
@@ -21,6 +21,7 @@ fn blade() -> Field {
         is_muscle: false,
         continues: false,
         is_secondary: false,
+        rooting: Rooting::GoesOn,
     }])
 }
 
@@ -98,6 +99,7 @@ fn a_brush_works_around_thin_spines_that_it_only_crosses() {
             is_muscle: false,
             continues: false,
             is_secondary: false,
+            rooting: Rooting::GoesOn,
         }
     };
     let mut parts = vec![bone("limb", Vec3::X * -0.3, Vec3::X * 0.3, 0.04)];
@@ -159,6 +161,7 @@ fn elbow() -> Field {
             is_muscle: false,
             continues: false,
             is_secondary: false,
+            rooting: Rooting::GoesOn,
         }
     };
     Field::new(vec![
@@ -632,6 +635,7 @@ fn fingers() -> Field {
             is_muscle: false,
             continues: false,
             is_secondary: false,
+            rooting: Rooting::GoesOn,
         }
     };
     Field::new(vec![finger("one", 0.0), finger("other", 0.23)])

@@ -89,7 +89,7 @@ pub use contour::{Contour, Miter, Shaped};
 pub use crease::Crease;
 pub use distance::{Blend, Distance, smooth_min};
 pub use eye::{Eye, Lid, PosedEye, Pupil, SPOKES as EYE_SPOKES};
-pub use field::{Detail, Field, Part};
+pub use field::{Detail, Field, Part, Rooting};
 pub use floor::Floor;
 pub use fold::Fold;
 pub use glam::{Mat3, Quat, Vec2, Vec3};
