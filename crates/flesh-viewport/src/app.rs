@@ -83,6 +83,8 @@ const RECENT: usize = 6;
 const MESSAGE_SECONDS: u64 = 6;
 /// How long to wait before looking again whether new clay is done.
 const CLAY_CHECK: Duration = Duration::from_millis(100);
+/// The same for a move that is being worked out.
+const TAKE_CHECK: Duration = Duration::from_millis(50);
 /// The same for what is being measured for the brush.
 const SURVEY_CHECK: Duration = Duration::from_millis(15);
 
@@ -658,6 +660,7 @@ impl App {
             self.changed = true;
         }
         self.back_on_stage();
+        self.tend_take();
         self.glide(now);
         self.swing(now);
         self.changed |= self.studio.change_hide();
@@ -795,6 +798,7 @@ impl App {
         let message_ends = self.message.as_ref().map(|(_, until)| *until);
         let clay_comes = self.studio.is_remaking().then(|| now + CLAY_CHECK);
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
+        let take_comes = self.studio.take_done().map(|_| now + TAKE_CHECK);
         let laid = self.studio.is_laying().then(|| now + LAYING);
         let moves = is_moving.then_some(now);
         moves
@@ -803,6 +807,7 @@ impl App {
             .chain(clay_comes)
             .chain(survey_comes)
             .chain(laid)
+            .chain(take_comes)
             .min()
     }
 
@@ -897,6 +902,10 @@ impl App {
 
     /// Lets what is loose swing while the body moves, and after that until they are still.
     fn swing(&mut self, now: Instant) {
+        if self.studio.shows_take() {
+            self.swung = None;
+            return;
+        }
         let is_posing = self.tool == Tool::Pose && matches!(self.drag, Some((_, Drag::Joint)));
         let is_moving = self.playing.is_some() || is_posing;
         if !is_moving && self.swung.is_none() {
@@ -914,6 +923,10 @@ impl App {
 
     /// Lets loose flesh hang and ripple while the body moves, and after that until it is still.
     fn wobble(&mut self, now: Instant) {
+        if self.studio.shows_take() {
+            self.wobbled = None;
+            return;
+        }
         let is_posing = self.tool == Tool::Pose && matches!(self.drag, Some((_, Drag::Joint)));
         let is_moving = self.playing.is_some() || is_posing || self.swung.is_some();
         if !is_moving && self.wobbled.is_none() {
@@ -3497,7 +3510,7 @@ impl App {
         }
         // What swings on its own is hard to work on.
         self.pause();
-        if self.swung.take().is_some() {
+        if self.swung.take().is_some() || self.studio.shows_take() {
             self.studio.steady();
             self.changed = true;
         }
@@ -6882,6 +6895,47 @@ pub mod tests {
         assert!(app.studio.moves().is_empty());
         app.act(Action::Animate(false));
         assert!(!app.studio.is_on_stage() && !app.studio.is_posed());
+    }
+
+    #[test]
+    fn a_move_with_loose_flesh_shows_as_it_was_worked_out() {
+        let mut app = table();
+        app.studio.set_jiggle(0.6);
+        app.studio.release_fat();
+        app.act(Action::Animate(true));
+        let next = |app: &mut App| app.go_on_to(Instant::now());
+        let pull = |app: &mut App, x: f64| {
+            let last = app.studio.handles().len() - 1;
+            let at = joint(app, last);
+            drag(app, at, Point::new(at.x + x, at.y + 30.0));
+        };
+        for (frame, x) in [(0, -90.0), (24, 90.0)] {
+            app.act(Action::GoToFrame(frame));
+            next(&mut app);
+            pull(&mut app, x);
+        }
+        next(&mut app);
+        assert_eq!(app.desk().timeline.unwrap().keys, [0, 24]);
+        // It comes by itself, a moment after the hand lets go.
+        let begun = Instant::now();
+        while !app.studio.shows_take() {
+            assert!(begun.elapsed() < Duration::from_secs(60));
+            assert!(app.next_change(Instant::now()).is_some());
+            std::thread::sleep(Duration::from_millis(5));
+            next(&mut app);
+        }
+
+        app.act(Action::GoToFrame(12));
+        assert!(app.studio.shows_take() && app.studio.flesh().drift().is_some());
+        app.act(Action::Play);
+        app.go_on_to(Instant::now() + Duration::from_millis(100));
+        assert!(app.playing.is_some() && app.studio.shows_take());
+        assert!(app.swung.is_none() && app.wobbled.is_none());
+
+        // A tool that works on the creature itself gets it without any of that.
+        app.act(Action::Pick(Tool::Sculpt));
+        next(&mut app);
+        assert!(!app.studio.shows_take() && app.studio.flesh().drift().is_none());
     }
 
     #[test]
