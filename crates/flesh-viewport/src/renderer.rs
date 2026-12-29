@@ -982,7 +982,7 @@ impl Renderer {
 
     fn able(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio, abilities: Abilities) -> Self {
         let device = &gpu.device;
-        let body = if studio.locks_of_hair().is_empty() {
+        let body = if studio.all_hair().is_empty() {
             Body::Bare
         } else {
             Body::Hairy
@@ -1557,7 +1557,9 @@ impl Renderer {
                 draw_body,
             );
             if is_last {
-                self.hair.draw(encoder, target, size, is_soft, clock[1]);
+                let eye = frame.camera.eye();
+                self.hair
+                    .draw(encoder, target, size, eye, is_soft, clock[1]);
             }
             return;
         }

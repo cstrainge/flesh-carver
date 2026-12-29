@@ -115,7 +115,7 @@ pub fn bench(
     // As in the window, where nothing slow keeps the hand waiting.
     studio.hurry();
     // Or it would be drawn without its hair until that is ready.
-    let own = studio.locks_of_hair().to_vec();
+    let own = studio.all_hair().into_owned();
     if !own.is_empty() {
         stage.renderer.set_hair(gpu, studio, &own);
     }

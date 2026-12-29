@@ -10,8 +10,8 @@ use std::sync::Arc;
 use glam::{Quat, Vec3};
 
 use crate::{
-    Armature, Bend, JointId, Lesson, Plate, Root, Scar, Strap, Tie, Web, bones::limb_of,
-    scar::Anchor, scar::bind_to_plate,
+    Armature, Bend, FeatherRow, JointId, Lesson, Plate, Root, Scar, Strap, Tie, Web,
+    bones::limb_of, scar::Anchor, scar::bind_to_plate,
 };
 
 /// How far off the middle a joint or a plate can be and still count as there, relative
@@ -350,6 +350,9 @@ impl Scar {
         let mut twin = self.with_each_point(points);
         if let Some(hair) = self.mirrored_hair(on_plates) {
             twin = twin.with_hair(hair);
+        }
+        if let Some(row) = twin.row().map(FeatherRow::mirrored) {
+            twin = twin.with_row(row);
         }
         twin.is_visible().then_some(twin)
     }

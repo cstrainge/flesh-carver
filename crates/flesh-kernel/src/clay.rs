@@ -164,6 +164,8 @@ pub enum Brush {
     Paint,
     /// Pulls a lock of hair out of the skin and leaves the shape alone. Clay never sees it.
     Hair,
+    /// Pulls a row of feathers out of a limb and leaves the shape alone, like hair.
+    Feathers,
     /// Slices off what hangs past a line. It has four points: the ends of the line on the skin,
     /// how deep it goes, and one on the side that comes off.
     Trim,
@@ -186,6 +188,13 @@ impl Brush {
     /// such a stroke has are those two points.
     pub fn grabs(self) -> bool {
         matches!(self, Self::Move | Self::Tug | Self::Twist | Self::Swell)
+    }
+}
+
+impl Brush {
+    /// Whether it makes something that grows out of the skin, which clay never sees.
+    pub fn grows(self) -> bool {
+        matches!(self, Self::Hair | Self::Feathers)
     }
 }
 
@@ -1809,7 +1818,7 @@ impl Clay {
         }
         // Paint does not pull thin limbs out of shape, and knuckles are in a row of them.
         let spared = match brush {
-            Brush::Paint | Brush::Bone | Brush::Hair | Brush::Vein => {
+            Brush::Paint | Brush::Bone | Brush::Hair | Brush::Feathers | Brush::Vein => {
                 vec![(Vec::new(), false); points.len()]
             }
             _ => self.spared_by(scar, &points),
@@ -2313,7 +2322,7 @@ impl Clay {
                     self.work(dab, 0);
                 }
             }
-            Brush::Hair | Brush::Trim => {}
+            Brush::Hair | Brush::Feathers | Brush::Trim => {}
             Brush::Move | Brush::Tug | Brush::Twist | Brush::Swell | Brush::Pinch => {
                 // All have to see the clay as it was before another one moved.
                 for outcome in [2, 1, 0].map(|grid| self.outcome(dab, grid)) {
@@ -3684,7 +3693,7 @@ impl Clay {
                 // See `smooth`.
                 Brush::Smooth => before,
                 // See `paint`.
-                Brush::Paint | Brush::Hair | Brush::Trim | Brush::Vein => before,
+                Brush::Paint | Brush::Hair | Brush::Feathers | Brush::Trim | Brush::Vein => before,
                 Brush::Move | Brush::Tug | Brush::Twist | Brush::Swell => {
                     // Back through all steps at once. Taking the clay from where each step
                     // left it would blur it every time.

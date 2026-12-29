@@ -90,6 +90,11 @@
 //!   numbers go from 0 to 1, and what it does not name is 0: `look wave 0.5 tight 0.4 clump 0.3
 //!   frizz 0.1 stray 0.2 root 0.01 0.005 0.02 tip 0.2 0.05 0.4`. The colors are red, green and
 //!   blue, in linear light.
+//! - `feathers` is a row of them: how wide each is from its shaft, how closed it is from 0 for
+//!   fluff to 1 for a blade, and the points of the line that their roots are on. Then `row` with
+//!   how many there are, and two for each point: which way a feather there goes, as long as it
+//!   is, and which way its flat side looks. They are measured as for `hair`. The first and the
+//!   last point count, and the feathers between them share the turn.
 //! - `lift` goes on with the same stroke elsewhere, where the brush left the flesh.
 //! - `bone` and `spline` tell where the points of a limb were, as its `points` in the
 //!   creature's file. Bones go by the number of a point, so when the file has gained
@@ -106,8 +111,9 @@
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
 use flesh_kernel::{
-    Anchor, Armature, Brush, Coords, FatKind, Finish, Floor, Gash, HairLook, Move, PaintBlend,
-    Places, Quat, Scar, Spread, Stamp, Stance, Tip, Vec2, Vec3, Within,
+    Anchor, Armature, Brush, Coords, FatKind, FeatherRow, Finish, Floor, Gash, HairLook,
+    MOST_FEATHERS, Move, PaintBlend, Places, Quat, Quill, Scar, Spread, Stamp, Stance, Tip, Vec2,
+    Vec3, Within,
 };
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,6 +125,8 @@ use std::{fs, io};
 
 /// Comes before the path of a lock of hair.
 const ALONG: &str = "along ";
+/// Comes before how many feathers are in a row, and how they lie.
+const ROW: &str = "row ";
 /// Comes before what its hairs are like.
 const LOOK: &str = "look ";
 
@@ -862,12 +870,17 @@ fn stroke_text(stroke: &[Scar]) -> String {
             }
             text += "\n";
         }
+        if let Some(row) = scar.row() {
+            let _ = writeln!(text, " {ROW}{}", row_text(row));
+        }
         if let Some(hair) = scar.hair() {
             let along: Vec<_> = hair.iter().map(|p| tuple(*p, 1e5)).collect();
             let _ = writeln!(text, " {ALONG}{}", along.join(" "));
-            if scar.look() != HairLook::default() {
-                let _ = writeln!(text, " {LOOK}{}", look_text(scar.look()));
-            }
+        }
+        if scar.brush().is_some_and(|(brush, _)| brush.grows())
+            && scar.look() != HairLook::default()
+        {
+            let _ = writeln!(text, " {LOOK}{}", look_text(scar.look()));
         }
     }
     text
@@ -891,6 +904,35 @@ fn look_text(look: HairLook) -> String {
         words.push(format!("{word} {red} {green} {blue}"));
     }
     words.join(" ")
+}
+
+fn row_text(row: &FeatherRow) -> String {
+    let quills = row.quills.iter().map(|quill| {
+        let [way, flat] = [(quill.way, 1e5), (quill.flat, 1e4)].map(|(p, fine)| tuple(p, fine));
+        format!(" {way} {flat}")
+    });
+    format!("{}{}", row.count, quills.collect::<String>())
+}
+
+/// `None` if any of it makes no sense.
+fn read_row(text: &str) -> Option<FeatherRow> {
+    let (count, quills) = text.split_once(' ')?;
+    let count = count
+        .parse()
+        .ok()
+        .filter(|n| (1..=MOST_FEATHERS).contains(n))?;
+    let quills = read_tuples(quills)?;
+    let quills = quills.chunks(2).map(|quill| match quill {
+        [way, flat] => Some(Quill {
+            way: *way,
+            flat: *flat,
+        }),
+        _ => None,
+    });
+    Some(FeatherRow {
+        count,
+        quills: quills.collect::<Option<_>>()?,
+    })
 }
 
 /// `None` if any of it makes no sense.
@@ -1006,7 +1048,7 @@ type Stretch = (Scar, Vec<Pressed>);
 /// What holds a point, and how hard the pen pressed there.
 type Pressed = (Vec<Anchor>, f32);
 
-const BRUSHES: [Brush; 17] = [
+const BRUSHES: [Brush; 18] = [
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
@@ -1021,6 +1063,7 @@ const BRUSHES: [Brush; 17] = [
     Brush::Pinch,
     Brush::Trim,
     Brush::Hair,
+    Brush::Feathers,
     Brush::Tug,
     Brush::Twist,
     Brush::Swell,
@@ -1046,6 +1089,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Swell => "swell",
         Brush::Paint => "paint",
         Brush::Hair => "hair",
+        Brush::Feathers => "feathers",
     }
 }
 
@@ -1135,7 +1179,17 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
         if stroke.is_some()
             && let (Some(old), Some((scar, _))) =
                 (contents.written.last_mut(), last_of(&mut strokes))
-            && scar.hair().is_some()
+            && matches!(scar.brush(), Some((Brush::Feathers, _)))
+            && let Some(row) = code.strip_prefix(ROW).and_then(read_row)
+        {
+            *scar = scar.with_row(row);
+            old.go_on(&mut waiting, line, comment);
+            continue;
+        }
+        if stroke.is_some()
+            && let (Some(old), Some((scar, _))) =
+                (contents.written.last_mut(), last_of(&mut strokes))
+            && (scar.hair().is_some() || scar.row().is_some())
             && let Some(look) = code.strip_prefix(LOOK).and_then(read_look)
         {
             *scar = scar.with_look(look);
