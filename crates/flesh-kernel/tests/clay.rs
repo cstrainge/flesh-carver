@@ -662,6 +662,54 @@ fn a_sculpted_point_on_a_joint_keeps_its_shape_when_it_bends() {
     }
 }
 
+#[test]
+fn clay_over_a_thin_bone_beside_a_thick_one_stays_in_one_piece_when_the_finger_curls() {
+    let joint = |x: f32, y: f32, radius: f32| Joint::new(Vec3::new(x, y, 0.0), radius, 0.02);
+    let mut arm = Armature::new("elbow", joint(-0.3, 0.0, 0.04));
+    let wrist = arm.grow(
+        Armature::ROOT,
+        "wrist",
+        joint(0.0, 0.0, 0.04),
+        Bone::default(),
+    );
+    let hand = arm.grow(wrist, "hand", joint(0.12, 0.0, 0.04), Bone::default());
+    // It hangs on the middle of the hand, and starts out much thinner.
+    let root = arm.sprout(wrist, Some((hand, 0.3)), "root", joint(0.04, 0.0, 0.004));
+    let finger = joint(0.13, 0.05, 0.015);
+    let finger = arm.grow(root, "finger", finger, Bone::default());
+    arm.grow(finger, "tip", joint(0.18, 0.05, 0.012), Bone::default());
+    let body = arm.compile().unwrap();
+    let mut clay = Clay::new(body.clone());
+    clay.add(&[from_front(&clay, &body, Brush::Clay, 0.05, 1.0)]);
+    for angle in [-1.5, 1.5] {
+        let mut pose = Pose::default();
+        pose.bend(wrist, Quat::from_rotation_y(0.3 * angle));
+        pose.bend(finger, Quat::from_rotation_y(angle));
+        let bent = wearing(&arm.compile_posed(&pose).unwrap(), &clay);
+        let coat = bent.coat().unwrap();
+        let turn = Quat::from_rotation_y(0.3 * angle);
+        for side in 0..6 {
+            // Along the skin of the hand, from the wrist to the finger.
+            let out = Quat::from_rotation_x(side as f32) * Vec3::Z;
+            let places = (0..200).filter_map(|i| {
+                let from = turn * (Vec3::new(0.0007 * i as f32, 0.02, 0.0) + out * 0.3);
+                let p = bent.raycast(from, turn * -out)?;
+                Some((p, coat.to_mold(p, bent.bare_skin(p))?))
+            });
+            let places: Vec<_> = places.collect();
+            for pair in places.windows(2) {
+                let [(a, was), (b, is)] = [pair[0], pair[1]];
+                let went = a.distance(b);
+                // The crook of the finger itself does fold.
+                assert!(
+                    is.x > 0.115 || went > 0.004 || was.distance(is) < 3.0 * went + 0.001,
+                    "{angle} {side}: {was} to {is} over {went}"
+                );
+            }
+        }
+    }
+}
+
 /// Two round fingers along x, side by side.
 fn fingers() -> Field {
     let finger = |name: &str, z: f32| {

@@ -146,6 +146,16 @@ impl App {
                         is_hot: *is_picked,
                     }),
             );
+            // Where a drag would take hold of the skin, and not of what is under it.
+            if self.drag.is_none() && self.hovered.is_none() && self.studio.shaped().is_some() {
+                let ray = self.ray(self.cursor);
+                let skin = self.studio.skin_under(&self.camera, ray);
+                dots.extend(skin.map(|at| desk::Dot {
+                    at: pixels(&at),
+                    look: Look::Bulge,
+                    is_hot: true,
+                }));
+            }
         }
         let shows_muscles = is_working && matches!(self.tool, Tool::Select | Tool::Muscle);
         let gizmo = (is_working && self.tool == Tool::Select)
@@ -424,6 +434,14 @@ impl App {
                 _ => Vec::new(),
             },
             hearts: beats.collect(),
+            ghost: self.weight_ghost().map(|ghost| desk::Ghost {
+                bones: ghost
+                    .bones
+                    .iter()
+                    .map(|ends| ends.each_ref().map(pixels))
+                    .collect(),
+                weight: [ghost.weight, ghost.below].each_ref().map(pixels),
+            }),
             dots,
             gizmo,
             draws_ribs: self.studio.draws_ribs(),
@@ -534,6 +552,7 @@ impl App {
             muscles: self.studio.muscle_kind(),
             feature: self.studio.feature(),
             pupil: self.studio.tuned_eye().map(|eye| eye.pupil),
+            is_socket: self.studio.tuned_eye().is_some_and(|eye| eye.is_socket),
             dressed: self.studio.dressed_limb(),
             hide_zone: self.studio.hide_zone(),
             is_hide_painted: self.studio.is_hide_painted(),
@@ -587,6 +606,10 @@ impl App {
             can_express: self.studio.can_express(),
             shaped: self.studio.shaped().cloned(),
             pulls_skin: self.studio.pulls_skin(),
+            eyes_together: self
+                .studio
+                .has_many_eyes()
+                .then_some(self.studio.eyes_together()),
             has_tug: self.studio.picked_tug().is_some(),
             height: self
                 .tall

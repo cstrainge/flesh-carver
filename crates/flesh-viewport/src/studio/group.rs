@@ -1,9 +1,16 @@
 use std::sync::Arc;
 
 use flesh_creature::Document;
-use flesh_kernel::{Field, Follow, JointId, Pattern, Plate, Vec3};
+use flesh_kernel::{Field, Follow, JointId, Pattern, Plate, Strap, Vec3};
 
-use super::{Body, Change, Studio, group_gizmo::GroupGrip, select::SHAKE, stretch_file};
+use super::{
+    Body, Change, Studio,
+    carry::Carry,
+    group_gizmo::GroupGrip,
+    muscle_groups::{pattern_of, put_ends, thickened},
+    select::SHAKE,
+    stretch_file,
+};
 use crate::OrbitCamera;
 
 /// Something that can be selected together with others.
@@ -14,6 +21,20 @@ pub enum Part {
     Joint(Arc<str>),
     /// A whole limb, by the joint that it starts at.
     Limb(Arc<str>),
+    /// A strung muscle. Several of them without anything else are not a group, but have a
+    /// selection of their own, see [`Studio::muscles`].
+    Strap(Arc<str>),
+}
+
+/// A strung muscle in the hand, together with other things.
+pub(super) struct GroupMuscle {
+    strap: Strap,
+    /// The only end that moves, if a joint brings the other one along.
+    end: Option<usize>,
+    pub(super) pattern: Pattern,
+    carry: Carry,
+    /// How much thicker it is now.
+    pub(super) factor: f32,
 }
 
 /// Several parts in the hand.
@@ -27,6 +48,10 @@ pub(super) struct GroupGrab {
     pub(super) plates: Vec<(Arc<str>, Pattern, [f32; 2])>,
     /// The body without plates, to drag them over.
     pub(super) skin: Field,
+    /// Every muscle that joints don't bring along with both ends, and the body without
+    /// muscles, to drag them over.
+    pub(super) muscles: Vec<GroupMuscle>,
+    pub(super) under_muscles: Option<Field>,
     /// Where the pointer was, on the image and in the plane that joints slide in.
     pub(super) from: [f32; 2],
     start: Vec3,
@@ -102,8 +127,51 @@ impl Studio {
         self.lone_part()
     }
 
+    /// Adds a strung muscle and those that belong together with it to what is selected, or
+    /// takes them out. `last` is as for [`toggle_part`](Self::toggle_part).
+    pub fn toggle_muscles_too(&mut self, name: &str, last: Option<Part>) -> Option<Part> {
+        if self.group.is_empty() {
+            self.group.extend(last);
+        }
+        let mates: Vec<_> = self.mates(name).into_iter().map(Part::Strap).collect();
+        if self.group.contains(&Part::Strap(name.into())) {
+            self.group.retain(|part| !mates.contains(part));
+        } else {
+            self.group.extend(mates);
+        }
+        self.lone_part()
+    }
+
+    /// Makes the selected muscles a part of the group, so that other things can join them.
+    pub fn group_muscles(&mut self) {
+        let muscles = self.muscles().to_vec();
+        self.group.extend(muscles.into_iter().map(Part::Strap));
+        self.picked_strap = None;
+    }
+
+    /// If nothing but muscles is left in the group, selects them the way that muscles are
+    /// on their own. Returns false if there is anything else.
+    pub fn ungroup_muscles(&mut self) -> bool {
+        let names = self.group.iter().map(|part| match part {
+            Part::Strap(name) => Some(name.clone()),
+            _ => None,
+        });
+        let Some(names) = names.collect::<Option<Vec<_>>>() else {
+            return false;
+        };
+        if names.is_empty() {
+            return false;
+        }
+        self.group.clear();
+        self.picked = None;
+        self.picked_strap = names.last().cloned();
+        self.picked_muscles = names;
+        true
+    }
+
     /// Selects all plates and joints in a box on the image, given by two corners. A limb
-    /// that is in it from its second joint on counts as a whole. If there is only one part,
+    /// that is in it from its second joint on counts as a whole, and a strung muscle is
+    /// selected if all of it is in there. If there is only one part,
     /// returns that. Without joints, limbs and plates are all there is.
     pub fn select_box(
         &mut self,
@@ -150,8 +218,20 @@ impl Studio {
         let joints = joints.map(|(i, _)| Part::Joint(self.handle_name(*i).into()));
         let whole = limbs.iter();
         let whole = whole.map(|first| Part::Limb(self.armature.name(*first).into()));
-        self.group = plates.chain(joints).chain(whole).collect();
+        let straps = self.armature.straps().iter().filter(|strap| {
+            let line = self.strap_line(&strap.name);
+            !line.is_empty() && line.into_iter().all(is_in) && self.shows_strap(&strap.name)
+        });
+        let straps = straps.map(|strap| Part::Strap(strap.name.clone()));
+        self.group = plates.chain(joints).chain(whole).chain(straps).collect();
         self.lone_part()
+    }
+
+    /// Whether a strung muscle is not hidden.
+    fn shows_strap(&self, name: &str) -> bool {
+        let start = format!("{name}/strap/");
+        let mut parts = self.seen().parts().iter();
+        parts.any(|part| part.name.starts_with(&start))
     }
 
     fn lone_part(&mut self) -> Option<Part> {
@@ -183,6 +263,7 @@ impl Studio {
                 let line = self.limb_line(self.armature.find(name)?);
                 Some(line.into_iter().map(|(_, at)| at).collect())
             }
+            Part::Strap(name) => Some(self.strap_line(name)),
         };
         self.group.iter().filter_map(mark).collect()
     }
@@ -197,6 +278,7 @@ impl Studio {
                 Part::Plate(name) => self.other(name).map(Part::Plate),
                 Part::Joint(name) => self.other(name).map(Part::Joint),
                 Part::Limb(name) => self.other(name).map(Part::Limb),
+                Part::Strap(name) => self.other(name).map(Part::Strap),
             };
             if twin.is_none_or(|twin| !leaders.contains(&twin)) {
                 leaders.push(part.clone());
@@ -214,7 +296,11 @@ impl Studio {
             self.whole_limb_at(camera, at)
                 .filter(|part| self.group.contains(part))
         };
-        let Some(held) = marked.or_else(limb) else {
+        let muscle = || {
+            let name = self.strap_under(camera.eye(), camera.ray(at[0], at[1]))?;
+            Some(Part::Strap(name)).filter(|part| self.group.contains(part))
+        };
+        let Some(held) = marked.or_else(muscle).or_else(limb) else {
             return false;
         };
         let facing = camera.axes()[2];
@@ -225,7 +311,9 @@ impl Studio {
                 handle.map(|handle| self.handles[handle].position)
             }
             // The place on it that the pointer is on.
-            Part::Limb(_) => self.seen().raycast(camera.eye(), camera.ray(at[0], at[1])),
+            Part::Limb(_) | Part::Strap(_) => {
+                self.seen().raycast(camera.eye(), camera.ray(at[0], at[1]))
+            }
         };
         let start = start.and_then(|on| in_plane(camera, at, on, facing));
         let Some(start) = start else {
@@ -251,7 +339,7 @@ impl Studio {
             .flat_map(|part| match part {
                 Part::Joint(name) => self.armature.find(name).into_iter().collect(),
                 Part::Limb(name) => self.after_start(name).collect(),
-                Part::Plate(_) => Vec::new(),
+                Part::Plate(_) | Part::Strap(_) => Vec::new(),
             })
             .filter(|joint| self.points.contains(joint))
             .collect();
@@ -264,8 +352,8 @@ impl Studio {
             .filter_map(|joint| self.other(self.armature.name(*joint)))
             .filter_map(|twin| self.armature.find(&twin))
             .collect();
-        let is_carried = |plate: &Plate| {
-            let home = self.armature.find(&plate.home);
+        let is_carried = |home: &str| {
+            let home = self.armature.find(home);
             home.is_some_and(|home| {
                 let mut moving = joints.iter().chain(&twins);
                 moving.any(|joint| self.leads_to(*joint, home))
@@ -275,12 +363,45 @@ impl Studio {
             let Part::Plate(name) = part else {
                 return None;
             };
-            let plate = self.plate_named(name).filter(|plate| !is_carried(plate))?;
+            let plate = self
+                .plate_named(name)
+                .filter(|plate| !is_carried(&plate.home))?;
             let pattern = Pattern::of(&self.armature, self.flesh(), plate)?;
             let [x, y] = camera.locate(self.flesh().in_pose(pattern.middle()));
             Some((name.clone(), pattern, [x - at[0], y - at[1]]))
         });
         let plates = plates.collect();
+        let straps: Vec<_> = leaders
+            .iter()
+            .filter_map(|part| match part {
+                Part::Strap(name) => self.strap_named(name),
+                _ => None,
+            })
+            .collect();
+        let under_muscles = (!straps.is_empty())
+            .then(|| self.without_straps())
+            .flatten();
+        let muscles = under_muscles.iter().flat_map(|skin| {
+            straps.iter().filter_map(|strap| {
+                let end = match [0, 1].map(|end| is_carried(&strap.ends[end].home)) {
+                    [true, true] => return None,
+                    [true, false] => Some(1),
+                    [false, true] => Some(0),
+                    [false, false] => None,
+                };
+                let strap = (*strap).clone();
+                let pattern = pattern_of(skin, std::slice::from_ref(&strap), end, None)?;
+                let middle = skin.in_pose(pattern.middle());
+                Some(GroupMuscle {
+                    carry: Carry::new(skin, camera, middle, at),
+                    strap,
+                    end,
+                    pattern,
+                    factor: 1.0,
+                })
+            })
+        });
+        let muscles = muscles.collect();
         GroupGrab {
             before: self.body(),
             text: self.document.as_ref().map(|document| document.text()),
@@ -288,6 +409,8 @@ impl Studio {
             joints,
             plates,
             skin: self.flesh().bare(),
+            muscles,
+            under_muscles,
             from: at,
             start,
             facing: camera.axes()[2],
@@ -326,14 +449,20 @@ impl Studio {
                     pattern.slide_to(&grab.skin, grab.skin.at_rest(hit));
                 }
             }
-            self.lay_group_plates(&grab, !goals.is_empty());
+            if let Some(skin) = &grab.under_muscles {
+                for muscle in &mut grab.muscles {
+                    let to = skin.at_rest(muscle.carry.to(skin, camera, at, false));
+                    muscle.pattern.slide_to(skin, to);
+                }
+            }
+            self.lay_group(&grab, !goals.is_empty());
         }
         self.take_hold(grab);
     }
 
-    /// Puts the plates where their patterns are, and shows how the group is now.
+    /// Puts the plates and muscles where their patterns are, and shows how the group is now.
     /// `too` tells if anything else moves in the same drag.
-    pub(super) fn lay_group_plates(&mut self, grab: &GroupGrab, too: bool) {
+    pub(super) fn lay_group(&mut self, grab: &GroupGrab, too: bool) {
         let laid = |(name, pattern, _): &(Arc<str>, Pattern, [f32; 2])| {
             let old = self.plate_named(name)?;
             let laid = pattern.laid(&grab.before.armature, &grab.skin)?;
@@ -346,12 +475,48 @@ impl Studio {
             })
         };
         let plates: Vec<_> = grab.plates.iter().filter_map(laid).collect();
+        let muscles = self.laid_with_group(grab);
         if plates.is_empty() {
-            self.repose();
+            if muscles.is_empty() {
+                self.repose();
+            } else if !too && let Some(document) = &mut self.document {
+                // Letting go puts them in the file, as a part of this drag.
+                document.start_over();
+            }
         } else if too {
             self.set_plates_too(plates);
         } else {
             self.set_plates(plates);
+        }
+        if !muscles.is_empty() {
+            self.show_muscles(&muscles);
+        }
+    }
+
+    fn laid_with_group(&self, grab: &GroupGrab) -> Vec<Strap> {
+        let Some(skin) = &grab.under_muscles else {
+            return Vec::new();
+        };
+        let laid = grab.muscles.iter().map(|muscle| {
+            let mut strap = [thickened(&muscle.strap, muscle.factor)];
+            put_ends(skin, &mut strap, &muscle.pattern, muscle.end);
+            let [strap] = strap;
+            strap
+        });
+        laid.collect()
+    }
+
+    /// Writes the muscles of a group down as they are now, on both sides.
+    fn keep_group_muscles(&mut self, grab: &GroupGrab) {
+        let mut names: Vec<_> = grab.muscles.iter().map(|m| m.strap.name.clone()).collect();
+        let twins: Vec<_> = names.iter().filter_map(|name| self.other(name)).collect();
+        names.extend(twins);
+        let straps = names.iter().filter_map(|name| self.strap_named(name));
+        let straps: Vec<_> = straps.cloned().collect();
+        if let Some(document) = &mut self.document {
+            for strap in &straps {
+                document.also(|document| document.set_strap(strap));
+            }
         }
     }
 
@@ -418,10 +583,11 @@ impl Studio {
             }
             return grab.held;
         }
+        self.keep_group_muscles(&grab);
         let mut is_rounded = false;
         if let Some(document) = &mut self.document {
             let has_changed = grab.text != Some(document.text());
-            is_rounded = document.release();
+            is_rounded = document.release() || !grab.muscles.is_empty();
             if !has_changed {
                 return None;
             }
@@ -449,7 +615,7 @@ impl Studio {
         let mut leaders = self.leaders(None);
         // From the ends of the limbs back, or the names of the others would change.
         leaders.sort_by_key(|part| match part {
-            Part::Plate(_) => 0,
+            Part::Plate(_) | Part::Strap(_) => 0,
             Part::Joint(name) | Part::Limb(name) => {
                 let depth = self.armature.find(name).map_or(0, |j| self.depth_of(j));
                 -(depth as isize)
@@ -460,6 +626,8 @@ impl Studio {
         for part in leaders {
             all &= match part {
                 Part::Plate(name) => self.plate_delete(&name),
+                // It may be gone already, with a limb that it held on to.
+                Part::Strap(name) => self.strap_named(&name).is_none() || self.strap_delete(&name),
                 Part::Joint(name) => match self.handle_named(&name) {
                     Some(handle) => self.dissolve(handle),
                     None => true,

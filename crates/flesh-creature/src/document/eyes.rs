@@ -14,13 +14,19 @@ impl Document {
         let name = self.fresh_name("eye", called)?;
         let drag = self.start("");
         let plain = Eye {
-            sunk: if eye.has_ball { Eye::SUNK } else { Eye::HOLE },
+            sunk: if eye.has_ball || eye.is_socket {
+                Eye::SUNK
+            } else {
+                Eye::HOLE
+            },
             depth: 1.0,
             rim: Eye::almond(),
             lids: 2,
             lids_from: std::f32::consts::FRAC_PI_2,
             meet: 0.0,
             has_ball: true,
+            is_socket: false,
+            lift: Default::default(),
             look: Vec2::ZERO,
             bulge: 0.0,
             iris: Eye::IRIS,
@@ -85,11 +91,13 @@ impl Document {
 }
 
 /// The lines that most eyes do without.
-fn extras(eye: &Eye) -> [(&'static str, String); 12] {
+fn extras(eye: &Eye) -> [(&'static str, String); 14] {
     let hundredths = |x: f32| to_nearest(x, 1e2);
     [
         ("ball", eye.has_ball.to_string()),
+        ("socket", eye.is_socket.to_string()),
         ("rim", corners(&eye.rim)),
+        ("lift", lift(&eye.lift)),
         ("sunk", hundredths(eye.sunk)),
         ("depth", hundredths(eye.depth)),
         ("lids", eye.lids.to_string()),
@@ -101,6 +109,11 @@ fn extras(eye: &Eye) -> [(&'static str, String); 12] {
         ("iris", color(eye.iris)),
         ("white", color(eye.white)),
     ]
+}
+
+fn lift(lift: &[f32]) -> String {
+    let lift: Vec<String> = lift.iter().map(|lift| to_nearest(*lift, 1e2)).collect();
+    format!("[{}]", lift.join(", "))
 }
 
 /// A color as on a screen.
