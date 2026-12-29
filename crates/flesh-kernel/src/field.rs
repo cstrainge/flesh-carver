@@ -5,6 +5,7 @@ use std::{
 };
 
 use glam::{Quat, Vec3};
+use rayon::prelude::*;
 
 use crate::{
     Clay, Coat, Crease, Distance, Drift, Fold, Meeting, Member, Mouth, Pelt, PosedEye, PosedHead,
@@ -20,6 +21,8 @@ use crate::{
 /// How far away flesh can still pull on other flesh, relative to the softest there is.
 /// Several pieces in a row can hand it on.
 const PULL: f32 = 3.0;
+/// How deep a jaw that opens may go into other flesh, relative to the length of the head.
+const BURIED: f32 = 0.02;
 /// Something laid this far above the bare flesh, in meters, was laid on the muscle there.
 const ON_TOP: f32 = 0.01;
 
@@ -485,9 +488,63 @@ impl Field {
 
     /// The same with every mouth at least this far open, so that its lips do not touch.
     pub fn with_mouths_open(&self, least: f32) -> Self {
+        self.with_each_mouth_open(&vec![least; self.heads.len()])
+    }
+
+    /// The same with every mouth opened as far as its jaw does not run into other flesh. That
+    /// is between `least` and `most`, unless it is further open anyway.
+    pub fn with_mouths_ajar(&self, least: f32, most: f32) -> Self {
+        const TRIES: usize = 5;
+        let shut = self.without_openings();
+        let chins: Vec<Vec<Vec3>> = self.heads.iter().map(|head| shut.chin(head)).collect();
+        let mut wide = vec![most; self.heads.len()];
+        for k in 1..TRIES {
+            let open = shut.with_each_mouth_open(&wide);
+            let less = most + (least - most) * k as f32 / (TRIES - 1) as f32;
+            for ((wide, head), chin) in wide.iter_mut().zip(&open.heads).zip(&chins) {
+                let deep = BURIED * head.posed.length;
+                let is_buried = |p: &&Vec3| open.distance(head.opened(**p).0).value < -deep;
+                // Some skin at the throat always folds into the neck.
+                if chin.par_iter().filter(is_buried).count() * 10 > chin.len() {
+                    *wide = less;
+                }
+            }
+        }
+        self.with_each_mouth_open(&wide)
+    }
+
+    /// Places all over the skin of a lower jaw, where no other flesh covers it.
+    fn chin(&self, head: &PosedHead) -> Vec<Vec3> {
+        const STEPS: usize = 10;
+        let Some(mouth) = head.mouth else {
+            return Vec::new();
+        };
+        let (middle, reach) = head.bounding_sphere();
+        let place = |i: usize| 2.0 * (i as f32 + 0.5) / STEPS as f32 - 1.0;
+        let places = (0..STEPS.pow(3)).into_par_iter().map(|i| {
+            let at = [i, i / STEPS, i / STEPS / STEPS].map(|i| place(i % STEPS));
+            let mut p = middle + Vec3::from(at) * reach;
+            for _ in 0..6 {
+                let away = self.distance(p).value;
+                let slope = gradient(p, |p| self.distance(p).value);
+                p -= slope.normalize_or_zero() * away;
+            }
+            p
+        });
+        let is_chin = |p: &Vec3| {
+            let is_on = self.distance(*p).value.abs() < 0.002 * head.posed.length;
+            is_on && mouth.is_on_jaw(head.inside(*p)) && head.jaw_share(*p) > 0.7
+        };
+        places.filter(is_chin).collect()
+    }
+
+    fn with_each_mouth_open(&self, least: &[f32]) -> Self {
         let mut open = self.clone();
-        let mouths = open.heads.iter_mut().filter_map(|head| head.mouth.as_mut());
-        mouths.for_each(|mouth| mouth.open = mouth.open.max(least));
+        for (head, least) in open.heads.iter_mut().zip(least) {
+            if let Some(mouth) = &mut head.mouth {
+                mouth.open = mouth.open.max(*least);
+            }
+        }
         if let Some(hide) = &self.hide {
             open.hide = Some(hide.moved(|p| open.opened(self.closed(p))));
         }
@@ -1365,6 +1422,27 @@ impl Field {
     /// Moves `p` onto the body, below any plates.
     pub fn settle(&self, p: Vec3) -> Vec3 {
         descend(p, |p| self.body(p))
+    }
+
+    /// Moves `p` onto what shows, with all that lies on the body. Where that is too rough to get
+    /// there, it ends as close as it came.
+    pub(crate) fn settle_on_top(&self, p: Vec3) -> Vec3 {
+        let away = |p: Vec3| self.distance(p).value.abs();
+        let mut best = (away(p), p);
+        let mut at = p;
+        for _ in 0..24 {
+            let gap = self.distance(at).value;
+            let out = gradient(at, |p| self.distance(p).value).normalize_or(Vec3::Y);
+            at -= out * (0.7 * gap);
+            let now = away(at);
+            if now < best.0 {
+                best = (now, at);
+            }
+            if best.0 < 1e-5 {
+                break;
+            }
+        }
+        best.1
     }
 
     /// The closest point of the resting skin.
