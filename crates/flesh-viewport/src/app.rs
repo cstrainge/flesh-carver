@@ -235,6 +235,7 @@ pub fn start_in(
         hovered: None,
         doomed: Vec::new(),
         hinted: Vec::new(),
+        bulge_hint: None,
         held_knot: None,
         was_making: false,
         pointer: CursorIcon::Default,
@@ -568,6 +569,8 @@ pub struct App {
     doomed: Vec<Vec3>,
     /// The dots of a muscle that is not selected, which a drag from here would move.
     hinted: Vec<Vec3>,
+    /// The end of the bone under the pointer, if a limb's own muscle is on it.
+    bulge_hint: Option<usize>,
     /// The dot of the selected muscle that a press takes hold of, or that is in hand.
     held_knot: Option<KnotKind>,
     /// Whether the key that makes things has been down since the press.
@@ -1021,6 +1024,14 @@ impl App {
                 is_hot: [self.held_knot, made].contains(&Some(knot.kind)),
             })
             .collect();
+        dots.extend(self.limb_bulges().into_iter().map(|(end, at)| {
+            let is_held = self.studio.is_sliding_bulge() && self.muscled_end() == Some(end);
+            desk::Dot {
+                at: pixels(&at),
+                look: Look::Bulge,
+                is_hot: is_held || self.is_pointing_at(at),
+            }
+        }));
         dots.extend(self.hinted.iter().map(|at| desk::Dot {
             at: pixels(at),
             look: Look::End,
@@ -3244,6 +3255,42 @@ impl App {
                 .is_some_and(|(at, reach)| self.studio.is_near_dot(&[dot], &self.camera, at, reach))
     }
 
+    /// The joint that was selected, where [`selected`](Self::selected) goes for the one that
+    /// folds before it.
+    fn muscled_end(&self) -> Option<usize> {
+        self.studio.handle_named(self.selected.as_ref()?)
+    }
+
+    /// The bones whose own muscle can slide along them with the tool in hand, by their ends,
+    /// and where it is thickest: the one that is selected and the one under the pointer.
+    fn limb_bulges(&self) -> Vec<(usize, Vec3)> {
+        let is_on = self.tool == Tool::Muscle && !self.makes() && self.playing.is_none();
+        if !(is_on || self.studio.is_sliding_bulge()) || !self.studio.muscles().is_empty() {
+            return Vec::new();
+        }
+        let selected = self.muscled_end();
+        let hint = self.bulge_hint.filter(|hint| selected != Some(*hint));
+        let ends = selected.into_iter().chain(hint);
+        ends.filter_map(|end| Some((end, self.studio.bulge_place(end)?)))
+            .collect()
+    }
+
+    /// The one of them whose dot is here.
+    fn limb_bulge_near(&self, at: [f32; 2], reach: f32) -> Option<usize> {
+        let bulges = self.limb_bulges().into_iter();
+        let near = bulges.filter_map(|(end, place)| {
+            let [x, y] = self.camera.locate(place);
+            let away = (x - at[0]).hypot(y - at[1]);
+            (away < reach).then_some((end, away))
+        });
+        near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(end, _)| end)
+    }
+
+    fn find_bulge_hint(&mut self) {
+        let ray = self.ray(self.cursor);
+        self.bulge_hint = self.studio.limb_muscle_under(self.camera.eye(), ray);
+    }
+
     /// What of the selected muscles a press here takes hold of, or lights up before it.
     fn muscle_hold(&self, at: [f32; 2], reach: f32) -> Option<MuscleHold> {
         let makes = self.tool == Tool::Muscle && self.makes();
@@ -3313,6 +3360,7 @@ impl App {
         self.stroke_under = None;
         self.doomed.clear();
         self.hinted.clear();
+        self.bulge_hint = None;
         self.held_knot = None;
         self.pointer = CursorIcon::Grab;
         // To a brush, Shift and Alt mean something else.
@@ -3487,6 +3535,7 @@ impl App {
         if self.tool == Tool::Muscle
             && let Some((at, reach)) = self.touch()
         {
+            self.find_bulge_hint();
             if let Some(name) = self.studio.hinted_muscle(&self.camera, at, reach) {
                 self.hinted = self.studio.dots_of(&name);
                 if self
@@ -3496,6 +3545,10 @@ impl App {
                     self.pointer = CursorIcon::Move;
                     return;
                 }
+            }
+            if self.limb_bulge_near(at, reach).is_some() {
+                self.pointer = CursorIcon::Move;
+                return;
             }
             if self.studio.is_on_muscle(&self.camera, at) {
                 self.pointer = CursorIcon::Move;
@@ -3917,6 +3970,13 @@ impl App {
                 }
                 if let Some(hold) = hold {
                     return self.take_muscle(hold, at, reach);
+                }
+                self.find_bulge_hint();
+                if let Some(end) = self.limb_bulge_near(at, reach)
+                    && self.studio.bulge_press(end, &self.camera, at)
+                {
+                    self.select(Some(end));
+                    return Some(Drag::Muscle);
                 }
                 if self.studio.muscles_press(&self.camera, at) {
                     self.select(None);
@@ -4652,6 +4712,11 @@ impl App {
 
     fn pull_muscle(&mut self) {
         if self.is_still() {
+            return;
+        }
+        if self.studio.is_sliding_bulge() {
+            self.studio.bulge_drag(self.place(self.cursor));
+            self.changed = true;
             return;
         }
         let ray = self.ray(self.cursor);
@@ -6325,6 +6390,48 @@ pub mod tests {
             drag_new(&mut app, from, Point::new(from.x + 50.0, from.y + 60.0));
             assert_eq!(count(&app), 2 * laid, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn the_bulge_of_a_limb_slides_along_it_and_does_nothing_else() {
+        let mut app = table();
+        let end = (0..app.studio.handles().len())
+            .find(|end| app.studio.limb_muscle_dial(*end).is_some())
+            .expect("a limb that can have a muscle of its own");
+        app.studio.set_limb_muscle(end, 1.5);
+        app.studio.release_muscle();
+        app.act(Action::Pick(Tool::Muscle));
+        app.select(Some(end));
+        let handles: Vec<_> = app.studio.handles().iter().map(|h| h.position).collect();
+        let before = app.studio.contents().unwrap();
+        let size = app.studio.limb_muscle_dial(end).unwrap().value;
+        let bone = [handles[end - 1], handles[end]].map(|at| spot(&app, at));
+        let dot = |app: &App| spot(app, app.studio.bulge_place(end).unwrap());
+        let way = [0.2 * (bone[1].x - bone[0].x), 0.2 * (bone[1].y - bone[0].y)];
+        // Sloppily: as far across the limb as along it.
+        for by in [1.0, -1.5] {
+            let from = dot(&app);
+            app.moved(from);
+            app.go_on_to(Instant::now());
+            assert_eq!(app.pointer, CursorIcon::Move);
+            let goal = Point::new(from.x + by * way[0], from.y + by * way[1]);
+            let to = Point::new(goal.x - by * way[1], goal.y + by * way[0]);
+            drag(&mut app, from, to);
+            let now = dot(&app);
+            assert!((now.x - goal.x).hypot(now.y - goal.y) < 4.0, "{by}");
+            assert_eq!(app.studio.limb_muscle_dial(end).unwrap().value, size);
+            for (now, then) in app.studio.handles().iter().zip(&handles) {
+                assert!(now.position.distance(*then) < 1e-5);
+            }
+        }
+        // A click changes nothing, and undo brings it all back.
+        let slid = app.studio.contents().unwrap();
+        let at = dot(&app);
+        drag(&mut app, at, at);
+        assert_eq!(app.studio.contents().unwrap(), slid);
+        app.studio.undo();
+        app.studio.undo();
+        assert_eq!(app.studio.contents().unwrap(), before);
     }
 
     #[test]

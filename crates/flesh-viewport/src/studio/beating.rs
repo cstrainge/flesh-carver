@@ -552,6 +552,15 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 studio.set_limb_muscle(handle, dice.between(0.0, 3.0));
                 studio.release_muscle();
             }
+            if let Some(place) = studio.bulge_place(handle) {
+                let from = camera.locate(place);
+                if studio.bulge_press(handle, &camera, from) {
+                    let by = [0; 2].map(|_| dice.between(-0.2, 0.2));
+                    let to = [from[0] + by[0], from[1] + by[1]];
+                    on_way(from, to, 4).for_each(|at| studio.bulge_drag(at));
+                    studio.release_muscle();
+                }
+            }
         }
         Edit::MovePlate | Edit::ReshapePlate => {
             let Some(plate) = plate else { return name };

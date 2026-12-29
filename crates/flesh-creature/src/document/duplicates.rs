@@ -18,7 +18,7 @@ use super::{Document, NO_PARTS, parts_in, tuple, turns_text};
 use crate::body::{Body, Properties, is_limb, parent_place, position, properties};
 use crate::graft::{Fit, Meaning, Names, all_on, fitted, meaning, mentions, written};
 use crate::layers::Part;
-use crate::reshape::spread;
+use crate::reshape::{on_each_bone, spread};
 use crate::value::Value;
 use flesh_syntax::ast::AssignOp;
 
@@ -539,7 +539,7 @@ impl Document {
             let values = properties(own, &sliders, &mut Vec::new());
             for line in &own.properties {
                 let property = line.name;
-                let is_other_kind = property == "muscle" && own.kind != other.kind;
+                let is_other_kind = on_each_bone(property).is_some() && own.kind != other.kind;
                 if ITS_OWN.contains(&property) || is_other_kind {
                     continue;
                 }
@@ -558,14 +558,17 @@ impl Document {
                         {
                             spread(value, count_there)?
                         }
-                        Value::List(sizes) if count != count_there && property == "muscle" => {
+                        Value::List(sizes)
+                            if count != count_there && on_each_bone(property).is_some() =>
+                        {
+                            let usual = on_each_bone(property)?;
                             let bones = count_there.checked_sub(1)?;
                             let size = |bone: usize| {
                                 let at = table.across((there, bone as f64 + 0.5), own.name);
                                 sizes
                                     .get(at as usize)
                                     .cloned()
-                                    .unwrap_or(Value::Number(0.0))
+                                    .unwrap_or(Value::Number(usual))
                             };
                             Value::List((0..bones).map(size).collect())
                         }
