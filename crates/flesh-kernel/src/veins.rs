@@ -45,7 +45,7 @@ const LAP: usize = 3;
 const SCRAP: usize = 24;
 
 /// What a network of veins is like.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Veins {
     /// The same one gives the same veins on the same body.
     pub seed: u32,
@@ -346,7 +346,10 @@ impl Skin {
                     return (None, true);
                 }
                 let out = slope(body, at, 0.3 * apart).normalize_or(Vec3::Y);
-                let index = body.parts().iter().position(|other| other.name == part.name);
+                let index = body
+                    .parts()
+                    .iter()
+                    .position(|other| other.name == part.name);
                 let place = Place {
                     at,
                     out,
@@ -363,7 +366,8 @@ impl Skin {
                 if !is_done {
                     let half = 0.5 * half;
                     smaller.extend((0..8).map(|i| {
-                        let way = [0, 1, 2].map(|axis| if i >> axis & 1 == 0 { -half } else { half });
+                        let way =
+                            [0, 1, 2].map(|axis| if i >> axis & 1 == 0 { -half } else { half });
                         (*center + Vec3::from_array(way), half)
                     }));
                 }
@@ -492,7 +496,11 @@ impl Skin {
             tips.extend(tries.into_iter().max_by(|a, b| room(a).total_cmp(&room(b))));
         }
         // The long ones first. The others join them.
-        tips.sort_by(|a, b| home[*b as usize].total_cmp(&home[*a as usize]).then(a.cmp(b)));
+        tips.sort_by(|a, b| {
+            home[*b as usize]
+                .total_cmp(&home[*a as usize])
+                .then(a.cmp(b))
+        });
         tips.dedup();
 
         let mut before: HashMap<u32, u32> = HashMap::new();
@@ -504,7 +512,8 @@ impl Skin {
             }
             // Where none are wanted it comes from below.
             let goal = |i: u32| {
-                let is_end = flow.contains_key(&i) || home[i as usize] == 0.0 || !wanted[i as usize];
+                let is_end =
+                    flow.contains_key(&i) || home[i as usize] == 0.0 || !wanted[i as usize];
                 is_end.then_some(HOMEWARD * home[i as usize])
             };
             let Some(run) = self.way(tip, goal) else {
@@ -556,9 +565,9 @@ impl Skin {
             let Some(run) = self.way(from, other) else {
                 continue;
             };
-            let is_clear = run[1..].iter().all(|i| {
-                wanted[*i as usize] && on.get(i).is_none_or(|which| *which != own)
-            });
+            let is_clear = run[1..]
+                .iter()
+                .all(|i| wanted[*i as usize] && on.get(i).is_none_or(|which| *which != own));
             if run.len() < 5 || !is_clear {
                 continue;
             }

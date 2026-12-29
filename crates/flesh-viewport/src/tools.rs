@@ -3,7 +3,7 @@
 /// One tool is picked at a time, and a drag on the creature always does what that
 /// tool says. To add a tool, add it here with its [`Card`] and say in the
 /// window's `App::press` what a drag with it does. The bar draws itself.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tool {
     /// Picks parts, and moves, turns, sizes and reshapes them.
     Select,
@@ -494,7 +494,13 @@ impl Tool {
                 hint: VEIN_HINT,
                 icon: Icon {
                     lines: &[
-                        &[[4.0, 21.0], [8.0, 16.0], [9.0, 11.0], [13.0, 7.0], [14.0, 2.0]],
+                        &[
+                            [4.0, 21.0],
+                            [8.0, 16.0],
+                            [9.0, 11.0],
+                            [13.0, 7.0],
+                            [14.0, 2.0],
+                        ],
                         &[[8.0, 16.0], [13.0, 15.0], [16.0, 11.0], [21.0, 9.0]],
                         &[[13.0, 15.0], [17.0, 17.0], [18.0, 21.0]],
                         &[[9.0, 11.0], [6.0, 8.0], [5.0, 3.0]],

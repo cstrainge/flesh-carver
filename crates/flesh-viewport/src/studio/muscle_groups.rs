@@ -39,7 +39,7 @@ const FATTER: f32 = 1.5;
 const MOST: usize = 12;
 
 /// What a drag with the Muscle tool lays on the body. None of them knows what it is on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MuscleKind {
     /// A single one.
     #[default]
@@ -320,7 +320,7 @@ impl Studio {
             let at = camera.locate(p);
             // Those on the far side are not what the box is drawn around.
             let ray = (p - camera.eye()).normalize_or_zero();
-            let hit = self.flesh.raycast(camera.eye(), ray);
+            let hit = self.seen().raycast(camera.eye(), ray);
             let far = camera.eye().distance(p);
             (0..2).all(|i| at[i] >= a[i].min(b[i]) && at[i] <= a[i].max(b[i]))
                 && hit.is_none_or(|hit| camera.eye().distance(hit) > far - 0.1 * far)

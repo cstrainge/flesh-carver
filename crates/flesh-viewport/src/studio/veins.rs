@@ -190,17 +190,15 @@ impl Studio {
 
     fn regrow(&mut self) -> bool {
         let limbs = self.vein_limbs();
-        // They lie on what is sculpted, but not on the old ones.
         let mut strokes = self.strokes.clone();
         for stroke in &mut strokes {
             if is_vein(stroke) && is_on(stroke, limbs.as_ref()) {
                 stroke.clear();
             }
         }
-        let body = self.armature.compile().expect("the armature is valid");
         self.ready_clay();
-        let mut body = body;
-        body.set_clay(Some(self.clay.clone()));
+        // Without the clay, or they would run differently each time because of the old ones.
+        let body = self.armature.compile().expect("the armature is valid");
         let body = body.with_shortcuts();
         let middle = self.armature.middle();
         let is_side = |part: &str, at: Vec3| {
@@ -230,7 +228,9 @@ impl Studio {
         }
         // The places of the old ones are free. No other may change, because undo goes by the
         // number of strokes.
-        let mut free: Vec<usize> = (0..strokes.len()).filter(|i| strokes[*i].is_empty()).collect();
+        let mut free: Vec<usize> = (0..strokes.len())
+            .filter(|i| strokes[*i].is_empty())
+            .collect();
         free.reverse();
         for mut stroke in grown {
             let twins = self.twin_scars(&stroke);
@@ -284,7 +284,11 @@ impl Studio {
         let look = self.veins.look;
         // As thick as one that a few others have joined.
         let width = 1.5 * look.width * self.size;
-        self.sculpt_with(Scar::sculpting(Brush::Vein, width, look.height), camera, ray)
+        self.sculpt_with(
+            Scar::sculpting(Brush::Vein, width, look.height),
+            camera,
+            ray,
+        )
     }
 
     /// Bends the veins around a place on the mold of some clay to another one. All that are
@@ -300,10 +304,14 @@ impl Studio {
         for stroke in strokes.iter_mut().filter(|stroke| is_vein(stroke)) {
             let away = |scars: &[Scar]| {
                 let points = scars.iter().flat_map(|scar| clay.course(scar));
-                points.map(|q| q.distance(from)).fold(f32::INFINITY, f32::min)
+                points
+                    .map(|q| q.distance(from))
+                    .fold(f32::INFINITY, f32::min)
             };
             let halves = self.halves(stroke);
-            let nearest = halves.into_iter().map(|half| (away(&stroke[half.clone()]), half));
+            let nearest = halves
+                .into_iter()
+                .map(|half| (away(&stroke[half.clone()]), half));
             let Some((away, half)) = nearest.min_by(|a, b| a.0.total_cmp(&b.0)) else {
                 continue;
             };
@@ -408,9 +416,248 @@ fn is_on(stroke: &[Scar], limbs: Option<&HashSet<Arc<str>>>) -> bool {
     };
     let points = stroke.iter().flat_map(Scar::points);
     let holders = points.filter_map(|anchors| {
-        let most = anchors.iter().max_by(|a, b| a.weight.total_cmp(&b.weight))?;
+        let most = anchors
+            .iter()
+            .max_by(|a, b| a.weight.total_cmp(&b.weight))?;
         Some(limbs.contains(limb_of(&most.bone)))
     });
     let (here, all) = holders.fold((0, 0), |(here, all), is| (here + usize::from(is), all + 1));
     2 * here > all
+}
+
+#[cfg(test)]
+mod tests {
+    use flesh_creature::Document;
+
+    use super::*;
+    use crate::{
+        clawed_arm,
+        studio::sculpt::tests::{beast, gap},
+    };
+
+    /// Few, thick ones, which are quick to grow and easy to hit.
+    const LOOK: Veins = Veins {
+        seed: 1,
+        count: 24,
+        width: 0.01,
+        height: 0.8,
+    };
+
+    fn veined(name: &str) -> (Studio, OrbitCamera, std::path::PathBuf) {
+        let (mut studio, camera, path) = beast(name);
+        studio.tune_veins(LOOK);
+        assert!(!studio.has_veins());
+        assert!(studio.grow_veins());
+        assert!(studio.has_veins());
+        (studio, camera, path)
+    }
+
+    fn count(studio: &Studio) -> usize {
+        studio
+            .strokes
+            .iter()
+            .filter(|stroke| is_vein(stroke))
+            .count()
+    }
+
+    /// A vein that faces the camera near its middle, and that place on it.
+    fn in_front(studio: &Studio, camera: &OrbitCamera) -> Vec<(usize, Vec3)> {
+        let all = (0..studio.strokes.len()).filter(|i| is_vein(&studio.strokes[*i]));
+        all.filter_map(|i| {
+            let line = studio.stroke_lines(Some(i)).into_iter().next()?;
+            let p = line[line.len() / 2];
+            let [x, y] = camera.locate(p);
+            let ray = camera.ray(x, y);
+            (studio.strokes_under(camera, ray).first() == Some(&i)).then_some((i, ray))
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_seed_always_grows_the_same_veins() {
+        let (mut studio, _, path) = veined("vein-seeds");
+        let first = studio.strokes.clone();
+        assert!(studio.grow_veins());
+        assert!(studio.strokes == first);
+        assert!(studio.grow_other_veins());
+        assert!(studio.strokes != first);
+        assert_eq!(studio.vein_look().seed, 2);
+        studio.tune_veins(LOOK);
+        studio.veins_release();
+        let now: Vec<_> = studio.strokes.iter().filter(|s| !s.is_empty()).collect();
+        assert!(now == first.iter().collect::<Vec<_>>());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn they_stand_out_on_both_sides_and_come_undone_in_one_step() {
+        let (mut studio, _, path) = beast("vein-undo");
+        let bare = studio.flesh().clone();
+        studio.tune_veins(LOOK);
+        assert!(studio.grow_veins());
+        let veined = studio.flesh().clone();
+        for stroke in studio.strokes.iter().filter(|stroke| is_vein(stroke)) {
+            assert_eq!(studio.halves(stroke).len(), 2);
+        }
+        let clay = veined.coat().unwrap().clay();
+        assert!(
+            clay.high() > 0.3 * LOOK.width * studio.size,
+            "{}",
+            clay.high()
+        );
+        assert!(studio.masks().iter().any(|mask| *mask.name == *Scar::VEINS));
+        studio.undo();
+        assert!(!studio.has_veins());
+        assert!(studio.masks().is_empty());
+        let off = gap(studio.flesh(), &bare);
+        assert!(off < 1e-4, "{off}");
+        studio.redo();
+        assert!(studio.has_veins());
+        assert!(gap(studio.flesh(), &veined) < 1e-4);
+        // The file has them too.
+        studio.save().unwrap();
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert_eq!(count(&again), count(&studio));
+        assert!(gap(again.flesh(), &veined) < 1e-3);
+        // They are strokes like others, and go in one step as well.
+        assert!(studio.clear_veins());
+        assert!(!studio.clear_veins());
+        let off = gap(studio.flesh(), &bare);
+        assert!(off < 1e-4, "{off}");
+        studio.undo();
+        assert!(gap(studio.flesh(), &veined) < 1e-4);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn sliders_change_those_that_are_there() {
+        let (mut studio, _, path) = veined("vein-sliders");
+        let lines = |studio: &Studio| -> usize { studio.strokes.iter().map(Vec::len).sum() };
+        let (old, pieces) = (studio.strokes.clone(), lines(&studio));
+        let high = |studio: &Studio| studio.flesh().coat().unwrap().clay().high();
+        let was = high(&studio);
+        // A drag has many steps and is one to undo.
+        for height in [0.7, 0.5, 0.4] {
+            studio.tune_veins(Veins { height, ..LOOK });
+        }
+        studio.veins_release();
+        assert_eq!(lines(&studio), pieces);
+        assert!(high(&studio) < 0.7 * was);
+        studio.undo();
+        assert!(studio.strokes == old);
+        // Down to nothing and back up.
+        studio.tune_veins(Veins {
+            height: 0.0,
+            ..LOOK
+        });
+        studio.tune_veins(Veins {
+            height: -0.8,
+            ..LOOK
+        });
+        studio.veins_release();
+        assert!(studio.flesh().coat().unwrap().clay().depth() > 0.0);
+        assert!(high(&studio) < 0.1 * was);
+        // More of them.
+        let few = count(&studio);
+        studio.tune_veins(Veins {
+            count: 60,
+            height: -0.8,
+            ..LOOK
+        });
+        studio.veins_release();
+        assert!(count(&studio) > few, "{} {few}", count(&studio));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_vein_is_bent_deleted_and_drawn_by_hand() {
+        let (mut studio, camera, path) = veined("vein-hand");
+        studio.show_veins(true);
+        let old = studio.strokes.clone();
+        let (index, ray) = in_front(&studio, &camera)[0];
+        assert!(studio.pick_stroke(&camera, ray));
+        assert!(studio.stroke_press(&camera, ray));
+        let hit = studio.flesh().raycast(camera.eye(), ray).unwrap();
+        let [x, y] = camera.locate(hit - Vec3::Y * 0.02 * hit.y.signum());
+        let to = camera.ray(x, y);
+        studio.stroke_drag(&camera, to);
+        studio.stroke_release();
+        assert!(studio.strokes[index] != old[index]);
+        let line = studio.stroke_lines(Some(index)).concat();
+        let there = studio.flesh().raycast(camera.eye(), to).unwrap();
+        let near = line
+            .iter()
+            .map(|p| p.distance(there))
+            .fold(f32::INFINITY, f32::min);
+        assert!(near < 0.01, "{near}");
+        // Both sides went along.
+        assert_eq!(studio.halves(&studio.strokes[index]).len(), 2);
+        studio.undo();
+        assert!(studio.strokes == old);
+
+        studio.drop_stroke();
+        assert!(studio.pick_stroke(&camera, ray));
+        let many = count(&studio);
+        assert!(studio.stroke_delete());
+        assert!(count(&studio) < many);
+        assert!(studio.strokes[index].is_empty());
+        studio.undo();
+        assert!(studio.strokes == old);
+
+        let [a, b] = [Vec3::ZERO, Vec3::X * 0.08].map(|p| camera.locate(p));
+        assert!(studio.vein_press(&camera, camera.ray(a[0], a[1])));
+        for i in 1..=20 {
+            let t = i as f32 / 20.0;
+            let ray = camera.ray(a[0] + (b[0] - a[0]) * t, a[1]);
+            studio.sculpt_drag(camera.eye(), ray);
+        }
+        studio.sculpt_release();
+        assert_eq!(count(&studio), many + 1);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn they_grow_on_one_limb_and_never_on_claws() {
+        let mut studio = Studio::new(clawed_arm());
+        studio.veins.look.count = 60;
+        assert!(studio.grow_veins());
+        let on = |studio: &Studio, i: usize| -> Vec<String> {
+            let points = studio.strokes[i].iter().flat_map(Scar::points);
+            let most = points
+                .filter_map(|anchors| anchors.iter().max_by(|a, b| a.weight.total_cmp(&b.weight)));
+            most.map(|anchor| anchor.bone.to_string()).collect()
+        };
+        for i in 0..studio.strokes.len() {
+            for bone in on(&studio, i) {
+                assert!(!bone.contains("claw"), "{bone}");
+            }
+        }
+        let all = count(&studio);
+        // Those on the finger make way for others, and the rest stay.
+        let part = studio
+            .flesh()
+            .parts()
+            .iter()
+            .find(|part| part.name.contains("index"));
+        let limb: Arc<str> = limb_of(&part.expect("it has one").name).into();
+        studio.veins.limb = Some(limb);
+        let limbs = studio.vein_limbs().unwrap();
+        let elsewhere = |studio: &Studio| -> Vec<Vec<Scar>> {
+            let strokes = studio.strokes.iter().filter(|s| !s.is_empty());
+            strokes
+                .filter(|s| !is_on(s, Some(&limbs)))
+                .cloned()
+                .collect()
+        };
+        let old = elsewhere(&studio);
+        assert!(!old.is_empty() && old.len() < all);
+        assert!(studio.grow_other_veins());
+        for stroke in old {
+            assert!(studio.strokes.contains(&stroke));
+        }
+        assert!(studio.clear_veins());
+        assert!(!studio.has_veins());
+        studio.vein_everywhere();
+        assert!(studio.has_veins());
+    }
 }

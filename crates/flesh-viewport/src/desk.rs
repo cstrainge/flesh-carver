@@ -242,6 +242,10 @@ pub struct Desk<'a> {
     pub shaping: Option<Option<OwnSlider>>,
     /// The slider that gets another name.
     pub naming: Option<&'a str>,
+    /// How many moments are marked, while what the hand does is being recorded.
+    pub records: Option<usize>,
+    /// The mark that wants a word about why, in one line. The answer is [`Action::SayWhy`].
+    pub asks_why: Option<usize>,
     /// Tells the form for that apart from earlier ones, which are done.
     pub form: usize,
     pub notices: &'a [String],
@@ -285,6 +289,10 @@ pub struct Desk<'a> {
     pub bend_follows: Option<bool>,
     /// Whether the selected joints are one solid piece. `None` if there are not several.
     pub is_group_locked: Option<bool>,
+    /// How many limbs show while the rest is hidden, or `None` if all of it shows.
+    pub isolated: Option<usize>,
+    /// Whether something is selected that can show alone.
+    pub can_isolate: bool,
     /// Whether the ends of the two selected limbs are tied together. `None` if there are not
     /// two that could be.
     pub is_tied: Option<bool>,
@@ -331,8 +339,9 @@ pub enum Saved<'a> {
     Failed(&'a str),
 }
 
-/// What the artist asked for.
-#[derive(Clone, Debug, PartialEq)]
+/// What the artist asked for. Recordings have these in them, so whatever is in one has to be
+/// readable by serde, and must not say where a file is. See [`trip`](crate::trip).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     /// Whether to change old strokes instead of making new ones.
     PickStrokes(bool),
@@ -393,6 +402,10 @@ pub enum Action {
     TurnMuscles,
     /// Swaps where the selected muscles start and where they end.
     FlipMuscles,
+    /// Hides everything that is not selected.
+    Isolate,
+    /// Shows all of the creature again.
+    ShowAll,
     /// Makes one plate of the two that are selected.
     Join,
     /// Splits the limb of the selected joint in two from there on.
@@ -529,10 +542,16 @@ pub enum Action {
     NameSlider(String),
     LabelSlider(String, String),
     KeepName,
+    /// Records what the hand does from now on, or ends that. See [`trip`](crate::trip).
+    Record(bool),
+    /// This moment sucks. Soon after another one, asks why.
+    Mark,
+    /// Why the last mark sucks. Nothing if it is empty.
+    SayWhy(String),
 }
 
 /// What the ball asks for. A drag tells how far it went in all.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Spin {
     Start(Axis, f32),
     By([f32; 2]),

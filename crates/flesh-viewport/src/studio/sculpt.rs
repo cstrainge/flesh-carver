@@ -8,6 +8,7 @@ use std::{
 };
 
 use flesh_kernel::{Brush, Clay, Coat, Field, Scar, Vec3};
+use rayon::prelude::*;
 
 use super::{Studio, links::Follower, surveys::fill_in};
 use crate::{Deed, OrbitCamera, larder::Shelf};
@@ -16,18 +17,19 @@ use crate::{Deed, OrbitCamera, larder::Shelf};
 pub(super) const WOUND: f32 = 5.0;
 
 /// The brushes, and how wide and how strong each of them is.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Brushes {
     pub picked: Brush,
     /// Relative to the size of the whole creature.
-    widths: [f32; 10],
-    strengths: [f32; 10],
+    widths: [f32; 11],
+    strengths: [f32; 11],
 }
 
 impl Brushes {
-    pub const ALL: [Brush; 8] = [
+    pub const ALL: [Brush; 9] = [
         Brush::Clay,
         Brush::Inflate,
+        Brush::Flat,
         Brush::Crease,
         Brush::Smooth,
         Brush::Move,
@@ -77,8 +79,10 @@ impl Default for Brushes {
         Self {
             picked: Brush::Clay,
             // Clay has to show at the first stroke.
-            widths: [0.07, 0.03, 0.06, 0.08, 0.07, 0.05, 0.12, 0.08, 0.05, 0.005],
-            strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.7, 1.0, 0.6],
+            widths: [
+                0.07, 0.03, 0.06, 0.08, 0.07, 0.05, 0.12, 0.08, 0.05, 0.005, 0.07,
+            ],
+            strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.7, 1.0, 0.6, 0.5],
         }
     }
 }
@@ -229,7 +233,7 @@ impl Studio {
     }
 
     pub(super) fn sculpt_with(&mut self, blank: Scar, camera: &OrbitCamera, ray: Vec3) -> bool {
-        let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
+        let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
         let plate = self.sculpted_plate(hit);
@@ -241,6 +245,7 @@ impl Studio {
         {
             return false;
         }
+        self.finish_plates();
         let twin = plate.as_deref().filter(|_| self.mirror);
         let twin = twin.and_then(|plate| self.armature.twin(plate));
         let mask = blank.mask().cloned();
@@ -343,13 +348,15 @@ impl Studio {
         // The clay of this stroke would lift the brush, and that would lift the clay.
         let is_clay = sculpting.blank.mask().is_none();
         self.flesh.look_back(is_clay);
-        let hit = self.flesh.raycast(origin, ray);
+        self.seen.take();
+        let hit = self.seen().raycast(origin, ray);
         let is_there = |hit: &Vec3| match &plate {
             None => !self.flesh.is_hard_at(*hit),
             plate => self.sculpted_plate(*hit) == *plate,
         };
         let hit = hit.filter(is_there);
         self.flesh.look_back(false);
+        self.seen.take();
         match (hit, touch) {
             (None, _) => self.sculpt_lift(),
             // A leap means the brush slid past an edge onto something behind it.
@@ -399,9 +406,10 @@ impl Studio {
             echo.extend(twins);
             are_as_shown &= !self.mirror || echo.len() == 2 * count;
         }
-        let ground = self.ground(mask, sculpting.plate.as_deref());
         for scar in stroke.iter_mut().chain(echoes.iter_mut().flatten()) {
-            *scar = ground.measured(scar);
+            // The other side can be on a plate of its own.
+            let plate = self.plate_of(scar);
+            *scar = self.ground(mask, plate.as_deref()).measured(scar);
         }
         let in_background = self.in_background;
         let mut is_in_one = false;
@@ -638,6 +646,7 @@ impl Studio {
             self.flesh.set_clay(None);
             work(Arc::make_mut(&mut self.clay), &self.strokes);
             self.flesh.set_clay(Some(self.clay.clone()));
+            self.seen.take();
             return;
         }
         self.flesh.set_shells(&[]);
@@ -647,6 +656,7 @@ impl Studio {
             }
         }
         self.flesh.set_shells(&self.shells);
+        self.seen.take();
     }
 
     /// Puts the clay on flesh that has just been made, after bringing it up to date with
@@ -710,7 +720,7 @@ impl Studio {
 
     /// Whether sculpting is still being brought up to date.
     pub fn is_remaking(&self) -> bool {
-        self.remake.is_some() || self.is_fade_due()
+        self.remake.is_some() || self.plates_remake.is_some() || self.is_fade_due()
     }
 
     /// Whether there is sculpting that does not show yet.
@@ -726,6 +736,11 @@ impl Studio {
             self.repose();
             return true;
         }
+        let has_plates = self.tend_plates();
+        self.tend_skin() || has_plates
+    }
+
+    fn tend_skin(&mut self) -> bool {
         let is_held = self.grab.is_some() || self.limb_grab.is_some();
         if !self.in_background || self.sculpting.is_some() || is_held {
             return false;
@@ -816,6 +831,7 @@ impl Studio {
     /// Waits until all sculpting is up to date.
     pub fn finish_clay(&mut self) {
         self.fade = None;
+        self.finish_plates();
         self.dose_strokes();
         self.remake = None;
         self.in_one.clear();
@@ -902,12 +918,73 @@ impl Studio {
         });
         let mut shells: Vec<_> = sculpted.collect();
         self.shells.clear();
-        for clay in &mut shells {
-            if !clay.holds(&self.strokes) || !clay.fits(&self.flesh) {
+        // Doing all strokes again on another shape is too slow for every step of a drag.
+        let in_background = self.in_background;
+        let is_reshaped = |clay: &Arc<Clay>| clay.holds(&self.strokes) && !clay.fits(&self.flesh);
+        shells.par_iter_mut().for_each(|clay| {
+            let is_current = clay.holds(&self.strokes) && clay.fits(&self.flesh);
+            if !is_current && !(in_background && is_reshaped(clay)) {
                 Arc::make_mut(clay).follow(&self.flesh, &self.strokes);
             }
+        });
+        let late: Vec<_> = shells
+            .iter()
+            .filter(|clay| is_reshaped(clay))
+            .cloned()
+            .collect();
+        if !late.is_empty() && self.plates_remake.is_none() {
+            let (sender, result) = mpsc::channel();
+            let (flesh, strokes) = (self.flesh.clone(), self.strokes.clone());
+            thread::spawn(move || {
+                let mut late = late;
+                late.par_iter_mut()
+                    .for_each(|clay| Arc::make_mut(clay).follow(&flesh, &strokes));
+                // Nobody may be waiting for it anymore.
+                let _ = sender.send(late);
+            });
+            self.plates_remake = Some(result);
         }
         self.shells = shells;
+    }
+
+    /// Puts clay on plates that another thread made for the shape they have now, and has the
+    /// next made if they went on changing. Returns whether anything changed.
+    fn tend_plates(&mut self) -> bool {
+        let Some(result) = &self.plates_remake else {
+            return false;
+        };
+        let made = match result.try_recv() {
+            Ok(made) => made,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => Vec::new(),
+        };
+        self.plates_remake = None;
+        if self.sculpting.is_some() {
+            return false;
+        }
+        for clay in made {
+            // While a limb is dragged on, what was right a moment ago is better than what is
+            // older still.
+            let mut shells = self.shells.iter_mut();
+            let shell = shells.find(|shell| shell.plate() == clay.plate());
+            if let Some(shell) = shell.filter(|_| clay.holds(&self.strokes)) {
+                *shell = clay;
+            }
+        }
+        self.follow_plates();
+        self.flesh.set_shells(&self.shells);
+        true
+    }
+
+    /// Waits until the clay on plates goes with their shape.
+    fn finish_plates(&mut self) {
+        if self.plates_remake.take().is_none() {
+            return;
+        }
+        let in_background = std::mem::take(&mut self.in_background);
+        self.follow_plates();
+        self.in_background = in_background;
+        self.flesh.set_shells(&self.shells);
     }
 }
 

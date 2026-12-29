@@ -7,7 +7,7 @@ use super::{Grab, Studio};
 use crate::Tool;
 
 /// What a drag with the Pose tool does to a limb.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Pull {
     /// Brings the joint to the pointer.
     #[default]

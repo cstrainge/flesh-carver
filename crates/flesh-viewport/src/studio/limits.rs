@@ -67,7 +67,7 @@ const STICKY: f32 = 4.0 / 180.0 * PI;
 const STAY: f32 = 0.01;
 
 /// The ways a joint can turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Free,
     Cone,
@@ -76,7 +76,7 @@ pub enum Kind {
 }
 
 /// A mark on the dial that can be dragged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TurnGrip {
     /// Where a hinge stops when it opens, and when it closes.
     Open,
@@ -117,7 +117,7 @@ pub struct Stop {
 }
 
 /// How far a joint goes, each way that it can.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Room {
     /// How far a hinge opens and closes from rest.
     Back,
@@ -302,7 +302,7 @@ impl Studio {
 
     fn is_locked(&self, handle: usize) -> bool {
         let joint = self.handles[handle].joint;
-        self.armature.is_locked(joint) && self.armature.turns(joint)
+        self.armature.is_locked(joint) && self.armature.turns(joint) && self.shows_joint(joint)
     }
 
     /// Where to show locks on the image, and whether one stands out: those of the joints that
@@ -780,7 +780,7 @@ impl Studio {
     fn joints_to_lock(&self) -> Vec<JointId> {
         let joints = self.group.iter().filter_map(|part| match part {
             Part::Joint(name) => self.armature.find(name),
-            Part::Plate(_) => None,
+            Part::Plate(_) | Part::Limb(_) => None,
         });
         let joints: Vec<_> = joints.collect();
         let mut between = self.armature.joints_between(&joints);
@@ -1545,13 +1545,17 @@ mod tests {
         assert!(place(&studio, "body.2").distance(before[1]) < 1e-5);
         studio.undo();
 
-        // Stretch: all of it moves by as much.
+        // Stretch reshapes it. Only what is pulled moves, and it is still one piece.
         let up = Vec3::new(0.0, 0.1, 0.0);
         pull(&mut studio, &camera, "arm_left.1", up, Tool::Stretch);
         let after = at(&studio);
         assert!(after[3].distance(before[3] + up) < 2e-3, "{}", after[3]);
-        assert!(same(shape(after), shape(before)));
-        assert!(place(&studio, "body.0").length() < 1e-5);
+        // Its twin does the same, once.
+        assert!(after[4].distance(before[4] + up) < 2e-3, "{}", after[4]);
+        for i in [0, 1, 2] {
+            assert!(after[i].distance(before[i]) < 1e-3, "{}", names[i]);
+        }
+        assert_eq!(studio.locks().len(), 3);
         studio.undo();
 
         assert!(studio.lock_group(false));

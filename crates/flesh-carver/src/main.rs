@@ -286,7 +286,9 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
     }
     if let Some(seed) = options.veins {
         let look = creature.studio.vein_look();
-        creature.studio.tune_veins(flesh_viewport::Veins { seed, ..look });
+        creature
+            .studio
+            .tune_veins(flesh_viewport::Veins { seed, ..look });
         creature.studio.grow_veins();
         creature.studio.finish_clay();
     }
