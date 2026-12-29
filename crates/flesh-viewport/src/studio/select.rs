@@ -821,7 +821,7 @@ mod tests {
             let (sin, cos) = (i as f32 * 0.063).sin_cos();
             [0.06 * cos, 0.05 * sin]
         };
-        assert!(studio.plate_press(&camera, at(0)));
+        assert!(studio.plate_draw(&camera, at(0)));
         (1..100).for_each(|i| studio.plate_drag(&camera, at(i)));
         studio.plate_release();
         let middle = studio.gizmo(&camera).unwrap().middle;

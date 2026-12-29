@@ -838,7 +838,7 @@ pub(super) mod tests {
             let x = 0.03 + i as f32 * 0.0015;
             camera.locate(Vec3::new(x, y - 0.2 * x, 0.12))
         };
-        assert!(studio.plate_press(camera, place(0)));
+        assert!(studio.plate_draw(camera, place(0)));
         (1..50).for_each(|i| studio.plate_drag(camera, place(i)));
         studio.plate_release();
     }
@@ -891,7 +891,7 @@ pub(super) mod tests {
 
         // One pull of a string from a heart across the right side does all four.
         let heart = studio.beats()[0].at;
-        assert!(studio.string_press(&camera, heart, REACH));
+        assert!(studio.string_pull(&camera, heart, REACH));
         for name in ["rod1_left", "rod2_left"] {
             studio.string_drag(&camera, on_it(&studio, name));
         }
@@ -1045,7 +1045,7 @@ pub(super) mod tests {
             let (sin, cos) = (i as f32 * 0.063).sin_cos();
             camera.locate(Vec3::new(0.05 + 0.02 * cos, 0.03 * sin - 0.07, 0.11))
         };
-        assert!(studio.plate_press(&camera, place(0)));
+        assert!(studio.plate_draw(&camera, place(0)));
         (1..100).for_each(|i| studio.plate_drag(&camera, place(i)));
         studio.plate_release();
         assert_plates_even(&studio);
@@ -1094,7 +1094,7 @@ pub(super) mod tests {
         let blade =
             |studio: &Studio| camera.locate(studio.flesh().plate("plate1_left").unwrap().origin);
         let elbow = camera.locate(at(&studio, "limb_left.1"));
-        assert!(studio.string_press(&camera, elbow, REACH));
+        assert!(studio.string_pull(&camera, elbow, REACH));
         studio.string_drag(&camera, blade(&studio));
         let end = blade(&studio);
         studio.string_release(&camera, end, REACH);

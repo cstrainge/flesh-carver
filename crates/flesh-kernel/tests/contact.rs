@@ -190,7 +190,11 @@ fn groups_agree_with_blending_every_part() {
         };
         let first = cut(parts.next().unwrap());
         parts.fold(first, |total, (part, span)| {
-            let ball = part.posed.start_ball(p);
+            // Where a limb roots, all of the corner fills up.
+            let ball = match part.rooting {
+                flesh_kernel::Rooting::Melts => 1e6,
+                _ => part.posed.start_ball(p),
+            };
             smooth_min(total, cut((part, span)), part.softness, ball).distance
         })
     };
