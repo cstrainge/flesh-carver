@@ -1,11 +1,11 @@
 //! Making bodies wide, flat, deep or narrow by pulling on their skin.
 
-use std::sync::Arc;
+use std::{f32::consts::TAU, sync::Arc};
 
 use flesh_creature::{Document, Shape};
 use flesh_kernel::{
-    Armature, Contour, Follow, Head, HeadSpot, JointId, Pose, PosedHead, TaperedCapsule, Tug, Vec3,
-    twin_name,
+    Armature, Contour, Follow, Head, HeadSpot, JointId, Pose, PosedHead, Quat, TaperedCapsule, Tug,
+    Vec3, twin_name,
 };
 
 use crate::{Dial, OrbitCamera, Studio};
@@ -69,6 +69,8 @@ pub(crate) struct Pinch {
     length: f32,
     /// What other limbs have under the skin of the head.
     under: Vec<Under>,
+    /// How far the end of its bone stuck out beside it.
+    bared: f32,
 }
 
 /// The skin of a limb, and where it is under that of a head.
@@ -86,6 +88,15 @@ struct Buried {
     out: Vec3,
     away: f32,
     depth: f32,
+    /// How firmly it stays there, from 0 to 1.
+    hold: f32,
+    /// How much less far out it gets for that at most.
+    most: f32,
+}
+
+/// From 0 to 1 without a kink at either end.
+fn eased(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
 }
 
 impl Under {
@@ -107,7 +118,10 @@ impl Under {
                     false => high = middle,
                 }
             }
-            less[spot.index] = self.contour.numbers()[spot.index] * (low / spot.away - 1.0);
+            // Where the head went away altogether, the neck shows instead.
+            let drop = 1.0 - low / spot.away;
+            let fits = 1.0 - eased((2.0 * drop / spot.most - 1.0).clamp(0.0, 1.0));
+            less[spot.index] = -self.contour.numbers()[spot.index] * drop * fits * spot.hold;
         }
         let is_less = less.iter().any(|less| *less < 0.0);
         is_less.then(|| self.contour.with(|i| less[i])).flatten()
@@ -134,6 +148,10 @@ const DEEP_ENOUGH: f32 = 0.05;
 /// So many rows of numbers at the end of a neck go under the skin of the head that grows from
 /// it, unless they stick out by more than this, relative to the length of the head.
 const RIM: usize = 4;
+/// Skin that is less deep than this holds on less firmly, relative to the length of the head.
+const FIRM: f32 = 0.03;
+/// A pull takes a neck in by this share at most, and the end of it by that.
+const MOST_LESS: [f32; 2] = [0.4, 0.9];
 const STICKS_OUT: f32 = 0.08;
 /// The skin of a limb is what shows if it is no further from there than this, in meters.
 const SHOWS: f32 = 0.003;
@@ -377,8 +395,13 @@ impl Studio {
                 .enumerate()
                 .filter_map(|(index, [on, at])| {
                     let mut depth = -head.distance(at).value;
+                    let firm = depth / (FIRM * head.posed.length);
+                    let mut hold = eased(firm.clamp(0.0, 1.0));
+                    let mut most = MOST_LESS[0];
                     if depth > -STICKS_OUT * head.posed.length {
                         depth += rim(index) * (inside - depth).max(0.0);
+                        hold = hold.max(rim(index));
+                        most += (MOST_LESS[1] - most) * rim(index);
                     }
                     let away = at.distance(on);
                     (depth > 0.0 && away > 1e-5).then(|| Buried {
@@ -387,6 +410,8 @@ impl Studio {
                         out: (at - on) / away,
                         away,
                         depth,
+                        hold,
+                        most,
                     })
                 });
             let spots: Vec<_> = spots.collect();
@@ -450,6 +475,7 @@ impl Studio {
             size: self.pinch_size,
             spot,
             under: self.under(head),
+            bared: self.bared(head, None).unwrap_or(0.0),
         })
     }
 
@@ -547,6 +573,20 @@ impl Studio {
         true
     }
 
+    /// How far the end of the bone inside a head sticks out beside it, or would with another
+    /// radius. It needs some skin over it, or that swells where they run into each other.
+    fn bared(&self, head: &PosedHead, radius: Option<f32>) -> Option<f32> {
+        let tip = self.flesh().part(&head.home)?.posed.end();
+        let joint = self.armature.find(&head.home)?;
+        let radius = radius.unwrap_or_else(|| self.armature.joint_at_rest(joint).radius);
+        let around = (0..16).map(|i| Quat::from_rotation_z(i as f32 * TAU / 16.0) * Vec3::X);
+        let out = around.map(|way| {
+            head.distance(tip + head.posed.turn * way * radius / BURIED)
+                .value
+        });
+        out.reduce(f32::max)
+    }
+
     /// Makes the end of the bone inside a head thinner, and that of its twin, where it would
     /// stick out of skin that is pushed in.
     fn cover_bone(&mut self, name: &str) {
@@ -557,9 +597,14 @@ impl Studio {
             let head = heads.iter().find(|head| *head.name == *name)?;
             let joint = self.armature.find(&head.home)?;
             let radius = self.armature.joint_at_rest(joint).radius;
-            let tip = self.flesh().part(&head.home)?.posed.end();
-            let room = (-BURIED * head.distance(tip).value).max(THINNEST);
-            (radius > room).then(|| (head.home.to_string(), room))
+            let before = self.pinch.as_ref().map_or(0.0, |pinch| pinch.bared);
+            let out = |radius: f32| self.bared(head, Some(radius)).unwrap_or(0.0);
+            if out(radius) <= before.max(0.0) + 1e-5 {
+                return None;
+            }
+            let steps = std::iter::successors(Some(radius), |radius| Some(0.9 * radius));
+            let mut fits = steps.skip_while(|radius| *radius > THINNEST && out(*radius) > 0.0);
+            Some((head.home.to_string(), fits.next()?.max(THINNEST)))
         };
         let thinner: Vec<_> = names.into_iter().flatten().filter_map(sticks_out).collect();
         let Some(document) = self.document.as_mut().filter(|_| !thinner.is_empty()) else {
@@ -982,6 +1027,9 @@ mod tests {
             assert!(rim(&studio) < 0.0, "{}", rim(&studio));
         }
         assert_eq!(lower(&studio), below, "the rest of the neck stays");
+        let (_, contour, _) = studio.skin_places("neck").unwrap();
+        let least = contour.numbers().iter().copied().fold(1.0, f32::min);
+        assert!(least > 0.2, "nothing is crushed: {least}");
         for _ in 0..3 {
             studio.undo();
         }

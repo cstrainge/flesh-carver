@@ -91,7 +91,6 @@ impl Studio {
 
     /// The skin of a limb, and for each of its numbers the place on the bone and the one on
     /// the skin.
-    #[expect(clippy::type_complexity)]
     pub(crate) fn skin_places(&self, name: &str) -> Option<(String, Arc<Contour>, Vec<[Vec3; 2]>)> {
         let limb = self.limb_of(&format!("{name}.1"))?;
         let contour = limb.contour.clone()?;

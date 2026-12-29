@@ -1299,7 +1299,7 @@ impl Armature {
         let place = |body: &Self| {
             let field = body.compile().ok()?;
             let head = field.heads().iter().find(|own| *own.name == *head);
-            head.map(|head| head.rest.clone())
+            head.map(|head| head.rest)
         };
         let (Some(there), Some(here)) = (place(before), place(self)) else {
             return Vec::new();
