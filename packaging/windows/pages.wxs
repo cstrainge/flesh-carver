@@ -80,7 +80,7 @@
         <Control Id="Close" Type="PushButton" X="196" Y="241" Width="66" Height="18" Cancel="yes" Text="Close">
           <Publish Event="EndDialog" Value="Return" />
         </Control>
-        <Control Id="Installed" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Hidden="yes" ShowCondition="NOT REMOVE" Text="{\Lead}It's in. You find it in the Start menu, and a double-click on a .flesh file opens it too." />
+        <Control Id="Installed" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Hidden="yes" ShowCondition="NOT REMOVE" Text="{\Lead}It's in. You'll find it in the Start menu, and a double-click on a .flesh file opens it too." />
         <Control Id="Removed" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Hidden="yes" ShowCondition="REMOVE" Text="{\Lead}It's gone. Your creatures are still where you saved them." />
       </Dialog>
 

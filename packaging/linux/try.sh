@@ -15,7 +15,18 @@ apt-get install -y -qq --no-install-recommends ./target/downloads/Flesh-Carver-L
 ! ldd /opt/flesh-carver/flesh-carver | grep 'not found'
 flesh-carver check "$creature"
 [ -f /opt/flesh-carver/LIBRARIES.txt ]
-apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers xvfb xdotool imagemagick procps \
+. /etc/os-release
+newer=
+if [ "$VERSION_CODENAME" = bookworm ]; then
+    # The driver without a card that Debian 12 came with chokes on our shaders: it was still at it
+    # after ten minutes. Real cards have other drivers. This one is Debian's own newer one.
+    echo "deb http://deb.debian.org/debian bookworm-backports main" > /etc/apt/sources.list.d/backports.list
+    apt-get update -qq
+    newer="-t bookworm-backports"
+fi
+# shellcheck disable=SC2086
+apt-get install -y -qq --no-install-recommends $newer mesa-vulkan-drivers > /dev/null
+apt-get install -y -qq --no-install-recommends xvfb xdotool imagemagick procps \
     libglib2.0-bin shared-mime-info desktop-file-utils > /dev/null
 desktop-file-validate /usr/share/applications/flesh-carver.desktop
 cp "$creature" /tmp/arm.flesh
@@ -30,7 +41,7 @@ gio open /tmp/arm.flesh &
 # A window alone says little, so this waits until there is something in it.
 picture=$pictures/linux-$(echo "$1" | tr : -).png
 colors=0
-for try in $(seq 150); do
+for try in $(seq 30); do
     sleep 4
     import -window root "$picture"
     colors=$(identify -format %k "$picture")

@@ -21,6 +21,9 @@ They are at the bottom of the run's page for five days.
 
 Its computers have no real graphics card. So a run shows that a download installs, opens a
 creature, stays open and uninstalls, but not that it draws fast or gets along with a certain card.
+On the Mac with an Intel chip it only shows that the window opens, because no picture can be taken
+there. Ubuntu 22.04 installs the `.deb` too, but its driver without a card can't draw a creature,
+so nobody knows whether it works there with a real one.
 Try it by hand before the first release, above all on a Mac.
 
 ## Signing
