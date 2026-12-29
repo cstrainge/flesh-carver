@@ -1979,6 +1979,7 @@ dependencies = [
 name = "flesh-desk"
 version = "0.0.0"
 dependencies = [
+ "async-channel",
  "block2 0.6.2",
  "flesh-creature",
  "flesh-viewport",
@@ -1994,6 +1995,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "raw-window-handle",
  "tempfile",
+ "url",
  "wgpu 30.0.2",
  "windows 0.62.2",
 ]
