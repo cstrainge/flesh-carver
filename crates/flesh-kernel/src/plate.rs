@@ -113,6 +113,9 @@ pub struct Plate {
     /// How much deeper it sinks when that joint is bent as far as a knee goes, in
     /// thicknesses. Below 0 it comes out.
     pub sink: f32,
+    /// Its color as a screen shows it, and how much it shines, from 0 to 1.
+    pub color: Vec3,
+    pub shine: f32,
 }
 
 /// The end of a stroke meets its start when it comes this close, relative to its length.
@@ -249,6 +252,8 @@ impl Plate {
             loose: 0.0,
             ride: None,
             sink: 0.0,
+            color: Form::BONE,
+            shine: 0.0,
         })
     }
 
@@ -282,12 +287,14 @@ impl Plate {
             loose,
             ride,
             sink,
+            color,
+            shine,
         } = self;
         digest.put((name, home, sharp, holes, is_rod, stretches));
         digest.numbers([*along, *dome, *thickness, *depth, *raw, *swell, *loose]);
         digest.put(ride.is_some());
-        digest.numbers([ride.unwrap_or_default(), *sink]);
-        digest.point(*lift).put(outline.len());
+        digest.numbers([ride.unwrap_or_default(), *sink, *shine]);
+        digest.point(*color).point(*lift).put(outline.len());
         for corner in outline {
             digest.point(*corner);
         }
@@ -500,11 +507,11 @@ impl Plate {
             home,
             ridden: Vec3::ZERO,
             is_limb: false,
-            color: Form::BONE,
+            color: self.color,
             tip_color: Form::DARK,
             fade: 0.0,
             mottle: 0.0,
-            shine: 0.0,
+            shine: self.shine,
             radii: Vec::new(),
             narrow: 1.0,
             hollow: 1.0,
@@ -814,7 +821,7 @@ pub struct PosedPlate {
     /// Whether it is a solid piece of a limb, by the name of its first joint, and not a
     /// plate that was drawn.
     pub is_limb: bool,
-    /// See [`Form`]. Drawn plates are all of bone.
+    /// See [`Form`].
     pub color: Vec3,
     pub shine: f32,
     pub tip_color: Vec3,

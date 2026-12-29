@@ -38,7 +38,7 @@ pub(super) struct Mark {
 }
 
 /// All that can change while a slider is made.
-pub(super) struct Whole {
+pub(crate) struct Whole {
     body: Body,
     pose: Pose,
     moves: Arc<[Move]>,

@@ -44,6 +44,7 @@ mod files;
 mod finding;
 mod keys;
 mod opening;
+mod plugs;
 mod pointing;
 mod portraits;
 mod prefer;
@@ -242,6 +243,7 @@ pub fn start_in(
     notices.extend(prefs.trouble());
     let camera = between_panels(camera);
     let mut app = App {
+        plugins: plugs::Plugins::default(),
         has_own_place: false,
         errands: Vec::new(),
         wants_drawing: Cell::new(true),
@@ -430,6 +432,8 @@ enum Drag {
     /// Muscles that are being laid, moved, turned or sized.
     Muscles,
     Fat,
+    /// Whatever a plugin's tool does.
+    Plug,
     /// Guts.
     Sac,
     /// A click that picks the limb for veins to grow on.
@@ -488,6 +492,7 @@ struct Aim {
 }
 
 /// Something that can be taken off the creature.
+#[derive(Clone)]
 enum Target {
     String(Arc<str>),
     /// The one under the cursor.
@@ -566,6 +571,7 @@ pub enum Tunes {
 }
 
 pub struct App {
+    plugins: plugs::Plugins,
     /// Whether the Sculpt tool changes strokes that are there instead of making new ones.
     picks_strokes: bool,
     /// The stroke that a click would pick.
@@ -794,6 +800,7 @@ impl App {
     /// Whether the creature is in the middle of a movement.
     fn is_busy(&self) -> bool {
         self.drag.is_some()
+            || self.is_plugin_at_work()
             || self.tuning.is_some()
             || self.playing.is_some()
             || self.swung.is_some()
@@ -877,6 +884,7 @@ impl App {
         self.changed |= self.studio.tend_weight();
         self.glide(now);
         self.swing(now);
+        self.tend_plugs();
         self.changed |= self.studio.change_hide();
         self.changed |= self.studio.tend_hair();
         self.changed |= self.studio.tend_clay();
