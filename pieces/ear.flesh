@@ -1,0 +1,29 @@
+// A pointed ear: a thin bone up the back to bend it with, and a web on each side
+// that curls to the front. The outer one is fuller than the inner one.
+creature ear {
+  anatomy {
+    // Stands for what the ear grows out of.
+    bone body {
+      points = [(0, 0, -0.1), (0, 0, 0)]
+      radius = 0.03
+    }
+    bone ear {
+      parent = body.points[1]
+      points = [(0, 0, 0), (0, 0, 0.048), (0, -0.005, 0.092)]
+      radius = [0.011, 0.004, 0.0005]
+      front  = (0, -1, 0)
+    }
+    tarp inner_edge {
+      from      = [ear.points[0.06], ear.points[0.35], ear.points[0.7], ear.points[1.05], ear.points[1.35], ear.points[1.6], ear.points[1.8], ear.points[1.95]]
+      edge      = [(-0.013, -0.004, 0.0117), (-0.018, -0.001, 0.0162), (-0.021, 0.001, 0.0189), (-0.02, 0.004, 0.018), (-0.0155, 0.008, 0.01395), (-0.0105, 0.013, 0.00945), (-0.0055, 0.0185, 0.00495), (-0.0005, 0.024, 0.00045)]
+      thickness = 0.0045
+      hollow    = 0
+    }
+    tarp outer_edge {
+      from      = [ear.points[0.06], ear.points[0.35], ear.points[0.7], ear.points[1.05], ear.points[1.35], ear.points[1.6], ear.points[1.8], ear.points[1.95]]
+      edge      = [(0.017, -0.004, 0.00935), (0.03, -0.001, 0.0165), (0.036, 0.001, 0.0198), (0.034, 0.004, 0.0187), (0.026, 0.008, 0.0143), (0.0165, 0.013, 0.009075), (0.008, 0.0185, 0.0044), (0.0005, 0.024, 0.000275)]
+      thickness = 0.0045
+      hollow    = 0
+    }
+  }
+}

@@ -692,4 +692,113 @@ mod tests {
         }
         std::fs::remove_dir_all(folder).unwrap();
     }
+
+    /// A chest with three ribs on each side.
+    fn chest() -> String {
+        let mut text = String::from(
+            "creature chest { anatomy {
+                layer fat { tight = 1 }
+                bone torso {
+                    points = [(0, 0, 0), (0, 0.2, 0), (0, 0.5, 0)]
+                    radius = 0.14
+                    core = 0.15
+                }\n",
+        );
+        for (side, name) in [(1.0, "left"), (-1.0, "right")] {
+            for i in 0..3 {
+                let place = |k: i32| {
+                    let around = (172.0 - 24.0 * k as f32).to_radians();
+                    let x = side * 0.14 * around.sin();
+                    let y = 0.08 * i as f32 - 0.012 * k as f32;
+                    format!("({x:.4}, {y:.4}, {:.4})", 0.14 * around.cos())
+                };
+                let places: Vec<_> = (0..7).map(place).collect();
+                text += &format!(
+                    "bone rib{i}_{name} {{
+                        parent = torso.points[1]
+                        points = [{}]
+                        radius = 0.02
+                        core = 0.7
+                        secondary = true
+                    }}\n",
+                    places.join(", ")
+                );
+            }
+        }
+        text + "} }\n"
+    }
+
+    #[test]
+    fn one_rib_is_carved_and_all_get_it() {
+        let folder = std::env::temp_dir().join(format!("flesh_ribs_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("chest.flesh");
+        std::fs::write(&path, chest()).unwrap();
+        let mut studio = Studio::open(flesh_creature::Document::open(&path).unwrap()).unwrap();
+        studio.set_depth(crate::Anatomy::Bones);
+        // Nothing runs from a rib through the inside of the chest.
+        let bones = studio.flesh().parts().iter();
+        let ribs = bones.filter(|part| part.name.starts_with("rib")).count();
+        assert_eq!(ribs, 6 * 6);
+
+        let first = studio.armature.find("rib1_left.0").unwrap();
+        let alike = studio.limbs_like(first);
+        assert_eq!(alike.len(), 6);
+        studio.link(&alike);
+        // On the side of the chest, seen from there.
+        let middle = |studio: &Studio, rib: &str| {
+            let at = |i: i32| {
+                let joint = studio.armature.find(&format!("{rib}.{i}")).unwrap();
+                studio.armature.joint_at_rest(joint).position
+            };
+            at(3).midpoint(at(4))
+        };
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        (camera.yaw, camera.pitch) = (std::f32::consts::FRAC_PI_2, 0.0);
+        if middle(&studio, "rib1_left").dot(camera.eye()) < 0.0 {
+            camera.yaw = -camera.yaw;
+        }
+        let heights = |studio: &Studio| -> Vec<f32> {
+            let of = |rib: &str| {
+                let at = middle(studio, rib);
+                let out = Vec3::new(at.x, 0.0, at.z).normalize();
+                let hit = studio.flesh().raycast(at + 0.2 * out, -out).unwrap();
+                (hit - at).dot(out)
+            };
+            [
+                "rib0_left",
+                "rib1_left",
+                "rib2_left",
+                "rib0_right",
+                "rib1_right",
+                "rib2_right",
+            ]
+            .map(of)
+            .to_vec()
+        };
+        let bare = heights(&studio);
+        studio.brushes.picked = Brush::Inflate;
+        let on = middle(&studio, "rib1_left");
+        let to = |p: Vec3| {
+            let [x, y] = camera.locate(p);
+            camera.ray(x, y)
+        };
+        assert!(studio.sculpt_press(&camera, to(on), false, false));
+        for i in 1..=4 {
+            studio.sculpt_drag(camera.eye(), to(on + Vec3::Z * (0.003 * i as f32)));
+        }
+        studio.sculpt_release();
+        studio.finish_clay();
+        let carved = heights(&studio);
+        let grown: Vec<f32> = carved.iter().zip(&bare).map(|(a, b)| a - b).collect();
+        let most = grown[1];
+        assert!(most > 1e-3, "{grown:?}");
+        let is_like = |by: &f32| (0.7..1.4).contains(&(by / most));
+        assert!(grown.iter().all(is_like), "{grown:?}");
+        studio.undo();
+        studio.finish_clay();
+        let back = heights(&studio);
+        assert!(back.iter().zip(&bare).all(|(a, b)| (a - b).abs() < 1e-4));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

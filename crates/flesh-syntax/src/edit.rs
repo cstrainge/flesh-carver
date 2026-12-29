@@ -110,12 +110,23 @@ impl Tree {
     pub fn apply(&self, mut edits: Vec<Edit>) -> Result<Tree, EditError> {
         // The sort is stable, so insertions at one place keep their order.
         edits.sort_by_key(|e| (e.span.start, e.span.end));
+        if edits
+            .windows(2)
+            .any(|two| two[1].span.start < two[0].span.end)
+        {
+            return Err(EditError::Overlap);
+        }
+        // Dragging something about does this many times for every move of the pointer.
+        let numbers: Vec<_> = edits
+            .iter()
+            .map(|e| (e.span.clone(), e.text.as_str()))
+            .collect();
+        if let Some(tree) = self.with_numbers(&numbers) {
+            return Ok(tree);
+        }
         let mut text = String::with_capacity(self.source().len());
         let mut done = 0;
         for edit in &edits {
-            if edit.span.start < done {
-                return Err(EditError::Overlap);
-            }
             text.push_str(&self.source()[done..edit.span.start]);
             text.push_str(&edit.text);
             done = edit.span.end;

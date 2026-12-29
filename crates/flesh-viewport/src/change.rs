@@ -194,7 +194,7 @@ impl Shape {
 
     fn compare_heads(&self, next: &Self, change: &mut Change) -> Option<()> {
         let (a, b) = (&self.heads, &next.heads);
-        if a.len() != b.len() || a[..HEADS_START] != b[..HEADS_START] {
+        if a.len() != b.len() || a[..HEADS_START - 1] != b[..HEADS_START - 1] {
             return None;
         }
         let [heads, eyes, first_eye, shapes] = [0, 1, 2, 3].map(|i| b[i] as usize);

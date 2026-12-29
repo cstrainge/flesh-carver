@@ -62,7 +62,7 @@ pub(crate) fn parse(source: &str) -> Parse {
     } = parser;
     errors.sort_by_key(|e| e.span.start);
     Parse {
-        tree: builder.build(source.to_owned(), tokens),
+        tree: builder.build(source.to_owned(), tokens, errors.is_empty()),
         errors,
     }
 }
