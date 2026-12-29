@@ -124,8 +124,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   on the way to leave a joint there and keep pulling.
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
   `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
-  piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, apart from
-  sculpted clay and scars, and every creature can use it.
+  piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, sculpting
+  and scars too, and every creature can use it. Only paint on masks stays behind.
   Pull a claw out of one toe, select it and click *Copy to the rest*, and every toe gets one.
   What you sculpted into it goes along, and stays on when you change the claw later.
   Change it and click again, and they all follow.
