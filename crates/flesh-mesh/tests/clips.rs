@@ -110,8 +110,8 @@ fn it_looks_cocks_its_head_and_blinks_once_as_a_clip() {
     pose.bend(neck, Quat::from_rotation_z(0.5));
     pose.express("jawOpen", 0.6);
     hold(&mut scene, 20, &pose);
-    scene.blink(&armature, 30);
-    model.add_moves(&armature, None, &field, std::slice::from_ref(&scene));
+    scene.blink(&armature, None, 30);
+    model.add_moves(&armature, None, &field, std::slice::from_ref(&scene), None);
     let [clip] = &model.clips[..] else {
         panic!("there is one move");
     };
@@ -146,7 +146,7 @@ fn it_looks_cocks_its_head_and_blinks_once_as_a_clip() {
     );
 
     for frame in [0, 10, 20, 30, 40] {
-        let pose = scene.at(&armature, frame as f32).unwrap();
+        let pose = scene.at(&armature, None, frame as f32).unwrap();
         let posed = armature.compile_posed(&pose).unwrap();
         let posed = Surface::skin(&posed);
         let skin = played(&model, clip, frame);

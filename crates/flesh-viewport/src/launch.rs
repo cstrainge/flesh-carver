@@ -253,6 +253,7 @@ fn start(
             creature.studio.set_fat(fat);
         }
         let name = creature.path.as_deref().map_or("arm".into(), shelf::name);
+        let floor = creature.studio.standing_on();
         println!(
             "{}",
             export::export(
@@ -261,6 +262,7 @@ fn start(
                 creature.studio.original().as_ref(),
                 &creature.studio.resting_flesh(),
                 creature.studio.moves(),
+                Some(&floor),
                 creature.studio.strokes(),
                 creature.studio.masks(),
                 path,
