@@ -13,7 +13,10 @@ use std::{
     process::Command,
 };
 
-use crate::engines::{READY, hold, install, name};
+use crate::{
+    engines::{READY, hold, install, name},
+    export::Played,
+};
 
 /// The add-on, with where each file goes.
 const ADDON: [(&str, &str); 3] = [
@@ -166,7 +169,7 @@ impl Project {
     }
 
     /// Lets Godot have a creature whose files are all there.
-    pub fn release(&self, name: &str, moves: &[String]) -> io::Result<()> {
+    pub fn release(&self, name: &str, moves: &[Played]) -> io::Result<()> {
         let from = self.waiting(name);
         let to = self.folder.join("creatures").join(name);
         let textures = format!("{name}_textures");
@@ -193,6 +196,7 @@ impl Project {
         // The body comes last, so that it never shows textures that aren't there.
         let body = format!("{name}.glb");
         fs::rename(from.join(&body), to.join(&body))?;
+        let moves: Vec<&str> = moves.iter().map(|own| &*own.name).collect();
         let told = serde_json::json!({ "moves": moves });
         fs::write(from.join(READY), told.to_string())
     }
@@ -302,7 +306,15 @@ mod tests {
             fs::write(textures.join("skin_color.png"), body).unwrap();
             fs::write(textures.join("skin_limb.png"), body).unwrap();
             fs::write(project.file("imp"), body).unwrap();
-            project.release("imp", &["look up".into()]).unwrap();
+            project
+                .release(
+                    "imp",
+                    &[Played {
+                        name: "look up".into(),
+                        loops: false,
+                    }],
+                )
+                .unwrap();
             let there = |file: &str| fs::read_to_string(folder.join("creatures/imp").join(file));
             assert_eq!(there("imp.glb").unwrap(), body);
             assert_eq!(there("imp_textures/skin_color.png").unwrap(), body);
