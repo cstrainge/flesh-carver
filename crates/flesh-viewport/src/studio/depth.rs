@@ -239,6 +239,13 @@ mod tests {
         again.set_depth(Anatomy::Bones);
         assert!((furthest(&again, &camera, x, y) - sculpted).abs() < 1e-4);
 
+        // Another joint next to it leaves it as it is.
+        let away = |i: &usize| again.handles()[*i].position.distance(at);
+        let mut all: Vec<_> = (0..again.handles().len()).collect();
+        all.sort_by(|a, b| away(a).total_cmp(&away(b)));
+        assert!(all.into_iter().any(|joint| again.split(joint).is_some()));
+        assert!((furthest(&again, &camera, x, y) - sculpted).abs() < 4e-4);
+
         studio.undo();
         assert!((furthest(&studio, &camera, x, y) - bone).abs() < 1e-5);
         studio.set_depth(Anatomy::Clothes);
@@ -281,6 +288,23 @@ mod tests {
         let mut again = Studio::open(Document::open(&path).unwrap()).unwrap();
         again.set_depth(Anatomy::Bones);
         assert!((furthest(&again, &camera, x, y) - sculpted).abs() < 1e-4);
+
+        // A piece on another place, and taking it off again, leave that alone.
+        let strokes = again.strokes().to_vec();
+        again.set_depth(Anatomy::Clothes);
+        again.find_pieces();
+        assert!(again.set_piece("claw"));
+        let joints = again.handles().len();
+        let chest = camera.locate(again.handles()[1].position);
+        assert!(again.fan_pull(&camera, chest));
+        again.fan_drag(&camera, [chest[0] + 0.02, chest[1] + 0.4]);
+        assert!(again.fan_release() && again.handles().len() > joints);
+        assert_eq!(again.strokes(), strokes);
+        let mut all = 0..again.handles().len();
+        let claw = all.find(|i| again.handle_name(*i).contains("claw"));
+        assert!(again.delete(claw.unwrap()));
+        assert_eq!(again.handles().len(), joints);
+        assert_eq!(again.strokes(), strokes);
 
         assert!(studio.shape_bone(arm, BoneDial::Segments(1)));
         studio.drop_joint();

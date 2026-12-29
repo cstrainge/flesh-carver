@@ -956,7 +956,9 @@ impl Clay {
         if let Some(rest) = rest.filter(|rest| !fits && self.can_move_to(rest)) {
             let shift = self.shift_to(rest);
             // If it is most of it anyway, a grid that was made for the new body is better.
-            if 2 * self.moved_by(&shift) < self.strokes.len() {
+            // Tight skin is a single pull, but measuring the body for it takes far longer.
+            let is_mostly_same = 2 * shift.len() < self.cells.len();
+            if is_mostly_same || 2 * self.moved_by(&shift) < self.strokes.len() {
                 return self.replace(old, &all[new], Some(shift), stop);
             }
         }

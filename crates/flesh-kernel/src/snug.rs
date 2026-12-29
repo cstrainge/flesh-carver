@@ -147,8 +147,7 @@ impl Tight {
     /// The same over bones that have these strokes. `None` if nothing is left of it.
     pub fn over(&self, strokes: &[Vec<Scar>]) -> Option<Self> {
         let strokes = on_bones(strokes);
-        let is_held = !self.lumps.is_empty() || self.pads.iter().any(|pad| pad.kind.thick > 0.0);
-        let has_more = self.amount > 0.0 || is_held || self.strokes.is_empty();
+        let has_more = self.amount > 0.0 || self.is_held() || self.strokes.is_empty();
         (has_more || !strokes.is_empty()).then(|| Self {
             strokes,
             ..self.clone()
@@ -160,6 +159,11 @@ impl Tight {
         self.key == other.key
             && self.strokes.len() == other.strokes.len()
             && both.into_iter().all(|(a, b)| do_same(a, b))
+    }
+
+    /// Whether something soft inside pushes the skin out, however loose that is.
+    fn is_held(&self) -> bool {
+        !self.lumps.is_empty() || self.pads.iter().any(|pad| pad.kind.thick > 0.0)
     }
 
     /// Pulls the skin of this body tight.
@@ -176,8 +180,11 @@ impl Tight {
             bones.set_clay(Some(Arc::new(clay)));
         }
         let is_shaped = !self.strokes.is_empty() || body.skeleton().is_some_and(|all| all.is_thick);
-        let mut net = Net::new(&body, bones.as_ref(), is_shaped);
-        net.solve(self.amount);
+        let gives = self.amount > 0.0 || self.is_held();
+        let mut net = Net::new(&body, bones.as_ref(), is_shaped, gives);
+        if gives {
+            net.solve(self.amount);
+        }
         Snug {
             bones: bones.filter(|_| is_shaped).map(|bones| (body, bones)),
             ..net.finish()
@@ -387,7 +394,7 @@ struct Point {
 }
 
 impl Net {
-    fn new(body: &Field, bones: Option<&Field>, is_shaped: bool) -> Self {
+    fn new(body: &Field, bones: Option<&Field>, is_shaped: bool, gives: bool) -> Self {
         let mut gap = FINEST * body.rest_size();
         let mut spots = spread(body, gap);
         while spots.len() > MOST {
@@ -405,6 +412,10 @@ impl Net {
                 let middle = 2.0 * body.body_at_rest(*at);
                 // How much it bends four ways along the skin.
                 let bends = [side, ahead, side + ahead, side - ahead].map(|way| {
+                    if !gives {
+                        // It does not go anywhere, so nobody asks.
+                        return 0.0;
+                    }
                     let way = way.normalize() * step;
                     let ends = body.body_at_rest(*at + way) + body.body_at_rest(*at - way);
                     (ends - middle) / (step * step)
@@ -417,7 +428,10 @@ impl Net {
                     out,
                     radius,
                     bend: bend.clamp(-most, most),
-                    room: inside.room(*at, out, radius),
+                    room: match gives {
+                        true => inside.room(*at, out, radius),
+                        false => 0.0,
+                    },
                     lift: match is_shaped {
                         true => inside.lift(*at, radius),
                         false => 0.0,
@@ -484,6 +498,9 @@ impl Net {
             gap,
             spots,
         };
+        if !gives {
+            return net;
+        }
         // Where limbs melt together, the bend is a little ragged.
         for _ in 0..RAGGED {
             let bends = net.averaged(|point| point.bend);
