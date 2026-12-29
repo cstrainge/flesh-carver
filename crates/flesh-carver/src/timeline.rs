@@ -191,6 +191,11 @@ fn line(ui: &mut Ui, desk: &Desk<'_>, timeline: &Timeline, actions: &mut Vec<Act
         let at = pos2(x, rect.top() + 2.0);
         painter.text(at, Align2::CENTER_TOP, frame, font, DIM);
     }
+    if let Some(part) = timeline.worked_out {
+        // Fills up while loose things are being worked out.
+        let ends = [0.0, long * part].map(|frame| pos2(place(frame), rect.bottom() - 1.0));
+        painter.line_segment(ends, Stroke::new(2.0, OXBLOOD));
+    }
     let x = place(timeline.frame);
     let line = [pos2(x, rect.top()), pos2(x, rect.bottom())];
     painter.line_segment(line, Stroke::new(2.0, SUNNY));

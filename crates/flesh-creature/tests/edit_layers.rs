@@ -301,3 +301,53 @@ fn layers_that_turn_the_same_limb_leave_it_where_it_is_put() {
     }
     assert!(astray < 8, "{astray}");
 }
+
+/// Duplicating a limb reshapes others and adds parts to them at once.
+#[test]
+fn new_parts_and_a_new_shape_go_on_the_layer_together() {
+    let mut beast = beast("both");
+    let text = |beast: &Document| beast.text().split("sliders").next().unwrap().to_owned();
+    let plain = text(&beast);
+    let layer = beast.add_layer("Copy").unwrap();
+    beast.release();
+    assert!(beast.pick_layer(Some(&layer)));
+    for size in [0.09, 0.12] {
+        beast.start_over();
+        assert!(beast.also(|beast| beast.set_radius("arm.1", size)));
+        if size < 0.1 {
+            let shoot = Shoot {
+                from: "arm.2",
+                toward: None,
+                extend: false,
+                base: Vec3::new(0.8, 0.4, 0.0),
+                tip: Vec3::new(1.0, 0.4, 0.0),
+                radii: [0.03, 0.01],
+                softness: 0.0,
+                called: Called::Alone,
+            };
+            assert!(beast.also(|beast| beast.grow(&shoot)).is_some());
+        } else {
+            let claw = format!("{}.1", beast.parts_on_layer(&layer)[0]);
+            assert!(beast.also(|beast| beast.set_radius(&claw, 0.02)));
+        }
+        beast.release();
+        assert_eq!(beast.take_astray(), None);
+        let claws = beast.parts_on_layer(&layer);
+        assert_eq!(claws.len(), 1);
+        let claw = format!("{}.1", claws[0]);
+        let claw_size = if size < 0.1 { 0.01 } else { 0.02 };
+        assert!(is_near(radius(&beast, "arm.1"), size));
+        assert!(is_near(radius(&beast, &claw), claw_size));
+        assert!(!beast.text().contains(&format!("{}.radius", claws[0])));
+        hide(&mut beast, &layer, true);
+        assert!(is_near(radius(&beast, "arm.1"), 0.06));
+        assert!(beast.shown().unwrap().find(&claw).is_none());
+        hide(&mut beast, &layer, false);
+        assert!(is_near(radius(&beast, "arm.1"), size));
+    }
+    assert!(beast.delete_slider(&layer));
+    beast.release();
+    // The last brace is after the sliders, if there are any.
+    let body = |text: &str| text.trim_end_matches(['}', '\n', ' ']).to_owned();
+    assert_eq!(body(&text(&beast)), body(&plain));
+}
