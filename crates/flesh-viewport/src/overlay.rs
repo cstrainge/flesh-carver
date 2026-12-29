@@ -24,7 +24,8 @@ const CLOSE: f32 = 1e-4;
 #[derive(Default)]
 pub struct Overlay {
     bones: Vec<([Vec3; 2], bool)>,
-    joints: Vec<Vec3>,
+    /// `None` for those on a part that is hidden.
+    joints: Vec<Option<Vec3>>,
 }
 
 /// What goes into the buffer.
@@ -39,16 +40,18 @@ pub struct Tiles {
 
 impl Overlay {
     pub fn new(studio: &Studio) -> Self {
-        let parts = studio.flesh().parts().iter().filter(|part| !part.is_muscle);
+        let parts = studio.seen().parts().iter().filter(|part| !part.is_muscle);
         let bone = |part: &flesh_kernel::Part| {
             let bone = &part.posed;
             let [_, axis, _] = bone.frame();
             let ends = [bone.start(), axis * bone.length()];
             (ends, part.is_secondary)
         };
+        let joints = studio.handles().iter();
+        let joints = joints.map(|h| studio.shows_joint(h.joint).then_some(h.position));
         Self {
             bones: parts.map(bone).collect(),
-            joints: studio.handles().iter().map(|h| h.position).collect(),
+            joints: joints.collect(),
         }
     }
 
@@ -85,6 +88,9 @@ impl Overlay {
         }
         let shows_joints = frame.tool.markers() != Markers::None;
         for (i, joint) in self.joints.iter().enumerate().filter(|_| shows_joints) {
+            let Some(joint) = joint else {
+                continue;
+            };
             if frame.show_bones || frame.hot_handle == Some(i) {
                 add([*joint; 2], REACHES[1], JOINT | i as u32);
             }
@@ -272,7 +278,7 @@ mod tests {
                     }
                 }
                 for (i, joint) in overlay.joints.iter().enumerate() {
-                    if shows(&frame, [*joint; 2], 12.0, at) {
+                    if shows(&frame, [joint.unwrap(); 2], 12.0, at) {
                         assert!(here.contains(&(JOINT | i as u32)), "joint {i}");
                         seen += 1;
                     }
