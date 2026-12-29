@@ -909,15 +909,21 @@ impl Clay {
     /// Whether a stroke is sculpting, not a scar, and some of it is on this clay. If this is
     /// paint, the same for strokes of the same mask.
     pub fn is_under(&self, stroke: &[Scar]) -> bool {
-        self.is_under_on(None, stroke)
+        self.is_under_where(stroke, |name| self.mold.has(name))
     }
 
-    /// The same once this clay is on another body, whose bones can have other names.
-    fn is_under_on(&self, body: Option<&Field>, stroke: &[Scar]) -> bool {
-        let is_there = |name: &str| match body.filter(|_| self.is_skin_mold()) {
-            Some(body) => body.part(name).is_some(),
-            None => self.mold.has(name),
-        };
+    /// The names of what this clay is on, or will be once it is on another body.
+    fn parts_on<'a>(&'a self, body: Option<&'a Field>) -> HashSet<&'a str> {
+        match (&*self.mold, body) {
+            (Mold::Plate(plate), _) => HashSet::from([&*plate.name]),
+            (Mold::Body(own), body) => {
+                let parts = body.unwrap_or(own).parts().iter();
+                parts.map(|part| &*part.name).collect()
+            }
+        }
+    }
+
+    fn is_under_where(&self, stroke: &[Scar], is_there: impl Fn(&str) -> bool) -> bool {
         let is_here = |scar: &Scar| {
             let anchors = scar.points().iter().flatten();
             let is_kind = match &self.mask {
@@ -934,10 +940,6 @@ impl Clay {
         stroke.iter().any(is_here)
     }
 
-    fn is_skin_mold(&self) -> bool {
-        self.mold.body().is_some()
-    }
-
     /// What belongs in this clay: this tight skin and these creases, and those of the strokes
     /// that are on it, or that will be once it is on another body.
     fn tasks<'a>(
@@ -945,14 +947,15 @@ impl Clay {
         body: Option<&Field>,
         tight: Option<&'a Tight>,
         creases: &'a [Crease],
-        strokes: &'a [Vec<Scar>],
+        strokes: impl IntoIterator<Item = &'a Vec<Scar>>,
     ) -> Vec<Task<'a>> {
         // Paint and plates have neither.
         let tight = tight.filter(|_| self.has_creases());
         let creases = creases.iter().filter(|_| self.has_creases());
-        let strokes = strokes
-            .iter()
-            .filter(|stroke| self.is_under_on(body, stroke));
+        let names = self.parts_on(body);
+        let strokes = strokes.into_iter();
+        let strokes =
+            strokes.filter(|stroke| self.is_under_where(stroke, |name| names.contains(name)));
         let creases = creases.map(Task::Crease);
         let tight = tight.into_iter().map(Task::Tight);
         tight
@@ -1133,13 +1136,22 @@ impl Clay {
         self.holds_on(None, strokes)
     }
 
+    /// The same, for a caller who knows already which strokes can be on it.
+    pub fn holds_these<'a>(&self, strokes: impl IntoIterator<Item = &'a Vec<Scar>>) -> bool {
+        self.holds_on(None, strokes)
+    }
+
     /// The same for the strokes that belong on a body, in any pose. Strokes on bones that this
     /// clay has never seen are missing then.
     pub fn holds_all_of(&self, body: &Field, strokes: &[Vec<Scar>]) -> bool {
         self.holds_on(Some(body), strokes)
     }
 
-    fn holds_on(&self, body: Option<&Field>, strokes: &[Vec<Scar>]) -> bool {
+    fn holds_on<'a>(
+        &self,
+        body: Option<&Field>,
+        strokes: impl IntoIterator<Item = &'a Vec<Scar>>,
+    ) -> bool {
         let is_stroke = |deed: &&Deed| matches!(deed, Deed::Stroke(_));
         let own: Vec<_> = self.strokes.iter().map(|(deed, _)| deed).collect();
         let own: Vec<_> = own.into_iter().filter(is_stroke).collect();

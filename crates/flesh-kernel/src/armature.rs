@@ -1053,11 +1053,20 @@ impl Armature {
     /// The first joint of the solid piece that a joint is in, if it is in one. The piece
     /// goes by its name in [`Field::plates`].
     pub fn solid_root(&self, joint: JointId) -> Option<JointId> {
+        self.solid_root_by(joint, |before| self.solid_after(before))
+    }
+
+    /// The same if it is known which joint comes after each in a solid piece.
+    fn solid_root_by(
+        &self,
+        joint: JointId,
+        after: impl Fn(usize) -> Option<usize>,
+    ) -> Option<JointId> {
         let mut first = self.is_solid(joint).then_some(joint)?;
         while self.sprout_at(first.0).is_none()
             && let Some(before) = self.parent_of(first)
             && self.is_solid(before)
-            && self.solid_after(before.0) == Some(first.0)
+            && after(before.0) == Some(first.0)
         {
             first = before;
         }
@@ -1070,6 +1079,18 @@ impl Armature {
             let limb = &self.limbs[next - 1];
             limb.parent == index && limb.sprout.is_none() && self.is_solid(JointId(*next))
         })
+    }
+
+    /// The same for all joints. Asking for one after the other takes long with hundreds.
+    fn all_solid_after(&self) -> Vec<Option<usize>> {
+        let mut after = vec![None; self.limbs.len() + 1];
+        for (next, limb) in (1..).zip(&self.limbs) {
+            let after = &mut after[limb.parent];
+            if after.is_none() && limb.sprout.is_none() && self.is_solid(JointId(next)) {
+                *after = Some(next);
+            }
+        }
+        after
     }
 
     /// The joints of the solid piece that starts with this one, in order.
@@ -1089,10 +1110,13 @@ impl Armature {
     /// The solid bones, in the pose that puts the joints in these places.
     fn solid_limbs(&self, frames: &[(Vec3, Quat)]) -> Vec<PosedPlate> {
         let joints = (1..=self.limbs.len()).map(JointId);
-        let firsts = joints.filter(|joint| self.solid_root(*joint) == Some(*joint));
+        let after = self.all_solid_after();
+        let root = |joint| self.solid_root_by(joint, |before| after[before]);
+        let firsts = joints.filter(|joint| root(*joint) == Some(*joint));
         let limbs = firsts.map(|first| {
             let limb = &self.limbs[first.0 - 1];
-            let bones = self.solid_piece(first);
+            let next = |joint: &JointId| after[joint.0].map(JointId);
+            let bones: Vec<_> = std::iter::successors(Some(first), next).collect();
             let pivot = self.pivot(first);
             let (to, turn) = frames[pivot];
             let start = self.anchor(first.0);
