@@ -1,6 +1,7 @@
 //! Lays the cut-out picture of a creature on a sheet of butcher paper, with its shadow under it.
-
-use crate::snapshot::png;
+//!
+//! The helper for Windows Explorer has this file in it too (packaging/windows/explorer), so it needs
+//! nothing but `png`. The Mac app draws the same in packaging/mac/preview/preview.m.
 
 /// Like the steak that creatures have without a picture, so that both look alike in a list.
 const PAPER: &[u8] = include_bytes!("../pictures/paper.png");
@@ -26,6 +27,10 @@ impl Sheet {
         let mut reader = png::Decoder::new(std::io::Cursor::new(png))
             .read_info()
             .ok()?;
+        // Nothing of ours is larger, and whatever else this is may not take up all memory.
+        if reader.info().width.max(reader.info().height) > 2048 {
+            return None;
+        }
         let mut bytes = vec![0; reader.output_buffer_size()?];
         let about = reader.next_frame(&mut bytes).ok()?;
         if (about.color_type, about.bit_depth) != (png::ColorType::Rgba, png::BitDepth::Eight) {
@@ -119,14 +124,13 @@ impl Sheet {
         (Self { size, pixels }, reach)
     }
 
-    fn png(&self) -> Option<Vec<u8>> {
+    fn bytes(&self) -> Vec<u8> {
         let bytes = self.pixels.iter().flat_map(|&[red, green, blue, there]| {
             let color = |v: f32| (v / there.max(1e-6)).round() as u8;
             let there_too = (there * 255.0).round() as u8;
             [color(red), color(green), color(blue), there_too]
         });
-        let bytes: Vec<u8> = bytes.collect();
-        png(self.size.map(|side| side as u32), &bytes).ok()
+        bytes.collect()
     }
 }
 
@@ -146,10 +150,11 @@ fn parts(from: usize, to: usize) -> Vec<Vec<(usize, f32)>> {
     (0..to).map(part).collect()
 }
 
-/// The PNG of a creature by itself, on paper. This takes a moment, so do it away from the
-/// window. None if there is something wrong with the picture.
-pub(crate) fn wrap(creature: &[u8]) -> Option<Vec<u8>> {
-    let mut paper = Sheet::read(PAPER)?;
+/// The creature from this PNG on paper that is at most so many pixels high: its size, and red,
+/// green, blue and alpha of each pixel. This takes a moment, so do it away from the window. None
+/// if there is something wrong with the picture.
+pub(crate) fn lay(creature: &[u8], high: u32) -> Option<([u32; 2], Vec<u8>)> {
+    let mut paper = Sheet::read(PAPER)?.fitted([f32::INFINITY, high.max(1) as f32]);
     let [wide, high] = paper.size.map(|side| side as f32);
     let creature = Sheet::read(creature)?.fitted([ROOM[0] * wide, ROOM[1] * high]);
     let [x, y] = [(0, wide), (1, high)].map(|(i, room)| (room - creature.size[i] as f32) / 2.0);
@@ -158,12 +163,18 @@ pub(crate) fn wrap(creature: &[u8]) -> Option<Vec<u8>> {
     let [right, down] = FALLS.map(|fall| fall * high - reach as f32);
     paper.cover(&shadow, [x + right, y + down]);
     paper.cover(&creature, [x, y]);
-    paper.png()
+    Some((paper.size.map(|side| side as u32), paper.bytes()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::snapshot::png;
+
+    fn wrap(creature: &[u8]) -> Option<Vec<u8>> {
+        let (size, pixels) = lay(creature, u32::MAX)?;
+        png(size, &pixels).ok()
+    }
 
     #[test]
     fn a_creature_lies_whole_on_the_paper_with_a_shadow() {

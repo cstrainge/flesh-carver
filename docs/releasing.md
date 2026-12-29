@@ -36,7 +36,7 @@ variables*, *Actions*. None of them belongs in the code.
 wants to see a release and some users first. Once they have accepted Flesh Carver:
 
 1. Make a project `flesh-carver` there with a policy `release-signing`. Its artifact configuration
-   has to sign `flesh-carver.exe` and `flesh-carver.com` inside the `.msi`, and then the `.msi`.
+   has to sign `flesh-carver.exe`, `flesh-carver.com` and `flesh-carver-explorer.dll` inside the `.msi`, and then the `.msi`.
 2. Add the secret `SIGNPATH_TOKEN` and the variable `SIGNPATH_ORGANIZATION`.
 3. Set the variable `SIGN_WINDOWS` to `true`. Every release then waits up to 50 minutes for
    somebody to approve it on SignPath's site.
@@ -65,10 +65,14 @@ icon of a `.flesh` file: `creature.ico`, `creature.icns` and `creature-*.png`.
   more fixes.
 - **Windows** also gets a tiny `flesh-carver.com`, so that commands work in a terminal while the
   program itself opens no black window.
+- **Windows** also has `flesh-carver-explorer.dll`, which gives Explorer the picture of a creature. It
+  is in `packaging/windows/explorer` and only reads what Flesh Carver has left in its cache. Once
+  signing is on, it needs a signature like the other two.
 - **Mac**: the app has two small extensions in it, for Quick Look with the file dialogs and for the
   icons in Finder. They show the picture that Flesh Carver keeps of a creature in its cache, on
   butcher paper, or the steak if there is none. They work without a signature. The Mac App Store
   would probably want them to read the cache in another way, through an app group.
-- **Linux** has everything in `/opt/flesh-carver`.
+- **Linux** has everything in `/opt/flesh-carver`. Flesh Carver itself puts the pictures of creatures
+  where file managers look for them, also without the `.deb`.
 - The tools' `extensions` folder, once there is one, goes beside the program: into `target/staged`
   on Windows, `/opt/flesh-carver` on Linux and `Contents/Resources` on a Mac.

@@ -51,20 +51,22 @@ static NSRect fit(NSSize size, NSRect room) {
     return NSMakeRect(NSMidX(room) - fits.width / 2, NSMidY(room) - fits.height / 2, fits.width, fits.height);
 }
 
+// With the numbers from crates/flesh-viewport/src/paper.rs.
 static void drawOnPaper(NSImage *creature, NSRect page) {
     [art(@"paper") drawInRect:page];
     [NSGraphicsContext saveGraphicsState];
     // In pixels, whatever the scale of what this draws on.
     CGFloat pixels = CGContextGetUserSpaceToDeviceSpaceTransform(NSGraphicsContext.currentContext.CGContext).a;
-    CGFloat width = page.size.width;
+    CGFloat width = page.size.width, high = page.size.height;
     NSShadow *shadow = [NSShadow new];
-    shadow.shadowColor = [NSColor colorWithRed:0.16 green:0.07 blue:0.03 alpha:0.6];
-    shadow.shadowOffset = NSMakeSize(0.012 * width * pixels, -0.02 * width * pixels);
-    shadow.shadowBlurRadius = 0.035 * width * pixels;
+    shadow.shadowColor = [NSColor colorWithSRGBRed:26 / 255.0 green:8 / 255.0 blue:4 / 255.0 alpha:0.6];
+    shadow.shadowOffset = NSMakeSize(0.016 * high * pixels, -0.023 * high * pixels);
+    // Twice as much as what is called soft there.
+    shadow.shadowBlurRadius = 0.028 * high * pixels;
     [shadow set];
-    // Below the bent corner.
-    NSRect room = NSMakeRect(NSMinX(page) + 0.09 * width, NSMinY(page) + 0.09 * page.size.height,
-                             0.82 * width, 0.72 * page.size.height);
+    // A little below the middle, because of the bent corner.
+    NSRect room = NSInsetRect(page, 0.095 * width, 0.15 * high);
+    room.origin.y -= 0.035 * high;
     [creature drawInRect:fit(creature.size, room)];
     [NSGraphicsContext restoreGraphicsState];
 }
