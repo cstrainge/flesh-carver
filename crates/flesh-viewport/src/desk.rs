@@ -13,7 +13,7 @@ use crate::{
     Anatomy, Axis, BoneDial, Brushes, Dial, Drawn, Face, FaceDial, FacePart, Feature, Grip, Growth,
     HairWay, HideLook, HideZone, Kind, Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull,
     Room, Stop, Tool, TurnGrip, app::Tunes, colors::Color, export::Parcel, hand::CursorIcon,
-    hand::Modifiers, prefabs::Prefab,
+    hand::Modifiers, keymap::Keymap, prefabs::Prefab, prefs::Preference,
 };
 
 /// A part of the face that a drag would open or turn, in pixels of the window.
@@ -127,6 +127,8 @@ pub struct Desk<'a> {
     /// Whether there is a spot to go back to that the artist stepped back from.
     pub can_step_in: bool,
     pub shows_ground: bool,
+    /// What the artist changed about the keys.
+    pub keymap: &'a Keymap,
     /// Whether the text at the bottom says what the tool does.
     pub shows_help: bool,
     /// Whether the whole help card of the tool shows.
@@ -222,6 +224,8 @@ pub struct Desk<'a> {
     pub has_pen: bool,
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
+    /// What the limb is called that is picked, or that the picked joint is on.
+    pub picked_name: Option<String>,
     /// Whether the joint is on a limb that could be selected as a whole.
     pub has_whole_limb: bool,
     /// Whether that is solid all along, and goes as one piece until someone wants its points.
@@ -443,7 +447,7 @@ pub enum Saved<'a> {
 }
 
 /// A move of the creature along a line of time, in frames.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Timeline {
     /// All moves of the creature.
     pub names: Vec<Arc<str>>,
@@ -624,6 +628,7 @@ pub enum Action {
     ShowGround(bool),
     ShowHelp(bool),
     OpenHelp(bool),
+    Prefer(Preference),
     /// Holds these keys for whoever works with one hand, until it is done again or another tool
     /// is taken.
     Latch(Modifiers),

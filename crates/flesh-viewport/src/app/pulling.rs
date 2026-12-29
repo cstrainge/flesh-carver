@@ -648,7 +648,10 @@ impl App {
                 self.pull();
                 // The end of a new limb is what to work on next.
                 // After a pose it is the joint that bent, to set its tone.
-                if let Some(held) = self.studio.most_bent().or(self.studio.held()) {
+                let held = self.studio.held();
+                let solid = held.filter(|_| self.tool == Tool::Pose);
+                let solid = solid.and_then(|held| self.studio.bend_of_solid(held));
+                if let Some(held) = self.studio.most_bent().or(solid).or(held) {
                     self.select(Some(held));
                 } else if !self.is_dragged && self.selected.is_none() {
                     let ray = self.ray(self.cursor);
@@ -796,7 +799,7 @@ impl App {
             Some((_, Drag::Paint)) => self.studio.release(),
             Some((_, Drag::VeinLimb)) => {
                 if self.is_dragged {
-                    let key = desk::command();
+                    let key = self.keymap.make();
                     self.say(format!("Hold {key} and drag to draw a vein here."));
                 } else {
                     let ray = self.ray(self.cursor);
@@ -860,14 +863,14 @@ impl App {
             Some((_, Drag::Box)) => self.select_box(),
             Some((_, Drag::Bare)) if self.tool == Tool::Web => {
                 if self.is_dragged {
-                    let key = desk::command();
+                    let key = self.keymap.make();
                     self.say(format!("Hold {key} to draw a line for a web here."));
                 } else {
                     self.pick_line_or_web();
                 }
             }
             Some((_, Drag::Bare)) if self.is_dragged => {
-                let key = desk::command();
+                let key = self.keymap.make();
                 self.say(match self.tool {
                     Tool::Grow => format!("Hold {key} and drag to pull a new limb out here."),
                     Tool::Plate if self.studio.draws_ribs() => {
@@ -903,7 +906,7 @@ impl App {
 
     /// How the Pieces tool puts what it holds here.
     fn how_to_add(&self) -> String {
-        let key = desk::command();
+        let key = self.keymap.make();
         match self.studio.feature() {
             Some(Feature::Eye) => format!("Hold {key} and click to open an eye here."),
             Some(Feature::Mouth) => {
@@ -928,7 +931,7 @@ impl App {
                 self.say("Held at its fullest. Drag a plate where it belongs, then press Play.");
             }
             Tied::NeedsKey => {
-                let key = desk::command();
+                let key = self.keymap.make();
                 self.say(format!(
                     "Hold {key} and drag to pull a new string from here."
                 ));

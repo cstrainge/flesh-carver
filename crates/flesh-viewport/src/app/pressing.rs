@@ -221,8 +221,14 @@ impl App {
                 } else if !self.was_making || !self.studio.grab_flesh(&self.camera, ray) {
                     return None;
                 }
+                // The end of a solid part is what gets pulled, and where it starts is what bends.
+                let stiff = handle.filter(|_| self.tool == Tool::Pose);
+                let bends = stiff.and_then(|handle| self.studio.bend_of_solid(handle));
                 self.select(handle);
                 self.touched.clone_from(&self.selected);
+                if bends.is_some() {
+                    self.select(bends);
+                }
                 self.hovered = handle;
                 self.grabbed_at = self.cursor;
                 Some(Drag::Joint)
@@ -914,13 +920,14 @@ impl App {
             let is_on_limb =
                 self.tool == Tool::Duplicate && self.studio.limb_under(&self.camera, at).is_some();
             if is_on_limb {
-                self.say(match self.studio.finished() {
+                let why = match self.studio.finished() {
                     None => "Click the limb that is done first, without Shift.",
                     Some(first) if self.studio.is_hard(first) => {
                         "Shift-click another hard part, or a limb that has one."
                     }
                     Some(_) => "This is the limb that is done. Shift-click another one.",
-                });
+                };
+                self.say(self.keymap.tell(why));
             }
             return is_on_limb;
         }
