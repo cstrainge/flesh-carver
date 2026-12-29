@@ -125,6 +125,14 @@ fn color(rest: &str) -> (Kind, usize, Option<String>) {
     }
 }
 
+/// Whether all of a text is one number, which can have a unit.
+pub(crate) fn is_number(text: &str) -> bool {
+    // One with a dot at the end could run into what is after it.
+    text.starts_with(|c: char| c.is_ascii_digit())
+        && !text.ends_with('.')
+        && matches!(number(text), (Kind::Number, length, _) if length == text.len())
+}
+
 fn number(rest: &str) -> (Kind, usize, Option<String>) {
     let digits = |s: &str| run(s, |c| c.is_ascii_digit());
     let mut len = digits(rest);

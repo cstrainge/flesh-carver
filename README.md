@@ -50,7 +50,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   A joint has arrows too, along its bone, sideways and out of its front, and the square
   makes it thicker.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
-  held. Then drag one and they all go: a row of plates, or two whole fingers.
+  held. Then drag one and they all go: a row of plates, two whole fingers, or a joint and a
+  muscle. A muscle that holds on to what moves comes along by itself.
   They get one gizmo together: an arrow moves all of them one way, up, sideways or to the
   front. The ring turns, the dot swings and the square sizes each limb and plate on its own
   place, so fingers stay on the hand. Picked joints turn around their middle.
@@ -109,7 +110,11 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   there: that makes a key. In between it moves from key to key by itself, muscles, tendons,
   loose limbs and all. Drag a key to change when it happens, or hold Alt to leave a copy
   behind. A creature can have many *Moves*, and *Loop* makes one go round and round. What is
-  pinned in two keys in a row stays put on the way, so a foot does not slip. The pose that the
+  pinned in two keys in a row stays put on the way, so a foot does not slip, and neither does
+  one that stands on the floor in the same place in both. *Weight* weighs the bone, muscle and
+  fat of the creature and shows where all of that sits. Where the feet cannot carry it, or it
+  hangs in the air, a ghost shows where the body would have to go. *Take it* puts the keys
+  there, and nothing else ever moves them. The pose that the
   creature has outside of the timeline stays as it is. Jaws, eyes and expressions have small
   keys of their own, so the head goes on turning through a wink. *Blink* shuts all eyes at the
   frame you are on and opens them again right after. The sample arm comes with one, *fist*.
@@ -635,8 +640,8 @@ a creature has no expression for is left out. Use either the shapes or the bones
 lid, because the two add up. In Unreal, turn on **Import Morph Targets**. Nanite ignores them.
 
 Every move from the timeline is a clip of its own, under its own name, with bones and shapes
-worked out for each of its 30 frames a second. Nothing has to be wired up to play one. Jiggle
-and loose limbs are not in it yet.
+worked out for each of its 30 frames a second. Nothing has to be wired up to play one. Loose
+limbs swing in it as they do on the timeline. Jiggle and loose plates are not in it yet.
 
 All skin is laid out flat for textures, with seams where they show least, and all versions
 share that layout. Next to the `.fbx` you get a folder of textures, and Blender shows the

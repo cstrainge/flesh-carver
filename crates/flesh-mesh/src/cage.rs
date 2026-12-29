@@ -10,7 +10,7 @@ use crate::{
     dense::Dense,
     finer,
     flow::{Flow, Loop, distances},
-    iron::iron,
+    iron::{iron, stretch},
     lids::{self, Lid},
     limbs::{Kind, Limbs, Tube},
     lips::{self, Lip},
@@ -323,6 +323,7 @@ fn grow(
         lips::place(surface, mesh);
         mesh.even_out();
         iron(quick, mesh, &pins);
+        stretch(quick, mesh, &pins);
     }
 
     Ok(Some(meshes))
