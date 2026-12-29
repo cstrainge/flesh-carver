@@ -41,6 +41,8 @@ mod side;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod start;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod timeline;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod view;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod window;

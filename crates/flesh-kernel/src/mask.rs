@@ -361,6 +361,17 @@ impl PosedMask<'_> {
     }
 }
 
+/// Where a layer inside a creature is, which shows in [`Cuts`].
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Within {
+    /// Below the layer that is over it, and this thick.
+    Depth(f32),
+    /// Wherever a bone is that has a shape of its own: a plate or a solid limb.
+    Bones,
+    /// Wherever a muscle is.
+    Muscles,
+}
+
 /// Where strokes that [cut](Scar::cuts) went, and how the body would be without them.
 #[derive(Clone, Debug)]
 pub struct Cuts {

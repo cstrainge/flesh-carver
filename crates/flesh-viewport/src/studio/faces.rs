@@ -259,6 +259,34 @@ impl Studio {
         heads.any(|head| head.mouth.is_some()) || !self.armature.eyes().is_empty()
     }
 
+    /// Whether there is anything to blink with.
+    pub fn has_lids(&self) -> bool {
+        self.armature.eyes().iter().any(|eye| eye.lids > 0)
+    }
+
+    /// Whether there are eyeballs to turn.
+    pub fn has_gaze(&self) -> bool {
+        self.armature.eyes().iter().any(|eye| eye.has_ball)
+    }
+
+    /// Turns all eyes to a point, as far as they go, as one step to undo.
+    pub fn look_at(&mut self, point: Vec3) {
+        let before = self.pose.clone();
+        for eye in self.flesh.eyes().iter().filter(|eye| eye.has_ball) {
+            let way = eye.turn.inverse() * (point - eye.center).normalize_or(eye.turn * Vec3::Z);
+            let front = eye.front * way.x.atan2(way.z);
+            let up = way.y.clamp(-1.0, 1.0).asin();
+            for (part, to) in [("look_front", front), ("look_up", up)] {
+                let to = to.clamp(-MOST_LOOK, MOST_LOOK);
+                self.pose.open(&format!("{}.{part}", eye.name), Some(to));
+            }
+        }
+        if self.pose.openings() != before.openings() {
+            self.note_pose(before);
+            self.repose();
+        }
+    }
+
     /// Puts jaws and eyes in `pose` on their way from rest, at 0, to `goal`, at 1. Eyes
     /// blink. If the creature does not move otherwise, `bites` opens and shuts its jaws.
     pub(super) fn play_face(

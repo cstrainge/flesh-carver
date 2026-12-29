@@ -585,6 +585,14 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             .under(Menu::Pose, 0)
             .words("reset pose rest")
             .unless(!desk.is_posed, "It is at rest"),
+        Command::new(
+            "Look at me",
+            "Turns all eyes to where you are looking from",
+            Action::LookAtMe,
+        )
+        .under(Menu::Pose, 0)
+        .words("eyes gaze stare camera aim")
+        .unless(!desk.has_gaze, "Give it an eye first"),
     ];
     if desk.can_animate {
         list.push(
@@ -621,6 +629,12 @@ fn moves(timeline: &Timeline) -> Vec<Command> {
         )
         .words("keyframe insert add pose")
         .keys([plain("i")]),
+        Command::new(
+            "Move: Blink here",
+            "Shuts all eyes at this frame and opens them again right after",
+            Action::Blink,
+        )
+        .words("eyes lids wink shut close"),
         Command::new(
             "Move: Next key",
             "Goes to the next key pose",

@@ -164,7 +164,16 @@ impl Studio {
             return None;
         };
         document.release();
-        let copies = copies_of(&self.strokes, &works, &armature);
+        let shown = self.edit_layers().into_iter();
+        let shown = shown.filter(|it| it.layer.is_some_and(|layer| !layer.is_hidden));
+        let shown: Vec<String> = shown.map(|layer| layer.name).collect();
+        let mut copies = copies_of(&self.strokes, &works, &armature, &shown);
+        for stroke in &mut copies {
+            // What comes and goes with something else already still does.
+            if stroke.iter().all(|scar| scar.slider().is_none()) {
+                self.onto_layer(stroke);
+            }
+        }
         let pose = self.pose.carried(&before.armature, &armature);
         let pose = std::mem::replace(&mut self.pose, pose);
         let change = Change::Bones(before, pose, self.strokes.clone());
@@ -179,7 +188,14 @@ impl Studio {
 
 /// All that was carved into a limb, on each of the limbs that got its work. Every copy is a
 /// stroke of its own, so that each limb can be changed alone afterwards.
-fn copies_of(strokes: &[Vec<Scar>], works: &[Work], body: &Armature) -> Vec<Vec<Scar>> {
+///
+/// Those that are there already are left out, also if they are on one of the `layers`.
+fn copies_of(
+    strokes: &[Vec<Scar>],
+    works: &[Work],
+    body: &Armature,
+    layers: &[String],
+) -> Vec<Vec<Scar>> {
     let Ok(flesh) = body.compile_posed(&Pose::default()) else {
         return Vec::new();
     };
@@ -195,6 +211,10 @@ fn copies_of(strokes: &[Vec<Scar>], works: &[Work], body: &Armature) -> Vec<Vec<
     let alikes: Vec<_> = alikes.collect();
     let had = strokes.iter().flatten();
     let had: Vec<_> = had.map(|scar| (scar, scar.places(&flesh))).collect();
+    let is_layered = |old: &Scar| {
+        old.slider()
+            .is_some_and(|s| layers.iter().any(|l| **l == **s))
+    };
     let is_same = |copy: &Scar, old: &Scar, at: &[Option<Vec3>]| {
         let near = 0.25 * copy.width();
         let is_near = |[a, b]: [Option<&Option<Vec3>>; 2]| match [a, b] {
@@ -203,7 +223,7 @@ fn copies_of(strokes: &[Vec<Scar>], works: &[Work], body: &Armature) -> Vec<Vec<
         };
         copy.brush() == old.brush()
             && copy.mask() == old.mask()
-            && copy.slider() == old.slider()
+            && (copy.slider() == old.slider() || copy.slider().is_none() && is_layered(old))
             && copy.hair().is_some() == old.hair().is_some()
             && (copy.width() - old.width()).abs() < near
             && {
@@ -244,6 +264,7 @@ fn copies_of(strokes: &[Vec<Scar>], works: &[Work], body: &Armature) -> Vec<Vec<
 
 #[cfg(test)]
 mod tests {
+    use flesh_creature::EditLayer;
     use flesh_kernel::{Brush, Coords};
 
     use super::*;
@@ -327,5 +348,33 @@ mod tests {
         line_on(&mut studio, "ring.2");
         assert!(front(&studio, "ring.2") > now[2] + 0.02);
         assert!((front(&studio, "middle.2") - now[1]).abs() < 1e-3);
+    }
+    #[test]
+    fn sculpting_goes_on_the_layer_in_hand_and_hides_with_it() {
+        let mut studio = Creature::demo().studio;
+        line_on(&mut studio, "index.2");
+        let bare = front(&studio, "ring.2");
+        let [index, ring] = ["index.0", "ring.0"].map(|joint| studio.armature.find(joint).unwrap());
+        assert!(studio.add_layer());
+        let layer = studio.layer_in_hand().unwrap().name;
+        assert_eq!(studio.duplicate(index, &[ring]), Some(1));
+        studio.finish_clay();
+        assert!(front(&studio, "ring.2") > bare + 0.1);
+
+        // It is there, whatever is in hand.
+        let count = studio.strokes.len();
+        assert_eq!(studio.duplicate(index, &[ring]), Some(1));
+        assert!(studio.pick_layer(None));
+        assert_eq!(studio.duplicate(index, &[ring]), Some(1));
+        assert_eq!(studio.strokes.len(), count);
+
+        let hidden = EditLayer {
+            is_hidden: true,
+            is_locked: false,
+        };
+        assert!(studio.set_layer(&layer, hidden));
+        studio.finish_clay();
+        assert!((front(&studio, "ring.2") - bare).abs() < 1e-3);
+        assert!(front(&studio, "index.2") > bare + 0.05);
     }
 }
