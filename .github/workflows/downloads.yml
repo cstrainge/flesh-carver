@@ -8,7 +8,7 @@ on:
   workflow_call:
   push:
     branches: [main, claude/project-thread-qtzsd1]
-    paths: ["packaging/**", "mac-app.sh", ".github/workflows/downloads.yml"]
+    paths: [".github/workflows/downloads.yml"]
 
 permissions:
   contents: read
