@@ -44,6 +44,7 @@ mod one_side;
 mod overlay;
 mod pace;
 pub mod page;
+mod paper;
 pub mod place;
 pub mod plain;
 pub mod portrait;
