@@ -94,6 +94,7 @@ fn mouths() -> Vec<(Mouth, Field)> {
         corner: 0.7,
         cheeks: 0.25,
         throat: 1.0,
+        round_corners: 0.03,
         open: 0.5,
         ..usual
     };

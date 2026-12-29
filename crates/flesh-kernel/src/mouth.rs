@@ -27,7 +27,7 @@ const SHALLOW: f32 = 0.1;
 const SPREAD: f32 = 0.35;
 /// The cheeks end at least this far in front of the hinge.
 const LEAST_CHEEK: f32 = 0.05;
-/// How round the corners are.
+/// How round the corners are, unless a mouth says so.
 const ROUND: f32 = 0.09;
 /// How far under the skin the middle of a tooth is, and how far the first is from the corner.
 const INSET: f32 = 0.022;
@@ -65,9 +65,9 @@ const NECK: f32 = std::f32::consts::PI - THROAT;
 /// The jaw opens at most this much of the way down to the throat, so that the cheeks end first.
 const GAPE: f32 = 0.7;
 /// How far past the jaws the cheek behind the corner stretches, relative to how far those are
-/// open, and how far behind the corner it does so in full.
+/// open, and how far behind the corner it does so in full, relative to how round that is.
 const DRAPE: f32 = 0.4;
-const BEHIND_CORNER: f32 = 0.12;
+const BEHIND_CORNER: f32 = 4.0 / 3.0;
 /// How much uneven teeth differ: how far they are off their places, relative to the space for
 /// each, how much longer they are, and how they lean, in radians.
 const UNEVEN: [f32; 3] = [0.35, 0.3, 0.3];
@@ -117,6 +117,8 @@ pub struct Mouth {
     /// How far down around the hinge the jaw goes, in radians below the line of the mouth. From
     /// there the skin stretches to the neck.
     pub throat: f32,
+    /// How round the corners are. Short mouths need small numbers, or the round corners meet.
+    pub round_corners: f32,
     /// How full and round the lips are, from 0 for skin on skin to 2. 1 is as usual.
     pub full: f32,
     /// The color of the gums and of all that is behind them, as light.
@@ -146,6 +148,7 @@ impl Default for Mouth {
             tongue: 0.0,
             cheeks: 0.0,
             throat: THROAT,
+            round_corners: ROUND,
             full: 1.0,
             color: Self::GUM,
             ivory: Self::IVORY,
@@ -178,6 +181,7 @@ impl Mouth {
         let throat = self.throat.clamp(0.5, THROAT);
         Self {
             throat,
+            round_corners: self.round_corners.clamp(0.005, 0.2),
             line: self.line.clamp(-Self::STEEPEST, Self::STEEPEST),
             hinge: self.hinge.clamp(Vec2::new(-0.2, -0.5), Vec2::new(0.6, 0.5)),
             corner,
@@ -248,6 +252,7 @@ impl Mouth {
             self.tongue,
             self.cheeks,
             self.throat,
+            self.round_corners,
         ];
         let lists = self.lips.iter().chain(self.longer.iter().flatten());
         numbers.iter().chain(lists).all(|number| number.is_finite())
@@ -293,7 +298,7 @@ impl Mouth {
     /// How much the skin at this distance from the hinge stretches as a cheek, from 0 in front
     /// of the corner to 1 well behind it.
     fn drapes(&self, away: f32) -> f32 {
-        let t = (self.corner - self.hinge.x - away) / BEHIND_CORNER;
+        let t = (self.corner - self.hinge.x - away) / (BEHIND_CORNER * self.round_corners);
         let t = t.clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
@@ -469,12 +474,13 @@ impl Mouth {
         let steep = self.steepness();
         let gap = (above / steep - rise).max(below / steep - floor) - LINE * self.round() / LIP;
         // The cheeks draw back between the jaws, and inside it goes on to the throat.
-        let between = round_max(above, below, ROUND).min(0.0);
+        let between = round_max(above, below, self.round_corners).min(0.0);
         let corner = self.corner - self.hinge.x - upper.x.max(lower.x) + CHEEK * between;
         let inward = INWARD * (self.cheeks / SHALLOW).min(1.0);
         let inside = level(inward * deep, self.cheeks.max(1e-6));
-        let corner = (corner - 2.0 * rise - inside) / (1.0 + CHEEK + inward);
-        round_max(gap, corner, 0.3 * ROUND).max(skin - AHEAD)
+        let slower = (1.0 + CHEEK) / (1.0 + CHEEK + inward);
+        let corner = (corner - 2.0 * rise - inside) / (1.0 + CHEEK) * slower;
+        round_max(gap, corner, 0.3 * self.round_corners * slower).max(skin - AHEAD)
     }
 
     /// How round the lips are, relative to the length of the head.

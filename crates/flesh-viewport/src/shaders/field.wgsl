@@ -1279,7 +1279,7 @@ const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
 const EYE_DARK = 0.7;
 const HEAD_START = 6u;
-const HEAD_SIZE = 62u;
+const HEAD_SIZE = 63u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
 const HEAD_CORE = vec2f(0.2, 0.8);
@@ -1525,14 +1525,13 @@ const MOUTH_TONGUE = 0.03;
 const MOUTH_CHEEK = 0.9;
 const MOUTH_INWARD = 3.0;
 const MOUTH_SHALLOW = 0.1;
-const MOUTH_ROUND = 0.09;
 const TOOTH_SIZE = 8u;
 const TOOTH_HOOK = 0.1;
 const TOOTH_STEP = 0.7;
 const MOUTH_AHEAD = 0.055;
 const MOUTH_NECK = 1.24159265;
 const MOUTH_DRAPE = 0.4;
-const MOUTH_BEHIND_CORNER = 0.12;
+const MOUTH_BEHIND_CORNER = 1.3333333;
 const DRAPE_STEPS = 16;
 
 struct Mouth {
@@ -1552,6 +1551,8 @@ struct Mouth {
     cheeks: f32,
     // How far down the jaw goes before the skin stretches to the neck.
     throat: f32,
+    // How round its corners are.
+    round: f32,
 }
 
 fn turned(v: vec2f, angle: f32) -> vec2f {
@@ -1578,7 +1579,7 @@ fn draped(below: f32, open: f32) -> f32 {
 
 // How much the skin at this distance from the hinge stretches as a cheek.
 fn mouth_drapes(mouth: Mouth, away: f32) -> f32 {
-    return smoothstep(0.0, 1.0, (mouth.corner - mouth.hinge.x - away) / MOUTH_BEHIND_CORNER);
+    return smoothstep(0.0, 1.0, (mouth.corner - mouth.hinge.x - away) / (MOUTH_BEHIND_CORNER * mouth.round));
 }
 
 // Where the skin at `q` is while the mouth is shut.
@@ -1738,12 +1739,13 @@ fn mouth_hollow(mouth: Mouth, on_upper: vec3f, on_lower: vec3f, skin: f32) -> f3
     let furrow = min(level(MOUTH_RISE * MOUTH_FURROW, MOUTH_HOLLOW), rise);
     let floor = rise + mouth.tongue * (furrow - rise) - tongue;
     let gap = max(above / mouth.steep - rise, below / mouth.steep - floor) - MOUTH_LINE * mouth.lip;
-    let between = min(round_max(above, below, MOUTH_ROUND), 0.0);
+    let between = min(round_max(above, below, mouth.round), 0.0);
     let corner = mouth.corner - mouth.hinge.x - max(upper.x, lower.x) + MOUTH_CHEEK * between;
     let inward = MOUTH_INWARD * min(mouth.cheeks / MOUTH_SHALLOW, 1.0);
     let inside = level(inward * deep, max(mouth.cheeks, 1e-6));
-    let back = (corner - 2.0 * rise - inside) / (1.0 + MOUTH_CHEEK + inward);
-    return max(round_max(gap, back, 0.3 * MOUTH_ROUND), skin - MOUTH_AHEAD);
+    let slower = (1.0 + MOUTH_CHEEK) / (1.0 + MOUTH_CHEEK + inward);
+    let back = (corner - 2.0 * rise - inside) / (1.0 + MOUTH_CHEEK) * slower;
+    return max(round_max(gap, back, 0.3 * mouth.round * slower), skin - MOUTH_AHEAD);
 }
 
 fn mouth_carve(mouth: Mouth, flesh: f32, hollow: f32) -> f32 {
@@ -1764,6 +1766,7 @@ fn mouth_of(at: u32) -> Mouth {
         head_data[at + 56u],
         head_data[at + 60u],
         head_data[at + 61u],
+        head_data[at + 62u],
     );
 }
 

@@ -450,6 +450,7 @@ fn headed(snarl: f32) -> Field {
         fangs: 1.0,
         cheeks: 0.2,
         throat: 1.1,
+        round_corners: 0.04,
         open: 0.3,
         ..Mouth::default()
     };

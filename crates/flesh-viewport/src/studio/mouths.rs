@@ -254,6 +254,7 @@ impl Studio {
             dial("Crooked", mouth.uneven, [0.0, 1.0]),
             dial("Cheeks", mouth.cheeks, [0.0, 0.4]),
             dial("Throat", mouth.throat, [0.5, 1.9]),
+            dial("Round corners", mouth.round_corners, [0.005, 0.2]),
             dial("Hinge", mouth.hinge.x, [-0.1, 0.5]),
         ]
     }
@@ -299,6 +300,7 @@ impl Studio {
             12 => mouth.uneven = value,
             13 => mouth.cheeks = value,
             14 => mouth.throat = value,
+            15 => mouth.round_corners = value,
             _ => mouth.hinge.x = value,
         }
         self.set_mouth(&head, mouth.limited());
@@ -399,7 +401,7 @@ mod tests {
         assert_eq!(text(&studio), wide);
 
         // The dials change both, as one step.
-        assert_eq!(studio.mouth_dials().len(), 16);
+        assert_eq!(studio.mouth_dials().len(), 17);
         for value in [3.0, 7.4, 12.2] {
             studio.set_mouth_dial(4, value);
         }
