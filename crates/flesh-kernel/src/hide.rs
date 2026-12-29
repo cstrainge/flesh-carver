@@ -349,6 +349,7 @@ impl Piece {
             along: self.along,
             out: self.out,
             look: self.look,
+            grows: self.coat == 0 && !self.is_sparse,
         }
     }
 }
@@ -1114,6 +1115,7 @@ impl Pelt {
                 along,
                 out,
                 look: piece.look,
+                grows: piece.coat == 0 && !piece.is_sparse && self.skin.is_some(),
             };
             Some((tile, lost))
         });
@@ -1148,10 +1150,8 @@ impl Pelt {
                 (false, None) => MOST_GROWN,
             };
             // Where that is not enough, small ones grow out from here.
-            let own = &self.pieces[*i];
-            let is_whole = own.coat == 0 && self.skin.is_some() && !own.is_sparse;
             let is_torn = grow.iter().any(|by| by.is_finite() && *by > most);
-            let is_torn = is_whole && (is_torn || near_spares);
+            let is_torn = tile.grows && (is_torn || near_spares);
             let grow = grow.map(|by| match by.is_finite() {
                 true => by.clamp(1.0, most) - 1.0,
                 false => 0.0,
@@ -1434,6 +1434,7 @@ fn mend(whole: &Field, open: &Field, tiles: &mut Vec<Tile>, mut torn: Vec<usize>
                     along,
                     out,
                     look,
+                    grows: true,
                 });
             }
             found
@@ -1900,6 +1901,8 @@ pub struct Tile {
     pub along: Vec3,
     pub out: Vec3,
     pub look: Look,
+    /// Whether small ones grow beside it where a pose lays the skin bare.
+    pub grows: bool,
 }
 
 impl Tile {
@@ -2058,18 +2061,36 @@ impl PosedPelt {
     }
 
     /// The same pieces, each where `to` takes its middle and turned the way it says.
-    pub(crate) fn moved(&self, to: impl Fn(Vec3) -> (Vec3, Quat)) -> Self {
-        let tiles = self.tiles.iter().map(|tile| {
+    /// `whole` is the body that the skin moved on, and `open` the same without mouths and eyes.
+    pub(crate) fn moved(
+        &self,
+        whole: &Field,
+        open: &Field,
+        to: impl Fn(Vec3) -> (Vec3, Quat) + Sync,
+    ) -> Self {
+        let mut torn = Vec::new();
+        let mut tiles = Vec::with_capacity(self.tiles.len());
+        for tile in &self.tiles {
             let (at, turn) = to(tile.at);
-            Tile {
+            let [wide, long] = tile.look.half;
+            let ways = [tile.across * wide, tile.along * long];
+            let is_stretched = ways.into_iter().any(|way| {
+                let [a, b] = [way, -way].map(|way| to(tile.at + way).0);
+                a.distance(b) > STRETCHED * 2.0 * way.length()
+            });
+            if tile.grows && is_stretched {
+                torn.push(tiles.len());
+            }
+            tiles.push(Tile {
                 at,
                 across: turn * tile.across,
                 along: turn * tile.along,
                 out: turn * tile.out,
-                look: tile.look,
-            }
-        });
-        Self::new(tiles.collect(), self.skin)
+                ..*tile
+            });
+        }
+        mend(whole, open, &mut tiles, torn);
+        Self::new(tiles, self.skin)
     }
 
     pub fn tiles(&self) -> &[Tile] {

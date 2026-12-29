@@ -593,3 +593,34 @@ fn a_thin_ridge_leaves_the_sides_of_a_piece_flat() {
     assert!(height(0.8, 0.0) > 1.5 * height(0.8, 0.5));
     assert!(height(0.8, 0.5) / height(0.8, 0.0) < height(0.0, 0.5) / height(0.0, 0.0));
 }
+
+#[test]
+fn a_mouth_that_is_opened_for_an_export_wears_as_much_as_in_a_pose() {
+    let joint = |z: f32, radius| Joint::new(Vec3::new(0.0, 0.0, z), radius, 0.02);
+    let mut armature = Armature::new("neck", joint(0.0, 0.05));
+    armature.grow(Armature::ROOT, "nose", joint(0.4, 0.004), Bone::default());
+    armature.add_head(Head {
+        mouth: Some(Mouth::default()),
+        ..Head::plain("face", "nose")
+    });
+    let rest = armature.compile().unwrap();
+    let pelt = Pelt::lay(&rest, &[hide(0.012)]).unwrap();
+    let mut shut = rest.clone();
+    shut.set_hide(Some(&pelt));
+    let open = shut.with_mouths_open(0.8);
+    let mut bare = open.clone();
+    bare.wear(None);
+    let points = skin(&bare);
+    let bald = |body: &Field| {
+        let tiles = body.hide().unwrap().tiles();
+        let is_bald = |p: &&Vec3| tiles.iter().all(|tile| tile.reaches(**p) > 1.6);
+        points.iter().filter(is_bald).count()
+    };
+    let mut posed = bare.clone();
+    posed.set_hide(Some(&pelt));
+    let [moved, posed] = [&open, &posed].map(bald);
+    assert!(
+        moved <= posed + points.len() / 100,
+        "{moved} instead of {posed}"
+    );
+}

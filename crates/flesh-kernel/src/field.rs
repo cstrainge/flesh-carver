@@ -494,7 +494,8 @@ impl Field {
     /// is between `least` and `most`, unless it is further open anyway.
     pub fn with_mouths_ajar(&self, least: f32, most: f32) -> Self {
         const TRIES: usize = 5;
-        let shut = self.without_openings();
+        let mut shut = self.without_openings();
+        shut.wear(None);
         let chins: Vec<Vec<Vec3>> = self.heads.iter().map(|head| shut.chin(head)).collect();
         let mut wide = vec![most; self.heads.len()];
         for k in 1..TRIES {
@@ -545,7 +546,11 @@ impl Field {
             }
         }
         if let Some(hide) = &self.hide {
-            open.hide = Some(hide.moved(|p| open.opened(self.closed(p))));
+            open.hide = None;
+            open.measure();
+            let whole = open.clone().with_shortcuts();
+            let bare = open.without_openings().with_shortcuts();
+            open.hide = Some(hide.moved(&whole, &bare, |p| open.opened(self.closed(p))));
         }
         open.measure();
         open
