@@ -1637,6 +1637,35 @@ pub mod tests {
     }
 
     #[test]
+    fn a_picked_joint_goes_along_by_the_flesh_around_it() {
+        let mut app = palm();
+        let place = |app: &App| app.studio.flesh().part("index.1").unwrap().posed.end();
+        pick_index(&mut app);
+        let bone = &app.studio.flesh().part("index.1").unwrap().posed;
+        // Neither on the joint nor on the dot in the middle that adds one.
+        let near = bone.start().lerp(bone.end(), 0.73);
+        let on = spot(&app, near);
+        app.pick_part(Some(Part::Joint("index.1".into())));
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        assert!(app.joint_under_cursor().is_none(), "beside the joint");
+        assert!(app.held_joint_under_cursor().is_some());
+        assert_eq!(app.pointer, CursorIcon::Move);
+        let (before, edits, view) = (place(&app), app.studio.edits(), app.camera.yaw);
+        let to = Point::new(on.x + 25.0, on.y + 15.0);
+        drag(&mut app, on, to);
+        assert_eq!(app.camera.yaw, view);
+        assert!(place(&app).distance(before) > 1e-3);
+        assert_eq!(app.selected.as_deref(), Some("index.1"));
+        app.act(Action::Undo);
+        assert_eq!(app.studio.edits(), edits);
+        // A click there still picks the whole finger.
+        drag(&mut app, on, on);
+        assert!(app.is_whole && app.limb_in_hand().is_some());
+        assert_eq!(app.studio.edits(), edits);
+    }
+
+    #[test]
     fn delete_takes_what_is_picked_and_not_what_is_under_the_pointer() {
         let mut app = padded_thumb();
         let name = app.studio.muscles()[0].clone();

@@ -280,6 +280,7 @@ impl App {
             if self.hovered.is_some()
                 || self.is_on_loose_part()
                 || self.held_limb_under_cursor().is_some()
+                || self.held_joint_under_cursor().is_some()
             {
                 self.pointer = CursorIcon::Move;
             }

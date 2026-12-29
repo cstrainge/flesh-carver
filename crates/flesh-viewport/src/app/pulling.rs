@@ -629,7 +629,14 @@ impl App {
                     let ray = self.ray(self.cursor);
                     self.select(self.studio.handle_under(self.camera.eye(), ray, false));
                 }
-                self.studio.drop_joint()
+                self.studio.drop_joint();
+                // A click on the flesh is for the whole limb.
+                if self.tool == Tool::Select
+                    && !self.is_dragged
+                    && self.joint_under_cursor().is_none()
+                {
+                    self.pick_flesh();
+                }
             }
             Some((_, Drag::Sac)) => {
                 self.pull_sac();
@@ -783,6 +790,13 @@ impl App {
                     && !self.studio.limb_release()
                 {
                     self.studio.select_release();
+                }
+                if self.held_joint_under_cursor().is_some()
+                    && !self.is_dragged
+                    && self.grip.is_none()
+                    && self.joint_under_cursor().is_none()
+                {
+                    self.pick_flesh();
                 }
             }
             Some((_, Drag::Limit)) => {

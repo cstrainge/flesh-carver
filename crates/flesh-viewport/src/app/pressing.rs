@@ -143,6 +143,14 @@ impl App {
                     return Some(Drag::Web);
                 }
                 // One that is picked goes along by its flesh, like any other part.
+                if let Some(joint) = self.held_joint_under_cursor() {
+                    if self.studio.limb_press(joint, &self.camera, at) {
+                        return Some(Drag::Part);
+                    }
+                    self.studio.grab(joint, &self.camera, ray, Tool::Stretch);
+                    self.hovered = Some(joint);
+                    return Some(Drag::Joint);
+                }
                 let limb = self.held_limb_under_cursor()?;
                 self.studio
                     .limb_flesh_press(limb, &self.camera, at)
@@ -809,6 +817,15 @@ impl App {
         let under = self.studio.whole_limb_at(&self.camera, at)?;
         let name = self.studio.armature().name(limb);
         matches!(under, Part::Limb(under) if *under == *name).then_some(limb)
+    }
+
+    /// The single joint that is picked, if the pointer is on the flesh around it.
+    pub(super) fn held_joint_under_cursor(&self) -> Option<usize> {
+        let is_alone = self.tool == Tool::Select && !self.is_whole;
+        let joint = self.selected().filter(|_| is_alone)?;
+        let ray = self.ray(self.cursor);
+        let under = self.studio.handle_under(self.camera.eye(), ray, false);
+        under.filter(|under| *under == joint)
     }
 
     /// Whether the pointer is on a muscle, an eye or skin between bones.
