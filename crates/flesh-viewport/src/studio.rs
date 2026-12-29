@@ -84,6 +84,7 @@ mod trim;
 mod veins;
 mod webbing;
 mod webs;
+mod weight;
 mod whole_limb;
 
 pub use drags::Pull;
@@ -116,6 +117,7 @@ use surveys::Surveys;
 pub use trim::Trimmed;
 use veins::VeinHand;
 pub use webbing::Webbed;
+pub use weight::Ghost;
 pub(crate) use whole_limb::WHOLE;
 use whole_limb::{LimbRoot, Measure};
 
@@ -369,6 +371,7 @@ pub struct Studio {
     sway: Sway,
     loose: jiggle::LooseSkin,
     takes: takes::Takes,
+    weight: weight::Weight,
     standing: standing::Standing,
     /// Every fan that was made since the creature was opened, in each shape that it had.
     fans: Vec<Made>,
@@ -531,6 +534,7 @@ impl Studio {
             sway: Sway::default(),
             loose: jiggle::LooseSkin::default(),
             takes: Default::default(),
+            weight: Default::default(),
             standing: Default::default(),
             fans: Vec::new(),
             fan_found: Cell::default(),
@@ -1983,6 +1987,7 @@ impl Studio {
     pub fn stop_playing(&mut self) {
         self.stage = None;
         self.takes.step_down();
+        self.weight.step_down();
         if self.takes.hide() {
             self.sway.stop();
         }

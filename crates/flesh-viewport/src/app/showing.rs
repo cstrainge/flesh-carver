@@ -433,6 +433,14 @@ impl App {
                 _ => Vec::new(),
             },
             hearts: beats.collect(),
+            ghost: self.weight_ghost().map(|ghost| desk::Ghost {
+                bones: ghost
+                    .bones
+                    .iter()
+                    .map(|ends| ends.each_ref().map(pixels))
+                    .collect(),
+                weight: [ghost.weight, ghost.below].each_ref().map(pixels),
+            }),
             dots,
             gizmo,
             draws_ribs: self.studio.draws_ribs(),

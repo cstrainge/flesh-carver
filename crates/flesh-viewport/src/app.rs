@@ -692,6 +692,7 @@ impl App {
         }
         self.back_on_stage();
         self.tend_take();
+        self.changed |= self.studio.tend_weight();
         self.glide(now);
         self.swing(now);
         self.changed |= self.studio.change_hide();
