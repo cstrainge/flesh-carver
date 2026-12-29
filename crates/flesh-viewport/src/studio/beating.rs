@@ -1552,6 +1552,24 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
         let root = lock.places(&studio.flesh).first().copied().flatten();
         root.is_none_or(|root| studio.flesh.distance(root).value < -0.02)
     });
+    let hairs = studio.strokes.iter().flatten();
+    for hair in hairs.filter(|scar| with_clay && scar.hair().is_some()) {
+        // However far the skin has gone since, it grows out of that.
+        let places = hair.places(&studio.flesh);
+        let is_over = |p: &Vec3| studio.flesh.distance(*p).value > -0.02;
+        if places
+            .first()
+            .copied()
+            .flatten()
+            .is_some_and(|p| is_over(&p))
+        {
+            let root = hair.run(&studio.flesh)[0];
+            let off = studio.flesh.distance(root).value;
+            if off.abs() > 4e-3 {
+                return Err(format!("hair starts {off} off the skin"));
+            }
+        }
+    }
     for ((a, b), is_swallowed) in there.iter().zip(here).zip(is_swallowed) {
         let far = b.points().iter().find(|(p, _)| !is_finite(*p));
         if let Some((p, _)) = far {
