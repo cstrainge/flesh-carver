@@ -932,7 +932,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::Mask => {
             let mask = dice.below(studio.masks().len());
             studio.show_masks(dice.below(2) == 0);
-            match dice.below(9) {
+            match dice.below(11) {
                 _ if studio.masks().is_empty() => studio.add_mask(),
                 0 => studio.add_mask(),
                 1 => studio.remove_mask(mask),
@@ -958,6 +958,16 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                     studio.finish_release();
                 }
                 6 => studio.move_mask(mask, dice.below(2) == 0),
+                8 => {
+                    studio.add_inside();
+                    studio.set_inside(mask, dice.between(0.0, 0.1));
+                    studio.finish_release();
+                }
+                9 => {
+                    let mut brushes = studio.brushes();
+                    brushes.cuts = !brushes.cuts;
+                    studio.set_brushes(brushes);
+                }
                 7 => match dice.below(4) {
                     0 => studio.lock_mask(mask, true),
                     1 => studio.lock_mask(mask, false),

@@ -1417,6 +1417,7 @@ impl App {
             }),
             brushes: self.brushes(),
             masks: self.studio.masks(),
+            girth: self.studio.girth(),
             picked_mask: self.studio.picked_mask(),
             mask_brush: self.studio.mask_brush(),
             tunes: self.tunes(),
@@ -1887,6 +1888,18 @@ impl App {
                 if let Some(mask) = self.studio.picked_mask() {
                     self.studio.lock_mask(mask, is_locked);
                 }
+            }
+            Action::AddInside => self.studio.add_inside(),
+            Action::InsideThick(thick) => {
+                self.tuning = Some(Tuning::Finish);
+                if let Some(mask) = self.studio.picked_mask() {
+                    self.studio.set_inside(mask, thick);
+                }
+            }
+            Action::Cuts(cuts) => {
+                let mut brushes = self.studio.brushes();
+                brushes.cuts = cuts;
+                self.studio.set_brushes(brushes);
             }
             Action::MoveMask(mask, is_up) => self.studio.move_mask(mask, is_up),
             Action::ClearMask(mask) => self.studio.clear_mask(mask),
@@ -3758,9 +3771,12 @@ impl App {
                     return Some(Drag::Sculpt);
                 }
                 self.studio.seen().raycast(eye, ray)?;
-                self.say(match self.studio.is_mask_locked() {
-                    true => LOCKED,
-                    false => "Eyes and teeth take no paint.",
+                self.say(if self.studio.is_mask_inside() {
+                    "This one is inside. Turn Cut open on in the Sculpt tool to dig down to it."
+                } else if self.studio.is_mask_locked() {
+                    LOCKED
+                } else {
+                    "Eyes and teeth take no paint."
                 });
                 Some(Drag::Done)
             }

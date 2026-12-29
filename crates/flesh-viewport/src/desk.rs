@@ -232,6 +232,8 @@ pub struct Desk<'a> {
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,
     pub masks: &'a [MaskLabel],
+    /// What the thickness of the layers inside goes by.
+    pub girth: f32,
     pub picked_mask: Option<usize>,
     pub mask_brush: MaskBrush,
     /// The brush on the skin.
@@ -553,6 +555,12 @@ pub enum Action {
     /// How much of the look of the mask in hand shows.
     MaskStrength(f32),
     HideMask(bool),
+    /// Makes another layer inside the creature.
+    AddInside,
+    /// How thick the one in hand is, relative to the size of the creature.
+    InsideThick(f32),
+    /// Whether brushes cut the skin open.
+    Cuts(bool),
     LockMask(bool),
     /// Up is on top of the next one.
     MoveMask(usize, bool),
