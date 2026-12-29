@@ -123,6 +123,13 @@ impl Deed {
                 ("Gash", "Leaves a fresh wound", colors::ALARM),
             ],
             Brush::Hair => [("Hair", "Pulls hair out of the skin", colors::BONE); 2],
+            Brush::Feathers => {
+                [(
+                    "Feathers",
+                    "Pulls a row of feathers out of a limb",
+                    colors::BONE,
+                ); 2]
+            }
             Brush::Smooth => {
                 let more = "Irons out lumps and creases, in the body too";
                 [("Smooth", more, colors::SMOOTH); 2]

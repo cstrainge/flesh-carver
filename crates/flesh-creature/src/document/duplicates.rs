@@ -83,6 +83,8 @@ impl Work {
             anchor.coords.direction = mirrored(anchor.coords.direction);
             Some(anchor)
         })?;
+        let row = scar.row().map(|row| row.each(|quill| quill.each(mirrored)));
+        let scar = row.map_or(scar.clone(), |row| scar.with_row(row));
         Some(hair.map_or(scar.clone(), |hair| scar.with_hair(hair)))
     }
 }

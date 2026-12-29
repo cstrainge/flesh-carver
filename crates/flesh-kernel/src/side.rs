@@ -10,7 +10,7 @@ use std::sync::Arc;
 use glam::{Quat, Vec3};
 
 use crate::{
-    Armature, Bend, JointId, Lesson, Plate, Root, Scar, Strap, Tie, Web, scar::Anchor,
+    Armature, Bend, FeatherRow, JointId, Lesson, Plate, Root, Scar, Strap, Tie, Web, scar::Anchor,
     scar::bind_to_plate,
 };
 
@@ -339,6 +339,9 @@ impl Scar {
         let mut twin = self.with_each_point(points);
         if let Some(hair) = self.mirrored_hair(on_plates) {
             twin = twin.with_hair(hair);
+        }
+        if let Some(row) = twin.row().map(FeatherRow::mirrored) {
+            twin = twin.with_row(row);
         }
         twin.is_visible().then_some(twin)
     }

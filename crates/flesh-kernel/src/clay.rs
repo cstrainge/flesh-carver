@@ -136,6 +136,15 @@ pub enum Brush {
     Paint,
     /// Pulls a lock of hair out of the skin and leaves the shape alone. Clay never sees it.
     Hair,
+    /// Pulls a row of feathers out of a limb and leaves the shape alone, like hair.
+    Feathers,
+}
+
+impl Brush {
+    /// Whether it makes something that grows out of the skin, which clay never sees.
+    pub fn grows(self) -> bool {
+        matches!(self, Self::Hair | Self::Feathers)
+    }
 }
 
 type Page = [f32; PAGE];
@@ -1383,7 +1392,9 @@ impl Clay {
         }
         // Paint does not pull thin limbs out of shape, and knuckles are in a row of them.
         let spared = match brush {
-            Brush::Paint | Brush::Bone | Brush::Hair => vec![(Vec::new(), false); points.len()],
+            Brush::Paint | Brush::Bone | Brush::Hair | Brush::Feathers => {
+                vec![(Vec::new(), false); points.len()]
+            }
             _ => self.spared_by(scar, &points),
         };
         for (i, (_, is_on_one)) in spared.iter().enumerate() {
@@ -1792,7 +1803,7 @@ impl Clay {
                     self.work(dab, 0);
                 }
             }
-            Brush::Hair => {}
+            Brush::Hair | Brush::Feathers => {}
             Brush::Move | Brush::Pinch => {
                 // All have to see the clay as it was before another one moved.
                 for outcome in [2, 1, 0].map(|grid| self.outcome(dab, grid)) {
@@ -2516,7 +2527,7 @@ impl Clay {
                     before + (around / 6.0 - (before - under)) * weight
                 }
                 // See `paint`.
-                Brush::Paint | Brush::Hair => before,
+                Brush::Paint | Brush::Hair | Brush::Feathers => before,
                 Brush::Move => {
                     // Back through all steps at once. Taking the clay from where each step
                     // left it would blur it every time.

@@ -3,7 +3,7 @@
 
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{
-    Brush, Field, Finish, Move, Places, Pose, Quat, Scar, Stance, Vec2, Vec3, Within,
+    Brush, Field, Finish, Move, Places, Pose, Quat, Quill, Scar, Stance, Vec2, Vec3, Within,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -404,6 +404,40 @@ fn hair_comes_back_as_it_was() {
     assert_eq!(locks.len(), 2);
     for lock in locks {
         assert_close(&lock.run(&flesh), &run, 1e-3);
+    }
+}
+
+#[test]
+fn feathers_come_back_as_they_were() {
+    let path = write("feathers", &beast("bone", SPINE, ARM));
+    let mut document = Document::open(&path).unwrap();
+    let flesh = posed(&document, &[]);
+    let root = |x: f32| flesh.raycast(Vec3::new(x, 0.6, 1.0), -Vec3::Z).unwrap();
+    let line = [0.2, 0.25, 0.3, 0.35].map(root);
+    let ends = [Vec3::new(0.0, -0.3, 0.0), Vec3::new(0.2, -0.2, 0.05)];
+    let ends = ends.map(|way| Quill { way, flat: Vec3::Z });
+    let row = Scar::feathers(0.012, 0.75, 7, &flesh, &line, ends).unwrap();
+    let before = row.plumes(&flesh);
+    let carving = Carving {
+        strokes: vec![vec![row.clone(), row], paint(&flesh, line[0], line[1])],
+        ..Carving::default()
+    };
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    assert!(text.contains("\nfeathers 0.012 0.75\n"), "{text}");
+    save_again(&path);
+    assert_eq!(carve(&path), text);
+    let document = Document::open(&path).unwrap();
+    assert_eq!(document.carving_notices(), []);
+    let rows = &document.carving().strokes[0];
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let after = row.plumes(&flesh);
+        assert_eq!(after.len(), 7);
+        for (a, b) in before.iter().zip(&after) {
+            assert!(a.root.distance(b.root) < 1e-3);
+            assert!(a.quill.way.distance(b.quill.way) < 1e-3);
+        }
     }
 }
 
