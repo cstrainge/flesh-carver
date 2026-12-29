@@ -181,10 +181,16 @@ impl Scar {
         let root = self.points.first();
         let root = root.and_then(|anchors| {
             let free = place_freely(flesh, anchors)?;
-            // Where skin is rough, the way to it can lead far aside.
-            let most = 2.5 * flesh.distance(free).value.abs() + 1e-4;
-            let aside = (place(flesh, anchors)? - free).clamp_length_max(most);
-            Some((free + aside, turn_of(flesh, anchors)?))
+            // Where skin is rough, the way to it can lead far aside, or end in the air.
+            let away = |p: Vec3| flesh.distance(p).value.abs();
+            let (gap, laid) = (away(free), place(flesh, anchors)?);
+            let is_there =
+                laid.distance(free) <= 2.5 * gap + 1e-4 && away(laid) <= 0.1 * gap + 1e-3;
+            let root = match is_there {
+                true => laid,
+                false => flesh.settle_on_top(free),
+            };
+            Some((root, turn_of(flesh, anchors)?))
         });
         let (Some(hair), Some((root, turn))) = (&self.hair, root) else {
             return Vec::new();
