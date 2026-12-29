@@ -12,7 +12,7 @@ use flesh_mesh::Print;
 use crate::{
     Anatomy, Axis, BoneDial, Brushes, Dial, Face, Feature, Grip, HairWay, HideLook, HideZone, Kind,
     Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool, TurnGrip,
-    app::Tunes, colors::Color, export::Parcel, hand::CursorIcon,
+    app::Tunes, colors::Color, export::Parcel, hand::CursorIcon, prefabs::Prefab,
 };
 
 /// The brush, in pixels of the window.
@@ -355,6 +355,8 @@ pub struct Desk<'a> {
     pub recent: &'a [String],
     /// The creatures to choose from, while choosing one.
     pub choices: Option<&'a [PathBuf]>,
+    /// What the grid shows while there is something to choose, and nothing otherwise.
+    pub prefabs: &'a [Prefab],
     /// Whether there is a creature to go back to without choosing.
     pub can_go_back: bool,
 }
@@ -432,6 +434,10 @@ pub enum Action {
     Choose,
     GoBack,
     New(Clay),
+    /// A new creature that starts out like the body with this name.
+    StartFrom(String),
+    /// Asks for a name to keep the whole creature under, to start others from.
+    KeepBody,
     Demo,
     Open(PathBuf),
     Browse,

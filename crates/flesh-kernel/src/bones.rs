@@ -100,6 +100,38 @@ impl Armature {
             .map_or(&[], |(_, lengths)| lengths)
     }
 
+    /// Where the joints of the hard bones are.
+    fn bone_places(&self, frames: &[(Vec3, Quat)]) -> Vec<Vec3> {
+        // The bone goes straight on where a muscle is, whatever that does.
+        let place = |joint: usize| match self.after_belly(JointId(joint)) {
+            Some(next) => {
+                let before = self.parent(joint).unwrap_or(0);
+                let [from, at, to] =
+                    [before, joint, next.0].map(|i| self.joint_at_rest(JointId(i)).position);
+                let t = from.distance(at) / (from.distance(at) + at.distance(to)).max(1e-9);
+                frames[before].0.lerp(frames[next.0].0, t)
+            }
+            None => frames[joint].0,
+        };
+        (0..self.joints_count()).map(place).collect()
+    }
+
+    /// Where each segment of a limb starts and ends along it, in a pose. The shape of one can
+    /// lie across that.
+    pub fn segment_ends(&self, limb: &str, pose: &Pose) -> Vec<[Vec3; 2]> {
+        let rest = self.bone_places(&self.frames(&Pose::default()));
+        let frames = self.frames(pose);
+        let posed = self.bone_places(&frames);
+        let Some(row) = self.row_of(limb, [&rest, &posed], &frames) else {
+            return Vec::new();
+        };
+        let spans = spans(self.segments(limb)).into_iter();
+        let whole = row.length();
+        spans
+            .map(|span| span.map(|at| row.at(at * whole).posed))
+            .collect()
+    }
+
     /// Only the hard bones, in a pose. `flesh` is the same creature in the same pose, whose
     /// plates and solid limbs are in it too.
     ///
@@ -109,21 +141,7 @@ impl Armature {
         let rest = self.frames(&Pose::default());
         let frames = self.frames(pose);
         let wrings = self.wrings(pose);
-        let places = |frames: &[(Vec3, Quat)]| -> Vec<Vec3> {
-            // The bone goes straight on where a muscle is, whatever that does.
-            let place = |joint: usize| match self.after_belly(JointId(joint)) {
-                Some(next) => {
-                    let before = self.parent(joint).unwrap_or(0);
-                    let [from, at, to] =
-                        [before, joint, next.0].map(|i| self.joint_at_rest(JointId(i)).position);
-                    let t = from.distance(at) / (from.distance(at) + at.distance(to)).max(1e-9);
-                    frames[before].0.lerp(frames[next.0].0, t)
-                }
-                None => frames[joint].0,
-            };
-            (0..self.joints_count()).map(place).collect()
-        };
-        let (rest, posed) = (places(&rest), places(&frames));
+        let (rest, posed) = (self.bone_places(&rest), self.bone_places(&frames));
         let radius = |joint: usize| self.bone_radius(joint);
         let section = |joint: usize| {
             CrossSection::new(self.joint_at_rest(JointId(joint)).core_aspect, 0.0, 0.0)

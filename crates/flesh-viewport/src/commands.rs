@@ -364,7 +364,7 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             Action::Choose,
         )
         .under(Menu::File, 0)
-        .words("open load recent files library")
+        .words("open load recent files library prefab start template")
         .keys([with_command("o")]),
         Command::new("Save", "Keeps the creature as it is now", Action::Save)
             .under(Menu::File, 1)
@@ -376,6 +376,13 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             .words("rename copy file")
             .keys([with_both("s")])
             .unless(is_demo, why),
+        Command::new(
+            "Keep as prefab",
+            "The whole creature, to start others from",
+            Action::KeepBody,
+        )
+        .under(Menu::File, 1)
+        .words("template body save library reuse"),
         Command::new(
             "Export whole creature",
             "Quads and bones in one file, for Blender and game engines",

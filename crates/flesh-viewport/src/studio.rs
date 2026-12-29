@@ -62,6 +62,7 @@ mod reread;
 mod reshape;
 mod rows;
 mod sculpt;
+mod segments;
 mod select;
 mod sheets;
 mod sliders;
