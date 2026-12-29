@@ -1,12 +1,13 @@
 //! Locks of hair that the artist pulls out of the skin.
 
-use flesh_kernel::{Field, Quat, Scar, Vec2, Vec3};
+use flesh_kernel::{Field, HairLook, Quat, Scar, Vec2, Vec3};
 use rayon::prelude::*;
 
 use super::{
     Change, Studio,
     combing::Combing,
     growing_hair::{Growing, HairBrush},
+    hair_style::Styling,
     mirror::is_same_run,
 };
 use crate::{
@@ -35,6 +36,8 @@ pub(super) struct Hair {
     width: f32,
     /// How much hair is in it.
     fill: f32,
+    /// What the hairs in it are like.
+    pub(super) look: HairLook,
     /// What a drag does.
     pub(super) way: HairWay,
     pub(super) brush: HairBrush,
@@ -62,6 +65,7 @@ pub(super) enum Grab {
     },
     Comb(Box<Combing>),
     Growing(Box<Growing>),
+    Styling(Box<Styling>),
 }
 
 /// What a drag with the hair tool does.
@@ -73,6 +77,8 @@ pub enum HairWay {
     /// Grows many where it goes.
     Paint,
     Comb,
+    /// Gives hair its waves and colors.
+    Style,
 }
 
 /// What letting go of a lock did.
@@ -90,6 +96,7 @@ impl Default for Hair {
         Self {
             width: 0.03,
             fill: 0.7,
+            look: HairLook::default(),
             way: HairWay::Pull,
             brush: HairBrush::default(),
             comb: 0.3,
@@ -323,6 +330,10 @@ impl Studio {
                 self.grow_on(&mut growing, camera, at);
                 self.hair.grab = Some(Grab::Growing(growing));
             }
+            Some(Grab::Styling(mut styling)) => {
+                self.style_on(&mut styling, camera, at);
+                self.hair.grab = Some(Grab::Styling(styling));
+            }
             None => {}
         }
     }
@@ -366,6 +377,7 @@ impl Studio {
         }
         let run = evenly(&run, PLACES);
         let mut stroke: Vec<_> = Scar::lock(width, self.hair.fill, &self.flesh, &run)
+            .map(|lock| lock.with_look(self.hair.look))
             .into_iter()
             .collect();
         let twins = self.twin_scars(&stroke);
@@ -444,6 +456,7 @@ impl Studio {
                 self.comb();
             }
             Some(Grab::Comb(combing)) => self.comb_lift(*combing),
+            Some(Grab::Styling(styling)) => self.style_lift(*styling),
             Some(Grab::Growing(growing)) => return self.grow_lift(*growing, None),
             Some(Grab::Knot { .. }) | None => self.keep_lock(),
         }
@@ -550,12 +563,21 @@ impl Studio {
         if self.hair.way == HairWay::Paint {
             return self.hair_brush_dials();
         }
-        if self.combs() {
-            return vec![Dial {
-                label: "Size".to_owned(),
+        if self.combs() || self.styles_hair() {
+            let mut dials = vec![Dial {
+                label: if self.styles_hair() {
+                    "Brush size"
+                } else {
+                    "Size"
+                }
+                .to_owned(),
                 value: (self.hair.comb / COMBS[1]).sqrt(),
                 range: COMBS.map(|width| (width / COMBS[1]).sqrt()),
             }];
+            if self.styles_hair() {
+                dials.extend(self.look_dials());
+            }
+            return dials;
         }
         let picked = self.picked_lock();
         let (width, fill) = picked
@@ -575,11 +597,12 @@ impl Studio {
         if let Some(lock) = picked {
             let long = length(&lock.run(&self.flesh)) / self.size;
             dials.push(dial("Length", long, [0.02, long.max(1.5)]));
+            dials.extend(self.look_dials());
         }
         dials
     }
 
-    fn picked_lock(&self) -> Option<&Scar> {
+    pub(super) fn picked_lock(&self) -> Option<&Scar> {
         let (stroke, side) = self.hair.picked?;
         self.strokes.get(stroke)?.get(side)
     }
@@ -589,9 +612,15 @@ impl Studio {
         if self.hair.way == HairWay::Paint {
             return self.set_hair_brush_dial(index, value);
         }
-        if self.combs() {
+        if self.styles_hair() && index > 0 {
+            return self.set_look_dial(index - 1, value);
+        }
+        if self.combs() || self.styles_hair() {
             self.hair.comb = (COMBS[1] * value * value).clamp(COMBS[0], COMBS[1]);
             return;
+        }
+        if index > 2 {
+            return self.set_look_dial(index - 3, value);
         }
         let lock = self.picked_lock().cloned();
         let tuned = match index {
@@ -617,6 +646,14 @@ impl Studio {
         }
     }
 
+    /// Changes the picked lock, if there is one.
+    pub(super) fn tune_lock(&mut self, tune: impl FnOnce(&Scar) -> Scar) {
+        let tuned = self.picked_lock().map(tune);
+        if let (Some(picked), Some(tuned)) = (self.hair.picked, tuned) {
+            self.change_lock(picked, Some(tuned));
+        }
+    }
+
     /// Makes the picked lock or the next one thicker or thinner, or the comb wider.
     pub fn thicken_lock(&mut self, factor: f32) {
         let thick = self.lock_dials()[0].value;
@@ -627,6 +664,13 @@ impl Studio {
         };
         self.set_lock_dial(0, thick * factor);
         self.lock_release();
+    }
+}
+
+#[cfg(test)]
+impl Hair {
+    pub(super) fn set_picked(&mut self, which: Which) {
+        self.picked = Some(which);
     }
 }
 
@@ -642,7 +686,7 @@ pub(super) fn hung(flesh: &Field, lock: &Scar, seed: u32) -> Option<Lock> {
     // One that belongs to a slider gets thicker with it.
     let dose = lock.dose();
     (run.len() > 1 && dose > 0.0)
-        .then(|| Lock::draped(flesh, &run, dose * lock.width(), fill, seed))
+        .then(|| Lock::draped(flesh, &run, dose * lock.width(), fill, lock.look(), seed))
 }
 
 fn length(run: &[Vec3]) -> f32 {

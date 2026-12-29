@@ -37,6 +37,7 @@ mod fan;
 mod fuse;
 mod group;
 mod growing_hair;
+mod hair_style;
 mod hide;
 mod isolate;
 mod jiggle;
