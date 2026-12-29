@@ -54,7 +54,11 @@
 //!   number is how thick the limb was there. If it is thicker now, the stroke is bigger by as
 //!   much.
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
-//!   the name keeps it out of exports. `look #955F57 0.64 0` after that is what the creature
+//!   the name keeps it out of exports. After that can come `hidden`, which leaves its look
+//!   out, `locked`, and `strength` with how much of its look shows. `inside` and a thickness
+//!   make it a layer inside the creature, or `bones` or `muscles` for one that is where those are, which shows where a stroke with `cuts` at the end of
+//!   its line went that deep. The look of a later mask
+//!   lies on top of those of earlier ones. `look #955F57 0.64 0` at the end is what the creature
 //!   looks like there: a color, how much it shines from 0 to 1, and how much is left of the
 //!   pores. `metal` and a number from 0 to 1 can follow, and then where it goes by itself:
 //!   `folds`, `edges`, `bone`, `thin`, `muscle` and `top`, each with how much, and `patchy`.
@@ -82,6 +86,7 @@ use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
 use flesh_kernel::{
     Anchor, Armature, Brush, Coords, Finish, Floor, Move, Places, Quat, Scar, Stance, Vec2, Vec3,
+    Within,
 };
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
@@ -105,6 +110,13 @@ const PRESS: &str = "press";
 
 /// Says of a stroke that it is narrower where the pen pressed less.
 const TAPERS: &str = "tapers";
+
+/// Ends the line of a stroke that opens the skin.
+const CUTS: &str = "cuts";
+
+/// Layers inside that have the shape of these.
+const BONES: &str = "bones";
+const MUSCLES: &str = "muscles";
 
 /// Stands for the pose of a key where everything is at rest.
 const AT_REST: &str = "rest";
@@ -176,16 +188,40 @@ impl Carving {
 }
 
 /// A mask that the artist has made.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Those with a look are the paint layers of the creature: a later one lies on top.
+#[derive(Clone, Debug, PartialEq)]
 pub struct MaskLabel {
     pub name: Arc<str>,
     /// Whether it comes out as a texture.
     pub exports: bool,
     /// What the creature looks like where it is painted, if it changes that.
     pub finish: Option<Finish>,
+    /// How much of its look shows, from 0 to 100.
+    pub strength: u8,
+    /// Whether its look is left out altogether.
+    pub is_hidden: bool,
+    /// Whether it is safe from brushes and other changes.
+    pub is_locked: bool,
+    /// Where it is if it is no mask, but a layer inside the creature that shows in cuts. A later
+    /// one is closer to the surface.
+    pub inside: Option<Within>,
 }
 
 impl MaskLabel {
+    /// One without any look, which comes out as a texture.
+    pub fn new(name: impl Into<Arc<str>>) -> Self {
+        Self {
+            name: name.into(),
+            exports: true,
+            finish: None,
+            strength: 100,
+            is_hidden: false,
+            is_locked: false,
+            inside: None,
+        }
+    }
+
     /// The name of the mask that says which clay keeps its shape when the creature moves.
     pub const SOLID: &str = "solid";
 
@@ -521,10 +557,29 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
         }
     }
     for mask in &carving.masks {
-        let kept = if mask.exports { "" } else { " kept" };
+        let mut text = format!("mask {}", mask.name);
+        let words = [
+            (!mask.exports, " kept"),
+            (mask.is_hidden, " hidden"),
+            (mask.is_locked, " locked"),
+        ];
+        for (_, word) in words.iter().filter(|(is_so, _)| *is_so) {
+            text += word;
+        }
+        if mask.strength < 100 {
+            let _ = write!(text, " strength {}", f32::from(mask.strength) / 100.0);
+        }
+        if let Some(within) = mask.inside {
+            text += " inside ";
+            match within {
+                Within::Depth(thick) => text += &number(thick, 1e5).to_string(),
+                Within::Bones => text += BONES,
+                Within::Muscles => text += MUSCLES,
+            }
+        }
         entries.push(Entry {
             kind: Kind::Mask,
-            text: format!("mask {}{kept}{}", mask.name, look(mask.finish)),
+            text: text + &look(mask.finish),
         });
     }
     let strokes = carving.strokes.iter().map(|stroke| Entry {
@@ -666,6 +721,9 @@ fn stroke_text(stroke: &[Scar]) -> String {
         }
         if scar.tapers() {
             let _ = write!(text, " {TAPERS}");
+        }
+        if scar.cuts() {
+            let _ = write!(text, " {CUTS}");
         }
         if let (0, Some(slider)) = (i, scar.slider()) {
             let _ = write!(text, " {ON_SLIDER} {slider}");
@@ -1039,13 +1097,19 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         *scar = scar.on_slider(Some(slider.into()));
         return Some(());
     }
-    let plain = line
-        .strip_suffix(TAPERS)
-        .and_then(|line| line.strip_suffix(' '));
-    if let Some(line) = plain.filter(|line| (is_stroke || first == "lift") && line.contains(' ')) {
+    for word in [CUTS, TAPERS] {
+        let plain = line.strip_suffix(word);
+        let plain = plain.and_then(|line| line.strip_suffix(' '));
+        let plain = plain.filter(|line| (is_stroke || first == "lift") && line.contains(' '));
+        let Some(line) = plain else {
+            continue;
+        };
         read_line(line, contents, strokes)?;
         let (scar, _) = last_of(strokes)?;
-        *scar = scar.with_taper(true);
+        *scar = match word {
+            CUTS => scar.with_cut(true),
+            _ => scar.with_taper(true),
+        };
         return Some(());
     }
     let (word, rest) = line.split_once(' ')?;
@@ -1094,6 +1158,20 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             let mut words = rest.split_whitespace().peekable();
             let name = words.next()?;
             let exports = words.next_if_eq(&"kept").is_none();
+            let is_hidden = words.next_if_eq(&"hidden").is_some();
+            let is_locked = words.next_if_eq(&"locked").is_some();
+            let strength = match words.next_if_eq(&"strength") {
+                Some(_) => read_number(words.next()?)?.clamp(0.0, 1.0),
+                None => 1.0,
+            };
+            let inside = match words.next_if_eq(&"inside") {
+                Some(_) => Some(match words.next()? {
+                    BONES => Within::Bones,
+                    MUSCLES => Within::Muscles,
+                    thick => Within::Depth(read_number(thick)?.max(0.0)),
+                }),
+                None => None,
+            };
             let finish = match words.next() {
                 None => None,
                 Some("look") => Some(read_finish(&mut words)?),
@@ -1103,8 +1181,15 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 return None;
             }
             let label = label(&mut contents.carving.masks, name)?;
-            label.exports = exports;
-            label.finish = finish;
+            *label = MaskLabel {
+                name: label.name.clone(),
+                exports,
+                finish,
+                strength: (100.0 * strength).round() as u8,
+                is_hidden,
+                is_locked,
+                inside,
+            };
         }
         "action" => {
             let mut words = rest.split(' ');
@@ -1253,11 +1338,7 @@ fn label<'a>(masks: &'a mut Vec<MaskLabel>, name: &str) -> Option<&'a mut MaskLa
     }
     let known = masks.iter().position(|mask| *mask.name == *name);
     let i = known.unwrap_or_else(|| {
-        masks.push(MaskLabel {
-            name: name.into(),
-            exports: true,
-            finish: None,
-        });
+        masks.push(MaskLabel::new(name));
         masks.len() - 1
     });
     masks.get_mut(i)

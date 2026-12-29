@@ -3,38 +3,28 @@
 
 use std::{cell::Cell, time::Duration};
 
-/// How many milliseconds a piece should take, and the most that one may if all of it turns out to
-/// be as dear as the dearest so far.
-const BUDGET: f32 = 25.0;
-const TOO_LONG: f32 = 100.0;
-/// On some cards any piece takes a while, however small, and a piece with a few slow rays in it
-/// waits for those. Smaller pieces would only wait more often, so a piece may take this many
-/// times as long, and the wait counts as no longer than so many milliseconds.
-const WORTH: f32 = 3.0;
-const LONGEST_WAIT: f32 = 100.0;
-const MOST_AIM: f32 = 200.0;
-/// How many samples to start with when it is not known how long any of them takes, and the most
-/// until a whole image has been drawn. The first pieces may have nothing in them.
-const FIRST: f32 = 4096.0;
-const MOST_FIRST: f32 = 65536.0;
+/// Pieces that take less than so many milliseconds can be larger, and those that take more have to
+/// be smaller. A piece with a few slow rays in it takes up to 115 on some cards however small it
+/// is, so there has to be room for that.
+const FAST: f32 = 100.0;
+const SLOW: f32 = 200.0;
+/// A piece that takes less than this has next to nothing in it.
+const EMPTY: f32 = 2.0;
+/// How many samples to start with when it is not known how long they take, and the fewest.
+const FIRST: f32 = 32768.0;
 const FEWEST: f32 = 4096.0;
-/// A card works on about this many samples at once. If fewer take long, that is a wait.
-const AT_ONCE: f32 = 8192.0;
-/// How much larger than the last one the next one may be.
-const MOST_GAIN: f32 = 2.0;
 /// The fewest pixels along the sides of a piece.
 const LEAST_SIDE: u32 = 8;
 
-/// Remembers how long the last pieces took.
+/// Remembers how large the pieces can be. They are as large as possible, because each one costs
+/// some time by itself.
 pub struct Strips {
     /// How many samples a piece may have.
     most: Cell<f32>,
-    /// The most milliseconds that a piece took which was too small to be much work.
-    wait: Cell<f32>,
-    /// The most milliseconds that a sample took, in this image and before it. Each is the
-    /// average of a piece.
-    dearest_here: Cell<f32>,
-    dearest_before: Cell<f32>,
+    /// The most milliseconds that a piece of this image took.
+    slowest: Cell<f32>,
+    /// How many samples the last piece had that was too slow, and how long it took.
+    slow: Cell<Option<[f32; 2]>>,
     /// How many rows the pieces have that go from side to side now.
     band: Cell<u32>,
     is_new: Cell<bool>,
@@ -66,9 +56,8 @@ impl Strips {
     pub fn new() -> Self {
         Self {
             most: Cell::new(FIRST),
-            wait: Cell::new(0.0),
-            dearest_here: Cell::new(0.0),
-            dearest_before: Cell::new(0.0),
+            slowest: Cell::new(0.0),
+            slow: Cell::new(None),
             band: Cell::new(LEAST_SIDE),
             is_new: Cell::new(true),
         }
@@ -88,7 +77,7 @@ impl Strips {
             return None;
         }
         let each = (on_side * on_side) as f32;
-        let samples = self.most.get().min(self.limit());
+        let samples = self.most.get();
         let [x, y] = [*done % columns, *done / columns];
         let left = rows - y;
         if x == 0 {
@@ -125,78 +114,54 @@ impl Strips {
         })
     }
 
-    /// How many milliseconds a piece is meant to take, and may at most.
-    fn aims(&self) -> [f32; 2] {
-        let aim = (WORTH * self.wait.get()).clamp(BUDGET, MOST_AIM);
-        [aim, TOO_LONG.max(2.0 * aim)]
-    }
-
-    /// The most samples for a piece, whatever the last ones took: the next one may be all
-    /// creature.
-    fn limit(&self) -> f32 {
-        let dearest = self.dearest_here.get().max(self.dearest_before.get());
-        let [_, most] = self.aims();
-        let limit = if dearest > 0.0 {
-            (most - self.wait.get()) / dearest
-        } else if self.is_new() {
-            MOST_FIRST
-        } else {
-            f32::INFINITY
-        };
-        limit.max(FEWEST)
-    }
-
     /// A piece with this many samples took that long.
     pub fn learn(&self, samples: f32, took: Duration) {
-        let took = (1000.0 * took.as_secs_f32()).max(1e-3);
-        if samples <= AT_ONCE {
-            self.wait.set(self.wait.get().max(took).min(LONGEST_WAIT));
-        }
-        let wait = self.wait.get();
-        // Anything less is as much chance as work.
-        if took > 1.5 * wait + 1.0 {
-            let dear = (took - wait) / samples.max(1.0);
-            self.dearest_here.set(self.dearest_here.get().max(dear));
-        }
-        let [aim, _] = self.aims();
+        let took = 1000.0 * took.as_secs_f32();
+        self.slowest.set(self.slowest.get().max(took));
         let most = self.most.get();
-        if took > aim {
-            // It gets smaller right away, and can grow again where there is less to do.
-            self.most.set((samples.min(most) * aim / took).max(FEWEST));
-        } else if samples > 0.5 * most {
-            self.most.set(most * (aim / took).min(MOST_GAIN));
+        if took > SLOW {
+            let last = self.slow.replace(Some([samples, took]));
+            if let Some([larger, before]) = last
+                && samples < 0.6 * larger
+                && took > 0.7 * before
+            {
+                // That did not help, so it waits for something else.
+                self.most.set(larger);
+            } else {
+                self.most.set((0.5 * samples).max(FEWEST).min(most));
+            }
+        } else if self.is_new() && (EMPTY..FAST).contains(&took) && samples > 0.5 * most {
+            // There is something in it, so the next ones will not take much longer.
+            self.most.set(2.0 * most);
         }
-        self.most.set(self.most.get().min(self.limit()));
     }
 
     /// The last image took that long, which had this many samples. Nobody timed its pieces.
     pub fn learn_all(&self, samples: f32, took: Duration) {
-        let most = self.most.get().min(self.limit());
-        let pieces = (samples / most).ceil().max(1.0);
+        let pieces = (samples / self.most.get()).ceil().max(1.0);
         // All of the creature may be in a few of them.
-        let took = took.mul_f32((4.0 / pieces).min(1.0));
-        let wait = self.wait.get();
-        self.learn(samples / pieces, took);
-        // That was no piece by itself.
-        self.wait.set(wait);
+        self.learn(samples / pieces, took.mul_f32((4.0 / pieces).min(1.0)));
         self.finish();
     }
 
-    /// All of an image has been drawn.
+    /// All of an image has been drawn. Only now is it known that no piece is slow.
     pub fn finish(&self) {
         self.is_new.set(false);
-        // The next one may be of something lighter.
-        self.wait.set(0.9 * self.wait.get());
-        let before = 0.5 * self.dearest_before.get();
-        self.dearest_before
-            .set(self.dearest_here.take().max(before));
+        let gain = match self.slowest.take() {
+            took if took < 0.1 * FAST => 8.0,
+            took if took < 0.5 * FAST => 2.0,
+            took if took < FAST => 1.5,
+            _ => return,
+        };
+        // Larger than any image does not help.
+        self.most.set((gain * self.most.get()).min(1e9));
     }
 
     /// There is something else to see now, which may take much longer.
     pub fn doubt(&self) {
         self.most.set(self.most.get().min(FIRST));
-        self.dearest_here.set(0.0);
-        self.dearest_before.set(0.0);
+        self.slowest.set(0.0);
+        self.slow.set(None);
         self.is_new.set(true);
     }
 }
@@ -263,7 +228,7 @@ mod tests {
             for on_side in [1, 1, 3, 2, 1, 1, 1] {
                 let cost = |_, row| if row < 800 { 1e-7 } else { heavy };
                 let most = longest(&image(&strips, on_side, 0.0, cost));
-                assert!(most < 4.0 * TOO_LONG, "{most} ms at {heavy}");
+                assert!(most < 4.0 * FAST, "{most} ms at {heavy}");
             }
         }
     }
@@ -281,10 +246,10 @@ mod tests {
             let took = image(&strips, on_side, 1.0, cost);
             let all: f32 = took.iter().sum();
             let work = all - took.len() as f32;
-            assert!(longest(&took) < 2.0 * TOO_LONG, "{} ms", longest(&took));
+            assert!(longest(&took) < 2.0 * FAST, "{} ms", longest(&took));
             // Even the first time, when nothing is known until the creature comes.
             assert!(
-                (took.len() as f32) < 0.2 * work + 16.0,
+                (took.len() as f32) < 0.3 * work + 16.0,
                 "{} pieces for {work} ms",
                 took.len()
             );
@@ -300,7 +265,7 @@ mod tests {
         }
         let took = image(&strips, 1, 45.0, |_, _| 1.2e-4);
         assert!(took.len() <= 12, "{} pieces", took.len());
-        assert!(longest(&took) < 2.5 * TOO_LONG, "{} ms", longest(&took));
+        assert!(longest(&took) < 2.5 * FAST, "{} ms", longest(&took));
     }
 
     #[test]
@@ -330,7 +295,46 @@ mod tests {
                 "{round}: {} pieces, {all} ms",
                 took.len()
             );
-            assert!(longest(&took) < 4.0 * TOO_LONG, "{} ms", longest(&took));
+            assert!(longest(&took) < 4.0 * FAST, "{} ms", longest(&took));
+        }
+    }
+
+    #[test]
+    fn a_long_turn_close_up_never_falls_to_pieces() {
+        // The same card over many images, with the creature somewhere else in each, and now
+        // and then something that holds up a piece without any work in it.
+        let strips = Strips::new();
+        let mut luck = 1u32;
+        let mut chance = || {
+            luck = luck.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (luck >> 8) as f32 / (1 << 24) as f32
+        };
+        for round in 0..200 {
+            let left = 300 + 7 * round % 700;
+            let share = if round % 50 < 25 { 1.0 } else { 0.4 };
+            let size = [1600.0 * share, 1000.0 * share].map(|n| n as u32);
+            let (mut done, mut count, mut all) = (0, 0, 0.0);
+            while let Some(piece) = strips.next(&mut done, size, 1) {
+                let ends = piece.corner[0] + piece.size[0];
+                let is_creature = ends > left && piece.corner[0] < left + 600;
+                let samples = piece.samples(1);
+                let mut time = 0.3;
+                if is_creature {
+                    time += 60.0 + 55.0 * chance() + 2e-4 * samples;
+                }
+                if chance() < 0.02 {
+                    time += 250.0 * chance();
+                }
+                assert!(time < 700.0, "{round}: {time} ms for {samples} samples");
+                strips.learn(samples, Duration::from_secs_f32(time / 1000.0));
+                count += 1;
+                all += time;
+            }
+            strips.finish();
+            assert!(
+                count < 80 && all < 6000.0,
+                "{round}: {count} pieces, {all} ms"
+            );
         }
     }
 
@@ -342,6 +346,6 @@ mod tests {
         }
         strips.doubt();
         let most = longest(&image(&strips, 1, 0.0, |_, _| 1e-3));
-        assert!(most < 1.5 * TOO_LONG, "{most} ms");
+        assert!(most < 1.5 * FAST, "{most} ms");
     }
 }

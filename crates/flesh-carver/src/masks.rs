@@ -9,7 +9,8 @@ use crate::ui::{Action, Desk};
 /// The masks to choose from, each with its color on the creature.
 pub fn list(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     ui.vertical(|ui| {
-        for (i, mask) in desk.masks.iter().enumerate() {
+        // The one on top comes first.
+        for (i, mask) in desk.masks.iter().enumerate().rev() {
             ui.horizontal(|ui| {
                 let [r, g, b] = MASK_COLORS[i % MASK_COLORS.len()];
                 let (dot, _) = ui.allocate_exact_size(vec2(12.0, 28.0), Sense::hover());

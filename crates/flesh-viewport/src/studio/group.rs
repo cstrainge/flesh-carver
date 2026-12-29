@@ -264,7 +264,7 @@ impl Studio {
             Some((name.clone(), pattern, [x - at[0], y - at[1]]))
         });
         let plates = plates.collect();
-        self.group_grab = Some(GroupGrab {
+        self.take_hold(GroupGrab {
             before: self.body(),
             text: self.document.as_ref().map(|document| document.text()),
             held,
@@ -286,7 +286,7 @@ impl Studio {
     /// Moves everything that [`group_press`](Self::group_press) took hold of. Joints go
     /// as far as the pointer does, and plates slide over the skin.
     pub fn group_drag(&mut self, camera: &OrbitCamera, at: [f32; 2], follow: Follow) {
-        let Some(mut grab) = self.group_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<GroupGrab>() else {
             return;
         };
         let away = (at[0] - grab.from[0]).hypot(at[1] - grab.from[1]);
@@ -322,7 +322,7 @@ impl Studio {
                 self.set_plates_too(plates);
             }
         }
-        self.group_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     fn move_joints(&mut self, grab: &GroupGrab, by: Vec3, follow: Follow) {
@@ -381,7 +381,7 @@ impl Studio {
     /// Lets go. The whole drag is one step to undo. If it was only a click, returns the
     /// part that it was on, to select that alone.
     pub fn group_release(&mut self) -> Option<Part> {
-        let grab = self.group_grab.take()?;
+        let grab = self.in_hand.take::<GroupGrab>()?;
         if !grab.has_moved {
             self.group.clear();
             return Some(grab.held);

@@ -900,7 +900,7 @@ impl Pelt {
         // First each limb by itself, and then what is left between them.
         for is_own in [true, false] {
             for covering in &coverings {
-                for (seed, at, up, way, radius) in &covering.skin {
+                for (seed, at, way, radius) in &covering.skin {
                     if pieces.len() >= most
                         || near.is_covered(&pieces, *at)
                         || (is_own && !covering.owns(*at))
@@ -913,11 +913,12 @@ impl Pelt {
                     }
                     // What is closest there, even if the rays of another limb came by first.
                     let owner = coverings.iter().find(|other| other.owns(*at));
-                    let (covering, way, up) = match owner.filter(|_| !is_own) {
-                        Some(owner) => (owner, owner.chain.way_at(*at), body_normal(&body, *at).y),
-                        None => (covering, *way, *up),
+                    let (covering, way) = match owner.filter(|_| !is_own) {
+                        Some(owner) => (owner, owner.chain.way_at(*at)),
+                        None => (covering, *way),
                     };
-                    let zone = covering.hide.zone(up);
+                    // In a fold, the skin faces elsewhere than the limb does around there.
+                    let zone = covering.hide.zone(body_normal(&body, *at).y);
                     let grain = &covering.hide.zones[zone];
                     // Thin limbs take smaller ones.
                     let size = [grain.size, grain.size * grain.long]
@@ -1294,9 +1295,9 @@ struct Covering<'a> {
     skin: Vec<Place>,
 }
 
-/// A place on the skin: a number to throw dice with, where it is, how far up it faces, which
-/// way the limb goes there, and how thick the limb is.
-type Place = ([u32; 3], Vec3, f32, Vec3, f32);
+/// A place on the skin: a number to throw dice with, where it is, which way the limb goes
+/// there, and how thick the limb is.
+type Place = ([u32; 3], Vec3, Vec3, f32);
 
 impl<'a> Covering<'a> {
     fn new(body: &'a Field, chain: &'a Chain, hide: &'a Hide) -> Self {
@@ -1346,7 +1347,7 @@ impl<'a> Covering<'a> {
             for step in 0..steps {
                 let p = at.lerp(to, step as f32 / steps as f32);
                 let seed = [i as u32, k as u32, 7 + step as u32];
-                places.push((seed, p, ring.ups[k], ring.way, ring.radius));
+                places.push((seed, p, ring.way, ring.radius));
             }
         }
         places

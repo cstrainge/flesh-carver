@@ -829,7 +829,10 @@ impl Studio {
             now,
             handles: [along; 3],
         };
-        let held = self.turn_grab.as_ref().filter(|held| held.joint == joint);
+        let held = self
+            .in_hand
+            .get::<TurnGrab>()
+            .filter(|held| held.joint == joint);
         pivot.handles = match held {
             Some(held) => held.handles.map(|way| now * way),
             None => self.spread(&pivot),
@@ -1250,7 +1253,7 @@ impl Studio {
             }),
             _ => [0.0; 2],
         };
-        self.turn_grab = Some(TurnGrab {
+        self.take_hold(TurnGrab {
             joint,
             grip,
             pose: self.pose.clone(),
@@ -1268,7 +1271,7 @@ impl Studio {
     /// Moves the mark in hand. The limb goes along to show what that means. Returns false if
     /// the creature's file keeps the limit from changing.
     pub fn turn_drag(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
-        let Some(held) = &mut self.turn_grab else {
+        let Some(held) = self.in_hand.get_mut::<TurnGrab>() else {
             return true;
         };
         held.has_moved |= length(minus(at, held.from)) > SHAKE;
@@ -1380,7 +1383,7 @@ impl Studio {
     /// goes.
     fn turn_by(&mut self, handle: usize, grip: TurnGrip, by: f32) {
         let joint = self.handles[handle].joint;
-        let from = match &self.turn_grab {
+        let from = match self.in_hand.get::<TurnGrab>() {
             Some(held) => held.pose.clone(),
             None => self.pose.clone(),
         };
@@ -1408,7 +1411,7 @@ impl Studio {
         self.pose_along(&from, joint, true);
         self.repose();
         // Told from where the drag began, so that a shaking hand does not matter.
-        if let Some(held) = &self.turn_grab {
+        if let Some(held) = self.in_hand.get::<TurnGrab>() {
             let limits = self.limits_from(handle, Some(grip));
             let part = match grip {
                 TurnGrip::Nod => 0,
@@ -1425,7 +1428,7 @@ impl Studio {
 
     /// Lets go of the mark, and puts the limb back. Returns false if none was in hand.
     pub fn turn_release(&mut self) -> bool {
-        let Some(held) = self.turn_grab.take() else {
+        let Some(held) = self.in_hand.take::<TurnGrab>() else {
             return false;
         };
         if held.has_moved {
@@ -1441,7 +1444,7 @@ impl Studio {
     }
 
     pub fn turn_grip_in_hand(&self) -> Option<TurnGrip> {
-        self.turn_grab.as_ref().map(|grab| grab.grip)
+        self.in_hand.get::<TurnGrab>().map(|grab| grab.grip)
     }
 }
 
@@ -1999,7 +2002,7 @@ mod tests {
 
     /// Where to drag what is in hand so that it turns `by`.
     fn toward(studio: &Studio, by: f32) -> [f32; 2] {
-        let held = studio.turn_grab.as_ref().unwrap();
+        let held = studio.in_hand.get::<TurnGrab>().unwrap();
         let rate = dot(held.pull, held.pull);
         plus(held.from, held.pull.map(|x| x * by / rate))
     }
@@ -2168,7 +2171,7 @@ mod tests {
                     for side in [-1.0, 1.0] {
                         assert!(studio.turn_press(joint, &camera, *at, REACH));
                         assert_eq!(studio.turn_grip_in_hand(), Some(grip));
-                        let pull = studio.turn_grab.as_ref().unwrap().pull;
+                        let pull = studio.in_hand.get::<TurnGrab>().unwrap().pull;
                         // 400 pixels of a window that is 900 high.
                         let long = side * 400.0 / 900.0 / length(pull);
                         let mut last = 0.0;
