@@ -117,7 +117,6 @@ mod tests {
         studio.repose();
         studio.finish_clay();
         let now = looks(&studio);
-        eprintln!("DBG {then:?} {now:?}");
         assert!(
             now[0] > then[0] + 0.05,
             "the flesh goes along: {then:?} {now:?}"
@@ -131,7 +130,6 @@ mod tests {
         studio.repose();
         studio.finish_clay();
         let high = looks(&studio);
-        eprintln!("DBG {high:?}");
         assert!(high[0] > now[0] + 0.15, "the knob shows: {now:?} {high:?}");
         // Nothing of it is left when it goes.
         studio.strokes.truncate(count);

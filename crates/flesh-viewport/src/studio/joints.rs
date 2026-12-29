@@ -112,11 +112,20 @@ impl Studio {
         let pose = std::mem::replace(&mut self.pose, pose);
         let strokes = self.strokes.clone();
         if let (Ok(old), Ok(new)) = (before.armature.compile(), armature.compile()) {
+            let still = Pose::default();
+            let bones = [
+                before.armature.compile_bones(&still, &old),
+                armature.compile_bones(&still, &new),
+            ];
             for stroke in &mut self.strokes {
-                let scars = stroke.iter();
-                *stroke = scars
-                    .flat_map(|scar| relaid(scar, [&old, &new], &changes))
-                    .collect();
+                let scars = stroke.iter().flat_map(|scar| {
+                    let [old, new] = match scar.is_in_bone() {
+                        true => [&bones[0], &bones[1]],
+                        false => [&old, &new],
+                    };
+                    relaid(scar, [old, new], &changes)
+                });
+                *stroke = scars.collect();
             }
         }
         self.remember_bones(before, pose, strokes);

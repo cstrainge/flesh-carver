@@ -804,7 +804,7 @@ mod tests {
         studio.undo();
         studio.find_pieces();
         assert!(studio.set_piece("ear"));
-        assert!(studio.fan_press(&front, a));
+        assert!(studio.fan_pull(&front, a));
         studio.fan_drag(&front, b);
         assert!(studio.fan_release());
         assert_eq!(places.map(|name| joint(&studio, name)), before);
