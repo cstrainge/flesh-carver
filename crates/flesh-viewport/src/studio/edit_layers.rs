@@ -181,7 +181,7 @@ impl Studio {
         self.drop_joint();
         let before = self.whole();
         let steps = self.changes.len();
-        let refill = self.document.as_mut()?.open_layer(name, aside)?;
+        let refill = self.document.as_mut()?.open_layer(name, aside, |_| true)?;
         let undone = std::mem::take(&mut self.undone);
         // Their places stay, because undo goes by the number of strokes.
         for stroke in &mut self.strokes {

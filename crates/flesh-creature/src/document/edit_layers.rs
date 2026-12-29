@@ -122,9 +122,15 @@ impl Document {
     /// strength. The layers in `aside` are hidden until [`close_layer`](Self::close_layer), so
     /// that what they do is not taken into account and comes on top again afterwards.
     ///
-    /// Parts on the layer stay, because others may sit on them. Those that are not wanted any
-    /// more have to be deleted before it is closed.
-    pub fn open_layer(&mut self, name: &str, aside: &[&str]) -> Option<Refill> {
+    /// Only lines that `empties` picks are taken out. Parts on the layer stay, because others
+    /// may sit on them. Those that are not wanted any more have to be deleted before it is
+    /// closed.
+    pub fn open_layer(
+        &mut self,
+        name: &str,
+        aside: &[&str],
+        empties: impl Fn(&str) -> bool,
+    ) -> Option<Refill> {
         self.cancel();
         let layer = self.edit_layer(name)?;
         let state = layer.layer.filter(|state| !state.is_locked)?;
@@ -142,7 +148,7 @@ impl Document {
         };
         let mut is_open = self.edit_file(|document| {
             let mut lines = document.lines_of(name, |_| true)?;
-            lines.retain(|line| is_setting(line));
+            lines.retain(|line| is_setting(line) || !empties(line));
             document.with_lines(name, &lines)
         });
         self.release();
@@ -305,7 +311,11 @@ impl Document {
     }
 
     /// The lines of a slider in this file, apart from settings that `keeps` says no to.
-    fn lines_of(&self, slider: &str, keeps: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    pub(super) fn lines_of(
+        &self,
+        slider: &str,
+        keeps: impl Fn(&str) -> bool,
+    ) -> Option<Vec<String>> {
         let view = creatures(self.tree()).find(|c| c.name() == Some(&self.name))?;
         let own = view.sliders().filter(|own| own.name() == Some(slider));
         let lines = own.last()?.lines().filter(|line| match target(*line) {
@@ -315,14 +325,14 @@ impl Document {
         Some(lines.map(|line| line.node().text().to_owned()).collect())
     }
 
-    fn with_slider(&self, name: &str, lines: &[String]) -> Option<Tree> {
+    pub(super) fn with_slider(&self, name: &str, lines: &[String]) -> Option<Tree> {
         let view = creatures(self.tree()).find(|c| c.name() == Some(&self.name))?;
         self.tree()
             .apply(vec![Edit::add_slider(view, name, lines)?])
             .ok()
     }
 
-    fn with_lines(&self, name: &str, lines: &[String]) -> Option<Tree> {
+    pub(super) fn with_lines(&self, name: &str, lines: &[String]) -> Option<Tree> {
         let view = creatures(self.tree()).find(|c| c.name() == Some(&self.name))?;
         let own = view
             .sliders()
@@ -339,8 +349,21 @@ impl Document {
         if self.shaping.is_some() {
             return None;
         }
-        let layer = self.layer_in_hand()?;
         let now = self.file();
+        let Some(layer) = self.layer_in_hand() else {
+            let layer = self.layer_for_touches(before, &now)?;
+            if self.slider_texts(before) != self.slider_texts(&now) {
+                return None;
+            }
+            // If that cannot take it, the limb itself does, as if there were no layers.
+            let astray = self.astray.take();
+            let way = self.way_into(&layer, before, &now);
+            self.astray = astray;
+            return match way {
+                Way::Layer(lines) => self.with_work(before.clone(), &layer.name, lines),
+                _ => None,
+            };
+        };
         if self.slider_texts(before) != self.slider_texts(&now) {
             // That was about the layers and sliders themselves.
             return None;
@@ -569,7 +592,7 @@ impl Document {
     }
 
     /// The names of the parts in a file, and what it says about each.
-    fn blocks_of(&self, tree: &Tree) -> Vec<(String, String)> {
+    pub(super) fn blocks_of(&self, tree: &Tree) -> Vec<(String, String)> {
         let view = creatures(tree).find(|c| c.name() == Some(&self.name));
         let blocks = view.iter().flat_map(|view| view.primitives());
         let blocks = blocks.filter_map(|b| Some((b.name()?.to_owned(), b.node().text())));
@@ -665,7 +688,7 @@ impl Document {
 }
 
 /// Whether a line of a slider is about this part.
-fn is_about(line: &str, part: &str) -> bool {
+pub(super) fn is_about(line: &str, part: &str) -> bool {
     let rest = line.trim_start().strip_prefix(part);
     rest.is_some_and(|rest| rest.starts_with('.'))
 }

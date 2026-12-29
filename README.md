@@ -236,6 +236,14 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Scar** leaves an old scar where you drag. It knows which way the limb runs: a cut
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
+- **Veins** grows a whole network of them with one button. They run along the limbs, branch
+  and get thinner on the way, and stay off claws and plates. *Grow others* gives another
+  pattern, and the same *Pattern* number always grows the same veins on the same body. *How
+  many*, *Thickness* and *Height* change those that are there, and below zero they are cracks.
+  Click bare skin to grow them on that limb only. Every vein is a stroke of its own: click one
+  to change it, drag to bend it, and Delete takes it off with all that branch off it. Hold Ctrl
+  (Cmd on a Mac) and drag to draw one. In the view they are bumps. Exports color them too, by the
+  mask `veins`, whose look you can change with the Mask tool.
 - **Anatomy**, at the top of the panel, says how deep you work. *Bones* takes the flesh off, so
   that you can sculpt the hard bones inside like anything else, and Pose, Select and Stretch
   go on working. Every bone is a plain pole until you do something to it. Select a joint for
@@ -325,9 +333,11 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   Shift-click the others, or press *Do all others like it*. They get its claws, plates, muscles and
   sculpting, each at its own size, and keep their own length, thickness and pose. With the mirror
   on, the limbs across get it too. One undo takes all of it back. Then change each one as you like.
-  Do it again later and they get what is new on the first one. What you added to the others stays,
-  but their settings for muscles, creases and the like are set to those of the first again.
-  With an edit layer in hand, the sculpting goes on that layer and hides with it.
+  Do it again later and they get what is new on the first one, while your changes to each limb
+  stay. For that there are two edit layers: *Copied limbs* has what came across, and *Own touches*
+  above it has what you did to those limbs since. Hide either one to see what it does. Turn on
+  *Start over from the first* before a click to throw the own touches of that limb away.
+  With an edit layer of your own in hand, the sculpting goes on that one instead.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
   thighs press flat against each other, with a crease between them. With this tool in hand
   there is a mark wherever two parts touch. Click it and they run into one, click again and
@@ -424,7 +434,7 @@ Everything has a button. These are quicker:
 | `C` held, and move or drag | Sideways for the size of the brush, up and down for its strength |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W`, `E` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair, Web or Duplicate |
+| `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W`, `E`, `J` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair, Web, Duplicate or Veins |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
@@ -630,7 +640,7 @@ color and the normals by itself. For the skin these are:
 
 | File | What it shows |
 | --- | --- |
-| `skin_color` | flesh, redder over muscle and in folds, and paler over buried bone, or what the Skin tool put on it, with its scars |
+| `skin_color` | the same skin as in the window, a little redder in folds, with its scars. To tint it over muscle or bone, use `skin_muscle` and `skin_bone` |
 | `skin_normal` | everything finer than the quads, scars included; green points up (OpenGL) |
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it. Shade is only in here and not in the color |
 | `skin_height` | how far scales and the like stand out, to push the surface out with |

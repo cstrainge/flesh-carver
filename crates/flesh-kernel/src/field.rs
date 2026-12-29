@@ -1424,6 +1424,27 @@ impl Field {
         descend(p, |p| self.body(p))
     }
 
+    /// Moves `p` onto what shows, with all that lies on the body. Where that is too rough to get
+    /// there, it ends as close as it came.
+    pub(crate) fn settle_on_top(&self, p: Vec3) -> Vec3 {
+        let away = |p: Vec3| self.distance(p).value.abs();
+        let mut best = (away(p), p);
+        let mut at = p;
+        for _ in 0..24 {
+            let gap = self.distance(at).value;
+            let out = gradient(at, |p| self.distance(p).value).normalize_or(Vec3::Y);
+            at -= out * (0.7 * gap);
+            let now = away(at);
+            if now < best.0 {
+                best = (now, at);
+            }
+            if best.0 < 1e-5 {
+                break;
+            }
+        }
+        best.1
+    }
+
     /// The closest point of the resting skin.
     pub fn settle_at_rest(&self, p: Vec3) -> Vec3 {
         descend(p, |p| self.body_at_rest(p))
