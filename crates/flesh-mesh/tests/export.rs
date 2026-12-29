@@ -1537,7 +1537,7 @@ fn small_pieces_only_list_the_joints_that_move_them() {
 #[test]
 fn tiny_solid_limbs_are_light() {
     let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.03));
-    let claws = [("claw", 0.5, 0.05), ("spine", 0.03, 0.004)];
+    let claws = [("claw", 0.5, 0.03), ("spine", 0.03, 0.004)];
     for (i, (name, long, radius)) in claws.into_iter().enumerate() {
         let root = Vec3::new(0.2 * i as f32, 0.48, 0.0);
         let last = body.sprout(Armature::ROOT, None, name, Joint::new(root, radius, 0.0));
