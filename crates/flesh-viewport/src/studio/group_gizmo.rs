@@ -6,7 +6,7 @@
 
 use std::f32::consts::FRAC_1_SQRT_2;
 
-use flesh_kernel::{Follow, JointId, Pose, Quat, Scar, Vec3};
+use flesh_kernel::{Field, Follow, JointId, Pattern, Pose, Quat, Scar, Vec3};
 
 use super::THICKNESS;
 use super::{
@@ -107,6 +107,10 @@ impl Studio {
             .filter_map(|part| match part {
                 Part::Plate(name) => Some(self.flesh.plate(name)?.origin),
                 Part::Joint(name) => Some(self.handles[self.handle_named(name)?].position),
+                Part::Strap(name) => {
+                    let line = self.strap_line(name);
+                    line.get(line.len() / 2).copied()
+                }
                 Part::Limb(name) => {
                     let line = self.limb_line(self.armature.find(name)?);
                     let count = line.len() as f32;
@@ -234,6 +238,11 @@ impl Studio {
         if grab.has_moved {
             // The patterns start over from where they were.
             let patterns: Vec<_> = grab.plates.iter().map(|plate| plate.1.clone()).collect();
+            let muscle_patterns: Vec<_> = grab
+                .muscles
+                .iter()
+                .map(|muscle| muscle.pattern.clone())
+                .collect();
             let far = dot(by, held.pull);
             match held.grip {
                 Grip::Turn | Grip::Aim | Grip::Size => {
@@ -246,26 +255,46 @@ impl Studio {
                             _ => {}
                         }
                     }
+                    for muscle in &mut grab.muscles {
+                        match held.grip {
+                            Grip::Turn => muscle.pattern.turn(far),
+                            Grip::Size => {
+                                muscle.pattern.scale(size);
+                                muscle.factor = size;
+                            }
+                            _ => {}
+                        }
+                    }
                     self.turn_or_size(&mut held, &grab.before.armature, by, size, follow);
-                    self.lay_group_plates(grab, true);
+                    self.lay_group(grab, true);
                 }
                 _ => {
                     let by = held.way * far;
                     let goals = self.carried_by(grab, by, follow);
                     self.move_joints(grab, &goals, follow);
-                    for (_, pattern, _) in &mut grab.plates {
-                        // The arrow points in the pose, and the pattern lies on the body at
-                        // rest.
-                        let from = grab.skin.in_pose(pattern.middle());
-                        let ahead = grab.skin.at_rest(from + 1e-3 * held.way);
+                    // The arrow points in the pose, and the pattern lies on the body at rest.
+                    let walk = |pattern: &mut Pattern, skin: &Field| {
+                        let from = skin.in_pose(pattern.middle());
+                        let ahead = skin.at_rest(from + 1e-3 * held.way);
                         let way = (ahead - pattern.middle()).normalize_or_zero();
-                        pattern.walk(&grab.skin, way * far);
+                        pattern.walk(skin, way * far);
+                    };
+                    for (_, pattern, _) in &mut grab.plates {
+                        walk(pattern, &grab.skin);
                     }
-                    self.lay_group_plates(grab, !goals.is_empty());
+                    if let Some(skin) = &grab.under_muscles {
+                        for muscle in &mut grab.muscles {
+                            walk(&mut muscle.pattern, skin);
+                        }
+                    }
+                    self.lay_group(grab, !goals.is_empty());
                 }
             }
             for (plate, pattern) in grab.plates.iter_mut().zip(patterns) {
                 plate.1 = pattern;
+            }
+            for (muscle, pattern) in grab.muscles.iter_mut().zip(muscle_patterns) {
+                muscle.pattern = pattern;
             }
         }
         held
@@ -595,5 +624,82 @@ mod tests {
         }
         assert!(!studio.can_undo());
         assert_eq!(studio.group().len(), 2);
+    }
+
+    const ARMED: &str = "creature armed { anatomy {
+        bone trunk {
+            points = [(0, 0, 0), (0, 0.8, 0)]
+            radius = 0.15
+        }
+        bone arm {
+            parent = trunk.points[0.9]
+            points = [(0.2, 0, 0), (0.5, 0, 0), (0.8, 0, 0)]
+            radius = 0.05
+        }
+        muscle belly {
+            from = trunk.points[0.3]
+            to = trunk.points[0.5]
+            from_offset = (0, 0, 0.15)
+            to_offset = (0, 0, 0.15)
+            thickness = 0.02
+        }
+    } }";
+
+    #[test]
+    fn a_muscle_moves_with_whatever_it_is_picked_with() {
+        let path = std::env::temp_dir().join(format!("flesh-armed-{}.flesh", std::process::id()));
+        fs::write(&path, ARMED).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        fs::remove_file(&path).unwrap();
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+        let text = studio.document.as_ref().unwrap().text();
+        let ends = |studio: &Studio| {
+            let strap = studio.strap_named("belly").unwrap();
+            studio.strap_ends(strap).unwrap()
+        };
+        let before = (ends(&studio), place(&studio, "arm.2"));
+        // One after the other, like with Shift held.
+        let last = Some(Part::Joint("arm.2".into()));
+        assert_eq!(studio.toggle_muscles_too("belly", last), None);
+        assert!(!studio.ungroup_muscles());
+        assert_eq!(studio.group().len(), 2);
+
+        let gizmo = studio.group_gizmo(&camera).unwrap();
+        let tip = end(&gizmo, Grip::Along);
+        let up = [plus(tip, [0.0, 0.02]), plus(tip, [0.0, 0.04])];
+        drag(&mut studio, &camera, &[tip, up[0], up[1]], Grip::Along);
+        let by = place(&studio, "arm.2") - before.1;
+        assert!(by.y > 0.02, "{by}");
+        for (now, old) in ends(&studio).into_iter().zip(before.0) {
+            assert!((now - old).distance(by) < 0.1 * by.y, "{now} {old} {by}");
+        }
+        // The file says the same.
+        let again = studio.document.as_ref().unwrap().build().armature.unwrap();
+        assert_eq!(again.straps(), studio.armature.straps());
+        check_undo(&mut studio, &text);
+        assert!(ends(&studio)[0].distance(before.0[0]) < 1e-5);
+
+        // The square makes it bigger and thicker.
+        let gizmo = studio.group_gizmo(&camera).unwrap();
+        let far = plus(
+            gizmo.middle,
+            minus(gizmo.knob, gizmo.middle).map(|x| 1.5 * x),
+        );
+        drag(&mut studio, &camera, &[gizmo.knob, far], Grip::Size);
+        let thick = studio.strap_named("belly").unwrap().thickness;
+        assert!((thick - 0.03).abs() < 1e-3, "{thick}");
+        check_undo(&mut studio, &text);
+
+        // Both go in one step.
+        assert!(studio.delete_group());
+        assert!(studio.strap_named("belly").is_none() && studio.armature.find("arm.2").is_none());
+        check_undo(&mut studio, &text);
+
+        // Without anything else, it is a muscle like any other.
+        studio.group = vec![Part::Strap("belly".into())];
+        assert!(studio.ungroup_muscles());
+        assert_eq!(studio.muscles(), ["belly".into()]);
+        assert!(studio.group().is_empty());
     }
 }

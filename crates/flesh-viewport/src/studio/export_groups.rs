@@ -70,6 +70,8 @@ impl Studio {
         let name = match part {
             Part::Plate(name) => return Some(name.to_string()),
             Part::Joint(name) | Part::Limb(name) => name,
+            // It is a part of the flesh that it lies in.
+            Part::Strap(_) => return None,
         };
         // A limb can start in a joint of another one.
         let first = self.limb_handle(name)?;
