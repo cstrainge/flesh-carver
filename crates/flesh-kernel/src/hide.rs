@@ -751,7 +751,7 @@ impl Pelt {
     /// The same with the masks that some of the hides lie on. Where one is missing, its hide
     /// lies nowhere.
     pub fn lay_on(body: &Field, hides: &[Hide], masks: &[Mask]) -> Option<Self> {
-        let paint: Vec<(&Arc<str>, PosedMask)> = masks
+        let masks: Vec<(&Arc<str>, PosedMask)> = masks
             .iter()
             .filter(|mask| !mask.is_blank())
             .map(|mask| (mask.name(), mask.on(body)))
@@ -784,17 +784,13 @@ impl Pelt {
             // Patches go first, and the rest fits in around them.
             for hide in hides {
                 let Some(name) = &hide.mask else { continue };
-                let paint = paint.iter().find(|(mask, _)| *mask == name);
+                let paint = masks.iter().find(|(mask, _)| *mask == name);
                 if let Some((_, paint)) = paint.filter(|_| hide.on.is_empty() || hide.is_on(part)) {
-                    let covering = Covering::new(&body, chain, hide);
-                    coverings.push(Covering {
-                        paint: Some(paint),
-                        ..covering
-                    });
+                    coverings.push(Covering::new(&body, chain, hide, Some(paint), &masks));
                 }
             }
             if let Some(hide) = wears(part) {
-                coverings.push(Covering::new(&body, chain, hide));
+                coverings.push(Covering::new(&body, chain, hide, None, &[]));
             }
         }
         // How much there is of a piece of a covering at a place, and `None` if that is
@@ -1124,7 +1120,7 @@ fn spares<'a>(
         };
         // The limb as if nothing else were there.
         let alone = Field::new(chain.parts.iter().map(|part| (*part).clone()).collect());
-        let covering = Covering::new(&alone, chain, hide);
+        let covering = Covering::new(&alone, chain, hide, None, &[]);
         let rows = covering.rows();
         let hidden = spread(&rows, |piece| {
             let is_hidden = body.bare_skin(piece.at) < -0.1 * piece.look.half[0];
@@ -1245,6 +1241,8 @@ fn turned(from: &TaperedCapsule, to: &TaperedCapsule, v: Vec3) -> Vec3 {
     to_side * v.dot(side) + to_along * v.dot(along) + to_front * v.dot(front)
 }
 
+type Masks<'a> = &'a [(&'a Arc<str>, PosedMask<'a>)];
+
 /// A hide on one limb.
 struct Covering<'a> {
     body: &'a Field,
@@ -1252,6 +1250,8 @@ struct Covering<'a> {
     hide: &'a Hide,
     /// Where it lies, if that is not everywhere.
     paint: Option<&'a PosedMask<'a>>,
+    /// All masks if it is a patch. What it has no use for can fill a gap in the one next to it.
+    masks: Masks<'a>,
     /// Rings around it from end to end, the first `low` along it and then `step` apart.
     rings: Vec<Option<Ring>>,
     low: f32,
@@ -1265,12 +1265,19 @@ struct Covering<'a> {
 type Place = ([u32; 3], Vec3, f32, Vec3, f32);
 
 impl<'a> Covering<'a> {
-    fn new(body: &'a Field, chain: &'a Chain, hide: &'a Hide) -> Self {
+    fn new(
+        body: &'a Field,
+        chain: &'a Chain,
+        hide: &'a Hide,
+        paint: Option<&'a PosedMask<'a>>,
+        masks: Masks<'a>,
+    ) -> Self {
         let mut covering = Self {
             body,
             chain,
             hide,
-            paint: None,
+            paint,
+            masks,
             rings: Vec::new(),
             low: 0.0,
             step: 1.0,
@@ -1312,6 +1319,9 @@ impl<'a> Covering<'a> {
             let steps = (at.distance(to) / apart).ceil().clamp(1.0, 40.0) as usize;
             for step in 0..steps {
                 let p = at.lerp(to, step as f32 / steps as f32);
+                if !self.masks.is_empty() && is_bare(self.masks, p) {
+                    continue;
+                }
                 let seed = [i as u32, k as u32, 7 + step as u32];
                 places.push((seed, p, ring.ups[k], ring.way, ring.radius));
             }
@@ -1406,6 +1416,9 @@ impl<'a> Covering<'a> {
         let at = at
             + across * (outward * (a - 0.5) * stray * width)
             + along * ((b - 0.5) * stray * pitch);
+        if self.paint.is_some_and(|paint| paint.at(at, None) < FAINT) {
+            return None;
+        }
         let grow = 1.0 + 0.5 * grain.uneven * (c - 0.5);
         let blotch = marks(self.hide, at, s_of(self.chain, at));
         let marked = match grain.marks > 0.0 {
@@ -1442,6 +1455,12 @@ impl<'a> Covering<'a> {
             share: 1.0,
         })
     }
+}
+
+/// Whether no mask is painted at a place. Asking early saves most of the work, since patches
+/// are small and their limbs are not.
+fn is_bare(masks: Masks, at: Vec3) -> bool {
+    masks.iter().all(|(_, paint)| paint.at(at, None) < FAINT)
 }
 
 fn s_of(chain: &Chain, p: Vec3) -> f32 {
