@@ -10,7 +10,10 @@ use std::{
 use flesh_kernel::{Brush, Clay, Coat, Field, Gash, Scar, Vec3};
 use rayon::prelude::*;
 
-use super::{Studio, limbs::LimbGrab, links::Follower, surveys::fill_in};
+use super::{
+    Studio, limbs::LimbGrab, links::Follower, muscle_groups::MusclesGrab, straps::StrapGrab,
+    surveys::fill_in, webs::WebGrab,
+};
 use crate::{Deed, OrbitCamera, larder::Shelf};
 
 /// The puckered skin around a scar reaches this much further than the scar.
@@ -870,7 +873,12 @@ impl Studio {
     }
 
     fn tend_skin(&mut self) -> bool {
-        let is_held = self.grab.is_some() || self.in_hand.has::<LimbGrab>();
+        let is_held = self.grab.is_some()
+            || self.in_hand.has::<LimbGrab>()
+            || self.in_hand.has::<WebGrab>()
+            || self.in_hand.has::<StrapGrab>()
+            || self.in_hand.has::<MusclesGrab>()
+            || self.is_pulling_web();
         if !self.in_background || self.sculpting.is_some() || is_held {
             return false;
         }
