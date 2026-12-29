@@ -58,8 +58,10 @@ pub fn run(
     let events = events.build()?;
     let context = egui::Context::default();
     ui::set_look(&context);
+    let mut app = app::start(creature, camera, show_bones);
+    app.set_build(env!("FLESH_BUILD"));
     let mut shell = Shell {
-        app: app::start(creature, camera, show_bones),
+        app,
         context,
         returns: events.create_proxy(),
         cursor: Point::default(),
@@ -254,7 +256,8 @@ impl Shell {
         if let Err(error) = screen.get_ready(self.app.studio()) {
             return self.fail(events, error);
         }
-        let again = match screen.draw(frame, output, is_still) {
+        let shutter = self.app.shutter();
+        let again = match screen.draw(frame, output, is_still, shutter) {
             Ok(again) => again,
             Err(_) if screen.is_lost() => {
                 screen.window.request_redraw();
@@ -262,6 +265,7 @@ impl Shell {
             }
             Err(error) => return self.fail(events, error),
         };
+        self.app.drawn();
         if screen.is_lost() {
             screen.window.request_redraw();
         }

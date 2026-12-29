@@ -1,4 +1,4 @@
-use std::{error::Error, fs::File, io::BufWriter, path::Path};
+use std::{error::Error, fs, path::Path};
 
 use crate::{Frame, Gpu, LOST, Lock, Renderer, Studio};
 
@@ -19,15 +19,21 @@ pub fn snapshot(
         renderer.set_hair(gpu, studio, locks);
     }
     let pixels = pixels(gpu, &renderer, frame)?;
-    let [width, height] = frame.size;
-    let mut encoder = png::Encoder::new(BufWriter::new(File::create(path)?), width, height);
+    fs::write(path, png(frame.size, &pixels)?)?;
+    Ok(())
+}
+
+/// Packs an image of [`pixels`] into a PNG.
+pub fn png([width, height]: [u32; 2], pixels: &[u8]) -> Result<Vec<u8>, png::EncodingError> {
+    let mut packed = Vec::new();
+    let mut encoder = png::Encoder::new(&mut packed, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
     let mut writer = encoder.write_header()?;
-    writer.write_image_data(&pixels)?;
+    writer.write_image_data(pixels)?;
     writer.finish()?;
-    Ok(())
+    Ok(packed)
 }
 
 /// Red, green, blue and alpha of each pixel of an image, row by row. The renderer has to be
