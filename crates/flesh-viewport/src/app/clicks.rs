@@ -125,3 +125,51 @@ fn a_drag_on_a_leg_bends_that_part_of_it() {
     let turned = app.turned().unwrap();
     assert_eq!(app.studio.handle_name(turned), "shin_left.0");
 }
+
+/// The gizmo of a part of a leg used to sit on the chest, because only flesh counted as skin.
+#[test]
+fn the_handles_of_a_part_are_where_it_starts() {
+    let mut app = mantis();
+    app.act(Action::Pick(Tool::Select));
+    let mut spots = std::collections::BTreeMap::new();
+    everywhere(&mut app, |app, part| {
+        let place = (app.camera, app.cursor);
+        spots.entry(limb(part).to_owned()).or_insert(place);
+    });
+    let legs = ["coxa", "thigh", "shin", "hook", "mid_shin", "hind_thigh"];
+    let mut count = 0;
+    for (name, (camera, at)) in spots {
+        let Some(kind) = name.strip_suffix("_left") else {
+            continue;
+        };
+        if !legs.contains(&kind) {
+            continue;
+        }
+        count += 1;
+        app.act(Action::Deselect);
+        app.camera = camera;
+        app.moved(at);
+        super::tests::drag(&mut app, at, at);
+        let first = app.limb_in_hand().unwrap();
+        assert_eq!(limb(app.studio.armature().name(first)), name);
+        let line = app.studio.limb_outline(first, &app.camera);
+        assert!(line.len() > 10);
+        let gizmo = app.studio.limb_gizmo(first, &app.camera).unwrap();
+        let start = app.camera.locate(app.studio.start_of(first));
+        let off = (gizmo.middle[0] - start[0]).hypot(gizmo.middle[1] - start[1]);
+        assert!(off < 0.05, "{name}: {off}");
+        // A drag takes it along with the pointer, and it stays on the leg.
+        let was = app.studio.start_of(first);
+        let to = Point::new(at.x + 18.0, at.y + 12.0);
+        super::tests::drag(&mut app, at, to);
+        let first = app.studio.armature().find(&format!("{name}.0")).unwrap();
+        // Or it turned, where a dot was closer.
+        let [old, new] = [was, app.studio.start_of(first)].map(|p| app.camera.locate(p));
+        let far = (new[0] - old[0]).hypot(new[1] - old[1]);
+        assert!(far < 0.04, "{name} went {far}");
+        app.act(Action::Undo);
+        let first = app.studio.armature().find(&format!("{name}.0")).unwrap();
+        assert!(app.studio.start_of(first).distance(was) < 1e-4);
+    }
+    assert!(count > 3, "{count}");
+}
