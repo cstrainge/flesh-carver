@@ -12,16 +12,17 @@ use super::{
 };
 
 /// How far off flesh is at most said to be right where the skin was, in coarse voxels. That
-/// ends a third of it around that.
-const EMPTIED: f32 = 3.0;
-/// How far around the old skin a cut changes anything, in voxels.
-const AROUND: i32 = 4;
+/// ends half of it around that. With much less, what is gone shows as specks from afar.
+const EMPTIED: f32 = 8.0;
 /// How many bricks of each grid a cut may go through.
 const MOST: [usize; 2] = [60_000, 12_000];
 /// With fewer than this, all that comes off is done on the fine grid.
 const SMALL: usize = 6_000;
 /// How far from the cut the fine grid is always good for something, in coarse voxels.
 const CLOSE: f32 = 3.0;
+/// How far from the cut the distance to the mold has to be exact, in coarse voxels. That jumps
+/// between muscles deep inside, so more would only make the clay steep.
+const EXACT: f32 = 1.5;
 /// Half the diagonal of a brick, in bricks.
 const HALF: f32 = 0.87;
 
@@ -234,9 +235,11 @@ impl Clay {
             }
         }
         // What is around the skin changes too.
-        let mut all: BTreeSet<_> = found.into_iter().flat_map(all_around).collect();
-        if close < f32::MAX {
-            // It goes on beyond these, and the last ones only tell the others about that.
+        let far = 0.5 * EMPTIED * self.voxel / brick;
+        // It goes on beyond some of them, and the last ones only tell the others about that.
+        let rings = far.ceil() as usize + usize::from(close < f32::MAX);
+        let mut all = found;
+        for _ in 0..rings {
             all = all.into_iter().flat_map(all_around).collect();
         }
         let is_there = |at: &[i32; 3]| self.slot(Self::cell_of(*at, grid)).is_some();
@@ -283,9 +286,11 @@ impl Clay {
             let away = distances.get(node);
             away.is_some_and(|away| away < 0.0 && cut.past(place(node)) > away)
         };
-        let mut steps = Nodes {
+        let most = EMPTIED * self.voxel;
+        // Whether the cut changes a node.
+        let mut is_cut = Nodes {
             places: distances.places.clone(),
-            values: vec![[u8::MAX; SIDE * SIDE * SIDE]; bricks.len()],
+            values: vec![[false; SIDE * SIDE * SIDE]; bricks.len()],
         };
         let mut next = VecDeque::new();
         for at in bricks {
@@ -294,59 +299,86 @@ impl Clay {
                 let q = place(node);
                 let is_start = (0.0..1.5 * voxel).contains(&cut.past(q));
                 if is_start && cut.is_on(q, 0.5 * voxel) && is_flesh(node) {
-                    let (brick, i) = steps.spot(node).expect("it is in one of them");
-                    steps.values[brick][i] = 0;
+                    let (brick, i) = is_cut.spot(node).expect("it is in one of them");
+                    is_cut.values[brick][i] = true;
                     next.push_back(node);
                 }
             }
         }
-        let mut last = Vec::new();
+        let mut around = VecDeque::new();
         while let Some(node) = next.pop_front() {
             for near in next_to(node) {
-                let Some((brick, i)) = steps.spot(near) else {
+                let Some((brick, i)) = is_cut.spot(near) else {
                     continue;
                 };
-                if steps.values[brick][i] != u8::MAX {
+                if is_cut.values[brick][i] {
                     continue;
                 }
                 if changes(near) {
-                    steps.values[brick][i] = 0;
+                    is_cut.values[brick][i] = true;
                     next.push_back(near);
                 } else if !is_flesh(near) {
-                    steps.values[brick][i] = 1;
-                    last.push(near);
+                    is_cut.values[brick][i] = true;
+                    around.push_back(near);
                 }
             }
         }
-        // Around it as well, but not around what stays past the cut.
-        let stays = |steps: &Nodes<u8>, node: [i32; 3]| {
-            all_around(node).any(|near| changes(near) && steps.get(near) == Some(u8::MAX))
+        // As far around it as that makes a difference.
+        while let Some(node) = around.pop_front() {
+            for near in next_to(node) {
+                if let Some((brick, i)) = is_cut.spot(near)
+                    && !is_cut.values[brick][i]
+                    && (0.0..0.5 * most).contains(&distances.values[brick][i])
+                {
+                    is_cut.values[brick][i] = true;
+                    around.push_back(near);
+                }
+            }
+        }
+        // How far it is at least from there to what stays past the cut, in voxels.
+        let mut room = Nodes {
+            places: distances.places.clone(),
+            values: vec![[f32::MAX; SIDE * SIDE * SIDE]; bricks.len()],
         };
-        for step in 2..=AROUND as u8 {
+        let mut last = Vec::new();
+        for at in bricks {
+            for i in NODES_OF {
+                let node = node_of(*at, i);
+                let (brick, i) = is_cut.spot(node).expect("it is in one of them");
+                if !is_cut.values[brick][i] && changes(node) {
+                    room.values[brick][i] = 0.0;
+                    last.push(node);
+                }
+            }
+        }
+        // Nodes next to each other can be this close to it, compared with the steps to there.
+        const STEP: f32 = 0.577;
+        let mut steps = 0.0;
+        while !last.is_empty() && steps * STEP * voxel < 2.0 * most {
+            steps += 1.0;
             for node in std::mem::take(&mut last) {
                 for near in next_to(node) {
-                    if let Some((brick, i)) = steps.spot(near)
-                        && steps.values[brick][i] == u8::MAX
-                        && !is_flesh(near)
+                    if let Some((brick, i)) = room.spot(near)
+                        && is_cut.values[brick][i]
+                        && room.values[brick][i] == f32::MAX
                     {
-                        steps.values[brick][i] = step;
+                        room.values[brick][i] = (steps - 1.0) * STEP;
                         last.push(near);
                     }
                 }
             }
         }
 
-        let most = EMPTIED * self.voxel;
         let wanted = |node: [i32; 3]| {
             let away = distances.get(node)?;
-            let step = steps.get(node)?;
-            if step == u8::MAX || (step > 0 && stays(&steps, node)) {
+            if !is_cut.get(node)? {
                 return Some(away);
             }
             // More of it in the middle, so that a ray gets through in a few steps.
-            let past = cut.past(place(node)).min(most - 2.0 * away.min(0.0));
+            let past = cut.past(place(node)).min(most - away.min(0.0));
+            let past = past.min(room.get(node)? * voxel);
             // Falls off around the old skin, so that it does not end in a wall.
-            Some(away.max(past - 2.0 * away.max(0.0)))
+            Some(away.max(past - away.max(0.0)))
         };
         let wanted = spread(&numbers, |k| {
             let mut page = [None; PAGE];
@@ -396,7 +428,7 @@ impl Clay {
                     let q = place(node);
                     // Around the middle of a limb the evened out distance is off, which would
                     // leave a tip in the middle of the cut.
-                    let base = match grid > 0 && cut.past(q).abs() < CLOSE * this.voxel {
+                    let base = match grid > 0 && cut.past(q).abs() < EXACT * this.voxel {
                         true => this.mold.distance(q),
                         false => hole.bases[*k][i],
                     };
