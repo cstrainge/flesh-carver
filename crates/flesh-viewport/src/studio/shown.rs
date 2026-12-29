@@ -28,7 +28,11 @@ impl Studio {
     pub(super) fn find_shown(&self, pose: &Pose) -> Option<Field> {
         let shown = self.document.as_ref()?.shown()?;
         let pose = pose.carried(&self.armature, shown);
-        shown.compile_posed(&pose).ok()
+        let flesh = shown.compile_posed(&pose).ok()?;
+        Some(match self.is_in_bones() {
+            true => shown.compile_bones(&pose, &flesh),
+            false => flesh,
+        })
     }
 
     fn put_on_both(&mut self, put: impl Fn(&mut Field)) {

@@ -219,6 +219,8 @@ sliders {
   have more numbers than the slider, or fewer, and keeps the finer of the two.
 - Sculpting, scars and paint can go with a slider too. Those are in the `carving` block, where the
   line of such a stroke ends in `slider` and the slider's name.
+- A stroke on the bones inside and not on the skin has `bones` after its numbers, before that. The
+  segments of a divided limb are called `spine/0`, `spine/1` and so on there.
 - `label`, `group` and `range` can be left out. The range is `[-1, 1]` then.
 - `layer = true` makes it an edit layer: the artist picks it, and whatever they do goes into it.
   Its `value` is how strong it is, and it comes with `range = [0, 1]`. `hidden = true` makes it

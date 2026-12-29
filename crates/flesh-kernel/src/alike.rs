@@ -5,7 +5,8 @@ use std::sync::Arc;
 use glam::Vec3;
 
 use crate::{
-    Anchor, Armature, Brush, Clay, Coords, Field, JointId, Scar, Side, TaperedCapsule, mirrored,
+    Anchor, Armature, Brush, Clay, Coords, Field, JointId, Scar, SegmentBox, Side, TaperedCapsule,
+    mirrored,
 };
 
 /// What belongs to what on two limbs that are alike, and on the limbs that hang on them.
@@ -15,6 +16,8 @@ pub struct Alike {
     limbs: Vec<[Line; 2]>,
     /// Whether one is a left one and the other a right one.
     is_flipped: bool,
+    /// Two segments of one bone, instead of limbs.
+    boxes: Option<(Arc<str>, [SegmentBox; 2])>,
 }
 
 /// The bones of a limb in order.
@@ -102,7 +105,11 @@ impl Alike {
                 limbs.push([a, b]);
             }
         }
-        (!limbs.is_empty()).then_some(Self { limbs, is_flipped })
+        (!limbs.is_empty()).then_some(Self {
+            limbs,
+            is_flipped,
+            boxes: None,
+        })
     }
 
     /// The same for limbs that belong together already, each by the joints that they start
@@ -113,7 +120,21 @@ impl Alike {
         let lines = pairs.map(|pair| pair.map(|first| Line::new(body, first).0));
         let has_bones = |[a, b]: &[Line; 2]| !a.bones.is_empty() && !b.bones.is_empty();
         let limbs: Vec<_> = lines.filter(has_bones).collect();
-        (!limbs.is_empty()).then_some(Self { limbs, is_flipped })
+        (!limbs.is_empty()).then_some(Self {
+            limbs,
+            is_flipped,
+            boxes: None,
+        })
+    }
+
+    /// The same for a segment with this name and another one. One can be flat and the other
+    /// long, so what counts is where in its box a place is.
+    pub fn segments(name: &str, from: SegmentBox, to: SegmentBox) -> Self {
+        Self {
+            limbs: Vec::new(),
+            is_flipped: false,
+            boxes: Some((name.into(), [from, to])),
+        }
     }
 
     /// Whether a bone is one of the limbs that this goes from.
@@ -152,6 +173,17 @@ impl Alike {
     /// Where a point of a stroke belongs on the other limb, and how much bigger that is there.
     /// `None` if it is not on this limb.
     fn place(&self, body: &Field, anchors: &[Anchor]) -> Option<Spot> {
+        if let Some((name, [from, to])) = &self.boxes {
+            let own = anchors.iter().filter(|anchor| anchor.bone == *name);
+            let total: f32 = own.clone().map(|anchor| anchor.weight).sum();
+            let part = body.part(name).filter(|_| total > 0.5)?;
+            let at = own.map(|anchor| part.rest.point(anchor.coords) * anchor.weight);
+            return Some(Spot {
+                at: from.across(to, at.sum::<Vec3>() / total),
+                bigger: to.size() / from.size(),
+                frames: [from.axes, to.axes],
+            });
+        }
         let mut sum = Vec3::ZERO;
         let mut size = 0.0;
         let mut total = 0.0;

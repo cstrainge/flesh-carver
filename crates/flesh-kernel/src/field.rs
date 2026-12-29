@@ -309,6 +309,8 @@ pub struct Field {
     shells: Vec<Option<Arc<Clay>>>,
     /// Whether to show that as it was before the stroke in hand.
     is_looking_back: bool,
+    /// Whether these are the bones inside of a creature.
+    is_bones: bool,
     hide: Option<PosedPelt>,
     joint_detail: Option<Arc<dyn Detail>>,
     shortcuts: Option<Arc<Shortcuts>>,
@@ -358,6 +360,7 @@ impl Field {
             drift: None,
             shells: Vec::new(),
             is_looking_back: false,
+            is_bones: false,
             hide: None,
             joint_detail: None,
             shortcuts: None,
@@ -368,6 +371,16 @@ impl Field {
         };
         field.measure();
         field
+    }
+
+    /// Whether these are the bones inside of a creature, and not its flesh. See
+    /// [`Armature::compile_bones`](crate::Armature::compile_bones).
+    pub fn is_bones(&self) -> bool {
+        self.is_bones
+    }
+
+    pub(crate) fn set_is_bones(&mut self) {
+        self.is_bones = true;
     }
 
     /// Replaces the places where bones squeeze flesh against the one before them, in
@@ -390,14 +403,15 @@ impl Field {
         self.skeleton = skeleton;
     }
 
-    /// The bones inside of it at rest, if anyone needed them.
+    /// The bones inside of it at rest.
     pub(crate) fn skeleton(&self) -> Option<&Skeleton> {
         self.skeleton.as_deref()
     }
 
-    /// How tight the skin is over what is inside, unless it stays as it was shaped.
-    pub(crate) fn tight(&self) -> Option<Tight> {
-        Tight::new(self.tight, self)
+    /// How tight the skin is over what is inside, unless it stays as it was shaped. The
+    /// [strokes](Scar::is_in_bone) on the bones make a difference to that.
+    pub(crate) fn tight(&self, strokes: &[Vec<crate::Scar>]) -> Option<Tight> {
+        Tight::new(self.tight, self, strokes)
     }
 
     /// Where the skin creases as joints bend it. They only show with [clay](Clay) that
@@ -693,6 +707,7 @@ impl Field {
         }
         let mut field = Self::new(kept.iter().map(|i| self.parts[*i].clone()).collect());
         field.folds = kept.iter().map(|i| self.folds[*i]).collect();
+        field.is_bones = self.is_bones;
         if let Some(anatomy) = anatomy {
             field.layout = Layout::new(
                 Anatomy {
@@ -1562,6 +1577,7 @@ impl Field {
         }
         let end = middle + half.sqrt();
         let mut t = (middle - half.sqrt()).max(0.0);
+        let mut before = None;
         for _ in 0..512 {
             if t >= end {
                 return None;
@@ -1569,11 +1585,31 @@ impl Field {
             let p = origin + ray * t;
             let distance = self.distance(p);
             if distance.value < 5e-5 {
-                return Some(p);
+                // Clay only counts close to the skin, so a step from further away can end
+                // inside it.
+                let is_inside = distance.value < -5e-5;
+                let from = before.filter(|_| is_inside).unwrap_or(t);
+                return Some(origin + ray * self.way_in(origin, ray, [from, t]));
             }
+            before = Some(t);
             t += distance.value / self.slope_within(p, distance.value);
         }
         None
+    }
+
+    /// Where a ray goes in between a place outside and one inside.
+    fn way_in(&self, origin: Vec3, ray: Vec3, [mut outside, mut inside]: [f32; 2]) -> f32 {
+        while inside - outside > 2e-5 {
+            let middle = 0.5 * (outside + inside);
+            if middle <= outside || middle >= inside {
+                break;
+            }
+            match self.distance(origin + ray * middle).value > 0.0 {
+                true => outside = middle,
+                false => inside = middle,
+            }
+        }
+        inside
     }
 
     /// The most that distances change per unit travelled, no further than `reach` from

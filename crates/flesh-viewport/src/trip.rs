@@ -172,6 +172,7 @@ pub enum Outcome {
     SavedAs(String),
     Exported(String),
     Piece(String),
+    Body(String),
     Told(String),
     /// Something wrote to the creature's file.
     Touched,

@@ -151,8 +151,9 @@ impl App {
                 Step::Picked(Outcome::Exported(name(path)))
             }
             Picked::Piece(path) => Step::Picked(Outcome::Piece(name(path))),
+            Picked::Body(path) => Step::Picked(Outcome::Body(name(path))),
             Picked::Exported(told) => Step::Picked(Outcome::Told(told.clone())),
-            Picked::Touched => Step::Picked(Outcome::Touched),
+            Picked::Touched | Picked::Drawn(..) => Step::Picked(Outcome::Touched),
             #[cfg(target_os = "macos")]
             Picked::Quit => Step::Closing,
         });
@@ -218,6 +219,7 @@ impl App {
             Action::PullSkin(studio.pulls_skin()),
             Action::PoseEyes(studio.eyes_together()),
             Action::LimbFollows(self.limb_follows),
+            Action::Depth(studio.depth()),
             Action::Taper(self.studio.brushes().tapers),
             Action::ShowBones(self.show_bones),
             Action::ShowGround(self.shows_ground),
@@ -451,6 +453,7 @@ impl App {
             }
             Step::Picked(Outcome::SavedAs(name)) => self.save_as(folder.join(name)),
             Step::Picked(Outcome::Piece(name)) => self.keep_piece(&folder.join(name)),
+            Step::Picked(Outcome::Body(name)) => self.keep_body(&folder.join(name)),
             Step::Picked(Outcome::Opened(name)) | Step::Dropped(name) => {
                 self.drop_file(folder.join(name));
             }
