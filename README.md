@@ -34,6 +34,10 @@ silhouette is off. So go ahead: sculpt every last wrinkle on the neck, then deci
 wrong and drag it out twice as long. The wrinkles come along. And every stroke you ever made is
 still there to grab, move, change or bin.
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/cstrainge/flesh-carver/main/docs/readme/crocodile.png" width="900" alt="The same crocodile twice: as nature made it, and with a ridiculously long neck that kept every scale and fold">
+</p>
+
 ### There's meat under that skin
 
 Bend an arm and the biceps bunches up, the triceps stretches, and the flesh folds in the crook.
