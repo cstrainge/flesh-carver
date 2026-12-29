@@ -99,6 +99,8 @@ pub struct Slide {
     pub counts: bool,
     /// Whether it is an angle, in degrees.
     pub is_angle: bool,
+    /// Whether it is a length in millimeters, and with how many decimals.
+    pub millimeters: Option<usize>,
     /// What its two ends mean.
     pub ends: Option<[&'static str; 2]>,
     pub act: Box<dyn Fn(f32) -> Action>,
@@ -158,6 +160,7 @@ impl Slide {
             is_logarithmic: false,
             counts: false,
             is_angle: false,
+            millimeters: None,
             ends: None,
             act: Box::new(act),
             menu: Vec::new(),
@@ -226,9 +229,12 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     };
     let after = selected.iter().take_while(is_first).count();
     selected.splice(after..after, dials);
+    let [shape, surface] = solid(desk, &mut selected);
     let of_tools = [
         (About::Tool, desk.tool.card().label, tool(desk, desk.tool)),
         (About::Selected, selected_title(desk), selected),
+        (About::Selected, "Solid shape", shape),
+        (About::Selected, "Solid surface", surface),
     ];
     let bones = [
         (About::Creature, "Bones", bones(desk)),
@@ -250,6 +256,38 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         .chain(bones.into_iter().map(titled))
         .filter(|group| !group.settings.is_empty())
         .collect()
+}
+
+/// Takes out what only solid parts have, because it is too much for one list: what shapes them,
+/// and what they look like.
+fn solid(desk: &Desk<'_>, selected: &mut Vec<Setting>) -> [Vec<Setting>; 2] {
+    const SHAPE: [&str; 7] = [
+        "Skin over it",
+        "Bulge around it",
+        "Sharp",
+        "Full",
+        "Hook",
+        "Turn",
+        "Hollow",
+    ];
+    const SURFACE: [&str; 5] = ["Ridges", "Rings", "Second color", "Mottling", "Shine"];
+    let mut parts = [Vec::new(), Vec::new()];
+    if desk.solid_colors.is_none() {
+        return parts;
+    }
+    for setting in std::mem::take(selected) {
+        let part = match &setting {
+            Setting::Slide(slide) if SHAPE.contains(&&*slide.label) => 0,
+            Setting::Slide(slide) if SURFACE.contains(&&*slide.label) => 1,
+            Setting::Colors { .. } => 1,
+            _ => {
+                selected.push(setting);
+                continue;
+            }
+        };
+        parts[part].push(setting);
+    }
+    parts
 }
 
 /// Only while they show.
@@ -851,7 +889,8 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                 list.push(rerun());
                 list.push(hint(
                     "Drag a dot at an end to move where it holds on, or one in the middle to steer \
-                     it around things. Drag its flesh for another bulge or a pinch.",
+                     it around things. Drag its flesh or an arrow to move all of it, and the \
+                     square beside a bulge to make that thicker.",
                 ));
             }
         }

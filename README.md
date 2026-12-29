@@ -16,6 +16,7 @@ cargo run --release
 ```
 
 On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
+[For other people's Macs](#a-mac-app-to-hand-out), it needs signing.
 
 Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
@@ -148,10 +149,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   too, and clay on the jaw comes along.
 - **Muscle** strings muscles between any two places. Hold Ctrl (Cmd on a Mac) and drag from one
   place to the other to make one. Without the key a drag never makes anything: it selects and
-  changes what is there. Drag its flesh out to beef it up, or along to move its bulge. Drag
-  its dots to move the ends, and the one in its middle to move the bulge or steer it around
-  things. The small dots between them make another bulge, and one that is dragged into the
-  next melts into it. *Swell* makes the whole flesh of a limb thicker or thinner instead.
+  changes what is there. Drag its flesh or its arrows to move all of it. Drag its dots to
+  move the ends, and the one in its middle to move the bulge or steer it around things.
+  Drag the square beside the bulge to make it thicker there. They all stay on the skin that
+  they are on, and never jump to what is behind it or next to it. Press Ctrl (Cmd on a Mac)
+  during a drag to put them on whatever is under the pointer. With the key held, small dots
+  show where a drag makes another bulge, and one that is dragged into the next melts into it. *Swell* makes the whole flesh of a limb thicker or thinner instead.
   *Fan*, *Sheet* and *Row* make several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
@@ -160,8 +163,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   under the skin. *Tendon* makes one a cord that stands out when its joints bend toward it,
   such as those on the back of a hand, and fades when they bend away. If one came out wrong,
   drag its dots, or press *Quarter turn* or *Swap ends* to make it run another way. The
-  *Muscles* slider turns one into several, or several into one. The arrows, ring and square
-  slide, turn and size them all, here and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
+  *Muscles* slider turns one into several, or several into one. The arrows, the ring and the
+  square on it slide, turn and size them all, here and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
   from beside the creature with Ctrl or Cmd held.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
   use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
@@ -323,6 +326,7 @@ Everything has a button. These are quicker:
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string, scar or lock of hair under the pointer, with any tool. A limb closes up around a joint that goes |
 | Ctrl or Cmd and drag, with Muscle | Make a new one. Without the key a drag only changes what is there |
+| Ctrl or Cmd during a drag of a muscle | Put it on whatever is under the pointer, also on another limb |
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
@@ -421,6 +425,44 @@ it a little softer while something moves, and sharp again as soon as it stops.
 
 On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
+
+## A Mac app to hand out
+
+`./mac-app.sh` makes an app that is fine on your own Mac. Others only trust it with a signature
+from someone Apple knows, and after Apple has looked it over. You set that up once:
+
+1. Join the [Apple Developer Program](https://developer.apple.com/programs/).
+2. Make a **Developer ID Application** certificate, in Xcode under *Settings*, *Accounts*,
+   *Manage Certificates*. This shows its full name:
+
+   ```sh
+   security find-identity -v -p codesigning
+   ```
+
+3. Make an [app-specific password](https://support.apple.com/102654), and save it in your
+   keychain as `notary`. It asks for the password, so that it does not end up in your shell's
+   history:
+
+   ```sh
+   xcrun notarytool store-credentials notary --apple-id YOU@EXAMPLE.COM --team-id TEAMID
+   ```
+
+From then on this signs the app, has Apple check it, and also makes `target/FleshCarver-VERSION.zip`
+to hand out:
+
+```sh
+SIGN_AS="Developer ID Application: YOUR NAME (TEAMID)" NOTARY_PROFILE=notary ./mac-app.sh
+```
+
+Neither the certificate nor the password belongs in this repository. For another program, change
+the names at the top of the script.
+
+The [commands for a build](#use-it-in-a-build) work from inside the app as well. Use an alias, not
+a link, or it does not find its ready-made pieces:
+
+```sh
+alias flesh-carver=/Applications/FleshCarver.app/Contents/MacOS/flesh-carver
+```
 
 ## Take it to Blender or a game engine
 
