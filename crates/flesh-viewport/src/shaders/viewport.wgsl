@@ -618,15 +618,28 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     var color = vec3f(0.0);
     // A few slow rays in one pixel would keep the card busy for too long, and no smaller piece of
     // the image helps against that. Such a pixel makes do with fewer samples.
+    var unfinished = vec3f(0.0);
     var spent = 0u;
     var count = 0u;
-    while count < samples * samples && spent < MOST_STEPS {
-        let i = count;
+    for (var i = 0u; i < samples * samples; i++) {
+        // One more try if the first ray did not get anywhere.
+        if spent >= select(MOST_STEPS, 2u * MOST_STEPS, count == 0u) {
+            break;
+        }
         let offset = (vec2f(f32(i % samples), f32(i / samples)) + 0.5) / f32(samples) - 0.5;
         let uv = (position.xy + offset) / view.size * 2.0 - 1.0;
-        color += shade(vec2f(uv.x, -uv.y)).xyz;
+        let seen = shade(vec2f(uv.x, -uv.y)).xyz;
         spent += MOST_STEPS - steps_left;
-        count++;
+        if steps_left > 0u {
+            color += seen;
+            count++;
+        } else if count == 0u {
+            // Better than nothing, until one gets to its end.
+            unfinished = seen;
+        }
+    }
+    if count == 0u {
+        return vec4f(unfinished, 1.0);
     }
     return vec4f(color / f32(count), 1.0);
 }
