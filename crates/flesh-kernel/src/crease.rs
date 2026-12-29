@@ -44,6 +44,11 @@ pub struct Crease {
 }
 
 impl Crease {
+    /// Whether all bones that meet there are among those.
+    pub(crate) fn is_on(&self, bones: impl Fn(&str) -> bool) -> bool {
+        self.bones.iter().all(|bone| bones(bone))
+    }
+
     /// How thick the limb is there. No line is as wide.
     pub(crate) fn radius(&self) -> f32 {
         self.radius

@@ -59,7 +59,7 @@ impl Bend {
 }
 
 /// The part of the window that the creature is drawn in.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sheet {
     /// Width and height in pixels.
     pub size: [u32; 2],
@@ -76,7 +76,7 @@ impl Default for Sheet {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MouseButton {
     Left,
     Right,
@@ -84,7 +84,7 @@ pub enum MouseButton {
 }
 
 /// A pen that touches the tablet or the screen.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pen {
     /// How hard it presses, from 0 to 1. `None` if it cannot tell.
     pub pressure: Option<f32>,
@@ -93,7 +93,7 @@ pub struct Pen {
 }
 
 /// The keys that are held down along with others.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Modifiers {
     pub shift: bool,
     pub control: bool,
@@ -121,7 +121,7 @@ impl Modifiers {
 }
 
 /// A key that means something to the app.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Key<Text = String> {
     /// What it types, with Shift taken into account.
     Character(Text),

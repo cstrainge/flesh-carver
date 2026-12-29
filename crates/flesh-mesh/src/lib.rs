@@ -63,9 +63,11 @@ mod quick;
 mod sheet;
 mod solid;
 mod surface;
+mod through;
 mod twins;
 mod unwrap;
 mod webs;
+mod weights;
 
 pub use bake::{Coats, Texture, bake};
 pub use bends::{Bend, Moves};

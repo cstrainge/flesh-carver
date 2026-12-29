@@ -22,7 +22,7 @@ pub(super) struct Masks {
 }
 
 /// The brush for masks.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MaskBrush {
     /// Relative to the size of the whole creature.
     pub width: f32,
@@ -95,7 +95,7 @@ impl Studio {
     /// there is none. Go on as with [sculpting](Self::sculpt_drag). Returns false if the ray
     /// misses, or if it hits an eye or a tooth.
     pub fn mask_press(&mut self, camera: &OrbitCamera, ray: Vec3, wipes: bool) -> bool {
-        let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
+        let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
         if self.flesh.is_hard_at(hit) && self.flesh.plate_at(hit).is_none() {

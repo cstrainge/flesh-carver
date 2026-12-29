@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.23"
 bytemuck = { version = "1.25", features = ["derive"] }
 flesh-creature = { path = "../flesh-creature" }
 flesh-kernel = { path = "../flesh-kernel" }
@@ -15,9 +16,11 @@ flesh-mesh = { path = "../flesh-mesh" }
 flate2 = "1"
 glam = "0.34"
 half = "2"
+jiff = "1"
 png = "0.18"
 rayon = "1"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
 pollster = "1"
 wgpu = "30"
 rfd = "0.18"

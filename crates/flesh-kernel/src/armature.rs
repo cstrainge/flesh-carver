@@ -62,6 +62,11 @@ pub struct Joint {
     /// because the whole forearm does, up to the elbow. At 0 all of that is right at the
     /// joint.
     pub wring: f32,
+    /// How thick the hard bone inside of the flesh is here, as a share of that. `None` is as
+    /// thick as usual. See [`Armature::core`].
+    pub core: Option<f32>,
+    /// How wide that bone is for its depth.
+    pub core_aspect: f32,
 }
 
 impl Joint {
@@ -81,6 +86,8 @@ impl Joint {
             turning: Turning::Free,
             glide: 0.0,
             wring: 1.0,
+            core: None,
+            core_aspect: 1.0,
         }
     }
 }
@@ -221,8 +228,11 @@ pub struct Armature {
     pub(crate) bonds: Vec<[Arc<str>; 2]>,
     fat: Fat,
     jiggle: f32,
+    tight: f32,
     /// Parts and joints that are exported in a layer of their own, with its name.
     layers: Vec<[Arc<str>; 2]>,
+    /// Limbs whose bones come in segments, and how long each is next to the others.
+    pub(crate) segments: Vec<(Arc<str>, Vec<f32>)>,
 }
 
 /// What happens to the joints beyond one that moves.
@@ -545,7 +555,9 @@ impl Armature {
             bonds: Vec::new(),
             fat: Fat::default(),
             jiggle: 0.0,
+            tight: 0.0,
             layers: Vec::new(),
+            segments: Vec::new(),
         }
     }
 
@@ -611,6 +623,22 @@ impl Armature {
     /// Whether a limb [sprouts](Self::sprout) from this joint.
     pub fn is_sprout(&self, joint: JointId) -> bool {
         self.sprout_at(joint.0).is_some()
+    }
+
+    /// The ends of the bone that a limb [sprouts](Self::sprout) from.
+    pub fn bone_under(&self, joint: JointId) -> [Option<JointId>; 2] {
+        let Some(sprout) = self.sprout_at(joint.0) else {
+            return [None; 2];
+        };
+        [self.parent_of(joint), sprout.next.map(JointId)]
+    }
+
+    /// Where the bone to a joint starts at rest. For the root, that is where it is.
+    pub fn start_of_bone(&self, joint: JointId) -> Vec3 {
+        match joint.0 {
+            0 => self.root.position,
+            index => self.anchor(index),
+        }
     }
 
     pub(crate) fn sprout_at(&self, index: usize) -> Option<Sprout> {
@@ -760,6 +788,17 @@ impl Armature {
 
     pub fn set_jiggle(&mut self, jiggle: f32) {
         self.jiggle = jiggle.clamp(0.0, 1.0);
+    }
+
+    /// How tight the skin is.
+    pub fn tight(&self) -> f32 {
+        self.tight
+    }
+
+    /// Pulls the skin tight over bones and muscles, from 0 for the shape that the flesh was
+    /// given to 1. It only shows with [clay](crate::Clay) that follows it.
+    pub fn set_tight(&mut self, tight: f32) {
+        self.tight = tight.clamp(0.0, 1.0);
     }
 
     /// Makes the flesh around a joint plumper or bonier than the rest of the creature. See
@@ -1052,7 +1091,7 @@ impl Armature {
     }
 
     /// Whether the root is a ball of its own, because no flesh grows from it.
-    fn is_ball(&self) -> bool {
+    pub(crate) fn is_ball(&self) -> bool {
         let mut limbs = (1..).zip(&self.limbs);
         !limbs.any(|(index, limb)| {
             limb.parent == 0 && limb.sprout.is_none() && !self.is_solid(JointId(index))
@@ -1589,6 +1628,22 @@ impl Armature {
             .map_or(1.0, |next| self.stretch_at(next, pose));
         let parent = self.joint(limb.parent).1.position;
         parent + (self.anchor(index) - parent) * stretch
+    }
+
+    /// Where the bone of a limb that sprouts from the body starts in a pose.
+    pub(crate) fn posed_start(
+        &self,
+        index: usize,
+        pose: &Pose,
+        frames: &[(Vec3, Quat)],
+        wrings: &[[f32; 2]],
+    ) -> Vec3 {
+        let parent = self.limbs[index - 1].parent;
+        let (joint, turn) = frames[parent];
+        let turn = turn * self.wrung_under(index, wrings);
+        let glided = self.glided(index, pose);
+        let along = glided.map_or(Vec3::ZERO, |glided| glided.along);
+        joint + turn * (self.posed_anchor(index, pose) + along - self.joint(parent).1.position)
     }
 
     /// Where each joint ends up once the muscles have pulled, and how much thicker
@@ -2641,6 +2696,7 @@ impl Armature {
         let seat = |plate| self.seat_plate(plate, &field, &keys, &owners, (&frames, &wrings));
         let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
         field.set_creases(self.creases(&fleshed));
+        field.set_tight(self.tight);
         Ok(BodyInPose {
             field,
             seats,

@@ -77,7 +77,8 @@ impl App {
 
     pub(super) fn take_theirs(&mut self) {
         self.reload.asks = false;
-        let Some(path) = &self.path else {
+        // In a trip, what the file had comes in the next step.
+        let Some(path) = self.path.as_ref().filter(|_| !self.travel.is_replay) else {
             return;
         };
         let (document, notices) = match shelf::read_again(path) {
@@ -102,6 +103,7 @@ impl App {
         self.doomed.clear();
         self.clicked = None;
         self.changed = true;
+        self.hear_reread();
         self.say(if had_unsaved {
             "This is the one from the file. Undo brings yours back."
         } else {

@@ -11,7 +11,7 @@ use flesh_kernel::{
 use glam::Vec2;
 use rayon::prelude::*;
 
-use crate::{Kind, Model, Piece, Shape, model::limbs, unwrap::cells};
+use crate::{Kind, Model, Piece, Shape, model::limbs, through::Layers, unwrap::cells};
 
 /// A square picture that goes on all pieces of one [`Kind`].
 #[derive(Clone, Debug)]
@@ -56,6 +56,10 @@ struct Look {
     bone: u8,
     scar: u8,
     thickness: u8,
+    /// The color of light that comes through from behind.
+    translucency: [u8; 3],
+    /// How much light goes in and comes out again nearby.
+    subsurface: u8,
     /// How high what is on the skin stands, relative to the highest.
     height: u8,
 }
@@ -181,7 +185,8 @@ pub fn bake<'a, E>(
             add("bone", 1, &|look| [look.bone; 3])?;
             add("scar", 1, &|look| [look.scar; 3])?;
             add("thickness", 1, &|look| [look.thickness; 3])?;
-            add("subsurface", 1, &|look| [glow(look); 3])?;
+            add("subsurface", 1, &|look| [look.subsurface; 3])?;
+            add("translucency", 3, &|look| look.translucency)?;
             if field.hide().is_some() {
                 add("height", 1, &|look| [look.height; 3])?;
             }
@@ -214,6 +219,10 @@ pub struct Coats {
     pub sculpted: [Option<Mask>; 2],
 }
 
+/// How much light gets to a point and how thick the flesh is there, then how much red, green and
+/// blue light gets through from behind and how dense it is close below.
+type Light = [f32; 6];
+
 /// What is looked at.
 struct Ground<'a> {
     field: &'a Field,
@@ -239,8 +248,8 @@ struct Patch<'a> {
     plate: Option<usize>,
     eye: Option<&'a PosedEye>,
     tangents: Tangents<'a>,
-    /// For every point, how much light gets there and how thick the flesh is.
-    light: Vec<[f32; 2]>,
+    /// For every point, see [`Ground::light`].
+    light: Vec<Light>,
 }
 
 /// A point of the mesh somewhere in a quad.
@@ -250,7 +259,7 @@ struct Spot {
     /// The way right in the texture, and whether up is turned over.
     tangent: Vec3,
     hand: f32,
-    light: [f32; 2],
+    light: Light,
     quad: usize,
     /// How large a pixel is there.
     pixel: f32,
@@ -272,14 +281,14 @@ impl<'a> Patch<'a> {
         let known = lighter.map_or(points.len(), |mesh| mesh.points.len());
         let all = points[..known].par_iter().zip(&shape.normals);
         let light = all.map(|(p, out)| ground.light(*p, *out, kind == Kind::Skin));
-        let mut light: Vec<[f32; 2]> = light.collect();
-        light.resize(points.len(), [0.0; 2]);
+        let mut light: Vec<Light> = light.collect();
+        light.resize(points.len(), Light::default());
         for (i, quad) in lighter.iter().flat_map(|mesh| &mesh.quads).enumerate() {
             // Its four parts all have a corner of it first and the middle of it third.
             let around = quad.map(|i| light[i as usize]);
             let mean = |of: &[usize]| {
                 let sum = |which: usize| of.iter().map(|k| around[*k][which]).sum::<f32>();
-                [0, 1].map(|which| sum(which) / of.len() as f32)
+                std::array::from_fn(|which| sum(which) / of.len() as f32)
             };
             for k in 0..4 {
                 let side = shape.mesh.quads[4 * i + k][1] as usize;
@@ -340,7 +349,7 @@ impl<'a> Patch<'a> {
             normal: mix(corners.map(|k| self.shape.normal(quad, k))),
             tangent: mix(tangents.map(|(way, _)| way)),
             hand: tangents[0].1,
-            light: [light(0), light(1)],
+            light: std::array::from_fn(light),
             quad,
             pixel: pixel * (area / whole.abs()).sqrt(),
             real: None,
@@ -601,6 +610,7 @@ fn empty(piece: &Patch) -> Look {
         surface: [255, 128, 0],
         // Neither thin nor thick, since it runs into the edges where a texture is drawn small.
         thickness: 128,
+        subsurface: bits(glow(0.0, 0.0)),
         ..Look::default()
     }
 }
@@ -617,8 +627,7 @@ impl Ground<'_> {
         }
     }
 
-    /// How much light gets to a point, and how thick the flesh is there.
-    fn light(&self, p: Vec3, out: Vec3, is_skin: bool) -> [f32; 2] {
+    fn light(&self, p: Vec3, out: Vec3, is_skin: bool) -> Light {
         const RAYS: usize = 16;
         const STEPS: usize = 7;
         let side = out.any_orthonormal_vector();
@@ -644,7 +653,7 @@ impl Ground<'_> {
         });
         let open = open.sum::<f32>() / RAYS as f32;
         if !is_skin {
-            return [open, 1.0];
+            return [open, 1.0, 0.0, 0.0, 0.0, 0.0];
         }
         let deep = OPAQUE * self.size;
         let mut t = 0.03 * deep;
@@ -655,7 +664,14 @@ impl Ground<'_> {
             }
             t += inside.max(0.03 * deep);
         }
-        [open, (t / deep).min(1.0)]
+        let layers = Layers {
+            field: self.field,
+            muscles: &self.muscles,
+            size: self.size,
+        };
+        let below = layers.below(p, out);
+        let [red, green, blue] = below.color.to_array();
+        [open, (t / deep).min(1.0), red, green, blue, below.dense]
     }
 
     fn look(&self, piece: &Patch, spot: &Spot, uv: Vec2) -> Look {
@@ -752,7 +768,7 @@ impl Ground<'_> {
         let deepest = mouths.max_by(|a, b| a.0.total_cmp(&b.0));
         let (inside, gum) = deepest.unwrap_or((0.0, Mouth::GUM));
 
-        let [open, thick] = spot.light;
+        let [open, thick, red, green, blue, below] = spot.light;
         let color = FLESH.lerp(MEAT, 0.8 * muscle).lerp(TAUT, 0.75 * bone);
         let color = worn.map_or(color, |worn| color.lerp(worn.color, worn.cover));
         let rough = 0.52 - 0.08 * muscle - 0.1 * bone + 0.14 * (1.0 - open);
@@ -783,6 +799,8 @@ impl Ground<'_> {
             bone: bits(bone),
             scar: bits(healed.max(cut)),
             thickness: bits(thick),
+            translucency: shades(Vec3::new(red, green, blue)),
+            subsurface: bits(glow(red, below)),
             height: worn.map_or(0, |worn| bits(worn.height / self.high)),
         }
     }
@@ -901,9 +919,8 @@ fn hue(name: &str) -> [u8; 3] {
 
 /// How much of the light that falls on skin goes in and comes out again nearby. All flesh lets
 /// some in, thin flesh lets it through, and bone stops it.
-fn glow(look: &Look) -> u8 {
-    let [thick, bone] = [look.thickness, look.bone].map(|v| f32::from(v) / 255.0);
-    bits((1.0 - 0.6 * thick) * (1.0 - 0.4 * bone))
+fn glow(through: f32, dense: f32) -> f32 {
+    (0.6 + 0.4 * through) * (1.0 - 0.6 * dense)
 }
 
 /// 1 in the middle of a pore and 0 between them. They are about 1 apart.

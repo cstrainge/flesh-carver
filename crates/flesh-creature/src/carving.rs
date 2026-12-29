@@ -40,7 +40,7 @@
 //!   for points on its round caps. A point that several bones hold gives the share
 //!   of each. A gouge in a plate has the plate's name there and is measured from
 //!   the plate's middle.
-//! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony` and `wound` are
+//! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony`, `flat` and `wound` are
 //!   strokes of sculpting, written like a scar. A `wound` is what the Scar tool leaves in
 //!   skin, and `scar` is
 //!   the older kind, and a gouge in a plate.
@@ -513,6 +513,30 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
     entries
 }
 
+/// Strokes as a `carving` block, to go below a creature that has none.
+pub(crate) fn block_of(strokes: Vec<Vec<Scar>>) -> String {
+    let carving = Carving {
+        strokes,
+        ..Carving::default()
+    };
+    let lines: Vec<_> = entries_of(&carving, &Limbs::new())
+        .iter()
+        .flat_map(|entry| entry.text.lines())
+        .map(|line| format!("  {line}\n"))
+        .collect();
+    match lines.is_empty() {
+        true => String::new(),
+        false => format!("\ncarving {{\n{}}}\n", lines.concat()),
+    }
+}
+
+/// The strokes in the text of a file that was not opened as a creature.
+pub(crate) fn strokes_in(text: &str) -> Vec<Vec<Scar>> {
+    let section = section::split(text).map(|(_, section)| section);
+    let lines = section.map_or(Vec::new(), |section| section.lines);
+    read(&lines, "").carving.strokes
+}
+
 /// What a line is about. There is one line about each such thing.
 fn key(line: &str) -> String {
     let mut words = line.split_whitespace();
@@ -645,7 +669,7 @@ struct Contents {
 /// A scar that is still being read, and its points.
 type Stretch = (Scar, Vec<Vec<Anchor>>);
 
-const BRUSHES: [Brush; 10] = [
+const BRUSHES: [Brush; 11] = [
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
@@ -655,6 +679,7 @@ const BRUSHES: [Brush; 10] = [
     Brush::Inflate,
     Brush::Bone,
     Brush::Scar,
+    Brush::Flat,
     Brush::Hair,
 ];
 
@@ -669,6 +694,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Inflate => "inflate",
         Brush::Bone => "bony",
         Brush::Scar => "wound",
+        Brush::Flat => "flat",
         Brush::Paint => "paint",
         Brush::Hair => "hair",
     }

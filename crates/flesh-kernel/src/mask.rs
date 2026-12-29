@@ -11,7 +11,7 @@ use glam::Vec3;
 use crate::{Brush, Clay, Coat, Field, PosedPlate, Scar};
 
 /// What the creature looks like where a mask is painted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Finish {
     /// As a screen takes it (sRGB).
     pub color: [u8; 3],

@@ -22,6 +22,7 @@ use crate::{
     prefs,
     recovery::{self, Answer, Keeper, Leftover, Work},
     shelf::{self, Creature},
+    trip::Step,
     watch::Watch,
 };
 use flesh_creature::pieces;
@@ -29,8 +30,10 @@ use flesh_creature::{Clay, SaveError, Unit};
 use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Vec3};
 
 mod reload;
+mod trips;
 
 use reload::Reload;
+use trips::Travel;
 
 /// How close to a joint counts as on it, in pixels of a window 900 high. The
 /// markers are drawn at the same scale.
@@ -58,6 +61,9 @@ const FAN_STAYS: &str = "Something else in the creature's file keeps this from c
 const NAME_NEEDED: &str = "It needs a name of its own that starts with a letter.";
 
 const TURNING_STAYS: &str = "Something else in the creature's file sets how this turns.";
+
+/// How many steps a drag may take to get to where the hand is.
+const SETTLING: u32 = 2;
 
 /// How many commands the search remembers.
 const RECENT: usize = 6;
@@ -153,6 +159,7 @@ pub fn start_in(
         forms: 0,
         sheet: Sheet::default(),
         keeping: None,
+        travel: Travel::default(),
         crashed: folder.as_deref().map_or(Vec::new(), recovery::leftovers),
         keeper: Keeper::start(folder),
         choices: is_asking.then(shelf::creatures),
@@ -182,6 +189,7 @@ pub fn start_in(
         cursor: Point::default(),
         pen: None,
         grabbed_at: Point::default(),
+        rested: None,
         pressed_at: Point::default(),
         trail: Vec::new(),
         heading: None,
@@ -254,6 +262,16 @@ fn between_panels(mut camera: OrbitCamera) -> OrbitCamera {
 fn first_tool(is_new: bool) -> Tool {
     // There is nothing to pose yet.
     if is_new { Tool::Grow } else { Tool::default() }
+}
+
+/// What the handles around the selection belong to.
+#[derive(Clone, Copy)]
+enum GizmoOf {
+    Plate,
+    /// With its first joint.
+    Limb(JointId),
+    /// With its handle.
+    Joint(usize),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -414,6 +432,8 @@ pub struct App {
     sheet: Sheet,
     /// The joint whose limb is about to become a piece.
     keeping: Option<String>,
+    /// Records what the hand does, while someone wants that.
+    travel: Travel,
     /// What crashes left behind, until the artist has decided about it.
     crashed: Vec<Leftover>,
     /// Has a copy of unsaved work, in case of the next one.
@@ -461,6 +481,8 @@ pub struct App {
     pen: Option<Pen>,
     /// Where the cursor was when it last took hold of a joint.
     grabbed_at: Point,
+    /// How the hand was at the last step of a drag, and for how many it has been like that.
+    rested: Option<(Point, Modifiers, OrbitCamera, u32)>,
     /// Where the button went down.
     pressed_at: Point,
     /// Where the pointer went with a brush in hand and the brush did not go yet, from where
@@ -545,7 +567,7 @@ impl App {
     }
 
     fn say(&mut self, message: impl Into<String>) {
-        let until = Instant::now() + Duration::from_secs(MESSAGE_SECONDS);
+        let until = self.now() + Duration::from_secs(MESSAGE_SECONDS);
         self.message = Some((message.into(), until));
         self.redraw();
     }
@@ -567,6 +589,7 @@ impl App {
         }
         self.is_unchecked = false;
         let draft = self.studio.unsaved();
+        self.hear_edit(draft.as_ref());
         self.is_unsaved = draft.is_some();
         let path = self.path.as_ref();
         self.keeper.keep(draft.zip(path).map(|(draft, path)| Work {
@@ -578,6 +601,7 @@ impl App {
 
     /// Goes on to this moment. Call it before drawing.
     pub fn go_on_to(&mut self, now: Instant) {
+        let now = self.hear_image(now);
         self.follow_trail();
         if self
             .message
@@ -587,7 +611,7 @@ impl App {
             self.message = None;
         }
         if let Some(start) = self.playing {
-            let seconds = start.elapsed().as_secs_f32();
+            let seconds = now.saturating_duration_since(start).as_secs_f32();
             let phase = seconds / PLAY_SECONDS * TAU;
             self.studio.play(0.5 - 0.5 * phase.cos(), seconds);
             self.changed = true;
@@ -599,7 +623,9 @@ impl App {
         self.check_unsaved();
         self.watch();
         self.reload();
+        let rests = self.drag.is_some() && self.rests();
         match self.drag {
+            Some(_) if rests => {}
             Some((_, Drag::Joint)) => self.pull(),
             Some((_, Drag::Muscle)) => self.pull_muscle(),
             Some((_, Drag::Strap)) => self.pull_strap(),
@@ -641,6 +667,7 @@ impl App {
     /// Does what the artist asked for with the panels. `is_pressing` is whether a button of the
     /// mouse is still down.
     pub fn answer(&mut self, actions: Vec<Action>, answer: Option<Answer>, is_pressing: bool) {
+        self.hear_answer(&actions, is_pressing);
         if let Some(answer) = answer {
             self.recover(answer);
         }
@@ -663,6 +690,7 @@ impl App {
 
     /// What to draw, and whether nothing moves.
     pub fn frame(&mut self) -> (Frame, bool) {
+        self.hear_thought();
         let selected = self.selected();
         let is_still = self.drag.is_none()
             && self.playing.is_none()
@@ -743,6 +771,9 @@ impl App {
     }
 
     pub fn set_sheet(&mut self, sheet: Sheet) {
+        if sheet != self.sheet {
+            self.hear(|| Step::Sheet(sheet));
+        }
         self.sheet = sheet;
     }
 
@@ -768,6 +799,12 @@ impl App {
     /// Whether a panel covers the creature where the cursor is, and whether a field in the
     /// panels has the keyboard. Say so before anything else that may have changed it.
     pub fn set_panels(&mut self, is_covered: bool, is_typing: bool) {
+        if (self.is_covered, self.is_typing) != (is_covered, is_typing) {
+            self.hear(|| Step::Panels {
+                is_covered,
+                is_typing,
+            });
+        }
         (self.is_covered, self.is_typing) = (is_covered, is_typing);
     }
 
@@ -1066,7 +1103,7 @@ impl App {
             .then(|| {
                 let [x, y] = self.place(self.cursor);
                 let ray = self.camera.ray(x, y);
-                let hit = self.studio.flesh().raycast(self.camera.eye(), ray)?;
+                let hit = self.studio.seen().raycast(self.camera.eye(), ray)?;
                 let [right, _, _] = self.camera.axes();
                 let edge = pixels(&(hit + right * width));
                 let middle = pixels(&hit);
@@ -1126,7 +1163,15 @@ impl App {
             limits: self.limits_on(on_window),
             locks: match self.tool {
                 Tool::Select | Tool::Pose | Tool::Stretch if self.show_bones => {
-                    self.studio.locks().iter().map(pixels).collect()
+                    let picked = self.selected.as_ref();
+                    let picked = picked.and_then(|name| self.studio.handle_named(name));
+                    let apart = 3.0 * self.reach();
+                    let wanted = [self.hovered, picked];
+                    let locks = self.studio.locks_to_show(&self.camera, wanted, apart);
+                    locks
+                        .into_iter()
+                        .map(|(at, stands_out)| (on_window(at), stands_out))
+                        .collect()
                 }
                 _ => Vec::new(),
             },
@@ -1163,6 +1208,9 @@ impl App {
             can_share_turning: self
                 .turned()
                 .is_some_and(|joint| self.studio.can_share_turning(joint)),
+            isolated: self.studio.isolated().map(<[_]>::len),
+            can_isolate: self.studio.isolated().is_none()
+                && (self.selected().is_some() || !self.studio.group_starts().is_empty()),
             is_group_locked: match self.tool {
                 Tool::Select => self.studio.is_group_locked(),
                 _ => None,
@@ -1224,6 +1272,7 @@ impl App {
             wring: self.turned().and_then(|joint| self.studio.wring(joint)),
             fat: self.studio.fat(),
             jiggle: self.studio.jiggle(),
+            tight: self.studio.tight(),
             fattens_spot: self.studio.fattens_spot(),
             shapes_spot: self.studio.shapes_spot(),
             can_copy: self
@@ -1318,6 +1367,8 @@ impl App {
                 .is_shaping()
                 .then(|| self.studio.shaped_slider()),
             naming: self.naming.as_deref(),
+            records: self.travel.marks(),
+            asks_why: self.travel.why(),
             form: self.forms,
             notices: &self.notices,
             message: match &self.message {
@@ -1417,6 +1468,23 @@ impl App {
                 {
                     self.say(why);
                 }
+            }
+            Action::Isolate => {
+                let mut starts = self.studio.group_starts();
+                if starts.is_empty() {
+                    let joint = self.selected().map(|i| self.studio.handles()[i].joint);
+                    starts.extend(self.limb_in_hand().or(joint));
+                }
+                if self.studio.isolate(&starts) {
+                    self.reset_view();
+                    self.changed = true;
+                } else {
+                    self.say("Pick limbs or joints with Select first, and then hide the rest.");
+                }
+            }
+            Action::ShowAll => {
+                self.studio.show_all();
+                self.changed = true;
             }
             Action::Join => {
                 if self.studio.join() {
@@ -1598,7 +1666,15 @@ impl App {
                 }
                 // To see what that does.
                 self.studio.slap();
-                self.wobbled.get_or_insert_with(Instant::now);
+                let now = self.now();
+                self.wobbled.get_or_insert(now);
+                self.tuning = Some(Tuning::Joint);
+            }
+            Action::Tight(tight) => {
+                self.stop_playing();
+                if !self.studio.set_tight(tight) {
+                    self.say("Something else in the creature's file sets how tight this is.");
+                }
                 self.tuning = Some(Tuning::Joint);
             }
             Action::LimbFollows(follows) => self.limb_follows = follows,
@@ -1863,6 +1939,10 @@ impl App {
                 }
             }
             Action::KeepName => self.naming = None,
+            Action::Record(true) => self.record(),
+            Action::Record(false) => self.stop_recording(),
+            Action::Mark => self.mark(),
+            Action::SayWhy(text) => self.say_why(&text),
         }
         self.changed = true;
     }
@@ -1949,6 +2029,7 @@ impl App {
             Some(Tuning::Finish) => self.studio.finish_release(),
             Some(Tuning::Expression) => self.studio.face_release(),
             Some(Tuning::Floor) => self.studio.release_floor(),
+            Some(Tuning::Bones) if self.travel.is_replay => {}
             Some(Tuning::Bones) => prefs::set_bone_strength(self.bone_strength),
             Some(Tuning::Dial) => match self.tunes() {
                 Tunes::Row => self.studio.finish_row_dial(),
@@ -2012,10 +2093,13 @@ impl App {
     /// Does what was waiting, whether the creature is saved or not.
     fn go_on(&mut self) {
         match self.next.take() {
+            // The creature comes in the next step.
+            Some(next) if self.waits_for_trip(&next) => {}
             Some(Next::New(clay)) => self.show(Creature::start(clay)),
             Some(Next::Demo) => self.show(Ok(Creature::demo())),
             Some(Next::Open(path)) => self.show(Creature::open(&path, &[])),
             Some(Next::Quit) => {
+                self.end_trip();
                 self.keeper.finish();
                 self.is_done = true;
             }
@@ -2089,6 +2173,7 @@ impl App {
         self.message = None;
         self.changed = true;
         self.redraw();
+        self.hear_shown();
     }
 
     fn dialog(&self) -> rfd::AsyncFileDialog {
@@ -2551,8 +2636,32 @@ impl App {
         let is_there = self.show_bones || self.finds_hidden_bones();
         let (at, reach) = self.touch().filter(|_| is_there)?;
         let selected = self.selected().filter(|_| self.tool == Tool::Select);
-        self.studio
-            .handle_near_on(selected, &self.camera, at, reach)
+        if self.show_bones {
+            self.studio
+                .handle_near_on(selected, &self.camera, at, reach)
+        } else {
+            self.studio
+                .handle_in_sight_near(selected, &self.camera, at, reach)
+        }
+    }
+
+    /// The handle of what is selected that is here, and whose it is. Both what lights up and
+    /// what a press takes hold of come from this.
+    fn gizmo_under(&self, at: [f32; 2], reach: f32) -> Option<(GizmoOf, Grip)> {
+        let camera = &self.camera;
+        let plate = self.studio.grip_near(camera, at, reach);
+        if let Some(grip) = plate {
+            return Some((GizmoOf::Plate, grip));
+        }
+        if let Some(limb) = self.limb_in_hand() {
+            let grip = self.studio.limb_grip_near(limb, camera, at, reach);
+            grip.map(|grip| (GizmoOf::Limb(limb), grip))
+        } else {
+            self.selected().and_then(|joint| {
+                let grip = self.studio.joint_grip_near(joint, camera, at, reach);
+                grip.map(|grip| (GizmoOf::Joint(joint), grip))
+            })
+        }
     }
 
     /// Whether bones that are hidden still light up under the pointer, and can be grabbed.
@@ -2894,13 +3003,7 @@ impl App {
         }
         if let Some((at, reach)) = self.touch() {
             self.grip = match self.tool {
-                Tool::Select => self.studio.grip_near(&self.camera, at, reach).or_else(|| {
-                    if let Some(limb) = self.limb_in_hand() {
-                        return self.studio.limb_grip_near(limb, &self.camera, at, reach);
-                    }
-                    let joint = self.selected()?;
-                    self.studio.joint_grip_near(joint, &self.camera, at, reach)
-                }),
+                Tool::Select => self.gizmo_under(at, reach).map(|(_, grip)| grip),
                 Tool::Plate => self.studio.corner_near(&self.camera, at, reach),
                 _ => None,
             };
@@ -2934,12 +3037,7 @@ impl App {
             }
             return;
         }
-        let is_on_flesh = || {
-            self.studio
-                .flesh()
-                .raycast(self.camera.eye(), ray)
-                .is_some()
-        };
+        let is_on_flesh = || self.studio.seen().raycast(self.camera.eye(), ray).is_some();
         if self.hovered.is_some() || is_on_flesh() {
             let is_on_muscle = self.tool == Tool::Muscle
                 && (self.studio.has_muscle_under(self.camera.eye(), ray)
@@ -3030,7 +3128,7 @@ impl App {
 
     /// Makes a corner a point, or smooth again, if this is the second click on it.
     fn double_click(&mut self) -> bool {
-        let now = Instant::now();
+        let now = self.now();
         let before = self.clicked.take();
         let Some((at, reach)) = self.touch() else {
             return false;
@@ -3106,19 +3204,34 @@ impl App {
                     self.studio.part_at(&self.camera, at, marked)?;
                     self.studio.ungroup();
                 }
-                if let Some(limb) = self.limb_in_hand() {
-                    if self.studio.limb_grip_press(limb, &self.camera, at, reach) {
-                        self.grip = self.studio.limb_grip_in_hand();
-                        return Some(Drag::Part);
-                    }
-                } else if let Some(joint) = self.selected()
-                    && self.studio.joint_grip_press(joint, &self.camera, at, reach)
-                {
-                    self.grip = self.studio.joint_grip_in_hand();
-                    return Some(Drag::Part);
+                // What is lit is what gets grabbed, whatever part is behind it. So this goes in
+                // the same order as `hover`.
+                if let Some(hold) = self.muscle_hold(at, reach) {
+                    return self.take_muscle(hold, at, reach);
                 }
-                if self.studio.grip_near(&self.camera, at, reach).is_none()
-                    && self.studio.eye_under(eye, ray).is_some()
+                match self.gizmo_under(at, reach).map(|(of, _)| of) {
+                    Some(GizmoOf::Plate) => {
+                        if self.studio.select_press(&self.camera, at, reach) {
+                            self.grip = self.studio.grip_in_hand();
+                            self.select(None);
+                            return Some(Drag::Part);
+                        }
+                    }
+                    Some(GizmoOf::Limb(limb)) => {
+                        if self.studio.limb_grip_press(limb, &self.camera, at, reach) {
+                            self.grip = self.studio.limb_grip_in_hand();
+                            return Some(Drag::Part);
+                        }
+                    }
+                    Some(GizmoOf::Joint(joint)) => {
+                        if self.studio.joint_grip_press(joint, &self.camera, at, reach) {
+                            self.grip = self.studio.joint_grip_in_hand();
+                            return Some(Drag::Part);
+                        }
+                    }
+                    None => {}
+                }
+                if self.studio.eye_under(eye, ray).is_some()
                     && self.studio.eye_press(&self.camera, ray)
                 {
                     self.studio.deselect();
@@ -3130,9 +3243,6 @@ impl App {
                     self.grip = self.studio.grip_in_hand();
                     self.select(None);
                     return Some(Drag::Part);
-                }
-                if let Some(hold) = self.muscle_hold(at, reach) {
-                    return self.take_muscle(hold, at, reach);
                 }
                 let handle = self.joint_under_cursor();
                 if let Some(handle) = handle {
@@ -3276,7 +3386,7 @@ impl App {
                 self.is_on_skin().then_some(Drag::Bare)
             }
             Tool::Shape => {
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 let chosen = self.selected.as_ref();
                 let chosen = chosen.and_then(|joint| self.studio.handle_named(joint));
                 if self.studio.press_shape(&self.camera, ray, chosen) {
@@ -3289,7 +3399,7 @@ impl App {
             }
             Tool::Fan if self.studio.feature() == Some(Feature::Mouth) => {
                 // Beside the creature it turns the view.
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.grabbed_at = self.cursor;
                 if !self.studio.jaw_press(&self.camera, ray) {
                     self.say("A mouth goes on the end of a limb that is thick enough for one.");
@@ -3308,7 +3418,7 @@ impl App {
                 Some(Drag::Joint)
             }
             Tool::Fan if self.studio.lacks_file() => {
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.say("This arm is only a sample. Start a new creature for that piece.");
                 Some(Drag::Done)
             }
@@ -3335,7 +3445,7 @@ impl App {
                 self.is_on_skin().then_some(Drag::Bare)
             }
             Tool::Skin => {
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.studio.dress_press(eye, ray);
                 self.changed = true;
                 Some(Drag::Done)
@@ -3387,7 +3497,7 @@ impl App {
                     return Some(Drag::Sculpt);
                 }
                 // The flesh is there, so what is in the way is bone.
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.say("Plates are too hard to fold, and eyes and teeth take no clay.");
                 Some(Drag::Done)
             }
@@ -3396,7 +3506,7 @@ impl App {
                 if self.studio.mask_press(&self.camera, ray, wipes) {
                     return Some(Drag::Sculpt);
                 }
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.say("Eyes and teeth take no paint.");
                 Some(Drag::Done)
             }
@@ -3410,7 +3520,7 @@ impl App {
                 if self.studio.lock_near(&self.camera, at, reach).is_some() {
                     return Some(Drag::Lock);
                 }
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.say("Hair does not grow on eyes and teeth.");
                 Some(Drag::Done)
             }
@@ -3732,6 +3842,10 @@ impl App {
                 self.selected = Some(name.to_string());
                 self.is_whole = false;
             }
+            Some(Part::Limb(name)) => {
+                self.select(self.studio.limb_handle(&name));
+                self.is_whole = true;
+            }
             None => {}
         }
         self.changed = true;
@@ -3760,14 +3874,17 @@ impl App {
             return false;
         };
         let marked = Some(reach);
-        let Some(part) = self.studio.part_at(&self.camera, at, marked) else {
+        let part = self.studio.part_at(&self.camera, at, marked);
+        let Some(part) = part.or_else(|| self.studio.whole_limb_at(&self.camera, at)) else {
             return false;
         };
         self.stop_playing();
-        let last = match (self.studio.picked(), &self.selected) {
-            (Some(plate), _) => Some(Part::Plate(plate.clone())),
-            (None, Some(joint)) => Some(Part::Joint(joint.as_str().into())),
-            (None, None) => None,
+        let whole = self.limb_in_hand().filter(|_| self.is_whole);
+        let last = match (self.studio.picked(), whole, &self.selected) {
+            (Some(plate), ..) => Some(Part::Plate(plate.clone())),
+            (None, Some(limb), _) => Some(Part::Limb(self.studio.armature().name(limb).into())),
+            (None, None, Some(joint)) => Some(Part::Joint(joint.as_str().into())),
+            (None, None, None) => None,
         };
         let alone = self.studio.toggle_part(part, last);
         self.settle_group(alone);
@@ -3856,6 +3973,18 @@ impl App {
             }
             self.changed = true;
         }
+    }
+
+    /// Whether a drag has already brought everything to where the hand still is. Otherwise a
+    /// hand that holds still would have the whole creature worked out again for every image.
+    fn rests(&mut self) -> bool {
+        let hand = (self.cursor, self.modifiers, self.camera);
+        let steps = match self.rested {
+            Some((at, held, from, steps)) if (at, held, from) == hand => steps + 1,
+            _ => 0,
+        };
+        self.rested = Some((hand.0, hand.1, hand.2, steps));
+        steps >= SETTLING
     }
 
     /// Brings the joint in hand to the cursor.
@@ -4015,6 +4144,7 @@ impl App {
     }
 
     pub fn moved(&mut self, to: Point) {
+        self.hear_move(to);
         let mut from = std::mem::replace(&mut self.cursor, to);
         if self.aim.is_some() {
             return self.pull_light();
@@ -4151,6 +4281,8 @@ impl App {
     }
 
     pub fn button(&mut self, button: MouseButton, is_down: bool) {
+        self.hear(|| Step::Button(button, is_down));
+        self.rested = None;
         self.follow_trail();
         if let Some(aim) = &self.aim {
             if is_down && !aim.is_held {
@@ -4202,7 +4334,7 @@ impl App {
 
     fn is_on_skin(&self) -> bool {
         let ray = self.ray(self.cursor);
-        let flesh = self.studio.flesh();
+        let flesh = self.studio.seen();
         flesh.raycast(self.camera.eye(), ray).is_some()
     }
 
@@ -4420,7 +4552,7 @@ impl App {
         } else if self.studio.can_play() {
             self.message = None;
             self.studio.finish_expression();
-            self.playing = Some(Instant::now());
+            self.playing = Some(self.now());
         } else {
             self.say("Move a limb with Pose first, then watch it go.");
         }
@@ -4480,7 +4612,7 @@ impl App {
     /// Whether the key that shortcuts go with is down. On a Mac, Ctrl with the wheel zooms the
     /// whole screen.
     fn has_command(&self) -> bool {
-        if cfg!(target_os = "macos") {
+        if self.travel.has_cmd {
             self.modifiers.super_key()
         } else {
             self.modifiers.control_key()
@@ -4563,13 +4695,15 @@ impl App {
 
     fn reset_view(&mut self) {
         // The creature may have outgrown its first view.
-        let fit = OrbitCamera::framing(self.studio.flesh().bounding_sphere());
+        let fit = OrbitCamera::framing(self.studio.seen().bounding_sphere());
         let fit = self.framed(OrbitCamera {
             yaw: self.home.yaw,
             pitch: self.home.pitch,
             ..fit
         });
-        let to = if fit.distance > self.home.distance {
+        // What shows alone is worth a closer look.
+        let is_alone = self.studio.isolated().is_some();
+        let to = if is_alone || fit.distance > self.home.distance {
             fit
         } else {
             self.home
@@ -4580,7 +4714,7 @@ impl App {
     /// Gets ready to turn the view with a drag of the pointer.
     fn start_turn(&mut self) {
         let ray = self.ray(self.cursor);
-        let under = self.studio.flesh().raycast(self.camera.eye(), ray);
+        let under = self.studio.seen().raycast(self.camera.eye(), ray);
         let around = under.unwrap_or_else(|| self.pivot());
         let height = f64::from(self.sheet.size[1]) / self.sheet.scale;
         self.turn = Some(Turn::new(self.camera, around, TURN / height as f32, None));
@@ -4676,21 +4810,21 @@ impl App {
     fn look_back(&mut self) {
         self.gliding = None;
         if let Some(to) = self.looks.back(&self.camera) {
-            self.gliding = Some((Glide::new(self.camera, to, None), Instant::now()));
+            self.gliding = Some((Glide::new(self.camera, to, None), self.now()));
         }
     }
 
     fn glide_to(&mut self, to: OrbitCamera, around: Option<Vec3>) {
         if to != self.camera {
             self.looks.mark(self.camera);
-            self.gliding = Some((Glide::new(self.camera, to, around), Instant::now()));
+            self.gliding = Some((Glide::new(self.camera, to, around), self.now()));
         }
     }
 
     /// Follows the view to where it is going by itself.
     fn glide(&mut self, now: Instant) {
         if let Some((glide, since)) = &self.gliding {
-            let time = (now - *since).as_secs_f32() / GLIDE_SECONDS;
+            let time = now.saturating_duration_since(*since).as_secs_f32() / GLIDE_SECONDS;
             self.camera = glide.at(time);
             if time >= 1.0 {
                 self.gliding = None;
@@ -4700,7 +4834,9 @@ impl App {
 
     fn show_ground(&mut self, shows: bool) {
         self.shows_ground = shows;
-        prefs::show_ground(shows);
+        if !self.travel.is_replay {
+            prefs::show_ground(shows);
+        }
     }
 
     fn light(&self) -> Light {
@@ -4808,9 +4944,14 @@ impl App {
     }
 
     pub fn key(&mut self, key: Key) {
+        self.hear(|| Step::Key(key.clone()));
         self.follow_trail();
         if self.is_typing {
             return self.key_while_typing(&key);
+        }
+        // Whatever is going on may be what sucks.
+        if commands::marks(&key, self.modifiers) {
+            return self.mark();
         }
         if let Some(aim) = &self.aim {
             if key == Key::Escape {
@@ -4908,6 +5049,7 @@ impl App {
 
     /// A key that is no longer down.
     pub fn key_up(&mut self, key: &Key) {
+        self.hear(|| Step::KeyUp(key.clone()));
         if is_for_light(key) {
             self.let_light_go();
         }
@@ -4915,6 +5057,7 @@ impl App {
 
     /// The window no longer hears of keys that are let go.
     pub fn look_away(&mut self) {
+        self.hear(|| Step::LookAway);
         self.let_light_go();
     }
 
@@ -4949,11 +5092,15 @@ impl App {
     /// What the pen does as of now, or `None` for a mouse and for a pen in the air. Say so
     /// before the press or the move that came with it.
     pub fn set_pen(&mut self, pen: Option<Pen>) {
+        if pen != self.pen {
+            self.hear(|| Step::Pen(pen));
+        }
         self.pen = pen;
     }
 
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
         if modifiers != self.modifiers {
+            self.hear(|| Step::Held(modifiers));
             self.modifiers = modifiers;
             // The pointer tells what a drag would do now.
             self.redraw();
@@ -4965,6 +5112,7 @@ impl App {
 
     /// The wheel, sideways and up.
     pub fn wheel(&mut self, [x, y]: [f32; 2]) {
+        self.hear(|| Step::Wheel([x, y]));
         self.follow_trail();
         if self.is_over_panel() {
             return;
@@ -4984,6 +5132,7 @@ impl App {
 
     /// Two fingers that move apart.
     pub fn pinch(&mut self, amount: f32) {
+        self.hear(|| Step::Pinch(amount));
         self.follow_trail();
         if !self.is_over_panel() {
             self.zoom(amount);
@@ -4992,6 +5141,10 @@ impl App {
 
     /// A file that was dropped on the window.
     pub fn drop_file(&mut self, path: PathBuf) {
+        self.hear(|| {
+            let name = path.file_name().unwrap_or_default();
+            Step::Dropped(name.to_string_lossy().into_owned())
+        });
         if self.drag.is_none() {
             self.put_away(Next::Open(path));
         }
@@ -4999,11 +5152,13 @@ impl App {
 
     /// Closes the window, or asks about unsaved work first.
     pub fn quit(&mut self) {
+        self.hear(|| Step::Closing);
         self.put_away(Next::Quit);
     }
 
     /// Goes on with what came back from outside the window.
     pub fn pick_up(&mut self, picked: Picked) {
+        self.hear_picked(&picked);
         match picked {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
@@ -5013,7 +5168,7 @@ impl App {
             Picked::Exported(told) => self.say(told),
             Picked::Touched => self.check_file(),
             #[cfg(target_os = "macos")]
-            Picked::Quit => self.quit(),
+            Picked::Quit => self.put_away(Next::Quit),
         }
     }
 }
@@ -5081,6 +5236,39 @@ pub mod tests {
         });
         app.key(Key::Character(key.into()));
         app.set_modifiers(Modifiers::default());
+    }
+
+    #[test]
+    fn a_pull_that_lasts_does_not_fall_behind() {
+        let mut app = table();
+        // In a pose loose flesh goes on to swing.
+        app.act(Action::Pick(Tool::Stretch));
+        let from = joint(&app, 1);
+        app.moved(from);
+        app.go_on_to(Instant::now());
+        app.button(MouseButton::Left, true);
+        // Five seconds of a hand that moves 60 times each, while a step takes 300 ms.
+        let mut steps = 0;
+        for i in 1..=300 {
+            app.moved(Point::new(from.x + 0.3 * f64::from(i), from.y));
+            if i % 18 == 0 {
+                app.go_on_to(Instant::now());
+                steps += usize::from(app.changed().is_some());
+            }
+        }
+        assert!((10..=16).contains(&steps), "{steps} steps");
+        for _ in 0..2 {
+            app.go_on_to(Instant::now());
+            app.changed();
+        }
+        app.studio.finish_hide();
+        let there = app.studio.handles()[1].position;
+        for _ in 0..3 {
+            app.go_on_to(Instant::now());
+            assert!(app.changed().is_none(), "it goes on without the hand");
+            assert_eq!(app.studio.handles()[1].position, there, "without the hand");
+        }
+        app.button(MouseButton::Left, false);
     }
 
     #[test]
@@ -5364,6 +5552,53 @@ pub mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn select_grabs_what_is_lit() {
+        let mut app = padded_thumb();
+        let muscle = app.studio.muscles()[0].clone();
+        app.act(Action::Pick(Tool::Select));
+        let mut count = 0;
+        // The muscle, a joint, and a whole finger, all with others right behind them.
+        for part in 0..3 {
+            for (yaw, pitch) in [(0.0, 0.0), (0.6, 0.3), (3.1, 0.0)] {
+                look_at_thumb(&mut app, yaw, pitch);
+                let knuckle = app.studio.handle_named("index.1").unwrap();
+                match part {
+                    0 => app.studio.pick_muscles(&muscle),
+                    _ => {
+                        app.studio.deselect();
+                        app.select(Some(knuckle));
+                        app.is_whole = part == 2;
+                    }
+                }
+                let middle = match part {
+                    0 => spot(&app, app.studio.knots()[0].at),
+                    _ => joint(&app, knuckle),
+                };
+                let before = app.studio.contents();
+                for i in 0..23 * 23 {
+                    let [x, y] = [i % 23, i / 23].map(|i| f64::from(i - 11) * 11.0);
+                    app.moved(Point::new(middle.x + x, middle.y + y));
+                    app.go_on_to(Instant::now());
+                    let lit = (app.held_knot, app.grip);
+                    if lit == (None, None) {
+                        continue;
+                    }
+                    app.button(MouseButton::Left, true);
+                    assert_eq!((app.held_knot, app.grip), lit, "{part} {yaw}: {x} {y}");
+                    app.button(MouseButton::Left, false);
+                    count += 1;
+                }
+                // Clicks alone change nothing.
+                assert!(
+                    app.studio.contents().unwrap() == before.unwrap(),
+                    "{part} {yaw}"
+                );
+            }
+        }
+        assert!(count > 200, "{count}");
     }
 
     #[test]

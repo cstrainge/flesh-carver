@@ -6,7 +6,7 @@ use crate::OrbitCamera;
 
 /// A lamp, and a pale sky all around that is brighter on one side. Both are unit vectors
 /// toward where the light comes from.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Light {
     pub lamp: Vec3,
     pub sky: Vec3,
