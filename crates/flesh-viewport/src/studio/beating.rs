@@ -1257,8 +1257,9 @@ fn beating(seed: u64) -> Result<(), String> {
                 continue;
             }
             let done = match edit {
-                // It is one step, with all the strokes in it.
-                Edit::MakeSlider => 1,
+                // It is one step, with all the strokes in it. A file can also come back with
+                // fewer strokes, because it has none of limbs that were cut off.
+                Edit::MakeSlider | Edit::Reread => 1,
                 _ => steps(&studio) - then,
             };
             for _ in 0..done {
