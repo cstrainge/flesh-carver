@@ -25,7 +25,7 @@ mod fat;
 pub mod find;
 mod ground;
 mod hair;
-pub mod hair_picture;
+mod hair_picture;
 pub mod hair_strips;
 pub mod hand;
 pub mod help;

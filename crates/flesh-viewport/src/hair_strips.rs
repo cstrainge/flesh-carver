@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 
 use flesh_kernel::{Field, Mat3, Quat, Scar, Vec2, Vec3};
+use flesh_mesh::{Hold, StripBone, StripMesh, Strips, Texture};
 use rayon::prelude::*;
 
-pub use crate::hair_picture::HairPicture;
 use crate::{
     hair::{Lock, out_of},
-    hair_picture::{Place, Tile, paint},
+    hair_picture::{Group, Place, THICKEST, Tile, paint},
     studio::hung_feathers,
 };
 
@@ -33,7 +33,7 @@ const LOOSE: f32 = 0.45;
 pub struct Growth {
     pub strips: Vec<Strips>,
     /// What all of them show, in one set.
-    pub pictures: Vec<HairPicture>,
+    pub pictures: Vec<Texture>,
 }
 
 /// A lock with what it is on.
@@ -71,26 +71,34 @@ pub fn strips(flesh: &Field, strokes: &[Vec<Scar>], budgets: [usize; 3], side: u
 
     let (hair_kinds, hair_kind) = kinds(&locks.iter().map(|lock| &lock.lock).collect::<Vec<_>>());
     let (vane_kinds, vane_kind) = kinds(&feathers);
-    let tile = |lock: &Lock, is_wide| Tile {
+    let bunches = budgets.map(|budget| bunches(&locks, &hair_kind, budget));
+    let tile = |lock: &Lock, group| Tile {
         lock: lock.clone(),
-        is_wide,
+        group,
     };
-    // Of each kind of hair there is one lock, and then several together.
-    let single = hair_kinds.iter().map(|i| (&locks[*i].lock, false));
-    let wide = hair_kinds.iter().map(|i| (&locks[*i].lock, true));
-    let vanes = vane_kinds.iter().map(|i| (feathers[*i], false));
-    let tiles = single.chain(wide).chain(vanes);
-    let tiles: Vec<_> = tiles.map(|(lock, is_wide)| tile(lock, is_wide)).collect();
+    // Of each kind of hair there is one lock, and then several together if there are any.
+    let single = hair_kinds.iter().map(|i| tile(&locks[*i].lock, None));
+    let wide = hair_kinds.iter().enumerate().map(|(kind, i)| {
+        let is_so = |bunch: &&Vec<usize>| bunch.len() > 1 && hair_kind[bunch[0]] == kind;
+        let some = bunches.iter().map(|all| all.iter().filter(is_so));
+        let some = some.map(Vec::from_iter).find(|some| !some.is_empty());
+        let group = some.map(|some| Group::typical(&locks, &some));
+        tile(&locks[*i].lock, group)
+    });
+    let vanes = vane_kinds.iter().map(|i| tile(feathers[*i], None));
+    let tiles: Vec<_> = single.chain(wide).chain(vanes).collect();
     let (places, pictures) = paint(&tiles, side);
     let (hair_places, vane_places) = places.split_at(2 * hair_kinds.len());
 
     let mut strips = Vec::new();
     if !locks.is_empty() {
-        let version = |budget: &usize| hair(&locks, &hair_kind, hair_places, *budget);
+        let version = |(budget, bunches): (&usize, &Vec<Vec<usize>>)| {
+            hair(&locks, &hair_kind, hair_places, *budget, bunches)
+        };
         strips.push(Strips {
             name: "hair".into(),
             bones: Vec::new(),
-            versions: budgets.par_iter().map(version).collect(),
+            versions: budgets.par_iter().zip(&bunches).map(version).collect(),
         });
     }
     if !panels.is_empty() {
@@ -170,8 +178,12 @@ fn panels(flesh: &Field, strokes: &[Vec<Scar>]) -> Vec<PanelOf> {
 fn kinds(locks: &[&Lock]) -> (Vec<usize>, Vec<usize>) {
     let traits = |lock: &Lock| {
         let told = lock.told();
-        let long: f32 = lock.points().windows(2).map(|p| p[0].0.distance(p[1].0)).sum();
-        let slim = lock.points()[5].1 / long.max(1e-6);
+        let long: f32 = lock
+            .points()
+            .windows(2)
+            .map(|p| p[0].0.distance(p[1].0))
+            .sum();
+        let slim = lock.points()[THICKEST].1 / long.max(1e-6);
         let mut traits = [0.0; 14];
         traits[0] = 0.2 * told[0].max(1.0).log2();
         traits[1] = 0.25 * slim.max(1e-3).log2();
@@ -195,14 +207,26 @@ fn kinds(locks: &[&Lock]) -> (Vec<usize>, Vec<usize>) {
         let key = traits.map(|v| (3.0 * v).round() as i32);
         alike.entry(key).or_insert((i, 0)).1 += 1;
     }
-    let mut typical: Vec<_> = alike.into_values().collect();
-    typical.sort_by_key(|(first, count)| (std::cmp::Reverse(*count), *first));
-    typical.truncate(KINDS);
-    let typical: Vec<_> = typical.into_iter().map(|(first, _)| first).collect();
     let apart = |a: usize, b: usize| -> f32 {
         let pairs = traits[a].iter().zip(&traits[b]);
         pairs.map(|(a, b)| (a - b).powi(2)).sum()
     };
+    let alike: Vec<_> = alike.into_values().collect();
+    // The most common one, and then always what is the least like those before. A few odd hairs
+    // count less than a patch of them.
+    let mut typical = Vec::new();
+    let mut missed = vec![100.0; alike.len()];
+    while typical.len() < KINDS {
+        let weigh = |k: &usize| missed[*k] * (alike[*k].1 as f32).sqrt();
+        let next = (0..alike.len()).max_by(|a, b| weigh(a).total_cmp(&weigh(b)));
+        let Some(next) = next.filter(|next| missed[*next] > 1e-3) else {
+            break;
+        };
+        typical.push(alike[next].0);
+        for (missed, (first, _)) in missed.iter_mut().zip(&alike) {
+            *missed = missed.min(apart(*first, alike[next].0));
+        }
+    }
     let nearest = (0..locks.len()).map(|i| {
         let all = 0..typical.len();
         let least = all.min_by(|a, b| apart(i, typical[*a]).total_cmp(&apart(i, typical[*b])));
@@ -224,33 +248,65 @@ fn steps(lock: &Lock) -> usize {
     (1 + (bend / BEND) as usize).min(MOST_STEPS)
 }
 
-fn hair(locks: &[Rooted], kind: &[usize], places: &[Place], budget: usize) -> StripMesh {
-    let want: Vec<_> = locks.iter().map(|lock| steps(&lock.lock)).collect();
-    let mean = want.iter().sum::<usize>() as f32 / want.len() as f32;
-    // With too many locks for that, those next to each other share a strip.
+/// Which locks share a strip. Each has its own if there are few enough for the budget.
+fn bunches(locks: &[Rooted], kind: &[usize], budget: usize) -> Vec<Vec<usize>> {
+    let want: usize = locks.iter().map(|lock| steps(&lock.lock)).sum();
+    let mean = want as f32 / locks.len().max(1) as f32;
     let most = (budget as f32 / mean.clamp(1.0, 2.0)) as usize;
-    let mut bunches = Vec::new();
     if most >= locks.len() {
-        bunches.extend((0..locks.len()).map(|i| vec![i]));
-    } else {
-        let mut groups = BTreeMap::<_, Vec<usize>>::new();
-        for (i, lock) in locks.iter().enumerate() {
-            groups.entry((lock.bone, kind[i])).or_default().push(i);
-        }
-        for group in groups.into_values() {
-            let share = (group.len() * most / locks.len()).max(1);
-            split(locks, group, share, &mut bunches);
+        return (0..locks.len()).map(|i| vec![i]).collect();
+    }
+    let mut groups = BTreeMap::<_, Vec<usize>>::new();
+    for (i, lock) in locks.iter().enumerate() {
+        groups.entry((lock.bone, kind[i])).or_default().push(i);
+    }
+    let mut bunches = Vec::new();
+    for group in groups.into_values() {
+        let share = (group.len() * most / locks.len()).max(1);
+        split(locks, group, share, &mut bunches);
+    }
+    bunches
+}
+
+impl Group {
+    /// What most of these are like.
+    fn typical(locks: &[Rooted], bunches: &[&Vec<usize>]) -> Self {
+        let count: usize = bunches.iter().map(|bunch| bunch.len()).sum();
+        let narrow = bunches.iter().map(|bunch| {
+            let middle = bunch.iter().map(|i| locks[*i].root).sum::<Vec3>() / bunch.len() as f32;
+            let far = bunch.iter().map(|i| locks[*i].root.distance(middle));
+            let thick = locks[bunch[0]].lock.points()[THICKEST].1;
+            thick / (thick + far.fold(0.0, f32::max)).max(1e-9)
+        });
+        Self {
+            count: (count as f32 / bunches.len() as f32).round() as u32,
+            narrow: narrow.sum::<f32>() / bunches.len() as f32,
         }
     }
-    let want = |bunch: &Vec<usize>| bunch.iter().map(|i| want[*i]).max().unwrap_or(1);
+}
+
+fn hair(
+    locks: &[Rooted],
+    kind: &[usize],
+    places: &[Place],
+    budget: usize,
+    bunches: &[Vec<usize>],
+) -> StripMesh {
+    let want = |bunch: &Vec<usize>| {
+        bunch
+            .iter()
+            .map(|i| steps(&locks[*i].lock))
+            .max()
+            .unwrap_or(1)
+    };
     let all: usize = bunches.iter().map(want).sum();
     let crossed = (budget / all).clamp(1, CROSSED);
     let less = (budget as f32 / all as f32).min(1.0);
     let mut mesh = StripMesh::default();
-    for bunch in &bunches {
+    for bunch in bunches {
         let steps = ((want(bunch) as f32 * less) as usize).max(1);
         let kind = kind[bunch[0]];
-        let place = match bunch.len() > 2 {
+        let place = match bunch.len() > 1 {
             true => places[places.len() / 2 + kind],
             false => places[kind],
         };
@@ -303,11 +359,12 @@ fn lay(
     let along = |lock: &Lock, t: f32| {
         let at = t * 15.0;
         let i = (at as usize).min(14);
-        let ((a, thin), (b, thick)) = (lock.points()[i], lock.points()[i + 1]);
-        let f = at - i as f32;
-        (a.lerp(b, f), thin + (thick - thin) * f)
+        let (a, b) = (lock.points()[i].0, lock.points()[i + 1].0);
+        a.lerp(b, at - i as f32)
     };
-    let center = |t: f32| mean(&|lock| along(&lock.lock, t).0);
+    let thick = bunch.iter().map(|i| locks[*i].lock.points()[THICKEST].1);
+    let thick = thick.sum::<f32>() * share;
+    let center = |t: f32| mean(&|lock| along(&lock.lock, t));
     let out = mean(&|lock| lock.out).normalize_or(Vec3::Y);
     // One of them is where all of it is held.
     let middle = center(0.0);
@@ -338,22 +395,33 @@ fn lay(
     }
     .normalize_or(start.any_orthonormal_vector());
 
+    // Several cover all the skin that they grow on, and lie on top of a round limb instead of
+    // cutting through it.
+    let most = |way: Vec3| {
+        let away = bunch.iter().map(|i| (locks[*i].root - middle).dot(way));
+        away.fold(0.0, f32::max)
+    };
+    let (behind, before, over) = (most(-start), most(start), most(flat(out, start)));
+    let center = |t: f32| {
+        let along = before * t - behind * (1.0 - t);
+        center(t) + start * along + flat(out, start) * over
+    };
+
     let rows: Vec<_> = (0..=steps)
         .map(|i| {
             let t = i as f32 / steps as f32;
             let way = ahead(t);
             side = flat(side, way).normalize_or(way.any_orthonormal_vector());
-            let thick = bunch.iter().map(|i| along(&locks[*i].lock, t).1).sum::<f32>() * share;
-            (t, center(t), way, side, thick)
+            (t, center(t), way, side)
         })
         .collect();
     let flips = first.is_multiple_of(2);
     for card in 0..crossed {
         let angle = std::f32::consts::PI * card as f32 / crossed as f32;
-        let rows = rows.iter().map(|(t, center, way, side, thick)| {
+        let rows = rows.iter().map(|(t, center, way, side)| {
             let side = Quat::from_axis_angle(*way, angle) * *side;
             let spread = bunch.iter().map(|i| {
-                let at = along(&locks[*i].lock, *t).0;
+                let at = along(&locks[*i].lock, *t);
                 (at - *center).dot(side).abs()
             });
             let half = spread.fold(0.0, f32::max) + reach * thick;
@@ -369,7 +437,7 @@ fn lay(
             }
         });
         let rows: Vec<_> = rows.collect();
-        mesh.add(&rows, place, flips != (card == 1), Hold::Skin(root));
+        add(mesh, &rows, place, flips != (card == 1), Hold::Skin(root));
     }
 }
 
@@ -402,7 +470,7 @@ fn plumage(panels: &[PanelOf], kind: &[usize], places: &[Place], steps: usize) -
                     }
                 });
                 let rows: Vec<_> = rows.collect();
-                mesh.add(&rows, place, false, Hold::Bone(i));
+                add(&mut mesh, &rows, place, false, Hold::Bone(i));
             }
         }
     }
@@ -419,67 +487,38 @@ struct Row {
     up: f32,
 }
 
-impl StripMesh {
-    fn add(&mut self, rows: &[Row], place: Place, flips: bool, hold: Hold) {
-        let first = self.points.len() as u32;
-        let [mut left, mut right] = [place.low.x, place.high.x];
-        if flips {
-            (left, right) = (right, left);
-        }
-        for row in rows {
-            for side in [-row.side, row.side] {
-                self.points.push(row.center + side);
-                self.normals.push(row.normal);
-                self.holds.push(hold);
-            }
-        }
-        let up = |row: &Row| place.low.y + (place.high.y - place.low.y) * row.up;
-        for (i, pair) in rows.windows(2).enumerate() {
-            let at = first + 2 * i as u32;
-            let [low, high] = [up(&pair[0]), up(&pair[1])];
-            let mut quad = [at, at + 1, at + 3, at + 2];
-            let mut uvs = [
-                Vec2::new(left, low),
-                Vec2::new(right, low),
-                Vec2::new(right, high),
-                Vec2::new(left, high),
-            ];
-            let way = pair[1].center - pair[0].center;
-            if pair[0].side.cross(way).dot(pair[0].normal) < 0.0 {
-                quad.reverse();
-                uvs.reverse();
-            }
-            self.quads.push(quad);
-            self.uvs.push(uvs);
+fn add(mesh: &mut StripMesh, rows: &[Row], place: Place, flips: bool, hold: Hold) {
+    let first = mesh.points.len() as u32;
+    let [mut left, mut right] = [place.low.x, place.high.x];
+    if flips {
+        (left, right) = (right, left);
+    }
+    for row in rows {
+        for side in [-row.side, row.side] {
+            mesh.points.push(row.center + side);
+            mesh.normals.push(row.normal);
+            mesh.holds.push(hold);
         }
     }
-}
-
-// Until flesh-mesh has them.
-#[derive(Clone, Debug, Default)]
-pub struct Strips {
-    pub name: String,
-    pub bones: Vec<StripBone>,
-    pub versions: Vec<StripMesh>,
-}
-#[derive(Clone, Debug)]
-pub struct StripBone {
-    pub name: String,
-    pub root: Vec3,
-    pub turn: Quat,
-}
-#[derive(Clone, Debug, Default)]
-pub struct StripMesh {
-    pub points: Vec<Vec3>,
-    pub normals: Vec<Vec3>,
-    pub uvs: Vec<[Vec2; 4]>,
-    pub quads: Vec<[u32; 4]>,
-    pub holds: Vec<Hold>,
-}
-#[derive(Clone, Copy, Debug)]
-pub enum Hold {
-    Skin(Vec3),
-    Bone(usize),
+    let up = |row: &Row| place.low.y + (place.high.y - place.low.y) * row.up;
+    for (i, pair) in rows.windows(2).enumerate() {
+        let at = first + 2 * i as u32;
+        let [low, high] = [up(&pair[0]), up(&pair[1])];
+        let mut quad = [at, at + 1, at + 3, at + 2];
+        let mut uvs = [
+            Vec2::new(left, low),
+            Vec2::new(right, low),
+            Vec2::new(right, high),
+            Vec2::new(left, high),
+        ];
+        let way = pair[1].center - pair[0].center;
+        if pair[0].side.cross(way).dot(pair[0].normal) < 0.0 {
+            quad.reverse();
+            uvs.reverse();
+        }
+        mesh.quads.push(quad);
+        mesh.uvs.push(uvs);
+    }
 }
 
 #[cfg(test)]

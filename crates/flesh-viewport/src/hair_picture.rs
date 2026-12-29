@@ -2,6 +2,7 @@
 //! strand as hair.wgsl does, on a lock that is straight.
 
 use flesh_kernel::{Vec2, Vec3};
+use flesh_mesh::{Kind, Texture};
 use rayon::prelude::*;
 
 use crate::hair::Lock;
@@ -10,31 +11,36 @@ use crate::hair::Lock;
 const STEPS: usize = 96;
 /// The most strands of one lock in a picture. Fewer are drawn fatter.
 const MOST_STRANDS: f32 = 160.0;
-/// How many locks are next to each other on a picture for several, and how wide each is.
-const NEIGHBORS: u32 = 5;
-const NARROW: f32 = 0.34;
+/// The most locks next to each other on a picture for several.
+const NEIGHBORS: u32 = 12;
+/// The point of a lock where it is as thick as it gets.
+pub(crate) const THICKEST: usize = 5;
 /// Empty pixels around each picture, so that they don't run into each other from afar.
 const MARGIN: f32 = 6.0;
-
-/// A picture for all strips that go together.
-#[derive(Clone, Debug)]
-pub struct HairPicture {
-    /// `color`, `normal` or `opacity`.
-    pub shows: &'static str,
-    /// How many pixels are along each side.
-    pub side: usize,
-    /// 3 for colors, 1 for shades of gray.
-    pub channels: usize,
-    /// Row by row from the top.
-    pub pixels: Vec<u8>,
-}
 
 /// What a part of the picture shows.
 #[derive(Clone, Debug)]
 pub(crate) struct Tile {
     pub lock: Lock,
-    /// Whether it shows several like it, next to each other.
-    pub is_wide: bool,
+    /// Whether it shows several like it.
+    pub group: Option<Group>,
+}
+
+/// Some locks next to each other.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Group {
+    pub count: u32,
+    /// How wide one of them is, compared with all of it.
+    pub narrow: f32,
+}
+
+impl Group {
+    fn tamed(self) -> Self {
+        Self {
+            count: self.count.clamp(2, NEIGHBORS),
+            narrow: self.narrow.clamp(0.02, 0.6),
+        }
+    }
 }
 
 /// Where a [`Tile`] is.
@@ -43,7 +49,7 @@ pub(crate) struct Place {
     /// The corner at the root and the one at the tip, from 0 to 1.
     pub low: Vec2,
     pub high: Vec2,
-    /// How far it reaches to the side, in radii of the lock.
+    /// How far it reaches to the side, in radii of the lock where that is thickest.
     pub reach: f32,
     /// How far up it goes, in lengths of the lock.
     pub up: f32,
@@ -105,7 +111,10 @@ fn off(told: &[f32; 16], seed: u32, t: f32, spread: f32) -> Vec2 {
     let mut off = Vec2::from_angle(turn).rotate(own);
     let whole = (number as u32).wrapping_mul(1024).wrapping_add(1023);
     let group = mixed(whole).wrapping_add(16 * (mixed(seed.wrapping_add(6)) % 7));
-    off = off.lerp(0.85 * spot(group) + 0.12 * own, clump * smoothstep(0.0, 0.7, t));
+    off = off.lerp(
+        0.85 * spot(group) + 0.12 * own,
+        clump * smoothstep(0.0, 0.7, t),
+    );
     if luck(7) < 0.3 * stray {
         off += own * (t * (1.0 + 3.0 * luck(8)));
     }
@@ -118,8 +127,8 @@ fn off(told: &[f32; 16], seed: u32, t: f32, spread: f32) -> Vec2 {
             kink(19.0, 9) + 0.6 * kink(37.0, 10),
             kink(23.0, 11) + 0.6 * kink(41.0, 12),
         );
-    let phase = TAU * (waves * t + chance(whole) + 0.12 * chance(group.wrapping_add(1)))
-        + 0.5 * luck(13);
+    let phase =
+        TAU * (waves * t + chance(whole) + 0.12 * chance(group.wrapping_add(1))) + 0.5 * luck(13);
     off + 1.5 * wave * smoothstep(0.0, 0.3, t) * Vec2::new(phase.sin(), wave * phase.cos())
 }
 
@@ -146,10 +155,12 @@ fn hairs(lock: &Lock, number: u32) -> Vec<Strand> {
     let share = told[0].clamp(1.0, MOST_STRANDS);
     let fur = told[15];
     let spread = 1.0 - 1.0 / share.sqrt();
+    let full = lock.points()[THICKEST].1.max(1e-9);
+    // Strips are as wide all the way, so it gets thinner in here.
     let radius = |t: f32| {
         let at = t * 15.0;
         let i = (at as usize).min(14);
-        mix(lock.points()[i].1, lock.points()[i + 1].1, at - i as f32).max(1e-9)
+        mix(lock.points()[i].1, lock.points()[i + 1].1, at - i as f32) / full
     };
     let strand = |index: u32| {
         let first = (told[1] as u32).wrapping_mul(1024);
@@ -157,7 +168,7 @@ fn hairs(lock: &Lock, number: u32) -> Vec<Strand> {
         let luck = |i: u32| chance(seed.wrapping_add(i));
         let reach = 1.0 - 0.3 * luck(3) * luck(4) * spread;
         let front = off(&told, seed, 0.5, spread).y;
-        let thick = mix(1.0, 1.3, spread) * lock.points()[5].1 / share.sqrt();
+        let thick = mix(1.0, 1.3, spread) / share.sqrt();
         let thick = thick * mix(1.0, 0.3, fur * spread);
         let dots = (0..=STEPS).map(|i| {
             let t = i as f32 / STEPS as f32;
@@ -166,8 +177,8 @@ fn hairs(lock: &Lock, number: u32) -> Vec<Strand> {
                 * mix(0.6, 1.0, smoothstep(0.0, 0.25, t))
                 * mix(0.7, 1.3, luck(5));
             Dot {
-                at: Vec2::new(away.x, t * reach),
-                half: thick * (1.0 - 0.7 * t * t) / radius(t * reach),
+                at: Vec2::new(away.x * radius(t * reach), t * reach),
+                half: thick * (1.0 - 0.7 * t * t),
                 color: root.lerp(tip, t) * shade,
                 lean: (0.6 * away.x).clamp(-0.8, 0.8),
             }
@@ -206,11 +217,7 @@ fn barbs(lock: &Lock) -> Vec<Strand> {
     let barb = |index: u32| {
         let seed = mixed((told[1] as u32).wrapping_mul(1024).wrapping_add(index));
         let luck = |i: u32| chance(seed.wrapping_add(i));
-        let s = mix(
-            0.07,
-            1.0,
-            (((index - 1) / 2) as f32 + 0.5) / pairs as f32,
-        );
+        let s = mix(0.07, 1.0, (((index - 1) / 2) as f32 + 0.5) / pairs as f32);
         let hand = (index & 1) as f32 * 2.0 - 1.0;
         let around = 3.14 * loose * loose * (luck(4) - 0.5);
         let reach = smoothstep(0.0, 0.3, s).sqrt()
@@ -246,20 +253,22 @@ fn barbs(lock: &Lock) -> Vec<Strand> {
 
 impl Tile {
     fn strands(&self) -> Vec<Strand> {
-        let mut all = match (self.lock.vane_side(), self.is_wide) {
+        let mut all = match (self.lock.vane_side(), self.group.map(Group::tamed)) {
             (Some(_), _) => barbs(&self.lock),
-            (None, false) => hairs(&self.lock, 0),
-            (None, true) => (0..NEIGHBORS)
+            (None, None) => hairs(&self.lock, 0),
+            (None, Some(Group { count, narrow })) => (0..count)
                 .flat_map(|n| {
                     let mut hairs = hairs(&self.lock, n);
-                    let t = (n as f32 + 0.5) / NEIGHBORS as f32;
-                    let aside = (1.0 - NARROW) * (2.0 * t - 1.0);
+                    let t = (n as f32 + 0.5) / count as f32;
+                    let aside = (1.0 - narrow) * (2.0 * t - 1.0);
                     let back = chance(n);
+                    // Or it would end like something cut from paper.
+                    let short = mix(0.65, 1.0, chance(n + 64));
                     for hair in &mut hairs {
                         hair.depth += 1.5 * back;
                         for dot in &mut hair.dots {
-                            dot.at.x = aside + NARROW * dot.at.x;
-                            dot.half *= NARROW;
+                            dot.at = Vec2::new(aside + narrow * dot.at.x, short * dot.at.y);
+                            dot.half *= narrow;
                         }
                     }
                     hairs
@@ -273,7 +282,7 @@ impl Tile {
 
 /// Paints the tiles on one square picture. Returns where each is, with the color, the normals
 /// and the opacity.
-pub(crate) fn paint(tiles: &[Tile], side: usize) -> (Vec<Place>, Vec<HairPicture>) {
+pub(crate) fn paint(tiles: &[Tile], side: usize) -> (Vec<Place>, Vec<Texture>) {
     // Each is about twice as high as wide.
     let rows = (1..).find(|rows| 2 * rows * rows >= tiles.len());
     let rows = rows.unwrap_or(1).max(1);
@@ -310,17 +319,15 @@ pub(crate) fn paint(tiles: &[Tile], side: usize) -> (Vec<Place>, Vec<HairPicture
         }
         let whole = side as f32;
         places.push(Place {
-            low: Vec2::new(
-                left as f32 + MARGIN,
-                whole - (top + high) as f32 + MARGIN,
-            ) / whole,
+            low: Vec2::new(left as f32 + MARGIN, whole - (top + high) as f32 + MARGIN) / whole,
             high: Vec2::new((left + wide) as f32 - MARGIN, whole - top as f32 - MARGIN) / whole,
             reach,
             up,
         });
     }
-    let picture = |shows, channels, pixels| HairPicture {
-        shows,
+    let picture = |shows: &str, channels, pixels| Texture {
+        kind: Kind::Hair,
+        shows: shows.into(),
         side,
         channels,
         pixels,
@@ -339,9 +346,9 @@ fn painted(tile: &Tile, [wide, high]: [usize; 2]) -> (Vec<Pixel>, f32, f32) {
     // A few that stand out the most may be cut off. Else the rest would get few pixels.
     let mut aside: Vec<f32> = dots().map(|dot| dot.at.x.abs() + dot.half).collect();
     aside.sort_by(f32::total_cmp);
-    let reach = match tile.is_wide {
-        true => 1.0,
-        false => aside[(aside.len() - 1) * 99 / 100].clamp(0.3, 4.0),
+    let reach = match &tile.group {
+        Some(_) => 1.0,
+        None => aside[(aside.len() - 1) * 99 / 100].clamp(0.3, 4.0),
     };
     let up = dots().fold(1.0, |up: f32, dot| up.max(dot.at.y)).min(1.4);
     let [root, tip] = colors(&tile.lock.told());
@@ -357,8 +364,8 @@ fn painted(tile: &Tile, [wide, high]: [usize; 2]) -> (Vec<Pixel>, f32, f32) {
     });
     let mut pixels: Vec<_> = bare.collect();
     // How large the lock is next to its own width, so that strands are as thick any way they go.
-    let slim = tile.lock.points()[8].1.max(1e-9) / long(&tile.lock);
-    let slim = if tile.is_wide { slim / NARROW } else { slim };
+    let slim = tile.lock.points()[THICKEST].1.max(1e-9) / long(&tile.lock);
+    let slim = tile.group.map_or(slim, |group| slim / group.tamed().narrow);
     let slim = match tile.lock.vane_side() {
         Some(_) => tile.lock.points()[0].1 / long(&tile.lock),
         None => slim,
