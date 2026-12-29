@@ -51,6 +51,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   makes it thicker.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
   held. Then drag one and they all go: a row of plates, or two whole fingers.
+  They get one gizmo together: an arrow moves all of them one way, up, sideways or to the
+  front. The ring turns, the dot swings and the square sizes each limb and plate on its own
+  place, so fingers stay on the hand. Picked joints turn around their middle.
   A click on bare flesh with `Shift` picks a whole limb.
   With two plates picked, *Join* makes them one.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
@@ -261,15 +264,19 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   from the Scar tool look like scars there by themselves.
   Such a look can also go places by itself. Pick a *Material* such as *Grime* or *Gilded*, and it
   settles in the folds or on the edges, over bone, on thin skin, over muscle or on top, as much as
-  its sliders say. Paint where you want more of it, and wipe it off where you want none.
+  its sliders say. *Seams* are where plates and claws meet the skin. *Fold size*, *Contrast*, *Patch
+  size* and *Shuffle* change how it spreads there. Paint where you want more of it, and wipe it off
+  where you want none.
+  *Wears off* eats into the surface instead, down to the layers inside that are described below.
+  *Scuffed* does that to all edges.
   Masks with a look stack like paint. The one at the top of the list covers those below, and *Move
   up* and *Move down* change that. *How much shows* makes one fainter, *Hide* leaves its look out,
   and *Lock* keeps brushes off it.
   *+ Layer inside* says what the creature is made of below its surface: any number of layers, each
   with a name, a thickness and a look. They show where you dig with *Cut open* on in the Sculpt
   tool, the next one the deeper you go. A layer can also have the shape of the creature's bones or
-  muscles, so that a cut lays bare the very ones that are there. Any other groove or dent keeps the skin it had. For now cuts
-  show in exported textures only.
+  muscles, so that a cut lays bare the very ones that are there. Any other groove or dent keeps
+  the skin it had. For now cuts show in exported textures only.
   *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
   moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
   back, and the skin between the patches does the stretching. Leave gaps where it should bend.

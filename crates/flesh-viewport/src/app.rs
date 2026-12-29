@@ -1061,7 +1061,11 @@ impl App {
             .then(|| {
                 let joint = || Some(self.studio.joint_gizmo(self.selected()?, &self.camera));
                 let limb = || self.studio.limb_gizmo(self.limb_in_hand()?, &self.camera);
-                self.studio.gizmo(&self.camera).or_else(limb).or_else(joint)
+                let group = self.studio.group_gizmo(&self.camera);
+                group
+                    .or_else(|| self.studio.gizmo(&self.camera))
+                    .or_else(limb)
+                    .or_else(joint)
             })
             .flatten()
             .or_else(|| {
@@ -1880,6 +1884,10 @@ impl App {
                 }
             }
             Action::MaskFinish(finish) => {
+                if finish.is_some_and(|finish| finish.wears > 0) {
+                    // There has to be something to wear down to.
+                    self.studio.fill_inside();
+                }
                 self.tuning = Some(Tuning::Finish);
                 self.studio.set_mask_finish(finish);
             }
@@ -3292,6 +3300,9 @@ impl App {
         }
         if let Some((at, reach)) = self.touch() {
             self.grip = match self.tool {
+                Tool::Select if !self.studio.group().is_empty() => {
+                    self.studio.group_grip_near(&self.camera, at, reach)
+                }
                 Tool::Select => self.gizmo_under(at, reach).map(|(_, grip)| grip),
                 Tool::Plate => self.studio.corner_near(&self.camera, at, reach),
                 _ => None,
@@ -3502,6 +3513,10 @@ impl App {
                 }
                 if !self.studio.group().is_empty() {
                     let marked = Some(reach);
+                    if self.studio.group_grip_press(&self.camera, at, reach) {
+                        self.grip = self.studio.group_grip_in_hand();
+                        return Some(Drag::Group);
+                    }
                     if self.studio.group_press(&self.camera, at, marked) {
                         return Some(Drag::Group);
                     }
