@@ -401,8 +401,7 @@ fn bone_cover(ray: vec3f) -> vec2f {
     cover *= view.bone_strength;
     let handle_count = arrayLength(&handles);
     for (var i = 0u; i < handle_count && view.handle_shape != 3u; i++) {
-        // Kind 2 is on a part that is hidden.
-        if handles[i].w > 1.5 || view.show_bones == 0u && i != view.hot_handle {
+        if view.show_bones == 0u && i != view.hot_handle {
             continue;
         }
         let away = handle_away(handles[i].xyz - view.eye, ray);

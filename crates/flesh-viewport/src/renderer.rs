@@ -785,9 +785,9 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut clay = ClayBuffer::new(device);
-        clay.update(device, &gpu.queue, studio.seen(), paint(studio));
+        clay.update(device, &gpu.queue, studio.flesh(), paint(studio));
         let mut map = SpaceMap::new(device);
-        let shape = Shape::new(studio.seen());
+        let shape = Shape::new(studio.flesh());
         let mut renderer = Self {
             bind_group: bind(
                 gpu,
@@ -800,7 +800,7 @@ impl Renderer {
             shape,
             format,
             strips: Strips::new(),
-            parts: studio.seen().parts().len(),
+            parts: studio.flesh().parts().len(),
             hair,
             clay,
             map,
@@ -854,7 +854,7 @@ impl Renderer {
 
     fn follow_hair(&mut self, gpu: &Gpu, studio: &Studio) {
         let locks = studio.locks_of_hair();
-        match studio.seen().drift() {
+        match studio.flesh().drift() {
             Some(drift) => {
                 let carried = locks.iter().map(|lock| lock.carried(drift));
                 self.hair.set(gpu, &carried.collect::<Vec<_>>());
@@ -889,8 +889,8 @@ impl Renderer {
     pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
         self.follow_hair(gpu, studio);
         self.clay
-            .update(&gpu.device, &gpu.queue, studio.seen(), paint(studio));
-        let change = self.shape.update(studio.seen());
+            .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
+        let change = self.shape.update(studio.flesh());
         self.show(gpu, studio, &change);
     }
 
@@ -899,13 +899,13 @@ impl Renderer {
         self.follow_hair(gpu, studio);
         self.clay = ClayBuffer::new(&gpu.device);
         self.clay
-            .update(&gpu.device, &gpu.queue, studio.seen(), paint(studio));
-        self.shape = Shape::new(studio.seen());
+            .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
+        self.shape = Shape::new(studio.flesh());
         self.show(gpu, studio, &Change::all());
     }
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
-        let parts = studio.seen().parts().len();
+        let parts = studio.flesh().parts().len();
         if change.is_all || parts > self.parts + self.parts / 4 {
             self.strips.doubt();
         }
@@ -923,7 +923,7 @@ impl Renderer {
     }
 
     fn measure(&mut self, studio: &Studio) {
-        let (flesh, scars) = (studio.seen(), studio.scars());
+        let (flesh, scars) = (studio.flesh(), studio.scars());
         let steep = drift::steep(flesh);
         self.flesh_slope = flesh.flesh_slope() * steep;
         self.scar_slope = scars.slope() * steep;
@@ -1258,19 +1258,15 @@ fn bind(
             if studio.is_tucked(i) {
                 return NOWHERE;
             }
-            // Those that are hidden keep their number.
-            let kind = match studio.shows_joint(handle.joint) {
-                true => f32::from(studio.armature().is_secondary(handle.joint)),
-                false => 2.0,
-            };
-            handle.position.extend(kind).into()
+            let is_secondary = studio.armature().is_secondary(handle.joint);
+            handle.position.extend(f32::from(is_secondary)).into()
         })
         .collect();
     let handles = storage(device, "handles", bytemuck::cast_slice(&handles));
     let plates = PlateBuffers::of(device, &shape.plates, &shape.corners);
     let webs = storage(device, "webs", bytemuck::cast_slice(&shape.webs));
     let heads = storage(device, "heads", bytemuck::cast_slice(&shape.heads));
-    let hide = hide_buffer(device, studio.seen());
+    let hide = hide_buffer(device, studio.flesh());
     let shape = [
         (0, &segments),
         (2, &scars.chunks),
@@ -1282,15 +1278,15 @@ fn bind(
         (9, &heads),
         (16, &hide),
     ];
-    let drift = match studio.seen().drift() {
-        Some(_) => drift_texture(device, &gpu.queue, studio.seen()),
+    let drift = match studio.flesh().drift() {
+        Some(_) => drift_texture(device, &gpu.queue, studio.flesh()),
         None => map.no_drift().clone(),
     };
     let scar_height = studio.scars().max_relief();
     map.update(
         device,
         &gpu.queue,
-        studio.seen(),
+        studio.flesh(),
         scar_height,
         (&shape, &drift),
         change,
