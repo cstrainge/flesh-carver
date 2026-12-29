@@ -145,7 +145,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   that one. Heads always work this way. Skin that faces you comes out with a pull up.
 - **Grow** pulls out new limbs. Hold `Ctrl` (`Cmd` on a Mac) and drag out of the body, or
   from the end of a limb to add to it. Press `Space` on the way to leave a joint there and
-  keep pulling. Without the key, a drag moves the joint it starts on.
+  keep pulling. Without the key, a drag moves the joint it starts on. Pick *Drawn* and the
+  limb grows along the line you draw: a curled horn, a tentacle, a vine. Zigzag across a leg
+  and it winds around it. Scroll on the way for a thicker or thinner one.
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
   `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
   piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, sculpting

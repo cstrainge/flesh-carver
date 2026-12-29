@@ -5,7 +5,7 @@ use flesh_creature::MaskLabel;
 use flesh_kernel::{Brush, CAPTURED};
 
 use crate::{
-    Kind, MASK_COLORS, Print, Pull, Room, Tool, TurnGrip,
+    Growth, Kind, MASK_COLORS, Print, Pull, Room, Tool, TurnGrip,
     colors::{Color, NOD, SWAY, TWIST},
     desk::{Action, Desk},
     expressions,
@@ -49,6 +49,7 @@ pub fn hint(desk: &Desk<'_>) -> &'static str {
             "The joint is at its limit. On the right you can let it go further."
         }
         Tool::Pose => pose_hint(desk.pull),
+        Tool::Grow if desk.growth == Growth::Draw => DRAWN_HINT,
         Tool::Sculpt if desk.picks_strokes => {
             "Click a stroke and drag it over the skin. Delete takes it out. Esc goes back to \
              sculpting."
@@ -72,6 +73,11 @@ pub fn hint(desk: &Desk<'_>) -> &'static str {
 }
 
 /// What a drag with the Pose tool does.
+const DRAWN_HINT: &str = crate::tools::hold_hint!(
+    "draw out of the body, and a limb grows along your line. Zigzag across a leg to wind around \
+     it. Without it, a drag moves the joint it starts on."
+);
+
 fn pose_hint(pull: Pull) -> &'static str {
     match pull {
         Pull::Reach => {

@@ -75,6 +75,7 @@ enum Edit {
     Split,
     CutOff,
     Grow,
+    DrawLimb,
     Shape,
     Fat,
     Muscle,
@@ -130,7 +131,7 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 50] = [
+const ALL: [Edit; 51] = [
     Edit::Layers,
     Edit::Stretch,
     Edit::Pose,
@@ -149,6 +150,7 @@ const ALL: [Edit; 50] = [
     Edit::Split,
     Edit::CutOff,
     Edit::Grow,
+    Edit::DrawLimb,
     Edit::Shape,
     Edit::Fat,
     Edit::Muscle,
@@ -357,6 +359,22 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 studio.pull(camera.eye(), ray(at), follow);
             }
             studio.drop_joint();
+        }
+        Edit::DrawLimb => {
+            studio.set_growth(Growth::Draw);
+            studio.grab(handle, &camera, ray(at), Tool::Grow);
+            let across = [to[1] - at[1], at[0] - to[0]].map(|by| by * dice.between(0.3, 1.5));
+            for (i, p) in on_way(at, to, 8).into_iter().enumerate() {
+                let side = [0.0, 1.0, 0.0, -1.0][i % 4];
+                studio.pull(
+                    camera.eye(),
+                    ray([0, 1].map(|k| p[k] + across[k] * side)),
+                    Follow::Limb,
+                );
+            }
+            studio.thicken(dice.between(0.5, 1.6));
+            studio.drop_joint();
+            studio.set_growth(Growth::Pull);
         }
         Edit::Key => {
             studio.stand("move1", dice.below(48) as u32);

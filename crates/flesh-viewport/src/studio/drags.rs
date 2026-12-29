@@ -3,7 +3,7 @@
 
 use flesh_kernel::{Armature, Field, JointId, Pose, TaperedCapsule, Vec3, mirrored};
 
-use super::{Grab, Studio};
+use super::{Grab, Growth, Studio};
 use crate::Tool;
 
 /// What a drag with the Pose tool does to a limb.
@@ -22,6 +22,8 @@ pub enum Pull {
 
 /// How far a drawn line goes before the next place on it, relative to how thick the limb is.
 const SPACING: f32 = 0.3;
+/// How long a new limb can be drawn, in its thickness.
+const MOST_LONG: f32 = 150.0;
 /// How far beside something the pointer has to go to be past it, relative to that.
 const PAST: f32 = 0.25;
 /// How steeply a line climbs over itself where it crosses.
@@ -40,6 +42,8 @@ pub(super) struct Line {
     is_over: bool,
     /// Whether it goes behind the body this time.
     is_behind: bool,
+    /// Where it was drawn from, and where the pointer went.
+    trail: Vec<(Vec3, Vec3)>,
     /// How long the line may get, and how thick the limb is along it.
     length: f32,
     radii: Vec<(f32, f32)>,
@@ -93,9 +97,55 @@ impl Line {
             solids: solids(body, armature, is_on_limb, grab.from),
             is_over: false,
             is_behind: false,
+            trail: Vec::new(),
             length,
             radii,
         }
+    }
+
+    /// A line for a new limb, which is this thick. It can wind around anything, also around
+    /// what it grows from.
+    fn growing(armature: &Armature, grab: &Grab, radius: f32) -> Self {
+        Self {
+            spots: vec![Spot {
+                at: grab.from,
+                ray: grab.facing,
+                depth: Some(0.0),
+                is_behind: false,
+                radius,
+            }],
+            solids: solids(&grab.flesh, armature, |_| false, grab.from),
+            is_over: false,
+            is_behind: false,
+            trail: Vec::new(),
+            length: MOST_LONG * radius,
+            radii: vec![(0.0, radius)],
+        }
+    }
+
+    /// The same line for a limb of another thickness.
+    pub(super) fn drawn_again(&self, radius: f32) -> Self {
+        let start = Spot {
+            radius,
+            ..self.spots[0]
+        };
+        let solids = self.solids.iter().map(|solid| Solid {
+            shape: solid.shape.clone(),
+            since: (solid.shape.distance(start.at).value > 0.0).then_some(0),
+        });
+        let mut line = Self {
+            spots: vec![start],
+            solids: solids.collect(),
+            is_over: false,
+            is_behind: false,
+            trail: Vec::new(),
+            length: MOST_LONG * radius,
+            radii: vec![(0.0, radius)],
+        };
+        for (eye, to) in &self.trail {
+            line.go(*eye, *to);
+        }
+        line
     }
 
     fn radius(&self, along: f32) -> f32 {
@@ -110,6 +160,7 @@ impl Line {
 
     /// Goes on to where the pointer is now.
     fn go(&mut self, eye: Vec3, to: Vec3) {
+        self.trail.push((eye, to));
         loop {
             let last = self.spots[self.spots.len() - 1];
             let drawn = self.places();
@@ -131,7 +182,8 @@ impl Line {
     fn add(&mut self, eye: Vec3, at: Vec3, ray: Vec3, radius: f32) {
         let far = eye.distance(at);
         for solid in &mut self.solids {
-            if solid.since.is_none() && gap(&[&solid.shape], eye, ray, 4.0 * far) > PAST * radius {
+            // All the way out, or it would lie down on what it comes from.
+            if solid.since.is_none() && gap(&[&solid.shape], eye, ray, 4.0 * far) > radius {
                 solid.since = Some(self.spots.len());
             }
         }
@@ -168,7 +220,7 @@ impl Line {
     }
 
     /// The line in space.
-    fn places(&self) -> Vec<Vec3> {
+    pub(super) fn places(&self) -> Vec<Vec3> {
         // Beside the body it goes evenly from one depth to the next.
         let mut depths: Vec<f32> = Vec::with_capacity(self.spots.len());
         let mut last = (0, 0.0);
@@ -337,10 +389,22 @@ impl Studio {
 
     /// Goes on with the line of the limb in hand, if one is being drawn.
     pub(super) fn draw_on(&self, grab: &mut Grab, eye: Vec3, to: Vec3) {
+        let armature = &grab.before.armature;
+        if let Some(bud) = grab.bud
+            && self.growth == Growth::Draw
+        {
+            let radius = bud.radius * grab.thicker;
+            let mut line = match grab.line.take() {
+                Some(line) => line,
+                None => Line::growing(armature, grab, radius),
+            };
+            line.go(eye, to);
+            grab.line = Some(line);
+            return;
+        }
         if grab.pull != Pull::Draw || grab.tool != Tool::Pose {
             return;
         }
-        let armature = &grab.before.armature;
         // The end of a limb has nothing beyond it to lay down.
         if armature.is_tip(grab.joint) {
             grab.pull = Pull::Reach;
@@ -682,6 +746,87 @@ mod tests {
         studio.heal(knee);
         assert!(studio.cracks().is_empty());
         assert!(place(&studio, "leg_left.2").x < 0.2);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Draws a new limb with Grow, out of a joint and past these places seen from the front.
+    fn draw_limb(studio: &mut Studio, camera: &OrbitCamera, name: &str, by: &[Vec3]) {
+        studio.set_growth(Growth::Draw);
+        let from = place(studio, name);
+        let ray = |p: Vec3| (p - camera.eye()).normalize();
+        let handle = studio.handle_named(name).unwrap();
+        studio.grab(handle, camera, ray(from), Tool::Grow);
+        for by in by {
+            studio.pull(camera.eye(), ray(from + *by), flesh_kernel::Follow::Limb);
+        }
+        studio.drop_joint();
+    }
+
+    fn count(studio: &Studio, limb: &str) -> usize {
+        let named = |i: &usize| studio.handle_named(&format!("{limb}.{i}")).is_some();
+        (1..).take_while(named).count()
+    }
+
+    #[test]
+    fn a_limb_grows_along_a_drawn_line() {
+        let (mut studio, camera, folder) = beast("curl");
+        studio.set_mirror(false);
+        // A horn that curls in a circle.
+        let curl = (1..=24).map(|i| {
+            let turn = i as f32 * 0.2;
+            Vec3::new(0.3 * turn.sin(), 0.3 * (1.0 - turn.cos()), 0.0)
+        });
+        let curl: Vec<_> = curl.collect();
+        draw_limb(&mut studio, &camera, "spine.3", &curl);
+        let from = Vec3::new(0.0, 1.8, 0.0);
+        let limb = match count(&studio, "limb") {
+            0 => "spine",
+            _ => "limb",
+        };
+        let joints = count(&studio, limb);
+        for i in 0..=joints {
+            eprintln!("{limb}.{i} {}", place(&studio, &format!("{limb}.{i}")));
+        }
+        assert!((5..=20).contains(&joints), "{joints} joints");
+        let tip = place(&studio, &format!("{limb}.{joints}"));
+        let end = from + *curl.last().unwrap();
+        assert!(tip.with_z(0.0).distance(end) < 0.03, "{tip} is not {end}");
+        let text = studio.document.as_ref().unwrap().text();
+        studio.save().unwrap();
+        let path = folder.join("beast.flesh");
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert_eq!(count(&again, limb), joints);
+        studio.undo();
+        assert_ne!(studio.document.as_ref().unwrap().text(), text);
+        assert!(count(&studio, limb) < joints);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_drawn_limb_has_a_twin_and_winds_around_a_leg() {
+        let (mut studio, camera, folder) = beast("vine");
+        let from = place(&studio, "spine.1");
+        // Out of the chest to the leg, and back and forth across it.
+        let mut line = vec![Vec3::new(0.3, 1.3, 0.0), Vec3::new(0.3, 0.8, 0.0)];
+        for i in 0..4 {
+            let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+            line.push(Vec3::new(0.12 + 0.1 * side, 0.7 - 0.1 * i as f32, 0.0));
+        }
+        let line: Vec<_> = line.into_iter().map(|at| at - from).collect();
+        draw_limb(&mut studio, &camera, "spine.1", &line);
+        let joints = count(&studio, "limb_left");
+        assert!(joints > 5, "{joints} joints");
+        assert_eq!(count(&studio, "limb_right"), joints);
+        let mut sides = [false; 2];
+        for i in 1..=joints {
+            let at = place(&studio, &format!("limb_left.{i}"));
+            let twin = place(&studio, &format!("limb_right.{i}"));
+            assert!(at.distance(twin * Vec3::new(-1.0, 1.0, 1.0)) < 1e-3);
+            if (at.x - 0.12).abs() < 0.06 && at.y < 0.75 {
+                sides[usize::from(at.z > 0.0)] = true;
+            }
+        }
+        assert_eq!(sides, [true; 2], "it passes the leg in front and behind");
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

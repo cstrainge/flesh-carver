@@ -119,9 +119,11 @@ pub struct Shoot<'a> {
     pub extend: bool,
     /// Where a new limb starts at rest. Usually on the bone, but it can be off it.
     pub base: Vec3,
-    /// Where the new joint is at rest.
+    /// Joints on the way to the last one, and how thick the flesh is there.
+    pub through: &'a [(Vec3, f32)],
+    /// Where the new joint is at rest. The last one, if there are several.
     pub tip: Vec3,
-    /// How thick the flesh is where it starts and at the new joint.
+    /// How thick the flesh is where it starts and at the last joint.
     pub radii: [f32; 2],
     pub softness: f32,
     /// What to call it if it starts a limb.
@@ -1329,15 +1331,21 @@ impl Document {
 
         let block = own_block(&drag.before, &self.name, &from.kind, part)?;
         let points = last_line(block, "points")?;
-        let mut edits = vec![append(points, count, &tuple(shoot.tip - from.offset))?];
+        let new = [shoot.through, &[(shoot.tip, shoot.radii[1])]].concat();
+        let places = new.iter().map(|(at, _)| tuple(*at - from.offset));
+        let places = places.collect::<Vec<_>>().join(", ");
+        let mut edits = vec![append(points, count, &places)?];
+        let each = |item: &str| vec![item; new.len()].join(", ");
         let radius = last_line(block, "radius")?;
-        let new = Num::from(rounded(shoot.radii[1])).to_string();
+        let radii = new.iter();
+        let radii = radii.map(|(_, radius)| Num::from(rounded(*radius)).to_string());
+        let radii = radii.collect::<Vec<_>>();
         edits.push(match radius.value()?.expr()? {
-            Expr::List(_) => append(radius, count, &new)?,
+            Expr::List(_) => append(radius, count, &radii.join(", "))?,
             _ => {
                 let old = radius.value()?.text();
                 let mut all = vec![old; count];
-                all.push(new);
+                all.extend(radii);
                 Edit::replace(radius.value()?, format!("[{}]", all.join(", ")))?
             }
         });
@@ -1346,7 +1354,7 @@ impl Document {
             && let Some(Expr::List(items)) = line.value()?.expr()
             && items.len() == count
         {
-            edits.push(append(line, count, "free")?);
+            edits.push(append(line, count, &each("free"))?);
         }
         for shape in [
             "aspect",
@@ -1365,29 +1373,30 @@ impl Document {
                 && let Some(Expr::List(items)) = line.value()?.expr()
                 && items.len() > 1
             {
-                edits.push(append(line, count, &items.last()?.text())?);
+                edits.push(append(line, count, &each(&items.last()?.text()))?);
             }
         }
         // The new bone goes on as thick as the old end was all around.
         let old_end = (count - 1) as f64;
-        edits.extend(contours::respread(block, count, count, |at| {
+        let last = count - 1 + new.len();
+        edits.extend(contours::respread(block, count, last, |at| {
             at.min(old_end)
         })?);
         let tree = drag.before.apply(edits).ok()?;
-        Some((tree, format!("{part}.{count}")))
+        Some((tree, format!("{part}.{last}")))
     }
 
     /// Adds a part to the file that starts a limb of its own.
     fn sprouted(&self, drag: &Drag, shoot: &Shoot<'_>) -> Option<(Tree, String)> {
         let name = self.fresh_name("limb", shoot.called)?;
         let [base, tip] = shoot.radii;
-        let points = [(shoot.base, base), (shoot.tip, tip)];
+        let points = [&[(shoot.base, base)], shoot.through, &[(shoot.tip, tip)]].concat();
         let lines = self.limb_lines(shoot.from, shoot.toward, &points, shoot.softness)?;
         let lines: Vec<_> = lines.iter().map(|(name, text)| (*name, &**text)).collect();
         let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
         let edit = Edit::add_primitive(view, "bone", &name, &lines)?;
         let tree = drag.before.apply(vec![edit]).ok()?;
-        Some((tree, format!("{name}.1")))
+        Some((tree, format!("{name}.{}", shoot.through.len() + 1)))
     }
 
     /// A new limb as it is written down, with how thick it is at each point.
