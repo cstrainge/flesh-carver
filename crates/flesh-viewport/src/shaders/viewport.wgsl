@@ -812,7 +812,7 @@ fn clay(p: vec3f, surface: Skin, ray: vec3f, layers: Flesh) -> vec3f {
     // Light that comes through takes on the color of the skin, paint and all.
     let through = surface.sheer * (1.0 - bare) * (1.0 - inside) * (1.0 - tint.metal);
     let glow = (color + 0.02) * BACKLIT * (LAMP * 1.6 * through * shadow);
-    color = color * mix(direct + sky, 0.35 * direct + around, tint.metal); + glow;
+    color = color * mix(direct + sky, 0.35 * direct + around, tint.metal) + glow;
     if clay_data[CLAY_MASK] != 0u && !is_tooth {
         let paint = painted(p, select(NO_PLATE, layers.plate, bare > 0.5));
         let coat = clay_vector(CLAY_PAINT).xyz * (0.4 * direct + 0.6 * sky + 0.1);
