@@ -43,6 +43,8 @@ const THICKEST: f32 = 0.018;
 const BEHIND: f32 = 0.03;
 /// The corners are at least this far in front of the hinge.
 const LEAST_JAW: f32 = 0.13;
+/// A jaw can always open this far.
+const LEAST_STOP: f32 = 0.02;
 const GUM_STEPS: usize = 48;
 /// How far a tooth curves back, relative to how long it is.
 const HOOK: f32 = 0.1;
@@ -76,6 +78,8 @@ pub struct Mouth {
     pub corner: f32,
     /// How far the jaw is open, in radians.
     pub open: f32,
+    /// How far it opens at most, in radians.
+    pub stop: f32,
     /// How far the corners are pulled up from the front, or down below zero.
     pub smile: f32,
     /// How far the line of the lips goes up in places evenly from the corner to the front,
@@ -93,6 +97,9 @@ pub struct Mouth {
     pub thick: f32,
     /// How far the upper teeth hang outside the lower lip, from 0 for not at all to 1.
     pub overbite: f32,
+    /// How far the lower teeth stand outside the upper lip, between the upper ones, from 0
+    /// for not at all to 1.
+    pub cross: f32,
     /// How much longer the fangs are than the rest, from 0 for not at all to 1.
     pub fangs: f32,
     /// How far they lean out of the mouth, in radians. Below zero they lean in.
@@ -116,6 +123,7 @@ impl Default for Mouth {
             line: 0.03,
             corner: 0.58,
             open: 0.0,
+            stop: Self::WIDEST,
             smile: 0.0,
             lips: [0.0; Self::MOST_BENDS],
             bends: 0,
@@ -124,6 +132,7 @@ impl Default for Mouth {
             longer: [[1.0; Self::MOST_TEETH]; 2],
             thick: 1.0,
             overbite: 0.0,
+            cross: 0.0,
             fangs: 0.5,
             lean: 0.0,
             uneven: 0.0,
@@ -157,7 +166,10 @@ impl Mouth {
             corner: self
                 .corner
                 .clamp(self.hinge.x.clamp(-0.2, 0.6) + LEAST_JAW, Self::NONE),
-            open: self.open.clamp(0.0, Self::WIDEST),
+            open: self
+                .open
+                .clamp(0.0, self.stop.clamp(LEAST_STOP, Self::WIDEST)),
+            stop: self.stop.clamp(LEAST_STOP, Self::WIDEST),
             smile: self.smile.clamp(-1.0, 1.0),
             lips: self.lips.map(|lip| lip.clamp(-DEEPEST, DEEPEST)),
             bends: self.bends.min(Self::MOST_BENDS),
@@ -166,6 +178,7 @@ impl Mouth {
                 .map(|jaw| jaw.map(|by| by.clamp(LONGER[0], LONGER[1]))),
             thick: self.thick.clamp(0.2, 3.0),
             overbite: self.overbite.clamp(0.0, 1.0),
+            cross: self.cross.clamp(0.0, 1.0),
             teeth: self.teeth.min(Self::MOST_TEETH),
             long: self.long.clamp(0.005, 0.15),
             fangs: self.fangs.clamp(0.0, 1.0),
@@ -207,9 +220,11 @@ impl Mouth {
             self.hinge.y,
             self.thick,
             self.overbite,
+            self.cross,
             self.line,
             self.corner,
             self.open,
+            self.stop,
             self.smile,
             self.long,
             self.fangs,
@@ -524,7 +539,10 @@ impl Mouth {
                 };
                 // Where the upper lip is pinched, the lower teeth stand outside instead.
                 let [upper, lower] = [LIP, -LIP].map(|off| wide(off * up, 0.0).unwrap_or(0.0));
-                let pinch = ((lower - upper) / PINCH).clamp(0.0, 1.0);
+                let mut pinch = ((lower - upper) / PINCH).clamp(0.0, 1.0);
+                if is_lower {
+                    pinch = pinch.max(self.cross);
+                }
                 let mut bite = OVERBITE[jaw];
                 if !is_lower {
                     // Without a gap between the lips they hang in front of the lower one.
@@ -534,9 +552,12 @@ impl Mouth {
                 let inset = INSET + self.overbite.max(pinch) * (bite - INSET);
                 // Those outside stand on the slope of the lip, however thin that is.
                 let deeper = pinch * (LIP / self.round() - 1.0).max(0.0);
-                let Some(side) = wide(lip * (1.0 + deeper), inset) else {
+                let Some(mut side) = wide(lip * (1.0 + deeper), inset) else {
                     break;
                 };
+                if is_lower {
+                    side += self.cross * (upper - PINCHED[1] - side).max(0.0);
+                }
                 gum.push(place(along, side));
             }
             if let Some(front) = gum.last().copied() {

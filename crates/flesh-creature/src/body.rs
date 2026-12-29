@@ -787,9 +787,11 @@ fn head(
     for (property, set) in [
         ("mouth_line", (|m, x| m.line = x) as fn(&mut Mouth, f32)),
         ("mouth_corner", |m, x| m.corner = x),
+        ("mouth_stop", |m, x| m.stop = x),
         ("mouth_open", |m, x| m.open = x),
         ("mouth_smile", |m, x| m.smile = x),
         ("mouth_overbite", |m, x| m.overbite = x),
+        ("teeth_cross", |m, x| m.cross = x),
         ("teeth_thickness", |m, x| m.thick = x),
         ("teeth_lean", |m, x| m.lean = x),
         ("teeth_uneven", |m, x| m.uneven = x),

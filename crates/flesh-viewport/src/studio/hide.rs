@@ -289,7 +289,7 @@ const DIALS: [GrainDial; 14] = [
     ("Gaps", [0.0, 1.0], |grain| &mut grain.gap),
     ("Round", [0.0, 1.0], |grain| &mut grain.dome),
     ("Corners", [0.0, 1.0], |grain| &mut grain.square),
-    ("Ridge", [0.0, 2.0], |grain| &mut grain.ridge),
+    ("Ridge", [0.0, 3.0], |grain| &mut grain.ridge),
     ("Overlap", [0.0, 1.0], |grain| &mut grain.lean),
     ("Uneven", [0.0, 1.0], |grain| &mut grain.uneven),
     ("Cracks", [0.0, 1.0], |grain| &mut grain.rough),

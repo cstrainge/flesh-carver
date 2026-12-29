@@ -51,7 +51,7 @@ const NARROW: f32 = 0.55;
 /// How small the pieces get where the paint ends, relative to their usual size.
 const SMALLEST: f32 = 0.55;
 /// How fast the height may change per unit travelled. Steeper edges are drawn less high.
-const STEEPEST: f32 = 1.1;
+const STEEPEST: f32 = 1.7;
 
 /// What the pieces of one zone look like.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -328,9 +328,13 @@ pub struct Look {
     /// From 0 to 1, to tell its cracks from those of the others.
     pub seed: f32,
     pub color: Vec3,
-    /// The color of the specks on it, and how much of it they cover, from 0 to 1.
-    pub speck: Vec3,
-    pub specks: f32,
+    /// The color of the spot that it lies in, and how deep in that its middle is, from 0 to 1.
+    pub mark: Vec3,
+    pub marked: f32,
+    /// How much deeper in it is on its side and on its far edge.
+    pub run: [f32; 2],
+    /// How much of the spot is fine specks.
+    pub speckle: f32,
 }
 
 impl Look {
@@ -339,7 +343,10 @@ impl Look {
     pub fn height(&self, [x, y]: [f32; 2], edge: f32) -> f32 {
         let rise = ease(edge / self.gap);
         let away = (x * x + y * y).min(1.0);
-        let keel = (1.0 - (x / 0.5).powi(2)).max(0.0).powi(2) * (0.65 - 0.35 * y.clamp(-1.0, 1.0));
+        // Sharp on top. It climbs from the far edge and drops off behind its peak.
+        let side = (1.0 - x.abs()).max(0.0);
+        let climb = ((1.0 - y) / 1.4).min((1.0 + y) / 0.6).max(0.0);
+        let keel = side * (0.35 + 0.65 * side) * climb;
         let top = 1.0 - 0.6 * self.dome * away + self.ridge * keel
             - self.lean * 0.45 * (1.0 + y.clamp(-1.0, 1.0))
             - 0.3 * self.rough * self.pits([x, y]);
@@ -355,16 +362,18 @@ impl Look {
         0.5 + 0.3 * a + 0.2 * b
     }
 
-    /// How much of a place has the color of the specks. `index` tells pieces apart.
-    fn specked(&self, [x, y]: [f32; 2], index: u32) -> f32 {
-        if self.specks <= 0.0 {
+    /// How much of a place has the color of the spot. `index` tells pieces apart.
+    fn spotted(&self, [x, y]: [f32; 2], index: u32) -> f32 {
+        let deep = (self.marked + self.run[0] * x + self.run[1] * y).clamp(0.0, 1.0);
+        if deep <= 0.0 {
             return 0.0;
         }
         let long = self.half[1] / self.half[0];
         // Counted from far off, so that no cell is below 0.
         let at = |fine: f32| [fine * x + 64.0, fine * long * y + 64.0];
-        let grain = 0.65 * flecks(at(6.0), index) + 0.35 * flecks(at(14.0), index ^ 0x5555);
-        ease((1.1 * self.specks - 0.15 - grain) / 0.16 + 0.5)
+        let grain = 0.65 * flecks(at(9.0), index) + 0.35 * flecks(at(21.0), index ^ 0x5555);
+        let specks = ease((1.2 * deep - 0.1 - grain) / 0.3 + 0.5);
+        deep + (specks - deep) * self.speckle
     }
 
     /// The most that comes to.
@@ -1441,12 +1450,17 @@ impl<'a> Covering<'a> {
             + across * (outward * (a - 0.5) * stray * width)
             + along * ((b - 0.5) * stray * pitch);
         let grow = 1.0 + 0.5 * grain.uneven * (c - 0.5);
-        let blotch = marks(self.hide, at, s_of(self.chain, at));
-        let marked = match grain.marks > 0.0 {
-            true => ease((blotch - (1.0 - grain.marks)) / 0.8 + 0.5),
+        // Spots do not care where a piece ends, so it has to know how they go on.
+        let marked = |at: Vec3| match grain.marks > 0.0 {
+            true => {
+                let blotch = marks(self.hide, at, s_of(self.chain, at));
+                ease((blotch - (1.0 - grain.marks)) / 0.5 + 0.5)
+            }
             false => 0.0,
         };
-        let speckle = grain.speckle.min(1.0);
+        let sides = [across * (0.5 * width), along * (0.5 * pitch)];
+        let sides = sides.map(|side| [marked(at - side), marked(at + side)]);
+        let around: f32 = sides.iter().flatten().sum();
         let shade = 1.0 + 0.35 * grain.uneven.max(0.25) * (d - 0.5);
         let mut look = Look {
             half: [0.5 * width * grow, 0.5 * pitch * grow],
@@ -1459,9 +1473,11 @@ impl<'a> Covering<'a> {
             dirt: grain.dirt.min(1.0),
             rough: sixteenth(grain.rough),
             seed: sixteenth(d),
-            color: grain.color.lerp(grain.mark, marked * (1.0 - speckle)) * shade,
-            speck: grain.mark,
-            specks: (255.0 * marked * speckle).round() / 255.0,
+            color: grain.color * shade,
+            mark: grain.mark,
+            marked: (255.0 / 4.0 * around).round() / 255.0,
+            run: sides.map(|[from, to]| (63.0 * (to - from)).round() / 127.0),
+            speckle: (127.0 * grain.speckle.min(1.0)).round() / 127.0,
         };
         let steep = steepness(&look);
         look.high *= (STEEPEST / steep.max(1e-6)).min(1.0);
@@ -1496,15 +1512,31 @@ fn s_of(chain: &Chain, p: Vec3) -> f32 {
 /// The steepest that a piece gets, by its walls or its ridge.
 fn steepness(look: &Look) -> f32 {
     let short = look.half[0].min(look.half[1]);
-    let wall = 1.5 * look.high * (1.0 + 0.6 * look.ridge) / (look.gap * short);
-    let ridge = 3.1 * look.high * look.ridge / look.half[0];
-    wall.max(ridge + 1.6 * look.high * look.rough / short)
+    // Up the wall, the ridge begins as well. It rises fastest behind its peak.
+    let wall = |half: f32, begins: fn(f32) -> f32| {
+        let up = |i: u32| {
+            let t = i as f32 / 8.0;
+            ease(t) * (1.0 + look.ridge * begins(t * look.gap))
+        };
+        let steps = (0..8).map(|i| 8.0 * (up(i + 1) - up(i)));
+        steps.fold(0.0, f32::max) / (look.gap * half)
+    };
+    let wall = wall(look.half[0], |x| x * (0.35 + 0.65 * x))
+        .max(wall(look.half[1], |y| (y / 0.6).min(1.0)))
+        .max(1.5 / (look.gap * short));
+    let ridge = Vec2::new(1.65 / look.half[0], 1.67 / look.half[1]).length();
+    let rough = 1.6 * look.rough / short;
+    look.high * wall.max(look.ridge * ridge + rough)
 }
 
 /// Where a pattern of blotches is, from 0 to 1.
 fn marks(hide: &Hide, p: Vec3, s: f32) -> f32 {
     let size = hide.mark_size.max(1e-3);
-    let blotch = noise(Vec3::new(p.x.abs(), p.y, p.z) / size);
+    // Turned and pushed about, or its edges follow the axes and the blotches are boxes.
+    let at = Quat::from_xyzw(0.36, 0.48, 0.0, 0.8) * (Vec3::new(p.x.abs(), p.y, p.z) / size);
+    let push = |by: f32| noise(1.7 * at + Vec3::splat(by)) - 0.5;
+    let at = at + 0.6 * Vec3::new(push(11.3), push(37.1), push(71.9));
+    let blotch = 0.8 * noise(at) + 0.2 * noise(2.9 * at + Vec3::splat(5.7));
     let band = 0.5 + 0.5 * (TAU * 0.5 * s / size + 1.5 * (blotch - 0.5)).sin();
     blotch + (band - blotch) * hide.bands.clamp(0.0, 1.0)
 }
@@ -1810,7 +1842,7 @@ impl PosedPelt {
         let look = &tile.look;
         let clean = ease(edge / look.gap);
         let cover = ease((END - first) / 0.2);
-        let color = look.color.lerp(look.speck, look.specked([x, y], index))
+        let color = look.color.lerp(look.mark, look.spotted([x, y], index))
             * (1.0 - look.dirt * (1.0 - clean))
             * (1.0 - 0.35 * look.rough * look.pits([x, y]));
         let height = look.height([x, y], edge);

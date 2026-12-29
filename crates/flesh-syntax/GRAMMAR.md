@@ -517,7 +517,8 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
    nose. It is 0.03 unless it says so.
 2. `mouth_corner` is how far along the head its corners are, up to 0.95, which leaves no
    mouth. It is 0.58 unless it says so.
-3. `mouth_open` is how far the jaw is open, from 0 to 1.1.
+3. `mouth_open` is how far the jaw is open, from 0 to 1.1. No pose opens it further than
+   `mouth_stop`, which is 1.1 unless it says so.
 4. `mouth_smile` bends the front of the lips down below the corners, from 0 for straight to
    1. Below 0 bends it up.
 5. `teeth_count` is how many teeth each side of each jaw has, from 0 to 20. It is 9 unless
@@ -541,6 +542,8 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     from 0 to 1.
 15. `teeth_upper` and `teeth_lower` are how much longer each tooth is than the rest says,
     from the corner to the front. The last number goes for all that are left.
+16. `teeth_cross` is how far the lower teeth stand outside the upper lip, in the gaps between
+    the upper ones, from 0 to 1. Then both rows show in a shut mouth.
 
 ## Eyes
 

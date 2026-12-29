@@ -456,3 +456,68 @@ fn pieces_look_like_the_side_that_they_face() {
     }
     assert!(seen[0] > 5 && seen[1] > 20 && seen[2] > 5, "{seen:?}");
 }
+
+/// A straight limb in this hide, and places on its side, all of them `step` from the next.
+fn dressed_limb(hide: Hide, step: f32) -> (Field, Vec<Vec3>) {
+    let mut armature = Armature::new("body.0", joint(0.0, 0.5, -0.4, 0.15));
+    let end = joint(0.0, 0.5, 0.4, 0.15);
+    armature.grow(Armature::ROOT, "body.1", end, Bone::default());
+    let mut rest = armature.compile().unwrap();
+    let pelt = Pelt::lay(&rest, &[hide]).unwrap();
+    rest.set_hide(Some(&pelt));
+    let places = (0..(0.5 / step) as usize).map(|i| {
+        let from = Vec3::new(1.0, 0.52, -0.25 + step * i as f32);
+        rest.raycast(from, Vec3::NEG_X).unwrap()
+    });
+    let places = places.collect();
+    (rest, places)
+}
+
+#[test]
+fn spots_run_on_from_one_piece_to_the_next() {
+    let mut spotted = hide(0.04);
+    for grain in &mut spotted.zones {
+        (grain.color, grain.mark) = (Vec3::ONE, Vec3::ZERO);
+        (grain.marks, grain.speckle) = (0.5, 0.0);
+        (grain.uneven, grain.dirt, grain.rough) = (0.0, 0.0, 0.0);
+    }
+    spotted.mark_size = 0.2;
+    let (body, places) = dressed_limb(spotted, 0.001);
+    let shades: Vec<f32> = places
+        .iter()
+        .map(|p| body.worn(*p).unwrap().color.x)
+        .collect();
+    let [low, high] = [
+        shades.iter().copied().fold(1.0, f32::min),
+        shades.iter().copied().fold(0.0, f32::max),
+    ];
+    assert!(high - low > 0.6, "there are no spots: {low} to {high}");
+    let jumps = shades.windows(2).map(|pair| (pair[0] - pair[1]).abs());
+    let jump = jumps.fold(0.0, f32::max);
+    assert!(
+        jump < 0.2,
+        "a spot stops at a border, with a step of {jump}"
+    );
+}
+
+#[test]
+fn ridges_are_sharp_and_no_steeper_than_rays_can_take() {
+    let mut keeled = hide(0.05);
+    for grain in &mut keeled.zones {
+        (grain.relief, grain.ridge, grain.dome) = (0.1, 3.0, 0.3);
+        (grain.uneven, grain.lean, grain.rough) = (0.0, 0.0, 0.0);
+    }
+    let (body, places) = dressed_limb(keeled, 0.0005);
+    let tiles = body.hide().unwrap().tiles();
+    let look = tiles[0].look;
+    let [side, top] = [[0.5, -0.4], [0.0, -0.4]].map(|at| look.height(at, 1.0));
+    assert!(top > 1.8 * side, "{top} on the ridge and {side} beside it");
+    assert!(top > 0.1 * 0.05, "the ridge is only {top} high");
+    let heights = places.iter().map(|p| body.worn(*p).unwrap().height);
+    let heights: Vec<f32> = heights.collect();
+    let slopes = heights
+        .windows(2)
+        .map(|pair| (pair[0] - pair[1]).abs() / 0.0005);
+    let steep = slopes.fold(0.0, f32::max);
+    assert!(steep < 1.2, "{steep} is too steep");
+}
