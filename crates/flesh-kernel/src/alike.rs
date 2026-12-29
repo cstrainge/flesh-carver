@@ -228,7 +228,7 @@ impl Echo {
             self.scar = self.pull(clay, body, scar, [start, end]);
             return;
         }
-        for anchors in &scar.points()[self.heard..] {
+        for (i, anchors) in scar.points().iter().enumerate().skip(self.heard) {
             let Some(spot) = self.alike.place(body, anchors) else {
                 // It left the limb, and may come back somewhere else.
                 self.end = None;
@@ -238,8 +238,9 @@ impl Echo {
                 let same = scar.with_width(scar.width() * spot.bigger);
                 same.with_points(Vec::new())
             });
-            let spacing = Clay::spacing(echo.width());
-            let mut add = |q: Vec3| echo.extend(clay.bind(q));
+            let press = scar.press(i);
+            let spacing = Clay::spacing(echo.width_for(press));
+            let mut add = |q: Vec3| echo.extend_pressed(clay.bind(q), press);
             let Some(mut end) = self.end else {
                 add(spot.at);
                 self.end = Some(spot.at);

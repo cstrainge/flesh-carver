@@ -1011,18 +1011,21 @@ fn hide(part: &Part<'_>, properties: &Properties<'_>) -> Result<Hide, Notice> {
         }
         Some(_) => return Err(fail("needs two numbers for `edges`")),
     }
-    match properties.get("on") {
-        None => {}
-        Some(Value::List(limbs)) => {
-            for limb in limbs {
-                let Value::Path(limb) = limb else {
-                    return Err(fail("needs a list of limbs for `on`"));
-                };
-                hide.on.push(limb.as_str().into());
-            }
-        }
-        Some(_) => return Err(fail("needs a list of limbs for `on`")),
-    }
+    let names = |property: &str, what: &str| {
+        let problem = || fail(&format!("needs a list of {what} for `{property}`"));
+        let names = match properties.get(property) {
+            None => return Ok(Vec::new()),
+            Some(Value::List(names)) => names,
+            Some(_) => return Err(problem()),
+        };
+        let names = names.iter().map(|name| match name {
+            Value::Path(name) => Ok(name.as_str().into()),
+            _ => Err(problem()),
+        });
+        names.collect::<Result<Vec<Arc<str>>, _>>()
+    };
+    hide.on = names("on", "limbs")?;
+    hide.painted = names("painted", "masks")?;
     Ok(hide)
 }
 
@@ -1097,6 +1100,8 @@ fn plate(
     };
     let lift = lift.ok_or_else(|| fail("needs its `lift` written like `(0, 0.2, 0)`"))?;
     let stretches = number("stretch", 0.0)? > 0.5;
+    let ride = number("ride", -1.0)?;
+    let [out, deep] = Plate::SINKS;
     let [_, bare] = Plate::DEPTHS;
     let mut plate = Plate {
         name: name.into(),
@@ -1114,6 +1119,8 @@ fn plate(
         raw: number("raw", 1.0)?.clamp(0.0, 1.0),
         swell: number("swell", 0.0)?.clamp(0.0, Plate::FULLEST),
         loose: number("loose", 0.0)?.clamp(0.0, 1.0),
+        ride: (ride >= 0.0).then_some(ride.min(1.0)),
+        sink: number("sink", 0.0)?.clamp(out, deep),
     };
     if !plate.has_sound_holes() {
         return Err(fail(

@@ -45,7 +45,7 @@ impl Between {
         // Nothing is sculpted on it.
         mix.strokes.clear();
         mix.make_way(&clays[1..]);
-        let mut places: HashMap<([i32; 3], usize), Vec<Option<Arc<Page>>>> = HashMap::new();
+        let mut places: HashMap<_, Vec<Option<Arc<Page>>>> = HashMap::new();
         for (i, clay) in clays.iter().enumerate() {
             clay.each_page(|at, grid, page| {
                 let pages = places.entry((at, grid));

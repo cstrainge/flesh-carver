@@ -1,6 +1,6 @@
 <img src="docs/icon.png" width="160" alt="A ball of red clay with a cleaver sunk in the top">
 
-# FleshCarver
+# Flesh Carver
 
 An expressive creature design suite, for your dreams as much as your nightmares.
 
@@ -15,7 +15,7 @@ field, and no vertices exist until export.
 cargo run --release
 ```
 
-On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
+On a Mac, `./mac-app.sh` makes `Flesh Carver.app`, to drag into Applications and double-click.
 [For other people's Macs](#a-mac-app-to-hand-out), it needs signing.
 
 Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
@@ -70,7 +70,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   and *Heal* brings them back. *Pinned* keeps a joint where it is while you pull the rest:
   pin the feet and pull the hips down, and the creature crouches. *Play* shows the movement
   from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint
-  to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
+  to set its *tone* or its *Floppiness*. A floppy limb trails behind the body
   and whips, like a tail or a tentacle.
   The orange dot bends the limb forward and back, the teal one bends it to the side, and the
   purple one twists it about itself. Point at one and it says so, with a faint hint of where
@@ -192,13 +192,17 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
   a limb first to dress only that one. The back, the sides and the belly can each look
   different, and the dials take it from fish scales to armor or tree bark. Spots and their
-  colors come with it, and *Speckle* breaks them up into fine specks.
+  colors come with it, and *Speckle* breaks them up into fine specks. Pick *Where I paint*
+  to brush it on in patches: scales get smaller, flatter and rarer toward the edge of a
+  patch until only skin is left. `Alt` takes them off again.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
   it down and it goes under the skin, which closes over it. Drag it up
   again and the skin stretches over it like a tent, or pick *Tears* and it breaks out. *Swollen skin* sets how much the skin
-  inflates around it. The dots on its edge reshape it here too. A plate that reaches over
-  a joint turns partway with the bend, like a kneecap.
+  inflates around it. The dots on its edge reshape it here too. A plate drawn on
+  a joint rides it like a kneecap: it stays in front of the joint however far that bends.
+  *Goes with the joint* sets which bone it follows more, *Sinks in the bend* lets it
+  settle in or push out, and *Rides the joint* switches it off.
 - **String** makes a plate move when something else does. Drag from a joint to a plate, or
   from one plate to another that it should go along with. Slide the bead for how much;
   past the middle the plate does the opposite. To show it what you want, pose the
@@ -208,13 +212,13 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   the other. A click on the heart holds the breath, to show a rib where it belongs when
   full; the rest copy it, mirrored on the other side. *Play* sets everything going.
   *Nerves* makes it twitch.
-  Ribs under the skin inflate it as they breathe. *Loose* makes them
+  Ribs under the skin inflate it as they breathe. *Floppiness* makes them
   lag behind the body, swing and settle, when it plays and when you pose it.
 - **Scar** leaves an old scar where you drag. It knows which way the limb runs: a cut
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
 - **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Inflate*
-  swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold, *Smooth* irons out lumps and
+  swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold, *Pinch* draws the skin together to sharpen folds and rims, *Smooth* irons out lumps and
   creases, in the body too, and *Move* pulls a whole lump along. *Folds* wrinkles the skin
   and knows the body: the wrinkles run across the limb, crowd at the joints and part
   around a plate under the skin, like a kneecap. *Bone* brings out the skeleton where you
@@ -222,10 +226,13 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   skin. Alt buries them again. *Edge* finds the rim next to the
   pointer and sharpens it into a blade; Alt cuts it flat. Most brushes have an opposite next
   to them, such as Inflate and Deflate. Hold Alt for the opposite of the one in hand, and
-  Shift to smooth. The ring shows the size, and has the color of what the brush will do. What you sculpt
+  Shift to smooth. With a pen, press harder to go deeper, and with *Pen changes size* wider too (so far on Windows, and on a Mac only in the new window, `flesh-desk`). The ring shows the size, and has the color of what the brush will do. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds and bones. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
+  Fingers, toes, spines or whole legs can be sculpted all at once: pick one with Select and
+  press *Link all*, or pick several and press *Link these*. A stroke on one lands on all, at
+  the size of each, until you press *Release*. Then each is on its own again.
   Nothing you sculpt is final: pick *Old strokes* on the right and click any stroke, however
   old, to drag it elsewhere, give it another brush, size or strength, or delete it. What you
   sculpted over it later stays and adapts.
@@ -325,6 +332,9 @@ skinny one.
 
 ![Scars across and along an arm, two that cross, and fresh gashes at the wrist and the hand](docs/wounds.png)
 
+With a pen, give the held keys to its side buttons and to those on the tablet, as *Keystroke* in
+Wacom's settings.
+
 Can't find something? Press Ctrl+Shift+P, or Cmd+Shift+P on a Mac, and type what you want to
 do. *Find* at the top opens the same list. It has every tool, brush, setting and command with
 its shortcut, and knows other words for them, such as "horn" or "symmetry". What cannot be
@@ -344,6 +354,10 @@ Everything has a button. These are quicker:
 | `L` | Park the light where it is, to turn the creature under it. Again and it follows your view |
 | Ctrl+L or Cmd+L held, and move the mouse | Swing the light around the creature. It stays parked there |
 | Shift-drag or middle-drag | Slide it |
+| `V` held, and drag | Slide it, also on the creature |
+| `Z` held, and drag up or down | Zoom |
+| `V` and `Z` held, and drag | Turn the view, also on the creature |
+| `C` held, and move or drag | Sideways for the size of the brush, up and down for its strength |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
 | `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair or Web |
@@ -478,7 +492,7 @@ from someone Apple knows, and after Apple has looked it over. You set that up on
    xcrun notarytool store-credentials notary --apple-id YOU@EXAMPLE.COM --team-id TEAMID
    ```
 
-From then on this signs the app, has Apple check it, and also makes `target/FleshCarver-VERSION.zip`
+From then on this signs the app, has Apple check it, and also makes `target/flesh-carver-VERSION.zip`
 to hand out:
 
 ```sh
@@ -492,7 +506,7 @@ The [commands for a build](#use-it-in-a-build) work from inside the app as well.
 a link, or it does not find its ready-made pieces:
 
 ```sh
-alias flesh-carver=/Applications/FleshCarver.app/Contents/MacOS/flesh-carver
+alias flesh-carver='"/Applications/Flesh Carver.app/Contents/MacOS/flesh-carver"'
 ```
 
 ## Take it to Blender or a game engine

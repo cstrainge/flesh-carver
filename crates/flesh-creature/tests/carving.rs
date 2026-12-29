@@ -830,3 +830,41 @@ fn moves_follow_joints_that_were_renumbered_by_hand() {
     assert_ne!(still, "spine.2");
     assert_eq!(&carving.moves[0].keys()[0].stance.turns[0].0, still);
 }
+
+#[test]
+fn a_file_keeps_how_hard_a_pen_pressed() {
+    let path = scarred("pressed", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let mut carving = document.carving().clone();
+    let points = carving.strokes[0][0].points().to_vec();
+    let mut pressed = Scar::sculpting(Brush::Clay, 0.02, 0.5);
+    for (i, anchors) in points.iter().enumerate() {
+        pressed.extend_pressed(anchors.clone(), [0.373, 1.0, 0.0][i % 3]);
+    }
+    let tapered = pressed.with_taper(true).on_slider(Some("scabs".into()));
+    // In two stretches, of which each says so.
+    carving.strokes = vec![vec![pressed], vec![tapered.clone(), tapered]];
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    // A full press goes without saying.
+    let count = |end: &str| text.lines().filter(|line| line.ends_with(end)).count();
+    assert!(
+        count(" press 0.37") > 0 && !text.contains("press 1"),
+        "{text}"
+    );
+
+    let again = Document::open(&path).unwrap();
+    assert!(again.carving_notices().is_empty());
+    assert_eq!(text.matches(" tapers").count(), 2, "{text}");
+    let [read, tapered] = &again.carving().strokes[..] else {
+        panic!("{text}");
+    };
+    assert!(tapered.len() == 2 && tapered.iter().all(Scar::tapers));
+    assert_eq!(tapered[0].slider().map(|name| &**name), Some("scabs"));
+    let read = &read[0];
+    assert!(!read.tapers());
+    assert_eq!(read.points().len(), points.len());
+    for i in 0..points.len() {
+        assert_eq!(read.press(i), [0.37, 1.0, 0.0][i % 3]);
+    }
+}

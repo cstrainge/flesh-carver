@@ -737,8 +737,8 @@ fn a_muscled_limb_has_no_ring_at_its_belly() {
         -bone.distance(p + bone.frame()[2] * 1e-4).value
     };
     let step = 0.002;
-    let before = (radius(&upper, 1.0) - radius(&upper, 1.0 - step)) / (upper.length() * step);
-    let after = (radius(&lower, step) - radius(&lower, 0.0)) / (lower.length() * step);
+    let before = (radius(upper, 1.0) - radius(upper, 1.0 - step)) / (upper.length() * step);
+    let after = (radius(lower, step) - radius(lower, 0.0)) / (lower.length() * step);
     assert_near(before, after, 0.02);
 }
 
