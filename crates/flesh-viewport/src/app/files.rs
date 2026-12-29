@@ -687,6 +687,12 @@ mod tests {
         let lock = flesh_kernel::Scar::lock(0.02, 0.5, &flesh, &run).unwrap();
         assert!(export::left_behind(&[vec![lock.clone()]]).is_some());
         assert!(export::left_behind(app.studio.strokes()).is_none());
+        let row = lock.with_row(flesh_kernel::FeatherRow {
+            count: 3,
+            quills: std::sync::Arc::default(),
+        });
+        let told = export::left_behind(&[vec![row]]).unwrap();
+        assert!(told.contains("eathers"), "{told}");
         let told = export::print(
             &flesh,
             &[vec![lock]],
