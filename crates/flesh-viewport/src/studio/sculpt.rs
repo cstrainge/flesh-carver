@@ -1272,7 +1272,7 @@ pub(super) mod tests {
             let (sin, cos) = (i as f32 * 0.105).sin_cos();
             camera.locate(Vec3::new(0.07 + 0.035 * cos, 0.02 + 0.035 * sin, 0.12))
         };
-        assert!(studio.plate_press(&camera, place(0)));
+        assert!(studio.plate_draw(&camera, place(0)));
         (1..60).for_each(|i| studio.plate_drag(&camera, place(i)));
         studio.plate_release();
         assert_eq!(studio.flesh().plates().len(), 2);
@@ -1325,7 +1325,7 @@ pub(super) mod tests {
             let (x, y) = (0.06 * cos, 0.035 * sin);
             camera.locate(Vec3::new(0.004 + x - 0.3 * y, y + 0.3 * x, 0.13))
         };
-        assert!(studio.plate_press(&camera, place(0)));
+        assert!(studio.plate_draw(&camera, place(0)));
         (1..60).for_each(|i| studio.plate_drag(&camera, place(i)));
         studio.plate_release();
         assert_eq!(studio.flesh().plates().len(), 1);

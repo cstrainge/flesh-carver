@@ -1,5 +1,6 @@
 use flesh_kernel::{
-    Armature, Bone, CrossSection, Distance, Field, Joint, Part, TaperedCapsule, Vec3, smooth_min,
+    Armature, Bone, CrossSection, Distance, Field, Joint, Part, Rooting, TaperedCapsule, Vec3,
+    smooth_min,
 };
 
 const ROUND: [CrossSection; 2] = [CrossSection::ROUND; 2];
@@ -229,6 +230,7 @@ fn field_steps_never_cross_the_surface() {
                     is_muscle: false,
                     continues: false,
                     is_secondary: false,
+                    rooting: Rooting::GoesOn,
                 }
             })
             .collect();

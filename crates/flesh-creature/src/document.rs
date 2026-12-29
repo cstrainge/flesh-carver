@@ -38,6 +38,7 @@ pub use across::lone;
 pub(crate) use across::{NO_PARTS, parts_in};
 pub use cleave::{Cleave, Cleft};
 pub use duplicates::{NewPart, Work};
+pub use edit_layers::Refill;
 pub use grafts::{Given, Graft, Grafted, alike, alike_with};
 pub use points::Renumbered;
 pub use row::{LimbCopy, New, Twin};
@@ -2211,6 +2212,16 @@ impl Document {
             self.set_tree(drag.before);
             self.settled = drag.settled;
         }
+    }
+
+    /// How many steps there are to undo.
+    pub fn steps(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Makes one step to undo of all since there were this many.
+    pub fn as_one_step(&mut self, steps: usize) {
+        self.undo.truncate(steps + 1);
     }
 
     /// Takes back the last finished drag. Returns false if there is none.
