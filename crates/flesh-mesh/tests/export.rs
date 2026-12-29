@@ -568,6 +568,62 @@ fn every_quad_has_its_own_place_in_the_textures() {
     }
 }
 
+/// Where limbs overlap, as in a palm, the skin must not jump from one bone to another, or it
+/// tears when a joint bends.
+#[test]
+fn overlapping_limbs_share_their_skin_evenly() {
+    let joint = |x, y, z, radius| Joint::new(Vec3::new(x, y, z), radius, 0.01);
+    let mut arm = Armature::new("arm", joint(0.0, 0.0, 0.0, 0.06));
+    let mut at = Armature::ROOT;
+    for (i, x) in [0.2, 0.3, 0.38].into_iter().enumerate() {
+        at = arm.grow(
+            at,
+            format!("arm.{i}"),
+            joint(x, 0.0, 0.0, 0.05),
+            Bone::default(),
+        );
+        if i == 0 {
+            continue;
+        }
+        for (k, z) in [-0.05, -0.015, 0.02, 0.055].into_iter().enumerate() {
+            let name = format!("palm{i}{k}");
+            let from = arm.grow(
+                at,
+                name.clone(),
+                joint(0.42, 0.01, z, 0.022),
+                Bone::default(),
+            );
+            let end = joint(0.56, 0.0, 1.5 * z, 0.018);
+            arm.grow(from, name + ".1", end, Bone::default());
+        }
+    }
+    let model = Model::new("arm", &arm, &arm.compile().unwrap()).unwrap();
+    let skin = &model.pieces[0].versions[0];
+    let mut worst: f32 = 0.0;
+    for quad in &skin.mesh.quads {
+        for k in 0..4 {
+            let ends = [quad[k], quad[(k + 1) % 4]].map(|i| i as usize);
+            let [a, b] = ends.map(|i| skin.mesh.points[i]);
+            // Between two fingers there may be a single edge.
+            if a.x > 0.47 {
+                continue;
+            }
+            let [of_a, of_b] = ends.map(|i| &skin.weights[i]);
+            let share = |of: &[(usize, f32)], joint: usize| {
+                let own = of.iter().find(|(other, _)| *other == joint);
+                own.map_or(0.0, |(_, share)| *share)
+            };
+            let joints = 0..model.joints.len();
+            let jump: f32 = joints
+                .map(|j| (share(of_a, j) - share(of_b, j)).abs())
+                .sum();
+            // A long edge may bridge more. Without evening out, this comes to well over 1.5.
+            worst = worst.max(jump / a.distance(b).max(0.004) * 0.004);
+        }
+    }
+    assert!(worst < 1.0, "neighbors differ by {worst}");
+}
+
 /// One set of textures is for all of them.
 #[test]
 fn lighter_versions_have_the_same_places_in_the_textures() {
