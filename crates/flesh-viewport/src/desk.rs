@@ -555,6 +555,12 @@ pub enum Action {
     /// What the creature looks like where the mask in hand is painted, or no change.
     MaskFinish(Option<Finish>),
     MaskColor([f32; 3]),
+    /// How much of the look of the mask in hand shows.
+    MaskStrength(f32),
+    HideMask(bool),
+    LockMask(bool),
+    /// Up is on top of the next one.
+    MoveMask(usize, bool),
     ClearMask(usize),
     RemoveMask(usize),
     MaskBrush(MaskBrush),

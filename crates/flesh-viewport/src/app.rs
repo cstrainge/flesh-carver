@@ -41,6 +41,8 @@ use trips::Travel;
 
 /// How close to a joint counts as on it, in pixels of a window 900 high. The
 /// markers are drawn at the same scale.
+/// What to say when a brush meets a mask that is locked.
+const LOCKED: &str = "This mask is locked. Turn Lock off in the Mask tool to change it.";
 const HANDLE_REACH: f32 = 12.0;
 /// How far a hand shakes in a click, in points.
 const SHAKE: f64 = 4.0;
@@ -1875,6 +1877,23 @@ impl App {
                     self.studio.set_mask_finish(Some(finish));
                 }
             }
+            Action::MaskStrength(strength) => {
+                self.tuning = Some(Tuning::Finish);
+                if let Some(mask) = self.studio.picked_mask() {
+                    self.studio.set_mask_strength(mask, strength);
+                }
+            }
+            Action::HideMask(is_hidden) => {
+                if let Some(mask) = self.studio.picked_mask() {
+                    self.studio.hide_mask(mask, is_hidden);
+                }
+            }
+            Action::LockMask(is_locked) => {
+                if let Some(mask) = self.studio.picked_mask() {
+                    self.studio.lock_mask(mask, is_locked);
+                }
+            }
+            Action::MoveMask(mask, is_up) => self.studio.move_mask(mask, is_up),
             Action::ClearMask(mask) => self.studio.clear_mask(mask),
             Action::RemoveMask(mask) => self.studio.remove_mask(mask),
             Action::ShapeSpot(only) => self.studio.shape_spot(only),
@@ -3711,7 +3730,10 @@ impl App {
                     return Some(Drag::Sculpt);
                 }
                 self.studio.seen().raycast(eye, ray)?;
-                self.say("Plates, eyes and teeth wear no scales.");
+                self.say(match self.studio.is_mask_locked() {
+                    true => LOCKED,
+                    false => "Plates, eyes and teeth wear no scales.",
+                });
                 Some(Drag::Done)
             }
             Tool::Skin => {
@@ -3779,7 +3801,10 @@ impl App {
                     return Some(Drag::Sculpt);
                 }
                 self.studio.seen().raycast(eye, ray)?;
-                self.say("Eyes and teeth take no paint.");
+                self.say(match self.studio.is_mask_locked() {
+                    true => LOCKED,
+                    false => "Eyes and teeth take no paint.",
+                });
                 Some(Drag::Done)
             }
             Tool::Hair => {
