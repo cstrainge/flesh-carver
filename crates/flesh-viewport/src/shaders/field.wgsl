@@ -2378,22 +2378,35 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
     var contact_slope = 0.0;
     var horizon = 1e6;
     let count = sizes.segments;
-    let web_count = sizes.webs;
-    var word = 0u;
-    var bits = 0xffffffffu;
+    // The first one it gets to is 0.
+    var word = 0xffffffffu;
+    var bits = 0u;
+    let bunch = bunch_size(sizes.map);
+    var bunches = 0u;
     if cell != 0u {
-        bits = map[cell + CELL_MASKS];
+        bunches = map[cell + CELL_BUNCHES];
         height = map_number(MAP_FOLDS);
         horizon = MAP_BEYOND * map_number(MAP_EDGE);
     }
     loop {
         // The next segment that is marked.
-        while bits == 0u && (word + 1u) * 32u < count && spend() {
+        while bits == 0u && spend() {
             word++;
-            bits = 0xffffffffu;
-            if cell != 0u {
-                bits = map[cell + CELL_MASKS + word];
+            if cell == 0u {
+                bits = 0xffffffffu;
+                break;
             }
+            if word % bunch == 0u {
+                if bunches == 0u {
+                    break;
+                }
+                word = bunch * countTrailingZeros(bunches);
+                bunches &= bunches - 1u;
+            }
+            if word >= sizes.map {
+                break;
+            }
+            bits = map[cell + CELL_MASKS + word];
         }
         let i = word * 32u + countTrailingZeros(bits);
         if bits == 0u || i >= count || !spend() {
@@ -2457,11 +2470,23 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         d = min(d, smooth_min(under, segment_distance(i, p), softness, ball, segments[i].seam));
     }
     d = min(d, nearest_group);
-    for (var i = 0u; i < web_count && spend(); i++) {
-        // Further away than this it does not reach past the flesh.
-        let away = (distance(p, webs[i].center) - webs[i].radius) / webs[i].steep;
-        if away < d + webs[i].softness {
-            d = min(d, web_distance(i, p));
+    let web_marks = cell + CELL_MASKS + sizes.map + mark_words(sizes.plates);
+    for (var row = 0u; row < sizes.webs && spend(); row += 32u) {
+        var marked = 0xffffffffu;
+        if cell != 0u {
+            marked = map[web_marks + row / 32u];
+        }
+        while marked != 0u && spend() {
+            let i = row + countTrailingZeros(marked);
+            marked &= marked - 1u;
+            if i >= sizes.webs {
+                break;
+            }
+            // Further away than this it does not reach past the flesh.
+            let away = (distance(p, webs[i].center) - webs[i].radius) / webs[i].steep;
+            if away < d + webs[i].softness {
+                d = min(d, web_distance(i, p));
+            }
         }
     }
     let melted = with_heads(posed, pulled, d, steepest);

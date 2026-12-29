@@ -25,7 +25,7 @@ const MOST_WORDS: usize = 16 << 20;
 const BLOCK: usize = 4;
 /// The words of the head, and those of a cell before its marks. The same as in `map.wgsl`.
 const HEAD: usize = 20;
-const CELL: usize = 6;
+const CELL: usize = 7;
 /// The same as `CELL_SAMPLES` there.
 const SAMPLES: usize = 4;
 /// The words of the list of cells before the cells. The first of them say how many workgroups
@@ -76,8 +76,8 @@ struct Grid {
     low: Vec3,
     edge: f32,
     blocks: [usize; 3],
-    /// Words of marks for segments and for plates.
-    marks: [usize; 2],
+    /// Words of marks for segments, for plates and for webs.
+    marks: [usize; 3],
     /// At least as steep and as high as everything is.
     slope: f32,
     scars: f32,
@@ -289,8 +289,13 @@ impl SpaceMap {
         let is_pressed = field.press().is_some() && !self.ignores_press;
         let segments = shape.iter().find(|(binding, _)| *binding == 0);
         let segments = segments.map_or(0, |(_, buffer)| buffer.size() as usize);
-        let marks = [segments / size_of::<Segment>(), field.plates().len()];
-        let marks = marks.map(|count| count.div_ceil(32));
+        let marks = [
+            segments / size_of::<Segment>(),
+            field.plates().len(),
+            field.webs().len(),
+        ];
+        // Buffers are never empty, so the shader finds one of each.
+        let marks = marks.map(|count| count.max(1).div_ceil(32));
         let held = self.grid.take();
         let kept = held.as_ref().filter(|grid| {
             grid.marks == marks && grid.holds(field) && grid.is_right_for(field, scar_height)
@@ -347,7 +352,9 @@ impl SpaceMap {
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&head));
 
         let mut changes = vec![u32::from(is_all), change.spheres.len() as u32, 0, 0];
-        for (bits, count) in [&change.segments, &change.plates].into_iter().zip(marks) {
+        // Webs that changed are among the spheres.
+        let webs = Vec::new();
+        for (bits, count) in [&change.segments, &change.plates, &webs].into_iter().zip(marks) {
             changes.extend((0..count).map(|i| bits.get(i).copied().unwrap_or(0)));
         }
         changes.extend(change.spheres.as_flattened().iter().map(|n| n.to_bits()));
@@ -484,7 +491,7 @@ fn in_parts(count: u32, run: impl Fn(u32, u32)) {
 
 impl Grid {
     /// One that fits the creature. Where it grew out of the `last` one, it may go on.
-    fn new(field: &Field, scars: f32, marks: [usize; 2], last: Option<&Self>, most: usize) -> Self {
+    fn new(field: &Field, scars: f32, marks: [usize; 3], last: Option<&Self>, most: usize) -> Self {
         let (low, high) = field.bounding_box();
         let size = (high - low).max(Vec3::splat(1e-3));
         // A limb that is pulled out needs a lot of room on one side. Room all around would make
@@ -521,7 +528,7 @@ impl Grid {
 
     /// The words of a cell.
     fn words(&self) -> usize {
-        CELL + self.marks[0] + self.marks[1]
+        CELL + self.marks.iter().sum::<usize>()
     }
 
     fn all_words(&self) -> usize {
@@ -603,7 +610,7 @@ mod tests {
             pose.stretch(arm, 1.0 + step as f32 / 60.0);
             let field = body.compile_posed(&pose).unwrap();
             if !last.as_ref().is_some_and(|grid| grid.holds(&field)) {
-                let grid = Grid::new(&field, 0.0, [1; 2], last.as_ref(), 512);
+                let grid = Grid::new(&field, 0.0, [1; 3], last.as_ref(), 512);
                 assert!(
                     grid.holds(&field),
                     "step {step}: it is no good from the start"
