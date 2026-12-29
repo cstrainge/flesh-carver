@@ -165,7 +165,7 @@ impl Clay {
     }
 
     /// Goes by all pages with clay on them: the brick that each is for, and its grid.
-    fn each_page(&self, mut see: impl FnMut([i32; 3], usize, u32)) {
+    pub(super) fn each_page(&self, mut see: impl FnMut([i32; 3], usize, u32)) {
         let inside = |at: [i32; 3], child: usize| {
             let step = [child % FINER, child / FINER % FINER, child / FINER / FINER];
             [0, 1, 2].map(|i| at[i] * FINER as i32 + step[i] as i32)

@@ -4,7 +4,7 @@ use flesh_creature::Called;
 use flesh_kernel::{Plate, PosedPlate, Scar, Strand, Vec3};
 
 use super::{Body, Change, Studio};
-use crate::{Dial, OrbitCamera};
+use crate::{Dial, OrbitCamera, settings::FLOPPY};
 
 /// How far a plate goes for a drag as long as the window is high, in thicknesses.
 pub(super) const PUSH: f32 = 14.0;
@@ -313,7 +313,7 @@ impl Studio {
                 [-1.0, 1.0],
             ),
             dial("Swollen skin", plate.swell, [0.0, Plate::FULLEST]),
-            dial("Loose", plate.loose, [0.0, 1.0]),
+            dial(FLOPPY, plate.loose, [0.0, 1.0]),
         ];
         if !plate.stretches {
             dials.insert(1, dial("Torn skin", plate.raw, [0.0, 1.0]));

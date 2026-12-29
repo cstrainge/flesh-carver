@@ -377,17 +377,17 @@ fn a_slider_follows_the_hand_until_it_lets_go(cx: &mut TestAppContext) {
 fn a_tab_only_changes_the_list(cx: &mut TestAppContext) {
     let (shell, cx) = open_arm(cx);
     act(&shell, Action::Pick(Tool::Pose), cx);
-    // Sculpt is the fourth, and Crease the fourth row of brushes.
+    // Sculpt is the fourth.
     on_the_bar(&shell, 3, true, cx);
     assert_eq!(tool(&shell, cx), Tool::Pose);
     on_the_bar(&shell, 3, false, cx);
     assert_eq!(tool(&shell, cx), Tool::Sculpt);
     let picked = shell.read_with(cx, |shell, _| {
         let entries = crate::bar::entries(&shell.app.desk());
-        let on = entries.into_iter().find(|entry| entry.is_on);
-        on.map(|entry| entry.name)
+        let on = entries.iter().find(|entry| entry.is_on);
+        on.and_then(|entry| entry.pair)
     });
-    assert_eq!(picked.as_deref(), Some("Crease"));
+    assert_eq!(picked, Some(3));
 }
 
 #[gpui::test]
@@ -560,4 +560,17 @@ fn a_creature_starts_with_a_click_on_its_picture(cx: &mut TestAppContext) {
     cx.simulate_click(point(px(20.0), px(400.0)), gpui::Modifiers::default());
     cx.run_until_parked();
     shell.read_with(cx, |shell, _| assert!(shell.app.desk().choices.is_none()));
+}
+
+#[gpui::test]
+fn the_graphics_card_is_started_again_twice_a_minute(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    shell.update(cx, |shell, _| {
+        let start = std::time::Instant::now();
+        let after = |seconds| start + std::time::Duration::from_secs(seconds);
+        assert!(shell.may_try_again(after(0)));
+        assert!(shell.may_try_again(after(10)));
+        assert!(!shell.may_try_again(after(20)));
+        assert!(shell.may_try_again(after(90)));
+    });
 }

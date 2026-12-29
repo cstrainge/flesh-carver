@@ -1,10 +1,11 @@
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Expression, Eye, Field, Follow, Form, Head, HeadMap,
-    Joint, JointId, Mask, Mouth, Plate, Pose, Root, Scar, Stiff, Tug, Turning, Vec2, Vec3, Web,
+    Armature, Bone, Brush, Clay, CrossSection, Expression, Eye, Field, Finish, Follow, Form, Head,
+    HeadMap, Joint, JointId, Mask, Mouth, Plate, Pose, Root, Scar, Stiff, Tug, Turning, Vec2, Vec3,
+    Web,
 };
-use flesh_mesh::{Density, Model, Role, Surface, Texture, bake, write_fbx, write_obj};
+use flesh_mesh::{Coats, Density, Model, Role, Surface, Texture, bake, write_fbx, write_obj};
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
@@ -859,6 +860,60 @@ fn masks_become_textures() {
         }
     }
     assert!(full > 20 && none > 1000, "{full} {none}");
+}
+
+/// Scar tissue is paler and shinier than the skin around it, whether it was painted or the
+/// Scar brush left it, and nothing else changes.
+#[test]
+fn scar_tissue_is_pale_and_shiny() {
+    const SIDE: usize = 1024;
+    let armature = creature();
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    let on_chest = |mut stroke: Scar| {
+        for i in 0..12 {
+            let p = Vec3::new(0.0, 0.15 + 0.02 * i as f32, 0.3);
+            stroke.push(&field, Surface::skin(&field).settle(p));
+        }
+        vec![vec![stroke]]
+    };
+    let paint = on_chest(Scar::painting("old".into(), 0.1, 1.0));
+    let mut old = Mask::new("old".into(), &field);
+    old.follow(&field, &paint);
+    let painted = Coats {
+        painted: vec![(old, Finish::SCAR)],
+        ..Coats::default()
+    };
+    let wounds = on_chest(Scar::sculpting(Brush::Scar, 0.1, 0.85));
+    let sculpted = Coats {
+        sculpted: Mask::of_scars(&field, &wounds),
+        ..Coats::default()
+    };
+    assert!(sculpted.sculpted[0].is_some() && sculpted.sculpted[1].is_none());
+    let find = |all: &[Texture], shows: &str| -> Vec<u8> {
+        let texture = all.iter().find(|texture| texture.shows == shows).unwrap();
+        texture.pixels.clone()
+    };
+    let bare = baked(&model, [], &[], SIDE);
+    let [color, orm] = ["color", "orm"].map(|shows| find(&bare, shows));
+    for (coats, is_sculpted) in [(painted, false), (sculpted, true)] {
+        let all = coated(&model, [], &[], &coats, SIDE);
+        let [pale, shiny] = ["color", "orm"].map(|shows| find(&all, shows));
+        assert_eq!(find(&all, "scar").iter().any(|v| *v > 200), is_sculpted);
+        // Far paler where there is a lot of it.
+        let at = |i: &usize| pale[3 * i + 1] > color[3 * i + 1] + 45;
+        let scarred: Vec<_> = (0..SIDE * SIDE).filter(at).collect();
+        let part = scarred.len() as f32 / (SIDE * SIDE) as f32;
+        assert!(scarred.len() > 500 && part < 0.1, "{part}");
+        let mean = |orm: &[u8]| {
+            let rough = scarred.iter().map(|i| f32::from(orm[3 * i + 1]));
+            rough.sum::<f32>() / scarred.len() as f32
+        };
+        let (before, after) = (mean(&orm), mean(&shiny));
+        assert!(after + 15.0 < before, "{before} to {after}");
+        let same = pale.iter().zip(&color).filter(|(a, b)| a == b).count();
+        assert!(same * 10 > 9 * color.len());
+    }
 }
 
 #[test]
@@ -1980,11 +2035,21 @@ fn baked<'a>(
     masks: &[Mask],
     side: usize,
 ) -> Vec<Texture> {
+    coated(model, scars, masks, &Coats::default(), side)
+}
+
+fn coated<'a>(
+    model: &Model,
+    scars: impl IntoIterator<Item = &'a Scar>,
+    masks: &[Mask],
+    coats: &Coats,
+    side: usize,
+) -> Vec<Texture> {
     let mut all = Vec::new();
     let done = |texture| {
         all.push(texture);
         Ok::<_, ()>(())
     };
-    bake(model, scars, masks, side, done).unwrap();
+    bake(model, scars, masks, coats, side, done).unwrap();
     all
 }
