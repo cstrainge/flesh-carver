@@ -34,6 +34,9 @@ const SEAM: f32 = 0.02;
 /// The same between two bones of a limb with one [`Contour`](crate::Contour), which match at
 /// their joint. A little is left, or the blend would start with a kink.
 const NO_SEAM: f32 = 1e-4;
+/// The same where a bone roots on the side of another. As much softness as in any crook,
+/// so that the skin has no ring where the joint is right below it.
+pub(crate) const FULL_SEAM: f32 = CROOK_DEPTH;
 /// Stands in for the distance to the joint where two shapes share none, as with a
 /// muscle that lies on a bone. All of what is between them counts as a crook.
 pub(crate) const NO_BALL: f32 = 1e6;
