@@ -106,17 +106,51 @@ fn cube_corner(i: u32) -> vec3f {
     return 1.0 - 2.0 * vec3f(bits);
 }
 
+struct Skin {
+    normal: vec3f,
+    // How much of the lamp behind it gets through, from 0 to 1.
+    sheer: f32,
+}
+
 // `skin` is how far from the skin `p` is. This goes round and round because drivers copy the
 // whole of `field_distance` to each place that calls it, and take a minute over a few of them.
-fn surface_normal(p: vec3f, h: f32, skin: f32) -> vec3f {
+// The last round looks for the far side of thin skin.
+fn skin_at(p: vec3f, h: f32, skin: f32) -> Skin {
     clay_measure(p, h * sqrt(3.0), skin);
     var slope = vec3f(0.0);
-    for (var i = 0u; i < 4u; i++) {
+    var there = p;
+    var found = Skin(vec3f(0.0), 0.0);
+    for (var i = 0u; i < 5u; i++) {
+        if i == 4u {
+            clay_measured();
+            found.normal = normalize(slope);
+            there = p - found.normal * SHEER;
+            if !may_shine_through(p, found.normal) {
+                break;
+            }
+        }
         let way = cube_corner(i);
-        slope += way * field_distance(p + way * h);
+        let away = field_distance(select(p + way * h, there, i == 4u));
+        if i == 4u {
+            // Out on the other side again, if it is thin enough.
+            let thin = clamp(away / SHEER, 0.0, 1.0);
+            found.sheer = thin * sqrt(thin) * min(-dot(found.normal, view.lamp), 1.0);
+        } else {
+            slope += way * away;
+        }
     }
-    clay_measured();
-    return normalize(slope);
+    return found;
+}
+
+// Only creatures with webs have skin that thin. The samples of the solid tell nearly for free
+// that the rest of their flesh is thick.
+fn may_shine_through(p: vec3f, n: vec3f) -> bool {
+    if sizes.webs == 0u || dot(n, view.lamp) > -0.02 {
+        return false;
+    }
+    let blur = 1.5 * map_number(MAP_EDGE) / f32(CELL_SAMPLES);
+    let deep = p - n * max(SHEER, 2.0 * blur);
+    return solid_distance(deep, cell_at(deep)) > -blur;
 }
 
 // Where the ray enters and leaves the space that the creature is in.
@@ -264,30 +298,13 @@ fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32
     return color + vec3f(0.85) * glint + vec3f(0.16, 0.19, 0.25) * sheen * occlusion;
 }
 
-// How much of the lamp behind thin flesh gets through it at `p`, from 0 to 1.
-fn shining_through(p: vec3f, n: vec3f, facing: f32) -> f32 {
-    if facing > -0.02 {
-        return 0.0;
-    }
-    // The samples of the solid tell nearly for free that most flesh is thick.
-    let blur = 1.5 * map_number(MAP_EDGE) / f32(CELL_SAMPLES);
-    let deep = p - n * max(SHEER, 2.0 * blur);
-    if solid_distance(deep, cell_at(deep)) < -blur {
-        return 0.0;
-    }
-    let there = p - n * SHEER;
-    // Out on the other side again, if it is thin enough.
-    let thin = clamp(flesh_in(there, 1.0, cell_at(there).at).skin / SHEER, 0.0, 1.0);
-    if thin <= 0.0 {
-        return 0.0;
-    }
-    return thin * sqrt(thin) * min(-facing, 1.0) * soft_shadow(there + SHEER * view.lamp, view.lamp);
-}
-
-fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
+fn clay(p: vec3f, found: Skin, ray: vec3f, layers: Flesh) -> vec3f {
+    let n = found.normal;
     let key = view.lamp;
     let facing = dot(n, key);
-    let shadow = soft_shadow(p + n * 0.003, key);
+    // Light that comes through thin skin starts on its far side.
+    let is_sheer = found.sheer > 0.0;
+    let shadow = soft_shadow(p + select(n * 0.003, SHEER * (key - n), is_sheer), key);
     let occlusion = ambient_occlusion(p, n);
 
     // Wrapped, so light creeps past the edge the way it does in flesh.
@@ -330,8 +347,8 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     }
     let plate = mix(solid, STAIN, clamp(stain, 0.0, 1.0) * 0.85);
     var color = mix(tissue * mix(1.0, 0.6, cut), plate, bare) * (direct + sky);
-    let through = shining_through(p, n, facing) * (1.0 - bare) * (1.0 - inside);
-    color += (tissue + 0.02) * BACKLIT * (LAMP * 1.6 * through);
+    let through = found.sheer * (1.0 - bare) * (1.0 - inside);
+    color += (tissue + 0.02) * BACKLIT * (LAMP * 1.6 * through * shadow);
     // Teeth are hard but no plate, and take no paint.
     let is_tooth = bare > 0.5 && layers.plate == NO_PLATE;
     if clay_data[CLAY_MASK] != 0u && !is_tooth {
@@ -543,8 +560,8 @@ fn shade(uv: vec2f) -> vec4f {
     if t >= 0.0 {
         let p = view.eye + ray * t;
         let layers = flesh_near(p, 1.0);
-        let normal = surface_normal(p, max(view.pixel * t, 2e-4), layers.skin);
-        color = clay(p, normal, ray, layers);
+        let found = skin_at(p, max(view.pixel * t, 2e-4), layers.skin);
+        color = clay(p, found, ray, layers);
         if view.show_plates != 0u && layers.skin < layers.hard {
             color = mix(color, BONE, buried_cover(ray, t));
         }
