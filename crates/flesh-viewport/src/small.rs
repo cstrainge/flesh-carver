@@ -83,34 +83,40 @@ impl Small {
 
     /// Hands it over once the graphics card is done, without waiting for that.
     pub fn develop(self, gpu: &Gpu, shutter: Shutter) {
-        let format = self.texture.format();
-        let plain = format.remove_srgb_suffix();
-        let is_blue_first = plain == wgpu::TextureFormat::Bgra8Unorm;
-        if !is_blue_first && plain != wgpu::TextureFormat::Rgba8Unorm {
-            // A mark can do without one on a rare screen.
-            return;
-        }
         let device = gpu.device.clone();
         std::thread::spawn(move || {
-            self.buffer.map_async(wgpu::MapMode::Read, .., |_| {});
-            if device.poll(wgpu::PollType::wait_indefinitely()).is_err() {
-                return;
-            }
-            let Ok(mapped) = self.buffer.get_mapped_range(..) else {
+            let size = self.size;
+            let Some(mut pixels) = self.read(&device) else {
                 return;
             };
-            let rows = mapped.chunks(self.row as usize);
-            let mut pixels: Vec<u8> = rows
-                .flat_map(|row| &row[..4 * self.size[0] as usize])
-                .copied()
-                .collect();
             for pixel in pixels.as_chunks_mut::<4>().0 {
-                if is_blue_first {
-                    pixel.swap(0, 2);
-                }
                 pixel[3] = u8::MAX;
             }
-            shutter.keep(self.size, &pixels);
+            shutter.keep(size, &pixels);
         });
+    }
+
+    /// Red, green, blue and alpha of each pixel, once the graphics card is done. This waits for
+    /// that. None on a rare screen that has something else.
+    pub(crate) fn read(self, device: &wgpu::Device) -> Option<Vec<u8>> {
+        let is_blue_first = match self.texture.format().remove_srgb_suffix() {
+            wgpu::TextureFormat::Bgra8Unorm => true,
+            wgpu::TextureFormat::Rgba8Unorm => false,
+            _ => return None,
+        };
+        self.buffer.map_async(wgpu::MapMode::Read, .., |_| {});
+        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        let mapped = self.buffer.get_mapped_range(..).ok()?;
+        let rows = mapped.chunks(self.row as usize);
+        let mut pixels: Vec<u8> = rows
+            .flat_map(|row| &row[..4 * self.size[0] as usize])
+            .copied()
+            .collect();
+        if is_blue_first {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+        }
+        Some(pixels)
     }
 }
