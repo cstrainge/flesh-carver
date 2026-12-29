@@ -50,7 +50,7 @@ impl Studio {
     /// it still moves, or soon will.
     pub fn wobble(&mut self, seconds: f32) -> bool {
         let jiggle = self.jiggle();
-        if jiggle <= 0.0 {
+        if !self.armature.is_loose() {
             self.loose = LooseSkin::default();
             return false;
         }
@@ -96,6 +96,8 @@ impl Studio {
         if is_moving || self.flesh.drift().is_none() {
             let drift = skin.drift().map(Arc::new);
             self.put_on_drift(drift.as_ref());
+            // Other flesh is down there now.
+            self.stood = None;
         }
         is_moving
     }
@@ -111,17 +113,18 @@ impl Studio {
         }
     }
 
-    /// Puts loose flesh back where it was made, to work on it. Returns whether any was
+    /// Puts loose and squished flesh back where it was made, to work on it. Returns whether any was
     /// somewhere else.
     pub fn lay_flat(&mut self) -> bool {
         if let Some(skin) = &mut self.loose.skin {
             skin.stop();
         }
+        let was_pressed = self.stand_up();
         let has_moved = self.flesh.drift().is_some();
         if has_moved {
             self.put_on_drift(None);
         }
-        has_moved
+        has_moved || was_pressed
     }
 }
 

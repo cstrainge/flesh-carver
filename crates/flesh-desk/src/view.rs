@@ -308,13 +308,13 @@ impl View {
         engine.creature.expect_hair(&engine.gpu);
     }
 
-    pub fn waits_for_hair(&self) -> bool {
-        self.engine().creature.waits_for_hair()
+    pub fn waits_for_more(&self) -> bool {
+        self.engine().creature.waits_for_more()
     }
 
-    /// Whether hair can be drawn now that could not before, once the creature is loaded again.
-    pub fn has_hair_come(&self) -> bool {
-        self.engine().creature.has_hair_come()
+    /// Whether more can be drawn now than before, once the creature is loaded again.
+    pub fn has_more_come(&self) -> bool {
+        self.engine().creature.has_more_come()
     }
 
     /// Whether to leave the creature as it is for now. See [`Gpu::is_busy`].
