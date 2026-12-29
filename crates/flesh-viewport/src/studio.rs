@@ -36,6 +36,7 @@ mod fan;
 mod fuse;
 mod group;
 mod hide;
+mod isolate;
 mod jiggle;
 mod join;
 mod joint_gizmo;
@@ -52,6 +53,7 @@ mod old_strokes;
 mod pieces;
 mod plates;
 mod reread;
+mod reshape;
 mod rows;
 mod sculpt;
 mod select;
@@ -63,6 +65,7 @@ mod standing;
 mod straps;
 mod strings;
 mod surveys;
+mod webbing;
 mod webs;
 mod whole_limb;
 
@@ -103,6 +106,7 @@ pub use straps::{Knot, KnotKind, MuscleHold, Strung};
 use strings::StringGrab;
 pub use strings::{HungBeat, HungString, Tied};
 use surveys::Surveys;
+pub use webbing::Webbed;
 use webs::WebGrab;
 pub(crate) use whole_limb::WHOLE;
 use whole_limb::{LimbRoot, Measure};
@@ -173,6 +177,10 @@ struct Bud {
     radius: f32,
 }
 
+/// How deep under the skin a joint is at most for its own flesh, in how thick it is. Muscles
+/// count too.
+const OWN_FLESH: f32 = 3.0;
+
 /// How far a limb can be made to glide, relative to how thick the body beneath it is.
 const GLIDE: f32 = 1.5;
 
@@ -213,6 +221,8 @@ pub(crate) struct Grab {
     line: Option<drags::Line>,
     /// How much thicker it has been made.
     thicker: f32,
+    /// The body without the limb whose root is in the hand. It keeps to that.
+    skin: Option<Field>,
     /// What grows, if it is not the joint itself that moves.
     bud: Option<Bud>,
     /// The joint at the end of what has grown.
@@ -348,6 +358,7 @@ pub struct Studio {
     web_grab: Option<WebGrab>,
     /// The skin between limbs that was selected last.
     web_in_hand: Option<Arc<str>>,
+    webbing: webbing::Webbing,
     eye_grab: Option<EyeGrab>,
     /// The eye that was in hand last.
     eye_in_hand: Option<Arc<str>>,
@@ -380,6 +391,9 @@ pub struct Studio {
     pulls_row: bool,
     /// The parts that are selected together, if there are several.
     group: Vec<Part>,
+    /// The limbs that show while the rest is hidden, and what that looks like.
+    isolated: Option<isolate::Isolated>,
+    seen: OnceCell<Option<Field>>,
     group_grab: Option<GroupGrab>,
     /// Where a plate is being drawn.
     sketch: Option<Strand>,
@@ -494,6 +508,7 @@ impl Studio {
             mouth_in_hand: None,
             web_grab: None,
             web_in_hand: None,
+            webbing: webbing::Webbing::default(),
             eye_grab: None,
             eye_in_hand: None,
             pieces: Vec::new(),
@@ -516,6 +531,8 @@ impl Studio {
             split: None,
             pulls_row: false,
             group: Vec::new(),
+            isolated: None,
+            seen: OnceCell::new(),
             group_grab: None,
             sketch: None,
             reflection: Vec::new(),
@@ -783,6 +800,36 @@ impl Studio {
         on_it.or_else(|| self.handle_near(camera, at, reach))
     }
 
+    /// The same without markers. What another part of the body is in front of cannot be seen
+    /// then, and nobody means to grab it.
+    pub fn handle_in_sight_near(
+        &self,
+        selected: Option<usize>,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> Option<usize> {
+        let first = self.handle_near_on(selected, camera, at, reach);
+        let mut near = first
+            .into_iter()
+            .chain(self.handles_near(camera, at, reach));
+        near.find(|handle| Some(*handle) == selected || !self.is_covered(*handle, camera))
+    }
+
+    /// Whether there is more flesh in front of a joint than its own.
+    fn is_covered(&self, handle: usize, camera: &OrbitCamera) -> bool {
+        let handle = &self.handles[handle];
+        let eye = camera.eye();
+        let away = handle.position - eye;
+        let Some(ray) = away.try_normalize() else {
+            return false;
+        };
+        let thick = self.armature.joint_at_rest(handle.joint).radius;
+        let thick = thick * self.armature.aspect(handle.joint).max(1.0);
+        let hit = self.seen().raycast(eye, ray);
+        hit.is_some_and(|hit| hit.distance(eye) < away.length() - OWN_FLESH * thick)
+    }
+
     /// All within `reach`, the closest first.
     fn handles_near(
         &self,
@@ -797,6 +844,7 @@ impl Studio {
             .iter()
             .enumerate()
             .filter(|(_, handle)| (handle.position - eye).dot(forward) > 0.0)
+            .filter(|(_, handle)| self.shows_joint(handle.joint))
             .filter(|(i, _)| !self.is_tucked(*i))
             .map(|(i, handle)| {
                 let [x, y] = camera.locate(handle.position);
@@ -837,7 +885,7 @@ impl Studio {
 
     /// The ends of the bone in the flesh under a ray.
     pub fn bone_ends_under(&self, origin: Vec3, ray: Vec3) -> Option<[Vec3; 2]> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         let weights = self.flesh.weights(hit, 0.0);
         let bones = weights.iter().filter(|(part, _)| !part.is_muscle);
         let (part, _) = bones.max_by(|a, b| a.1.total_cmp(&b.1))?;
@@ -856,7 +904,7 @@ impl Studio {
             };
             let handles = self.handles.iter().enumerate();
             handles
-                .filter(|(_, handle)| along(handle))
+                .filter(|(_, handle)| along(handle) && self.shows_joint(handle.joint))
                 .map(|(i, handle)| (i, away(handle)))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(i, _)| i)
@@ -866,7 +914,7 @@ impl Studio {
 
     /// Where a ray meets the flesh, and the joint at the end of the bone there.
     fn held_bone(&self, origin: Vec3, ray: Vec3) -> Option<(Vec3, JointId)> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         let solid = self.flesh.plate_at(hit).filter(|plate| plate.is_limb);
         let name = match solid {
             Some(solid) => solid.name.clone(),
@@ -963,6 +1011,10 @@ impl Studio {
         if tool == Tool::Grow {
             grab.bud = Some(self.bud_at(joint));
         }
+        let lead = reshape::attached(&self.armature, joint);
+        if tool == Tool::Stretch && self.armature.is_sprout(lead) {
+            grab.skin = self.skin_without(lead);
+        }
         self.grab = Some(grab);
     }
 
@@ -1028,6 +1080,7 @@ impl Studio {
             pull: self.pulling,
             line: None,
             thicker: 1.0,
+            skin: None,
             bud: None,
             grown: None,
             moved: false,
@@ -1045,7 +1098,7 @@ impl Studio {
     /// Takes hold of the flesh under a ray, to [`pull`](Self::pull) a new limb out of
     /// it. The end of a limb gets longer instead. Returns false if the ray misses.
     pub fn grab_flesh(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
-        let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
+        let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
         let weights = self.flesh.weights(hit, 0.0);
@@ -1408,23 +1461,81 @@ impl Studio {
                 grab = held;
             }
             let before = &grab.before;
-            let (lead, to) = match follow {
-                Follow::Limb if grab.to != grab.from => piece_in_hand(&grab),
-                _ => (grab.joint, grab.to),
+            let (lead, mut to) = lead_of(&grab);
+            if let Some(skin) = &grab.skin {
+                let radius = before.armature.joint_at_rest(lead).radius;
+                to = reshape::held_in(skin, radius, grab.from, to);
+            }
+            let others = match (grab.tool, follow) {
+                (Tool::Stretch, Follow::Limb) if grab.to != grab.from => {
+                    let is_mirrored = self.mirror && self.document.is_some();
+                    if is_mirrored {
+                        reshape::mirrored_neighbors(&before.armature, lead)
+                    } else {
+                        reshape::neighbors(&before.armature, lead)
+                    }
+                }
+                _ => Vec::new(),
             };
             let to = aimed(&grab, lead, to, follow);
             if let Some(document) = &mut self.document {
                 let radius = (grab.thicker != 1.0 && lead == grab.joint).then_some(radius);
-                let stretched =
-                    stretch_file(document, &grab, (lead, to), radius, follow, self.mirror);
-                let Some(armature) = stretched else {
+                let stretched = stretch_file(
+                    document,
+                    (&before.armature, &grab.pose),
+                    (lead, to),
+                    radius,
+                    follow,
+                    self.mirror,
+                );
+                let Some(mut armature) = stretched else {
                     self.grab = Some(grab);
                     return;
                 };
+                let landed = place_of(&armature, &grab.pose, lead);
+                let by = landed - place_of(&before.armature, &grab.pose, lead);
+                let places = others.iter().map(|(joint, share)| {
+                    let from = place_of(&before.armature, &grab.pose, *joint);
+                    (*joint, from + by * *share)
+                });
+                // Some start on another one that moves, and go along with it. So they are put
+                // where they belong after that, and the one in the hand last.
+                for (joint, to) in places.chain([(lead, landed)]) {
+                    if place_of(&armature, &grab.pose, joint).distance(to) < 1e-4 {
+                        continue;
+                    }
+                    let moved = document.also(|document| {
+                        let body = (&armature, &grab.pose);
+                        stretch_file(document, body, (joint, to), None, follow, self.mirror)
+                    });
+                    armature = moved.unwrap_or(armature);
+                }
+                let shapes = reshape::filled([&before.armature, &armature], lead, &others);
+                let mut is_wider = false;
+                for (joint, shape) in &shapes {
+                    let name = before.armature.name(*joint);
+                    let twin = before.armature.twin(name).filter(|_| self.mirror);
+                    for name in twin.as_deref().into_iter().chain([name]) {
+                        let shape = [(name.to_owned(), *shape)];
+                        is_wider |= document.also(|document| document.set_shape(&shape));
+                    }
+                }
+                if is_wider && let Some(built) = document.build().armature {
+                    armature = built;
+                }
                 self.armature = armature;
             } else {
                 self.armature = before.armature.clone();
                 self.armature.move_joint(&grab.pose, lead, to, follow);
+                let landed = place_of(&self.armature, &grab.pose, lead);
+                let by = landed - place_of(&before.armature, &grab.pose, lead);
+                for (joint, share) in others {
+                    let to = place_of(&before.armature, &grab.pose, joint) + by * share;
+                    self.armature.move_joint(&grab.pose, joint, to, follow);
+                }
+                if place_of(&self.armature, &grab.pose, lead).distance(landed) > 1e-4 {
+                    self.armature.move_joint(&grab.pose, lead, landed, follow);
+                }
                 self.armature.set_radius(grab.joint, radius);
             }
         }
@@ -1579,7 +1690,7 @@ impl Studio {
 
     /// The stroke under a ray, and which of its scars.
     fn scar_under(&self, origin: Vec3, ray: Vec3) -> Option<(usize, usize)> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         let away = |strand: &Strand| {
             let points = strand.points().iter();
             points
@@ -1915,6 +2026,7 @@ impl Studio {
             .compile_swaying(&self.pose, &self.sway)
             .expect("moving joints keeps an armature valid");
         self.dose_strokes();
+        self.isolate_again();
         self.wear_clay();
         self.handles = self.find_handles(&self.sway.pose(&self.armature, &self.pose));
         self.strands = self.strokes.iter().map(|s| self.trace(s)).collect();
@@ -1974,7 +2086,7 @@ impl Studio {
 
     /// Puts the brush down. Returns false if the ray misses the flesh.
     pub fn press(&mut self, origin: Vec3, ray: Vec3) -> bool {
-        let Some(hit) = self.flesh.raycast(origin, ray) else {
+        let Some(hit) = self.seen().raycast(origin, ray) else {
             return false;
         };
         self.strokes.push(Vec::new());
@@ -1989,7 +2101,7 @@ impl Studio {
         if self.strokes.is_empty() {
             return;
         }
-        let Some(hit) = self.flesh.raycast(origin, ray) else {
+        let Some(hit) = self.seen().raycast(origin, ray) else {
             self.lift();
             return;
         };
@@ -2442,11 +2554,21 @@ fn shoot_and_twin<'a>(body: &Armature, mut shoot: Shoot<'a>) -> (Shoot<'a>, Opti
     (shoot, Some(twin))
 }
 
-/// The joint to move and where to, when what is in the hand is part of a locked piece. All
-/// of that goes along, so it keeps its shape.
-fn piece_in_hand(grab: &Grab) -> (JointId, Vec3) {
+/// Where a joint is in a pose.
+fn place_of(body: &Armature, pose: &Pose, joint: JointId) -> Vec3 {
+    let mut joints = body.joints(pose).into_iter();
+    let place = joints.find(|(other, _)| *other == joint);
+    place.map_or_else(|| body.joint_at_rest(joint).position, |(_, at)| at)
+}
+
+/// The joint to move for the one in the hand, and where to. What starts at another joint
+/// brings that along.
+fn lead_of(grab: &Grab) -> (JointId, Vec3) {
     let before = &grab.before.armature;
-    let lead = before.start_of_piece(grab.joint);
+    if grab.to == grab.from {
+        return (grab.joint, grab.to);
+    }
+    let lead = reshape::attached(before, grab.joint);
     let at = before.joints(&grab.pose);
     let place = |joint: JointId| at.iter().find(|(other, _)| *other == joint);
     let start = place(lead).map_or(grab.from, |(_, at)| *at);
@@ -2484,18 +2606,17 @@ fn aimed(grab: &Grab, lead: JointId, to: Vec3, follow: Follow) -> Vec3 {
 /// the pose, and makes it `radius` thick.
 fn stretch_file(
     document: &mut Document,
-    grab: &Grab,
+    (before, pose): (&Armature, &Pose),
     (joint, mut to): (JointId, Vec3),
     radius: Option<f32>,
     follow: Follow,
     mirror: bool,
 ) -> Option<Armature> {
-    let before = &grab.before.armature;
     let name = before.name(joint);
     if mirror && before.is_in_middle(joint) {
-        to = held_in_middle(before, &grab.pose, joint, to);
+        to = held_in_middle(before, pose, joint, to);
     }
-    let mut goal = before.rest_position(&grab.pose, joint, to);
+    let mut goal = before.rest_position(pose, joint, to);
     let mut armature = None;
     // Bent curves change shape along the way, so see where the point lands and
     // correct. At rest the first try is right.
@@ -2504,11 +2625,10 @@ fn stretch_file(
             break;
         }
         let built = document.build().armature?;
-        let mut joints = built.joints(&grab.pose).into_iter();
+        let mut joints = built.joints(pose).into_iter();
         let (_, landed) = joints.find(|(other, _)| *other == joint)?;
         let missed = to - landed;
-        goal += built.rest_position(&grab.pose, joint, to)
-            - built.rest_position(&grab.pose, joint, landed);
+        goal += built.rest_position(pose, joint, to) - built.rest_position(pose, joint, landed);
         armature = Some(built);
         if missed.length() < 3e-4 {
             break;

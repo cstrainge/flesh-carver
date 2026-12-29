@@ -248,6 +248,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     // A slider or an expression that is being made comes first, because everything else goes into it.
     let shaping = sliders::shaping(desk).into_iter();
     shaping
+        .chain([titled((About::Creature, "Hidden parts", hidden(desk)))])
         .chain(expressions::shaping(desk))
         .chain(of_tools.into_iter().map(titled))
         .chain(sliders::groups(desk))
@@ -256,6 +257,22 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         .chain(bones.into_iter().map(titled))
         .filter(|group| !group.settings.is_empty())
         .collect()
+}
+
+/// The way back, with any tool in hand.
+fn hidden(desk: &Desk<'_>) -> Vec<Setting> {
+    let Some(count) = desk.isolated else {
+        return Vec::new();
+    };
+    let what = match count {
+        1 => "Only one part shows.".to_owned(),
+        _ => format!("Only {count} parts show."),
+    };
+    let more = "Brings back the rest of the creature";
+    vec![
+        hint(what),
+        Setting::Buttons(vec![Press::new("Show everything", more, Action::ShowAll)]),
+    ]
 }
 
 /// Takes out what only solid parts have, because it is too much for one list: what shapes them,
@@ -452,6 +469,20 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             }));
         }
         Tool::Fan => fan(desk, &mut list),
+        Tool::Web => {
+            if desk.has_line {
+                list.push(hint(
+                    "Now drag the line. The mouse wheel makes the web thicker.",
+                ));
+            } else {
+                list.push(hint(format!(
+                    "Hold {} and draw a line. From one finger down and up the next, it fills in \
+                     between them.",
+                    command()
+                )));
+                list.push(hint("Click a web to tune it, or drag it to pull its edge."));
+            }
+        }
         Tool::Muscle => {
             let kinds = MuscleKind::ALL.map(|kind| {
                 Press::new(kind.label(), kind.hint(), Action::Muscles(kind))
@@ -812,7 +843,7 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                 "Click a finger to change that one alone, or the skin again for just that skin.",
             ));
         }
-        (Tool::Select, Tunes::Web) => {
+        (Tool::Select | Tool::Web, Tunes::Web) if !desk.dials.is_empty() => {
             list.push(hint(
                 "Drag the skin to pull its edge further out, or back in.",
             ));
@@ -858,7 +889,10 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                 list.push(Setting::Buttons(vec![join]));
             }
         }
-        (Tool::Select | Tool::Stretch | Tool::Grow, _) => joint(desk, &mut list),
+        (Tool::Select | Tool::Stretch | Tool::Grow, _) => {
+            joint(desk, &mut list);
+            if desk.tool == Tool::Select {}
+        }
         (Tool::Pose, _) => {
             list.extend(tone(desk));
             if let Some(is_on) = desk.is_pinned {
