@@ -49,8 +49,12 @@ jobs:
         with: { name: libraries, path: target/staged }
       - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
       - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
       - run: packaging/windows/build.ps1
       - run: packaging/windows/try.ps1
+      - if: always()
+        shell: bash
+        run: for f in target/pictures/*.png; do echo "PICTURE $(basename $f)"; base64 < $f | tr -d '\n'; echo; done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -101,6 +105,7 @@ jobs:
         with: { name: libraries, path: target/staged }
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
       # Switched off until there is an Apple Developer account.
       - name: Get the certificate for signing
         if: vars.SIGN_MAC == 'true'
@@ -154,6 +159,9 @@ jobs:
       - uses: actions/download-artifact@v8
         with: { name: Flesh-Carver-Mac, path: target/downloads }
       - run: packaging/mac/try.sh
+      - if: always()
+        shell: bash
+        run: for f in target/pictures/*.png; do echo "PICTURE $(basename $f)"; base64 < $f | tr -d '\n'; echo; done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -174,6 +182,7 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-x11-dev
       - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
       - run: packaging/linux/build.sh
       - uses: actions/upload-artifact@v7
         with:
@@ -198,6 +207,9 @@ jobs:
       - run: docker run --rm -v "$PWD:/here" "$SYSTEM" /here/packaging/linux/try.sh "$SYSTEM"
         env:
           SYSTEM: ${{ matrix.system }}
+      - if: always()
+        shell: bash
+        run: for f in target/pictures/*.png; do echo "PICTURE $(basename $f)"; base64 < $f | tr -d '\n'; echo; done
       - uses: actions/upload-artifact@v7
         if: always()
         with:

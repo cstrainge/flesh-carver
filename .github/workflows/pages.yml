@@ -1,0 +1,28 @@
+name: Pages
+on:
+  push:
+    branches: [claude/project-thread-qtzsd1]
+    paths: ["packaging/windows/**", ".github/workflows/pages.yml"]
+permissions: { contents: read }
+jobs:
+  pages:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          $t = 'target/x86_64-pc-windows-msvc/release'
+          New-Item -ItemType Directory -Force $t, target/staged | Out-Null
+          Set-Content target/staged/LIBRARIES.txt test
+          Set-Content fake.rs '#![windows_subsystem="windows"] fn main(){}'
+          rustc -o $t/flesh-carver.exe fake.rs
+          $s = Get-Content -Raw packaging/windows/build.ps1
+          $s = $s -replace '(?s)cargo rustc.*?mainCRTStartup', ''
+          Set-Content packaging/windows/build.ps1 $s
+          packaging/windows/build.ps1
+      - run: packaging/windows/try.ps1
+      - if: always()
+        shell: bash
+        run: |
+          for f in target/pictures/*.png; do echo "PICTURE $(basename $f)"; base64 -w 0 $f; echo; done
+          tail -c 3000 target/logs/by-hand.txt | iconv -f utf-16 -t utf-8 || true
