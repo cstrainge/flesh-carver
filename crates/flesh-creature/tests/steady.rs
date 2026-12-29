@@ -14,7 +14,7 @@ const ROUNDS: usize = 100;
 
 /// The creatures to try, each in a folder of its own.
 fn creatures(test: &str) -> Vec<PathBuf> {
-    let arm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/arm.flesh");
+    let arm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../flesh-viewport/samples/arm.flesh");
     let other = std::env::var_os("FLESH_STEADY").map(PathBuf::from);
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("steady")
