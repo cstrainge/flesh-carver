@@ -7,10 +7,10 @@ first, and then run this in any project while its editor is closed:
     UnrealEditor-Cmd.exe Project.uproject -EnablePlugins=PythonScriptPlugin \\
         -run=pythonscript -script="check_import.py FOLDER"
 
-Copy test_hound_gltf.glb into the folder as well to see how the same creature does as glTF, which
-can say how rough it is. Blender made that from the lightest version, with tiny textures.
+What an .fbx can't say to Unreal is how rough a creature is, so the lines about `orm` textures are
+expected here. `--send-to` instead of `--unreal --out` sets that up too.
 
-It imports every .fbx and .glb in the folder, each into a place of its own in the project under
+It imports every .fbx in the folder, each into a place of its own in the project under
 Content/FleshCarver/Test, and saves them there to look at. It changes nothing else in the
 project, and says so in the report if Unreal did. A second run starts these places over.
 
@@ -38,8 +38,8 @@ HOUND = {
     "materials": 4,
     "height": 70.9,
     "length": 147.4,
-    "clips": ["test_hound_look"],
-    "seconds": 2.0,
+    # And how many seconds they take.
+    "clips": {"test_hound_look": 2.0, "test_hound_paw": 1.0},
 }
 
 
@@ -266,17 +266,19 @@ def compare(found):
                 # Eyes and teeth are smooth.
                 if shows == "normal" and not any(k in slot["slot"] for k in ("flesh", "bone")):
                     continue
-                if not any(shows in str(one) for one in used):
+                # The underscore matters: "normal" has an "orm" in it.
+                if not any(str(one).endswith("_" + shows) for one in used):
                     wrong.append("%s does not show its %s texture" % (slot["slot"], shows))
     clips = found["clips"]
-    for clip in HOUND["clips"]:
+    for clip, long in HOUND["clips"].items():
         ours = [one for own, one in clips.items() if clip in own]
         if not ours:
             wrong.append("no move called %s, only %r" % (clip, list(clips)))
         for one in ours:
             seconds = one["seconds"]
-            if isinstance(seconds, str) or abs(seconds - HOUND["seconds"]) > 0.05:
+            if isinstance(seconds, str) or abs(seconds - long) > 0.05:
                 wrong.append("%s takes %s seconds" % (clip, seconds))
+            # Its head is still while it paws, but its muscles bulge.
             if isinstance(one["curves"], str) or not one["curves"]:
                 wrong.append("no shapes play in %s: %s" % (clip, one["curves"]))
     if len(clips) > len(HOUND["clips"]):
@@ -296,7 +298,7 @@ def main():
     lines = ["Unreal %s" % report["unreal"]]
     before = ask(everything), ask(unsaved)
     for file in sorted(os.listdir(folder)):
-        if not file.lower().endswith((".fbx", ".glb")):
+        if not file.lower().endswith(".fbx"):
             continue
         place = HOME + "".join(c if c.isalnum() else "_" for c in file)
         try:
