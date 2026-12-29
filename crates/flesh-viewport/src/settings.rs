@@ -246,7 +246,6 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         (About::Selected, "Solid surface", surface),
     ];
     let on_creature = [
-        (About::Creature, "Anatomy", anatomy(desk)),
         (About::Creature, "Bones", bones(desk)),
         (About::Creature, "Ground", ground(desk)),
     ];
@@ -260,6 +259,8 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     shaping
         .chain([titled((About::Creature, "Hidden parts", hidden(desk)))])
         .chain(expressions::shaping(desk))
+        // All tools work on what this says, so it must never be out of sight.
+        .chain([titled((About::Creature, "Anatomy", anatomy(desk)))])
         .chain(of_tools.into_iter().map(titled))
         .chain(sliders::groups(desk))
         .chain(expressions::group(desk))
@@ -349,7 +350,7 @@ fn anatomy(desk: &Desk<'_>) -> Vec<Setting> {
     let options = options
         .map(|(to, label)| Press::new(label, to.hint(), Action::Depth(to)).picked(is_at(to)));
     vec![Setting::Choice {
-        label: "Work on",
+        label: "Show and work on",
         options: options.into(),
     }]
 }

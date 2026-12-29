@@ -794,16 +794,16 @@ fn add(list: &mut Vec<Command>, title: &str, first: &[Action], settings: Vec<Set
     }
 }
 
-/// Goes one layer of the body further in, or further out.
+/// Goes one step further into the body, or out of it.
 fn depth(desk: &Desk<'_>, inward: bool) -> Command {
     let (label, key, why_not) = if inward {
         (
-            "One layer in",
+            "Go one deeper",
             Key::PageDown,
             "The rig is as deep as it goes",
         )
     } else {
-        ("One layer out", Key::PageUp, "All of the creature shows")
+        ("Go one out", Key::PageUp, "All of the creature shows")
     };
     let next = desk.depth.next(inward);
     let to = next.unwrap_or(desk.depth);
