@@ -985,9 +985,8 @@ mod tests {
             .collect();
         let search = search_keys();
         keys.extend(search.iter().map(|keys| (keys, "the search")));
-        let held = [plain(MARK)].into_iter();
-        let held: Vec<_> = held.chain(HOLDS.map(|(key, _)| plain(key))).collect();
-        keys.extend(held.iter().map(|keys| (keys, "a key to hold, or the mark")));
+        let held = HOLDS.map(|(key, _)| plain(key));
+        keys.extend(held.iter().map(|keys| (keys, "a key to hold")));
         for (i, (own, label)) in keys.iter().enumerate() {
             for (other, other_label) in &keys[..i] {
                 let own = own.label();

@@ -44,7 +44,8 @@
 //!   for points on its round caps. A point that several bones hold gives the share
 //!   of each. A gouge in a plate has the plate's name there and is measured from
 //!   the plate's middle. `press` at the end is how hard the pen pressed there, from 0 to 1,
-//!   and is left out where it is 1.
+//!   and is left out where it is 1. A stroke with `tapers` at the end of its first line is
+//!   narrower too where the pen pressed less.
 //! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony`, `flat`, `pinch` and `wound` are
 //!   strokes of sculpting, written like a scar. A `wound` is what the Scar tool leaves in
 //!   skin, and `scar` is
@@ -99,6 +100,9 @@ const ON_SLIDER: &str = "slider";
 
 /// Comes before how hard the pen pressed at a point.
 const PRESS: &str = "press";
+
+/// Says of a stroke that it is narrower where the pen pressed less.
+const TAPERS: &str = "tapers";
 
 /// Stands for the pose of a key where everything is at rest.
 const AT_REST: &str = "rest";
@@ -651,6 +655,9 @@ fn stroke_text(stroke: &[Scar]) -> String {
                 let _ = write!(text, " {}", number(girth, 1e5));
             }
         }
+        if scar.tapers() {
+            let _ = write!(text, " {TAPERS}");
+        }
         if let (0, Some(slider)) = (i, scar.slider()) {
             let _ = write!(text, " {ON_SLIDER} {slider}");
         }
@@ -1023,6 +1030,15 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         *scar = scar.on_slider(Some(slider.into()));
         return Some(());
     }
+    let plain = line
+        .strip_suffix(TAPERS)
+        .and_then(|line| line.strip_suffix(' '));
+    if let Some(line) = plain.filter(|line| (is_stroke || first == "lift") && line.contains(' ')) {
+        read_line(line, contents, strokes)?;
+        let (scar, _) = last_of(strokes)?;
+        *scar = scar.with_taper(true);
+        return Some(());
+    }
     let (word, rest) = line.split_once(' ')?;
     match word {
         "scar" | "lift" => {
@@ -1249,7 +1265,7 @@ fn read_point(text: &str) -> Option<Pressed> {
     };
     let anchors = text.split(',').map(read_anchor);
     let is_press = (0.0..=1.0).contains(&press);
-    Some((anchors.collect::<Option<_>>()?, press)).filter(|_| is_press)
+    is_press.then_some((anchors.collect::<Option<_>>()?, press))
 }
 
 /// Reads what a mask makes the creature look like.
