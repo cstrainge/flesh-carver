@@ -107,6 +107,7 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
             "--unreal" => settings.for_unreal = true,
             "--send-to" => {
                 settings.for_unreal = true;
+                settings.is_sent = true;
                 let there = Project::open(Path::new(&value()?));
                 project = Some(there.map_err(|error| error.to_string())?);
             }
@@ -391,7 +392,7 @@ fn one(job: &Job, run: &Run) -> Result<(Option<String>, Skeleton), Failure> {
     )
     .map_err(|error| format!("cannot export to {}: {error}", job.to.display()))?;
     if let Some(project) = &run.project {
-        project.release(&job.name)?;
+        project.release(&job.name, &exported.moves)?;
     }
     if run.notes {
         ledger::note(&job.to, key, &exported);

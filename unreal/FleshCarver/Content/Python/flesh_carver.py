@@ -7,6 +7,7 @@ updates it where it is. Nothing outside of Content/FleshCarver is changed but th
 is not saved.
 """
 
+import json
 import math
 import os
 import time
@@ -63,10 +64,12 @@ def receive():
         flag = os.path.join(folder, name, "ready")
         if not os.path.isfile(flag):
             continue
-        # First, or something that fails would be tried again every second.
+        with open(flag, encoding="utf-8") as file:
+            told = file.read()
+        # Before anything else, or what fails would be tried again every second.
         os.remove(flag)
         try:
-            bring(name, os.path.join(folder, name))
+            bring(name, os.path.join(folder, name), json.loads(told or "{}").get("moves", []))
             done.append(name)
             unreal.log("Flesh Carver: %s is here" % name)
         except Exception:
@@ -74,7 +77,8 @@ def receive():
     return done
 
 
-def bring(name, folder):
+def bring(name, folder, moves):
+    """`moves` is what its moves are called."""
     place = "%s/%s" % (HOME, name)
     with unreal.ScopedSlowTask(4, "Bringing in %s" % name) as task:
         task.make_dialog(False)
@@ -89,7 +93,10 @@ def bring(name, folder):
         mesh = meshes[0]
         dress(name, mesh, textures, place + "/Materials")
         task.enter_progress_frame(1, "Putting it in the level")
+        name_moves(name, place, moves)
         clips = of_class(place, unreal.AnimSequence)
+        # The first one that it has.
+        clips.sort(key=lambda clip: (moves + [clip.get_name()]).index(clip.get_name()))
         try:
             put_in_level(name, mesh, clips[0] if clips else None)
         except Exception:
@@ -143,6 +150,16 @@ def import_textures(name, folder, place):
     return found
 
 
+def name_moves(name, place, moves):
+    """Unreal calls a move after the file if it is the only one, and not what the artist did."""
+    if len(moves) != 1:
+        return
+    library = unreal.EditorAssetLibrary
+    given, wanted = "%s/%s_Anim" % (place, name), "%s/%s" % (place, moves[0])
+    if library.does_asset_exist(given) and not library.does_asset_exist(wanted):
+        library.rename_asset(given, wanted)
+
+
 def dress(name, mesh, textures, place):
     """Gives the creature materials that show all of its textures."""
     slots = list(mesh.get_editor_property("materials"))
@@ -156,6 +173,15 @@ def dress(name, mesh, textures, place):
         }
         slot.set_editor_property("material_interface", instance(called, kind, shows, place))
     mesh.set_editor_property("materials", slots)
+    # The .fbx brings plain ones of its own, which nothing shows any longer.
+    library = unreal.EditorAssetLibrary
+    for slot in slots:
+        path = "%s/%s" % (place.rsplit("/", 1)[0], slot.get_editor_property("material_slot_name"))
+        plain = library.load_asset(path) if library.does_asset_exist(path) else None
+        if isinstance(plain, unreal.MaterialInstanceConstant):
+            parent = plain.get_editor_property("parent")
+            if parent and parent.get_name().startswith("FBXLegacy"):
+                library.delete_asset(path)
 
 
 def instance(called, kind, shows, place):
