@@ -508,10 +508,12 @@ pub enum Action {
     Browse,
     Save,
     SaveAs,
-    /// Asks how to export the creature for other tools: as one, or with its bones and its
-    /// flesh in a file each.
+    /// Asks how to export the creature for other tools: as one, with its bones and its
+    /// flesh in a file each, or ready for Unreal.
     AskToExport {
         in_layers: bool,
+        #[serde(default)]
+        for_unreal: bool,
     },
     /// Changes the answer to that.
     SetExport(Parcel),

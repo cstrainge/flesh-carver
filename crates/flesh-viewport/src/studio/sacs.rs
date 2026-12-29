@@ -3,7 +3,7 @@
 use std::{f32::consts::TAU, sync::Arc};
 
 use flesh_creature::Called;
-use flesh_kernel::{Lump, Sac, Side, Vec3, twin_name};
+use flesh_kernel::{PosedSac, Sac, Side, Vec3, twin_name};
 
 use super::Studio;
 use crate::OrbitCamera;
@@ -40,7 +40,7 @@ impl Studio {
     }
 
     /// Where one would be if it were full, which is easier to take hold of when it is not.
-    fn room_of(&self, sac: &Sac) -> Option<Lump> {
+    fn room_of(&self, sac: &Sac) -> Option<PosedSac> {
         let full = sac.full.max(1.0);
         Sac {
             full,
@@ -246,7 +246,7 @@ impl Studio {
             let room = self.room_of(sac).filter(|_| is_picked && sac.full < 1.0);
             least.place(&self.flesh).into_iter().chain(room)
         });
-        let around = |lump: Lump| {
+        let around = |lump: PosedSac| {
             [[Vec3::X, Vec3::Y], [Vec3::Y, Vec3::Z], [Vec3::Z, Vec3::X]].map(|[a, b]| {
                 (0..=ROUND)
                     .map(|i| {

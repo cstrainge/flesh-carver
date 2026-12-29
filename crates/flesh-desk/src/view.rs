@@ -7,7 +7,8 @@ use std::{
 };
 
 use flesh_viewport::{
-    Frame, Gpu, Light, OrbitCamera, Pace, Renderer, Small, Studio, clawed_arm, trip::Shutter,
+    Coming, Frame, Gpu, Light, OrbitCamera, Pace, Renderer, Small, Studio, clawed_arm,
+    trip::Shutter,
 };
 use gpui::{Bounds, NativeView, Pixels, RenderImage, Window};
 
@@ -25,6 +26,8 @@ const SPELL: Duration = Duration::from_millis(10);
 pub struct Engine {
     pub gpu: Gpu,
     creature: Renderer,
+    /// What draws better than that one, on its way. None once it is there.
+    coming: Option<Coming>,
     pace: Pace,
     format: wgpu::TextureFormat,
     sharp: Option<Sharp>,
@@ -44,13 +47,29 @@ struct Sharp {
 }
 
 impl Engine {
-    /// Gets everything ready to draw at once. The first time on a computer that can take the
-    /// graphics driver a while, so do it on the side.
-    pub fn warm_up(gpu: Gpu, format: wgpu::TextureFormat) -> Self {
+    /// Gets ready to draw at once, if only roughly. The first time on a computer that can take
+    /// the graphics driver a while, so do it on the side. Go on with
+    /// [`improve`](View::improve).
+    pub fn warm_up(gpu: Gpu, format: wgpu::TextureFormat) -> Result<Self, Box<dyn Error>> {
         // Any creature will do. The real one is loaded once this is done.
         let studio = Studio::new(clawed_arm());
-        let mut creature = Renderer::new(&gpu, format, &studio);
-        creature.hurry();
+        let (wake, news) = std::sync::mpsc::channel();
+        let coming = Coming::new(&gpu, format, move || {
+            // Nobody listens for the second one.
+            let _ = wake.send(());
+        });
+        let mut creature = loop {
+            // This ends at the latest when both are done or have failed.
+            let is_over = news.recv().is_err();
+            if let Some(creature) = coming.start(&gpu, &studio)? {
+                break creature;
+            }
+            if is_over {
+                return Err("the graphics card could not get ready to draw".into());
+            }
+        };
+        // On most days both are there right away.
+        let is_best = coming.improve(&mut creature)?;
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("warm up"),
             size: wgpu::Extent3d {
@@ -81,14 +100,32 @@ impl Engine {
         // If it fails, so will the first real image, which is where that is dealt with.
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
         let pace = Pace::new(&gpu.device, &gpu.queue);
-        Self {
+        Ok(Self {
             gpu,
             creature,
+            coming: (!is_best).then_some(coming),
             pace,
             format,
             sharp: None,
             outline: Outline::default(),
+        })
+    }
+
+    /// Draws as well as it can from now on, if it is ready for that. Returns whether everything
+    /// looks different now.
+    fn improve(&mut self) -> Result<bool, Box<dyn Error>> {
+        let Some(coming) = &self.coming else {
+            return Ok(false);
+        };
+        let is_better = coming.improve(&mut self.creature)?;
+        if is_better {
+            self.coming = None;
+            // What it learned from the rough ones would be too much to ask for.
+            self.pace = Pace::new(&self.gpu.device, &self.gpu.queue);
+            self.outline.load();
+            self.start_over();
         }
+        Ok(is_better)
     }
 
     /// Catches up with a creature that has changed.
@@ -226,6 +263,24 @@ impl View {
             Self::Live(live) => &mut live.engine,
             Self::Copied(copied) => &mut copied.engine,
         }
+    }
+
+    /// Whether it only draws roughly so far. Call [`improve`](Self::improve) now and then.
+    pub fn is_rough(&self) -> bool {
+        self.engine().coming.is_some()
+    }
+
+    /// Takes over what the card has got ready since. Returns whether to draw it all again.
+    pub fn improve(&mut self) -> Result<bool, Box<dyn Error>> {
+        let is_better = self.engine_mut().improve()?;
+        if is_better {
+            match self {
+                #[cfg(target_os = "macos")]
+                Self::Live(live) => live.forget(),
+                Self::Copied(copied) => copied.forget(),
+            }
+        }
+        Ok(is_better)
     }
 
     /// See [`Engine::take`].

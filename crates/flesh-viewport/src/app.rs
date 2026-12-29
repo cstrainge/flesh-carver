@@ -274,6 +274,7 @@ pub fn start_in(
         asks_to_print: false,
         order: Parcel {
             in_layers: false,
+            for_unreal: false,
             side: export::NORMAL,
         },
         asks_to_export: false,
@@ -2286,5 +2287,85 @@ pub mod tests {
         assert!((is.distance / camera.distance - 1.0).abs() < 1e-4);
         let off = (is.target - camera.target).length();
         assert!(off < 1e-4 * camera.distance, "{off}");
+    }
+
+    /// The same moves with every tool, so that a new one works like those that there are.
+    #[test]
+    fn every_tool_keeps_to_the_same_rules() {
+        let none = Modifiers::default();
+        let keys = [
+            ("no key", none),
+            (
+                "Ctrl",
+                Modifiers {
+                    control: true,
+                    ..none
+                },
+            ),
+            (
+                "Shift",
+                Modifiers {
+                    shift: true,
+                    ..none
+                },
+            ),
+            ("Alt", Modifiers { alt: true, ..none }),
+        ];
+        let mut wrong = Vec::new();
+        for tool in Tool::ALL {
+            for (key, modifiers) in keys {
+                for place in ["on the skin", "on a joint", "beside the creature"] {
+                    let mut app = table();
+                    app.act(Action::Pick(tool));
+                    let count = app.studio.handles().len();
+                    let [at, next] = [count / 2, count / 2 - 1].map(|index| joint(&app, index));
+                    let from = match place {
+                        "on the skin" => {
+                            Point::new(0.5 * (at.x + next.x) + 25.0, 0.5 * (at.y + next.y))
+                        }
+                        "on a joint" => at,
+                        _ => Point::new(150.0, 300.0),
+                    };
+                    let (before, look) = (app.studio.contents(), app.camera);
+                    app.set_modifiers(modifiers);
+                    app.moved(from);
+                    app.go_on_to(Instant::now());
+                    let pointer = app.pointer;
+                    drag(&mut app, from, Point::new(from.x + 60.0, from.y - 50.0));
+                    app.set_modifiers(none);
+                    let edits = app.studio.contents() != before;
+                    let turns = app.camera != look;
+                    let is_told = app.desk().message.is_some();
+                    let mut blame = |what: &str| {
+                        let tool = tool.card().label;
+                        wrong.push(format!("{tool} with {key} {place}: {what} ({pointer:?})"));
+                    };
+                    if turns != (pointer == CursorIcon::Grab) {
+                        blame("the open hand is for turning the view, and only for that");
+                    }
+                    if edits && turns {
+                        blame("it changes the creature and turns the view");
+                    }
+                    if pointer == CursorIcon::Default && !is_told {
+                        blame("nothing happens, and nobody says why");
+                    }
+                    if edits {
+                        command(&mut app, "z");
+                        if app.studio.contents() != before || app.studio.can_undo() {
+                            blame("one undo does not take it back");
+                        }
+                        command(&mut app, "y");
+                        if app.studio.contents() == before {
+                            blame("redo does not bring it back");
+                        }
+                    }
+                    app.key(Key::Escape);
+                    if app.desk().tool != tool {
+                        blame("Escape puts the tool away");
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     }
 }

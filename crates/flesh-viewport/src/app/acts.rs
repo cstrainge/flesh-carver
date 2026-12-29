@@ -44,7 +44,11 @@ impl App {
             Action::Browse => self.browse(),
             Action::Save => self.save(),
             Action::SaveAs => self.ask_where_to_save(),
-            Action::AskToExport { in_layers } => {
+            Action::AskToExport {
+                in_layers,
+                for_unreal,
+            } => {
+                self.order.for_unreal = for_unreal;
                 self.order.in_layers = in_layers;
                 self.asks_to_export = !self.is_kept_by_slider();
             }

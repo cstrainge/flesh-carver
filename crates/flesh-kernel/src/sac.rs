@@ -60,13 +60,13 @@ impl Sac {
     }
 
     /// Where it is in a posed body. `None` if its bone is not in that.
-    pub fn place(&self, flesh: &Field) -> Option<Lump> {
+    pub fn place(&self, flesh: &Field) -> Option<PosedSac> {
         let (seat, thick) = Self::footing(flesh, &self.home, self.along)?;
         Some(self.lump(seat, thick))
     }
 
     /// Where it is on the resting bone.
-    pub(crate) fn at_rest(&self, bone: &TaperedCapsule) -> Lump {
+    pub(crate) fn at_rest(&self, bone: &TaperedCapsule) -> PosedSac {
         let [from, to] = bone.radii();
         let thick = (from + (to - from) * self.along).max(1e-4);
         self.lump(Seat::on(bone, self.along), thick)
@@ -82,8 +82,8 @@ impl Sac {
         })
     }
 
-    fn lump(&self, seat: Seat, thick: f32) -> Lump {
-        Lump {
+    fn lump(&self, seat: Seat, thick: f32) -> PosedSac {
+        PosedSac {
             center: seat.outside(self.at * thick),
             turn: seat.turn,
             size: self.size * thick * self.full,
@@ -113,13 +113,13 @@ impl Sac {
 
 /// Where a [`Sac`] is, and how far it goes each way from its middle.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Lump {
+pub struct PosedSac {
     pub center: Vec3,
     pub turn: Quat,
     pub size: Vec3,
 }
 
-impl Lump {
+impl PosedSac {
     /// Whether there is so little in it that it is as good as gone.
     pub(crate) fn is_empty(&self) -> bool {
         self.size.min_element() < 1e-5
@@ -190,7 +190,7 @@ mod tests {
 
     #[test]
     fn the_way_out_ends_on_its_skin() {
-        let lump = Lump {
+        let lump = PosedSac {
             center: Vec3::new(0.1, 0.2, 0.0),
             turn: Quat::from_rotation_z(0.7),
             size: Vec3::new(0.1, 0.2, 0.3),

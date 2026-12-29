@@ -49,6 +49,7 @@ mod head;
 mod heft;
 mod hide;
 mod lay;
+mod lump;
 mod mask;
 mod memo;
 mod mouth;
@@ -104,6 +105,7 @@ pub use hair_look::HairLook;
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
 pub use heft::{Heft, Lean, Moment};
 pub use hide::{Grain, Hide, Look, MOST_NEAR, Pelt, PosedPelt, Tile, Worn};
+pub use lump::Lump;
 pub use mask::{
     Cuts, Finish, Mask, PlaceNumber, Places, PosedCuts, PosedMask, Site, Spread, SpreadNumber,
     Within,
@@ -115,7 +117,7 @@ pub use pattern::Pattern;
 pub use plate::{Plate, PosedPlate, Seat};
 pub use press::Press;
 pub use row::{Row, Spacing, Spot};
-pub use sac::{Lump, Sac};
+pub use sac::{PosedSac, Sac};
 pub use scar::{Anchor, Gash, GashNumber, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;
 pub use side::{Side, mirrored, mirrored_turn, twin_name};

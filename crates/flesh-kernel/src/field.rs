@@ -8,9 +8,9 @@ use glam::{Quat, Vec3};
 use rayon::prelude::*;
 
 use crate::{
-    Clay, Coat, Crease, Distance, Drift, Fold, Lump, Meeting, Member, Mouth, Pad, Pelt, PosedEye,
-    PosedHead, PosedPelt, PosedPlate, PosedTug, Press, Shaped, Stiff, TaperedCapsule, WebPanel,
-    Worn,
+    Clay, Coat, Crease, Distance, Drift, Fold, Meeting, Member, Mouth, Pad, Pelt, PosedEye,
+    PosedHead, PosedPelt, PosedPlate, PosedSac, PosedTug, Press, Shaped, Stiff, TaperedCapsule,
+    WebPanel, Worn,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, FULL_SEAM, NO_BALL, melt, seam},
     memo::{Digest, Key},
@@ -297,7 +297,7 @@ pub struct Field {
     tight: f32,
     pads: Arc<[Pad]>,
     /// Soft things at rest that hold its skin out.
-    lumps: Vec<Lump>,
+    lumps: Vec<PosedSac>,
     /// The hard things inside of it at rest, if its skin is tight.
     skeleton: Option<Arc<Skeleton>>,
     heads: Vec<PosedHead>,
@@ -418,11 +418,11 @@ impl Field {
         &self.pads
     }
 
-    pub(crate) fn set_lumps(&mut self, lumps: Vec<Lump>) {
+    pub(crate) fn set_lumps(&mut self, lumps: Vec<PosedSac>) {
         self.lumps = lumps;
     }
 
-    pub(crate) fn lumps(&self) -> &[Lump] {
+    pub(crate) fn lumps(&self) -> &[PosedSac] {
         &self.lumps
     }
 

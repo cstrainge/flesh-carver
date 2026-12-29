@@ -17,7 +17,7 @@ use glam::{Vec2, Vec3};
 use rayon::prelude::*;
 
 use crate::{
-    Clay, Field, Lump, Pad, PosedPlate, Scar, TaperedCapsule,
+    Clay, Field, Pad, PosedPlate, PosedSac, Scar, TaperedCapsule,
     clay::do_same,
     memo::{Digest, Key},
     pad::stamp,
@@ -82,7 +82,7 @@ pub(crate) struct Tight {
     amount: f32,
     key: Key,
     /// What it goes over. The body in the clay can be an older one, with other things in it.
-    lumps: Vec<Lump>,
+    lumps: Vec<PosedSac>,
     pads: Arc<[Pad]>,
     plates: Vec<PosedPlate>,
     skeleton: Option<Arc<Skeleton>>,
@@ -709,7 +709,7 @@ pub(crate) struct Inside<'a> {
     /// The thickest that a limb is anywhere.
     thickest: f32,
     plates: &'a [PosedPlate],
-    lumps: &'a [Lump],
+    lumps: &'a [PosedSac],
 }
 
 impl<'a> Inside<'a> {
