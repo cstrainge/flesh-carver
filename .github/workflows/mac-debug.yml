@@ -1,0 +1,32 @@
+name: Why the Mac app ends
+on:
+  push:
+    branches: ["claude/project-thread-iuaw8h*"]
+permissions: { contents: read, actions: read }
+jobs:
+  look:
+    strategy: { fail-fast: false, matrix: { system: [macos-latest, macos-15-intel] } }
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: Flesh-Carver-Mac, path: target/downloads, run-id: 52630708518, github-token: "${{ github.token }}" }
+      - run: |
+          hdiutil attach -noautoopen target/downloads/Flesh-Carver-Mac.dmg
+          cp -R "/Volumes/Flesh Carver/Flesh Carver.app" /Applications/
+          program="/Applications/Flesh Carver.app/Contents/MacOS/flesh-carver"
+          cp crates/flesh-viewport/samples/arm.flesh ~/arm.flesh
+          for i in 1 2; do
+            echo "=== straight, $i"
+            RUST_BACKTRACE=1 "$program" ~/arm.flesh > ~/out.txt 2>&1 & pid=$!
+            for s in $(seq 45); do sleep 1; kill -0 $pid 2>/dev/null || { echo "gone after $s s"; break; }; done
+            kill $pid 2>/dev/null; wait $pid; echo "code $?"; tail -40 ~/out.txt
+          done
+          echo "=== by open"
+          open ~/arm.flesh -a "/Applications/Flesh Carver.app"
+          for s in $(seq 45); do sleep 1; pgrep -f "$program" > /dev/null || echo "not there at $s s"; done
+          sleep 10
+          ls -la ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports || true
+          for f in ~/Library/Logs/DiagnosticReports/flesh*; do echo "## $f"; head -c 9000 "$f"; done
+          /usr/bin/log show --last 4m --predicate 'eventMessage CONTAINS "flesh-carver"' --style compact 2>/dev/null | grep -i "kill\|exit\|jetsam\|sigterm\|denied\|crash\|memory" | tail -30 | cut -c1-300
