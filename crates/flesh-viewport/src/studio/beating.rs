@@ -317,10 +317,12 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
     let ray = |at: [f32; 2]| camera.ray(at[0], at[1]);
     // On the body, but anywhere.
     let place = [at[0] + 0.05 * by[0], at[1] + 0.05 * by[1]];
+    // Nobody can take hold of one that is hidden, or that was sliced off.
     let plates: Vec<_> = studio
-        .armature
+        .shown_armature()
         .plates()
         .iter()
+        .filter(|p| studio.flesh().plate(&p.name).is_some())
         .map(|p| p.name.clone())
         .collect();
     let plate = dice.pick(&plates);
@@ -805,6 +807,8 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let limbs = limbs.filter(|joint| studio.armature.name(*joint).ends_with(".0"));
             let limbs: Vec<_> = limbs.collect();
             let [from, onto] = [0; 2].map(|_| limbs[dice.below(limbs.len())]);
+            // Right after another one, both would be one step.
+            studio.duplicated = None;
             studio.set_finished(Some(from));
             studio.duplicate_more(&[onto]);
         }
