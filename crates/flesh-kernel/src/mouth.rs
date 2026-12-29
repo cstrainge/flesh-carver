@@ -24,6 +24,8 @@ const CHEEK: f32 = 0.9;
 const ROUND: f32 = 0.09;
 /// How far under the skin the middle of a tooth is, and how far the first is from the corner.
 const INSET: f32 = 0.022;
+/// How far under the skin of the other jaw the teeth behind its lip stay at least.
+const HIDDEN: f32 = 0.004;
 /// How much narrower than the lower lip the upper one is where the lower teeth stand outside.
 const PINCH: f32 = 0.012;
 /// The inset of upper teeth that hang over a lower jaw without lips.
@@ -570,7 +572,7 @@ impl Mouth {
                 let out = up.cross(along).normalize_or(Vec3::X);
                 let longer = longer * (1.0 + UNEVEN[1] * odd[1]);
                 let near = ((far - fang) * (count as f32).min(8.0)).powi(2);
-                let long = self.long
+                let mut long = self.long
                     * longer
                     * (0.55 + 0.45 * far)
                     * (1.0 + 2.5 * self.fangs * (-near).exp());
@@ -581,14 +583,32 @@ impl Mouth {
                 let lean = lean + (UNEVEN[2] * odd[3]).tan() * along;
                 let ahead = if is_lower { up } else { -up };
                 let mut way = (ahead + lean).normalize();
-                if skin(root + LIP * ahead) > OUTSIDE {
-                    // It stands outside, so it leans out past the other lip.
-                    let is_free = |way: Vec3| {
-                        let on = |part: f32| skin(root + way * (part * long)) > 0.4 * wide;
-                        on(0.5) && on(1.0)
+                let leans = |to: f32, most: usize| {
+                    let from = ahead + lean;
+                    (0..most).map(move |i| (from + to * i as f32 * out).normalize())
+                };
+                // One that stands outside leans out past the other lip.
+                let is_out = |way: &Vec3| {
+                    let mut parts = [0.3, 0.5, 1.0].into_iter();
+                    parts.all(|part| skin(root + *way * (part * long)) > 0.4 * wide)
+                };
+                let is_outside = skin(root + LIP * ahead) > OUTSIDE;
+                let mut outside = leans(0.06, 12).filter(|_| is_outside);
+                if let Some(free) = outside.find(is_out) {
+                    way = free;
+                } else {
+                    // It is behind that lip, and must not come out through the jaw further on.
+                    let is_in = |way: Vec3, part: f32| {
+                        part * long < LIP || skin(root + way * (part * long)) < -HIDDEN
                     };
-                    let ways = (0..12).map(|i| (ahead + lean + 0.06 * i as f32 * out).normalize());
-                    way = ways.clone().find(|way| is_free(*way)).unwrap_or(way);
+                    let parts = (1..=16).map(|i| i as f32 / 16.0);
+                    let mut ways = leans(-0.06, 8);
+                    if let Some(free) = ways.find(|way| parts.clone().all(|p| is_in(*way, p))) {
+                        way = free;
+                    } else {
+                        let fits = parts.take_while(|part| is_in(way, *part)).last();
+                        long *= fits.unwrap_or(1.0 / 16.0);
+                    }
                 }
                 teeth.push(Tooth {
                     root: root - way * 0.35 * long.min(0.05),

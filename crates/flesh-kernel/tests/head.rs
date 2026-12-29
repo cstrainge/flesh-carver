@@ -930,3 +930,40 @@ fn an_expression_keeps_its_hold_when_the_head_changes_shape() {
         }
     }
 }
+
+#[test]
+fn no_tooth_comes_out_through_the_other_jaw() {
+    let mut armature = neck();
+    let mut head = armature.heads()[0].clone();
+    // A chin that goes up under the fangs.
+    head.map = head.map.pull(0.85, 0.9, 0.75, 0.15);
+    for (fangs, long) in [(0.0, 0.05), (1.0, 0.05), (1.0, 0.09)] {
+        for full in [0.0, 1.0] {
+            head.mouth = Some(Mouth {
+                fangs,
+                long,
+                full,
+                teeth: 14,
+                ..Mouth::default()
+            });
+            *armature.head_mut(&head.name).unwrap() = head.clone();
+            let field = armature.compile().unwrap();
+            let is_out = |q: Vec3| {
+                let around = q.x.abs().atan2(q.y) / std::f32::consts::PI;
+                q.x.hypot(q.y) > head.map.skin(q.z, around) + 0.002
+            };
+            for tooth in &field.heads()[0].teeth {
+                // It is out from right beside the lips, or not at all.
+                let on = (0..=20).map(|i| tooth.at(i as f32 / 20.0).0);
+                let on: Vec<_> = on.collect();
+                let out = on
+                    .windows(2)
+                    .filter(|two| !is_out(two[0]) && is_out(two[1]));
+                let lips = head.mouth.unwrap();
+                let deep = out.map(|two| lips.from_lips(two[0])[1].abs());
+                let deep = deep.fold(0.0, f32::max);
+                assert!(deep < 0.032, "{fangs} {long} {full} {tooth:?} {deep}");
+            }
+        }
+    }
+}
