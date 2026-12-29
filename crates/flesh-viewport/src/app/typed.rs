@@ -236,7 +236,9 @@ fn the_dials_of_parts_go_to_and_fro_without_a_trace() {
                         continue;
                     };
                     let is_length = to[1] < 0.1;
-                    let to = to[round % 2];
+                    // How far some go depends on others.
+                    let [low, high] = dials(&app)[index].range;
+                    let to = to[round % 2].clamp(low, high);
                     act(&mut app, Action::Dial(index, to));
                     let now = dials(&app).into_iter().find(|dial| dial.label == *label);
                     let now = now.map_or(to, |dial| dial.value);
