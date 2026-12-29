@@ -145,14 +145,14 @@ impl App {
     pub(super) fn show_ground(&mut self, shows: bool) {
         self.shows_ground = shows;
         if !self.travel.is_replay {
-            prefs::show_ground(shows);
+            self.prefs.keep(&self.choices_now());
         }
     }
 
     pub(super) fn show_help(&mut self, shows: bool) {
         self.shows_help = shows;
         if !self.travel.is_replay {
-            prefs::show_help(shows);
+            self.prefs.keep(&self.choices_now());
         }
     }
 
@@ -164,10 +164,17 @@ impl App {
     pub(super) fn park_light(&mut self, parks: bool) {
         self.parked = parks.then(|| self.light());
         self.say(match parks {
-            true => format!(
-                "The light stays here. {}+L and the mouse move it, and L lets it follow you again.",
-                desk::command()
-            ),
+            true => {
+                let [moves, frees] = ["move-the-light", "park-the-light"]
+                    .map(|id| commands::light_key(&self.keymap, id));
+                match (moves, frees) {
+                    (Some(moves), Some(frees)) => format!(
+                        "The light stays here. {moves} and the mouse move it, and {frees} lets \
+                         it follow you again."
+                    ),
+                    _ => "The light stays here.".to_owned(),
+                }
+            }
             false => "The light follows you again.".to_owned(),
         });
     }
@@ -200,7 +207,8 @@ impl App {
     pub(super) fn finish_aim(&mut self) {
         if let Some(aim) = self.aim.take() {
             if aim.before.is_none() {
-                self.say("The light stays here. Press L to let it follow you again.");
+                let text = "The light stays here. Press `L` to let it follow you again.";
+                self.say(self.keymap.tell(text));
             }
             self.redraw();
         }

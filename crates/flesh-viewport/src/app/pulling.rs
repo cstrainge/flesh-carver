@@ -434,6 +434,10 @@ impl App {
                 self.heading = None;
                 // Whoever works on the creature is done typing.
                 self.leave_field();
+                self.aside = [0.0; 2];
+                if button == MouseButton::Left && self.holds.is_empty() {
+                    self.lean();
+                }
                 let drag = match button {
                     MouseButton::Left if !self.holds.is_empty() => self.held_drag(),
                     MouseButton::Left
@@ -462,17 +466,20 @@ impl App {
                     }
                     _ if self.modifiers.shift_key() => Drag::Pan,
                     MouseButton::Left if self.modifiers.alt_key() => Drag::Orbit,
-                    MouseButton::Left => {
-                        let drag = self.press().or_else(|| self.press_edge());
-                        drag.unwrap_or(Drag::Orbit)
-                    }
+                    MouseButton::Left => self.press().unwrap_or(Drag::Orbit),
                     MouseButton::Right => Drag::Orbit,
                     MouseButton::Middle => Drag::Pan,
                 };
                 if drag == Drag::Orbit {
                     self.start_turn();
                 }
+                if drag == Drag::Pan {
+                    self.aside = [0.0; 2];
+                    let point = self.under_pointer();
+                    self.camera.focus(point);
+                }
                 if matches!(drag, Drag::Orbit | Drag::Pan | Drag::Zoom) {
+                    self.aside = [0.0; 2];
                     self.gliding = None;
                     self.pointer = CursorIcon::Grabbing;
                     self.hovered = None;
@@ -522,15 +529,46 @@ impl App {
         self.redraw();
     }
 
-    /// Presses on the edge of the creature if the cursor only just missed it. Nobody hits an
-    /// outline to the pixel, and the view should not turn for that.
-    pub(super) fn press_edge(&mut self) -> Option<Drag> {
-        if !matches!(self.tool, Tool::Shape | Tool::Pose | Tool::Fat) || self.is_on_skin() {
-            return None;
+    /// Whether the tool in hand takes hold of the edge from right beside the creature.
+    fn takes_edge(&self) -> bool {
+        match self.tool {
+            Tool::Sculpt => !self.picks_strokes && !self.trims(),
+            Tool::Shape | Tool::Pose | Tool::Fat | Tool::Scar => true,
+            _ => self.paints(),
         }
+    }
+
+    /// Aims at the edge of the creature if the cursor only just missed it. Nobody hits an
+    /// outline to the pixel, and the view should not turn for that.
+    pub(super) fn lean(&mut self) {
+        self.aside = [0.0; 2];
+        if !self.takes_edge() || self.is_on_skin() || self.joint_under_cursor().is_some() {
+            return;
+        }
+        // Clay on the skin makes the first guess a bit short at times.
+        for _ in 0..3 {
+            let Some([x, y]) = self.way_to_edge() else {
+                break;
+            };
+            self.aside = [self.aside[0] + x, self.aside[1] + y];
+            if self.aside[0].hypot(self.aside[1]) > (BESIDE + 2.0) * self.sheet.scale {
+                break;
+            }
+            if self.is_on_skin() {
+                return;
+            }
+        }
+        self.aside = [0.0; 2];
+    }
+
+    /// How far and which way the creature is from where the cursor aims, in pixels.
+    fn way_to_edge(&self) -> Option<[f64; 2]> {
         let flesh = self.studio.seen();
-        let (eye, ray) = (self.camera.eye(), self.ray(self.cursor));
-        let near = flesh.closest_on_ray(eye, ray);
+        let height = f64::from(self.sheet.size[1]);
+        let scale = self.sheet.scale;
+        // The image is flat, so toward its corners a pixel is a bit less.
+        let spread = 2.0 * OrbitCamera::HALF_HEIGHT * (1.2 * BESIDE * scale / height) as f32;
+        let near = flesh.beside_ray(self.camera.eye(), self.ray(self.cursor), spread)?;
         let away = |p: Vec3| flesh.distance(p).value;
         let far = away(near);
         let step = (0.1 * far).max(1e-4);
@@ -540,24 +578,11 @@ impl App {
         );
         let edge = near - out.normalize_or_zero() * far;
         let [from, to] = [near, edge].map(|p| self.camera.locate(p));
-        let height = f64::from(self.sheet.size[1]);
         let [x, y] = [to[0] - from[0], from[1] - to[1]].map(|by| f64::from(by) * height);
-        let (long, scale) = (x.hypot(y), self.sheet.scale);
-        if long > BESIDE * scale {
-            return None;
-        }
+        let long = x.hypot(y);
         // A bit further in, or it would slip off again.
         let further = 1.0 + 2.0 * scale / long.max(0.1);
-        self.aside = [x * further, y * further];
-        let drag = if self.is_on_skin() {
-            self.press()
-        } else {
-            None
-        };
-        if drag.is_none() {
-            self.aside = [0.0; 2];
-        }
-        drag
+        (long <= BESIDE * scale).then_some([x * further, y * further])
     }
 
     pub(super) fn is_on_skin(&self) -> bool {
@@ -628,7 +653,10 @@ impl App {
                 self.pull();
                 // The end of a new limb is what to work on next.
                 // After a pose it is the joint that bent, to set its tone.
-                if let Some(held) = self.studio.most_bent().or(self.studio.held()) {
+                let held = self.studio.held();
+                let solid = held.filter(|_| self.tool == Tool::Pose);
+                let solid = solid.and_then(|held| self.studio.bend_of_solid(held));
+                if let Some(held) = self.studio.most_bent().or(solid).or(held) {
                     self.select(Some(held));
                 } else if !self.is_dragged && self.selected.is_none() {
                     let ray = self.ray(self.cursor);
@@ -764,7 +792,7 @@ impl App {
             Some((_, Drag::Paint)) => self.studio.release(),
             Some((_, Drag::VeinLimb)) => {
                 if self.is_dragged {
-                    let key = desk::command();
+                    let key = self.keymap.make();
                     self.say(format!("Hold {key} and drag to draw a vein here."));
                 } else {
                     let ray = self.ray(self.cursor);
@@ -828,14 +856,14 @@ impl App {
             Some((_, Drag::Box)) => self.select_box(),
             Some((_, Drag::Bare)) if self.tool == Tool::Web => {
                 if self.is_dragged {
-                    let key = desk::command();
+                    let key = self.keymap.make();
                     self.say(format!("Hold {key} to draw a line for a web here."));
                 } else {
                     self.pick_line_or_web();
                 }
             }
             Some((_, Drag::Bare)) if self.is_dragged => {
-                let key = desk::command();
+                let key = self.keymap.make();
                 self.say(match self.tool {
                     Tool::Grow => format!("Hold {key} and drag to pull a new limb out here."),
                     Tool::Plate if self.studio.draws_ribs() => {
@@ -871,7 +899,7 @@ impl App {
 
     /// How the Pieces tool puts what it holds here.
     fn how_to_add(&self) -> String {
-        let key = desk::command();
+        let key = self.keymap.make();
         match self.studio.feature() {
             Some(Feature::Eye) => format!("Hold {key} and click to open an eye here."),
             Some(Feature::Mouth) => {
@@ -896,7 +924,7 @@ impl App {
                 self.say("Held at its fullest. Drag a plate where it belongs, then press Play.");
             }
             Tied::NeedsKey => {
-                let key = desk::command();
+                let key = self.keymap.make();
                 self.say(format!(
                     "Hold {key} and drag to pull a new string from here."
                 ));

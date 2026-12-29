@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the program, makes a signed Mac app of it in target/ and shows that in Finder.
-# Run it again after an update. README.md tells how to sign it for other people's Macs:
+# Run it again after an update. docs/manual/mac-app.md tells how to sign it for other people's Macs:
 #
 #   SIGN_AS         the certificate's name, "Developer ID Application: ...". Without it, the
 #                   app is only sealed: fine on your own Mac, not trusted on others.
@@ -183,7 +183,7 @@ fi
 
 echo "Made $app, version $version ($build). Drag it into Applications to keep it."
 if [ "$sign_as" = - ]; then
-    echo "Nobody signed it, so other Macs will not trust it. README.md tells how to change that."
+    echo "Nobody signed it, so other Macs will not trust it. docs/manual/mac-app.md tells how to change that."
 fi
 # Only for a person: in a build process nobody wants a window to pop up.
 if [ -t 1 ]; then

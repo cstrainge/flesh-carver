@@ -1,39 +1,91 @@
-# Only on this branch: does the plugin engine link and run on every system, and how fast is it?
+# Runs on every push to main. To run the same before a push:
+#
+#   cargo fmt --all --check
+#   cargo clippy --workspace --all-targets -- -D warnings
+#   cargo test --release --workspace
 name: Checks
+
 on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
   workflow_dispatch:
+
 permissions:
   contents: read
+
+# While one push is being checked, only the newest of those after it waits. The others are part
+# of that one anyway.
+concurrency:
+  group: checks-${{ github.ref }}
+
 env:
-  CARGO_TERM_COLOR: never
+  CARGO_TERM_COLOR: always
+  # Newer ones bring new lints, which would fail code that nobody touched. So raise this by hand.
+  RUSTUP_TOOLCHAIN: "1.100.1"
+
 jobs:
-  plugins:
-    name: Plugins on ${{ matrix.system }}
+  lints:
+    name: Format and lints
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+      - run: cargo fmt --all --check
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-x11-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  # Most people start the app on these, and some of its code is only for them.
+  builds:
+    name: Builds on ${{ matrix.system }}
     strategy:
       fail-fast: false
       matrix:
         system: [macos-latest, windows-latest]
     runs-on: ${{ matrix.system }}
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal
-      - run: cargo +1.100.1 test --release --locked -p flesh-plugins -- --nocapture
-      - if: always()
-        run: cargo +1.100.1 build --release --locked -p flesh-carver
-      - if: always()
-        run: ls -l target/release/flesh-carver*
-      - if: always()
-        env:
-          FLESH_EXTENSIONS: examples/extensions
-        run: target/release/flesh-carver run spikes.grow models/clawed-arm.flesh --count 5 --out spiky.flesh
-      - if: always()
-        run: target/release/flesh-carver time-plugins models/clawed-arm.flesh
-      - if: always() && runner.os == 'macOS'
-        run: |
-          ./mac-app.sh || true
-          codesign -d --entitlements - "target/Flesh Carver.app"
-          FLESH_EXTENSIONS=examples/extensions "target/Flesh Carver.app/Contents/MacOS/flesh-carver" run spikes.grow models/clawed-arm.flesh --count 5
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked --workspace --all-targets
+
+  # A file from outside a crate's own folder is missing in its package, and only shows here.
+  packages:
+    name: Packages for crates.io
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-x11-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo publish --workspace --dry-run --locked
+
+  tests:
+    name: Tests, ${{ matrix.part.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - name: all but the viewport
+            args: --workspace --exclude flesh-viewport
+          - name: editing
+            args: "-p flesh-viewport --lib -- studio::"
+          - name: the rest of the viewport
+            args: "-p flesh-viewport -- --skip studio::"
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      # The shaders run on the processor there. Without this, compiling one takes minutes.
+      GALLIVM_PERF: nopt
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-x11-dev mesa-vulkan-drivers
+      - uses: Swatinem/rust-cache@v2
+      # The editing tests are far too slow without --release.
+      - run: cargo test --locked --release ${{ matrix.part.args }}
