@@ -977,6 +977,10 @@ impl Shell {
                 ),
             ));
         }
+        let with_rest = |what: &str| match desk.stays_behind {
+            Some(rest) => format!("{what} {rest}"),
+            None => what.to_owned(),
+        };
         if let Some(order) = desk.order {
             let sizes = [
                 (NORMAL, "4K, for most creatures"),
@@ -995,7 +999,7 @@ impl Shell {
             });
             return Some(self.asking(
                 order.title(),
-                TEXTURES,
+                with_rest(TEXTURES),
                 vec![sizes.into()],
                 [
                     ("Export", Action::Export(true)),
@@ -1034,8 +1038,10 @@ impl Shell {
             });
             return Some(self.asking(
                 "Print it in resin",
-                "One closed solid in the pose it is in now, this long on its longest side. \
-                 Supports are up to your slicer.",
+                with_rest(
+                    "One closed solid in the pose it is in now, this long on its longest side. \
+                     Supports are up to your slicer.",
+                ),
                 vec![sizes.into(), walls.into()],
                 [
                     ("Save .stl", Action::Print(true)),
@@ -1077,7 +1083,9 @@ impl Shell {
                 answers.map(|(text, color, action)| self.choice(text.into(), color, action, cx));
             return Some(ask(
                 group.title.clone(),
-                "One closed solid in the pose it is in now. Supports are up to your slicer.".into(),
+                with_rest(
+                    "One closed solid in the pose it is in now. Supports are up to your slicer.",
+                ),
                 div()
                     .flex()
                     .flex_col()
@@ -1095,7 +1103,7 @@ impl Shell {
     fn asking<T: IntoElement>(
         &self,
         title: &'static str,
-        more: &'static str,
+        more: String,
         rows: Vec<Vec<T>>,
         answers: [(&'static str, Action); 2],
         cx: &mut Context<Self>,
@@ -1115,7 +1123,7 @@ impl Shell {
             .gap_4()
             .children(rows)
             .child(answers);
-        ask(title.into(), more.into(), all)
+        ask(title.into(), more, all)
     }
 
     fn choice(

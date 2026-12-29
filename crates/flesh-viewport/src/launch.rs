@@ -314,6 +314,7 @@ fn start(
                     },
                     ..Default::default()
                 },
+                &|_| {},
             )?
             .told
         );
