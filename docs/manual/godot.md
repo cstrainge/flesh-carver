@@ -11,8 +11,9 @@ Without the window:
 flesh-carver export imp.flesh --send-to path/to/my-game
 ```
 
-Godot imports the creature, puts it on the floor of the open scene and turns it to face you. Its
-first move plays when the game runs. It has worked in Godot 4.8 and 4.3 on Linux.
+Godot imports the creature, puts it on the floor of the open scene and turns it to face you. If
+something already stands there, it goes beside it. Its first move plays when the game runs. It has
+worked in Godot 4.8 on Windows and Linux, with C# too, and in 4.3 on Linux.
 
 - The first time, this adds an add-on in `addons/flesh_carver` and turns it on in
   `project.godot`. If Godot is open, restart it once.
