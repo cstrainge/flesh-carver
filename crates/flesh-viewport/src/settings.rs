@@ -8,8 +8,8 @@ use flesh_creature::MaskLabel;
 use flesh_kernel::{Brush, Finish, Floor, Gash, Places, Pupil, Spread, Veins, Within};
 
 use crate::{
-    Anatomy, BoneDial, Brushes, Deed, Dial, Feature, HairWay, HideLook, HideZone, MaskBrush,
-    MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
+    Anatomy, BoneDial, Brushes, Deed, Dial, Feature, Growth, HairWay, HideLook, HideZone,
+    MaskBrush, MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
     app::Tunes,
     colors::Color,
     desk::{Action, Desk, command},
@@ -573,6 +573,21 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             }
         }
         Tool::Grow => {
+            let way = |growth, label: &str, more: &str| {
+                Press::new(label, more, Action::Growth(growth)).picked(desk.growth == growth)
+            };
+            list.push(Setting::Choice {
+                label: "A new limb",
+                options: vec![
+                    way(Growth::Pull, "Straight", "Pulls it out to the pointer."),
+                    way(
+                        Growth::Draw,
+                        "Drawn",
+                        "Grows it along the line you draw, for horns, tentacles and tails. \
+                         Scroll while you draw to make it thicker or thinner.",
+                    ),
+                ],
+            });
             if desk.thickness.is_none() {
                 list.push(hint("Click a joint to set how thick it is."));
             }

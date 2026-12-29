@@ -825,38 +825,46 @@ impl App {
         true
     }
 
+    /// The muscle under the cursor that Shift adds to what is selected.
+    fn muscle_to_add(&self) -> Option<Arc<str>> {
+        let is_clear = matches!(self.tool, Tool::Select | Tool::Muscle)
+            && (self.tool == Tool::Muscle || self.plate_under_cursor().is_none())
+            && self.marker_under_cursor().is_none();
+        let ray = self.ray(self.cursor);
+        is_clear
+            .then(|| self.studio.strap_under(self.camera.eye(), ray))
+            .flatten()
+    }
+
+    /// Any other part under the cursor that Shift adds to what is selected.
+    fn part_to_add(&self) -> Option<Part> {
+        let (at, reach) = self.touch().filter(|_| self.tool == Tool::Select)?;
+        let part = self.studio.part_at(&self.camera, at, Some(reach));
+        part.or_else(|| self.studio.whole_limb_at(&self.camera, at))
+    }
+
+    /// Whether a press with Shift adds to what is selected instead of sliding the view.
+    pub(super) fn can_add_part(&self) -> bool {
+        self.muscle_to_add().is_some() || self.part_to_add().is_some()
+    }
+
     /// Adds what is under the cursor to what is selected, or takes it out. Returns false
     /// if nothing is there, or with another tool in hand.
     pub(super) fn add_part(&mut self) -> bool {
-        if matches!(self.tool, Tool::Select | Tool::Muscle)
-            && (self.tool == Tool::Muscle || self.plate_under_cursor().is_none())
-            && self.marker_under_cursor().is_none()
-        {
-            let ray = self.ray(self.cursor);
-            if let Some(name) = self.studio.strap_under(self.camera.eye(), ray) {
-                self.stop_playing();
-                let last = self.part_alone();
-                if self.tool == Tool::Select && (last.is_some() || !self.studio.group().is_empty())
-                {
-                    let alone = self.studio.toggle_muscles_too(&name, last);
-                    self.settle_group(alone);
-                    return true;
-                }
-                self.select(None);
-                self.studio.toggle_muscles(&name);
-                self.changed = true;
+        if let Some(name) = self.muscle_to_add() {
+            self.stop_playing();
+            let last = self.part_alone();
+            if self.tool == Tool::Select && (last.is_some() || !self.studio.group().is_empty()) {
+                let alone = self.studio.toggle_muscles_too(&name, last);
+                self.settle_group(alone);
                 return true;
             }
+            self.select(None);
+            self.studio.toggle_muscles(&name);
+            self.changed = true;
+            return true;
         }
-        if self.tool != Tool::Select {
-            return false;
-        }
-        let Some((at, reach)) = self.touch() else {
-            return false;
-        };
-        let marked = Some(reach);
-        let part = self.studio.part_at(&self.camera, at, marked);
-        let Some(part) = part.or_else(|| self.studio.whole_limb_at(&self.camera, at)) else {
+        let Some(part) = self.part_to_add() else {
             return false;
         };
         self.stop_playing();
