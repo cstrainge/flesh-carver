@@ -223,6 +223,26 @@ pub fn bench(
     })
 }
 
+/// Goes closer until nearly all of the image is creature.
+pub(crate) fn fill(studio: &Studio, camera: &mut OrbitCamera) {
+    let hit = |camera: &OrbitCamera, x: f32, y: f32| {
+        studio.flesh().raycast(camera.eye(), camera.ray(x, y))
+    };
+    let Some(at) = skin_near_middle(studio, camera).and_then(|[x, y]| hit(camera, x, y)) else {
+        return;
+    };
+    camera.target = at;
+    for _ in 0..16 {
+        let spots = (-4..=4).flat_map(|y| (-4..=4).map(move |x| [x, y].map(|n| n as f32 / 9.0)));
+        // Images are wider than high.
+        let empty = spots.filter(|[x, y]| hit(camera, 1.6 * x, *y).is_none());
+        if empty.count() <= 8 {
+            break;
+        }
+        camera.zoom(0.2);
+    }
+}
+
 /// Where in the image there is skin, as close to the middle as can be.
 fn skin_near_middle(studio: &Studio, camera: &OrbitCamera) -> Option<[f32; 2]> {
     let mut spots: Vec<[f32; 2]> = (-10..=10)

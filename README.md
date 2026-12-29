@@ -580,7 +580,8 @@ cargo run --release -- creature.flesh --bench
 ```
 
 Its last column is how far the image is behind your hand. `--knees 45` instead of a creature
-times something with 45 legs, each with a muscle and a kneecap.
+times something with 45 legs, each with a muscle and a kneecap. `--close` goes so close that the
+creature fills the image, which is where drawing takes longest.
 
 Two of its rows hang hair on the creature, to see what that costs. `--trial-hair 100000`
 shows the same hair in an image.
