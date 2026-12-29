@@ -28,7 +28,7 @@ const REST: Duration = Duration::from_millis(60);
 const SPELL: Duration = Duration::from_millis(10);
 
 /// How often to look whether hair can be drawn.
-const HAIR_CHECK: Duration = Duration::from_millis(100);
+const MORE_CHECK: Duration = Duration::from_millis(100);
 
 pub struct Screen {
     pub window: Arc<Window>,
@@ -219,10 +219,10 @@ impl Screen {
         self.scene.shown = None;
     }
 
-    /// Whether hair can be drawn now that could not before, once the creature is loaded again.
-    pub fn has_hair_come(&self) -> bool {
+    /// Whether more can be drawn now than before, once the creature is loaded again.
+    pub fn has_more_come(&self) -> bool {
         let creature = self.creature.as_ref();
-        creature.is_some_and(Renderer::has_hair_come)
+        creature.is_some_and(Renderer::has_more_come)
     }
 
     /// Lets the panels know what happened.
@@ -302,8 +302,8 @@ impl Screen {
             if frame.tool == Tool::Hair {
                 creature.expect_hair(gpu);
             }
-            if creature.waits_for_hair() {
-                let soon = Instant::now() + HAIR_CHECK;
+            if creature.waits_for_more() {
+                let soon = Instant::now() + MORE_CHECK;
                 again = Some(again.map_or(soon, |again| again.min(soon)));
             }
         }

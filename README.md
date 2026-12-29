@@ -218,7 +218,14 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
   big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
   waterbed. It hangs, ripples and slides over the bones while you pose or play.
+  *Squish* is how much it gives way where it meets the ground: feet go flat and spread, and
+  the bone stops it. Drag a foot down onto the ground with *Pose* to see it.
   *Skin* pulls the skin tight until bones and muscles stop it, for something gaunt.
+  *Guts* puts soft insides in, for a belly, a throat or a hump: click the creature, drag
+  them where they belong and set how full they are. Empty ones let tight skin cave in.
+  *Paint on* puts fat only where you brush it: *Firm* padding, *Soft* rolls, *Hanging* flesh,
+  *Lumpy* or *Full of air*. Hold Alt to wipe. Set how thick and loose each one is, how far it
+  hangs and how lumpy it gets, and use as many kinds on one creature as you like.
 - **Skin** dresses the creature. Pick *Pebbles*, *Tiles*, *Shingles*, *Studs*, *Cobbles* or
   *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
   a limb first to dress only that one. The back, the sides and the belly can each look
@@ -686,6 +693,8 @@ made to be dropped into the Content Browser with nothing to set:
 - Materials, textures and moves start with the creature's name. Two creatures in one folder do
   not take each other's.
 - The clip that bends every joint is left out, and only your own moves come along.
+- If the flesh jiggles, soft parts get bones of their own, with names that end in `_jiggle`.
+  Your moves shift them as the flesh wobbles on the timeline. All other exports have them too.
 
 Color and normals are hooked up in the file. Roughness and light through the skin are not,
 because an `.fbx` has no place for them that Unreal reads: put `skin_orm` and `skin_subsurface`

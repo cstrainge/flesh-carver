@@ -32,6 +32,7 @@ mod heads;
 mod hides;
 mod points;
 mod row;
+mod sacs;
 mod slide;
 mod sliders;
 mod webs;
@@ -1208,6 +1209,12 @@ impl Document {
         self.set_flesh("tight", tight, Armature::tight)
     }
 
+    /// Makes its flesh give way more or less where it meets the floor, from 0 to 1. Works like
+    /// [`set_fat`](Self::set_fat).
+    pub fn set_squish(&mut self, squish: f32) -> bool {
+        self.set_flesh("squish", squish, Armature::squish)
+    }
+
     fn set_flesh(&mut self, property: &str, to: f32, read: impl Fn(&Armature) -> f32) -> bool {
         let value = Num::from((f64::from(to) * 1e3).round() / 1e3).to_string();
         let written = self.set_lines("layer", "fat", Some(vec![(property, value)]));
@@ -1957,6 +1964,7 @@ impl Document {
             for (property, usual) in [
                 ("soft", "0"),
                 ("taut", "0"),
+                ("deep", "0"),
                 ("wide", "[1, 1]"),
                 ("bends", "[]"),
                 ("blocks", "1"),
@@ -2002,6 +2010,9 @@ impl Document {
         }
         if strap.taut > 0.0 {
             lines.push(("taut", to_nearest(strap.taut, 1e2)));
+        }
+        if strap.deep > 0.0 {
+            lines.push(("deep", to_nearest(strap.deep, 1e2)));
         }
         if !strap.bends.is_empty() {
             let bend = |bend: &Bend| {
@@ -2201,6 +2212,11 @@ impl Document {
         for eye in before.eyes() {
             if after.eyes().iter().all(|left| left.name != eye.name) {
                 edits.extend(block("eye", &eye.name).map(Edit::remove));
+            }
+        }
+        for sac in before.sacs() {
+            if after.sacs().iter().all(|left| left.name != sac.name) {
+                edits.extend(block("sac", &sac.name).map(Edit::remove));
             }
         }
         for tug in before.tugs() {

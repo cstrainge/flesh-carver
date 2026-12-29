@@ -217,8 +217,8 @@ fn new_name(index: usize) -> Arc<str> {
 /// How softly new ones go over into the body.
 const SOFT: f32 = 0.6;
 
-/// The dials that go in whole steps: how many blocks a muscle is cut into, and on which
-/// layer it is.
+/// The last dials: how many blocks a muscle is cut into, and on which layer it is. They go in
+/// whole steps.
 pub(super) fn step_dials(strap: &Strap) -> [Dial; 2] {
     let dial = |label: &str, value: usize, most: usize| Dial {
         label: label.to_owned(),
@@ -238,11 +238,12 @@ pub(super) fn tuned(strap: &Strap, index: usize, factor: f32, value: f32) -> Str
     match index {
         0 => return thickened(&strap, factor),
         1 => strap.flat = value.clamp(0.0, 1.0),
-        2 => strap.tone = value.clamp(0.0, 1.0),
-        3 => strap.soft = value.clamp(0.0, 1.0),
-        4 => strap.taut = value.clamp(0.0, 1.0),
-        5 => return bulging_at(&strap, value),
-        6 => strap.blocks = step(Strap::BLOCKS),
+        2 => strap.deep = value.clamp(0.0, 1.0),
+        3 => strap.tone = value.clamp(0.0, 1.0),
+        4 => strap.soft = value.clamp(0.0, 1.0),
+        5 => strap.taut = value.clamp(0.0, 1.0),
+        6 => return bulging_at(&strap, value),
+        7 => strap.blocks = step(Strap::BLOCKS),
         _ => strap.layer = step(Strap::LAYERS),
     }
     strap
@@ -442,16 +443,18 @@ impl Studio {
     }
 
     /// Halfway along the muscle in the middle of some. It is on that muscle, and not inside
-    /// of the body between them, where the closest skin can be anywhere.
+    /// of the body between them, where the closest skin can be anywhere. Over one that is sunk
+    /// it is on the skin, or it would lag behind the hand on a round limb.
     fn middle_of(&self, straps: &[Strap]) -> Option<Vec3> {
         let halves = straps.iter().filter_map(|strap| {
             let line = self.strap_line(&strap.name);
             let spans = line.windows(2).map(|ends| ends[0].distance(ends[1]));
             let mut left = 0.5 * spans.sum::<f32>();
-            for ends in line.windows(2) {
+            for (i, ends) in line.windows(2).enumerate() {
                 let long = ends[0].distance(ends[1]);
                 if left <= long {
-                    return Some(ends[0].lerp(ends[1], left / long.max(1e-9)));
+                    let half = ends[0].lerp(ends[1], left / long.max(1e-9));
+                    return Some(half + self.over_sunk(strap, i));
                 }
                 left -= long;
             }
@@ -463,6 +466,16 @@ impl Studio {
         halves
             .into_iter()
             .min_by(|a, b| away(a).total_cmp(&away(b)))
+    }
+
+    /// From a piece of a muscle to where it would be if it were not sunk.
+    fn over_sunk(&self, strap: &Strap, piece: usize) -> Vec3 {
+        let name = format!("{}/strap/{piece}", strap.name);
+        let part = self.flesh().part(&name).filter(|_| strap.deep > 0.0);
+        part.map_or(Vec3::ZERO, |part| {
+            let [_, _, out] = part.posed.frame();
+            out * strap.sunk(strap.profile(0.5))
+        })
     }
 
     /// Where several selected muscles start and where they end, on the image. One that is
@@ -928,6 +941,7 @@ impl Studio {
         let mut dials = vec![
             dial("Size", biggest(&straps), [0.001, most]),
             dial("Flat", mean(|strap| strap.flat), [0.0, 1.0]),
+            dial("Depth", mean(|strap| strap.deep), [0.0, 1.0]),
             dial("Tone", mean(|strap| strap.tone), [0.0, 1.0]),
             dial("Soft", mean(|strap| strap.soft), [0.0, 1.0]),
             dial("Tendon", mean(|strap| strap.taut), [0.0, 1.0]),
@@ -1374,6 +1388,7 @@ impl Recipe {
                 tone: 0.5,
                 soft: SOFT,
                 taut: 0.0,
+                deep: 0.0,
                 bends: Vec::new(),
                 wide: [1.0; 2],
                 blocks: 1,

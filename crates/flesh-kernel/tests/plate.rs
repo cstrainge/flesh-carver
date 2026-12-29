@@ -1,7 +1,9 @@
 //! Plates go under the skin and come out through it, and both sides carry scars.
 
+use std::sync::Arc;
+
 use flesh_kernel::{
-    Armature, Bone, Detail, Field, Joint, JointId, Plate, Pose, Quat, Scar, ScarRelief, Vec3,
+    Armature, Bone, Detail, Field, Joint, JointId, Plate, Pose, Quat, Scar, ScarRelief, Skin, Vec3,
 };
 
 /// Two 30 cm bones in a line.
@@ -455,4 +457,31 @@ fn only_a_plate_over_a_joint_can_ride() {
     assert!(can_ride(-0.02) && can_ride(0.02));
     // In the middle of a bone, and at the end of the arm.
     assert!(!can_ride(-0.15) && !can_ride(0.28));
+}
+
+#[test]
+fn a_plate_rides_on_flesh_that_wobbles() {
+    let (arm, _) = plated(0.0);
+    let mut skin = Skin::new(&arm, 1.0).unwrap();
+    skin.advance(&arm.compile().unwrap(), 1.0 / 60.0);
+    let mut pose = Pose::default();
+    pose.shift(Vec3::Y * 0.04);
+    let mut flesh = arm.compile_posed(&pose).unwrap();
+    let still = flesh.plates()[0].clone();
+    // How far the skin that the bones have there is from the plate's middle.
+    for _ in 0..3 {
+        skin.advance(&flesh, 1.0 / 60.0);
+    }
+    let drift = Arc::new(skin.drift().expect("it wobbles"));
+    flesh.set_drift(Some(drift.clone()));
+    let there = &flesh.plates()[0];
+    let gone = there.origin - still.origin;
+    assert!(gone.length() > 0.003, "{gone}");
+    assert!((there.origin - drift.carried(still.origin)).length() < 1e-5);
+    assert!((there.center - still.center - gone).length() < 1e-5);
+    // Again is no further, and without the wobble it is back.
+    flesh.set_drift(Some(drift));
+    assert!((flesh.plates()[0].origin - still.origin - gone).length() < 1e-5);
+    flesh.set_drift(None);
+    assert!((flesh.plates()[0].origin - still.origin).length() < 1e-6);
 }

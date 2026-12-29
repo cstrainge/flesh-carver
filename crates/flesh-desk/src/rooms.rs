@@ -85,8 +85,19 @@ impl Rooms {
         ]
     }
 
-    /// How high the timeline wants to be.
-    pub const TIMELINE: f32 = 90.0;
+    /// How high the timeline wants to be: its buttons take two rows where one is too short.
+    pub fn timeline(&self) -> f32 {
+        if self.has_long_timeline() {
+            90.0
+        } else {
+            126.0
+        }
+    }
+
+    /// Whether all buttons of the timeline fit next to each other.
+    pub fn has_long_timeline(&self) -> bool {
+        self.view()[2] >= 640.0
+    }
 
     pub fn time(&self) -> Option<[f32; 4]> {
         let [left, top, width, height] = self.view();
@@ -224,13 +235,13 @@ mod tests {
                 }
                 assert!(rooms.ball().is_some(), "{rooms:?}");
                 assert_eq!(rooms.time(), None);
-                rooms.time = Rooms::TIMELINE;
+                rooms.time = rooms.timeline();
                 let [x, y, w, h] = rooms.time().unwrap();
                 assert_eq!([x, w], [left, wide]);
                 assert_eq!(y + h + rooms.bottom, height);
                 let [.., creature] = rooms.view();
-                assert!(rooms.stack()[3] >= 9.0 * 15.0, "{rooms:?}");
-                assert!(creature > 250.0 && y >= top + creature, "{rooms:?}");
+                assert!(rooms.stack()[3] >= 9.0 * 12.0, "{rooms:?}");
+                assert!(creature >= 220.0 && y >= top + creature, "{rooms:?}");
             }
         }
     }

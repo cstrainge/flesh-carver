@@ -147,6 +147,29 @@ impl App {
         }
     }
 
+    pub(super) fn tune_sac(&mut self, tune: impl FnOnce(&mut Sac)) {
+        self.stop_playing();
+        let Some(mut sac) = self.studio.picked_sac().cloned() else {
+            return;
+        };
+        tune(&mut sac);
+        if !self.studio.set_sac(sac) {
+            self.say("Something else in the creature's file sets this.");
+        }
+        self.tuning = Some(Tuning::Joint);
+    }
+
+    pub(super) fn pull_sac(&mut self) {
+        if !self.is_dragged {
+            return;
+        }
+        let ray = self.ray(self.cursor);
+        if !self.studio.sac_drag(self.camera.eye(), ray) {
+            self.say("Something else in the creature's file sets where this is.");
+        }
+        self.changed = true;
+    }
+
     pub(super) fn pull_fat(&mut self) {
         if !self.is_dragged {
             return;
@@ -283,6 +306,7 @@ impl App {
             | Drag::Strap
             | Drag::Muscles
             | Drag::Fat
+            | Drag::Sac
             | Drag::VeinLimb
             | Drag::Shape
             | Drag::Fan
@@ -606,6 +630,11 @@ impl App {
                     self.select(self.studio.handle_under(self.camera.eye(), ray, false));
                 }
                 self.studio.drop_joint()
+            }
+            Some((_, Drag::Sac)) => {
+                self.pull_sac();
+                self.studio.sac_release();
+                self.changed = true;
             }
             Some((_, Drag::Fat)) => {
                 self.pull_fat();
