@@ -432,6 +432,7 @@ pub struct Studio {
     group: Vec<Part>,
     /// The limbs that show while the rest is hidden, and what that looks like.
     isolated: Option<isolate::Isolated>,
+    hidden: isolate::HiddenGroups,
     seen: OnceCell<Option<Field>>,
     /// The creature without what is on hidden edit layers, if anything is.
     shown: Option<Field>,
@@ -573,6 +574,7 @@ impl Studio {
             pulls_row: false,
             group: Vec::new(),
             isolated: None,
+            hidden: isolate::HiddenGroups::default(),
             seen: OnceCell::new(),
             shown: None,
             sketch: None,

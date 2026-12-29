@@ -483,6 +483,7 @@ impl App {
                 .flatten(),
             all_segments: (self.tool == Tool::Sculpt && self.studio.has_segments())
                 .then(|| self.studio.sculpts_all_segments()),
+            hidden_groups: self.studio.hidden_groups().to_vec(),
             export_groups: match self.tool {
                 Tool::Select => self.studio.export_groups(),
                 _ => Vec::new(),
