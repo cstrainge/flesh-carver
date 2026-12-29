@@ -10,7 +10,7 @@ use flesh_kernel::{FatKind, Finish, Floor, Pupil, Sac, Vec3, Veins, Within};
 use flesh_mesh::Print;
 
 use crate::{
-    Anatomy, Axis, BoneDial, Brushes, Dial, Face, Feature, Grip, Growth, HairWay, HideLook,
+    Anatomy, Axis, BoneDial, Brushes, Dial, Drawn, Face, Feature, Grip, Growth, HairWay, HideLook,
     HideZone, Kind, Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool,
     TurnGrip, app::Tunes, colors::Color, export::Parcel, hand::CursorIcon, prefabs::Prefab,
 };
@@ -324,6 +324,7 @@ pub struct Desk<'a> {
     pub pull: Pull,
     /// What a drag that makes a limb does.
     pub growth: Growth,
+    pub drawn_limb: Drawn,
     /// Whether the selected joint is pinned, if there is one.
     pub is_pinned: Option<bool>,
     pub is_broken: bool,
@@ -625,6 +626,7 @@ pub enum Action {
     Pull(Pull),
     /// What the next new limb with Grow follows.
     Growth(Growth),
+    Drawn(Drawn),
     /// Pins the selected joint where it is, or lets it go.
     Pin(bool),
     /// Lets all pins go.

@@ -160,7 +160,9 @@ and only that. *Hide settings* at the top folds it away, and *Settings* brings i
   from the end of a limb to add to it. Press `Space` on the way to leave a joint there and
   keep pulling. Without the key, a drag moves the joint it starts on. Pick *Drawn* and the
   limb grows along the line you draw: a curled horn, a tentacle, a vine. Zigzag across a leg
-  and it winds around it. Scroll on the way for a thicker or thinner one.
+  and it winds around it. Scroll on the way for a thicker or thinner one. *Strands* twists
+  several into a rope, *Coil* winds it like a spring, and *Tip* is how pointed it ends.
+  Long ones wind more loosely.
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Hold `Ctrl` (`Cmd` on a
   Mac) for that, and for a new eye or mouth. Without it, a drag only changes what is there.
   Pieces are ordinary
