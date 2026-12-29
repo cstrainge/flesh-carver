@@ -316,7 +316,7 @@ pub enum Saved<'a> {
 }
 
 /// What the artist asked for.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     /// Whether to change old strokes instead of making new ones.
     PickStrokes(bool),
@@ -499,7 +499,7 @@ pub enum Action {
 }
 
 /// What the ball asks for. A drag tells how far it went in all.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Spin {
     Start(Axis, f32),
     By([f32; 2]),

@@ -115,7 +115,7 @@ pub struct Shoot<'a> {
 }
 
 /// What a new creature starts as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Clay {
     /// A round ball.
     Ball,

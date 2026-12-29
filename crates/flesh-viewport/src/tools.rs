@@ -3,7 +3,7 @@
 /// One tool is picked at a time, and a drag on the creature always does what that
 /// tool says. To add a tool, add it here with its [`Card`] and say in the
 /// window's `App::press` what a drag with it does. The bar draws itself.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tool {
     /// Picks parts, and moves, turns, sizes and reshapes them.
     Select,

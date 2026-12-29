@@ -1972,6 +1972,7 @@ version = "0.0.0"
 dependencies = [
  "flesh-kernel",
  "flesh-syntax",
+ "serde",
 ]
 
 [[package]]
@@ -2003,6 +2004,7 @@ version = "0.0.0"
 dependencies = [
  "glam",
  "rayon",
+ "serde",
 ]
 
 [[package]]
@@ -2014,16 +2016,21 @@ dependencies = [
  "flesh-kernel",
  "glam",
  "rayon",
+ "serde",
 ]
 
 [[package]]
 name = "flesh-syntax"
 version = "0.0.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "flesh-viewport"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "bytemuck",
  "flate2",
  "flesh-creature",
@@ -2036,6 +2043,7 @@ dependencies = [
  "rayon",
  "rfd",
  "serde",
+ "serde_json",
  "wgpu 30.0.2",
 ]
 
@@ -2395,6 +2403,9 @@ name = "glam"
 version = "0.34.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b93da4f759d49f7398a60c73c09a2a417115ca8056950037a3a7a8fa236ae73c"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "glifo"

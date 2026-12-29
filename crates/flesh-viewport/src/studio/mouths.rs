@@ -8,7 +8,7 @@ use super::{Studio, faces::Pull};
 use crate::{Dial, OrbitCamera};
 
 /// What a click on a head with the Pieces tool puts there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Feature {
     Eye,
     Mouth,

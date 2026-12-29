@@ -114,7 +114,7 @@ impl Studio {
 }
 
 /// Shapes to start from. They leave the size and the colors alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HideLook {
     Pebbles,
     Tiles,
@@ -182,7 +182,7 @@ impl HideLook {
 }
 
 /// Which part of the skin the dials and colors are for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HideZone {
     #[default]
     All,
