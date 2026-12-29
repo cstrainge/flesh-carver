@@ -27,6 +27,8 @@ pub mod find;
 pub mod godot;
 mod ground;
 mod hair;
+mod hair_picture;
+pub mod hair_strips;
 pub mod hand;
 pub mod help;
 mod hide;
