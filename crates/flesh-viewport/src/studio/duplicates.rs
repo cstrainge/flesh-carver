@@ -199,7 +199,9 @@ fn copies_of(
     let Ok(flesh) = body.compile_posed(&Pose::default()) else {
         return Vec::new();
     };
+    let bones = body.compile_bones(&Pose::default(), &flesh);
     let clay = Clay::new(flesh.clone());
+    let body_of = |scar: &Scar| if scar.is_in_bone() { &bones } else { &flesh };
     let joint = |limb: &String| body.find(&format!("{limb}.0"));
     let alikes = works.iter().map(|work| {
         let new = work.copies.iter().map(|(both, _)| both);
@@ -210,7 +212,7 @@ fn copies_of(
     });
     let alikes: Vec<_> = alikes.collect();
     let had = strokes.iter().flatten();
-    let had: Vec<_> = had.map(|scar| (scar, scar.places(&flesh))).collect();
+    let had: Vec<_> = had.map(|scar| (scar, scar.places(body_of(scar)))).collect();
     let is_layered = |old: &Scar| {
         old.slider()
             .is_some_and(|s| layers.iter().any(|l| **l == **s))
@@ -222,12 +224,13 @@ fn copies_of(
             _ => false,
         };
         copy.brush() == old.brush()
+            && copy.is_in_bone() == old.is_in_bone()
             && copy.mask() == old.mask()
             && (copy.slider() == old.slider() || copy.slider().is_none() && is_layered(old))
             && copy.hair().is_some() == old.hair().is_some()
             && (copy.width() - old.width()).abs() < near
             && {
-                let own = copy.places(&flesh);
+                let own = copy.places(body_of(copy));
                 let middle = |all: &[Option<Vec3>]| all.len() / 2;
                 is_near([own.first(), at.first()])
                     && is_near([own.last(), at.last()])
@@ -238,6 +241,9 @@ fn copies_of(
     for stroke in strokes {
         for (work, alike) in works.iter().zip(&alikes) {
             let on_limb = |scar: &Scar| {
+                if scar.is_in_bone() {
+                    return None;
+                }
                 let holder = &scar.points().first()?.first()?.bone;
                 let alike = alike.as_ref()?;
                 if flesh.plate(holder).is_some() || !alike.has(holder) {
@@ -248,7 +254,7 @@ fn copies_of(
                 Some(clay.measured(echo.scar()?))
             };
             let copy = stroke.iter().filter_map(|scar| {
-                let copy = on_limb(scar).or_else(|| work.carry(scar, &flesh))?;
+                let copy = on_limb(scar).or_else(|| work.carry(scar, body_of(scar)))?;
                 copy.is_visible().then_some(copy)
             });
             // What came along the last time is there already.
@@ -265,7 +271,7 @@ fn copies_of(
 #[cfg(test)]
 mod tests {
     use flesh_creature::EditLayer;
-    use flesh_kernel::{Brush, Coords};
+    use flesh_kernel::{Anchor, Brush, Coords};
 
     use super::*;
     use crate::shelf::Creature;
@@ -302,6 +308,49 @@ mod tests {
         let [out, on] = [4.0 * a, -a].map(place);
         let hit = studio.flesh().raycast(out, (on - out).normalize());
         hit.expect("it is thick").distance(place(0.0)) / (0.5 * (a + b))
+    }
+
+    #[test]
+    fn sculpted_bones_go_to_the_other_fingers_too() {
+        let mut studio = Creature::demo().studio;
+        let [index, middle] =
+            ["index.0", "middle.0"].map(|name| studio.armature.find(name).unwrap());
+        let flesh = studio.armature.compile().unwrap();
+        let on = |studio: &Studio, bone: &str| {
+            let bones = studio.armature.compile_bones(&Pose::default(), &flesh);
+            bones.part(bone).expect("it is there").rest.clone()
+        };
+        let own = on(&studio, "index.2");
+        let mut scar = Scar::sculpting(Brush::Clay, own.radii()[0], 0.8).put_in_bone(true);
+        for t in [0.4, 0.5, 0.6] {
+            let coords = Coords {
+                t,
+                direction: Vec3::Z,
+                height: 0.0,
+            };
+            let anchor = Anchor {
+                bone: "index.2".into(),
+                coords,
+                weight: 1.0,
+            };
+            scar.extend(vec![anchor]);
+        }
+        studio.strokes.push(vec![scar.clone()]);
+        assert_eq!(studio.duplicate(index, &[middle]), Some(1));
+        let on_bones = |studio: &Studio| -> Vec<Scar> {
+            let all = studio.strokes.iter().flatten();
+            all.filter(|scar| scar.is_in_bone()).cloned().collect()
+        };
+        let both = on_bones(&studio);
+        assert_eq!(both.len(), 2);
+        let copy = &both[1];
+        assert_eq!(&*copy.points()[1][0].bone, "middle.2");
+        let there = on(&studio, "middle.2");
+        let ratio = (there.radii()[0] + there.radii()[1]) / (own.radii()[0] + own.radii()[1]);
+        assert!((copy.width() / scar.width() / ratio - 1.0).abs() < 1e-3);
+        // Doing it again adds nothing.
+        studio.duplicate(index, &[middle]);
+        assert_eq!(on_bones(&studio).len(), 2);
     }
 
     #[test]

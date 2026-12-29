@@ -289,6 +289,8 @@ pub struct Field {
     shells: Vec<Option<Arc<Clay>>>,
     /// Whether to show that as it was before the stroke in hand.
     is_looking_back: bool,
+    /// Whether these are the bones inside of a creature.
+    is_bones: bool,
     hide: Option<PosedPelt>,
     joint_detail: Option<Arc<dyn Detail>>,
     shortcuts: Option<Arc<Shortcuts>>,
@@ -337,6 +339,7 @@ impl Field {
             drift: None,
             shells: Vec::new(),
             is_looking_back: false,
+            is_bones: false,
             hide: None,
             joint_detail: None,
             shortcuts: None,
@@ -347,6 +350,16 @@ impl Field {
         };
         field.measure();
         field
+    }
+
+    /// Whether these are the bones inside of a creature, and not its flesh. See
+    /// [`Armature::compile_bones`](crate::Armature::compile_bones).
+    pub fn is_bones(&self) -> bool {
+        self.is_bones
+    }
+
+    pub(crate) fn set_is_bones(&mut self) {
+        self.is_bones = true;
     }
 
     /// Replaces the places where bones squeeze flesh against the one before them, in
@@ -369,14 +382,15 @@ impl Field {
         self.skeleton = skeleton;
     }
 
-    /// The bones inside of it at rest, if anyone needed them.
+    /// The bones inside of it at rest.
     pub(crate) fn skeleton(&self) -> Option<&Skeleton> {
         self.skeleton.as_deref()
     }
 
-    /// How tight the skin is over what is inside, unless it stays as it was shaped.
-    pub(crate) fn tight(&self) -> Option<Tight> {
-        Tight::new(self.tight, self)
+    /// How tight the skin is over what is inside, unless it stays as it was shaped. The
+    /// [strokes](Scar::is_in_bone) on the bones make a difference to that.
+    pub(crate) fn tight(&self, strokes: &[Vec<crate::Scar>]) -> Option<Tight> {
+        Tight::new(self.tight, self, strokes)
     }
 
     /// Where the skin creases as joints bend it. They only show with [clay](Clay) that
@@ -648,6 +662,7 @@ impl Field {
         }
         let mut field = Self::new(kept.iter().map(|i| self.parts[*i].clone()).collect());
         field.folds = kept.iter().map(|i| self.folds[*i]).collect();
+        field.is_bones = self.is_bones;
         if let Some(anatomy) = anatomy {
             field.layout = Layout::new(
                 Anatomy {

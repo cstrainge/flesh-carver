@@ -35,8 +35,19 @@ const ITS_OWN: [&str; 9] = [
     "material",
 ];
 /// Lists with a number for each point of the limb.
-const FOR_POINTS: [&str; 10] = [
-    "aspect", "pinch", "flatten", "tone", "crease", "wring", "loose", "fat", "solid", "softness",
+const FOR_POINTS: [&str; 12] = [
+    "core",
+    "core_aspect",
+    "aspect",
+    "pinch",
+    "flatten",
+    "tone",
+    "crease",
+    "wring",
+    "loose",
+    "fat",
+    "solid",
+    "softness",
 ];
 
 /// What one limb gets from another.
@@ -65,13 +76,30 @@ pub struct NewPart {
 impl Work {
     /// What was carved into a copied part, such as a plate or a claw, on the copy. `flesh` is
     /// the body with the copy, at rest. `None` if it was not on a part that was copied.
+    ///
+    /// For a stroke on the bones inside, `flesh` is those bones, and it goes to the limbs too.
     pub fn carry(&self, scar: &Scar, flesh: &Field) -> Option<Scar> {
         let holder = &scar.points().first()?.first()?.bone;
-        let part = place_in(holder).0;
-        let (_, size) = self.copies.iter().find(|([own, _], _)| own == part)?;
-        let names = self.copies.iter().map(|(both, _)| both);
+        let part = &holder[..holder.find(['.', '/']).unwrap_or(holder.len())];
+        let copies = self.copies.iter().map(|(both, _)| both);
+        let mut size = self.copies.iter().find(|([own, _], _)| own == part);
+        let own_size;
+        let limbs = self.limbs.iter().filter(|_| scar.is_in_bone());
+        if let Some(both) = limbs.clone().find(|[own, _]| own == part) {
+            let there = format!("{}{}", both[1], &holder[part.len()..]);
+            let thick = |bone: &str| Some(flesh.part(bone)?.rest.radii().iter().sum::<f32>());
+            own_size = (both.clone(), thick(&there)? / thick(holder)?.max(1e-6));
+            size = Some(&own_size);
+        }
+        let names = copies.chain(limbs);
         let names = names.map(|[own, there]| (own.clone(), there.clone()));
-        let scar = carried(scar, &names.collect(), *size, flesh)?;
+        let scar = carried(scar, &names.collect(), size?.1, flesh)?;
+        // The other limb may have fewer bones.
+        let is_there = |bone: &str| flesh.part(bone).is_some() || flesh.plate(bone).is_some();
+        let mut anchors = scar.points().iter().flatten();
+        if scar.is_in_bone() && !anchors.all(|anchor| is_there(&anchor.bone)) {
+            return None;
+        }
         if !self.is_flipped {
             return Some(scar);
         }

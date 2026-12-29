@@ -12,7 +12,7 @@ use flesh_creature::MaskLabel;
 use flesh_kernel::{Field, Grain, Hide, Mask, Pelt, Scar, Vec3};
 
 use super::{Body, Change, Studio};
-use crate::{Dial, OrbitCamera};
+use crate::{Anatomy, Dial, OrbitCamera};
 
 /// The pelt that the creature wears, and the next one. Laying one can take seconds, so
 /// that goes on beside everything else, and until it is done the old one stays on.
@@ -82,6 +82,10 @@ impl Studio {
     /// of date.
     pub(super) fn wear_hide(&mut self) {
         self.seen.take();
+        if self.depth < Anatomy::Skin {
+            self.flesh.set_hide(None);
+            return;
+        }
         let hides = self.armature.hides();
         if hides.is_empty() {
             self.wardrobe = Wardrobe::default();

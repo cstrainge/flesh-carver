@@ -3,6 +3,7 @@
 //! [`App`](app::App) does what the artist asks for, [`desk`] says what there is to show, and
 //! [`Renderer`] draws the creature. The crate `flesh-carver` puts a window around them.
 
+mod anatomy;
 pub mod app;
 pub mod ball;
 mod bench;
@@ -51,6 +52,7 @@ mod tools;
 pub mod trip;
 pub mod watch;
 
+pub use anatomy::Anatomy;
 pub use bench::{Report, bench};
 pub use camera::OrbitCamera;
 pub use change::Change;
@@ -72,8 +74,8 @@ pub use renderer::{
 pub use small::Small;
 pub use snapshot::{SNAPSHOT, pixels, save_image, snapshot};
 pub use studio::{
-    Brushes, CornerDot, Feature, Gizmo, Grip, HairWay, Handle, HideLook, HideZone, HungBeat,
-    HungString, Kind, Knot, KnotKind, MaskBrush, MuscleHold, MuscleKind, OwnSlider, Part, Pull,
-    Pulled, Room, Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
+    BoneDial, Brushes, CornerDot, Feature, Gizmo, Grip, HairWay, Handle, HideLook, HideZone,
+    HungBeat, HungString, Kind, Knot, KnotKind, MaskBrush, MuscleHold, MuscleKind, OwnSlider, Part,
+    Pull, Pulled, Room, Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
 pub use tools::{Card, Dial, Icon, Markers, Tab, Tool};

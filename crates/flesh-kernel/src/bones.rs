@@ -208,13 +208,20 @@ impl Armature {
             parts.push(part(self.name(JointId(0)).into(), speck, moved, false));
         }
         let mut field = Field::new(parts);
+        field.set_is_bones();
         if !flesh.plates().is_empty() {
             field.set_plates(flesh.plates().to_vec());
         }
         field
     }
 
-    fn joint_ids(&self) -> impl Iterator<Item = JointId> {
+    /// The first joint of a limb with this name.
+    pub(crate) fn first_of(&self, limb: &str) -> Option<JointId> {
+        let mut joints = self.joint_ids();
+        joints.find(|joint| limb_of(self.name(*joint)) == limb)
+    }
+
+    pub(crate) fn joint_ids(&self) -> impl Iterator<Item = JointId> {
         (0..self.joints_count()).map(JointId)
     }
 
@@ -374,7 +381,7 @@ pub fn resized(lengths: &[f32], which: usize, to: f32, least: f32) -> Vec<f32> {
 }
 
 /// The limb that a joint is on, by its name.
-fn limb_of(joint: &str) -> &str {
+pub(crate) fn limb_of(joint: &str) -> &str {
     joint.split_once('.').map_or(joint, |(limb, _)| limb)
 }
 

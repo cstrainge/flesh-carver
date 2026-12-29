@@ -218,6 +218,15 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Scar** leaves an old scar where you drag. It knows which way the limb runs: a cut
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
+- **Anatomy**, at the top of the panel, says how deep you work. *Bones* takes the flesh off, so
+  that you can sculpt the hard bones inside like anything else, and Pose, Select and Stretch
+  go on working. Every bone is a plain pole until you do something to it. Select a joint for
+  *Bone thickness*, *Bone width* (wide and flat like a shoulder blade) and *Segments*, which
+  divides a bone evenly, like a spine. The flesh comes back with *All*. What you sculpt
+  on a bone lifts the thin flesh over it a little, and a bone that gets to the skin pushes it
+  out. Pull the skin tight (*Skin* in the Fat tool) and knuckles and ribs stand out clearly. That
+  shows a moment after you come back up. Changing the number of segments hides what was
+  sculpted on them until you set it back.
 - **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Inflate*
   swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold, *Pinch* draws the skin together to sharpen folds and rims, *Smooth* irons out lumps and
   creases, in the body too, and *Move* pulls a whole lump along. *Folds* wrinkles the skin
@@ -386,6 +395,7 @@ Everything has a button. These are quicker:
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
+| `Page Down`, `Page Up` | Go one deeper into the body, or one out: hair, skin, flesh, bones, rig |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string, scar or lock of hair under the pointer, with any tool. A limb closes up around a joint that goes |
 | Ctrl or Cmd and drag, with Muscle | Make a new one. Without the key a drag only changes what is there |

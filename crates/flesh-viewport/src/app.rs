@@ -13,9 +13,9 @@ use flesh_mesh::{Print, Size};
 use crate::settings::FLOPPY;
 use crate::studio::{WHOLE, Webbed};
 use crate::{
-    Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HairWay, HungString,
-    KnotKind, Light, Looks, Markers, MaskBrush, MuscleHold, OrbitCamera, Part, Pulled, Room,
-    Strung, Studio, Tied, Tool, Turn, TurnGrip,
+    Anatomy, Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HairWay,
+    HungString, KnotKind, Light, Looks, Markers, MaskBrush, MuscleHold, OrbitCamera, Part, Pulled,
+    Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
     commands::{self, Hold},
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle, Sun},
     export::{self, Parcel, Settings, export},
@@ -1327,6 +1327,8 @@ impl App {
             sketch: self.studio.plate_edge().iter().map(pixels).collect(),
             strings: strings.collect(),
             tool: self.tool,
+            depth: self.studio.depth(),
+            has: Anatomy::ALL.map(|what| self.studio.has(what)),
             name: self.name(),
             saved: match &self.save_error {
                 _ if !self.studio.can_save() => Saved::Never,
@@ -1359,6 +1361,7 @@ impl App {
                 .and_then(|handle| self.studio.solid(handle))
                 .filter(|(solid, _)| *solid > 0.0)
                 .map(|(_, form)| [form.color, form.tip_color].map(|color| color.to_array())),
+            bone: selected.and_then(|handle| self.studio.bone_dials(handle)),
             tone: selected
                 .filter(|_| !self.sets_thickness())
                 .map(|h| self.studio.tone(h)),
@@ -1547,6 +1550,7 @@ impl App {
             | Action::DeleteKey(_)
             | Action::SlideKey { .. } => self.act_on_move(action),
             Action::Pick(tool) => self.pick(tool),
+            Action::Depth(depth) => self.go_down_to(depth),
             Action::Choose => self.choices = Some(shelf::creatures()),
             Action::GoBack => self.choices = None,
             Action::New(clay) => self.put_away(Next::New(clay)),
@@ -1678,6 +1682,15 @@ impl App {
                     self.stop_playing();
                     if !self.studio.set_tone(handle, tone) {
                         self.say("Something else in the creature's file sets this tone.");
+                    }
+                    self.tuning = Some(Tuning::Joint);
+                }
+            }
+            Action::Bone(dial) => {
+                if let Some(handle) = self.selected() {
+                    self.stop_playing();
+                    if !self.studio.shape_bone(handle, dial) {
+                        self.say("Something else in the creature's file sets this bone.");
                     }
                     self.tuning = Some(Tuning::Joint);
                 }
@@ -2190,6 +2203,8 @@ impl App {
         }
         self.animate.is_on &= tool == Tool::Pose;
         self.tool = tool;
+        let depth = tool.nearest(self.studio.depth());
+        self.studio.set_depth(depth);
         self.studio.drop_line();
         self.studio.show_masks(tool == Tool::Mask);
         self.message = None;
@@ -2200,6 +2215,25 @@ impl App {
         }
         self.stop_playing();
         self.studio.rest_beats();
+        self.changed = true;
+    }
+
+    /// Goes down into the body, or back out. A tool that does nothing there is put away.
+    fn go_down_to(&mut self, depth: Anatomy) {
+        if depth == self.studio.depth() {
+            return;
+        }
+        self.stop_playing();
+        if !self.tool.works_at(depth) {
+            let tool = if depth == Anatomy::Rig {
+                Tool::Pose
+            } else {
+                Tool::Sculpt
+            };
+            self.pick(tool);
+        }
+        self.studio.drop_line();
+        self.studio.set_depth(depth);
         self.changed = true;
     }
 

@@ -13,7 +13,7 @@ use flesh_kernel::{
 };
 
 use crate::{
-    Dial, OrbitCamera, Tool,
+    Anatomy, Dial, OrbitCamera, Tool,
     fat::Kneading,
     larder,
     muscles::Flexing,
@@ -28,6 +28,8 @@ mod carry;
 mod cleave;
 mod combing;
 mod covers;
+mod depth;
+pub use depth::BoneDial;
 mod drags;
 mod duplicates;
 mod edit_layers;
@@ -282,6 +284,10 @@ pub struct Studio {
     brush: f32,
     /// All sculpting, in one layer on the skin.
     clay: Arc<Clay>,
+    /// How deep down in the body the work is.
+    depth: Anatomy,
+    /// The clay on the skin while the work is on the bones, and the other way around.
+    aside: Option<Arc<Clay>>,
     wardrobe: Wardrobe,
     dressing: Dressing,
     /// Clay on its way to where it is kept, and the folder for that.
@@ -458,6 +464,8 @@ impl Studio {
             scars: ScarRelief::default(),
             brush: Self::BRUSH,
             clay: Arc::new(Clay::new(flesh.clone())),
+            depth: Anatomy::default(),
+            aside: None,
             wardrobe: Wardrobe::default(),
             dressing: Dressing::default(),
             remake: None,
@@ -612,8 +620,9 @@ impl Studio {
     pub fn resting_flesh(&self) -> Field {
         let mut flesh = self.armature.compile().expect("the armature is valid");
         let pelt = self.right_pelt(&flesh);
+        let clay = self.clay_on_skin(&flesh);
         flesh.set_stiff(self.stiff());
-        flesh.set_clay(Some(self.clay_on()));
+        flesh.set_clay(Some(clay));
         flesh.set_shells(&self.shells);
         flesh.set_hide(pelt.as_deref());
         flesh
@@ -1989,6 +1998,9 @@ impl Studio {
             .armature
             .compile_swaying(&self.pose, &self.sway)
             .expect("moving joints keeps an armature valid");
+        if self.is_in_bones() {
+            self.flesh = self.armature.compile_bones(&self.pose, &self.flesh);
+        }
         self.dose_strokes();
         self.isolate_again();
         self.wear_clay();
@@ -2280,6 +2292,8 @@ impl Studio {
         let strand = |scar: &Scar| match scar.brush() {
             // It is in the clay.
             Some(_) => Strand::default(),
+            // It is in the skin.
+            None if self.is_in_bones() && self.plate_of(scar).is_none() => Strand::default(),
             None => scar.strand(&self.flesh),
         };
         stroke.iter().map(strand).collect()

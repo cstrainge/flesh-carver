@@ -81,7 +81,7 @@ pub fn lone(body: &Armature, name: &str) -> Option<String> {
 
 /// What a joint or part is called after its part got a new name.
 pub(super) fn renamed(name: &str, names: &Names) -> Option<String> {
-    let part = name.split('.').next()?;
+    let part = name.split(['.', '/']).next()?;
     Some(format!("{}{}", names.get(part)?, &name[part.len()..]))
 }
 

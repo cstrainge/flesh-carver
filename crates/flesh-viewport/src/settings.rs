@@ -8,8 +8,8 @@ use flesh_creature::MaskLabel;
 use flesh_kernel::{Brush, Finish, Floor, Places, Pupil, Within};
 
 use crate::{
-    Brushes, Deed, Dial, Feature, HairWay, HideLook, HideZone, MaskBrush, MuscleKind, Pull, Stop,
-    Studio, Tool, TurnGrip,
+    Anatomy, BoneDial, Brushes, Deed, Dial, Feature, HairWay, HideLook, HideZone, MaskBrush,
+    MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
     app::Tunes,
     colors::Color,
     desk::{Action, Desk, command},
@@ -245,7 +245,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         (About::Selected, "Solid shape", shape),
         (About::Selected, "Solid surface", surface),
     ];
-    let bones = [
+    let on_creature = [
         (About::Creature, "Bones", bones(desk)),
         (About::Creature, "Ground", ground(desk)),
     ];
@@ -259,12 +259,14 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     shaping
         .chain([titled((About::Creature, "Hidden parts", hidden(desk)))])
         .chain(expressions::shaping(desk))
+        // All tools work on what this says, so it must never be out of sight.
+        .chain([titled((About::Creature, "Anatomy", anatomy(desk)))])
         .chain(of_tools.into_iter().map(titled))
         .chain(sliders::layers(desk))
         .chain(sliders::groups(desk))
         .chain(expressions::group(desk))
         .chain(size::group(desk))
-        .chain(bones.into_iter().map(titled))
+        .chain(on_creature.into_iter().map(titled))
         .filter(|group| !group.settings.is_empty())
         .collect()
 }
@@ -331,6 +333,52 @@ fn bones(desk: &Desk<'_>) -> Vec<Setting> {
         .then_some(Setting::Slide(slide))
         .into_iter()
         .collect()
+}
+
+/// How deep down in the body the work is.
+fn anatomy(desk: &Desk<'_>) -> Vec<Setting> {
+    // The others look like the whole creature so far.
+    let options = [
+        (Anatomy::Clothes, "All"),
+        (Anatomy::Skin, "Skin"),
+        (Anatomy::Bones, "Bones"),
+    ];
+    let is_at = |to: Anatomy| match to {
+        Anatomy::Clothes => desk.depth >= Anatomy::Hair,
+        Anatomy::Skin => !desk.depth.is_bare() && desk.depth < Anatomy::Hair,
+        _ => desk.depth.is_bare(),
+    };
+    let options = options
+        .map(|(to, label)| Press::new(label, to.hint(), Action::Depth(to)).picked(is_at(to)));
+    vec![Setting::Choice {
+        label: "Show and work on",
+        options: options.into(),
+    }]
+}
+
+/// The hard bone at the selected joint.
+fn bone(desk: &Desk<'_>) -> Vec<Setting> {
+    let slides = desk.bone.iter().flatten().map(|dial| match *dial {
+        BoneDial::Thickness(value) => {
+            let act = |to| Action::Bone(BoneDial::Thickness(to));
+            Slide::new("Bone thickness", value, [0.05, 1.5], act)
+                .logarithmic()
+                .more("Next to the flesh around it. Past 1 it is thicker than that.")
+        }
+        BoneDial::Width(value) => {
+            let act = |to| Action::Bone(BoneDial::Width(to));
+            Slide::new("Bone width", value, [0.2, 5.0], act)
+                .logarithmic()
+                .between("deep", "wide")
+                .more("Wide and flat like a shoulder blade, or narrow and deep like a keel.")
+        }
+        BoneDial::Segments(count) => {
+            let act = |to: f32| Action::Bone(BoneDial::Segments(to.round() as usize));
+            Slide::new("Segments", count as f32, [1.0, 40.0], act)
+                .more("Divides the bones of this limb evenly, like a spine. They stay one bone.")
+        }
+    });
+    slides.map(Setting::Slide).collect()
 }
 
 /// Only while it shows.
@@ -1374,7 +1422,10 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         let slide = Slide::new("Thickness", thickness, [0.002, most], Action::Thickness);
         list.push(Setting::Slide(slide.logarithmic().more("[ and ]")));
     }
-    list.extend(creases(desk));
+    list.extend(bone(desk));
+    if !desk.depth.is_bare() {
+        list.extend(creases(desk));
+    }
     if let Some(colors) = desk.solid_colors {
         list.push(Setting::Colors {
             colors: ["Color", "Second"].into_iter().zip(colors).collect(),

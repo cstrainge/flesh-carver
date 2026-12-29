@@ -734,7 +734,8 @@ struct View {
     forward: [f32; 3],
     samples: u32,
     lamp: [f32; 3],
-    lamp_pad: u32,
+    /// Whether the creature is only its bones.
+    is_bone: u32,
     sky: [f32; 3],
     sky_pad: u32,
     bounds_center: [f32; 3],
@@ -819,6 +820,7 @@ pub struct Renderer {
     flesh_slope: f32,
     scar_slope: f32,
     scar_height: f32,
+    is_bone: bool,
     bounds: (Vec3, f32),
 }
 
@@ -895,6 +897,7 @@ impl Renderer {
             flesh_slope: 1.0,
             scar_slope: 0.0,
             scar_height: 0.0,
+            is_bone: false,
             bounds: (Vec3::ZERO, 0.0),
         };
         renderer.measure(studio);
@@ -1020,6 +1023,7 @@ impl Renderer {
         self.flesh_slope = flesh.flesh_slope() * steep;
         self.scar_slope = scars.slope() * steep;
         self.scar_height = scars.max_relief();
+        self.is_bone = flesh.is_bones();
         let (center, radius) = flesh.bounding_sphere();
         self.bounds = (center, radius + self.scar_height);
     }
@@ -1203,7 +1207,7 @@ impl Renderer {
             forward: forward.into(),
             samples: frame.samples.max(1),
             lamp: frame.light.lamp.into(),
-            lamp_pad: 0,
+            is_bone: self.is_bone.into(),
             sky: frame.light.sky.into(),
             sky_pad: 0,
             bounds_center: center.into(),
