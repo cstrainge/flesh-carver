@@ -3185,6 +3185,13 @@ impl App {
             self.pointer = CursorIcon::Crosshair;
             return;
         }
+        if matches!(self.tool, Tool::Plate | Tool::String) && self.makes() {
+            self.pointer = match self.is_on_skin() {
+                true => CursorIcon::Copy,
+                false => CursorIcon::Crosshair,
+            };
+            return;
+        }
         if self.tool == Tool::String
             && let Some((at, reach)) = self.touch()
         {
@@ -3202,7 +3209,7 @@ impl App {
                 self.pointer = if self.studio.can_teach(&plate) {
                     CursorIcon::Move
                 } else {
-                    CursorIcon::Alias
+                    CursorIcon::PointingHand
                 };
                 return;
             }
@@ -3408,12 +3415,13 @@ impl App {
                 }
                 Tool::Fan if self.studio.is_on_fan(self.camera.eye(), ray) => CursorIcon::Move,
                 Tool::Skin if !self.paints() => CursorIcon::PointingHand,
-                Tool::Grow | Tool::Fan => CursorIcon::Copy,
-                Tool::String => CursorIcon::Alias,
+                Tool::Grow if self.makes() => CursorIcon::Copy,
+                Tool::Grow if self.hovered.is_some() => CursorIcon::Move,
+                Tool::Grow | Tool::String | Tool::Plate => CursorIcon::Default,
+                Tool::Fan => CursorIcon::Copy,
                 Tool::Select
                 | Tool::Web
                 | Tool::Skin
-                | Tool::Plate
                 | Tool::Scar
                 | Tool::Sculpt
                 | Tool::Mask
@@ -3520,7 +3528,9 @@ impl App {
         if let Some(drag) = self.press_split() {
             return Some(drag);
         }
-        if matches!(self.tool, Tool::Select | Tool::Plate) && self.double_click() {
+        self.was_making = false;
+        let picks = self.tool == Tool::Select || self.tool == Tool::Plate && !self.makes();
+        if picks && self.double_click() {
             return Some(Drag::Done);
         }
         // Picking and posing have nothing to do with layers.
@@ -3643,6 +3653,12 @@ impl App {
                     self.grabbed_at = self.cursor;
                     return Some(Drag::Limit);
                 }
+                self.was_making = self.tool == Tool::Grow && self.makes();
+                // Without the key, Grow moves what is there, like Stretch.
+                let tool = match self.tool {
+                    Tool::Grow if !self.was_making => Tool::Stretch,
+                    tool => tool,
+                };
                 let handle = self.joint_under_cursor();
                 if handle.is_none()
                     && self.tool == Tool::Pose
@@ -3658,7 +3674,7 @@ impl App {
                     }
                     // Its root moves all of it and its tip makes it longer or points it, so that
                     // neither can leave the other behind.
-                    if self.tool == Tool::Stretch
+                    if tool == Tool::Stretch
                         && self.studio.is_tucked(handle)
                         && let (Some(first), Some((at, _))) =
                             (self.studio.solid_limb(handle), self.touch())
@@ -3675,13 +3691,15 @@ impl App {
                         && self.marker_under_cursor().is_none()
                         && self.studio.grab_to_swing(&self.camera, ray);
                     if !swings {
-                        self.studio.grab(handle, &self.camera, ray, self.tool);
+                        self.studio.grab(handle, &self.camera, ray, tool);
                     }
                 } else if self.tool == Tool::Pose && self.studio.face_press(&self.camera, ray) {
                     self.select(None);
                     self.grabbed_at = self.cursor;
                     return Some(Drag::Face);
-                } else if self.tool != Tool::Grow || !self.studio.grab_flesh(&self.camera, ray) {
+                } else if self.tool == Tool::Grow && !self.was_making {
+                    return self.is_on_skin().then_some(Drag::Bare);
+                } else if !self.was_making || !self.studio.grab_flesh(&self.camera, ray) {
                     return None;
                 }
                 self.select(handle);
@@ -3828,18 +3846,28 @@ impl App {
                 .then_some(Drag::Fat),
             Tool::Plate => {
                 let at = self.place(self.cursor);
+                if self.makes() {
+                    let has_hold = self.studio.plate_draw(&self.camera, at);
+                    self.changed |= has_hold;
+                    return has_hold.then_some(Drag::Plate);
+                }
                 let reach = self.reach();
                 if self.studio.corner_press(&self.camera, at, reach) {
                     self.grip = self.studio.grip_in_hand();
                     return Some(Drag::Part);
                 }
-                let has_hold = self.studio.plate_press(&self.camera, at);
-                self.changed |= has_hold;
-                has_hold.then_some(Drag::Plate)
+                self.changed = true;
+                if self.studio.plate_press(&self.camera, at) {
+                    return Some(Drag::Plate);
+                }
+                self.is_on_skin().then_some(Drag::Bare)
             }
             Tool::String => {
                 let (at, reach) = self.touch()?;
-                let has_hold = self.studio.string_press(&self.camera, at, reach);
+                let has_hold = match self.makes() {
+                    true => self.studio.string_pull(&self.camera, at, reach),
+                    false => self.studio.string_press(&self.camera, at, reach),
+                };
                 has_hold.then_some(Drag::String)
             }
             Tool::Scar => {
@@ -4419,7 +4447,12 @@ impl App {
         if self.is_still() {
             return;
         }
-        let follow = self.follow();
+        // The key that makes a limb is still down.
+        let follow = match self.was_making {
+            true if self.limb_follows => Follow::Limb,
+            true => Follow::Nothing,
+            false => self.follow(),
+        };
         let ray = self.ray(self.cursor);
         self.studio.pull(self.camera.eye(), ray, follow);
         self.hovered = self.studio.held();
@@ -5081,8 +5114,21 @@ impl App {
             }
             Some((_, Drag::Bare)) if self.is_dragged => {
                 let key = desk::command();
-                self.say(format!("Hold {key} and drag to make a muscle here."));
+                self.say(match self.tool {
+                    Tool::Grow => format!("Hold {key} and drag to pull a new limb out here."),
+                    Tool::Plate if self.studio.draws_ribs() => {
+                        format!("Hold {key} and draw to make a rib here.")
+                    }
+                    Tool::Plate => format!("Hold {key} and draw to make a plate here."),
+                    _ => format!("Hold {key} and drag to make a muscle here."),
+                });
             }
+            Some((_, Drag::Bare)) if self.tool == Tool::Grow => {
+                let ray = self.ray(self.cursor);
+                let under = self.studio.handle_under(self.camera.eye(), ray, false);
+                self.select(under);
+            }
+            Some((_, Drag::Bare)) if self.tool == Tool::Plate => {}
             Some((_, Drag::Bare)) => self.pick_muscle(),
             Some((_, Drag::Plate)) => self.studio.plate_release(),
             Some((_, Drag::String)) => self.tie_string(),
@@ -5100,6 +5146,12 @@ impl App {
             Tied::Fine => {}
             Tied::Held => {
                 self.say("Held at its fullest. Drag a plate where it belongs, then press Play.");
+            }
+            Tied::NeedsKey => {
+                let key = desk::command();
+                self.say(format!(
+                    "Hold {key} and drag to pull a new string from here."
+                ));
             }
             Tied::Unheard => self.say("Drag it across the plates that should move with it."),
             Tied::NoPlate => {
@@ -5543,7 +5595,9 @@ impl App {
             }
             return self.redraw();
         }
-        let is_growing = self.tool == Tool::Grow && matches!(self.drag, Some((_, Drag::Joint)));
+        let is_growing = self.tool == Tool::Grow
+            && self.was_making
+            && matches!(self.drag, Some((_, Drag::Joint)));
         if self.next.is_some() {
             match key {
                 Key::Enter => self.act(Action::Save),
@@ -6085,6 +6139,82 @@ pub mod tests {
             drag_new(&mut app, from, Point::new(from.x + 50.0, from.y + 60.0));
             assert_eq!(count(&app), 2 * laid, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn only_with_the_key_does_a_drag_make_a_limb_a_plate_or_a_string() {
+        let mut app = table();
+        let texts = |app: &App| app.studio.contents().unwrap();
+        let at = |from: Point, x: f64, y: f64| Point::new(from.x + x, from.y + y);
+        let pointer = |app: &mut App, at: Point, is_held: bool| {
+            app.set_modifiers(Modifiers {
+                control: is_held,
+                ..Modifiers::default()
+            });
+            app.moved(at);
+            app.go_on_to(Instant::now());
+            app.set_modifiers(Modifiers::default());
+            app.pointer
+        };
+        let chest = joint(&app, 1);
+        let skin = at(chest, -60.0, -40.0);
+
+        app.act(Action::Pick(Tool::Grow));
+        let joints = app.studio.handles().len();
+        assert_eq!(pointer(&mut app, skin, false), CursorIcon::Default);
+        assert_eq!(pointer(&mut app, skin, true), CursorIcon::Copy);
+        let before = texts(&app);
+        drag(&mut app, skin, at(skin, -80.0, -60.0));
+        assert_eq!(texts(&app), before);
+        assert!(app.message.take().is_some());
+        drag(&mut app, skin, skin);
+        assert!(app.selected.is_some() && texts(&app) == before);
+        // On a joint it moves that one.
+        assert_eq!(pointer(&mut app, chest, false), CursorIcon::Move);
+        drag(&mut app, chest, at(chest, 12.0, 8.0));
+        assert_eq!(app.studio.handles().len(), joints);
+        assert_ne!(texts(&app), before);
+        app.studio.undo();
+        drag_new(&mut app, skin, at(skin, -160.0, -120.0));
+        assert!(app.studio.handles().len() > joints);
+        app.studio.undo();
+        assert_eq!(texts(&app), before);
+
+        app.act(Action::Pick(Tool::Plate));
+        let plates = |app: &App| app.studio.armature().plates().len();
+        let had = plates(&app);
+        assert_eq!(pointer(&mut app, skin, false), CursorIcon::Default);
+        assert_eq!(pointer(&mut app, skin, true), CursorIcon::Copy);
+        app.act(Action::DrawRibs(true));
+        drag(&mut app, skin, at(skin, 60.0, 20.0));
+        assert!(plates(&app) == had && app.message.take().is_some());
+        drag_new(&mut app, skin, at(skin, 60.0, 20.0));
+        // One on each side.
+        let laid = plates(&app);
+        assert!(laid > had);
+        let place = |app: &App| {
+            let plate = app.studio.armature().plates().last().unwrap().name.clone();
+            let origin = app.studio.flesh().plate(&plate).unwrap().origin;
+            spot(app, origin)
+        };
+        // Without the key that one goes under the skin, with it there is another on top.
+        let rib = place(&app);
+        drag(&mut app, rib, at(rib, 0.0, 30.0));
+        assert_eq!(plates(&app), laid);
+        assert!(app.studio.armature().plates().last().unwrap().depth != 0.0);
+        app.studio.undo();
+        drag_new(&mut app, rib, at(rib, 10.0, 50.0));
+        assert!(plates(&app) > laid);
+        app.studio.undo();
+
+        app.act(Action::Pick(Tool::String));
+        let ties = |app: &App| app.studio.armature().ties().len();
+        let had = ties(&app);
+        let (from, to) = (joint(&app, 1), place(&app));
+        drag(&mut app, from, to);
+        assert!(ties(&app) == had && app.message.take().is_some());
+        drag_new(&mut app, from, to);
+        assert!(ties(&app) > had);
     }
 
     #[test]
