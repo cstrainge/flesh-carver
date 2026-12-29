@@ -199,6 +199,8 @@ pub struct Desk<'a> {
     /// How many limbs are like the one that the others are to be made like, without itself.
     /// `None` if none is picked.
     pub to_match: Option<usize>,
+    /// How many whole limbs are selected together, if not all of them are linked yet.
+    pub can_link: usize,
     pub like: usize,
     pub muscles: MuscleKind,
     /// What a click makes, if not a fan.
@@ -572,7 +574,8 @@ pub enum Action {
     ItsPoints,
     /// Makes all limbs that are like the picked one the same.
     DuplicateToAll,
-    /// Links the limb in hand with those that are linked, or also all that are like it.
+    /// Links the limb in hand with those that are linked, or also all that are like it. With
+    /// several limbs selected, it links those.
     Link {
         all: bool,
     },
