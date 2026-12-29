@@ -340,7 +340,7 @@ impl App {
             Picked::NewProject(path) => self.make_project(&path),
             Picked::Piece(path) => self.keep_piece(&path),
             Picked::Body(path) => self.keep_body(&path),
-            Picked::Exported(told) => self.say(told),
+            Picked::Exported(told) => self.say_result(told),
             Picked::Touched => self.check_file(),
             #[cfg(target_os = "macos")]
             Picked::Quit => self.put_away(Next::Quit),

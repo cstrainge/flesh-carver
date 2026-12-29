@@ -71,6 +71,17 @@ pub fn page(topic: Topic) -> Vec<Block> {
     page
 }
 
+/// What a tool is for, from the top of its card.
+pub fn purpose(tool: Tool) -> String {
+    let texts = blocks(source(tool))
+        .into_iter()
+        .filter_map(|block| match block {
+            Block::Text(text) => Some(text),
+            _ => None,
+        });
+    texts.take(1).collect()
+}
+
 /// The part of a text under this title.
 fn section(text: &str, title: &str) -> Vec<Block> {
     let is_title = |block: &Block| matches!(block, Block::Title(_));
