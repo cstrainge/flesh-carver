@@ -14,7 +14,10 @@ use std::{
 
 use flesh_mesh::{plain, unreal_file};
 
-use crate::engines::{READY, hold, install, name};
+use crate::{
+    engines::{READY, hold, install, name},
+    export::Played,
+};
 
 /// The plugin, with where each file goes.
 const PLUGIN: [(&str, &str); 3] = [
@@ -278,10 +281,10 @@ impl Project {
 
     /// Lets the editor have a creature whose files are all there. It learns what the moves are
     /// called, because Unreal picks names of its own when it reads them.
-    pub fn release(&self, name: &str, moves: &[String]) -> io::Result<()> {
+    pub fn release(&self, name: &str, moves: &[Played]) -> io::Result<()> {
         let moves: Vec<_> = moves
             .iter()
-            .map(|own| unreal_file(name, &plain(own)))
+            .map(|own| unreal_file(name, &plain(&own.name)))
             .collect();
         let told = serde_json::json!({ "moves": moves });
         fs::write(self.folder_of(name).join(READY), told.to_string())
@@ -325,7 +328,15 @@ mod tests {
         let ready = project.file("imp").with_file_name(READY);
         project.hold("imp").unwrap();
         assert!(!ready.exists());
-        project.release("imp", &["look up".into()]).unwrap();
+        project
+            .release(
+                "imp",
+                &[Played {
+                    name: "look up".into(),
+                    loops: false,
+                }],
+            )
+            .unwrap();
         let told = fs::read_to_string(&ready).unwrap();
         assert_eq!(told, r#"{"moves":["imp_look_up"]}"#);
         project.hold("imp").unwrap();
