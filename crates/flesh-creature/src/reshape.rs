@@ -60,6 +60,10 @@ const LISTS_OF_TUPLES: [&str; 8] = [
 ];
 /// Less than this is no difference.
 const HAIR: f64 = 2e-5;
+
+/// A number that comes this close to what it was after a slider was taken out of it has not
+/// moved, and stays as it is in the file. Otherwise it would creep a little with every edit.
+const SAME: f64 = 2e-7;
 /// The logarithm of 50 times as long.
 const EXTREME: f64 = 3.9;
 
@@ -900,7 +904,7 @@ fn compare(
             return None;
         }
         let by = b - a;
-        return Some((by.abs() > HAIR).then(|| format!("+= {}", Num::from(by / at))));
+        return Some((by.abs() > HAIR).then(|| format!("+= {}", fine(by / at))));
     }
     let is_list = matches!((old, new), (Value::List(_), _) | (_, Value::List(_)));
     // Some limbs have more numbers than joints, for a finer shape.
@@ -933,7 +937,7 @@ fn compare(
         ),
         false => ("+=", by),
     };
-    Some(Some(format!("{op} {}", written(property, &by, &short))))
+    Some(Some(format!("{op} {}", written(property, &by, &fine))))
 }
 
 fn bends_between(
@@ -1007,7 +1011,7 @@ impl Bends {
             lines.push(format!("{limb}.turn += [{}]", turns.join(", ")));
         }
         if length(self.start) > HAIR {
-            let [x, y, z] = self.start.map(short);
+            let [x, y, z] = self.start.map(fine);
             lines.push(format!("{limb}.start += ({x}, {y}, {z})"));
         }
         lines
@@ -1016,18 +1020,11 @@ impl Bends {
 
 /// Another slider may undo most of a small factor, and then all that was rounded off shows.
 fn factor(x: f64) -> String {
-    match x < 0.2 {
-        true => {
-            let digits = (5.0 - x.max(1e-9).log10().floor()) as usize;
-            let text = format!("{x:.digits$}");
-            text.trim_end_matches('0').trim_end_matches('.').to_owned()
-        }
-        false => short(x),
-    }
+    fine_to(x, 1e-7 * x.abs())
 }
 
 fn degrees(turn: Triple) -> String {
-    let [x, y, z] = turn.map(|angle| match short(angle.to_degrees()) {
+    let [x, y, z] = turn.map(|angle| match fine(angle.to_degrees()) {
         zero if zero == "0" => zero,
         angle => angle + "deg",
     });
@@ -1037,6 +1034,32 @@ fn degrees(turn: Triple) -> String {
 /// A number as a person would write it.
 pub(crate) fn short(x: f64) -> String {
     Num::from(x).to_string()
+}
+
+/// A number that others are multiplied with or added to, as short as it can be without anyone
+/// seeing the difference.
+///
+/// A size that is set to 22.5 mm on a limb with sliders is stored without what they do. That is
+/// rarely a round number, and if it were rounded to one, the size would come back as 22.45 mm.
+pub(crate) fn fine(x: f64) -> String {
+    fine_to(x, f64::max(5e-8, 1e-7 * x.abs()))
+}
+
+/// With as few decimals as it takes to be this close, but at least as many as [`short`] has.
+fn fine_to(x: f64, slack: f64) -> String {
+    let texts = (4..=16).map(|decimals| format!("{x:.decimals$}"));
+    let is_close = |text: &String| {
+        let there = text.parse::<f64>();
+        there.is_ok_and(|there| (there - x).abs() <= slack)
+    };
+    let mut texts = texts.filter(is_close);
+    let Some(text) = texts.next() else {
+        return short(x);
+    };
+    match text.trim_end_matches('0').trim_end_matches('.') {
+        "-0" => "0".to_owned(),
+        text => text.to_owned(),
+    }
 }
 
 /// A value as text, with tuples where the format has them.
@@ -1115,7 +1138,7 @@ fn replaced(
             let Ok(Value::Number(old)) = evaluate(source, sliders) else {
                 return false;
             };
-            if (old - new).abs() < 1e-9 {
+            if (old - new).abs() < f64::max(SAME, 2.0 * SAME * old.abs()) {
                 return true;
             }
             let is_plain = match source.node.expr() {

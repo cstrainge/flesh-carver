@@ -45,6 +45,8 @@ mod reload;
 mod showing;
 mod trips;
 mod turning;
+#[cfg(test)]
+mod typed;
 
 use animate::{Animate, keeps_stage};
 use reload::Reload;
