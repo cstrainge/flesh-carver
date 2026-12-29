@@ -719,7 +719,8 @@ What is sculpted lies on top of that.
 
 `squish` in the same `layer` is how much the flesh gives way where it meets the floor, from 0
 for not at all to 1: `layer fat { squish = 0.8 }`. It is 0.5 if it is left out. Flesh on the
-floor lies flat and bulges out beside that, and bone does not give way.
+floor lies flat and bulges out beside that, and bone does not give way. In a move, what
+stands on the floor settles into it by that much and by how much weight is on it.
 
 A `sac` is something soft inside of a limb that holds the skin out, like guts or a throat full
 of air. The skin lies over it and never goes in.

@@ -6,7 +6,7 @@ fn joint(x: f32, y: f32) -> Joint {
     Joint::new(Vec3::new(x, y, 0.0), 0.05, 0.01)
 }
 
-/// A body on two legs with knees.
+/// A body on two legs with knees, and as hard as stone.
 fn walker() -> Armature {
     let mut body = Armature::new("pelvis", joint(0.0, 1.0));
     for (side, x) in [("left", 0.12), ("right", -0.12)] {
@@ -24,6 +24,7 @@ fn walker() -> Armature {
             Bone::default(),
         );
     }
+    body.set_squish(0.0);
     body
 }
 
@@ -206,4 +207,56 @@ fn a_key_may_press_a_foot_into_the_floor() {
     it.set_key(10, steps(&body, Vec3::NEG_Y * 0.1, deep, home[1]));
     let pose = it.at(&body, Some(&floor), 10.0).unwrap();
     assert!(place(&body, &pose, "foot_left").distance(deep) < 2e-3);
+}
+
+#[test]
+fn soft_feet_settle_into_the_floor_by_the_weight_on_them() {
+    let (mut body, floor) = (walker(), Floor::level(0.0));
+    body.set_squish(1.0);
+    let names = ["foot_left", "foot_right"];
+    let home = names.map(|name| place(&body, &Pose::default(), name));
+    // It leans onto the left foot, and then lifts the right one.
+    let over = Vec3::new(0.12, -0.05, 0.0);
+    let mut it = Move::new("shift", 30, false);
+    it.set_key(0, steps(&body, Vec3::ZERO, home[0], home[1]));
+    it.set_key(15, steps(&body, over, home[0], home[1]));
+    it.set_key(30, steps(&body, over, home[0], home[1] + Vec3::Y * 0.3));
+    let at = |frame: f32| it.at(&body, Some(&floor), frame).unwrap();
+    let deep = |frame: f32| {
+        let pose = at(frame);
+        names.map(|name| 0.05 - floor.above(place(&body, &pose, name)))
+    };
+    let ([left, right], leaning, lifted) = (deep(0.0), deep(15.0), deep(30.0));
+    assert!(left > 5e-3 && (left - right).abs() < 1e-3, "{left} {right}");
+    assert!(
+        leaning[0] > left + 1e-3 && leaning[1] < right - 1e-3,
+        "{leaning:?}"
+    );
+    assert!(
+        (leaning[0]..0.02).contains(&lifted[0]) && lifted[1] < -0.2,
+        "{lifted:?}"
+    );
+
+    let mut last = deep(0.0);
+    for i in 0..=300 {
+        let frame = i as f32 / 10.0;
+        let foot = place(&body, &at(frame), "foot_left") - home[0];
+        assert!(foot.x.hypot(foot.z) < 1e-3, "it slips at {frame}: {foot}");
+        let now = deep(frame);
+        assert!((now[0] - last[0]).abs() < 1.5e-3, "it jumps at {frame}");
+        last = now;
+    }
+
+    // A key that is made of what it shows is no deeper than that.
+    let mut again = it.clone();
+    for frame in [0, 15, 30] {
+        again.set_key(frame, Stance::of(&body, &at(frame as f32)));
+    }
+    for frame in [0.0, 15.0, 30.0] {
+        let now = again.at(&body, Some(&floor), frame).unwrap();
+        for name in names {
+            let by = place(&body, &now, name).distance(place(&body, &at(frame), name));
+            assert!(by < 5e-4, "{name} at {frame}: {by}");
+        }
+    }
 }
