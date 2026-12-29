@@ -77,7 +77,7 @@ pub use renderer::{
 pub use small::Small;
 pub use snapshot::{SNAPSHOT, pixels, save_image, snapshot};
 pub use studio::{
-    BoneDial, Brushes, CornerDot, Feature, Gizmo, Grip, Growth, HairWay, Handle, HideLook,
+    BoneDial, Brushes, CornerDot, Drawn, Feature, Gizmo, Grip, Growth, HairWay, Handle, HideLook,
     HideZone, HungBeat, HungString, Kind, Knot, KnotKind, MaskBrush, MuscleHold, MuscleKind,
     OwnSlider, Part, Pull, Pulled, Room, Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
 };

@@ -468,7 +468,14 @@ impl Model {
             }
         }
         let mut one = own.gathered(|_| 0);
+        // Unreal takes no dots in the names of shapes, and warns about each.
+        let mut taken: Vec<String> = one.faces.iter().map(|face| face.name.clone()).collect();
         for bend in &mut one.bends {
+            bend.name = bend.name.replace(|c: char| !c.is_alphanumeric(), "_");
+            while taken.contains(&bend.name) {
+                bend.name.push('_');
+            }
+            taken.push(bend.name.clone());
             // What belongs to plates has become a part of the skin.
             if self
                 .pieces

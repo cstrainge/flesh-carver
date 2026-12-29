@@ -71,7 +71,7 @@ pub fn unreal_file(creature: &str, file: &str) -> String {
 }
 
 /// A name that Unreal takes as it is.
-fn plain(name: &str) -> String {
+pub fn plain(name: &str) -> String {
     name.replace(|c: char| !c.is_alphanumeric(), "_")
 }
 
@@ -210,7 +210,13 @@ impl<W: Write + Seek> Scene<W> {
             self.clip(model, &joints)?;
         }
         for clip in &model.clips {
-            self.play(clip, &self.called(model, &clip.name), &joints)?;
+            // Unreal puts the name of the file in front, unless there is just one. That one it
+            // calls `Anim`, whatever we say.
+            let name = match self.is_unreal {
+                true => format!("_{}", plain(&clip.name)),
+                false => clip.name.clone(),
+            };
+            self.play(clip, &name, &joints)?;
         }
         self.close()?;
 
@@ -517,7 +523,11 @@ impl<W: Write + Seek> Scene<W> {
         // The group goes into the bind pose as well, or that lacks what the meshes hang from.
         let mut meshes = vec![id];
         for (i, shape) in piece.versions.iter().enumerate() {
-            let name = format!("{group}_LOD{i}");
+            // Unreal wants the number first, and warns about anything else.
+            let name = match self.is_unreal {
+                true => format!("LOD{i}_{group}"),
+                false => format!("{group}_LOD{i}"),
+            };
             // Tools that know nothing of versions would show all of them in one place.
             let mesh = self.model(
                 &name,
