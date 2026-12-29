@@ -149,6 +149,12 @@ impl App {
             Action::Step => self.step(),
             Action::GoTo(at) => self.go_to(at),
             Action::ShowGround(shows) => self.show_ground(shows),
+            Action::ShowHelp(shows) => self.show_help(shows),
+            Action::OpenHelp(opens) => self.has_help_open = opens,
+            Action::Latch(keys) => {
+                let is_done = keys == self.latched;
+                self.latch(if is_done { Modifiers::default() } else { keys });
+            }
             Action::Floor(floor) => {
                 self.studio.set_floor(floor);
                 // Its settings are only there while it is.
@@ -795,6 +801,7 @@ impl App {
     }
 
     pub(super) fn pick(&mut self, tool: Tool) {
+        self.latch(Modifiers::default());
         self.studio.pull_row(false);
         self.studio.set_sets_limits(false);
         self.studio.drop_stroke();

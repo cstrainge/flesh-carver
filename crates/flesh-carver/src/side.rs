@@ -657,6 +657,39 @@ impl Shell {
         slide: &Slide,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let track = self.track(id, group, slide, cx);
+        let menu =
+            (!slide.menu.is_empty()).then(|| self.presses(&format!("{id} menu"), &slide.menu, cx));
+        let name = div()
+            .flex()
+            .justify_between()
+            .gap_2()
+            .child(div().min_w_0().truncate().child(slide.label.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(tint(DIM))
+                    .child(reading(slide)),
+            );
+        let all = div()
+            .id(SharedString::from(id.to_owned()))
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .child(name)
+            .child(track)
+            .children(menu);
+        with_tip(all, slide.more.clone()).into_any_element()
+    }
+
+    /// What of a slider moves, without its name.
+    pub fn track(
+        &self,
+        id: &str,
+        group: &Group,
+        slide: &Slide,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         const KNOB: f32 = 14.0;
         let share = share(slide);
         // What has a middle does not fill up from one end.
@@ -677,7 +710,7 @@ impl Shell {
                 .rounded_full()
                 .bg(tint(color))
         };
-        let track = div()
+        div()
             .id(SharedString::from(format!("{id} track")))
             .relative()
             .h(px(20.0))
@@ -721,29 +754,7 @@ impl Shell {
                     });
                     this.pull_slider(event.position, window, cx);
                 }),
-            );
-        let menu =
-            (!slide.menu.is_empty()).then(|| self.presses(&format!("{id} menu"), &slide.menu, cx));
-        let name = div()
-            .flex()
-            .justify_between()
-            .gap_2()
-            .child(div().min_w_0().truncate().child(slide.label.clone()))
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(tint(DIM))
-                    .child(reading(slide)),
-            );
-        let all = div()
-            .id(SharedString::from(id.to_owned()))
-            .flex()
-            .flex_col()
-            .gap(px(3.0))
-            .child(name)
-            .child(track)
-            .children(menu);
-        with_tip(all, slide.more.clone()).into_any_element()
+            )
     }
 
     /// Sets the slider in hand to where the pointer is. Returns whether there is one.
