@@ -296,6 +296,9 @@ impl App {
             Tool::Fan if self.studio.feature() == Some(Feature::Mouth) => {
                 // Beside the creature it turns the view.
                 self.studio.seen().raycast(eye, ray)?;
+                if !self.makes() && self.studio.mouth_under(eye, ray) != Some(true) {
+                    return Some(Drag::Bare);
+                }
                 self.grabbed_at = self.cursor;
                 if !self.studio.jaw_press(&self.camera, ray) {
                     self.say("A mouth goes on the end of a limb that is thick enough for one.");
@@ -305,13 +308,23 @@ impl App {
             }
             Tool::Fan if self.studio.feature() == Some(Feature::Eye) => {
                 self.grabbed_at = self.cursor;
+                if !self.makes() && self.studio.eye_under(eye, ray).is_none() {
+                    return self.is_on_skin().then_some(Drag::Bare);
+                }
                 let has_hold = self.studio.eye_press(&self.camera, ray);
                 has_hold.then_some(Drag::Eye)
             }
-            Tool::Fan if let Some(nose) = self.studio.nose_under(eye, ray) => {
-                self.studio.grab(nose, &self.camera, ray, Tool::Stretch);
+            Tool::Fan if !self.makes() => {
+                let (at, _) = self.touch()?;
                 self.grabbed_at = self.cursor;
-                Some(Drag::Joint)
+                if let Some(nose) = self.studio.nose_under(eye, ray) {
+                    self.studio.grab(nose, &self.camera, ray, Tool::Stretch);
+                    return Some(Drag::Joint);
+                }
+                if self.studio.fan_press(&self.camera, at) {
+                    return Some(Drag::Fan);
+                }
+                self.is_on_skin().then_some(Drag::Bare)
             }
             Tool::Fan if self.studio.lacks_file() => {
                 self.studio.seen().raycast(eye, ray)?;
@@ -321,7 +334,7 @@ impl App {
             Tool::Fan => {
                 let (at, _) = self.touch()?;
                 self.grabbed_at = self.cursor;
-                self.studio.fan_press(&self.camera, at).then_some(Drag::Fan)
+                self.studio.fan_pull(&self.camera, at).then_some(Drag::Fan)
             }
             Tool::Web => {
                 let (at, reach) = self.touch()?;

@@ -300,6 +300,7 @@ impl App {
                 Tool::Fan if self.studio.feature() == Some(Feature::Mouth) => {
                     match self.studio.mouth_under(self.camera.eye(), ray) {
                         Some(true) => CursorIcon::Move,
+                        _ if !self.makes() => CursorIcon::Default,
                         Some(false) => CursorIcon::Copy,
                         None => CursorIcon::NotAllowed,
                     }
@@ -310,9 +311,11 @@ impl App {
                             CursorIcon::Grab
                         }
                         Some(_) => CursorIcon::Move,
-                        None => CursorIcon::Copy,
+                        None if self.makes() => CursorIcon::Copy,
+                        None => CursorIcon::Default,
                     }
                 }
+                Tool::Fan if self.makes() => CursorIcon::Copy,
                 Tool::Fan if self.studio.nose_under(self.camera.eye(), ray).is_some() => {
                     CursorIcon::Move
                 }
@@ -320,8 +323,7 @@ impl App {
                 Tool::Skin if !self.paints() => CursorIcon::PointingHand,
                 Tool::Grow if self.makes() => CursorIcon::Copy,
                 Tool::Grow if self.hovered.is_some() => CursorIcon::Move,
-                Tool::Grow | Tool::String | Tool::Plate => CursorIcon::Default,
-                Tool::Fan => CursorIcon::Copy,
+                Tool::Grow | Tool::String | Tool::Plate | Tool::Fan => CursorIcon::Default,
                 Tool::Select
                 | Tool::Web
                 | Tool::Skin
