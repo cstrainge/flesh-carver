@@ -8,7 +8,7 @@
 use flesh_kernel::{Field, Vec3};
 use rayon::prelude::*;
 
-use crate::{Mesh, model::Skeleton};
+use crate::{Mesh, Role, model::Skeleton};
 
 /// The joints that a point follows, with their shares.
 pub(crate) type Shares = Vec<(usize, f32)>;
@@ -42,11 +42,64 @@ impl Skeleton {
             limbs[hung.point as usize] = all;
         }
         let limbs = evened(mesh, limbs, &thick, self.joints.len());
-        let few = softened(mesh, limbs.into_iter().map(strongest).collect());
+        let few = self.softened(
+            mesh,
+            limbs.into_iter().map(|limbs| self.fitted(limbs)).collect(),
+        );
         let points = mesh.points.par_iter().zip(few);
         points
-            .map(|(p, limbs)| strongest(self.with_details(field, *p, limbs)))
+            .map(|(p, limbs)| self.fitted(self.with_details(field, *p, limbs)))
             .collect()
+    }
+
+    /// Where one of the few joints that a point has room for takes the place of another, skin
+    /// would crumple between the two. This spreads the change over some more of it.
+    fn softened(&self, mesh: &Mesh, mut shares: Vec<Shares>) -> Vec<Shares> {
+        let near = mesh.neighbors();
+        let all = |shares: &Shares| shares.iter().map(|(joint, _)| *joint).collect::<Vec<_>>();
+        for _ in 0..SOFTER {
+            let next = shares.par_iter().enumerate().map(|(i, own)| {
+                let around = near[i].iter().map(|n| &shares[*n as usize]);
+                let here = all(own);
+                let is_same = |other: &Shares| {
+                    other.len() == own.len() && other.iter().all(|(joint, _)| here.contains(joint))
+                };
+                if around.clone().all(is_same) {
+                    return own.clone();
+                }
+                let mut mixed = Shares::new();
+                mix(&mut mixed, own, 0.5);
+                for other in around {
+                    mix(&mut mixed, other, 0.5 / near[i].len() as f32);
+                }
+                self.fitted(mixed)
+            });
+            shares = next.collect();
+        }
+        shares
+    }
+
+    /// The [`strongest`]. Where there are too many, flesh first stops jiggling on its own and
+    /// goes with what hangs on the same joint, so that skin bends as if nothing jiggled.
+    fn fitted(&self, mut shares: Shares) -> Shares {
+        let base = |joint: usize| match self.joints[joint].role {
+            Role::Jiggle => self.joints[joint].parent.unwrap_or(joint),
+            _ => joint,
+        };
+        while shares.len() > MOST {
+            let same = |i: usize| {
+                let others = (0..shares.len()).filter(move |j| *j != i);
+                let others = others.filter(|j| base(shares[*j].0) == base(shares[i].0));
+                others.max_by(|a, b| shares[*a].1.total_cmp(&shares[*b].1))
+            };
+            let pairs = (0..shares.len()).filter_map(|i| Some((i, same(i)?)));
+            let Some((i, j)) = pairs.min_by(|a, b| shares[a.0].1.total_cmp(&shares[b.0].1)) else {
+                break;
+            };
+            shares[j].1 += shares[i].1;
+            shares.remove(i);
+        }
+        strongest(shares)
     }
 }
 
@@ -116,33 +169,6 @@ fn evened(mesh: &Mesh, shares: Vec<Shares>, thick: &[f32], joints: usize) -> Vec
         all.filter(|(_, share)| *share > 1e-4).collect()
     });
     all.collect()
-}
-
-/// Where one of the few joints that a point has room for takes the place of another, skin
-/// would crumple between the two. This spreads the change over some more of it.
-fn softened(mesh: &Mesh, mut shares: Vec<Shares>) -> Vec<Shares> {
-    let near = mesh.neighbors();
-    let all = |shares: &Shares| shares.iter().map(|(joint, _)| *joint).collect::<Vec<_>>();
-    for _ in 0..SOFTER {
-        let next = shares.par_iter().enumerate().map(|(i, own)| {
-            let around = near[i].iter().map(|n| &shares[*n as usize]);
-            let here = all(own);
-            let is_same = |other: &Shares| {
-                other.len() == own.len() && other.iter().all(|(joint, _)| here.contains(joint))
-            };
-            if around.clone().all(is_same) {
-                return own.clone();
-            }
-            let mut mixed = Shares::new();
-            mix(&mut mixed, own, 0.5);
-            for other in around {
-                mix(&mut mixed, other, 0.5 / near[i].len() as f32);
-            }
-            strongest(mixed)
-        });
-        shares = next.collect();
-    }
-    shares
 }
 
 /// The few that a game engine has room for, made to add up to 1 again.

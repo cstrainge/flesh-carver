@@ -3,8 +3,8 @@ use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source, pieces};
 use flesh_kernel::{
     Armature, Beat, Bend, Bone, Bulge, Contour, CrossSection, Expression, Eye, Form, Grain, Head,
-    HeadMap, Hide, Joint, JointId, Lesson, Mouth, Plate, Pupil, Quat, Root, Shaped, Shift, Strap,
-    Tie, Tug, Turning, Vec2, Vec3, Web,
+    HeadMap, Hide, Joint, JointId, Lesson, Mouth, Plate, Pupil, Quat, Root, Sac, Shaped, Shift,
+    Strap, Tie, Tug, Turning, Vec2, Vec3, Web,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
@@ -63,6 +63,11 @@ pub(crate) fn is_face(kind: &str) -> bool {
     matches!(kind, "expression" | "tug")
 }
 
+/// Whether a kind of part is something soft in a limb, like guts.
+pub(crate) fn is_sac(kind: &str) -> bool {
+    kind == "sac"
+}
+
 /// Whether a kind of part makes others move.
 pub(crate) fn is_motion(kind: &str) -> bool {
     matches!(kind, "string" | "beat")
@@ -70,10 +75,11 @@ pub(crate) fn is_motion(kind: &str) -> bool {
 
 /// What `layer fat` sets, with the numbers that each can be.
 type SetFlesh = fn(&mut Armature, f32);
-const FLESH: [(&str, &str, SetFlesh); 3] = [
+const FLESH: [(&str, &str, SetFlesh); 4] = [
     ("amount", "from -1 to 1", Armature::set_fat),
     ("jiggle", "from 0 to 1", Armature::set_jiggle),
     ("tight", "from 0 to 1", Armature::set_tight),
+    ("squish", "from 0 to 1", Armature::set_squish),
 ];
 
 /// Whether a part says how much fat the whole creature has.
@@ -336,6 +342,7 @@ impl Creature<'_> {
                 || is_hide(part.kind)
                 || is_motion(part.kind)
                 || is_face(part.kind)
+                || is_sac(part.kind)
                 || is_pairing(part.kind)
                 || is_fat(part.kind, part.name);
             if is_known {
@@ -406,6 +413,14 @@ impl Creature<'_> {
                             }
                         }
                     }
+                    Err(notice) => notices.push(notice),
+                }
+            }
+            let (sacs, plates): (Vec<_>, Vec<_>) =
+                plates.into_iter().partition(|(part, _)| is_sac(part.kind));
+            for (part, properties) in sacs {
+                match sac(part, properties, &armature, &lengths) {
+                    Ok(sac) => armature.add_sac(sac),
                     Err(notice) => notices.push(notice),
                 }
             }
@@ -1330,6 +1345,43 @@ fn tug(
         at: place("at")?,
         reach: reach.ok_or_else(|| fail("needs a `reach` above zero"))? as f32,
         pull: place("pull")?,
+    })
+}
+
+/// Works out something soft that holds the skin out.
+fn sac(
+    part: &Part<'_>,
+    properties: &Properties<'_>,
+    armature: &Armature,
+    lengths: &Lengths<'_>,
+) -> Result<Sac, Notice> {
+    let fail = |problem: &str| {
+        let message = format!("`{}` {problem}, so it is not there", part.name);
+        part.source.notice(message)
+    };
+    let (home, along) = seat(properties, "parent", armature, lengths).map_err(|e| fail(&e))?;
+    let place = |property: &str| {
+        let place = properties.get(property).and_then(position);
+        place.ok_or_else(|| fail(&format!("needs `{property}` written like `(0, 0.1, 0.8)`")))
+    };
+    let full = match properties.get("full") {
+        None => 1.0,
+        Some(value) => value
+            .number()
+            .ok_or_else(|| fail("needs a number for `full`"))?,
+    };
+    let size = place("size")?;
+    if size.min_element() <= 0.0 {
+        return Err(fail("needs a `size` above zero"));
+    }
+    let [least, most] = Sac::SIZES;
+    Ok(Sac {
+        name: part.name.into(),
+        home: home.into(),
+        along,
+        at: place("at")?.clamp_length_max(Sac::FAR),
+        size: size.clamp(Vec3::splat(least), Vec3::splat(most)),
+        full: (full as f32).clamp(0.0, Sac::FULLEST),
     })
 }
 

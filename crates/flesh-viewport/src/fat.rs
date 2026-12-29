@@ -54,6 +54,7 @@ impl Studio {
 
     pub fn fatten_spot(&mut self, only: bool) {
         self.fattens_spot = only;
+        self.stuff(false);
     }
 
     /// It counts as reshaping the first joint, and is saved and undone like that.
