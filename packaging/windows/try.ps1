@@ -87,6 +87,8 @@ $text = cmd /c "flesh-carver --help" | Out-String
 Assert 'cmd shows its text' ($text -match 'Usage: flesh-carver')
 flesh-carver check $creature
 Assert 'PowerShell learns that a check went well' ($LASTEXITCODE -eq 0)
+flesh-carver plugins
+Assert 'the tools in TypeScript start' ($LASTEXITCODE -eq 0)
 cmd /c "flesh-carver check no-such.flesh 2>&1"
 Assert 'cmd learns that a check failed' ($LASTEXITCODE -eq 1)
 $path = [Environment]::GetEnvironmentVariable('Path', 'User')

@@ -1,0 +1,15 @@
+{
+  "id": "fuse",
+  "name": "Fuse",
+  "version": "1.0.0",
+  "app": "0.1",
+  "tools": [
+    {
+      "id": "fuse",
+      "label": "Fuse",
+      "more": "Click a mark where two parts touch, and their flesh melts together",
+      "drives": "Fuse",
+      "on": "meeting"
+    }
+  ]
+}

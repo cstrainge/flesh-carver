@@ -1,13 +1,15 @@
 # Publishing on crates.io
 
-This is for whoever owns the packages there. All seven are needed for
-`cargo install flesh-carver`, because it is made of the other six.
+This is for whoever owns the packages there. All eight are needed for
+`cargo install flesh-carver`, because it is made of the other seven.
 
 crates.io takes five new names at once and then one every ten minutes. So the first time goes in
-three steps, from a clean checkout of `main`:
+four steps, from a clean checkout of `main`:
 
 ```sh
-cargo publish --workspace --exclude flesh-cli --exclude flesh-carver
+cargo publish --workspace --exclude flesh-viewport --exclude flesh-cli --exclude flesh-carver
+# ten minutes later
+cargo publish -p flesh-viewport
 # ten minutes later
 cargo publish -p flesh-cli
 # ten minutes later

@@ -1,3 +1,7 @@
+use std::sync::{Mutex, PoisonError};
+
+use crate::Anatomy;
+
 /// What the hand on the table does.
 ///
 /// One tool is picked at a time, and a drag on the creature always does what that
@@ -46,12 +50,78 @@ pub enum Tool {
     Fuse,
     /// Makes limbs like one that is done.
     Duplicate,
+    /// One that a plugin brings along.
+    Plug(PlugTool),
+}
+
+/// All that is known about a tool of a plugin.
+#[derive(Debug)]
+pub struct Outside {
+    /// With the name of the plugin in front.
+    pub id: String,
+    pub label: String,
+    pub hint: String,
+    /// Its help card, in Markdown.
+    pub help: String,
+    pub icon: Icon,
+    pub tab: Tab,
+    pub key: Option<char>,
+    pub markers: Markers,
+    /// The deepest that it works on.
+    pub depth: Anatomy,
+}
+
+/// A tool of a plugin. What it is about stays in memory as long as the program runs, so that it
+/// is as easy to hand around as the others.
+#[derive(Clone, Copy, Debug)]
+pub struct PlugTool(&'static Outside);
+
+static OUTSIDE: Mutex<Vec<&'static Outside>> = Mutex::new(Vec::new());
+
+impl PlugTool {
+    /// The latest with this name counts.
+    pub fn new(about: Outside) -> Self {
+        let about: &'static Outside = Box::leak(Box::new(about));
+        let mut all = OUTSIDE.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|one| one.id != about.id);
+        all.push(about);
+        Self(about)
+    }
+
+    pub fn about(self) -> &'static Outside {
+        self.0
+    }
+}
+
+impl PartialEq for PlugTool {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.id == other.0.id
+    }
+}
+
+impl Eq for PlugTool {}
+
+impl serde::Serialize for PlugTool {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&self.0.id)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PlugTool {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(from)?;
+        let all = OUTSIDE.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = all.iter().find(|one| one.id == id).copied();
+        let missing = || serde::de::Error::custom(format!("the tool {id} is not installed"));
+        found.map(Self).ok_or_else(missing)
+    }
 }
 
 /// The kinds of tools, each a tab on the bar.
 ///
 /// Opening one only changes what is listed, never the tool in hand or what is selected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Tab {
     Select,
     Grow,
@@ -79,10 +149,6 @@ impl Tab {
             Self::Move => "Move",
         }
     }
-
-    pub fn tools(self) -> impl Iterator<Item = Tool> {
-        Tool::ALL.into_iter().filter(move |tool| tool.tab() == self)
-    }
 }
 
 /// How a tool looks on the bar.
@@ -94,13 +160,15 @@ pub struct Card {
 }
 
 /// Lines and dots on a square of 24 by 24, with y down.
+#[derive(Clone, Copy, Debug)]
 pub struct Icon {
     pub lines: &'static [&'static [[f32; 2]]],
     pub dots: &'static [[f32; 2]],
 }
 
 /// The marks that show where the joints are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Markers {
     Rings,
     Squares,
@@ -135,7 +203,8 @@ const VEIN_HINT: &str = "Press Grow veins on the right. Drag a vein to bend it, 
                          press `Delete`. Hold Ctrl and drag to draw one.";
 
 impl Tool {
-    /// In the order of the bar.
+    /// Those that are part of the program, in the order of the bar. See
+    /// [`Desk::tools`](crate::desk::Desk::tools) for all that there are.
     pub const ALL: [Self; 20] = [
         Self::Select,
         Self::Sculpt,
@@ -169,12 +238,13 @@ impl Tool {
             Self::Stretch | Self::Shape | Self::Fat => Tab::Shape,
             Self::Sculpt | Self::Scar | Self::Vein | Self::Mask | Self::Skin => Tab::Sculpt,
             Self::Pose | Self::String => Tab::Move,
+            Self::Plug(tool) => tool.about().tab,
         }
     }
 
-    /// The key that picks it.
-    pub fn key(self) -> char {
-        match self {
+    /// The key that picks it. One from a plugin may have none.
+    pub fn key(self) -> Option<char> {
+        Some(match self {
             Self::Select => '1',
             Self::Pose => '2',
             Self::Stretch => '3',
@@ -196,11 +266,20 @@ impl Tool {
             Self::Mask => 'K',
             Self::Hair => 'A',
             Self::Duplicate => 'E',
-        }
+            Self::Plug(tool) => return tool.about().key,
+        })
     }
 
     pub fn card(self) -> Card {
         match self {
+            Self::Plug(tool) => {
+                let about = tool.about();
+                Card {
+                    label: &about.label,
+                    hint: &about.hint,
+                    icon: about.icon,
+                }
+            }
             Self::Select => Card {
                 label: "Select",
                 hint: "Click a part, then drag it over the body. The arrows, ring and square \
@@ -583,6 +662,7 @@ impl Tool {
             | Self::Hair
             | Self::Fuse
             | Self::Duplicate => Markers::None,
+            Self::Plug(tool) => tool.about().markers,
         }
     }
 }
