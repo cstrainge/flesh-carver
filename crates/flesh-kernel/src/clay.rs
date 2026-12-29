@@ -1945,6 +1945,8 @@ impl Clay {
         self.clock += 1;
         let brick = self.voxel * SIDE as f32;
         let mut bricks = BTreeSet::new();
+        // Those where bones push it out. Looking for them everywhere takes far longer.
+        let mut pushed = HashSet::new();
         for place in snug.places() {
             if place.height.abs().max(place.pushed) < LEAST * self.voxel {
                 continue;
@@ -1967,6 +1969,9 @@ impl Clay {
                     for y in from.y..=to.y {
                         for x in from.x..=to.x {
                             bricks.insert([x, y, z]);
+                            if place.pushed > 0.0 {
+                                pushed.insert([x, y, z]);
+                            }
                         }
                     }
                 }
@@ -2012,6 +2017,16 @@ impl Clay {
             }
             let base = this.cell_at(*at)?.base;
             let base = &this.pages[base as usize - 1];
+            let corner = this.low + Vec3::from_array(at.map(|i| i as f32)) * brick;
+            // That hardly changes within a brick.
+            let inside = inside.as_ref().filter(|_| pushed.contains(at));
+            let thick = inside.map(|inside| {
+                let corners = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
+                    let to = [i & 1, i >> 1 & 1, i >> 2].map(|on| on as f32);
+                    inside.thickness(corner + Vec3::from_array(to) * brick)
+                });
+                (inside, corners)
+            });
             let mut page = Box::new(EMPTY);
             let mut most = 0.0f32;
             for (i, height) in page.iter_mut().enumerate() {
@@ -2032,10 +2047,15 @@ impl Clay {
                         }
                     }
                 }
-                if let Some(inside) = &inside {
-                    let at = Vec3::from_array(at.map(|i| i as f32)) * brick;
-                    let node = Vec3::from_array(node.map(|i| i as f32)) * this.voxel;
-                    sum = inside.over_bones(this.low + at + node, base[i], sum);
+                if let Some((inside, corners)) = &thick {
+                    let to = Vec3::from_array(node.map(|i| i as f32)) * this.voxel;
+                    let thick = || {
+                        let [x, y, z] = (to / brick).to_array();
+                        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+                        let [a, b, c, d] = [0, 2, 4, 6].map(|i| mix(corners[i], corners[i + 1], x));
+                        mix(mix(a, b, y), mix(c, d, y), z)
+                    };
+                    sum = inside.over_bones(corner + to, base[i], sum, thick);
                 }
                 // Far below the skin it can come from either side, and does not matter.
                 *height = sum.min(base[i] + BELOW * this.voxel);
