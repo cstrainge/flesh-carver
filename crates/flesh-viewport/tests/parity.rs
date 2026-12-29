@@ -609,6 +609,8 @@ fn chewing() -> [Field; 2] {
         mouth: Some(Mouth {
             open: 0.2,
             teeth: 0,
+            lips: std::array::from_fn(|i| [0.0, -0.02, -0.035, -0.02][i % 4]),
+            bends: 9,
             ..Mouth::default()
         }),
     });
@@ -674,6 +676,8 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
         // These are for the finest grid.
         (Brush::Crease, 0.0025, 1.0),
         (Brush::Inflate, 0.003, 1.0),
+        (Brush::Vein, 0.004, 0.8),
+        (Brush::Vein, 0.02, -0.6),
     ];
     let mut clay = Clay::new(arm.clone());
     for (i, (brush, width, strength)) in (0..).zip(strokes) {

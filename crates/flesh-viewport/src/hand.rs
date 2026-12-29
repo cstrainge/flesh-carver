@@ -130,6 +130,8 @@ pub enum Key<Text = String> {
     Space,
     Delete,
     Backspace,
+    PageUp,
+    PageDown,
 }
 
 impl Key {
@@ -141,6 +143,8 @@ impl Key {
             Self::Space => Key::Space,
             Self::Delete => Key::Delete,
             Self::Backspace => Key::Backspace,
+            Self::PageUp => Key::PageUp,
+            Self::PageDown => Key::PageDown,
         }
     }
 }

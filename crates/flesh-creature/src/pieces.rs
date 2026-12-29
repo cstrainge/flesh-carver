@@ -4,7 +4,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -21,11 +21,16 @@ use crate::{Library, library::creatures};
 /// `pieces` next to the program and in the folders above it, then the artist's own. A Mac app
 /// has its own in `Resources`.
 pub fn folders() -> Vec<PathBuf> {
-    let chosen = std::env::var_os("FLESH_PIECES").map(PathBuf::from);
+    folders_of("pieces", own_folder())
+}
+
+/// The folders called `name` next to the program or above it, and then `own`.
+pub fn folders_of(name: &str, own: Option<PathBuf>) -> Vec<PathBuf> {
+    let chosen = std::env::var_os(format!("FLESH_{}", name.to_uppercase())).map(PathBuf::from);
     let program = std::env::current_exe().unwrap_or_default();
     let above = program.ancestors().skip(1);
-    let shipped = above.flat_map(|up| ["pieces", "Resources/pieces"].map(|name| up.join(name)));
-    let all = chosen.into_iter().chain(shipped).chain(own_folder());
+    let shipped = above.flat_map(|up| [up.join(name), up.join("Resources").join(name)]);
+    let all = chosen.into_iter().chain(shipped).chain(own);
     all.filter(|folder| folder.is_dir()).collect()
 }
 
@@ -51,13 +56,12 @@ pub enum What {
     Parts(Arc<Piece>),
 }
 
-/// Every piece there is, by name, and what is wrong with the files that hold none. The
-/// artist's own wins over another one with the same name.
-pub fn all() -> (Vec<Ready>, Vec<String>) {
-    let own = own_folder();
-    let (mut folders, shipped): (Vec<_>, Vec<_>) = folders()
+/// The `.flesh` files in some folders, by name. The ones in `own` win over others with the
+/// same name.
+pub fn files(folders: Vec<PathBuf>, own: Option<&Path>) -> BTreeMap<String, PathBuf> {
+    let (mut folders, shipped): (Vec<_>, Vec<_>) = folders
         .into_iter()
-        .partition(|folder| Some(folder) == own.as_ref());
+        .partition(|folder| Some(folder.as_path()) == own);
     folders.extend(shipped);
     let mut found = BTreeMap::new();
     for folder in folders {
@@ -71,6 +75,13 @@ pub fn all() -> (Vec<Ready>, Vec<String>) {
             found.entry(name).or_insert(file);
         }
     }
+    found
+}
+
+/// Every piece there is, by name, and what is wrong with the files that hold none. The
+/// artist's own wins over another one with the same name.
+pub fn all() -> (Vec<Ready>, Vec<String>) {
+    let found = files(folders(), own_folder().as_deref());
     let (mut pieces, mut notices) = (Vec::new(), Vec::new());
     for (name, file) in found {
         let text = std::fs::read_to_string(&file).map_err(|error| error.to_string());
@@ -80,6 +91,15 @@ pub fn all() -> (Vec<Ready>, Vec<String>) {
         }
     }
     (pieces, notices)
+}
+
+/// What the creature in a piece's file is called there. That can say more than the file's name,
+/// which others count on.
+pub fn called(text: &str) -> Option<String> {
+    let mut library = Library::default();
+    library.add("piece.flesh", text).ok()?;
+    let name = creatures(&library.files[0].1).next()?.name()?.to_owned();
+    Some(name)
 }
 
 /// Makes a piece out of the text of a file.

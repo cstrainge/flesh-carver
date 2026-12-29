@@ -11,7 +11,7 @@ use std::{
 };
 
 use flesh_creature::Document;
-use flesh_kernel::{Floor, Follow, Vec3, twin_name};
+use flesh_kernel::{Floor, Follow, Vec3, Veins, twin_name};
 
 use super::*;
 
@@ -45,6 +45,15 @@ impl Dice {
     pub(super) fn pick<T: Clone>(&mut self, of: &[T]) -> Option<T> {
         (!of.is_empty()).then(|| of[self.below(of.len())].clone())
     }
+}
+
+/// What some of the turns are for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Extra {
+    Hair,
+    Web,
+    Bones,
+    Vein,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,6 +104,10 @@ enum Edit {
     TuneStroke,
     DeleteStroke,
     Scar,
+    GrowVeins,
+    TuneVeins,
+    MoveVein,
+    DeleteVein,
     PullLock,
     BendLock,
     TuneLock,
@@ -112,6 +125,8 @@ enum Edit {
     /// Edit layers are made, picked, hidden and merged. What is picked stays in hand for the
     /// edits after it.
     Layers,
+    /// Down to the bones, one of the things to do there, and back up.
+    Bones,
     Mirror,
     MoveFloor,
     /// The file was written and read again.
@@ -175,6 +190,13 @@ const ALL: [Edit; 50] = [
 
 /// These come on top, now and then, so that every creature gets some.
 const ON_MASKS: [Edit; 3] = [Edit::Paint, Edit::Paint, Edit::Mask];
+
+const ON_VEINS: [Edit; 4] = [
+    Edit::GrowVeins,
+    Edit::TuneVeins,
+    Edit::MoveVein,
+    Edit::DeleteVein,
+];
 const ON_HAIR: [Edit; 9] = [
     Edit::StyleHair,
     Edit::PaintHair,
@@ -193,6 +215,7 @@ const ON_WEBS: [Edit; 5] = [
     Edit::MoveWeb,
     Edit::TuneWeb,
 ];
+const ON_BONES: [Edit; 1] = [Edit::Bones];
 const ON_SLIDERS: [Edit; 3] = [Edit::MakeSlider, Edit::MoveSlider, Edit::Layers];
 /// What a slider is made of.
 const RESHAPING: [Edit; 14] = [
@@ -303,6 +326,32 @@ fn parts(studio: &Studio) -> BTreeSet<String> {
     named.chain(eyes).chain(webs).chain(heads).collect()
 }
 
+/// What was made on each edit layer, by the names in the file.
+fn on_layers(studio: &Studio) -> BTreeMap<String, Vec<String>> {
+    let document = studio.document.as_ref().unwrap();
+    let layers = studio.edit_layers().into_iter();
+    layers
+        .map(|layer| {
+            let parts = document.parts_on_layer(&layer.name);
+            (layer.name, parts)
+        })
+        .collect()
+}
+
+/// Whether something from [`parts`] is one of these in the file, which has mirrored ones once.
+fn is_one_of(part: &str, names: &[String]) -> bool {
+    let name = part.split_once(' ').map_or(part, |(_, name)| name);
+    // A joint is named after its limb.
+    let name = name.split('.').next().unwrap();
+    let sides = [
+        Some(name),
+        name.strip_suffix("_left"),
+        name.strip_suffix("_right"),
+    ];
+    let mut sides = sides.into_iter().flatten();
+    sides.any(|name| names.iter().any(|other| other == name))
+}
+
 /// Does one edit somewhere. Returns what it was done to.
 fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
     let camera = facing(studio, dice.between(-3.1, 3.1), dice.between(-0.9, 0.9));
@@ -317,10 +366,12 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
     let ray = |at: [f32; 2]| camera.ray(at[0], at[1]);
     // On the body, but anywhere.
     let place = [at[0] + 0.05 * by[0], at[1] + 0.05 * by[1]];
+    // Nobody can take hold of one that is hidden, or that was sliced off.
     let plates: Vec<_> = studio
-        .armature
+        .shown_armature()
         .plates()
         .iter()
+        .filter(|p| studio.flesh().plate(&p.name).is_some())
         .map(|p| p.name.clone())
         .collect();
     let plate = dice.pick(&plates);
@@ -539,6 +590,15 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 studio.set_limb_muscle(handle, dice.between(0.0, 3.0));
                 studio.release_muscle();
             }
+            if let Some(place) = studio.bulge_place(handle) {
+                let from = camera.locate(place);
+                if studio.bulge_press(handle, &camera, from) {
+                    let by = [0; 2].map(|_| dice.between(-0.2, 0.2));
+                    let to = [from[0] + by[0], from[1] + by[1]];
+                    on_way(from, to, 4).for_each(|at| studio.bulge_drag(at));
+                    studio.release_muscle();
+                }
+            }
         }
         Edit::MovePlate | Edit::ReshapePlate => {
             let Some(plate) = plate else { return name };
@@ -593,7 +653,9 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             if dice.below(2) == 0 {
                 studio.pick_muscle(&strap);
             }
-            let from = camera.locate(on);
+            let knots = studio.muscle_knots(&camera, REACH);
+            let knot = dice.pick(&knots).filter(|_| dice.below(2) == 0);
+            let from = camera.locate(knot.map_or(on, |knot| knot.at));
             let hold = studio.muscle_hold(&camera, from, REACH, dice.below(4) == 0);
             let is_held = match hold {
                 Some(MuscleHold::Knot(kind)) => studio.knot_press(kind, &camera, from, REACH),
@@ -810,6 +872,8 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let limbs = limbs.filter(|joint| studio.armature.name(*joint).ends_with(".0"));
             let limbs: Vec<_> = limbs.collect();
             let [from, onto] = [0; 2].map(|_| limbs[dice.below(limbs.len())]);
+            // Right after another one, both would be one step.
+            studio.duplicated = None;
             studio.set_finished(Some(from));
             studio.duplicate_more(&[onto]);
         }
@@ -825,6 +889,49 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             } else {
                 sculpt(studio, &camera, at, to);
             }
+        }
+        Edit::Bones => {
+            studio.set_depth(Anatomy::Bones);
+            let what = dice.below(5);
+            match what {
+                0 | 1 => {
+                    let brush = dice.below(Brushes::ALL.len());
+                    let mut brushes = studio.brushes();
+                    brushes.picked = Brushes::ALL[brush];
+                    studio.set_brushes(brushes);
+                    let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
+                    sculpt(studio, &camera, at, to);
+                }
+                2 if studio.bone_dials(handle).is_some() => {
+                    let dial = match dice.below(2) {
+                        0 => BoneDial::Thickness(dice.between(0.0, 1.0)),
+                        _ => BoneDial::Width(dice.between(0.3, 3.0)),
+                    };
+                    studio.shape_bone(handle, dial);
+                    studio.drop_joint();
+                }
+                _ if studio.bone_dials(handle).is_some() => {
+                    let count = 1 + dice.below(8);
+                    studio.shape_bone(handle, BoneDial::Segments(count));
+                    studio.drop_joint();
+                    let joint = studio.handles()[handle].joint;
+                    let limb = studio.armature.name(joint).split('.').next().unwrap();
+                    let segment = format!("{limb}/{}", dice.below(count));
+                    if let [from, to] = studio.segment_line(&segment)[..] {
+                        let at = camera.locate(from.lerp(to, 0.7));
+                        if studio.segment_press(&camera, ray(at), at) {
+                            let to = [at[0] + by[0], at[1] + by[1]];
+                            for at in on_way(at, to, 4) {
+                                studio.segment_drag(at);
+                            }
+                            studio.segment_release();
+                        }
+                    }
+                }
+                _ => {}
+            }
+            studio.set_depth(Anatomy::Clothes);
+            return format!("{name}, thing {what}");
         }
         Edit::MoveStroke | Edit::TuneStroke | Edit::DeleteStroke => {
             let ray = camera.ray(at[0], at[1]);
@@ -853,6 +960,54 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::Scar => {
             let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
             scar(studio, &camera, at, to);
+        }
+        Edit::GrowVeins => {
+            studio.vein_everywhere();
+            if dice.below(2) == 0 {
+                studio.vein_limb_press(camera.eye(), camera.ray(at[0], at[1]));
+            }
+            let has_grown = studio.grow_other_veins();
+            return format!("{} {has_grown}", studio.vein_limb().unwrap_or("all"));
+        }
+        Edit::TuneVeins => {
+            let look = studio.vein_look();
+            let look = match dice.below(4) {
+                0 => Veins {
+                    count: 20 + dice.below(200),
+                    ..look
+                },
+                1 => Veins {
+                    width: dice.between(0.002, 0.012),
+                    ..look
+                },
+                2 => Veins {
+                    height: dice.between(-1.0, 1.0),
+                    ..look
+                },
+                _ => {
+                    studio.clear_veins();
+                    look
+                }
+            };
+            studio.tune_veins(look);
+            studio.veins_release();
+        }
+        Edit::MoveVein | Edit::DeleteVein => {
+            studio.show_veins(true);
+            let ray = camera.ray(at[0], at[1]);
+            if studio.pick_stroke(&camera, ray) {
+                if edit == Edit::MoveVein {
+                    studio.stroke_press(&camera, ray);
+                    for i in 1..=4 {
+                        let [x, y] = [0, 1].map(|k| at[k] + 0.03 * by[k] * i as f32);
+                        studio.stroke_drag(&camera, camera.ray(x, y));
+                    }
+                } else {
+                    studio.stroke_delete();
+                }
+            }
+            studio.drop_stroke();
+            studio.show_veins(false);
         }
         Edit::PullLock => {
             studio.set_lock_dial(0, dice.between(0.0, 1.0));
@@ -1218,7 +1373,8 @@ impl Places {
             let both = was
                 .iter()
                 .filter_map(|(name, was)| Some((name, was, now.get(name)?)));
-            let far = both.filter(|(_, was, now)| was.distance(**now) > 1e-3);
+            // With an edit layer the file is read again, and has rounded what is on it.
+            let far = both.filter(|(_, was, now)| was.distance(**now) > 2e-3);
             far.map(|(name, was, now)| format!("{name} moved by {}", *now - *was))
                 .collect()
         };
@@ -1247,7 +1403,12 @@ impl Places {
                 | Edit::CloseMouth
                 | Edit::TuneSkin
                 | Edit::Sculpt
+                | Edit::Bones
                 | Edit::Scar
+                | Edit::GrowVeins
+                | Edit::TuneVeins
+                | Edit::MoveVein
+                | Edit::DeleteVein
                 | Edit::PullLock
                 | Edit::BendLock
                 | Edit::TuneLock
@@ -1470,34 +1631,49 @@ fn beating(seed: u64) -> Result<(), String> {
     let mut mask_dice = Dice(!seed);
     let mut hair_dice = Dice(!seed << 13);
     let mut web_dice = Dice(!seed << 21);
+    let mut vein_dice = Dice(!seed << 37);
+    let mut bone_dice = Dice(!seed << 29);
     let mut slider_dice = Dice(!seed << 7);
     let first = all_of(&studio);
     let mut log = Vec::new();
     // These do not keep it from being beaten further.
     let mut troubles = Vec::new();
     let result = (|| {
-        // Hair and webs are more on top, so that the others are the same as without them.
-        let turns =
-            (0..2 * EDITS).flat_map(|i| [(i, false, false), (i, true, false), (i, false, true)]);
-        let is_on = |(i, is_hair, is_web): &(usize, bool, bool)| match (is_hair, is_web) {
-            (true, _) => i % 8 == 5,
-            (_, true) => i % 8 == 3,
-            _ => true,
+        // Hair, webs, bones and veins are more on top, so that the others are the same as without them.
+        let turns = (0..2 * EDITS).flat_map(|i| {
+            [
+                None,
+                Some(Extra::Hair),
+                Some(Extra::Web),
+                Some(Extra::Bones),
+                Some(Extra::Vein),
+            ]
+            .map(|extra| (i, extra))
+        });
+        let is_on = |(i, extra): &(usize, Option<Extra>)| match extra {
+            Some(Extra::Hair) => i % 8 == 5,
+            Some(Extra::Web) => i % 8 == 3,
+            Some(Extra::Bones) => i % 8 == 1,
+            Some(Extra::Vein) => i % 8 == 7,
+            None => true,
         };
-        for (i, is_hair, is_web) in turns.filter(is_on) {
+        for (i, extra) in turns.filter(is_on) {
             // One of the others between each of these.
             let (dice, edits) = match i % 4 {
-                _ if is_hair => (&mut hair_dice, &ON_HAIR[..]),
-                _ if is_web => (&mut web_dice, &ON_WEBS[..]),
+                _ if extra == Some(Extra::Hair) => (&mut hair_dice, &ON_HAIR[..]),
+                _ if extra == Some(Extra::Web) => (&mut web_dice, &ON_WEBS[..]),
+                _ if extra == Some(Extra::Bones) => (&mut bone_dice, &ON_BONES[..]),
+                _ if extra == Some(Extra::Vein) => (&mut vein_dice, &ON_VEINS[..]),
                 1 => (&mut mask_dice, &ON_MASKS[..]),
                 3 => (&mut slider_dice, &ON_SLIDERS[..]),
                 _ => (&mut dice, &ALL[..]),
             };
             let edit = match i % 20 {
-                19 if !is_web => Edit::Reread,
+                19 if extra.is_none() => Edit::Reread,
                 _ => dice.pick(edits).unwrap(),
             };
             let before = parts(&studio);
+            let layered = on_layers(&studio);
             let was = all_of(&studio);
             let places = Places::of(&studio);
             let earlier = studio
@@ -1517,12 +1693,18 @@ fn beating(seed: u64) -> Result<(), String> {
                 .filter_map(|name| Some((name.clone(), before_it(name)?)))
                 .collect();
             // The root of a limb takes along what it is on, and what lies beside that gives a
-            // little.
+            // little. A limb that was slid onto a bone rides along when either end of it goes.
             let with_it = |name: &str| {
                 let body = &studio.armature;
                 let lead = reshape::attached(body, body.find(name)?);
                 let others = reshape::neighbors(body, lead).into_iter();
-                let all = others.map(|(joint, _)| joint).chain([lead]);
+                let pulled: Vec<_> = others.map(|(joint, _)| joint).chain([lead]).collect();
+                let joints = body.joints(&Pose::default());
+                let riding = joints.iter().map(|(joint, _)| *joint).filter(|joint| {
+                    let [_, end] = body.bone_under(*joint);
+                    end.is_some_and(|end| pulled.contains(&end))
+                });
+                let all = pulled.iter().copied().chain(riding);
                 let all = all.flat_map(|joint| beyond(&studio, body.name(joint)));
                 Some(all.collect::<BTreeSet<_>>())
             };
@@ -1534,7 +1716,7 @@ fn beating(seed: u64) -> Result<(), String> {
             let mut made_with = brushes(&studio);
             let strokes_before = studio.strokes.clone();
             log.push(format!("{edit:?}"));
-            if i % 4 != 1 || is_hair {
+            if i % 4 != 1 || extra.is_some() {
                 // As when another tool is picked.
                 studio.show_masks(false);
             }
@@ -1543,7 +1725,15 @@ fn beating(seed: u64) -> Result<(), String> {
             check(&studio, &path, false)?;
             if !edit.removes() {
                 let now = parts(&studio);
-                let gone: Vec<_> = before.difference(&now).collect();
+                let mut gone: Vec<_> = before.difference(&now).collect();
+                // A layer that is deleted takes along what was made on it, and nothing else.
+                if edit == Edit::MoveSlider {
+                    let left = on_layers(&studio);
+                    let mut deleted = layered.iter().filter(|(name, _)| !left.contains_key(*name));
+                    if let Some((_, parts)) = deleted.next() {
+                        gone.retain(|part| !is_one_of(part, parts));
+                    }
+                }
                 if !gone.is_empty() {
                     let new: Vec<_> = now.difference(&before).collect();
                     return Err(format!("{gone:?} vanished, {new:?} are new"));
@@ -1560,7 +1750,9 @@ fn beating(seed: u64) -> Result<(), String> {
             }
             // Clay does not turn into scars.
             for (was, is) in made_with.iter().zip(brushes(&studio)) {
-                if !is.iter().all(|brush| was.contains(brush)) {
+                // New veins take the places of strokes that were taken off.
+                let is_new = was.is_empty() && matches!(edit, Edit::GrowVeins | Edit::TuneVeins);
+                if !is_new && !is.iter().all(|brush| was.contains(brush)) {
                     return Err(format!("a stroke of {was:?} became one of {is:?}"));
                 }
             }
@@ -1611,7 +1803,9 @@ fn beating(seed: u64) -> Result<(), String> {
                 | Edit::Layers
                 | Edit::Reread
                 | Edit::PaintHair
-                | Edit::Duplicate => 1,
+                | Edit::Duplicate
+                | Edit::GrowVeins
+                | Edit::TuneVeins => 1,
                 _ => match steps(&studio).checked_sub(then) {
                     Some(done) => done,
                     None => return Err("an edit took back earlier ones".to_owned()),

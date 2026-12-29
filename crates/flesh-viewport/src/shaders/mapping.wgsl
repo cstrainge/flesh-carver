@@ -38,6 +38,57 @@ struct Pages {
     which: array<u32>,
 }
 @group(0) @binding(17) var<storage, read_write> pages: Pages;
+// The marked segments with flesh, group by group, and where each group starts.
+const MOST_KEPT = 192u;
+const MOST_GROUPS = 32u;
+var<private> kept: array<u32, MOST_KEPT>;
+var<private> kept_from: array<u32, MOST_GROUPS + 1u>;
+
+// Whether one group has all that another has, and at least as much of each bone. Then it is
+// as close to everything, and the other one makes no difference.
+fn covers(group: u32, other: u32) -> bool {
+    var at = kept_from[group];
+    let end = kept_from[group + 1u];
+    for (var i = kept_from[other]; i < kept_from[other + 1u] && spend(); i++) {
+        let part = segments[kept[i]].part;
+        while at < end && spend() && segments[kept[at]].part != part {
+            at++;
+        }
+        if at >= end {
+            return false;
+        }
+        let span = segments[kept[i]].span;
+        let whole = segments[kept[at]].span;
+        if span.x < whole.x || span.y > whole.y {
+            return false;
+        }
+        at++;
+    }
+    return true;
+}
+
+// Takes back the marks of groups that make no difference here. Limbs that are fused are in
+// many groups, which are only different elsewhere.
+fn thin_out(to: u32, count: u32, groups: u32) {
+    kept_from[groups] = count;
+    var gone = 0u;
+    for (var other = 0u; other < groups; other++) {
+        for (var group = 0u; group < groups && spend(); group++) {
+            if group == other || (gone & (1u << group)) != 0u || !covers(group, other) {
+                continue;
+            }
+            gone |= 1u << other;
+            for (var i = kept_from[other]; i < kept_from[other + 1u] && spend(); i++) {
+                let segment = kept[i];
+                // Its fold is in no other group.
+                if segments[segment].fold_height == 0.0 {
+                    map[to + CELL_MASKS + segment / 32u] &= ~(1u << (segment % 32u));
+                }
+            }
+            break;
+        }
+    }
+}
 
 // Marks what can matter within `r` of `c` out of what `parent` has marked. The same walk as
 // `flesh_near`, but each part gets the benefit of the doubt. A block also marks what its
@@ -61,6 +112,9 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     let count = sizes.segments;
     let is_whole = is_one_skin();
     let words = sizes.map;
+    var kept_count = 0u;
+    var groups = 0u;
+    var kept_group = 0u;
     for (var word = 0u; word < words && spend(); word++) {
         var marked = 0u;
         for (var bit = 0u; bit < 32u; bit++) {
@@ -122,11 +176,25 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
             let away = segment_distance(i, c);
             if away - doubt < close {
                 marked |= 1u << bit;
+                if groups == 0u || kept_group != group {
+                    kept_group = group;
+                    if groups < MOST_GROUPS {
+                        kept_from[groups] = min(kept_count, MOST_KEPT);
+                    }
+                    groups++;
+                }
+                if kept_count < MOST_KEPT {
+                    kept[kept_count] = i;
+                }
+                kept_count++;
             }
             clay = min(clay, away - segments[i].rise - softness);
             d = min(d, smooth_min(under, away, softness, ball, segments[i].seam));
         }
         map[to + CELL_MASKS + word] = marked;
+    }
+    if groups > 1u && groups <= MOST_GROUPS && kept_count <= MOST_KEPT {
+        thin_out(to, kept_count, groups);
     }
     d = min(d, nearest_group);
     if is_whole {

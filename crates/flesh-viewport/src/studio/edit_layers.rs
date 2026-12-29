@@ -181,7 +181,7 @@ impl Studio {
         self.drop_joint();
         let before = self.whole();
         let steps = self.changes.len();
-        let refill = self.document.as_mut()?.open_layer(name, aside)?;
+        let refill = self.document.as_mut()?.open_layer(name, aside, |_| true)?;
         let undone = std::mem::take(&mut self.undone);
         // Their places stay, because undo goes by the number of strokes.
         for stroke in &mut self.strokes {
@@ -430,6 +430,12 @@ mod tests {
         );
         let shipped = studio.resting_flesh();
         assert!(shipped.part(&tip).is_none());
+        // Its bone is hidden too, and the skin has all of its clay while the bones show.
+        studio.set_depth(crate::Anatomy::Bones);
+        assert!(studio.flesh().is_bones() && studio.flesh().part(&tip).is_none());
+        assert!(studio.resting_flesh().part(&tip).is_none());
+        studio.set_depth(crate::Anatomy::Clothes);
+        assert!(gap(&look(&studio), &plain) < 0.02);
 
         // Work on the rest and a trip to the disk take nothing off it.
         pull(&mut studio, &camera, "arm.2");
@@ -460,6 +466,40 @@ mod tests {
         assert!(studio.armature().find(&tip).is_none());
         studio.undo();
         assert!(gap(&look(&studio), &done) < 2e-3);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_plate_is_not_in_hand_while_it_is_hidden() {
+        let (_, _, path) = beast("plate");
+        let plate = "    plate shield {
+      parent = body.points[1]
+      outline = [(0.05, -0.05, 0.2), (-0.05, -0.05, 0.2), (0, 0.05, 0.2)]
+      thickness = 0.01
+      edit = edits_1
+    }
+";
+        let layer = "  sliders {
+    edits_1 {
+      layer = true
+      value = 1
+      range = [0, 1]
+    }
+  }
+";
+        let text = BEAST.replace("  anatomy {\n", &format!("{layer}  anatomy {{\n{plate}"));
+        std::fs::write(&path, text).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        studio.pick_plate("shield".into());
+        assert!(studio.can_row(None));
+        let state = |is_hidden| EditLayer {
+            is_hidden,
+            is_locked: false,
+        };
+        assert!(studio.set_layer("edits_1", state(true)));
+        assert!(studio.picked().is_none() && !studio.can_row(None));
+        assert!(studio.set_layer("edits_1", state(false)));
+        assert_eq!(studio.picked().map(|name| &**name), Some("shield"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
