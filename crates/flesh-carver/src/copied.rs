@@ -16,7 +16,7 @@ use std::{
 use flesh_viewport::{Frame, Gpu, Studio};
 use gpui::{Bounds, Corners, Pixels, RenderImage, Window};
 
-use crate::view::{Engine, Want};
+use crate::view::{Canvas, Engine, Want};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 
@@ -25,7 +25,7 @@ const ABREAST: usize = 2;
 
 pub struct Copied {
     pub engine: Engine,
-    canvas: Option<(wgpu::Texture, wgpu::TextureView)>,
+    canvas: Option<Canvas>,
     on_the_way: VecDeque<Copy>,
     /// What was drawn last.
     drawn: Option<Want>,
@@ -119,30 +119,7 @@ impl Copied {
     }
 
     fn send_soon(&mut self, frame: Frame, share: f32) {
-        let device = &self.engine.gpu.device;
-        let [width, height] = frame.size;
-        let extent = wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        };
-        let (canvas, view) = match self.canvas.take() {
-            Some(canvas) if canvas.0.size() == extent => canvas,
-            _ => {
-                let canvas = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("canvas"),
-                    size: extent,
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                    view_formats: &[],
-                });
-                let view = canvas.create_view(&Default::default());
-                (canvas, view)
-            }
-        };
+        let (canvas, view) = self.engine.canvas(frame.size, self.canvas.take());
         self.engine.draw(&view, &frame, share);
         self.send(&canvas, frame);
         self.canvas = Some((canvas, view));

@@ -190,6 +190,8 @@ const PRESSES: bool = true;
 
 /// Whether the samples of a pixel share their steps, see `Abilities`.
 const SHARES_STEPS: bool = true;
+
+/// Whether smooth skin is lit by the flesh too, and not by the samples in the map, see `Abilities`.
 const ASKS_FLESH: bool = true;
 
 fn has_press() -> bool {
@@ -902,7 +904,9 @@ const CLAY_PAINT = 18u;
 const CLAY_STIFF = 21u;
 // A number that is wrong should not keep the card busy.
 const MOST_PATCHES = 512u;
-const CLAY_HEAD = 22u;
+// Where the bones for looks are, or 0 if the clay on the skin has them.
+const CLAY_LOOKS = 22u;
+const CLAY_HEAD = 23u;
 const PATCH_WORDS = 20u;
 // The words of one bone, of one cell and of one page.
 const BONE_WORDS = 35u;
