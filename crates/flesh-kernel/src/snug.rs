@@ -137,8 +137,11 @@ impl Tight {
             bones.set_clay(Some(Arc::new(clay)));
         }
         let is_shaped = !self.strokes.is_empty() || body.skeleton().is_some_and(|all| all.is_thick);
-        let mut net = Net::new(body, bones.as_ref(), is_shaped);
-        net.solve(self.amount);
+        let is_tight = self.amount > 0.0;
+        let mut net = Net::new(body, bones.as_ref(), is_shaped, is_tight);
+        if is_tight {
+            net.solve(self.amount);
+        }
         Snug {
             bones: bones.filter(|_| is_shaped),
             ..net.finish()
@@ -267,7 +270,7 @@ struct Point {
 }
 
 impl Net {
-    fn new(body: &Field, bones: Option<&Field>, is_shaped: bool) -> Self {
+    fn new(body: &Field, bones: Option<&Field>, is_shaped: bool, is_tight: bool) -> Self {
         let mut gap = FINEST * body.rest_size();
         let mut spots = spread(body, gap);
         while spots.len() > MOST {
@@ -285,6 +288,10 @@ impl Net {
                 let middle = 2.0 * body.body_at_rest(*at);
                 // How much it bends four ways along the skin.
                 let bends = [side, ahead, side + ahead, side - ahead].map(|way| {
+                    if !is_tight {
+                        // It does not go in anywhere, so nobody asks.
+                        return 0.0;
+                    }
                     let way = way.normalize() * step;
                     let ends = body.body_at_rest(*at + way) + body.body_at_rest(*at - way);
                     (ends - middle) / (step * step)
@@ -297,7 +304,10 @@ impl Net {
                     out,
                     radius,
                     bend: bend.clamp(-most, most),
-                    room: inside.room(*at, out, radius),
+                    room: match is_tight {
+                        true => inside.room(*at, out, radius),
+                        false => 0.0,
+                    },
                     lift: match is_shaped {
                         true => inside.lift(*at, radius),
                         false => 0.0,
@@ -350,6 +360,9 @@ impl Net {
             gap,
             spots,
         };
+        if !is_tight {
+            return net;
+        }
         // Where limbs melt together, the bend is a little ragged.
         for _ in 0..RAGGED {
             let bends = net.averaged(|point| point.bend);
@@ -465,6 +478,8 @@ pub(crate) struct Inside<'a> {
     hard: Vec<Hard>,
     bones: Option<&'a Field>,
     is_thick: bool,
+    /// The thickest that a limb is anywhere.
+    thickest: f32,
     plates: &'a [PosedPlate],
 }
 
@@ -493,7 +508,9 @@ impl<'a> Inside<'a> {
                 flesh.push(part.rest.clone());
             }
         }
+        let radii = flesh.iter().flat_map(|bone| bone.radii());
         Self {
+            thickest: radii.fold(1e-4, f32::max),
             flesh,
             hard,
             bones,
@@ -504,7 +521,7 @@ impl<'a> Inside<'a> {
 
     /// How thick the limb is that has its skin here. Where limbs meet it goes from one to the
     /// other bit by bit, or the skin would get a step there.
-    fn thickness(&self, at: Vec3) -> f32 {
+    pub fn thickness(&self, at: Vec3) -> f32 {
         let (mut sum, mut total) = (0.0, 0.0);
         for bone in &self.flesh {
             let along = bone.end() - bone.start();
@@ -522,7 +539,7 @@ impl<'a> Inside<'a> {
     /// How far the bones are away at rest, with what was sculpted on them.
     fn to_bones(&self, p: Vec3) -> f32 {
         self.bones.map_or(f32::INFINITY, |bones| {
-            bones.coated(p, bones.body_at_rest(p))
+            sculpted(bones, p, bones.body_at_rest(p))
         })
     }
 
@@ -571,13 +588,22 @@ impl<'a> Inside<'a> {
 
     /// How far the skin stands out at a point that is `base` away from the resting body, when
     /// it lies over the bones as well. Without them it stands out by `height`.
-    pub fn over_bones(&self, at: Vec3, base: f32, height: f32) -> f32 {
+    /// `thick` is what [`thickness`](Self::thickness) says there.
+    pub fn over_bones(&self, at: Vec3, base: f32, height: f32, thick: impl Fn() -> f32) -> f32 {
         let Some(bones) = self.bones else {
             return height;
         };
-        let radius = self.thickness(at);
         let bare = bones.body_at_rest(at);
-        let bone = bones.coated(at, bare);
+        let high = bones.coat().map_or(0.0, |coat| coat.clay().high());
+        // No bone gets that far, whatever was sculpted on it.
+        if bare - high > base - height + (SKIN + BLEND) * self.thickest {
+            return height;
+        }
+        let radius = thick();
+        if bare - high > base - height + (SKIN + BLEND) * radius {
+            return height;
+        }
+        let bone = sculpted(bones, at, bare);
         let share = self.shaped(bare, bone, radius);
         let blend = BLEND * radius;
         let skin = base - height;
@@ -627,6 +653,22 @@ impl<'a> Inside<'a> {
         }
         gone
     }
+}
+
+/// How far bones are away with what was sculpted on them, where they are `bare` away without.
+///
+/// Clay is only known up to some way off, and ending there would be a step that tears the
+/// skin. Further out, that on the way to the bone counts.
+fn sculpted(bones: &Field, p: Vec3, bare: f32) -> f32 {
+    let Some(coat) = bones.coat() else {
+        return bare;
+    };
+    let reach = 0.999 * coat.reach();
+    if bare <= reach {
+        return bones.coated(p, bare);
+    }
+    let foot = bones.settle_at_rest(p);
+    bare - coat.height(foot + (p - foot) * (reach / bare), reach)
 }
 
 /// A line with how thick it is at both ends.

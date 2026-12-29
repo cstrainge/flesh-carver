@@ -50,6 +50,9 @@ use crate::{
     view::{Sharpness, View},
 };
 
+/// How often to look whether the creature can be drawn better than roughly.
+const BEST_CHECK: Duration = Duration::from_millis(250);
+
 const MORE_USAGE: &str = "\
 The new window, flesh-desk, also knows:
   --copy           Show the creature the way Windows has to, through memory";
@@ -467,7 +470,7 @@ impl Shell {
             self.grid.close();
         }
         if self.app.desk().timeline.is_some() {
-            self.rooms.time = Rooms::TIMELINE;
+            self.rooms.time = self.rooms.timeline();
         } else {
             self.time.shows_moves = false;
             self.end_typing(false, window, cx);
@@ -502,6 +505,16 @@ impl Shell {
         };
         let now = Instant::now();
         let (frame, is_still) = self.app.frame();
+        match view.improve() {
+            Ok(true) => self.sharpness.reset(),
+            Ok(false) => {}
+            Err(error) => {
+                self.view = None;
+                self.problem = Some(error.to_string());
+                return cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
+        }
+        let best_check = view.is_rough().then_some(now + BEST_CHECK);
         let changed = self.app.changed().map(|studio| view.load(studio));
         if changed.is_some() {
             self.sharpness.reset();
@@ -536,6 +549,7 @@ impl Shell {
             .into_iter()
             .chain(view.next_check(now))
             .chain(self.sharpness.sharpens_at())
+            .chain(best_check)
             .chain(outline)
             .chain(self.app.next_change(now))
             .min();
@@ -548,6 +562,11 @@ impl Shell {
         // What sticks out would lie over the panels.
         let mask = Some(ContentMask { bounds: area });
         window.with_content_mask(mask, |window| paint(&marks, area.origin, window, cx));
+        let at = window.mouse_position();
+        let is_making = self.app.desk().cursor == CursorIcon::Copy;
+        if LACKS_PLUS && is_making && window.is_window_hovered() && self.shows_creature_at(at) {
+            plus(at, window);
+        }
         self.app.drawn();
         if self.view.as_ref().is_some_and(View::is_lost) {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
@@ -940,10 +959,7 @@ impl Shell {
                 )
             });
             return Some(self.asking(
-                match order.in_layers {
-                    true => "Export bones and flesh apart",
-                    false => "Export whole creature",
-                },
+                order.title(),
                 TEXTURES,
                 vec![sizes.into()],
                 [
@@ -1276,6 +1292,24 @@ impl Render for Shell {
                 .text_color(tint(color))
                 .child(div().max_w_full().text_center().child(text))
         });
+        let rough = self.view.as_ref().is_some_and(View::is_rough).then(|| {
+            div()
+                .absolute()
+                .bottom_2()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .bg(tint(PANEL))
+                        .text_color(tint(DIM))
+                        .child("Still rough. The details are on their way."),
+                )
+        });
         if !cx.has_active_drag() {
             self.held = None;
         }
@@ -1319,6 +1353,7 @@ impl Render for Shell {
                     .children(self.view.as_ref().and_then(View::element))
                     .child(creature.absolute().size_full())
                     .children(waiting)
+                    .children(rough)
                     .child(hand),
             )
             .children(self.over(&rooms, cx))
@@ -1379,13 +1414,31 @@ fn key(stroke: &Keystroke) -> Option<Key> {
     })
 }
 
+/// Whether the system has no pointer with a plus. GPUI shows a plain arrow on Windows then.
+const LACKS_PLUS: bool = cfg!(windows);
+
+/// The plus beside the pointer that says that a drag makes something new.
+fn plus(at: gpui::Point<Pixels>, window: &mut Window) {
+    let middle = at + gpui::point(px(18.0), px(20.0));
+    for (long, thick, color) in [(13.0, 5.0, DEEP), (11.0, 2.0, BONE)] {
+        for [wide, high] in [[long, thick], [thick, long]] {
+            let corner = middle - gpui::point(px(0.5 * wide), px(0.5 * high));
+            let bar = Bounds::new(corner, gpui::size(px(wide), px(high)));
+            window.paint_quad(gpui::fill(bar, tint(color)));
+        }
+    }
+}
+
+/// GPUI has no pointer for moving things, and Windows has no open hand either. So a hand means
+/// that there is something to take hold of, and an arrow that a drag turns the view.
 fn cursor(icon: CursorIcon) -> CursorStyle {
     match icon {
-        CursorIcon::Default => CursorStyle::Arrow,
+        CursorIcon::Default | CursorIcon::Grab => CursorStyle::Arrow,
         CursorIcon::Copy => CursorStyle::DragCopy,
         CursorIcon::Alias => CursorStyle::DragLink,
         CursorIcon::Crosshair => CursorStyle::Crosshair,
-        CursorIcon::Grab | CursorIcon::Move => CursorStyle::OpenHand,
+        CursorIcon::Move if cfg!(windows) => CursorStyle::PointingHand,
+        CursorIcon::Move => CursorStyle::OpenHand,
         CursorIcon::Grabbing => CursorStyle::ClosedHand,
         CursorIcon::NotAllowed => CursorStyle::OperationNotAllowed,
         CursorIcon::PointingHand => CursorStyle::PointingHand,

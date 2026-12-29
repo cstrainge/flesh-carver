@@ -10,9 +10,9 @@ use flesh_kernel::{Finish, Floor, Pupil, Vec3, Veins, Within};
 use flesh_mesh::Print;
 
 use crate::{
-    Anatomy, Axis, BoneDial, Brushes, Dial, Face, Feature, Grip, HairWay, HideLook, HideZone, Kind,
-    Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool, TurnGrip,
-    app::Tunes, colors::Color, export::Parcel, hand::CursorIcon, prefabs::Prefab,
+    Anatomy, Axis, BoneDial, Brushes, Dial, Face, Feature, Grip, Growth, HairWay, HideLook,
+    HideZone, Kind, Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool,
+    TurnGrip, app::Tunes, colors::Color, export::Parcel, hand::CursorIcon, prefabs::Prefab,
 };
 
 /// The brush, in pixels of the window.
@@ -300,6 +300,8 @@ pub struct Desk<'a> {
     pub message: Option<&'a str>,
     pub strings: Vec<Line>,
     pub hearts: Vec<Heart>,
+    /// Where the weight is while a move is being made.
+    pub ghost: Option<Ghost>,
     pub dots: Vec<Dot>,
     pub gizmo: Option<Handles>,
     /// How far the selected joint turns, to drag.
@@ -316,6 +318,8 @@ pub struct Desk<'a> {
     pub drawn: Vec<[f32; 2]>,
     /// What a drag with Pose does.
     pub pull: Pull,
+    /// What a drag that makes a limb does.
+    pub growth: Growth,
     /// Whether the selected joint is pinned, if there is one.
     pub is_pinned: Option<bool>,
     pub is_broken: bool,
@@ -421,12 +425,25 @@ pub struct Timeline {
     /// How much is worked out of how loose things swing in it, from 0 to 1, while that is
     /// under way.
     pub worked_out: Option<f32>,
+    /// Whether it shows where the weight is and wants to go.
+    pub shows_weight: bool,
+    /// Whether that is somewhere else than the keys have it, at any frame.
+    pub wants_elsewhere: bool,
 }
 
 impl Timeline {
     pub fn has_key(&self) -> bool {
         self.keys.contains(&(self.frame.round() as u32))
     }
+}
+
+/// Where the weight of the creature is and where it wants the bones, in pixels of the window.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ghost {
+    /// None where they are fine.
+    pub bones: Vec<[[f32; 2]; 2]>,
+    /// From the weight straight down to the floor.
+    pub weight: [[f32; 2]; 2],
 }
 
 /// What the artist asked for. Recordings have these in them, so whatever is in one has to be
@@ -455,6 +472,10 @@ pub enum Action {
     LookAtMe,
     /// Shuts all eyes at this frame and opens them again.
     Blink,
+    /// Whether to show where the weight is in a move, and where it wants the body.
+    ShowWeight(bool),
+    /// Puts the keys of the move where the weight wants them.
+    TakeWeight,
     DeleteKey(u32),
     /// Puts a key at another frame, or a copy of it.
     SlideKey {
@@ -485,10 +506,12 @@ pub enum Action {
     Browse,
     Save,
     SaveAs,
-    /// Asks how to export the creature for other tools: as one, or with its bones and its
-    /// flesh in a file each.
+    /// Asks how to export the creature for other tools: as one, with its bones and its
+    /// flesh in a file each, or ready for Unreal.
     AskToExport {
         in_layers: bool,
+        #[serde(default)]
+        for_unreal: bool,
     },
     /// Changes the answer to that.
     SetExport(Parcel),
@@ -592,6 +615,8 @@ pub enum Action {
     BendFollows(bool),
     /// What the next drag with Pose does.
     Pull(Pull),
+    /// What the next new limb with Grow follows.
+    Growth(Growth),
     /// Pins the selected joint where it is, or lets it go.
     Pin(bool),
     /// Lets all pins go.
