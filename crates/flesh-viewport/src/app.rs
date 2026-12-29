@@ -274,6 +274,7 @@ pub fn start_in(
         asks_to_print: false,
         order: Parcel {
             in_layers: false,
+            for_unreal: false,
             side: export::NORMAL,
         },
         asks_to_export: false,
@@ -1464,6 +1465,48 @@ pub mod tests {
     }
 
     #[test]
+    fn only_with_the_key_does_a_drag_pull_out_a_piece() {
+        let mut app = table();
+        app.act(Action::Pick(Tool::Fan));
+        app.studio.set_piece("claw");
+        let texts = |app: &App| app.studio.contents().unwrap();
+        let before = texts(&app);
+        let chest = joint(&app, 1);
+        let skin = Point::new(chest.x - 60.0, chest.y - 40.0);
+        let out = Point::new(skin.x - 160.0, skin.y - 120.0);
+        for to in [out, skin] {
+            drag(&mut app, skin, to);
+            assert_eq!(texts(&app), before);
+            assert!(
+                app.message
+                    .take()
+                    .is_some_and(|(text, _)| text.contains("claw"))
+            );
+        }
+        assert_eq!(app.pointer, CursorIcon::Default);
+        let joints = app.studio.handles().len();
+        drag_new(&mut app, skin, out);
+        let made = app.studio.handles().len();
+        assert!(made > joints);
+        // On that claw a drag without the key only bends or moves it.
+        let on_it = joint(&app, made - 1);
+        drag(&mut app, on_it, Point::new(on_it.x, on_it.y - 30.0));
+        assert_eq!(app.studio.handles().len(), made);
+
+        for feature in [Feature::Eye, Feature::Mouth] {
+            app.act(Action::Feature(feature));
+            let before = texts(&app);
+            drag(&mut app, skin, skin);
+            assert_eq!(texts(&app), before);
+            assert!(app.message.take().is_some());
+        }
+        app.act(Action::Feature(Feature::Eye));
+        let eyes = app.studio.armature().eyes().len();
+        drag_new(&mut app, skin, skin);
+        assert!(app.studio.armature().eyes().len() > eyes);
+    }
+
+    #[test]
     fn a_drag_from_a_spare_dot_makes_another_bulge() {
         let mut app = table();
         app.act(Action::Pick(Tool::Muscle));
@@ -1567,8 +1610,34 @@ pub mod tests {
 
     #[test]
     fn small_drags_on_a_muscle_do_what_they_look_like() {
-        const SIDE: f32 = 900.0;
+        check_small_drags(padded_thumb());
+    }
+
+    #[test]
+    fn a_sunk_muscle_can_still_be_grabbed() {
         let mut app = padded_thumb();
+        let name = app.studio.muscles()[0].clone();
+        app.studio.set_strap_dial(2, 1.0);
+        app.studio.finish_strap_dial();
+        let mut straps = app.studio.armature().straps().iter();
+        assert_eq!(straps.find(|strap| strap.name == name).unwrap().deep, 1.0);
+        // A click on the skin over it picks it.
+        let belly = app.studio.knots();
+        let belly = belly
+            .iter()
+            .find(|knot| matches!(knot.kind, KnotKind::Bulge(_)));
+        let at = spot(&app, belly.unwrap().at);
+        app.act(Action::Pick(Tool::Select));
+        app.studio.deselect();
+        assert!(app.studio.muscles().is_empty());
+        drag(&mut app, at, at);
+        assert_eq!(app.studio.muscles(), [name]);
+        app.act(Action::Pick(Tool::Muscle));
+        check_small_drags(app);
+    }
+
+    fn check_small_drags(mut app: App) {
+        const SIDE: f32 = 900.0;
         let count = app.studio.armature().straps().len();
         let name = app.studio.muscles()[0].clone();
         let strap = |app: &App| {
@@ -2271,5 +2340,85 @@ pub mod tests {
         assert!((is.distance / camera.distance - 1.0).abs() < 1e-4);
         let off = (is.target - camera.target).length();
         assert!(off < 1e-4 * camera.distance, "{off}");
+    }
+
+    /// The same moves with every tool, so that a new one works like those that there are.
+    #[test]
+    fn every_tool_keeps_to_the_same_rules() {
+        let none = Modifiers::default();
+        let keys = [
+            ("no key", none),
+            (
+                "Ctrl",
+                Modifiers {
+                    control: true,
+                    ..none
+                },
+            ),
+            (
+                "Shift",
+                Modifiers {
+                    shift: true,
+                    ..none
+                },
+            ),
+            ("Alt", Modifiers { alt: true, ..none }),
+        ];
+        let mut wrong = Vec::new();
+        for tool in Tool::ALL {
+            for (key, modifiers) in keys {
+                for place in ["on the skin", "on a joint", "beside the creature"] {
+                    let mut app = table();
+                    app.act(Action::Pick(tool));
+                    let count = app.studio.handles().len();
+                    let [at, next] = [count / 2, count / 2 - 1].map(|index| joint(&app, index));
+                    let from = match place {
+                        "on the skin" => {
+                            Point::new(0.5 * (at.x + next.x) + 25.0, 0.5 * (at.y + next.y))
+                        }
+                        "on a joint" => at,
+                        _ => Point::new(150.0, 300.0),
+                    };
+                    let (before, look) = (app.studio.contents(), app.camera);
+                    app.set_modifiers(modifiers);
+                    app.moved(from);
+                    app.go_on_to(Instant::now());
+                    let pointer = app.pointer;
+                    drag(&mut app, from, Point::new(from.x + 60.0, from.y - 50.0));
+                    app.set_modifiers(none);
+                    let edits = app.studio.contents() != before;
+                    let turns = app.camera != look;
+                    let is_told = app.desk().message.is_some();
+                    let mut blame = |what: &str| {
+                        let tool = tool.card().label;
+                        wrong.push(format!("{tool} with {key} {place}: {what} ({pointer:?})"));
+                    };
+                    if turns != (pointer == CursorIcon::Grab) {
+                        blame("the open hand is for turning the view, and only for that");
+                    }
+                    if edits && turns {
+                        blame("it changes the creature and turns the view");
+                    }
+                    if pointer == CursorIcon::Default && !is_told {
+                        blame("nothing happens, and nobody says why");
+                    }
+                    if edits {
+                        command(&mut app, "z");
+                        if app.studio.contents() != before || app.studio.can_undo() {
+                            blame("one undo does not take it back");
+                        }
+                        command(&mut app, "y");
+                        if app.studio.contents() == before {
+                            blame("redo does not bring it back");
+                        }
+                    }
+                    app.key(Key::Escape);
+                    if app.desk().tool != tool {
+                        blame("Escape puts the tool away");
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     }
 }

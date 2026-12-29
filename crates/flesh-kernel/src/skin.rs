@@ -466,6 +466,31 @@ impl Skin {
         self.shown(all.map(|((point, (home, _)), away)| (point, home, *away)))
     }
 
+    /// How far a drift of this skin takes the flesh around the middle of some bones, on the
+    /// whole. Each of `lumps` is the bones between two joints, in a row.
+    pub(crate) fn lumps_in(&self, body: &Field, drift: &Drift, lumps: &[Vec<&str>]) -> Vec<Vec3> {
+        let mut sums = vec![(Vec3::ZERO, 0.0); lumps.len()];
+        let homes = self.homes(body);
+        for (point, (home, _)) in self.points.iter().zip(homes) {
+            for (bone, coords, held) in &point.held {
+                let name = &*self.bones[*bone];
+                for (parts, sum) in lumps.iter().zip(&mut sums) {
+                    let Some(i) = parts.iter().position(|part| *part == name) else {
+                        continue;
+                    };
+                    let along = (i as f32 + coords.t.clamp(0.0, 1.0)) / parts.len() as f32;
+                    let weight = held * 4.0 * along * (1.0 - along);
+                    // The skin that belongs here is where the drift has taken it.
+                    let there = home + drift.at(home);
+                    sum.0 += weight * drift.at(there);
+                    sum.1 += weight;
+                }
+            }
+        }
+        let sums = sums.into_iter();
+        sums.map(|(sum, total)| sum / total.max(1e-9)).collect()
+    }
+
     fn shown<'a>(&self, points: impl Iterator<Item = (&'a Point, Vec3, Vec3)>) -> Option<Drift> {
         let shown = points.map(|(point, home, away)| {
             // It gives less and less the further it is stretched.
