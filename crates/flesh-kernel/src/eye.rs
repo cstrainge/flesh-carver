@@ -183,6 +183,18 @@ impl Eye {
         })
     }
 
+    /// The same eye on the same bone, where its way out goes through `p`.
+    pub(crate) fn moved_to(&self, flesh: &Field, p: Vec3) -> Option<Self> {
+        let part = flesh.part(&self.home)?;
+        let along = part.posed.coords(p).t.clamp(0.01, 1.0);
+        let toward = Seat::on(&part.posed, along).inside(p).try_normalize()?;
+        Some(Self {
+            along,
+            toward,
+            ..self.clone()
+        })
+    }
+
     /// The same eye on the other side of `body`. `None` if it is in the middle, or if the
     /// bone that it is on has no twin. Name it before use.
     pub fn twin(&self, body: &Armature) -> Option<Self> {

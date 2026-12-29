@@ -104,7 +104,7 @@ pub use floor::Floor;
 pub use fold::Fold;
 pub use glam::{Mat3, Quat, Vec2, Vec3};
 pub use hair_look::HairLook;
-pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
+pub use head::{Flow, Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
 pub use heft::{Heft, Lean, Moment};
 pub use hide::{Grain, Hide, Look, MOST_NEAR, Pelt, PosedPelt, Tile, Worn};
 pub use lump::Lump;

@@ -1,6 +1,9 @@
 //! Making bodies wide, flat, deep or narrow by pulling on their skin.
 
-use std::{f32::consts::TAU, sync::Arc};
+use std::{
+    f32::consts::{PI, TAU},
+    sync::Arc,
+};
 
 use flesh_creature::{Document, Shape};
 use flesh_kernel::{
@@ -99,6 +102,17 @@ pub(crate) struct Pinch {
     under: Vec<Under>,
     /// How far the end of its bone stuck out beside it.
     bared: f32,
+    /// The way along the head where it was taken hold of, and the way around it.
+    ways: [Vec3; 2],
+}
+
+impl Pinch {
+    /// How far along the head and around it something goes that moves by `by` in the world.
+    fn slide(&self, by: Vec3) -> [f32; 2] {
+        let [along, around] = self.ways.map(|way| by.dot(way));
+        let girth = PI * self.spot.away.max(0.05 * self.length);
+        [along / self.length, around / girth]
+    }
 }
 
 /// The skin of a limb, and where it is under that of a head.
@@ -530,6 +544,9 @@ impl Studio {
         let near_end = near_end.map(|(end, out)| (end, out.reject_from_normalized(facing)));
         let near_end = near_end.filter(|(_, seen)| end.is_none() && seen.length() >= LEAST_SEEN);
         let skin = own.map.skin(spot.along, spot.around) * length;
+        let (sin, cos) = (spot.around * PI).sin_cos();
+        let side = if head.inside(hit).x < 0.0 { -1.0 } else { 1.0 };
+        let ways = [front, head.posed.turn * Vec3::new(side * cos, -sin, 0.0)];
         Some(Pinch {
             hit,
             facing,
@@ -544,6 +561,7 @@ impl Studio {
             spot,
             under: self.under(head),
             bared: self.bared(head, None).unwrap_or(0.0),
+            ways,
         })
     }
 
@@ -574,12 +592,17 @@ impl Studio {
             _ => None,
         };
         let bone = shorter.as_ref().map_or(1.0, |(_, bone)| *bone);
+        let mut flow = None;
         let head = match pinch.end {
             Some(_) if shorter.is_some() => shorter.map(|(head, _)| head),
             Some(end) => pinch.head.stretched(end, by / pinch.length),
             None => {
+                let slide = pinch.slide(pull - by * pinch.seen);
                 let by = (1.0 + by / away) * pinch.covered;
-                Some(pinch.head.pulled(along, around, by, pinch.size))
+                let place = [along, around];
+                let (head, slid) = pinch.head.flowed(place, by, slide, pinch.size);
+                flow = Some(slid);
+                Some(head)
             }
         };
         let Some(head) = head else {
@@ -600,7 +623,8 @@ impl Studio {
             let home = body.heads().iter().find(|own| *own.name == *name);
             let tugs = body.tugs().iter();
             let own = tugs.filter(|tug| home.is_some_and(|own| own.home == tug.home));
-            own.map(|tug| was.carried(&head, bone, tug)).collect()
+            own.map(|tug| was.carried(&head, bone, flow.as_ref(), tug))
+                .collect()
         };
         let mut tugs = carried(&name);
         tugs.extend(twin.iter().flat_map(|twin| carried(twin)));
@@ -638,13 +662,21 @@ impl Studio {
         let seats: Vec<_> = heads
             .into_iter()
             .flatten()
-            .flat_map(|name| armature.reseated_on(name, &body))
+            .flat_map(|name| armature.reseated_on(name, &body, flow.as_ref()))
             .collect();
         for (joint, to) in &seats {
             let limb = armature.name(*joint);
             document.also(|document| document.drag(limb, *to, true));
         }
-        if let Some(built) = document.build().armature.filter(|_| !seats.is_empty()) {
+        // And eyes, which come out to the skin by themselves but do not slide with it.
+        let heads = [Some(&*name), other.as_deref()].into_iter().flatten();
+        let eyes = heads.flat_map(|name| armature.eyes_on(name, &body, flow.as_ref()));
+        let eyes: Vec<_> = eyes.collect();
+        for eye in &eyes {
+            document.also(|document| document.set_eye(eye));
+        }
+        let is_seated = seats.is_empty() && eyes.is_empty();
+        if let Some(built) = document.build().armature.filter(|_| !is_seated) {
             armature = built;
         }
         self.armature = armature;
