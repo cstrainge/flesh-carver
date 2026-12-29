@@ -956,7 +956,7 @@ impl Studio {
     }
 
     /// Where the clay of this creature is kept, if it has a file.
-    fn shelf(&self) -> Option<Shelf> {
+    pub(super) fn shelf(&self) -> Option<Shelf> {
         let document = self.document.as_ref().filter(|_| self.in_background)?;
         Some(Shelf::new(self.shelves.as_deref()?, document.path()))
     }

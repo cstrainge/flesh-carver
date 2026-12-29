@@ -21,6 +21,9 @@ pub const NODES: usize = STEPS + 1;
 /// Nodes of a brick.
 pub const BRICK: usize = NODES * NODES * NODES;
 
+/// How many bricks go in one piece of a file.
+const PIECE: usize = 256;
+
 /// The looks on a creature.
 #[derive(Clone, Debug)]
 pub struct Tint {
@@ -137,6 +140,61 @@ impl Tint {
                 .extend(old.bricks.iter().filter(is_kept).cloned());
         }
         Some(tint)
+    }
+
+    /// How many pieces [`pack`](Self::pack) makes of it.
+    pub fn pieces(&self) -> usize {
+        1 + self.bricks.len().div_ceil(PIECE)
+    }
+
+    /// One piece of it, to keep in a file.
+    pub fn pack(&self, piece: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let Some(piece) = piece.checked_sub(1) else {
+            bytes.extend(self.step.to_le_bytes());
+            return bytes;
+        };
+        for brick in self.bricks.iter().skip(piece * PIECE).take(PIECE) {
+            // No name is empty, so that says it is the skin.
+            let name = brick.plate.as_deref().unwrap_or_default();
+            bytes.extend((name.len() as u32).to_le_bytes());
+            bytes.extend(name.as_bytes());
+            bytes.extend(brick.at.iter().flat_map(|at| at.to_le_bytes()));
+            bytes.extend(brick.colors.iter().flatten());
+            bytes.extend(brick.surfaces.iter().flatten());
+        }
+        bytes
+    }
+
+    /// Puts all [pieces](Self::pack) together again. `None` if they do not make sense.
+    pub fn unpack(pieces: &[Vec<u8>]) -> Option<Self> {
+        let (first, rest) = pieces.split_first()?;
+        let step = f32::from_le_bytes(first.as_slice().try_into().ok()?);
+        let unpacked = rest.par_iter().map(|piece| {
+            let mut left = piece.as_slice();
+            let mut bricks = Vec::new();
+            while !left.is_empty() {
+                let size = u32::from_le_bytes(*left.split_off(..4)?.first_chunk()?);
+                let name = std::str::from_utf8(left.split_off(..size as usize)?).ok()?;
+                let mut at = [0; 3];
+                for at in &mut at {
+                    *at = i32::from_le_bytes(*left.split_off(..4)?.first_chunk()?);
+                }
+                let mut shades = || {
+                    let (all, _) = left.split_off(..4 * BRICK)?.as_chunks();
+                    Some(Box::new(*all.first_chunk()?))
+                };
+                bricks.push(Brick {
+                    plate: (!name.is_empty()).then(|| name.into()),
+                    at,
+                    colors: shades()?,
+                    surfaces: shades()?,
+                });
+            }
+            Some(bricks)
+        });
+        let bricks = unpacked.collect::<Option<Vec<_>>>()?.concat();
+        Some(Self { step, bricks })
     }
 
     /// How far it is from one brick to the next.

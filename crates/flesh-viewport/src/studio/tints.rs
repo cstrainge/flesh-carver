@@ -31,6 +31,8 @@ pub(super) struct Tints {
     /// To see at a glance that nothing happened since.
     glance: Option<Glance>,
     work: Option<Work>,
+    /// Whether the ones that show are the best there are, and are not kept for the next time yet.
+    is_unkept: bool,
     memory: Arc<Mutex<Memory>>,
 }
 
@@ -62,6 +64,8 @@ struct Glance {
 struct Work {
     result: mpsc::Receiver<Arc<Tint>>,
     is_off: Arc<AtomicBool>,
+    /// Whether they came from the last time and need not be written down again.
+    is_known: Arc<AtomicBool>,
 }
 
 impl Drop for Work {
@@ -222,7 +226,10 @@ impl Studio {
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
+                        let is_known = work.is_known.load(Ordering::Relaxed);
+                        self.tints.is_unkept &= !is_known;
                         self.tints.work = None;
+                        self.keep_looks();
                         // The marks of the paint go now.
                         has_come = true;
                         break;
@@ -234,6 +241,7 @@ impl Studio {
         if self.tints.glance.as_ref() == Some(&glance) {
             return has_come;
         }
+        let is_first = self.tints.glance.is_none();
         self.tints.glance = Some(glance);
         let Some(source) = self.new_source() else {
             return has_come;
@@ -247,12 +255,60 @@ impl Studio {
         let is_off = Arc::new(AtomicBool::new(false));
         let stop = is_off.clone();
         let memory = self.tints.memory.clone();
+        // Those of a creature that was just opened may be there from the last time.
+        let shelf = self.shelf().filter(|_| is_first && self.changes.is_empty());
+        let shelf = shelf.zip(self.clean_texts().cloned());
+        self.tints.is_unkept = true;
+        let is_known = Arc::new(AtomicBool::new(false));
+        let knows = is_known.clone();
         thread::spawn(move || {
+            if let Some((shelf, texts)) = shelf
+                && let Some(tint) = shelf.take_looks(&texts).map(Arc::new)
+            {
+                knows.store(true, Ordering::Relaxed);
+                let _ = sender.send(tint.clone());
+                drop(sender);
+                let mut memory = memory.lock().unwrap_or_else(|broken| broken.into_inner());
+                memory.tints[1] = Some((source.clone(), tint));
+                // The first stroke would have to wait for these.
+                memory.coats = coats(
+                    &source.field,
+                    &source.labels,
+                    &source.strokes,
+                    Coats::default(),
+                );
+                return;
+            }
             // Nobody may be waiting any more, which is fine.
             source.tint(&memory, &stop, |tint| drop(sender.send(tint)));
         });
-        self.tints.work = Some(Work { result, is_off });
+        self.tints.work = Some(Work {
+            result,
+            is_off,
+            is_known,
+        });
         true
+    }
+
+    /// Keeps the looks for the next time that the creature is opened. It was just saved.
+    pub(super) fn shelve_looks(&mut self) {
+        self.tints.is_unkept = true;
+        self.keep_looks();
+    }
+
+    /// Writes the looks down if they belong to what is in the file. If they are still being worked
+    /// out, that is for later.
+    fn keep_looks(&mut self) {
+        let is_behind = self.is_tinting() || self.tints.glance.as_ref() != Some(&self.glance());
+        if !self.tints.is_unkept || is_behind || self.is_unsaved() {
+            return;
+        }
+        let shelf = self.shelf().zip(self.clean_texts().cloned());
+        let Some(((shelf, texts), tint)) = shelf.zip(self.tints.shown.clone()) else {
+            return;
+        };
+        self.tints.is_unkept = false;
+        thread::spawn(move || shelf.put_looks(&tint, &texts));
     }
 
     fn follow_source(&mut self, source: &Arc<Source>) {
@@ -298,6 +354,7 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
+    use flesh_creature::Document;
     use flesh_kernel::Finish;
 
     use super::super::masks::tests::{beast, stroke};
@@ -363,6 +420,38 @@ mod tests {
             assert_eq!((&a.plate, a.at), (&b.plate, b.at));
             assert_eq!(a.colors, b.colors);
             assert_eq!(a.surfaces, b.surfaces);
+        }
+
+        // Saved ones are there again when the creature is opened.
+        let shelves = path.parent().unwrap().join("shelves");
+        let tend = |studio: &mut Studio, is_done: &dyn Fn(&Studio) -> bool| {
+            let start = std::time::Instant::now();
+            while !is_done(studio) {
+                assert!(start.elapsed().as_secs() < 60, "it never came");
+                studio.tend_clay();
+                studio.tend_tint();
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        studio.in_background = true;
+        studio.shelves = Some(shelves.clone());
+        studio.save().unwrap();
+        let mut again = Studio::open_quickly(Document::open(&path).unwrap()).unwrap();
+        again.shelves = Some(shelves);
+        tend(&mut studio, &|studio| {
+            let texts = studio.clean_texts().unwrap();
+            studio.shelf().unwrap().take_looks(texts).is_some()
+        });
+        assert_eq!(again.clean_texts(), studio.clean_texts());
+        tend(&mut again, &|studio| {
+            studio.tint().is_some() && !studio.is_tinting()
+        });
+        assert!(!again.tints.is_unkept, "it was worked out anew");
+        let kept = sorted(again.tint().unwrap());
+        assert_eq!(kept.len(), fresh.len());
+        for (a, b) in kept.iter().zip(&fresh) {
+            assert_eq!((&a.plate, a.at), (&b.plate, b.at));
+            assert_eq!((&a.colors, &a.surfaces), (&b.colors, &b.surfaces));
         }
 
         // Everything taken back leaves nothing behind.

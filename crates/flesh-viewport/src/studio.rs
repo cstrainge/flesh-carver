@@ -692,6 +692,7 @@ impl Studio {
             document.save_carving(&carving)?;
             self.set_clean();
             self.shelve_clay();
+            self.shelve_looks();
         }
         Ok(())
     }
