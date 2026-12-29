@@ -58,7 +58,8 @@
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
 //!   the name keeps it out of exports. After that can come `hidden`, which leaves its look
 //!   out, `locked`, and `strength` with how much of its look shows. `blend`
-//!   and a word such as `multiply` say how its color mixes with what is below. `inside` and a thickness
+//!   and a word such as `multiply` say how its color mixes with what is below, and
+//!   `clings` that it only shows where the mask before it is. `inside` and a thickness
 //!   make it a layer inside the creature, or `bones` or `muscles` for one that is where those
 //!   are, which shows where a stroke with `cuts` (and `ragged`, `wet` or `burnt`, each with how
 //!   much, for what the cut looks like) at the end of
@@ -66,7 +67,8 @@
 //!   lies on top of those of earlier ones. `look #955F57 0.64 0` at the end is what the creature
 //!   looks like there: a color, how much it shines from 0 to 1, and how much is left of the
 //!   pores. `metal` and a number from 0 to 1 can follow, and then where it goes by itself:
-//!   `folds`, `seams`, `edges`, `bone`, `thin`, `muscle` and `top`, each with how much, and `patchy`.
+//!   `folds`, `seams`, `edges`, `bone`, `thin`, `muscle`, `top`, `below` (where the mask before it is) and
+//!   `around` (along the edge of that), each with how much, and `patchy`.
 //!   What is not there is 0. `size`, `contrast`, `blotches` and `seed` say how it spreads there,
 //!   and are 0.5 and for the last one 0 if they are not there. `wears` says how deep it wears the
 //!   surface off, to show what is inside. `paint` is a stroke on one: the name of the mask,
@@ -221,6 +223,8 @@ pub struct MaskLabel {
     pub strength: u8,
     /// How the color of its look mixes with what is below.
     pub blend: PaintBlend,
+    /// Whether it only shows where the one below it is.
+    pub clings: bool,
     /// Whether its look is left out altogether.
     pub is_hidden: bool,
     /// Whether it is safe from brushes and other changes.
@@ -231,6 +235,15 @@ pub struct MaskLabel {
 }
 
 impl MaskLabel {
+    /// Whether its look goes by where the mask below it is.
+    pub fn follows(&self) -> bool {
+        let goes = |finish: Finish| finish.places.below > 0 || finish.places.around > 0;
+        self.inside.is_none()
+            && self
+                .finish
+                .is_some_and(|finish| self.clings || goes(finish))
+    }
+
     /// One without any look, which comes out as a texture.
     pub fn new(name: impl Into<Arc<str>>) -> Self {
         Self {
@@ -239,6 +252,7 @@ impl MaskLabel {
             finish: None,
             strength: 100,
             blend: PaintBlend::Normal,
+            clings: false,
             is_hidden: false,
             is_locked: false,
             inside: None,
@@ -603,6 +617,9 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
         }
         if mask.blend != PaintBlend::Normal {
             let _ = write!(text, " blend {}", mask.blend.word());
+        }
+        if mask.clings {
+            text += " clings";
         }
         if let Some(within) = mask.inside {
             text += " inside ";
@@ -1316,6 +1333,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 Some(_) => PaintBlend::from_word(words.next()?)?,
                 None => PaintBlend::Normal,
             };
+            let clings = words.next_if_eq(&"clings").is_some();
             let inside = match words.next_if_eq(&"inside") {
                 Some(_) => Some(match words.next()? {
                     BONES => Within::Bones,
@@ -1339,6 +1357,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 finish,
                 strength: (100.0 * strength).round() as u8,
                 blend,
+                clings,
                 is_hidden,
                 is_locked,
                 inside,

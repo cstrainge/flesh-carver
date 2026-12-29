@@ -102,6 +102,10 @@ pub struct Places {
     pub muscle: u8,
     /// On what faces up.
     pub top: u8,
+    /// Where the paint layer below it is.
+    pub below: u8,
+    /// Along the edge of that one.
+    pub around: u8,
     /// How much of all that is missing, in blotches.
     pub patchy: u8,
 }
@@ -119,6 +123,8 @@ pub struct Site {
     pub thin: f32,
     pub muscle: f32,
     pub top: f32,
+    pub below: f32,
+    pub around: f32,
     /// Which part of the blotches the point is in.
     pub blotch: f32,
 }
@@ -132,10 +138,12 @@ impl Places {
         thin: 0,
         muscle: 0,
         top: 0,
+        below: 0,
+        around: 0,
         patchy: 0,
     };
 
-    pub const ALL: [PlaceNumber; 8] = [
+    pub const ALL: [PlaceNumber; 10] = [
         ("folds", |places| &mut places.folds),
         ("seams", |places| &mut places.seams),
         ("edges", |places| &mut places.edges),
@@ -143,6 +151,8 @@ impl Places {
         ("thin", |places| &mut places.thin),
         ("muscle", |places| &mut places.muscle),
         ("top", |places| &mut places.top),
+        ("below", |places| &mut places.below),
+        ("around", |places| &mut places.around),
         ("patchy", |places| &mut places.patchy),
     ];
 
@@ -156,8 +166,10 @@ impl Places {
             self.thin,
             self.muscle,
             self.top,
+            self.below,
+            self.around,
         ];
-        all == [0; 7]
+        all == [0; 9]
     }
 
     /// How much there is by itself at a point like this, from 0 to 1.
@@ -170,6 +182,8 @@ impl Places {
             (self.thin, site.thin),
             (self.muscle, site.muscle),
             (self.top, site.top),
+            (self.below, site.below),
+            (self.around, site.around),
         ];
         // Two reasons to be somewhere are better than one, but there is no more than all.
         let missing = all.map(|(much, there)| 1.0 - 0.01 * f32::from(much) * there);

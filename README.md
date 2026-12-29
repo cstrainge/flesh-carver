@@ -295,14 +295,17 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   themselves.
   Such a look can also go places by itself. Pick a *Material* such as *Grime* or *Gilded*, and it
   settles in the folds or on the edges, over bone, on thin skin, over muscle or on top, as much as
-  its sliders say. *Seams* are where plates and claws meet the skin. *Fold size*, *Contrast*, *Patch
+  its sliders say. *Seams* are where plates and claws meet the skin. *On the one below* and
+  *Around the one below* follow the layer below in the list, even a hidden one: a dry rim around
+  each stain, say. *Fold size*, *Contrast*, *Patch
   size* and *Shuffle* change how it spreads there. Paint where you want more of it, and wipe it off
   where you want none.
   *Wears off* eats into the surface instead, down to the layers inside that are described below.
   *Scuffed* does that to all edges.
   Masks with a look stack like paint. The one at the top of the list covers those below, and *Move
   up* and *Move down* change that. *How much shows* makes one fainter, *Mixes as* tints,
-  darkens or lightens what is below instead of covering it, as in other painting programs, *Hide* leaves its look out,
+  darkens or lightens what is below instead of covering it, as in other painting programs, *Only on
+  the one below* keeps it to where the layer below it is, *Hide* leaves its look out,
   and *Lock* keeps brushes off it.
   *+ Layer inside* says what the creature is made of below its surface: any number of layers, each
   with a name, a thickness and a look. They show where you dig with *Cut open* on in the Sculpt

@@ -11,7 +11,7 @@ use std::{
 };
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Armature, Cuts, Field, Floor, Mask, Move, Scar};
+use flesh_kernel::{Armature, Cuts, Field, Finish, Floor, Mask, Move, Scar};
 use flesh_mesh::{
     Coats, Inside, Layer, Model, Print, Size, Solid, Texture, bake, write_fbx, write_obj,
 };
@@ -129,21 +129,37 @@ pub(crate) fn coats(
     // Clay of sliders is not in there.
     let is_all = scars.iter().flatten().all(|scar| scar.slider().is_none());
     let clay = flesh.coat().filter(|_| is_all).map(|coat| &**coat.clay());
-    let looks = masks
+    let outside: Vec<&MaskLabel> = masks
         .iter()
-        .filter(|label| !label.is_hidden && label.strength > 0 && label.inside.is_none())
-        .filter_map(|label| Some((label, label.finish?)));
+        .filter(|label| label.inside.is_none() && !label.is_solid())
+        .collect();
+    let shows = |label: &MaskLabel| {
+        let is_seen = !label.is_hidden && label.strength > 0;
+        is_seen && label.finish.is_some()
+    };
+    // One that does not show itself still leads the one above it.
+    let is_needed = |i: usize| {
+        let above = outside[i + 1..].iter().take_while(|label| label.follows());
+        let mut above = above.copied();
+        shows(outside[i]) || above.any(shows)
+    };
+    let looks = (0..outside.len()).filter(|i| is_needed(*i)).map(|i| {
+        let label = outside[i];
+        let strength = if shows(label) { label.strength } else { 0 };
+        (label, label.finish.unwrap_or(Finish::SCAR), strength)
+    });
     Coats {
         painted: looks
-            .map(|(label, finish)| Layer {
+            .map(|(label, finish, strength)| Layer {
                 paint: {
                     let known = known.iter().find(|mask| *mask.name() == label.name);
                     painted(flesh, label, scars, known.cloned())
                 },
                 wiped: Mask::of_wiped(flesh, &label.name, scars),
                 finish,
-                strength: f32::from(label.strength) / 100.0,
+                strength: f32::from(strength) / 100.0,
                 blend: label.blend,
+                clings: label.clings,
             })
             .collect(),
         sculpted: Mask::of_scars(flesh, scars),

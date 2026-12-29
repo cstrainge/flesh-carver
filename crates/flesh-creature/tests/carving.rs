@@ -304,6 +304,7 @@ fn masks_come_back_with_their_paint() {
             } else {
                 PaintBlend::Normal
             },
+            clings: name == "Glow_2",
             is_hidden: name != "mist-leak",
             is_locked: name == "Glow_2",
             finish: match name {
@@ -332,7 +333,7 @@ fn masks_come_back_with_their_paint() {
     let text = carve(&path);
     assert!(
         text.contains(
-            "\nmask Glow_2 kept hidden locked strength 0.35 blend softlight look #955F57 0.64 0\n"
+            "\nmask Glow_2 kept hidden locked strength 0.35 blend softlight clings look #955F57 0.64 0\n"
         ),
         "{text}"
     );

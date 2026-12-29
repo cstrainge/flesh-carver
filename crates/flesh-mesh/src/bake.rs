@@ -285,6 +285,8 @@ pub struct Layer {
     pub strength: f32,
     /// How its color mixes with what is below.
     pub blend: PaintBlend,
+    /// Whether it only shows where the one below it is.
+    pub clings: bool,
 }
 
 /// The same on a creature in some pose.
@@ -294,6 +296,7 @@ struct PosedLayer<'a> {
     finish: Finish,
     strength: f32,
     blend: PaintBlend,
+    clings: bool,
 }
 
 /// How much light gets to a point and how thick the flesh is there, then how much red, green and
@@ -738,6 +741,7 @@ impl<'a> Ground<'a> {
             finish: layer.finish,
             strength: layer.strength,
             blend: layer.blend,
+            clings: layer.clings,
         });
         let muscles = field.parts().iter().filter(|part| part.is_muscle);
         let muscles = muscles.map(|part| {
@@ -1165,10 +1169,14 @@ impl<'a> Ground<'a> {
         site.top = smoothstep(0.1, 0.9, out.y);
         // Most materials look at folds of the same size.
         let mut known = None;
+        // How much there is of the one below, however faint it is.
+        let mut below = 0.0;
         for coat in &self.coats {
             let finish = &coat.finish;
             let (places, spread) = (&finish.places, &finish.spread);
             let mut there = coat.paint.at(p, plate);
+            site.below = below;
+            site.around = 4.0 * below * (1.0 - below);
             if !places.is_nowhere() {
                 let scale = Spread::scale(spread.size);
                 if places.folds > 0 || places.edges > 0 {
@@ -1188,6 +1196,10 @@ impl<'a> Ground<'a> {
                 let settled = spread.contrasted(places.at(&site)) * (1.0 - wiped) * (1.0 - open);
                 there = there.max(settled);
             }
+            if coat.clings {
+                there *= below;
+            }
+            below = there;
             there *= coat.strength;
             let (mut finish, mut blend) = (*finish, coat.blend);
             if finish.wears > 0 && there > 0.0 {

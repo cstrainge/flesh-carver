@@ -1049,11 +1049,13 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         is_on: mask.exports,
         act: Action::ExportMask,
     });
+    let mut below = desk.masks[..picked].iter();
+    let has_below = below.any(|label| label.inside.is_none() && !label.is_solid());
     if !is_solid && !mask.is_locked {
-        finish(mask.finish, list);
+        finish(mask.finish, has_below, list);
     }
     if !is_solid && mask.finish.is_some() {
-        layer(picked, mask, desk.masks.len(), list);
+        layer(picked, mask, desk.masks.len(), has_below, list);
     }
     list.push(Setting::Switch {
         label: "Lock",
@@ -1118,7 +1120,7 @@ fn inside(
         }
         surface(look, list);
     }
-    layer(picked, mask, desk.masks.len(), list);
+    layer(picked, mask, desk.masks.len(), false, list);
     list.push(Setting::Switch {
         label: "Lock",
         more: "Keeps changes off it".to_owned(),
@@ -1135,7 +1137,7 @@ fn inside(
 }
 
 /// How the look of a mask goes with those of the others.
-fn layer(picked: usize, mask: &MaskLabel, count: usize, list: &mut Vec<Setting>) {
+fn layer(picked: usize, mask: &MaskLabel, count: usize, has_below: bool, list: &mut Vec<Setting>) {
     list.push(Setting::Switch {
         label: "Hide",
         more: "Leaves its look out. The paint stays".to_owned(),
@@ -1155,6 +1157,14 @@ fn layer(picked: usize, mask: &MaskLabel, count: usize, list: &mut Vec<Setting>)
             label: "Mixes as",
             options: PaintBlend::ALL.into_iter().map(press).collect(),
         });
+        if has_below || mask.clings {
+            list.push(Setting::Switch {
+                label: "Only on the one below",
+                more: "Shows only where the layer below it is, even if that is hidden".into(),
+                is_on: mask.clings,
+                act: Action::MaskClings,
+            });
+        }
     }
     let mut moves = Vec::new();
     if picked + 1 < count {
@@ -1291,7 +1301,7 @@ fn materials() -> [Material; 8] {
 /// How much of a mask's look goes to each place by itself: what to call it, what it is, and
 /// which number.
 type Place = (&'static str, &'static str, fn(&mut Places) -> &mut u8);
-const PLACES: [Place; 8] = [
+const PLACES: [Place; 10] = [
     ("Folds", "Down in creases and between scales", |to| {
         &mut to.folds
     }),
@@ -1311,6 +1321,14 @@ const PLACES: [Place; 8] = [
     ("On top", "On what faces up, as dust or snow does", |to| {
         &mut to.top
     }),
+    ("On the one below", "Wherever the layer below it is", |to| {
+        &mut to.below
+    }),
+    (
+        "Around the one below",
+        "Along the edge of the layer below it, like a rim",
+        |to| &mut to.around,
+    ),
     ("Patchy", "Breaks all of that up into blotches", |to| {
         &mut to.patchy
     }),
@@ -1353,7 +1371,7 @@ const SPREAD: [Spreading; 5] = [
 ];
 
 /// What the creature looks like where a mask is painted.
-fn finish(finish: Option<Finish>, list: &mut Vec<Setting>) {
+fn finish(finish: Option<Finish>, has_below: bool, list: &mut Vec<Setting>) {
     let none = "The mask is only for other programs";
     let own = "What you paint gets this look, here and in what you export";
     let look = finish.unwrap_or(Finish::SCAR);
@@ -1381,6 +1399,12 @@ fn finish(finish: Option<Finish>, list: &mut Vec<Setting>) {
     for (label, more, field) in PLACES {
         let mut now = look;
         let value = f32::from(*field(&mut now.places)) / 100.0;
+        let mut only = Places::default();
+        *field(&mut only) = 1;
+        let follows = only.below + only.around > 0;
+        if follows && !has_below && value == 0.0 {
+            continue;
+        }
         let slide = Slide::new(label, value, [0.0, 1.0], move |v| {
             let mut look = look;
             *field(&mut look.places) = (100.0 * v).round() as u8;

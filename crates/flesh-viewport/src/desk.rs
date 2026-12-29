@@ -614,6 +614,8 @@ pub enum Action {
     MaskStrength(f32),
     /// How its color mixes with what is below.
     MaskBlend(PaintBlend),
+    /// Whether it only shows where the one below it is.
+    MaskClings(bool),
     HideMask(bool),
     /// Makes another layer inside the creature.
     AddInside,

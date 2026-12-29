@@ -1087,6 +1087,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                             places: flesh_kernel::Places {
                                 folds: shine / 2,
                                 seams: shine,
+                                around: shine / 3,
                                 ..flesh_kernel::Places::default()
                             },
                             spread: flesh_kernel::Spread {
@@ -1102,6 +1103,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                     studio.set_mask_strength(mask, dice.between(0.0, 1.0));
                     let (blend, ..) = PaintBlend::ALL[dice.below(PaintBlend::ALL.len())];
                     studio.set_mask_blend(mask, blend);
+                    studio.cling_mask(mask, dice.below(3) == 0);
                     studio.finish_release();
                 }
                 6 => studio.move_mask(mask, dice.below(2) == 0),

@@ -323,6 +323,14 @@ impl Studio {
         }
     }
 
+    /// Shows the look of a mask only where the one below it is, or everywhere.
+    pub fn cling_mask(&mut self, mask: usize, clings: bool) {
+        let label = self.masks.labels.get(mask);
+        if label.is_some_and(|label| !label.is_locked) {
+            self.relabel(mask, |label| label.clings = clings);
+        }
+    }
+
     /// Leaves the look of a mask out, or brings it back.
     pub fn hide_mask(&mut self, mask: usize, is_hidden: bool) {
         self.relabel(mask, |label| label.is_hidden = is_hidden);

@@ -956,6 +956,7 @@ fn materials_go_where_they_belong_by_themselves() {
         let coats = Coats {
             painted: vec![Layer {
                 blend: PaintBlend::Normal,
+                clings: false,
                 strength,
                 paint,
                 wiped: Mask::of_wiped(&field, &name, strokes),
@@ -1055,6 +1056,7 @@ fn scar_tissue_is_pale_and_shiny() {
     let painted = Coats {
         painted: vec![Layer {
             blend: PaintBlend::Normal,
+            clings: false,
             strength: 1.0,
             paint: old,
             wiped: None,
@@ -1252,6 +1254,7 @@ fn wear_lays_bare_a_bone_that_is_close_below() {
         let coats = Coats {
             painted: vec![Layer {
                 blend: PaintBlend::Normal,
+                clings: false,
                 strength: 1.0,
                 paint: Mask::new("own".into(), &field),
                 wiped: None,
@@ -1311,6 +1314,7 @@ fn wear_shows_what_is_inside_and_buildup_fills_the_seams() {
         let coats = Coats {
             painted: vec![Layer {
                 blend: PaintBlend::Normal,
+                clings: false,
                 strength: 1.0,
                 paint: Mask::new("own".into(), &field),
                 wiped: None,
@@ -2563,6 +2567,7 @@ fn a_paint_layer_can_tint_what_is_below_instead_of_covering_it() {
         let coats = Coats {
             painted: vec![Layer {
                 blend,
+                clings: false,
                 strength,
                 paint: Mask::new("own".into(), &field),
                 wiped: None,
@@ -2597,4 +2602,89 @@ fn a_paint_layer_can_tint_what_is_below_instead_of_covering_it() {
     // The red of the skin still shows, which it does not through a coat of gray.
     let red = |[r, g, _]: [u64; 3]| r as f32 / g as f32;
     assert!(red(glazed) > red(average(PaintBlend::Normal, 1.0)));
+}
+
+#[test]
+fn a_paint_layer_can_follow_the_one_below_it() {
+    const SIDE: usize = 512;
+    let armature = creature();
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    let layer = |color, places, strength, clings| Layer {
+        blend: PaintBlend::Normal,
+        clings,
+        strength,
+        paint: Mask::new("own".into(), &field),
+        wiped: None,
+        finish: Finish {
+            color,
+            places,
+            // So that the edge is narrow.
+            spread: flesh_kernel::Spread {
+                contrast: 90,
+                ..Default::default()
+            },
+            ..Finish::SCAR
+        },
+    };
+    let nowhere = Places::default();
+    let top = Places {
+        top: 100,
+        ..nowhere
+    };
+    let on = Places {
+        below: 100,
+        ..nowhere
+    };
+    let rim = Places {
+        around: 100,
+        ..nowhere
+    };
+    // How many pixels are green, which is the upper one, and how many are blue.
+    let count = |lower: f32, upper: Places, clings: bool| {
+        let coats = Coats {
+            painted: vec![
+                layer([0, 0, 250], top, lower, false),
+                layer([0, 220, 0], upper, 1.0, clings),
+            ],
+            ..Coats::default()
+        };
+        let all = coated(&model, [], &[], &coats, SIDE);
+        let color = all.iter().find(|texture| texture.shows == "color").unwrap();
+        let pixels = color.pixels.chunks(3);
+        let mut counts = [0; 2];
+        for pixel in pixels {
+            let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(i32::from);
+            counts[0] += usize::from(g > r + 60 && g > b + 60);
+            counts[1] += usize::from(b > r + 60 && b > g + 60);
+        }
+        counts
+    };
+    let [none, all] = count(1.0, nowhere, false);
+    assert!(none == 0 && all > 1000, "{none} {all}");
+    // It covers the one below, and only that.
+    let [covered, left] = count(1.0, on, false);
+    assert!(
+        covered > all / 2 && left < all / 10,
+        "{covered} {left} of {all}"
+    );
+    // That works just as well if the one below does not show itself.
+    let [hidden, blue] = count(0.0, on, false);
+    assert!(
+        hidden > covered / 2 && blue == 0,
+        "{hidden} {blue} of {covered}"
+    );
+    // A rim leaves the middle.
+    let [rim, middle] = count(1.0, rim, false);
+    assert!(rim > 0 && middle > 0, "{rim} {middle}");
+    assert!(rim < covered, "{rim} {covered}");
+    // What clings is only where the other one is.
+    let shape = Places {
+        folds: 100,
+        edges: 100,
+        ..nowhere
+    };
+    let [free, _] = count(1.0, shape, false);
+    let [clinging, _] = count(1.0, shape, true);
+    assert!(clinging < free, "{clinging} {free}");
 }
