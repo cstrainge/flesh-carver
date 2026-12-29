@@ -6,11 +6,15 @@ use flesh_kernel::{
 use half::f16;
 
 /// Words of the head, of a bone, of a cell and of a page. The same as in `field.wgsl`.
-const HEAD: usize = 22;
+const HEAD: usize = 23;
 /// Where the head of the first clay says where the mask that shows is, and its color, and
 /// where the solid clay is.
 const SHOWN: usize = 17;
 const STIFF: usize = 21;
+/// Where the head of the first clay says where the bones for looks are, if it has none itself.
+const BONES_FOR_LOOKS: usize = 22;
+/// No mask of the artist can be called that.
+const LOOKS: &str = "looks for all";
 /// Words of a patch of solid clay.
 const PATCH: usize = 20;
 const BONE: usize = 35;
@@ -129,13 +133,14 @@ impl ClayBuffer {
     }
 
     /// Copies what has changed. The buffer may be another one afterwards. `mask` shows on top
-    /// in a color.
+    /// in a color. `looks` has the bones for looks on a creature without clay.
     pub fn update(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         flesh: &Field,
         mask: Option<(&Mask, Vec3)>,
+        looks: Option<&Coat>,
     ) {
         let skin = flesh.coat().map(|coat| {
             let mut load = coated(coat);
@@ -151,6 +156,10 @@ impl ClayBuffer {
             loads.push(worn.skin().map(coated));
             loads.extend(worn.plates().map(|clay| Some(shell(clay))));
             names.resize(loads.len(), Some(mask.name().clone()));
+        }
+        if let Some(coat) = looks {
+            loads.push(Some(coated(coat)));
+            names.push(Some(LOOKS.into()));
         }
         let coat = flesh.coat().or(worn.as_ref().and_then(|worn| worn.skin()));
         let held = coat.filter(|coat| coat.stiff().is_some());
@@ -203,8 +212,14 @@ impl ClayBuffer {
             (list as u32) << 2
         });
         let lists: Vec<_> = lists.collect();
-        let shown = names.iter().position(Option::is_some);
-        let shown = shown.map_or(0, |i| self.layers[i].at as u32);
+        let is_looks = |name: &Option<Arc<str>>| name.as_deref() == Some(LOOKS);
+        let place = |found: Option<usize>| found.map_or(0, |i| self.layers[i].at as u32);
+        let shown = place(
+            names
+                .iter()
+                .position(|name| name.is_some() && !is_looks(name)),
+        );
+        let bones = place(names.iter().position(is_looks));
         for ((layer, load), list) in self.layers.iter_mut().zip(&loads).zip(lists) {
             match load {
                 Some(load) => layer.fill(load, list, &write),
@@ -214,6 +229,7 @@ impl ClayBuffer {
         let color = mask.map_or(Vec3::ZERO, |(_, color)| color);
         let [r, g, b] = color.to_array().map(f32::to_bits);
         write(SHOWN, &[shown, r, g, b]);
+        write(BONES_FOR_LOOKS, &[bones]);
         write(
             STIFF,
             &[held.map_or(0, |coat| self.patches.fill(coat, &write))],

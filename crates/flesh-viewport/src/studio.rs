@@ -73,6 +73,7 @@ mod straps;
 mod strings;
 mod surveys;
 mod tight;
+mod tints;
 mod webbing;
 mod webs;
 mod whole_limb;
@@ -307,6 +308,7 @@ pub struct Studio {
     /// How hard the pen presses, up to 1.
     press: f32,
     masks: Masks,
+    tints: tints::Tints,
     solid: Solid,
     hair: Hair,
     sculpting: Option<Sculpting>,
@@ -475,6 +477,7 @@ impl Studio {
             brushes: Brushes::default(),
             press: 1.0,
             masks: Masks::default(),
+            tints: tints::Tints::default(),
             solid: Solid::default(),
             hair: Hair::default(),
             sculpting: None,

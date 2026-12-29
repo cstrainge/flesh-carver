@@ -248,6 +248,9 @@ fn start(
     if options.export.is_some() || options.shot.is_some() {
         creature.studio.finish_clay();
     }
+    if options.shot.is_some() {
+        creature.studio.finish_tint();
+    }
     if let Some(path) = &options.export {
         if let Some(fat) = options.fat {
             creature.studio.set_fat(fat);

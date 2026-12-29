@@ -1297,6 +1297,11 @@ impl Clay {
         self.index.iter().enumerate().filter_map(heap).collect()
     }
 
+    /// How far a brick reaches from its [middle](Self::sculpted_bricks), rounded up.
+    pub(crate) fn brick_radius(&self) -> f32 {
+        (0.5 * 3f32.sqrt() * SIDE as f32 + 1.0) * self.voxel
+    }
+
     /// The middle of each coarse brick that has any clay.
     pub(crate) fn sculpted_bricks(&self) -> Vec<Vec3> {
         let brick = self.voxel * SIDE as f32;

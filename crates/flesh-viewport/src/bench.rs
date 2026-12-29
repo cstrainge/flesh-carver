@@ -94,6 +94,7 @@ pub fn bench(
 ) -> Result<Report, Box<dyn Error>> {
     // Or it would time a creature that does not wear its sculpting yet.
     studio.finish_clay();
+    studio.finish_tint();
     let mut stage = Stage::new(gpu, studio, size)?;
     let frame = Frame {
         camera,

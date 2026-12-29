@@ -374,6 +374,15 @@ impl Mask {
         self.plates.iter_mut().find(on_it).map(Arc::make_mut)
     }
 
+    /// Balls that hold all of the paint on a plate or on the skin, around the middle of each, and
+    /// how large they are. For a plate they are in its own frame.
+    pub fn spots(&self, plate: Option<&str>) -> (Vec<Vec3>, f32) {
+        let Some(clay) = self.clay(plate).filter(|clay| !clay.is_bare()) else {
+            return (Vec::new(), 0.0);
+        };
+        (clay.sculpted_bricks(), clay.brick_radius())
+    }
+
     /// Whether there is no paint anywhere.
     pub fn is_blank(&self) -> bool {
         self.skin.is_bare() && self.plates.iter().all(|clay| clay.is_bare())
@@ -438,6 +447,11 @@ pub enum Within {
     Muscles,
 }
 
+/// What masks for cuts are called. None of the artist's can be.
+fn name() -> Arc<str> {
+    "layer cuts".into()
+}
+
 /// Where strokes that [cut](Scar::cuts) went, and how the body would be without them.
 #[derive(Clone, Debug)]
 pub struct Cuts {
@@ -451,13 +465,33 @@ pub struct Cuts {
 }
 
 impl Cuts {
+    /// Where the cuts are and what they did to the skin around them.
+    pub fn masks(&self) -> impl Iterator<Item = &Mask> {
+        [&self.gate].into_iter().chain(self.gash.iter().flatten())
+    }
+
     /// `None` if nothing was cut. `rest` is the body at rest.
     pub fn new(rest: &Field, strokes: &[Vec<Scar>]) -> Option<Self> {
-        // No mask of the artist can be called that.
-        let name: Arc<str> = "layer cuts".into();
+        Self::following(rest, strokes, None, None)
+    }
+
+    /// The same, but quicker if there are cuts from a moment `before` to go on from, or the `clay`
+    /// on the skin with all strokes in it.
+    pub fn following(
+        rest: &Field,
+        strokes: &[Vec<Scar>],
+        before: Option<Self>,
+        clay: Option<&Clay>,
+    ) -> Option<Self> {
+        let (gate_before, whole_before, gash_before) = match before {
+            Some(before) => (Some(before.gate), Some(before.whole), before.gash),
+            None => (None, None, [None, None, None]),
+        };
+        let mut gash_before = gash_before.into_iter();
+        let blank = |before: Option<Mask>| before.unwrap_or_else(|| Mask::new(name(), rest));
         let gate = |scar: &Scar| {
             // How deep it went is for the clay to say.
-            let paint = scar.with_brush(Brush::Paint, 1.0).on_mask(name.clone());
+            let paint = scar.with_brush(Brush::Paint, 1.0).on_mask(name());
             (scar.cuts() && scar.is_clay() && scar.dose() > 0.0).then_some(paint)
         };
         let whole = |scar: &Scar| {
@@ -476,6 +510,7 @@ impl Cuts {
             return None;
         }
         let gash = Gash::ALL.map(|(_, field)| {
+            let before = gash_before.next().flatten();
             let much = |scar: &Scar| 0.01 * f32::from(*field(&mut scar.gash()));
             let cuts = strokes.iter().flatten().filter(|scar| scar.cuts());
             if !cuts.clone().any(|scar| much(scar) > 0.0) {
@@ -497,24 +532,30 @@ impl Cuts {
                 set.extend([again(&|_| -1.0), again(&much)]);
             }
             set.retain(|stroke| !stroke.is_empty());
-            let mut mask = Mask::new(name.clone(), rest);
+            let mut mask = blank(before);
             mask.follow(rest, &set);
             Some(mask)
         });
-        let mut gate = Mask::new(name.clone(), rest);
+        let mut gate = blank(gate_before);
         gate.follow(rest, &gates);
         let others = keep(&whole);
-        let mut skin = Clay::new(rest.clone());
+        let known = whole_before.as_ref().map(|whole| (*whole.skin).clone());
+        let known = known.or_else(|| clay.cloned());
+        let mut skin = known.unwrap_or_else(|| Clay::new(rest.clone()));
         skin.follow(rest, &others);
         let cut = rest.plates().iter();
         let cut = cut.filter(|plate| gate.clay(Some(&plate.name)).is_some());
         let plates = cut.map(|plate| {
-            let mut clay = Clay::on_plate(plate);
+            let known = whole_before
+                .as_ref()
+                .and_then(|whole| whole.clay(Some(&plate.name)));
+            let known = known.map(|clay| Clay::clone(clay));
+            let mut clay = known.unwrap_or_else(|| Clay::on_plate(plate));
             clay.follow(rest, &others);
             Arc::new(clay)
         });
         let whole = Mask {
-            name,
+            name: name(),
             skin: Arc::new(skin),
             plates: plates.collect(),
         };
@@ -522,7 +563,8 @@ impl Cuts {
             gate,
             whole,
             gash,
-            rest: rest.clone(),
+            // Every point in a cut measures it several times.
+            rest: rest.clone().with_shortcuts(),
         })
     }
 

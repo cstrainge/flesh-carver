@@ -138,7 +138,7 @@ fn run(
     let hide = hide_buffer(device, field);
     let mut clay = ClayBuffer::new(device);
     let mask = mask.map(|mask| (mask, Vec3::X));
-    clay.update(device, &gpu.queue, field, mask);
+    clay.update(device, &gpu.queue, field, mask, None);
     let segments = input(bytemuck::cast_slice(&segments));
     let points_in = input(bytemuck::cast_slice(points));
     let drift = drift_texture(device, &gpu.queue, field);

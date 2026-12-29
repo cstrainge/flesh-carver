@@ -469,7 +469,7 @@ impl Studio {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::PathBuf;
 
     use flesh_creature::Document;
@@ -478,7 +478,7 @@ mod tests {
     use super::*;
 
     /// A ball of clay with an arm on either side, seen from the front.
-    fn beast(name: &str) -> (Studio, OrbitCamera, PathBuf) {
+    pub(in super::super) fn beast(name: &str) -> (Studio, OrbitCamera, PathBuf) {
         let folder = std::env::temp_dir().join(format!("flesh-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("beast.flesh");
@@ -497,7 +497,13 @@ mod tests {
         (studio, camera, path)
     }
 
-    fn stroke(studio: &mut Studio, camera: &OrbitCamera, from: Vec3, to: Vec3, wipes: bool) {
+    pub(in super::super) fn stroke(
+        studio: &mut Studio,
+        camera: &OrbitCamera,
+        from: Vec3,
+        to: Vec3,
+        wipes: bool,
+    ) {
         let [a, b] = [from, to].map(|p| camera.locate(p));
         let ray = |t: f32| camera.ray(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
         assert!(studio.mask_press(camera, ray(0.0), wipes));

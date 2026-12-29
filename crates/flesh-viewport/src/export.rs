@@ -107,6 +107,57 @@ impl Skeleton {
     }
 }
 
+fn painted(flesh: &Field, label: &MaskLabel, scars: &[Vec<Scar>], before: Option<Mask>) -> Mask {
+    let mut mask = before.unwrap_or_else(|| Mask::new(label.name.clone(), flesh));
+    mask.follow(flesh, scars);
+    mask
+}
+
+/// What the masks and strokes of a creature at rest make it look like. It is quicker with what
+/// they made of it a moment `before`.
+pub(crate) fn coats(
+    flesh: &Field,
+    masks: &[MaskLabel],
+    scars: &[Vec<Scar>],
+    before: Coats,
+) -> Coats {
+    let known: Vec<Mask> = before
+        .painted
+        .into_iter()
+        .map(|layer| layer.paint)
+        .collect();
+    // Clay of sliders is not in there.
+    let is_all = scars.iter().flatten().all(|scar| scar.slider().is_none());
+    let clay = flesh.coat().filter(|_| is_all).map(|coat| &**coat.clay());
+    let looks = masks
+        .iter()
+        .filter(|label| !label.is_hidden && label.strength > 0 && label.inside.is_none())
+        .filter_map(|label| Some((label, label.finish?)));
+    Coats {
+        painted: looks
+            .map(|(label, finish)| Layer {
+                paint: {
+                    let known = known.iter().find(|mask| *mask.name() == label.name);
+                    painted(flesh, label, scars, known.cloned())
+                },
+                wiped: Mask::of_wiped(flesh, &label.name, scars),
+                finish,
+                strength: f32::from(label.strength) / 100.0,
+            })
+            .collect(),
+        sculpted: Mask::of_scars(flesh, scars),
+        inside: Inside {
+            layers: masks
+                .iter()
+                .rev()
+                .filter(|label| !label.is_hidden)
+                .filter_map(|label| Some((label.inside?, label.finish?)))
+                .collect(),
+            cuts: Cuts::following(flesh, scars, before.inside.cuts, clay),
+        },
+    }
+}
+
 /// Writes a creature for Blender, a game engine or a cloth tool. The ending of the file
 /// picks the format. `original` is what it is a [variant](crate::Studio::original) of. An
 /// `.fbx` gets a folder with textures next to it. A new one in the same place replaces it.
@@ -122,39 +173,13 @@ pub fn export(
     path: &Path,
     settings: &Settings,
 ) -> Result<Exported, Box<dyn Error>> {
-    let painted = |label: &MaskLabel| {
-        let mut mask = Mask::new(label.name.clone(), flesh);
-        mask.follow(flesh, scars);
-        mask
-    };
-    let looks = masks
-        .iter()
-        .filter(|label| !label.is_hidden && label.strength > 0 && label.inside.is_none())
-        .filter_map(|label| Some((label, label.finish?)));
-    let coats = Coats {
-        painted: looks
-            .map(|(label, finish)| Layer {
-                paint: painted(label),
-                wiped: Mask::of_wiped(flesh, &label.name, scars),
-                finish,
-                strength: f32::from(label.strength) / 100.0,
-            })
-            .collect(),
-        sculpted: Mask::of_scars(flesh, scars),
-        inside: Inside {
-            layers: masks
-                .iter()
-                .rev()
-                .filter(|label| !label.is_hidden)
-                .filter_map(|label| Some((label.inside?, label.finish?)))
-                .collect(),
-            cuts: Cuts::new(flesh, scars),
-        },
-    };
+    let coats = coats(flesh, masks, scars, Coats::default());
     let masks = masks
         .iter()
         .filter(|mask| mask.exports && mask.inside.is_none());
-    let masks: Vec<_> = masks.map(painted).collect();
+    let masks: Vec<_> = masks
+        .map(|label| painted(flesh, label, scars, None))
+        .collect();
     if !settings.in_layers {
         let mut model = Model::variant(name, armature, original, flesh)?;
         model.size = settings.size;
