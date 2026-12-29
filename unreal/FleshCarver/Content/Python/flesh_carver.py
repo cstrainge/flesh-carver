@@ -3,7 +3,7 @@
 Flesh Carver writes a creature into Saved/FleshCarver/NAME, and a file called `ready` last. This
 looks for those, imports the creature into Content/FleshCarver/NAME, sets up its materials, and
 puts it in the open level, in front of the camera, if it isn't in there yet. Sending it again
-updates it where it is. Nothing outside of Content/FleshCarver is changed but that level, which
+updates it where it is, with its moves. Nothing outside of Content/FleshCarver is changed but that level, which
 is not saved.
 """
 
@@ -80,11 +80,12 @@ def receive():
 def bring(name, folder, moves):
     """`moves` is what its moves are called."""
     place = "%s/%s" % (HOME, name)
-    with unreal.ScopedSlowTask(4, "Bringing in %s" % name) as task:
+    with unreal.ScopedSlowTask(5, "Bringing in %s" % name) as task:
         task.make_dialog(False)
         task.enter_progress_frame(1, "Reading textures")
         textures = import_textures(name, folder, place + "/Textures")
         task.enter_progress_frame(1, "Building the creature")
+        is_new = not of_class(place, unreal.SkeletalMesh)
         run_imports([import_task(os.path.join(folder, name + ".fbx"), place)])
         task.enter_progress_frame(1, "Setting up materials")
         meshes = of_class(place, unreal.SkeletalMesh)
@@ -92,8 +93,15 @@ def bring(name, folder, moves):
             raise RuntimeError("Unreal made no skeletal mesh from it")
         mesh = meshes[0]
         dress(name, mesh, textures, place + "/Materials")
+        task.enter_progress_frame(1, "Bringing its moves")
+        try:
+            if is_new:
+                name_moves(name, place, moves)
+            else:
+                bring_moves(folder, moves)
+        except Exception:
+            unreal.log_warning("Flesh Carver: %s has its old moves\n%s" % (name, traceback.format_exc()))
         task.enter_progress_frame(1, "Putting it in the level")
-        name_moves(name, place, moves)
         clips = of_class(place, unreal.AnimSequence)
         # The first one that it has.
         clips.sort(key=lambda clip: (moves + [clip.get_name()]).index(clip.get_name()))
@@ -158,6 +166,99 @@ def name_moves(name, place, moves):
     given, wanted = "%s/%s_Anim" % (place, name), "%s/%s" % (place, moves[0])
     if library.does_asset_exist(given) and not library.does_asset_exist(wanted):
         library.rename_asset(given, wanted)
+
+
+def bring_moves(folder, names):
+    """Brings the moves of a creature up to date, each as a clip with its final name. `folder`
+    holds NAME.fbx.
+
+    A second import only refreshes the mesh, and Unreal ignores new or changed moves. So they are
+    imported by themselves here, next to the creature, and go from there into its clips. A clip
+    that is there already gets new keys and stays the same asset, with the notifies and curves
+    that an artist added, and with everything that uses it. A clip whose move is gone stays."""
+    name = os.path.basename(folder)
+    place = "%s/%s" % (HOME, name)
+    incoming = place + "/Incoming"
+    library = unreal.EditorAssetLibrary
+    skeleton = of_class(place, unreal.SkeletalMesh)[0].get_editor_property("skeleton")
+    if library.does_directory_exist(incoming):
+        library.delete_directory(incoming)
+    clips = {clip.get_name(): clip for clip in of_class(place, unreal.AnimSequence)}
+    if not names:
+        return []
+
+    pipeline = unreal.InterchangeGenericAssetsPipeline()
+    both = pipeline.get_editor_property("common_skeletal_meshes_and_animations_properties")
+    both.set_editor_property("import_only_animations", True)
+    both.set_editor_property("skeleton", skeleton)
+    stack = unreal.InterchangePipelineStackOverride()
+    stack.add_pipeline(pipeline)
+    task = import_task(os.path.join(folder, name + ".fbx"), incoming)
+    task.set_editor_property("options", stack)
+    run_imports([task])
+
+    # Unreal puts the file's name in front of a move's, or calls the only one NAME_Anim.
+    came = {clip.get_name(): clip for clip in of_class(incoming, unreal.AnimSequence)}
+    if len(names) == 1 and len(came) == 1:
+        came = {names[0]: next(iter(came.values()))}
+    done = []
+    for called in names:
+        new = came.get(called) or came.get(name + called)
+        if not new:
+            unreal.log_warning("Flesh Carver: the move %s did not come along" % called)
+            continue
+        # The first import of a creature has made clips of its own, with Unreal's names.
+        raw = clips.get(name + called) or (clips.get(name + "_Anim") if len(names) == 1 else None)
+        if called not in clips and raw:
+            library.rename_loaded_asset(raw, "%s/%s" % (place, called))
+            clips[called] = raw
+        if called in clips:
+            copy_move(new, clips[called])
+        else:
+            library.rename_loaded_asset(new, "%s/%s" % (place, called))
+        done.append(called)
+    library.delete_directory(incoming)
+    return done
+
+
+def copy_move(new, clip):
+    """Gives a clip the bones and shapes of another, and leaves all else in it alone."""
+    library = unreal.AnimationLibrary
+    kind = unreal.RawCurveTrackTypes.RCT_FLOAT
+    model = new.get_editor_property("data_model_interface")
+    control = clip.get_editor_property("controller")
+    bones = library.get_animation_track_names(new)
+    frames = model.get_number_of_frames()
+    raw = unreal.AnimPoseEvaluationOptions()
+    raw.set_editor_property("evaluation_type", unreal.AnimDataEvalType.RAW)
+    poses = unreal.AnimPoseExtensions
+    shown = [poses.get_anim_pose_at_frame(new, frame, raw) for frame in range(frames + 1)]
+    folder = clip.get_path_name().rsplit("/", 1)[0]
+    shapes = {str(shape) for mesh in of_class(folder, unreal.SkeletalMesh)
+              for shape in mesh.get_all_morph_target_names()}
+    control.open_bracket("Update %s" % clip.get_name())
+    try:
+        control.set_frame_rate(model.get_frame_rate())
+        control.set_number_of_frames(unreal.FrameNumber(frames))
+        control.remove_all_bone_tracks()
+        for bone in bones:
+            at = [poses.get_bone_pose(pose, bone, unreal.AnimPoseSpaces.LOCAL) for pose in shown]
+            control.add_bone_curve(bone)
+            control.set_bone_track_keys(
+                bone,
+                [one.translation for one in at],
+                [one.rotation for one in at],
+                [one.scale3d for one in at],
+            )
+        for curve in library.get_animation_curve_names(clip, kind):
+            if str(curve) in shapes:
+                library.remove_curve(clip, curve)
+        for curve in library.get_animation_curve_names(new, kind):
+            times, values = library.get_float_keys(new, curve)
+            library.add_curve(clip, curve, kind)
+            library.add_float_curve_keys(clip, curve, times, values)
+    finally:
+        control.close_bracket()
 
 
 def dress(name, mesh, textures, place):

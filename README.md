@@ -689,29 +689,39 @@ How it works is in [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ### Into Unreal
 
-**Export**, then **For Unreal** (`export --unreal` without the window), writes an `.fbx` that is
-made to be dropped into the Content Browser with nothing to set:
+```sh
+flesh-carver export imp.flesh --send-to path/to/MyGame
+```
+
+The creature shows up in the open level, on the ground where the camera looks, with its materials on
+and its first move playing. Nothing to click and nothing to set. It has worked in Unreal 5.9 on
+Windows.
+
+- The first time, this adds a small plugin to the project. Restart Unreal once after that, and again
+  when it says that the plugin has changed.
+- Everything is in `Content/FleshCarver/imp`. The level is not saved for you.
+- **Send it again** and the creature changes where it stands, with new and changed moves. A move
+  that you deleted or renamed leaves its old clip behind.
+- Notifies and curves that you add to a clip in Unreal stay. Edits to its bones or to the creature's
+  own shapes are replaced the next time you send it.
+- Give the materials another parent if you like, and that stays too.
+
+To import by hand instead, there is **Export**, then **For Unreal** (`export --unreal`). It writes an
+`.fbx` that you drop into the Content Browser with nothing to set. Color and normals are hooked up,
+but an `.fbx` can't tell Unreal about roughness and light through the skin: put `skin_orm` and
+`skin_subsurface` into the material yourself, or send the creature.
+
+Either way:
 
 - The creature is a single mesh with a material for its flesh, its bone, its eyes and its teeth,
   and with all its levels of detail.
 - It stands on the floor, on a bone called `root` that you can move it by.
-- z is up in the file already, so nothing gets turned on the way in.
-- Normal maps have green pointing down, as Unreal wants it.
-- Materials, textures and moves start with the creature's name. Two creatures in one folder do
-  not take each other's.
+- Materials, textures and moves start with the creature's name.
 - The clip that bends every joint is left out, and only your own moves come along.
 - If the flesh jiggles, soft parts get bones of their own, with names that end in `_jiggle`.
   Your moves shift them as the flesh wobbles on the timeline. All other exports have them too.
 
-Color and normals are hooked up in the file. Roughness and light through the skin are not,
-because an `.fbx` has no place for them that Unreal reads: put `skin_orm` and `skin_subsurface`
-into the material yourself for now. We have checked all this in Blender, but not in Unreal yet.
-
-`flesh-carver export imp.flesh --send-to path/to/MyGame` skips all of that. It adds a small plugin
-to the project the first time (restart Unreal once), which then brings in every creature that you
-send: into `Content/FleshCarver/imp`, with its materials set up, and into the open level in front of
-the camera. Send it again and it changes where it stands. **We have not tried this in Unreal yet.**
-[`tests/unreal`](tests/unreal/check_import.py) has a creature and a script that will.
+[`tests/unreal`](tests/unreal/check_import.py) has a creature and a script that check an import.
 
 An export of the whole creature goes into Unreal as well, but then turn on Flip Green Channel for
 the normals.
@@ -757,7 +767,7 @@ flesh-carver check creatures                                 # can all of it be 
 - All variants of a creature have the same bones, turned the same way at rest, and shapes with
   the same names. Only where the bones are differs, so one set of animations fits all of them.
   Keep the lengths of each variant when you put a clip on it. In Unreal that is **Skeleton**
-  under Translation Retargeting. We have not run this in an engine yet.
+  under Translation Retargeting.
 - `set` saves the result as another creature. It only replaces a file with `--force`, and only
   changes the creature itself with `--in-place`. An export is always at rest, whatever the pose.
 - What `export` already put in an `--out-dir` is skipped as long as nothing about it has
@@ -830,8 +840,7 @@ To fill the shell in Unreal, import both onto one skeleton with **Import Morph T
 and give the flesh a translucent material that marches from the surface into the shell. The
 bones are opaque, so stop at the scene depth. Take the noise from **Pre-Skinned Local
 Position**, moved along the view ray, and it sticks to the body when that moves. Unreal's own
-Heterogeneous Volumes play back frames and do not follow a skeleton. We have not run this in
-Unreal yet.
+Heterogeneous Volumes play back frames and do not follow a skeleton.
 
 ## Print it in resin
 
