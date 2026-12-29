@@ -527,7 +527,7 @@ mod tests {
 
     use super::*;
 
-    const DEER: &str = include_str!("../../../../pieces/deer.flesh");
+    const DEER: &str = include_str!("../../../flesh-creature/pieces/deer.flesh");
 
     #[test]
     fn a_snarl_is_made_by_dragging_a_face() {

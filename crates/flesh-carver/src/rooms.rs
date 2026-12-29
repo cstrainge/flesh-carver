@@ -43,7 +43,7 @@ pub struct Rooms {
 }
 
 /// The ball with its buttons.
-const BALL: [f32; 2] = [ball::ROOM[0], ball::ROOM[1] + 30.0];
+const BALL: [f32; 2] = [ball::ROOM[0], ball::ROOM[1] + 60.0];
 
 /// Less than this is not enough to work on a creature.
 const VIEW: f32 = 300.0;
