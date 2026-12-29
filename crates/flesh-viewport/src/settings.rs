@@ -8,8 +8,8 @@ use flesh_creature::MaskLabel;
 use flesh_kernel::{Brush, Finish, Floor, Gash, Places, Pupil, Spread, Veins, Within};
 
 use crate::{
-    Anatomy, BoneDial, Brushes, Deed, Dial, Feature, HairWay, HideLook, HideZone, MaskBrush,
-    MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
+    Anatomy, BoneDial, Brushes, Deed, Dial, Feature, Growth, HairWay, HideLook, HideZone,
+    MaskBrush, MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
     app::Tunes,
     colors::Color,
     desk::{Action, Desk, command},
@@ -573,6 +573,21 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             }
         }
         Tool::Grow => {
+            let way = |growth, label: &str, more: &str| {
+                Press::new(label, more, Action::Growth(growth)).picked(desk.growth == growth)
+            };
+            list.push(Setting::Choice {
+                label: "A new limb",
+                options: vec![
+                    way(Growth::Pull, "Straight", "Pulls it out to the pointer."),
+                    way(
+                        Growth::Draw,
+                        "Drawn",
+                        "Grows it along the line you draw, for horns, tentacles and tails. \
+                         Scroll while you draw to make it thicker or thinner.",
+                    ),
+                ],
+            });
             if desk.thickness.is_none() {
                 list.push(hint("Click a joint to set how thick it is."));
             }
@@ -1537,16 +1552,25 @@ fn surface(look: Finish, list: &mut Vec<Setting>) {
 }
 
 fn fan(desk: &Desk<'_>, list: &mut Vec<Setting>) {
-    let eye = "Click anywhere on the skin to open an eye. Drag its middle to move it, or its edge \
-               to shape it.";
-    let mouth = "Click the end of a limb to cut a mouth. Drag a jaw to open it, its lips to bend \
-                 them, or a tooth to make it longer.";
+    let key = command();
+    let eye = format!(
+        "Hold {key} and click the skin to open an eye. Drag its middle to move it, or its edge to \
+         shape it."
+    );
+    let mouth = format!(
+        "Hold {key} and click the end of a limb to cut a mouth. Drag a jaw to open it, its lips to \
+         bend them, or a tooth to make it longer."
+    );
     let pieces = desk.pieces.iter().map(|piece| {
-        let more = "What your next drag pulls out of the body. Scroll while you pull.";
+        let more =
+            format!("What a drag with {key} held pulls out of the body. Scroll while you pull.");
         let is_next = desk.feature.is_none() && desk.piece.as_ref() == Some(piece);
         Press::new(piece_label(piece), more, Action::Piece(piece.clone())).picked(is_next)
     });
-    let features = [(Feature::Eye, "Eye", eye), (Feature::Mouth, "Mouth", mouth)];
+    let features = [
+        (Feature::Eye, "Eye", eye.clone()),
+        (Feature::Mouth, "Mouth", mouth.clone()),
+    ];
     let features = features.map(|(feature, label, more)| {
         Press::new(label, more, Action::Feature(feature)).picked(desk.feature == Some(feature))
     });
@@ -1981,7 +2005,7 @@ fn pulls(desk: &Desk<'_>) -> Vec<Press> {
 }
 
 /// How the file of a piece is shown: `long_claw` is "Long claw".
-fn piece_label(name: &str) -> String {
+pub(crate) fn piece_label(name: &str) -> String {
     let name = name.replace(['_', '-'], " ");
     let mut letters = name.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
