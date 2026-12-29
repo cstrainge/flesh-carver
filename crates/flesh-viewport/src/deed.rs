@@ -130,6 +130,10 @@ impl Deed {
                 ("Edge", "Sharpens a rim into a blade", colors::KEEN),
                 ("Blunt", "Cuts a rim flat", colors::BLUNT),
             ],
+            Brush::Vein => [
+                ("Vein", "Raises a cord under the skin", colors::VEIN),
+                ("Crack", "Sinks a groove in the skin", colors::DIG),
+            ],
             Brush::Paint => [
                 ("Paint", "Paints the mask", colors::PAINT),
                 ("Wipe", "Wipes the mask off", colors::WIPE),

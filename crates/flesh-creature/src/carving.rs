@@ -48,8 +48,9 @@
 //!   narrower too where the pen pressed less.
 //! - `trim` slices off what hangs past a line. Its four points are the ends of the line, how
 //!   deep it goes, and one on the side that comes off.
-//! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony`, `flat`, `pinch` and `wound` are
-//!   strokes of sculpting, written like a scar. A `wound` is what the Scar tool leaves in
+//! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony`, `vein`, `flat`, `pinch`
+//!   and `wound` are strokes of sculpting, written like a scar. A stroke of `vein` goes on with the
+//!   next width after a `lift` where the vein gets thinner. A `wound` is what the Scar tool leaves in
 //!   skin, and `scar` is
 //!   the older kind, and a gouge in a plate.
 //!   The strength of the brush comes after its width, and is negative if it dug. A third
@@ -966,7 +967,7 @@ type Stretch = (Scar, Vec<Pressed>);
 /// What holds a point, and how hard the pen pressed there.
 type Pressed = (Vec<Anchor>, f32);
 
-const BRUSHES: [Brush; 17] = [
+const BRUSHES: [Brush; 18] = [
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
@@ -976,6 +977,7 @@ const BRUSHES: [Brush; 17] = [
     Brush::Inflate,
     Brush::Bone,
     Brush::Scar,
+    Brush::Vein,
     Brush::Flat,
     Brush::Pinch,
     Brush::Trim,
@@ -997,6 +999,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Inflate => "inflate",
         Brush::Bone => "bony",
         Brush::Scar => "wound",
+        Brush::Vein => "vein",
         Brush::Flat => "flat",
         Brush::Pinch => "pinch",
         Brush::Trim => "trim",

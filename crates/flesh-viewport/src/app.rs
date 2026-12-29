@@ -324,6 +324,8 @@ enum Drag {
     /// Muscles that are being laid, moved, turned or sized.
     Muscles,
     Fat,
+    /// A click that picks the limb for veins to grow on.
+    VeinLimb,
     Shape,
     Fan,
     Eye,
@@ -408,6 +410,7 @@ enum Target {
 enum Tuning {
     Joint,
     Stroke,
+    Veins,
     Dial,
     /// What a mask looks like.
     Finish,
@@ -1302,6 +1305,9 @@ impl App {
             hair_colors: self.studio.hair_colors(),
             has_hair: !self.studio.locks_of_hair().is_empty(),
             has_stroke: self.studio.has_stroke(),
+            veins: self.studio.vein_look(),
+            has_veins: self.studio.has_veins(),
+            veined: self.studio.vein_limb(),
             can_join: self.studio.can_join(),
             cut: self
                 .studio
@@ -1966,6 +1972,39 @@ impl App {
                 self.changed = true;
             }
             Action::MaskBrush(brush) => self.studio.set_mask_brush(brush),
+            Action::GrowVeins | Action::OtherVeins => {
+                if let Some(why) = self.studio.why_not_on_layer() {
+                    self.say(format!(
+                        "{why}. Pick another edit layer, or the plain creature."
+                    ));
+                    return;
+                }
+                self.stop_playing();
+                self.studio.drop_stroke();
+                let has_grown = match action {
+                    Action::GrowVeins => self.studio.grow_veins(),
+                    _ => self.studio.grow_other_veins(),
+                };
+                if !has_grown {
+                    self.say("There is no skin here for veins to grow on.");
+                }
+                self.changed = true;
+            }
+            Action::Veins(look) => {
+                // That would end the drag of a slider.
+                if self.studio.has_stroke() {
+                    self.studio.drop_stroke();
+                }
+                self.studio.tune_veins(look);
+                self.tuning = Some(Tuning::Veins);
+                self.changed = true;
+            }
+            Action::ClearVeins => {
+                self.studio.drop_stroke();
+                self.studio.clear_veins();
+                self.changed = true;
+            }
+            Action::VeinsAllOver => self.studio.vein_everywhere(),
             Action::AddMask => self.studio.add_mask(),
             Action::PickSolid => self.studio.pick_solid(),
             Action::PickMask(mask) => self.studio.pick_mask(mask),
@@ -2312,7 +2351,9 @@ impl App {
         self.studio.set_sets_limits(false);
         self.studio.drop_stroke();
         self.studio.set_hair_way(HairWay::Pull);
-        self.picks_strokes = false;
+        // It only makes something new while a key is held.
+        self.picks_strokes = tool == Tool::Vein;
+        self.studio.show_veins(tool == Tool::Vein);
         if tool != Tool::Pose {
             self.studio.finish_expression();
         }
@@ -2407,6 +2448,7 @@ impl App {
     fn finish_tuning(&mut self) {
         match self.tuning.take() {
             Some(Tuning::Joint) => self.studio.drop_joint(),
+            Some(Tuning::Veins) => self.studio.veins_release(),
             Some(Tuning::Stroke) => self.studio.stroke_release(),
             Some(Tuning::Finish) => self.studio.finish_release(),
             Some(Tuning::Expression) => self.studio.face_release(),
@@ -2873,6 +2915,7 @@ impl App {
             | Tool::Scar
             | Tool::Cut
             | Tool::Sculpt
+            | Tool::Vein
             | Tool::Mask
             | Tool::Hair
             | Tool::Fuse
@@ -3168,6 +3211,7 @@ impl App {
             | Tool::Skin
             | Tool::Scar
             | Tool::Sculpt
+            | Tool::Vein
             | Tool::Mask
             | Tool::Hair
             | Tool::Plate
@@ -3377,8 +3421,8 @@ impl App {
         if is_steering || self.playing.is_some() || is_elsewhere {
             return;
         }
-        if self.trims() {
-            // It can start anywhere.
+        // A trim can start anywhere.
+        if self.trims() || self.tool == Tool::Vein && self.makes() {
             self.pointer = CursorIcon::Crosshair;
             return;
         }
@@ -3647,6 +3691,7 @@ impl App {
                 | Tool::Skin
                 | Tool::Scar
                 | Tool::Sculpt
+                | Tool::Vein
                 | Tool::Mask
                 | Tool::Hair
                 | Tool::Cut
@@ -4115,13 +4160,22 @@ impl App {
                 // A plate, which takes gouges.
                 self.studio.press(eye, ray).then_some(Drag::Paint)
             }
-            Tool::Sculpt if self.picks_strokes => {
+            Tool::Vein if self.has_command() => self
+                .studio
+                .vein_press(&self.camera, ray)
+                .then_some(Drag::Sculpt),
+            Tool::Sculpt | Tool::Vein if self.picks_strokes => {
                 self.changed = true;
                 self.grabbed_at = self.cursor;
                 // The one in hand can be dragged from where another one is closer.
                 self.is_repeat = self.studio.stroke_press(&self.camera, ray);
                 if !self.is_repeat {
-                    if !self.studio.pick_stroke(&self.camera, ray) {
+                    let has_hold = self.studio.pick_stroke(&self.camera, ray);
+                    if !has_hold && self.tool == Tool::Vein {
+                        self.studio.flesh().raycast(eye, ray)?;
+                        return Some(Drag::VeinLimb);
+                    }
+                    if !has_hold {
                         return None;
                     }
                     self.studio.stroke_press(&self.camera, ray);
@@ -4144,6 +4198,7 @@ impl App {
                 self.say("Plates are too hard to fold, and eyes and teeth take no clay.");
                 Some(Drag::Done)
             }
+            Tool::Vein => None,
             Tool::Mask => {
                 let wipes = self.digs();
                 if self.studio.mask_press(&self.camera, ray, wipes) {
@@ -4896,6 +4951,7 @@ impl App {
             | Drag::Strap
             | Drag::Muscles
             | Drag::Fat
+            | Drag::VeinLimb
             | Drag::Shape
             | Drag::Fan
             | Drag::Eye
@@ -5316,6 +5372,12 @@ impl App {
                 self.changed = true;
             }
             Some((_, Drag::Paint)) => self.studio.release(),
+            Some((_, Drag::VeinLimb)) => {
+                if !self.is_dragged {
+                    let ray = self.ray(self.cursor);
+                    self.studio.vein_limb_press(self.camera.eye(), ray);
+                }
+            }
             Some((_, Drag::Stroke)) => {
                 self.pull_stroke();
                 self.studio.stroke_release();
@@ -5982,7 +6044,7 @@ impl App {
         if self.studio.has_stroke() {
             self.studio.drop_stroke();
         } else {
-            self.picks_strokes = false;
+            self.picks_strokes = self.tool == Tool::Vein;
         }
         self.select(None);
         self.studio.finish_expression();
