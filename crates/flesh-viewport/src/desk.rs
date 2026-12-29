@@ -363,6 +363,8 @@ pub struct Desk<'a> {
     /// the window.
     pub pins: Vec<[f32; 2]>,
     pub cracks: Vec<[f32; 2]>,
+    /// The joints at their limit that keep a pull from going on.
+    pub stopped: Vec<[f32; 2]>,
     /// The line that a limb is being laid along.
     pub drawn: Vec<[f32; 2]>,
     /// What a drag with Pose does.

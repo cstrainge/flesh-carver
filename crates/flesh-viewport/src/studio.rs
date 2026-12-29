@@ -71,6 +71,8 @@ mod pieces;
 mod plates;
 mod reread;
 mod reshape;
+#[cfg(test)]
+mod riding;
 mod rows;
 mod sacs;
 mod sculpt;
@@ -103,6 +105,7 @@ pub use drags::Pull;
 use drawn_limbs::NewLimb;
 pub use drawn_limbs::{Drawn, Growth};
 use fan::Made;
+pub(crate) use feathers::hung_feathers;
 pub use group::Part;
 use hide::{Dressing, Wardrobe};
 pub use hide::{HideLook, HideZone};

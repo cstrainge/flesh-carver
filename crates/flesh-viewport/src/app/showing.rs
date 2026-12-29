@@ -414,6 +414,7 @@ impl App {
             } else {
                 Vec::new()
             },
+            stopped: self.studio.stopped().iter().map(pixels).collect(),
             drawn: self.studio.drawn_line().iter().map(pixels).collect(),
             pull: self.studio.pull_kind(),
             growth: self.studio.growth(),
@@ -699,19 +700,23 @@ impl App {
         stem.map_or("Demo arm", |stem| stem.to_str().unwrap_or("?"))
     }
 
+    /// The version, and what exactly it was built from.
+    pub fn version(&self) -> String {
+        let version = env!("CARGO_PKG_VERSION");
+        match &self.travel.build {
+            build if build.is_empty() => version.into(),
+            build => format!("{version} ({build})"),
+        }
+    }
+
     /// What stands in the title bar: the program, what it was built from, and the file.
     pub fn title(&self) -> String {
-        let build = match &self.travel.build {
-            build if build.is_empty() => String::new(),
-            build => format!(" ({build})"),
-        };
         let file = match &self.path {
             Some(path) if self.studio.can_save() && !self.is_new => path
                 .file_name()
                 .map_or_else(|| "?".into(), |name| name.to_string_lossy()),
             _ => format!("{}, no file yet", self.name()).into(),
         };
-        let version = env!("CARGO_PKG_VERSION");
-        format!("Flesh Carver {version}{build} \u{b7} {file}")
+        format!("Flesh Carver {} \u{b7} {file}", self.version())
     }
 }
