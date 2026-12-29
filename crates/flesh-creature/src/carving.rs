@@ -122,6 +122,8 @@ const MUSCLES: &str = "muscles";
 
 /// Stands for the pose of a key where everything is at rest.
 const AT_REST: &str = "rest";
+/// Before the parts that a key says something about, if that is not everything.
+const ONLY: &str = "only";
 
 /// How long a move is that has keys, but no line of its own.
 const SOME_FRAMES: u32 = 48;
@@ -170,6 +172,7 @@ impl Carving {
             shift: self.shift,
             openings: self.openings.clone(),
             expressions: self.expressions.clone(),
+            only: None,
         }
     }
 
@@ -549,6 +552,15 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
         for key in it.keys() {
             let start = format!("at {} {}", it.name, key.frame);
             let mut is_rest = true;
+            if let Some(only) = &key.stance.only {
+                is_rest = false;
+                if only.body {
+                    set(format!("{start} {ONLY} body"));
+                }
+                for part in &only.face {
+                    set(format!("{start} {ONLY} face {part}"));
+                }
+            }
             pose_lines(&Carving::posed(key.stance.clone()), &mut |line| {
                 is_rest = false;
                 set(format!("{start} {line}"));
@@ -701,6 +713,7 @@ fn key(line: &str) -> String {
             let frame = rest.next().unwrap_or_default();
             format!("at {name} {frame} {}", key(rest.next().unwrap_or_default()))
         }
+        ONLY => line.to_owned(),
         // One can become the other.
         word if is_limb(word) => format!("limb {name}"),
         _ => format!("{word} {name}"),
@@ -1217,6 +1230,25 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             let mut words = rest.splitn(3, ' ');
             let (name, frame) = (words.next()?, words.next()?.parse().ok()?);
             let part = words.next()?;
+            let held = part.strip_prefix(ONLY).map(str::trim_start);
+            if frame <= Move::LONGEST
+                && let Some(held) = held
+            {
+                let face = held.strip_prefix("face ");
+                let is_known = held == "body" || face.is_some_and(|face| !face.contains(' '));
+                if !is_known {
+                    return None;
+                }
+                let it = action(&mut contents.carving.moves, name)?;
+                let mut stance = it.key(frame).cloned().unwrap_or_default();
+                let only = stance.only.get_or_insert_default();
+                match face {
+                    Some(face) => only.add_face(face),
+                    None => only.body = true,
+                }
+                it.set_key(frame, stance);
+                return Some(());
+            }
             let is_pose = matches!(
                 part.split(' ').next()?,
                 "turn" | "glide" | "stretch" | "broken" | "pin" | "shift" | "open" | "express"
@@ -1314,7 +1346,10 @@ fn read_line_of_key(line: &str, stance: &Stance) -> Option<Stance> {
     if line != AT_REST {
         read_line(line, &mut contents, &mut Vec::new())?;
     }
-    Some(contents.carving.stance())
+    Some(Stance {
+        only: stance.only.clone(),
+        ..contents.carving.stance()
+    })
 }
 
 /// The move of this name, which is a new one if there is none yet.

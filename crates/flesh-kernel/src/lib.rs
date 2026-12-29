@@ -100,7 +100,7 @@ pub use mask::{
     Within,
 };
 pub use mouth::{Mouth, Tooth};
-pub use moves::{Key, Move, Stance};
+pub use moves::{Key, Move, Only, Stance, face_part};
 pub use pattern::Pattern;
 pub use plate::{Plate, PosedPlate, Seat};
 pub use row::{Row, Spacing, Spot};

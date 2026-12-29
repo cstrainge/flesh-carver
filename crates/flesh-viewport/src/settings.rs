@@ -427,6 +427,11 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 play(desk),
                 relax.unless(!desk.is_posed, "It is at rest"),
             ]));
+            if desk.has_gaze {
+                let more = "Turns all eyes to where you are looking from";
+                let look = Press::new("Look at me", more, Action::LookAtMe);
+                list.push(Setting::Buttons(vec![look]));
+            }
             if desk.can_animate {
                 list.push(Setting::Buttons(vec![animate(desk)]));
             }
