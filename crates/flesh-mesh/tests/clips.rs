@@ -4,9 +4,9 @@ use std::{io::Cursor, sync::Arc};
 
 use flesh_kernel::{
     Armature, Bone, Expression, Eye, Floor, Head, HeadMap, Joint, Mouth, Move, Pose, Quat, Stance,
-    Vec3,
+    Take, Vec3,
 };
-use flesh_mesh::{Clip, Model, Surface, write_fbx};
+use flesh_mesh::{Clip, JIGGLE, Model, Surface, write_fbx, write_unreal_fbx};
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
@@ -170,6 +170,35 @@ fn it_looks_cocks_its_head_and_blinks_once_as_a_clip() {
 
     let mut file = Cursor::new(Vec::new());
     write_fbx(&model.joined(), None, &mut file).unwrap();
+
+    // Unreal gets the same moves with one mesh, z up and the ground at 0.
+    let one = model.for_unreal(Some(-0.1));
+    assert!(one.pieces.len() == 1 && model.pieces.len() == 4);
+    let sizes = |model: &Model| model.sizes();
+    assert_eq!(sizes(&one), sizes(&model));
+    for frame in [0, 20, 30] {
+        let ours = played(&model, clip, frame);
+        let theirs = played(&one, &one.clips[0], frame);
+        for (a, b) in ours.iter().zip(theirs) {
+            let a = Vec3::new(a.x, -a.z, a.y + 0.1);
+            assert!(a.distance(b) < 1e-4, "{a} against {b} at {frame}");
+        }
+    }
+    let mut file = Cursor::new(Vec::new());
+    write_unreal_fbx(&one, Some("skins"), &mut file).unwrap();
+    let file = file.into_inner();
+    let has = |text: &str| file.windows(text.len()).any(|part| part == text.as_bytes());
+    for name in [
+        "root",
+        "creature_look",
+        "creature_flesh",
+        "creature_skin_normal.png",
+        "creature_eye_color.png",
+        "creature_tooth_color.png",
+    ] {
+        assert!(has(name), "no {name}");
+    }
+    assert!(!has("Bend every joint"));
 }
 
 #[test]
@@ -203,4 +232,226 @@ fn a_foot_on_the_floor_stays_put_in_a_clip() {
     };
     let [free, stands] = [slips(None), slips(Some(&Floor::level(0.0)))];
     assert!(stands < 0.5 * free, "{stands} against {free}");
+}
+
+#[test]
+fn a_loose_tail_trails_behind_in_a_clip() {
+    let joint = |x, y| Joint::new(Vec3::new(x, y, 0.0), 0.05, 0.01);
+    let tail = |loose: f32| {
+        let mut armature = Armature::new("body", joint(0.0, 0.0));
+        let mut last = armature.grow(Armature::ROOT, "hip", joint(0.0, 0.4), Bone::default());
+        for (i, name) in ["tail1", "tail2", "tail3"].into_iter().enumerate() {
+            let at = Joint {
+                loose,
+                ..joint(0.3 * (i + 1) as f32, 0.4)
+            };
+            last = armature.grow(last, name, at, Bone::default());
+        }
+        armature
+    };
+    let clip = |loose: f32| {
+        let armature = tail(loose);
+        let field = armature.compile().unwrap();
+        let mut wag = Move::new("wag", 24, true);
+        for (frame, angle) in [(0, -0.6), (12, 0.6)] {
+            let mut pose = Pose::default();
+            let hip = armature.find("hip").unwrap();
+            pose.bend(hip, Quat::from_rotation_z(angle));
+            wag.set_key(frame, Stance::of(&armature, &pose));
+        }
+        let mut model = Model::new("rat", &armature, &field).unwrap();
+        model.add_moves(&armature, None, &field, &[wag], None);
+        let track = |name: &str| {
+            let mut tracks = model.clips[0].tracks.iter();
+            let track = tracks.find(|track| model.joints[track.joint].name == name);
+            track.map(|track| track.turns.clone())
+        };
+        (track("hip"), track("tail1"))
+    };
+    let (stiff_hip, stiff) = clip(0.0);
+    let (hip, loose) = clip(0.6);
+    assert!(stiff.is_none(), "it goes with the hip");
+    let loose = loose.expect("it swings");
+    // What the artist posed stays, and the loop still closes.
+    let same = stiff_hip.unwrap().into_iter().zip(hip.unwrap());
+    assert!(same.into_iter().all(|(a, b)| a.angle_between(b) < 1e-3));
+    assert!(loose[0].angle_between(loose[24]) < 1e-3);
+    let far = loose.iter().map(|turn| turn.angle_between(loose[0]));
+    assert!(far.fold(0.0, f32::max) > 0.05);
+}
+
+#[test]
+fn soft_flesh_jiggles_in_a_clip_as_on_the_timeline() {
+    let joint = |x, radius| Joint::new(Vec3::new(x, 0.0, 0.0), radius, 0.03);
+    let body = |jiggle: f32, long: f32| {
+        let mut body = Armature::new("hip", joint(-0.3 * long, 0.12));
+        let chest = body.grow(Armature::ROOT, "chest", joint(0.1, 0.13), Bone::default());
+        body.grow(chest, "neck", joint(0.1 + 0.3 * long, 0.1), Bone::default());
+        body.set_jiggle(jiggle);
+        body
+    };
+    let mut shake = Move::new("shake", 30, true);
+    for (frame, angle) in [(0, 0.0), (8, 0.7), (16, -0.7), (24, 0.0)] {
+        let mut pose = Pose::default();
+        pose.bend(Armature::ROOT, Quat::from_rotation_z(angle));
+        shake.set_key(frame, Stance::of(&body(0.0, 1.0), &pose));
+    }
+    let shake = &shake;
+    let model = |own: &Armature, original: Option<&Armature>| {
+        let field = own.compile().unwrap();
+        let mut model = Model::variant("slug", own, original, &field).unwrap();
+        let moves = std::slice::from_ref(shake);
+        model.add_moves(own, original, &field, moves, None);
+        model
+    };
+    let soft = body(0.8, 1.0);
+    let [firm, soft_model] = [&body(0.0, 1.0), &soft].map(|own| model(own, None));
+    let names = |model: &Model| -> Vec<String> {
+        model
+            .joints
+            .iter()
+            .map(|joint| joint.name.clone())
+            .collect()
+    };
+    assert!(names(&firm).iter().all(|name| !name.ends_with(JIGGLE)));
+    let bones = names(&soft_model);
+    assert_eq!(
+        bones.iter().filter(|name| name.ends_with(JIGGLE)).count(),
+        2
+    );
+
+    // It is much closer to the skin on the timeline than if it only followed the bones.
+    let take = Take::work_out(&soft, shake, None, None, |_| true).unwrap();
+    let mut off = [0.0f32; 2];
+    for frame in 0..=shake.frames {
+        let pose = shake.at(&soft, None, frame as f32).unwrap();
+        let there = soft.compile_posed(&pose).unwrap();
+        let Some(drift) = take.drift(&there, frame as f32) else {
+            continue;
+        };
+        let stiff = played(&firm, &firm.clips[0], frame as usize);
+        let loose = played(&soft_model, &soft_model.clips[0], frame as usize);
+        for (stiff, loose) in stiff.iter().zip(&loose) {
+            let wanted = drift.carried(*stiff);
+            off[0] += stiff.distance_squared(wanted);
+            off[1] += loose.distance_squared(wanted);
+        }
+    }
+    assert!(off[1] < 0.4 * off[0], "{off:?}");
+
+    // A variant has the same bones, whatever its own flesh is like.
+    let other = model(&body(0.0, 1.4), Some(&soft));
+    assert_eq!(names(&other), bones);
+}
+
+#[test]
+fn skin_bends_the_same_with_bones_for_soft_flesh() {
+    let joint = |x, y, z, radius| Joint::new(Vec3::new(x, y, z), radius, 0.03);
+    let model = |jiggle: f32| {
+        // Many limbs meet at the chest, more than a point has room for.
+        let mut body = Armature::new("hip", joint(0.0, 0.5, -0.35, 0.11));
+        let bone = Bone::default;
+        let chest = joint(0.0, 0.5, 0.0, 0.13);
+        let chest = body.grow(Armature::ROOT, "chest", chest, bone());
+        let neck = body.grow(chest, "neck", joint(0.0, 0.62, 0.2, 0.09), bone());
+        body.grow(neck, "head", joint(0.0, 0.75, 0.3, 0.08), bone());
+        for (side, x) in [("left", 1.0), ("right", -1.0)] {
+            let shoulder = joint(0.09 * x, 0.45, 0.02, 0.08);
+            let shoulder = body.grow(chest, format!("shoulder_{side}"), shoulder, bone());
+            let foot = joint(0.09 * x, 0.1, 0.02, 0.05);
+            body.grow(shoulder, format!("foot_{side}"), foot, bone());
+        }
+        body.set_jiggle(jiggle);
+        Model::new("dog", &body, &body.compile().unwrap()).unwrap()
+    };
+    let [firm, soft] = [0.0, 0.6].map(model);
+    assert!(soft.joints.len() > firm.joints.len() + 3);
+    let [ours, theirs] = [&soft, &firm].map(|model| &model.pieces[0].versions[0].weights);
+    for (ours, theirs) in ours.iter().zip(theirs) {
+        assert!(ours.len() <= 4);
+        for (i, joint) in firm.joints.iter().enumerate() {
+            let follows = |own: usize| {
+                let own = &soft.joints[own];
+                let is_soft = own.name.ends_with(JIGGLE);
+                let own = own
+                    .parent
+                    .filter(|_| is_soft)
+                    .map_or(own, |on| &soft.joints[on]);
+                own.name == joint.name
+            };
+            let ours = ours.iter().filter(|(own, _)| follows(*own));
+            let ours: f32 = ours.map(|(_, share)| share).sum();
+            let theirs = theirs.iter().filter(|(own, _)| *own == i);
+            let theirs: f32 = theirs.map(|(_, share)| share).sum();
+            assert!(
+                (ours - theirs).abs() < 0.2,
+                "{}: {ours} {theirs}",
+                joint.name
+            );
+        }
+    }
+}
+
+/// The nodes right inside a stretch of a file: their names, where their values start, and
+/// where they end.
+fn nodes(file: &[u8], mut at: usize, end: usize) -> Vec<(String, usize, usize, usize)> {
+    let number = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+    let mut found = Vec::new();
+    while at < end && number(at) > 0 {
+        let name = at + 13..at + 13 + usize::from(file[at + 12]);
+        let values = name.end;
+        let name = String::from_utf8_lossy(&file[name]).into_owned();
+        found.push((name, values, values + number(at + 8), number(at)));
+        at = number(at);
+    }
+    found
+}
+
+#[test]
+fn unreal_can_read_the_file() {
+    let joint = |y| Joint::new(Vec3::Y * y, 0.05, 0.01);
+    let mut armature = Armature::new("root", joint(0.0));
+    let tip = armature.grow(Armature::ROOT, "arm.1", joint(0.4), Bone::default());
+    armature.grow(tip, "arm.2", joint(0.8), Bone::default());
+    let field = armature.compile().unwrap();
+    let mut wave = Move::new("wave", 10, false);
+    let mut pose = Pose::default();
+    wave.set_key(0, Stance::of(&armature, &pose));
+    pose.shift(Vec3::Z * 0.1);
+    wave.set_key(10, Stance::of(&armature, &pose));
+    let mut model = Model::new("imp", &armature, &field).unwrap();
+    model.add_moves(&armature, None, &field, &[wave], None);
+    let model = model.for_unreal(None);
+    let mut file = Cursor::new(Vec::new());
+    write_unreal_fbx(&model, Some("skins"), &mut file).unwrap();
+    let file = file.into_inner();
+    let top = nodes(&file, 27, file.len());
+    // Only these bytes go together. Unreal refuses the file with any others.
+    let names: Vec<&str> = top.iter().map(|node| &*node.0).collect();
+    assert_eq!(names[..3], ["FBXHeaderExtension", "FileId", "CreationTime"]);
+    let id = b"R\x10\0\0\0\x28\xb3\x2a\xeb\xb6\x24\xcc\xc2\xbf\xc8\xb0\x2a\xa9\x2b\xfc\xf1";
+    assert_eq!(&file[top[1].1..top[1].3], id);
+    assert_eq!(
+        &file[top[2].1..top[2].3],
+        b"S\x17\0\0\x001970-01-01 10:00:00:000"
+    );
+    // The nodes end with an empty one, and the footer comes right after.
+    let footer = top.last().unwrap().3 + 13;
+    let seal = b"\xfa\xbc\xab\x09\xd0\xc8\xd4\x66\xb1\x76\xfb\x83\x1c\xf7\x26\x7e";
+    assert_eq!(&file[footer..footer + 16], seal);
+    // Unreal renames shapes with dots in their names, and warns about each.
+    let bends: Vec<&str> = model.bends.iter().map(|bend| &*bend.name).collect();
+    assert!(
+        !bends.is_empty() && bends.iter().all(|name| !name.contains('.')),
+        "{bends:?}"
+    );
+    assert!(file.windows(8).any(|part| part == b"LOD2_imp"));
+    // Everything needs its end mark, or Unreal leaves it out and says nothing.
+    let objects = top.iter().find(|node| node.0 == "Objects").unwrap();
+    let objects = nodes(&file, objects.2, objects.3);
+    assert!(objects.iter().any(|node| node.0 == "AnimationLayer"));
+    for (name, _, inside, end) in objects {
+        assert!(end >= inside + 13, "{name} has no end mark");
+        assert_eq!(file[end - 13..end], [0; 13], "{name} has no end mark");
+    }
 }

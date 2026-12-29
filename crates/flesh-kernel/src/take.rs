@@ -166,6 +166,33 @@ impl Take {
         self.skin.as_ref()?.drift_of(body, &away)
     }
 
+    /// How far the soft flesh around the bones to some joints is from where the bones have it at
+    /// a frame, for the body as it is then, with its [sway](Self::sway). See
+    /// [`Armature::lumps`].
+    pub fn lumps(
+        &self,
+        armature: &Armature,
+        body: &Field,
+        joints: &[JointId],
+        frame: f32,
+    ) -> Vec<Vec3> {
+        let drift = self.drift(body, frame);
+        let (Some(skin), Some(drift)) = (&self.skin, drift) else {
+            return vec![Vec3::ZERO; joints.len()];
+        };
+        let bones = joints.iter().map(|joint| {
+            // A muscle on the bone divides it.
+            let mut parts = vec![armature.name(*joint)];
+            let mut before = armature.parent_of(*joint);
+            while let Some(belly) = before.filter(|joint| armature.is_belly(*joint)) {
+                parts.insert(0, armature.name(belly));
+                before = armature.parent_of(belly);
+            }
+            parts
+        });
+        skin.lumps_in(body, &drift, &bones.collect::<Vec<_>>())
+    }
+
     /// The frames before and after a moment, and how far it is from one to the other.
     fn around(&self, frame: f32) -> ([&Kept; 2], f32) {
         let frame = self.of.wrap(frame);
@@ -183,7 +210,7 @@ impl Take {
 /// Stands for everything about a body that a take goes by.
 fn body_key(armature: &Armature) -> Key {
     let mut digest = Digest::new();
-    digest.numbers([armature.jiggle(), armature.fat()]);
+    digest.numbers([armature.jiggle(), armature.fat(), armature.squish()]);
     if let Ok(body) = armature.compile() {
         for part in body.parts() {
             digest.put(&part.name);

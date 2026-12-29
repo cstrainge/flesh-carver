@@ -29,6 +29,11 @@ pub(super) struct Shift {
 }
 
 impl Shift {
+    /// How many coarse bricks are different.
+    pub(super) fn len(&self) -> usize {
+        self.bricks.len()
+    }
+
     /// Whether something has to be done again because of this.
     pub(super) fn moves(&self, deed: &Deed, marks: &Marks) -> bool {
         let (is_on_it, width) = match deed {
@@ -133,6 +138,7 @@ impl Clay {
         debug_assert_eq!(shift.voxel, self.voxel);
         self.bones = shift.mold.body().map_or(Vec::new(), bones);
         self.mold = shift.mold;
+        self.known = Arc::default();
         self.folds = None;
         let cell = |at: &[i32; 3]| Some((*at, self.index[self.slot(*at)?].checked_sub(1)?));
         let stale: Vec<_> = shift.bricks.keys().filter_map(cell).collect();
@@ -154,7 +160,7 @@ impl Clay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Brush, CrossSection, Part, Scar, TaperedCapsule, Vec3};
+    use crate::{Armature, Brush, CrossSection, Joint, Part, Scar, TaperedCapsule, Vec3};
 
     /// A bar with fingers on it, the second of which has this long and thick a tip.
     fn hand(long: f32, thick: f32) -> Field {
@@ -252,5 +258,61 @@ mod tests {
             assert!(most < 0.05 * clay.voxel, "{} voxels", most / clay.voxel);
             assert!(clay.high() > 2.0 * clay.voxel, "there is something on it");
         }
+    }
+
+    #[test]
+    fn tight_skin_only_measures_what_changed() {
+        let tight = |long: f32| {
+            let joint = |x: f32, y: f32, r: f32| Joint::new(Vec3::new(x, y, 0.0), r, 0.012);
+            let mut body = Armature::new("palm.0", joint(-0.27, 0.0, 0.05));
+            let mut palm = body.find("palm.0").unwrap();
+            for i in 0..4 {
+                let x = -0.27 + 0.18 * i as f32;
+                if i > 0 {
+                    let next = joint(x, 0.0, 0.05);
+                    palm = body.grow(palm, format!("palm.{i}"), next, crate::Bone::default());
+                }
+                let long = if i == 1 { long } else { 0.25 };
+                let tip = joint(x, long, 0.03);
+                body.grow(palm, format!("finger.{i}"), tip, crate::Bone::default());
+            }
+            body.set_tight(0.6);
+            body.compile().unwrap()
+        };
+        let then = tight(0.25);
+        let mut clay = Clay::new(then.clone());
+        clay.follow(&then, &[]);
+        let known = clay.cells.len();
+        let low = clay.low;
+
+        let now = tight(0.28);
+        let changed = clay.shift_to(&now).len();
+        assert!(2 * changed < known, "{changed} of {known} bricks");
+        clay.follow(&now, &[]);
+        assert!(clay.fits(&now) && clay.low == low, "it kept its grid");
+
+        // The same grid with all of it from the start.
+        let mut anew = Clay::with_voxel(None, clay.mold.clone(), clay.voxel);
+        (anew.low, anew.first, anew.size) = (clay.low, clay.first, clay.size);
+        anew.index = vec![0; clay.index.len()];
+        let pull = anew.own_tight(&[]);
+        for task in anew.tasks(pull.as_ref(), &[], &[]) {
+            anew.carry_out(task);
+        }
+        let voxel = clay.voxel;
+        let [a, b] = [clay, anew].map(|clay| {
+            let mut body = now.clone();
+            body.set_clay(Some(Arc::new(clay)));
+            body
+        });
+        let mut most = 0.0f32;
+        for k in 0..8_000 {
+            let at = |step: f32| (k as f32 * step).fract();
+            let from = Vec3::new(0.7 * at(0.618_034) - 0.35, 0.45 * at(0.754_878) - 0.08, 0.3);
+            if let Some(p) = a.raycast(from, -Vec3::Z) {
+                most = most.max(b.distance(p).value.abs());
+            }
+        }
+        assert!(most < 0.05 * voxel, "{} voxels", most / voxel);
     }
 }

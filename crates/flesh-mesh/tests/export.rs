@@ -100,9 +100,23 @@ fn every_version_is_closed_and_all_quads_face_out() {
         // Those are the same few places in all versions.
         let poles = edges.iter().filter(|count| **count != 4).count();
         assert!(poles * 50 < sizes[0], "{poles} poles in version {version}");
-        for p in &mesh.points {
-            assert!(field.whole_skin(*p).abs() < 1e-3);
+        // All of it is on the surface, except that the sharp forks between limbs are rounded off
+        // by a part of a quad.
+        let mut longest = vec![0.0f32; mesh.points.len()];
+        for (a, b) in sides.keys() {
+            let [p, q] = [a, b].map(|i| mesh.points[*i as usize]);
+            longest[*a as usize] = longest[*a as usize].max(p.distance(q));
         }
+        let off = mesh.points.iter().map(|p| field.whole_skin(*p).abs());
+        let off: Vec<f32> = off.collect();
+        for (off, longest) in off.iter().zip(&longest) {
+            assert!(
+                *off < 1e-3 || *off < 0.5 * longest,
+                "{off} in version {version}"
+            );
+        }
+        let rounded = off.iter().filter(|off| **off >= 1e-3).count();
+        assert!(rounded * 100 < off.len(), "{rounded} in version {version}");
     }
 }
 
@@ -425,6 +439,82 @@ fn opens_on_its_jaw(mouth: Mouth) {
     });
     let longest = sides.fold(0.0, f32::max);
     assert!(longest < 0.04, "{longest}");
+
+    // Skin that stretches for it has enough pixels for that.
+    let area = |[a, b, c, d]: [Vec3; 4]| 0.5 * (c - a).cross(d - b).length();
+    let quads = shape.mesh.quads.iter().zip(&shape.uvs);
+    let mut pixels: Vec<[f32; 3]> = quads
+        .map(|(quad, corners)| {
+            let shut = area(quad.map(|i| shape.mesh.points[i as usize]));
+            let open = area(quad.map(|i| open[i as usize]));
+            let flat = area(corners.map(|p| p.extend(0.0)));
+            [(flat / open).sqrt(), open / shut, open]
+        })
+        .collect();
+    pixels.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let usual = pixels[pixels.len() / 2][0];
+    let stretched = pixels.iter().filter(|[_, more, _]| *more > 2.0);
+    let sum = |poor: bool| -> f32 {
+        let some = stretched.clone().filter(|p| !poor || p[0] < 0.5 * usual);
+        some.map(|[.., open]| open).sum()
+    };
+    assert!(
+        sum(true) < 0.05 * sum(false),
+        "{} of {}",
+        sum(true),
+        sum(false)
+    );
+
+    // Blender keeps normals as they are to the skin. Engines turn them with the joints, so
+    // for those it takes others to look right with an open mouth.
+    let normals = |points: &[Vec3]| {
+        let mut normals = vec![Vec3::ZERO; points.len()];
+        for quad in &shape.mesh.quads {
+            let [a, b, c, d] = quad.map(|i| points[i as usize]);
+            for i in quad {
+                normals[*i as usize] += (c - a).cross(d - b);
+            }
+        }
+        normals
+    };
+    let (shut, wide) = (normals(&shape.mesh.points), normals(&open));
+    let engine = model.for_unreal(None);
+    let engine = &engine.pieces[0].versions[0].normals;
+    let jaw_share = |i: usize| {
+        let share = shape.weights[i].iter().find(|(joint, _)| *joint == jaw);
+        share.map_or(0.0, |s| s.1)
+    };
+    let mixed = (0..open.len()).filter(|i| (0.1..0.9).contains(&jaw_share(*i)));
+    let off = mixed.map(|i| {
+        let turned = |n: Vec3| n.lerp(turn * n, jaw_share(i)).normalize();
+        let up = engine[i];
+        let up = Vec3::new(up.x, up.z, -up.y);
+        Vec3::new(
+            shape.normals[i].angle_between(shut[i]),
+            turned(up).angle_between(wide[i]),
+            turned(shape.normals[i]).angle_between(wide[i]),
+        )
+    });
+    let off: Vec<Vec3> = off.collect();
+    let off = off.iter().sum::<Vec3>() / off.len() as f32;
+    assert!(off.x < 0.02 && off.y < 0.8 * off.z, "{off}");
+
+    // Textures are made with an open mouth, and the jaw must not end up crooked for that.
+    const SIDE: usize = 256;
+    let textures = baked(&model, [], &[], SIDE);
+    let is_normal = |t: &&Texture| t.kind == flesh_mesh::Kind::Skin && t.shows == "normal";
+    let normals = textures.iter().find(is_normal).unwrap();
+    let mut tilts = Vec::new();
+    for (quad, corners) in shape.mesh.quads.iter().zip(&shape.uvs) {
+        if quad.iter().all(|i| jaw_share(*i as usize) > 0.98) {
+            let at = SIDE as f32 * corners.iter().sum::<Vec2>() / 4.0;
+            let at = 3 * ((SIDE - 1 - at.y as usize) * SIDE + at.x as usize);
+            let way = [0, 1, 2].map(|k| f32::from(normals.pixels[at + k]) / 127.5 - 1.0);
+            tilts.push(Vec3::from(way).angle_between(Vec3::Z));
+        }
+    }
+    tilts.sort_by(f32::total_cmp);
+    assert!(tilts[tilts.len() / 2] < 0.15);
 }
 
 /// The jaw of a head without a neck was opened into the chest for its mesh, and shutting it
@@ -1537,7 +1627,7 @@ fn small_pieces_only_list_the_joints_that_move_them() {
 #[test]
 fn tiny_solid_limbs_are_light() {
     let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.03));
-    let claws = [("claw", 0.5, 0.05), ("spine", 0.03, 0.004)];
+    let claws = [("claw", 0.5, 0.025), ("spine", 0.03, 0.004)];
     for (i, (name, long, radius)) in claws.into_iter().enumerate() {
         let root = Vec3::new(0.2 * i as f32, 0.48, 0.0);
         let last = body.sprout(Armature::ROOT, None, name, Joint::new(root, radius, 0.0));
@@ -1658,6 +1748,42 @@ fn thin_wings_keep_their_outline() {
         across > 0.8 * along,
         "{across} of texture across and {along} along"
     );
+    // And its thin ends and edges don't take what its faces need.
+    let [mut faces, mut rest] = [0.0, 0.0];
+    for (quad, [a, b, c, d]) in shape.mesh.quads.iter().zip(&shape.uvs) {
+        let [p, q, r, s] = quad.map(|i| shape.mesh.points[i as usize]);
+        let normal = (r - p).cross(s - q).normalize_or_zero();
+        let taken = 0.5 * (*c - *a).perp_dot(*d - *b).abs();
+        let is_face = normal.x.abs() < 0.5 && normal.y.abs() < 0.9;
+        *(if is_face { &mut faces } else { &mut rest }) += taken;
+    }
+    assert!(
+        rest < 0.2 * faces,
+        "{rest} for the edges, {faces} for the faces"
+    );
+}
+
+#[test]
+fn stout_solid_limbs_are_round() {
+    let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.03));
+    let solid = Bone {
+        solid: 1.0,
+        ..Bone::default()
+    };
+    let root = Joint::new(Vec3::Y * 0.3, 0.12, 0.0);
+    let root = body.sprout(Armature::ROOT, None, "ring", root);
+    body.set_solid(root, 1.0, Form::default());
+    body.grow(root, "end", Joint::new(Vec3::Y * 0.8, 0.12, 0.0), solid);
+    let field = body.compile().unwrap();
+    let model = Model::new("ringed", &body, &field).unwrap();
+    let ring = model.pieces.iter().find(|piece| piece.name == "ring");
+    let mesh = &ring.unwrap().versions[0].mesh;
+    let off = mesh.quads.iter().map(|quad| {
+        let middle: Vec3 = quad.iter().map(|i| mesh.points[*i as usize]).sum();
+        field.plate_distance(0, 0.25 * middle).abs()
+    });
+    let most = off.fold(0.0, f32::max);
+    assert!(most < 1.2e-3, "a flat spot of {most}");
 }
 
 #[test]
@@ -2549,4 +2675,37 @@ fn nothing_spans_the_air_between_fingers() {
         worst = worst.max(field.distance(center).value);
     }
     assert!(worst < 0.001, "a quad is {worst} away from the skin");
+}
+
+#[test]
+fn skin_does_not_zigzag_where_limbs_touch() {
+    // Two fingers that lie against each other at an angle, so that the crease between them
+    // runs across the quads.
+    let joint = |x, y, radius| Joint::new(Vec3::new(x, y, 0.0), radius, 0.001);
+    let mut hand = Armature::new("wrist", joint(0.0, -0.3, 0.1));
+    let palm = hand.grow(
+        Armature::ROOT,
+        "palm",
+        joint(0.0, 0.0, 0.1),
+        Bone::default(),
+    );
+    for (side, x) in [("left", 1.0), ("right", -1.0)] {
+        let knuckle = joint(0.03 + 0.05 * x, 0.1 + 0.02 * x, 0.052);
+        let knuckle = hand.grow(palm, format!("knuckle_{side}"), knuckle, Bone::default());
+        let tip = joint(0.16 + 0.12 * x, 0.42 - 0.05 * x, 0.04);
+        hand.grow(knuckle, format!("tip_{side}"), tip, Bone::default());
+    }
+    let field = hand.compile().unwrap();
+    let model = Model::new("hand", &hand, &field).unwrap();
+    let shape = &model.pieces[0].versions[0];
+    let quads = &shape.mesh.quads;
+    let sides = quads
+        .iter()
+        .flat_map(|q| (0..4).map(|k| (q[k], q[(k + 1) % 4])));
+    let jumps = sides.filter(|(a, b)| {
+        let [a, b] = [a, b].map(|i| shape.normals[*i as usize]);
+        a.dot(b) < 0.6
+    });
+    let jumps = jumps.count();
+    assert!(jumps * 1000 < quads.len(), "{jumps} of {}", quads.len());
 }

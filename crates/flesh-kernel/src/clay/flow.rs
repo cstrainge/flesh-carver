@@ -33,7 +33,7 @@ const ROUGH: f32 = 12.0;
 const LEAP: usize = 2;
 const KNOTS: usize = (NODES - 1) / LEAP + 1;
 /// How far flesh goes in one step: in widths, in radians and in powers of e.
-const STEP: f32 = 0.35;
+const STEP: f32 = 0.5;
 /// The furthest that any of this goes in one stroke.
 const FURTHEST: f32 = 8.0;
 
@@ -320,8 +320,8 @@ mod tests {
     fn a_few_places_tell_where_the_others_come_from() {
         let voxel = 1.0 / 25.0;
         for flow in [
-            flow(Kind::Tug, Vec3::new(0.3, 0.7, 0.2), 3),
-            flow(Kind::Twist, Vec3::new(0.4, 1.6, -0.5), 5),
+            flow(Kind::Tug, Vec3::new(0.3, 0.7, 0.2), 2),
+            flow(Kind::Twist, Vec3::new(0.4, 1.6, -0.5), 4),
         ] {
             let mut worst = 0.0f32;
             for corner in [
@@ -375,8 +375,8 @@ mod tests {
     #[test]
     fn flesh_keeps_its_volume() {
         for (kind, way, steps, most) in [
-            (Kind::Tug, Vec3::new(0.3, 0.7, 0.2), 3, 0.05),
-            (Kind::Twist, Vec3::new(0.4, 1.2, -0.5), 4, 0.05),
+            (Kind::Tug, Vec3::new(0.3, 0.7, 0.2), 2, 0.05),
+            (Kind::Twist, Vec3::new(0.4, 1.2, -0.5), 3, 0.05),
             (Kind::Tug, Vec3::new(0.3, 0.7, 0.2), 100, 0.005),
         ] {
             let stretch = stretch(flow(kind, way, steps));

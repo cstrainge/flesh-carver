@@ -1,0 +1,107 @@
+// A plain creature with one of everything that an export has: a jaw, eyes, teeth, plates,
+// muscles that bulge, an expression, scars, moves and a floor. See check_import.py.
+creature test_hound {
+  anatomy {
+    bone spine {
+      points = [(0, 0.5, -0.3), (0, 0.52, 0), (0, 0.5, 0.28)]
+      radius = [0.11, 0.12, 0.13]
+      softness = 0.05
+    }
+    bone neck {
+      parent = spine.points[2]
+      points = [(0, 0, 0), (0, 0.16, 0.14)]
+      radius = [0.1, 0.075]
+      softness = 0.05
+    }
+    bone skull {
+      parent = neck.points[1]
+      points = [(0, 0, 0), (0, -0.02, 0.25)]
+      radius = 0.03
+    }
+    head face {
+      parent = skull.points[1]
+      skin = [
+        [0.21, 0.22, 0.24, 0.22, 0.2],
+        [0.22, 0.24, 0.27, 0.24, 0.21],
+        [0.16, 0.17, 0.18, 0.17, 0.16],
+        [0.12, 0.13, 0.14, 0.13, 0.12],
+      ]
+      ends = [0.2, 0.12]
+      teeth_count = 6
+    }
+    eye eye_left {
+      parent = skull.points[0.45]
+      toward = (0.9, 0, 0.5)
+      size = 0.022
+      open = 0.8
+    }
+    eye eye_right {
+      parent = skull.points[0.45]
+      toward = (-0.9, 0, 0.5)
+      size = 0.022
+      open = 0.8
+    }
+    bone front_left {
+      parent = spine.points[2]
+      points = [(0.09, -0.02, 0), (0.12, -0.2, -0.04), (0.12, -0.4, 0.0), (0.12, -0.44, 0.07)]
+      radius = [0.075, 0.045, 0.032, 0.03]
+      muscle = [1.2, 0.8]
+      softness = 0.04
+    }
+    bone hind_left {
+      parent = spine.points[0]
+      points = [(0.09, -0.02, 0), (0.12, -0.2, 0.05), (0.12, -0.4, -0.04), (0.12, -0.44, 0.07)]
+      radius = [0.075, 0.045, 0.032, 0.03]
+      muscle = [1.2, 0.8]
+      softness = 0.04
+    }
+    bone front_right {
+      parent = spine.points[2]
+      points = [(-0.09, -0.02, 0), (-0.12, -0.2, -0.04), (-0.12, -0.4, 0.0), (-0.12, -0.44, 0.07)]
+      radius = [0.075, 0.045, 0.032, 0.03]
+      muscle = [1.2, 0.8]
+      softness = 0.04
+    }
+    bone hind_right {
+      parent = spine.points[0]
+      points = [(-0.09, -0.02, 0), (-0.12, -0.2, 0.05), (-0.12, -0.4, -0.04), (-0.12, -0.44, 0.07)]
+      radius = [0.075, 0.045, 0.032, 0.03]
+      muscle = [1.2, 0.8]
+      softness = 0.04
+    }
+    bone tail {
+      parent = spine.points[0]
+      points = [(0, 0.02, -0.06), (0, 0.06, -0.2), (0, 0.02, -0.34), (0, 0.04, -0.46)]
+      radius = [0.05, 0.035, 0.025, 0.014]
+    }
+    plate back {
+      parent = spine.points[0.8]
+      outline = [(-0.05, -0.08, -0.12), (0.05, -0.08, -0.12), (0.06, 0.08, -0.12), (0, 0.12, -0.12), (-0.06, 0.08, -0.12)]
+      thickness = 0.008
+      depth = 1.5
+    }
+    expression jawOpen {
+      open = [(face, 0.5)]
+    }
+    expression eyeBlink {
+      open = [(eye_left, -0.8), (eye_right, -0.8)]
+    }
+  }
+}
+
+carving {
+  floor 0.03
+  action look 60 loop
+  at look 0 turn neck.0 (0, 0, 0)
+  at look 15 turn neck.0 (0, 35, 0)
+  at look 15 turn tail.0 (0, 30, 0)
+  at look 15 turn front_left.1 (-40, 0, 0)
+  at look 30 turn neck.0 (0, 35, 20)
+  at look 30 express eyeBlink 1
+  at look 40 express jawOpen 1
+  at look 45 turn neck.0 (0, -20, 0)
+  at look 45 turn tail.0 (0, -30, 0)
+  action paw 30 loop
+  at paw 0 turn front_right.1 (0, 0, 0)
+  at paw 15 turn front_right.1 (-40, 0, 0)
+}

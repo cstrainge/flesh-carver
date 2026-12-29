@@ -26,7 +26,7 @@ impl Studio {
     }
 
     /// Everything that can be in a group. A limb is there with its first point.
-    fn parts_to_group(&self) -> Vec<String> {
+    pub(super) fn parts_to_group(&self) -> Vec<String> {
         let mut limbs: Vec<&str> = Vec::new();
         let mut parts = Vec::new();
         for joint in &self.points {
@@ -70,6 +70,8 @@ impl Studio {
         let name = match part {
             Part::Plate(name) => return Some(name.to_string()),
             Part::Joint(name) | Part::Limb(name) => name,
+            // It is a part of the flesh that it lies in.
+            Part::Strap(_) => return None,
         };
         // A limb can start in a joint of another one.
         let first = self.limb_handle(name)?;
@@ -235,6 +237,28 @@ mod tests {
         studio.put_in_export_group(None, "hard resin").unwrap();
         let count = 3 + usize::from(studio.other(&plate).is_some());
         assert_eq!(studio.export_groups()[0].1, count);
+
+        // Out of sight it is out of the way too, and still in the export.
+        let there = |studio: &Studio| {
+            let seen = studio.seen();
+            (seen.parts().len(), seen.plate(&plate).is_some())
+        };
+        let (all, joint) = (there(&studio), studio.handles()[sided].joint);
+        assert!(all.1 && studio.shows_joint(joint));
+        let whole = studio.contents();
+        assert!(studio.hide_group("hard_resin", true));
+        let left = there(&studio);
+        assert!(left.0 < all.0 && !left.1 && !studio.shows_joint(joint));
+        assert_eq!(studio.hidden_groups(), ["hard_resin"]);
+        assert_eq!(studio.contents(), whole);
+        assert_eq!(studio.flesh().parts().len(), all.0);
+        // It stays hidden through edits, until nothing is in it.
+        studio.undo();
+        assert!(there(&studio).1 && !studio.shows_joint(joint));
+        studio.redo();
+        assert_eq!(there(&studio), left);
+        assert!(studio.hide_group("hard_resin", false));
+        assert_eq!(there(&studio), all);
 
         // It is in the file, and all of it can be picked.
         studio.save().unwrap();

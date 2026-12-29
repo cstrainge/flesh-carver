@@ -37,6 +37,8 @@ const ROOT: f32 = 0.6;
 const ASKEW: f32 = 0.6;
 /// How deep the ends of a soft one sit at most, relative to how thick the limb is.
 const DEEPEST: f32 = 0.7;
+/// How much of what the blend adds a deep one sinks by on top, relative to how broad that is.
+const FILLED: f32 = 0.35;
 /// How broadly a strap melts into what it lies on if it is hard, relative to how thick its
 /// ends are, and if it is soft, relative to how far it stands out.
 const HARD: f32 = 0.8;
@@ -193,6 +195,9 @@ pub struct Strap {
     /// How much it works like a tendon, from 0 to 1. One lies deeper in the skin, and
     /// stands out where its joints bend toward it.
     pub taut: f32,
+    /// How far it is sunk into what it lies on, from 0, on top, to 1, where it does not stand
+    /// out at all at rest. It still pushes the skin out as it swells.
+    pub deep: f32,
     /// Into how many blocks it is cut across, like the muscles of a belly.
     pub blocks: usize,
     /// It lies on top of those with a lower one. The lowest is 1, right on the bones.
@@ -336,6 +341,7 @@ impl Strap {
             tone: 0.5,
             soft: 0.0,
             taut: 0.0,
+            deep: 0.0,
             blocks: 1,
             layer: 1,
             group: None,
@@ -502,11 +508,11 @@ impl Strap {
             .all(|wide| (Self::WIDTHS[0]..=Self::WIDTHS[1]).contains(wide))
         {
             Some("ends can be 0.2 to 12 times as wide")
-        } else if [self.flat, self.tone, self.soft, self.taut]
+        } else if [self.flat, self.tone, self.soft, self.taut, self.deep]
             .iter()
             .any(|value| !(0.0..=1.0).contains(value))
         {
-            Some("flat, tone, soft and taut must be within 0 to 1")
+            Some("flat, tone, soft, taut and deep must be within 0 to 1")
         } else if !(1..=Self::BLOCKS).contains(&self.blocks) {
             Some("there can be 1 to 8 blocks")
         } else if !(1..=Self::LAYERS).contains(&self.layer) {
@@ -551,16 +557,33 @@ impl Strap {
         let lies = (self.wide[end] - 1.0).clamp(0.0, 1.0);
         let up = out.lerp(up, if up.dot(out) > 0.3 { lies } else { 0.0 });
         // The limb may have been made thicker or thinner since.
-        let mut above = gap(on.flesh, at);
-        for _ in 0..6 {
-            let next = at - out * (above + depth);
-            let gap = gap(on.flesh, next);
-            if above + depth > 0.0 && gap > above {
+        let start = at;
+        let above = |inward: f32| gap(on.flesh, start - out * inward) + depth;
+        let mut now = (0.0, above(0.0));
+        // The deepest place known to be too high, and the highest that is too deep. Under uneven
+        // skin distances are longer than they should be, and steps would swing past the place
+        // for good.
+        let mut span: [Option<f32>; 2] = [None; 2];
+        for _ in 0..12 {
+            let (inward, off) = now;
+            if off.abs() < 1e-5 {
+                break;
+            }
+            span[usize::from(off < 0.0)] = Some(inward);
+            let mut next = inward + off;
+            if let [Some(high), Some(low)] = span
+                && !(high.min(low)..=high.max(low)).contains(&next)
+            {
+                next = 0.5 * (high + low);
+            }
+            let there = above(next);
+            if off > 0.0 && there > off && span[1].is_none() {
                 // That would come out on the far side of a thin limb.
                 break;
             }
-            (at, above) = (next, gap);
+            now = (next, there);
         }
+        at = start - out * now.0;
         (at, up.normalize_or(out))
     }
 
@@ -720,6 +743,12 @@ impl Strap {
         let pull = shorter / (PULL * self.thickness);
         let pull = pull / (1.0 + pull.abs());
         self.taut * (REST + pull * if pull > 0.0 { PULLED } else { LOOSE })
+    }
+
+    /// How far a deep one is under its place on the skin where it is this thick at rest.
+    pub fn sunk(&self, radius: f32) -> f32 {
+        let high = radius / self.section().aspect.sqrt() + self.ride(radius);
+        self.deep * (high + FILLED * self.softness())
     }
 
     fn section(&self) -> CrossSection {
@@ -965,6 +994,12 @@ impl Strap {
             let inner = 1..line.len() - 1;
             for ((at, out), now) in line[inner.clone()].iter_mut().zip(&fat[inner]) {
                 *at += *out * (springs * now);
+            }
+            if self.deep > 0.0 {
+                let inner = 1..line.len() - 1;
+                for ((at, out), station) in line[inner.clone()].iter_mut().zip(&stations[inner]) {
+                    *at -= *out * self.sunk(station.radius);
+                }
             }
             // One that has swung lies askew, so a corner of its end would come out.
             let last = line.len() - 1;

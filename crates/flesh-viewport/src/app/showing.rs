@@ -146,6 +146,16 @@ impl App {
                         is_hot: *is_picked,
                     }),
             );
+            // Where a drag would take hold of the skin, and not of what is under it.
+            if self.drag.is_none() && self.hovered.is_none() && self.studio.shaped().is_some() {
+                let ray = self.ray(self.cursor);
+                let skin = self.studio.skin_under(&self.camera, ray);
+                dots.extend(skin.map(|at| desk::Dot {
+                    at: pixels(&at),
+                    look: Look::Bulge,
+                    is_hot: true,
+                }));
+            }
         }
         let shows_muscles = is_working && matches!(self.tool, Tool::Select | Tool::Muscle);
         let gizmo = (is_working && self.tool == Tool::Select)
@@ -198,6 +208,9 @@ impl App {
         }
         if is_working && self.tunes() == Tunes::Web {
             marks.extend(self.studio.web_marks());
+        }
+        if is_working && self.tool == Tool::Fat && self.studio.stuffs() {
+            marks.extend(self.studio.sac_lines());
         }
         if self.tool == Tool::Web && self.studio.has_line() {
             marks.push(self.studio.web_line());
@@ -383,6 +396,7 @@ impl App {
             },
             drawn: self.studio.drawn_line().iter().map(pixels).collect(),
             pull: self.studio.pull_kind(),
+            growth: self.studio.growth(),
             is_pinned: self.pinnable().map(|handle| self.studio.is_pinned(handle)),
             is_broken: self
                 .turned()
@@ -423,6 +437,14 @@ impl App {
                 _ => Vec::new(),
             },
             hearts: beats.collect(),
+            ghost: self.weight_ghost().map(|ghost| desk::Ghost {
+                bones: ghost
+                    .bones
+                    .iter()
+                    .map(|ends| ends.each_ref().map(pixels))
+                    .collect(),
+                weight: [ghost.weight, ghost.below].each_ref().map(pixels),
+            }),
             dots,
             gizmo,
             draws_ribs: self.studio.draws_ribs(),
@@ -464,6 +486,7 @@ impl App {
                 .flatten(),
             all_segments: (self.tool == Tool::Sculpt && self.studio.has_segments())
                 .then(|| self.studio.sculpts_all_segments()),
+            hidden_groups: self.studio.hidden_groups().to_vec(),
             export_groups: match self.tool {
                 Tool::Select => self.studio.export_groups(),
                 _ => Vec::new(),
@@ -484,8 +507,11 @@ impl App {
             wring: self.turned().and_then(|joint| self.studio.wring(joint)),
             fat: self.studio.fat(),
             jiggle: self.studio.jiggle(),
+            squish: self.studio.squish(),
             tight: self.studio.tight(),
             fattens_spot: self.studio.fattens_spot(),
+            stuffs: self.studio.stuffs(),
+            sac: self.studio.picked_sac().cloned(),
             shapes_spot: self.studio.shapes_spot(),
             can_copy: self
                 .to_copy()
@@ -533,6 +559,7 @@ impl App {
             muscles: self.studio.muscle_kind(),
             feature: self.studio.feature(),
             pupil: self.studio.tuned_eye().map(|eye| eye.pupil),
+            is_socket: self.studio.tuned_eye().is_some_and(|eye| eye.is_socket),
             dressed: self.studio.dressed_limb(),
             hide_zone: self.studio.hide_zone(),
             is_hide_painted: self.studio.is_hide_painted(),
@@ -586,6 +613,10 @@ impl App {
             can_express: self.studio.can_express(),
             shaped: self.studio.shaped().cloned(),
             pulls_skin: self.studio.pulls_skin(),
+            eyes_together: self
+                .studio
+                .has_many_eyes()
+                .then_some(self.studio.eyes_together()),
             has_tug: self.studio.picked_tug().is_some(),
             height: self
                 .tall

@@ -126,7 +126,7 @@ impl Command {
         Self { keys, ..self }
     }
 
-    fn on(self, is_on: bool) -> Self {
+    pub fn on(self, is_on: bool) -> Self {
         Self { is_on, ..self }
     }
 
@@ -386,14 +386,30 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         Command::new(
             "Export whole creature",
             "Quads and bones in one file, for Blender and game engines",
-            Action::AskToExport { in_layers: false },
+            Action::AskToExport {
+                in_layers: false,
+                for_unreal: false,
+            },
         )
         .under(Menu::File, 2)
-        .words("fbx mesh unreal unity game rig topology"),
+        .words("fbx mesh unity godot game rig topology"),
+        Command::new(
+            "Export for Unreal",
+            "One file to drop into Unreal, with nothing to set",
+            Action::AskToExport {
+                in_layers: false,
+                for_unreal: true,
+            },
+        )
+        .under(Menu::File, 2)
+        .words("fbx mesh game engine rig ue5 epic"),
         Command::new(
             "Export bones and flesh apart",
             "Two files on the same skeleton",
-            Action::AskToExport { in_layers: true },
+            Action::AskToExport {
+                in_layers: true,
+                for_unreal: false,
+            },
         )
         .under(Menu::File, 2)
         .words("fbx mesh unreal unity game rig layers"),
@@ -419,7 +435,9 @@ fn pick(tool: Tool, is_in_hand: bool) -> Command {
         Tool::Fan => "hand claw horn finger fin wing paw hoof eye mouth teeth add library",
         Tool::Web => "webbing skin membrane fin wing frill crest fold bat draw line add",
         Tool::Muscle => "abs chest tendon strap flesh add",
-        Tool::Fat => "belly plump skinny weight jiggle wobble loose tight gaunt skin",
+        Tool::Fat => {
+            "belly plump skinny weight jiggle wobble squish loose tight gaunt skin guts belly gut stomach"
+        }
         Tool::Plate => "armor bone rib shell scale add",
         Tool::String => "drive rig heart beat move plates",
         Tool::Scar => "wound gash cut skin",
@@ -539,13 +557,13 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .on(desk.show_bones),
         depth(desk, true),
         depth(desk, false),
-        match desk.isolated {
-            Some(_) => Command::new(
+        match desk.isolated.is_some() || !desk.hidden_groups.is_empty() && !desk.can_isolate {
+            true => Command::new(
                 "Show everything",
                 "Brings back the parts that are hidden",
                 Action::ShowAll,
             ),
-            None => Command::new(
+            false => Command::new(
                 "Hide the rest",
                 "Leaves only the limbs that are selected, to work on those",
                 Action::Isolate,
@@ -593,7 +611,7 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             shows: Some(Sight::Settings),
             ..Command::new(
                 "Show settings",
-                "Unfolds the panel on the right",
+                "The panel on the right, for the tool in hand and what is selected",
                 Action::Undo,
             )
         }
@@ -663,6 +681,21 @@ fn moves(timeline: &Timeline) -> Vec<Command> {
             Action::Blink,
         )
         .words("eyes lids wink shut close"),
+        Command::new(
+            match timeline.shows_weight {
+                true => "Move: Hide the weight",
+                false => "Move: Show the weight",
+            },
+            "Where the weight is, and a ghost where it wants the body to go",
+            Action::ShowWeight(!timeline.shows_weight),
+        )
+        .words("physics balance gravity heavy ghost mass"),
+        Command::new(
+            "Move: Go where the weight wants",
+            "Puts the keys where the ghost is. Undo brings them back",
+            Action::TakeWeight,
+        )
+        .words("physics balance gravity ghost jump fall take"),
         Command::new(
             "Move: Next key",
             "Goes to the next key pose",

@@ -35,6 +35,17 @@ impl Studio {
         self.mirror = on && self.can_mirror();
     }
 
+    /// The same as one step to undo, because it is saved like any other.
+    pub fn turn_mirror(&mut self, on: bool) {
+        let before = self.mirror;
+        self.set_mirror(on);
+        if self.mirror != before {
+            self.changes
+                .push((self.strokes.len(), Change::Mirror(before)));
+            self.undone.clear();
+        }
+    }
+
     /// Whether a joint, a plate or a strung muscle has no twin, but could get one.
     pub fn can_copy_across(&self, name: &str) -> bool {
         self.document.is_some() && lone(&self.armature, name).is_some()
@@ -1178,7 +1189,10 @@ pub(super) mod tests {
         from: [f32; 2],
         by: [f32; 2],
     ) {
-        assert!(studio.fan_press(camera, from), "nothing at {from:?}");
+        assert!(
+            studio.fan_press(camera, from) || studio.fan_pull(camera, from),
+            "nothing at {from:?}"
+        );
         for i in 1..=5 {
             let t = i as f32 / 5.0;
             studio.fan_drag(camera, [from[0] + by[0] * t, from[1] + by[1] * t]);
@@ -1263,6 +1277,46 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn fingers_keep_their_names_when_an_older_one_is_cut_off() {
+        let (mut studio, camera, path) = ball("names");
+        grow_arm(&mut studio, &camera);
+        let wrist = camera.locate(at(&studio, "limb_left.2"));
+        pull_fan(&mut studio, &camera, wrist, [0.1, -0.03]);
+        let hand = studio.fans.last().unwrap().names.clone();
+        let elbow = camera.locate(at(&studio, "limb_left.1"));
+        pull_fan(&mut studio, &camera, elbow, [0.02, 0.2]);
+        let fin = studio.fans.last().unwrap().names.clone();
+        assert!(fin.rays.iter().all(|name| !hand.rays.contains(name)));
+
+        let cut = studio.handle_named(&format!("{}.1", hand.rays[1])).unwrap();
+        assert!(studio.delete(cut));
+        assert!(
+            studio
+                .handle_named(&format!("{}.1", hand.rays[1]))
+                .is_none()
+        );
+        let tips = |studio: &Studio| -> Vec<Vec3> {
+            let tip = |name: &String| at(studio, &format!("{name}.1"));
+            fin.rays.iter().map(tip).collect()
+        };
+        let before = tips(&studio);
+        let last = at(&studio, &format!("{}.2", fin.rays[2]));
+        pull_fan(&mut studio, &camera, camera.locate(last), [0.0, 0.02]);
+        let made = &studio.fans.last().unwrap().names;
+        assert_eq!((&made.rays, &made.webs), (&fin.rays, &fin.webs));
+        for (i, (a, b)) in before.iter().zip(tips(&studio)).enumerate() {
+            assert!(a.distance(b) < 0.05, "finger {i} went from {a} to {b}");
+        }
+        // The ones that stay keep theirs when there is one more.
+        let count = fin.rays.len();
+        turn_dial(&mut studio, 0, count as f32 + 1.0);
+        let more = &studio.fans.last().unwrap().names.rays;
+        assert_eq!(more[..count], fin.rays[..]);
+        assert_even(&studio);
+        clean_up(path);
+    }
+
+    #[test]
     fn a_piece_is_pulled_out_on_both_sides_and_kept_as_another() {
         let (mut studio, camera, path) = ball("claws");
         grow_arm(&mut studio, &camera);
@@ -1297,7 +1351,7 @@ pub(super) mod tests {
         let before = studio.document.as_ref().unwrap().text();
         let ray = camera.ray(wrist[0] - 0.05, wrist[1]);
         if studio.flesh().raycast(camera.eye(), ray).is_some() {
-            assert!(studio.fan_press(&camera, [wrist[0] - 0.05, wrist[1]]));
+            assert!(studio.fan_pull(&camera, [wrist[0] - 0.05, wrist[1]]));
             assert!(!studio.fan_release());
             assert_eq!(studio.document.as_ref().unwrap().text(), before);
         }
@@ -1518,7 +1572,7 @@ pub(super) mod tests {
     fn a_click_on_a_fan_changes_nothing() {
         let (mut studio, camera, path) = ball("fan-click");
         let side = camera.locate(Vec3::X * 0.09);
-        assert!(studio.fan_press(&camera, side));
+        assert!(studio.fan_pull(&camera, side));
         assert!(!studio.fan_release());
         assert!(!studio.can_undo());
         pull_fan(&mut studio, &camera, side, [0.15, 0.02]);
@@ -1529,6 +1583,19 @@ pub(super) mod tests {
         assert_eq!(studio.document.as_ref().unwrap().text(), text);
         studio.undo();
         assert!(!studio.can_undo());
+        clean_up(path);
+    }
+
+    #[test]
+    fn turning_the_mirror_is_one_step_to_undo() {
+        let (mut studio, _, path) = ball("mirror-undo");
+        studio.turn_mirror(true);
+        studio.turn_mirror(false);
+        // Turning on what is on already was no step.
+        studio.undo();
+        assert!(studio.is_mirrored());
+        studio.redo();
+        assert!(!studio.is_mirrored());
         clean_up(path);
     }
 }

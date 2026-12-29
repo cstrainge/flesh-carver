@@ -428,11 +428,14 @@ is strung. It bunches up when its ends come closer, and thins when they part.
    around it and is the default, to 1, which only shows as form.
 8. `taut` makes it work like a tendon, from 0 to 1. It lies deeper in the skin, stands out
    where its joints bend toward it, and fades where they bend away. Without it that is 0.
-9. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
-10. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
+9. `deep` sinks it into what it lies on, from 0, which lies on top and is the default, to 1,
+   where it does not stand out at rest. It still pushes the skin out as it bunches up. So a
+   body can have all its muscles without looking flayed.
+10. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
+11. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
    be 8 layers.
-11. Muscles with the same `group`, which can be any name, are selected and moved together.
-12. Cutting off a limb takes the muscles on it away too.
+12. Muscles with the same `group`, which can be any name, are selected and moved together.
+13. Cutting off a limb takes the muscles on it away too.
 
 ## Fusing
 
@@ -570,6 +573,9 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     from 0 to 1.
 15. `teeth_upper` and `teeth_lower` are how much longer each tooth is than the rest says,
     from the corner to the front. The last number goes for all that are left.
+16. `teeth_blunt` is how blunt the teeth are, from 0 for points to 1 for pegs with round
+    ends, and `teeth_flat` is how flat they are, from 0 for round to 1 for chisels. The
+    front ones get the flattest. Both are 0 unless it says so.
 
 ## Eyes
 
@@ -601,11 +607,15 @@ eye eye1_left {
    `lids_from` is the angle that the first one comes from: 0 is the front and `90deg`,
    which it is by default, is up. `meet` moves the line where two lids meet toward the
    first one, or away from it below 0.
-8. `ball = false` leaves the opening empty, and `depth` is how deep it is then.
+8. `ball = false` leaves the opening empty, and `depth` is how deep it is then. It goes
+   straight in, unless `socket = true` makes it round behind the lids, as if a ball was
+   taken out.
 9. `sunk` is how far the middle is under the skin: 0.5 for a ball and 0.9 for a hole by
    default.
 10. `look_front` and `look_up` turn the ball, in radians. `bulge` pushes its front out, from
     0 to 1. `iris` and `white` are its colors, such as `#c08030`.
+11. `lift` has a number for each point of the `rim`: how much further the edge stands out
+    from the face there, up to 0.45. Without it, none does.
 
 This is a gill:
 
@@ -723,6 +733,20 @@ while the creature moves. The file keeps the shape that it has at rest.
 `tight` in the same `layer` pulls the skin in, from 0, which leaves it as it was shaped, to 1:
 `layer fat { tight = 0.5 }`. Skin gets as small as it can until a bone or a muscle stops it.
 What is sculpted lies on top of that.
+
+`squish` in the same `layer` is how much the flesh gives way where it meets the floor, from 0
+for not at all to 1: `layer fat { squish = 0.8 }`. It is 0.5 if it is left out. Flesh on the
+floor lies flat and bulges out beside that, and bone does not give way. In a move, what
+stands on the floor settles into it by that much and by how much weight is on it.
+
+A `sac` is something soft inside of a limb that holds the skin out, like guts or a throat full
+of air. The skin lies over it and never goes in.
+
+1. `parent` is the place on a limb that it is on, such as `spine.points[0.44]`.
+2. `at` is where its middle is from there, and `size` how far it goes each way: side, along and
+   front of the bone. Both are relative to how thick the limb is there.
+3. `full` goes from 0, which is empty, to 2. At 1, or without it, it is as big as `size` says.
+   A slider can drive it: `guts.full += feast`. With an empty one, `tight` skin caves in.
 
 No other kind of `layer` can be drawn yet.
 

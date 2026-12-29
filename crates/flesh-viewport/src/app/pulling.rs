@@ -147,6 +147,29 @@ impl App {
         }
     }
 
+    pub(super) fn tune_sac(&mut self, tune: impl FnOnce(&mut Sac)) {
+        self.stop_playing();
+        let Some(mut sac) = self.studio.picked_sac().cloned() else {
+            return;
+        };
+        tune(&mut sac);
+        if !self.studio.set_sac(sac) {
+            self.say("Something else in the creature's file sets this.");
+        }
+        self.tuning = Some(Tuning::Joint);
+    }
+
+    pub(super) fn pull_sac(&mut self) {
+        if !self.is_dragged {
+            return;
+        }
+        let ray = self.ray(self.cursor);
+        if !self.studio.sac_drag(self.camera.eye(), ray) {
+            self.say("Something else in the creature's file sets where this is.");
+        }
+        self.changed = true;
+    }
+
     pub(super) fn pull_fat(&mut self) {
         if !self.is_dragged {
             return;
@@ -283,6 +306,7 @@ impl App {
             | Drag::Strap
             | Drag::Muscles
             | Drag::Fat
+            | Drag::Sac
             | Drag::VeinLimb
             | Drag::Shape
             | Drag::Fan
@@ -568,6 +592,22 @@ impl App {
         }
     }
 
+    /// Ends the drag that is going on as if it had never been.
+    pub(super) fn put_back(&mut self) {
+        match self.drag {
+            Some((_, Drag::Box)) => self.drag = None,
+            Some((MouseButton::Left, _)) if self.is_dragged => {
+                let before = self.studio.edits();
+                self.let_go();
+                if self.studio.edits() != before {
+                    self.studio.undo();
+                }
+                self.changed = true;
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn finish_drag(&mut self) {
         // Turning the view keeps what is selected. A click on nothing does not.
         if matches!(self.drag, Some((MouseButton::Left, Drag::Orbit))) && !self.is_dragged {
@@ -589,7 +629,19 @@ impl App {
                     let ray = self.ray(self.cursor);
                     self.select(self.studio.handle_under(self.camera.eye(), ray, false));
                 }
-                self.studio.drop_joint()
+                self.studio.drop_joint();
+                // A click on the flesh is for the whole limb.
+                if self.tool == Tool::Select
+                    && !self.is_dragged
+                    && self.joint_under_cursor().is_none()
+                {
+                    self.pick_flesh();
+                }
+            }
+            Some((_, Drag::Sac)) => {
+                self.pull_sac();
+                self.studio.sac_release();
+                self.changed = true;
             }
             Some((_, Drag::Fat)) => {
                 self.pull_fat();
@@ -699,7 +751,10 @@ impl App {
             }
             Some((_, Drag::Paint)) => self.studio.release(),
             Some((_, Drag::VeinLimb)) => {
-                if !self.is_dragged {
+                if self.is_dragged {
+                    let key = desk::command();
+                    self.say(format!("Hold {key} and drag to draw a vein here."));
+                } else {
                     let ray = self.ray(self.cursor);
                     self.studio.vein_limb_press(self.camera.eye(), ray);
                 }
@@ -736,6 +791,13 @@ impl App {
                 {
                     self.studio.select_release();
                 }
+                if self.held_joint_under_cursor().is_some()
+                    && !self.is_dragged
+                    && self.grip.is_none()
+                    && self.joint_under_cursor().is_none()
+                {
+                    self.pick_flesh();
+                }
             }
             Some((_, Drag::Limit)) => {
                 self.pull_limit();
@@ -768,6 +830,7 @@ impl App {
                         format!("Hold {key} and draw to make a rib here.")
                     }
                     Tool::Plate => format!("Hold {key} and draw to make a plate here."),
+                    Tool::Fan => self.how_to_add(),
                     _ => format!("Hold {key} and drag to make a muscle here."),
                 });
             }
@@ -777,12 +840,29 @@ impl App {
                 self.select(under);
             }
             Some((_, Drag::Bare)) if self.tool == Tool::Plate => {}
+            Some((_, Drag::Bare)) if self.tool == Tool::Fan => self.say(self.how_to_add()),
             Some((_, Drag::Bare)) => self.pick_muscle(),
             Some((_, Drag::Plate)) => self.studio.plate_release(),
             Some((_, Drag::String)) => self.tie_string(),
             _ => return,
         }
         self.changed = true;
+    }
+
+    /// How the Pieces tool puts what it holds here.
+    fn how_to_add(&self) -> String {
+        let key = desk::command();
+        match self.studio.feature() {
+            Some(Feature::Eye) => format!("Hold {key} and click to open an eye here."),
+            Some(Feature::Mouth) => {
+                format!("Hold {key} and click the end of a limb to cut a mouth.")
+            }
+            None => {
+                let piece = self.studio.piece().map(crate::settings::piece_label);
+                let piece = piece.unwrap_or("piece".to_owned()).to_lowercase();
+                format!("Hold {key} and drag to pull a new {piece} out here.")
+            }
+        }
     }
 
     /// Lets go of a string, and says why if it does not hold.

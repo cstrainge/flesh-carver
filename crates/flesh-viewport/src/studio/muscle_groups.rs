@@ -12,7 +12,7 @@ use flesh_kernel::{Armature, Bulge, Field, Pattern, Root, Side, Strap, Vec3, twi
 use super::{
     Body, Change, Strung, Studio,
     carry::Carry,
-    select::{ARROW, Gizmo, Grip, SHAKE, dot, length, minus, plus, pull_around},
+    select::{ARROW, Gizmo, Grip, SHAKE, dot, length, minus, plus, pull_around, side_seen},
     straps::{COUNT, bulging_at, size, thickest_at},
 };
 use crate::{Dial, OrbitCamera};
@@ -202,6 +202,7 @@ enum How {
     },
     Turn {
         pull: [f32; 2],
+        side: f32,
     },
     Size,
 }
@@ -216,8 +217,8 @@ fn new_name(index: usize) -> Arc<str> {
 /// How softly new ones go over into the body.
 const SOFT: f32 = 0.6;
 
-/// The dials that go in whole steps: how many blocks a muscle is cut into, and on which
-/// layer it is.
+/// The last dials: how many blocks a muscle is cut into, and on which layer it is. They go in
+/// whole steps.
 pub(super) fn step_dials(strap: &Strap) -> [Dial; 2] {
     let dial = |label: &str, value: usize, most: usize| Dial {
         label: label.to_owned(),
@@ -237,17 +238,18 @@ pub(super) fn tuned(strap: &Strap, index: usize, factor: f32, value: f32) -> Str
     match index {
         0 => return thickened(&strap, factor),
         1 => strap.flat = value.clamp(0.0, 1.0),
-        2 => strap.tone = value.clamp(0.0, 1.0),
-        3 => strap.soft = value.clamp(0.0, 1.0),
-        4 => strap.taut = value.clamp(0.0, 1.0),
-        5 => return bulging_at(&strap, value),
-        6 => strap.blocks = step(Strap::BLOCKS),
+        2 => strap.deep = value.clamp(0.0, 1.0),
+        3 => strap.tone = value.clamp(0.0, 1.0),
+        4 => strap.soft = value.clamp(0.0, 1.0),
+        5 => strap.taut = value.clamp(0.0, 1.0),
+        6 => return bulging_at(&strap, value),
+        7 => strap.blocks = step(Strap::BLOCKS),
         _ => strap.layer = step(Strap::LAYERS),
     }
     strap
 }
 
-fn thickened(strap: &Strap, factor: f32) -> Strap {
+pub(super) fn thickened(strap: &Strap, factor: f32) -> Strap {
     let mut strap = strap.clone();
     let [thin, thick] = Strap::THICKNESS;
     strap.thickness = (strap.thickness * factor).clamp(thin, thick);
@@ -396,7 +398,7 @@ impl Studio {
     }
 
     /// The body as it is now, but without strung muscles.
-    fn without_straps(&self) -> Option<Field> {
+    pub(super) fn without_straps(&self) -> Option<Field> {
         let mut bare = self.armature.clone();
         let names: Vec<_> = bare.straps().iter().map(|s| s.name.clone()).collect();
         for name in names {
@@ -441,16 +443,18 @@ impl Studio {
     }
 
     /// Halfway along the muscle in the middle of some. It is on that muscle, and not inside
-    /// of the body between them, where the closest skin can be anywhere.
+    /// of the body between them, where the closest skin can be anywhere. Over one that is sunk
+    /// it is on the skin, or it would lag behind the hand on a round limb.
     fn middle_of(&self, straps: &[Strap]) -> Option<Vec3> {
         let halves = straps.iter().filter_map(|strap| {
             let line = self.strap_line(&strap.name);
             let spans = line.windows(2).map(|ends| ends[0].distance(ends[1]));
             let mut left = 0.5 * spans.sum::<f32>();
-            for ends in line.windows(2) {
+            for (i, ends) in line.windows(2).enumerate() {
                 let long = ends[0].distance(ends[1]);
                 if left <= long {
-                    return Some(ends[0].lerp(ends[1], left / long.max(1e-9)));
+                    let half = ends[0].lerp(ends[1], left / long.max(1e-9));
+                    return Some(half + self.over_sunk(strap, i));
                 }
                 left -= long;
             }
@@ -462,6 +466,16 @@ impl Studio {
         halves
             .into_iter()
             .min_by(|a, b| away(a).total_cmp(&away(b)))
+    }
+
+    /// From a piece of a muscle to where it would be if it were not sunk.
+    fn over_sunk(&self, strap: &Strap, piece: usize) -> Vec3 {
+        let name = format!("{}/strap/{piece}", strap.name);
+        let part = self.flesh().part(&name).filter(|_| strap.deep > 0.0);
+        part.map_or(Vec3::ZERO, |part| {
+            let [_, _, out] = part.posed.frame();
+            out * strap.sunk(strap.profile(0.5))
+        })
     }
 
     /// Where several selected muscles start and where they end, on the image. One that is
@@ -557,6 +571,7 @@ impl Studio {
             }
             Some(Grip::Turn) => How::Turn {
                 pull: pull_around(camera.locate(middle), at),
+                side: side_seen(&skin, &pattern, camera),
             },
             Some(Grip::Size) => How::Size,
             Some(Grip::End(_)) => How::SlideEnd {
@@ -642,7 +657,7 @@ impl Studio {
 
     /// Shows changed muscles on the body, on both sides. They only go in the file when
     /// they are let go.
-    fn show_muscles(&mut self, straps: &[Strap]) {
+    pub(super) fn show_muscles(&mut self, straps: &[Strap]) {
         let twins: Vec<_> = straps
             .iter()
             .filter_map(|strap| self.twin_of_reshaped(strap))
@@ -926,6 +941,7 @@ impl Studio {
         let mut dials = vec![
             dial("Size", biggest(&straps), [0.001, most]),
             dial("Flat", mean(|strap| strap.flat), [0.0, 1.0]),
+            dial("Depth", mean(|strap| strap.deep), [0.0, 1.0]),
             dial("Tone", mean(|strap| strap.tone), [0.0, 1.0]),
             dial("Soft", mean(|strap| strap.soft), [0.0, 1.0]),
             dial("Tendon", mean(|strap| strap.taut), [0.0, 1.0]),
@@ -1264,7 +1280,7 @@ impl Moved {
                 bring_end(&mut self.pattern, skin, to, [*far; 2]);
                 pattern = self.pattern.clone();
             }
-            How::Turn { pull } => pattern.turn(dot(by, *pull)),
+            How::Turn { pull, side } => pattern.turn(*side * dot(by, *pull)),
             How::Size => {
                 let [now, first] = [at, from].map(|at| length(minus(at, middle)));
                 factor = (now / first.max(1e-3)).clamp(SIZES[0], SIZES[1]);
@@ -1282,7 +1298,7 @@ impl Moved {
 
 /// The places where muscles hold on, two by two, or only one end of each. They turn around
 /// their middle, or around another place.
-fn pattern_of(
+pub(super) fn pattern_of(
     skin: &Field,
     straps: &[Strap],
     end: Option<usize>,
@@ -1301,7 +1317,7 @@ fn pattern_of(
 }
 
 /// Lets muscles hold on where the corners of a pattern are now.
-fn put_ends(skin: &Field, straps: &mut [Strap], pattern: &Pattern, end: Option<usize>) {
+pub(super) fn put_ends(skin: &Field, straps: &mut [Strap], pattern: &Pattern, end: Option<usize>) {
     let ends = straps.iter_mut().flat_map(|strap| match end {
         Some(end) => &mut strap.ends[end..=end],
         None => &mut strap.ends[..],
@@ -1372,6 +1388,7 @@ impl Recipe {
                 tone: 0.5,
                 soft: SOFT,
                 taut: 0.0,
+                deep: 0.0,
                 bends: Vec::new(),
                 wide: [1.0; 2],
                 blocks: 1,
@@ -1436,7 +1453,10 @@ mod tests {
     use flesh_creature::Clay;
 
     use super::*;
-    use crate::MuscleHold;
+    use crate::{
+        MuscleHold,
+        studio::{sculpt::tests::stroke, webbing::tests::leftover_clay},
+    };
 
     const REACH: f32 = 0.013;
 
@@ -1475,6 +1495,26 @@ mod tests {
         studio.set_muscle_kind(kind);
         assert!(studio.lay_press(&camera, a));
         drag(studio, &camera, a, b)
+    }
+
+    #[test]
+    fn sculpting_goes_along_with_a_new_muscle() {
+        let (mut studio, _) = open("clay-on-muscle");
+        studio.set_mirror(false);
+        let camera = front(&studio);
+        let (middle, size) = studio.flesh().bounding_sphere();
+        let at = |x: f32, y: f32| middle + size * Vec3::new(x, y, 0.0);
+        stroke(&mut studio, &camera, at(0.08, -0.05), at(0.08, 0.25), false);
+        studio.finish_clay();
+        lay(&mut studio, MuscleKind::One, at(0.08, -0.1), at(0.08, 0.3));
+        assert!(!studio.armature.straps().is_empty());
+        studio.finish_clay();
+        let most = leftover_clay(
+            &studio,
+            [at(-0.4, -0.4), at(0.4, 0.4)]
+                .map(|p| p + size * Vec3::Z * if p.x < middle.x { -0.3 } else { 0.3 }),
+        );
+        assert!(most < 1e-3, "{most}");
     }
 
     /// Which of the dials has this label.

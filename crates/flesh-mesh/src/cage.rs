@@ -10,7 +10,7 @@ use crate::{
     dense::Dense,
     finer,
     flow::{Flow, Loop, distances},
-    iron::iron,
+    iron::{iron, round_off, stretch},
     lids::{self, Lid},
     limbs::{Kind, Limbs, Tube},
     lips::{self, Lip},
@@ -323,13 +323,16 @@ fn grow(
         iron(quick, &mut finer, &pins);
         meshes.push(finer);
     }
-    for mesh in &mut meshes {
+    let finest = meshes.len() - 1;
+    for (i, mesh) in meshes.iter_mut().enumerate() {
         let points = mesh.points.par_iter_mut();
         points.for_each(|p| *p = surface.settle(*p));
         lids::place(surface, mesh);
         lips::place(surface, mesh);
         mesh.even_out();
         iron(quick, mesh, &pins);
+        stretch(quick, mesh, &pins);
+        round_off(quick, mesh, &pins, finest - i);
     }
 
     Ok(Some(meshes))

@@ -8,7 +8,7 @@
 use flesh_kernel::{Field, Vec3};
 use rayon::prelude::*;
 
-use crate::{Mesh, maps::HashMap, model::Skeleton};
+use crate::{Mesh, Role, maps::HashMap, model::Skeleton};
 
 /// The joints that a point follows, with their shares.
 pub(crate) type Shares = Vec<(usize, f32)>;
@@ -21,6 +21,10 @@ const SPREAD: f32 = 0.8;
 const ROUNDS: usize = 48;
 /// How much of the difference to its neighbors a point makes up for at most in each.
 const QUICKEST: f32 = 0.8;
+/// Rounds of evening out where joints trade places.
+const SOFTER: usize = 12;
+/// How much of the strongest joint that has no room is taken off those that have.
+const LESS: f32 = 0.95;
 
 impl Skeleton {
     /// The joints that move every point of a skin.
@@ -41,10 +45,64 @@ impl Skeleton {
             limbs[hung.point as usize] = all;
         }
         let limbs = evened(mesh, limbs, &thick, self.joints.len());
-        let points = mesh.points.par_iter().zip(limbs);
+        let few = self.softened(
+            mesh,
+            limbs.into_iter().map(|limbs| self.fitted(limbs)).collect(),
+        );
+        let points = mesh.points.par_iter().zip(few);
         points
-            .map(|(p, limbs)| strongest(self.with_details(field, *p, limbs)))
+            .map(|(p, limbs)| self.fitted(self.with_details(field, *p, limbs)))
             .collect()
+    }
+
+    /// Where one of the few joints that a point has room for takes the place of another, skin
+    /// would crumple between the two. This spreads the change over some more of it.
+    fn softened(&self, mesh: &Mesh, mut shares: Vec<Shares>) -> Vec<Shares> {
+        let near = mesh.neighbors();
+        let all = |shares: &Shares| shares.iter().map(|(joint, _)| *joint).collect::<Vec<_>>();
+        for _ in 0..SOFTER {
+            let next = shares.par_iter().enumerate().map(|(i, own)| {
+                let around = near[i].iter().map(|n| &shares[*n as usize]);
+                let here = all(own);
+                let is_same = |other: &Shares| {
+                    other.len() == own.len() && other.iter().all(|(joint, _)| here.contains(joint))
+                };
+                if around.clone().all(is_same) {
+                    return own.clone();
+                }
+                let mut mixed = Shares::new();
+                mix(&mut mixed, own, 0.5);
+                for other in around {
+                    mix(&mut mixed, other, 0.5 / near[i].len() as f32);
+                }
+                self.fitted(mixed)
+            });
+            shares = next.collect();
+        }
+        shares
+    }
+
+    /// The [`strongest`]. Where there are too many, flesh first stops jiggling on its own and
+    /// goes with what hangs on the same joint, so that skin bends as if nothing jiggled.
+    fn fitted(&self, mut shares: Shares) -> Shares {
+        let base = |joint: usize| match self.joints[joint].role {
+            Role::Jiggle => self.joints[joint].parent.unwrap_or(joint),
+            _ => joint,
+        };
+        while shares.len() > MOST {
+            let same = |i: usize| {
+                let others = (0..shares.len()).filter(move |j| *j != i);
+                let others = others.filter(|j| base(shares[*j].0) == base(shares[i].0));
+                others.max_by(|a, b| shares[*a].1.total_cmp(&shares[*b].1))
+            };
+            let pairs = (0..shares.len()).filter_map(|i| Some((i, same(i)?)));
+            let Some((i, j)) = pairs.min_by(|a, b| shares[a.0].1.total_cmp(&shares[b.0].1)) else {
+                break;
+            };
+            shares[j].1 += shares[i].1;
+            shares.remove(i);
+        }
+        strongest(shares)
     }
 }
 
@@ -120,7 +178,8 @@ fn evened(mesh: &Mesh, shares: Vec<Shares>, thick: &[f32], joints: usize) -> Vec
 pub(crate) fn strongest(mut shares: Shares) -> Shares {
     shares.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     // Taking some of the next one off all others makes for a smaller jump where two trade places.
-    let next = 0.5 * shares.get(MOST).map_or(0.0, |(_, share)| *share);
+    // Nearly all of it: where five weigh the same, something has to be left.
+    let next = LESS * shares.get(MOST).map_or(0.0, |(_, share)| *share);
     shares.truncate(MOST);
     shares.iter_mut().for_each(|(_, share)| *share -= next);
     shares.retain(|(_, share)| *share > 0.005);

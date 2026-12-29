@@ -13,7 +13,8 @@ use crate::{
         ALARM, ALONG, AROUND, BONE, Color, DIM, NOD, OUT, OXBLOOD, PANEL, STUCK, SWAY, TRIM, TWIST,
         WHITE,
     },
-    desk::{Desk, Dot, Handles, Heart, Limits, Line, Look, Ring, Spindle, Sun},
+    desk::{Desk, Dot, Ghost, Handles, Heart, Limits, Line, Look, Ring, Spindle, Sun},
+    studio::shaft,
 };
 
 /// How wide a line is, and its color.
@@ -80,6 +81,9 @@ pub fn marks(desk: &Desk<'_>, scale: f32, is_on_creature: bool) -> Vec<Mark> {
         scale,
         marks: Vec::new(),
     };
+    if let Some(ghost) = &desk.ghost {
+        sheet.ghost(ghost);
+    }
     for line in &desk.strings {
         sheet.string(line);
     }
@@ -227,6 +231,23 @@ impl Sheet {
         self.disc(self.place(bead), 7.5, color, Some((2.0, PANEL)));
     }
 
+    /// The bones where the weight wants them, and the weight itself over the floor.
+    fn ghost(&mut self, ghost: &Ghost) {
+        let color = if ghost.bones.is_empty() { SWAY } else { ALARM };
+        for ends in &ghost.bones {
+            self.outlined(ends, 2.0, WHITE.faded(0.6));
+        }
+        let [weight, below] = ghost.weight.map(|at| self.place(at));
+        self.marks.push(Mark::Dashes {
+            ends: [weight, below],
+            stroke: (2.0, color),
+            dash: 6.0,
+            gap: 4.0,
+        });
+        self.disc(below, 3.0, color, Some((1.5, PANEL)));
+        self.disc(weight, 7.0, color, Some((2.0, PANEL)));
+    }
+
     fn heart(&mut self, heart: &Heart) {
         let at = self.place(heart.at);
         let size = heart.size / self.scale * (1.0 + 0.45 * heart.full);
@@ -317,7 +338,7 @@ impl Sheet {
                 _ => OUT,
             };
             let (width, color) = paint(*grip, color);
-            let points = self.places(line);
+            let points = self.places(&shaft(line));
             let [.., before, tip] = points[..] else {
                 continue;
             };

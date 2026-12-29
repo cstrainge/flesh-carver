@@ -53,6 +53,8 @@ pub(super) struct Seat {
     axis: Vec3,
     /// How thick the body is there.
     pub(super) thick: f32,
+    /// Whether that is a head, which carries what is on it, also over a thick neck.
+    on_skull: bool,
 }
 
 /// How a ray was pulled away from its place.
@@ -264,21 +266,29 @@ impl Studio {
     }
 
     /// Takes hold of a fan here: by a bone, to pull that one away from the rest, or by its
-    /// skin, to pull that further out. On any other flesh a new fan starts. Returns false
-    /// if there is nothing here.
+    /// skin, to pull that further out. Returns false if there is none.
     pub fn fan_press(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
+        self.fan_take(camera, at, Self::grab_fan)
+    }
+
+    /// Starts a new fan or piece here, whatever is there already. Returns false beside the
+    /// creature.
+    pub fn fan_pull(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
+        self.fan_take(camera, at, Self::start_fan)
+    }
+
+    fn fan_take(
+        &mut self,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        take: impl Fn(&Self, Vec3, Vec3) -> Option<FanGrab>,
+    ) -> bool {
         let ray = camera.ray(at[0], at[1]);
         let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
         let [_, _, facing] = camera.axes();
-        // On a head that is there, anything but another head is something new.
-        let is_new = !self.pulls_head() && self.flesh().head_at(hit).is_some();
-        let is_new = is_new || self.piece_to_copy().is_some();
-        let grabbed = (!is_new)
-            .then(|| self.grab_fan(hit, facing))
-            .flatten()
-            .or_else(|| self.start_fan(hit, facing));
+        let grabbed = take(self, hit, facing);
         let is_grabbed = grabbed.is_some();
         if let Some(grab) = grabbed {
             self.take_hold(grab);
@@ -286,8 +296,7 @@ impl Studio {
         is_grabbed
     }
 
-    /// The nose of the head under a ray, if a pull there is to aim that head and it cannot
-    /// be made anew. That is so once it has eyes, or when it comes from a file.
+    /// The nose of the head under a ray, for a pull that aims it, if it cannot be made anew. That is so once it has eyes, or when it comes from a file.
     pub fn nose_under(&self, origin: Vec3, ray: Vec3) -> Option<usize> {
         let hit = self.seen().raycast(origin, ray)?;
         let head = self.flesh().head_at(hit)?;
@@ -295,7 +304,7 @@ impl Studio {
             let limb = self.limb_at(hit);
             limb.is_some_and(|limb| self.made_of(&limb, false).is_some())
         };
-        (self.pulls_head() && !is_as_made())
+        (!is_as_made())
             .then(|| self.handle_named(&head.home))
             .flatten()
     }
@@ -394,17 +403,26 @@ impl Studio {
         let bones = weights
             .into_iter()
             .filter_map(|(part, weight)| Some((part, self.armature.find(&part.name)?, weight)));
-        let (part, end, _) = bones.max_by(|a, b| a.2.total_cmp(&b.2))?;
+        let skull = self.skull_under(hit).filter(|_| !self.pulls_head());
+        let (part, end) = match skull {
+            Some((part, _)) => (part, self.armature.find(&part.name)?),
+            None => {
+                let (part, end, _) = bones.max_by(|a, b| a.2.total_cmp(&b.2))?;
+                (part, end)
+            }
+        };
         let bone = &part.posed;
         let t = bone.coords(hit).t.clamp(0.0, 1.0);
         let [a, b] = bone.radii();
-        let thick = a + (b - a) * t;
+        let thick = skull.map_or(a + (b - a) * t, |(_, away)| away);
         let on_bone = bone.start().lerp(bone.end(), t);
         let near_end = on_bone.distance(bone.end()) < (0.9 * b).max(0.15 * bone.length());
         let name = |joint| Arc::<str>::from(self.armature.name(joint));
         let parent = self.armature.parent_of(end);
         let is_tip = self.armature.is_tip(end) && near_end;
         let (from, toward, center) = match parent {
+            // Ears and horns start in the skin of a head and not in its middle.
+            Some(parent) if skull.is_some() => (parent, Some((name(end), t)), hit),
             Some(parent) if !is_tip && !self.armature.is_sprout(end) => {
                 // At the side of a wide body and not in its middle.
                 let aside = hit - on_bone;
@@ -431,6 +449,7 @@ impl Studio {
             out: Vec3::ZERO,
             axis: Vec3::ZERO,
             thick,
+            on_skull: skull.is_some(),
         };
         Some(FanGrab {
             before: self.body(),
@@ -804,7 +823,9 @@ impl Plan {
         }
         let is_middle = hosts.iter().all(|host| twin(host).as_ref() == Some(*host));
         let off = seat.center.x - body.middle();
-        let is_aside = off.abs() > 0.5 * seat.thick;
+        // Ears sit closer together than arms, and only a unicorn's horn is in the middle.
+        let near = if seat.on_skull { 0.2 } else { 0.5 };
+        let is_aside = off.abs() > near * seat.thick;
         if !is_middle || is_aside || seat.out.x.abs() > CENTERED {
             let side = Side::of(&seat.from);
             let side = side.unwrap_or(Side::at(off + self.length * seat.out.x));
@@ -955,7 +976,14 @@ impl Plan {
         let mut host = (seat.from.clone(), seat.toward.clone());
         let mut inside = seat.center;
         // A long fin holds on to each bone of the back that it passes.
-        if seat.toward.is_some() {
+        if seat.on_skull {
+            let end = seat.toward.as_ref();
+            let bone = end.and_then(|(end, t)| {
+                let part = flesh.parts().iter().find(|part| part.name == *end)?;
+                Some(part.rest.start().lerp(part.rest.end(), *t))
+            });
+            inside = bone.unwrap_or(inside);
+        } else if seat.toward.is_some() {
             let bones = flesh.parts().iter().filter(|part| !part.is_muscle);
             let away = |part: &flesh_kernel::Part| part.rest.distance(start).value;
             let nearest = bones.min_by(|a, b| away(a).total_cmp(&away(b)));
@@ -1093,42 +1121,44 @@ fn names(body: &Armature, plan: &Plan, halves: Halves, old: &[FanNames; 2]) -> [
             std::cmp::Ordering::Greater => Some(side.other()),
         },
     };
-    let list = |kind: &str, count: usize| -> Vec<String> {
+    // As [`Document::add_fan`] calls them: each one keeps its name as long as that fits.
+    let list = |kind: &str, count: usize, old: &[String]| -> Vec<String> {
+        let kept = |i: usize| {
+            let name = old.get(i)?;
+            let fits = match halves {
+                Halves::Alone => old.len() == count,
+                _ => Side::of(name) == side(i, count),
+            };
+            fits.then(|| name.clone())
+        };
+        let is_old = |stem: &str| {
+            let ends = ["", "_left", "_right"].map(|end| format!("{stem}{end}"));
+            old.iter().any(|name| ends.contains(name))
+        };
         let mut stems = (1..)
             .map(|i| format!("{kind}{i}"))
-            .filter(|name| is_free(name));
+            .filter(|name| is_free(name) && !is_old(name));
         let mut names: Vec<String> = Vec::new();
         for i in 0..count {
             let name = match (halves, side(i, count)) {
                 (Halves::Across(from), Some(side)) if side != from => {
                     twin_name(&names[count - 1 - i]).unwrap_or_default()
                 }
-                (_, side) => {
+                (_, side) => kept(i).unwrap_or_else(|| {
                     let stem = stems.next().expect("there is always a higher number");
                     stem + side.map_or("", Side::ending)
-                }
+                }),
             };
             names.push(name);
         }
         names
     };
-    let first = |own: Vec<String>, old: &[String]| {
-        // Only as long as they still say what goes with what.
-        if own.len() == old.len() {
-            old.to_vec()
-        } else {
-            own
-        }
-    };
     let count = plan.shape.rays;
     let webs = if plan.skin().is_some() { count - 1 } else { 0 };
     let own = FanNames {
-        rays: first(list("ray", count), &old[0].rays),
-        webs: first(list("skin", webs), &old[0].webs),
-        heads: first(
-            list("head", plan.heads().map_or(0, |_| count)),
-            &old[0].heads,
-        ),
+        rays: list("ray", count, &old[0].rays),
+        webs: list("skin", webs, &old[0].webs),
+        heads: list("head", plan.heads().map_or(0, |_| count), &old[0].heads),
     };
     let twin = |names: &[String]| names.iter().filter_map(|name| twin_name(name)).collect();
     let twins = match halves {

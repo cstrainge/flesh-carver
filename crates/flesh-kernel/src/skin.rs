@@ -96,6 +96,8 @@ struct Point {
     /// makes it, from 0 to 1.
     give: f32,
     loose: f32,
+    /// How much of the flesh here is painted fat, and how loose that is.
+    fat: [f32; 2],
     threads: std::ops::Range<usize>,
     /// Where the bones have it, and how they turned it. `None` before the first frame.
     home: Option<(Vec3, Mat3)>,
@@ -167,13 +169,28 @@ impl Skin {
                     });
             }
             let give = (give + PLUMP * armature.fat()).max(0.0);
+            let normal = body.normal_at_rest(*spot);
+            let mut fat = [0.0; 2];
+            let limb = radius.max(1e-4);
+            for pad in body.pads().iter() {
+                let share = pad.share(*spot, normal);
+                let [known, loose] = fat;
+                let all = share + known * (1.0 - share);
+                if all > 0.0 {
+                    let loose = (share * pad.kind.loose + (all - share) * loose) / all;
+                    fat = [all, loose];
+                }
+                // Thicker flesh swings further.
+                radius += pad.height(*spot, normal, limb);
+            }
             points.push(Point {
                 held,
-                normal: body.normal_at_rest(*spot),
+                normal,
                 radius: radius.max(1e-4),
                 bulk: 1.0,
                 give,
                 loose: 0.0,
+                fat,
                 threads: 0..0,
                 home: None,
                 away: Vec3::ZERO,
@@ -220,7 +237,9 @@ impl Skin {
     /// Makes all of it looser or firmer.
     pub fn set_jiggle(&mut self, jiggle: f32) {
         for point in &mut self.points {
-            point.loose = (jiggle.clamp(0.0, 1.0) * point.give).min(1.0);
+            let all = (jiggle.clamp(0.0, 1.0) * point.give).min(1.0);
+            let [share, loose] = point.fat;
+            point.loose = all + (loose - all) * share;
         }
         let pulls: Vec<f32> = self.points.iter().map(|p| p.thread(self.gap)).collect();
         for (i, point) in self.points.iter().enumerate() {
@@ -466,6 +485,31 @@ impl Skin {
         self.shown(all.map(|((point, (home, _)), away)| (point, home, *away)))
     }
 
+    /// How far a drift of this skin takes the flesh around the middle of some bones, on the
+    /// whole. Each of `lumps` is the bones between two joints, in a row.
+    pub(crate) fn lumps_in(&self, body: &Field, drift: &Drift, lumps: &[Vec<&str>]) -> Vec<Vec3> {
+        let mut sums = vec![(Vec3::ZERO, 0.0); lumps.len()];
+        let homes = self.homes(body);
+        for (point, (home, _)) in self.points.iter().zip(homes) {
+            for (bone, coords, held) in &point.held {
+                let name = &*self.bones[*bone];
+                for (parts, sum) in lumps.iter().zip(&mut sums) {
+                    let Some(i) = parts.iter().position(|part| *part == name) else {
+                        continue;
+                    };
+                    let along = (i as f32 + coords.t.clamp(0.0, 1.0)) / parts.len() as f32;
+                    let weight = held * 4.0 * along * (1.0 - along);
+                    // The skin that belongs here is where the drift has taken it.
+                    let there = home + drift.at(home);
+                    sum.0 += weight * drift.at(there);
+                    sum.1 += weight;
+                }
+            }
+        }
+        let sums = sums.into_iter();
+        sums.map(|(sum, total)| sum / total.max(1e-9)).collect()
+    }
+
     fn shown<'a>(&self, points: impl Iterator<Item = (&'a Point, Vec3, Vec3)>) -> Option<Drift> {
         let shown = points.map(|(point, home, away)| {
             // It gives less and less the further it is stretched.
@@ -507,6 +551,10 @@ fn key(armature: &Armature, body: &Field) -> Key {
             digest.numbers([joint.tone, joint.fat]);
         }
     }
+    for pad in body.pads().iter() {
+        pad.digest(&mut digest);
+        digest.number(pad.kind.loose);
+    }
     for head in body.heads() {
         head.digest_at_rest(&mut digest);
     }
@@ -530,29 +578,42 @@ pub(crate) fn spread(body: &Field, gap: f32) -> Vec<Vec3> {
     let (center, radius) = body.bounding_sphere();
     let side = 0.8 * gap;
     let count = (radius / side).ceil() as i32;
-    let mut seen = HashSet::new();
-    let mut nodes = Vec::new();
-    for part in body.parts() {
+    let near = body.parts().par_iter().map(|part| {
         // Only around the flesh there is. Most of the box is empty.
         let (middle, reach) = part.rest.bounding_sphere();
         let low = ((middle - reach - center) / side).floor();
         let high = ((middle + reach - center) / side).ceil();
         let range = |i: usize| (low[i] as i32).max(-count)..=(high[i] as i32).min(count);
+        let mut near = Vec::new();
         for z in range(2) {
             for y in range(1) {
-                for x in range(0) {
+                let mut x = *range(0).start();
+                while x <= *range(0).end() {
                     let from = center + Vec3::new(x as f32, y as f32, z as f32) * side;
-                    // Where limbs overlap, once is enough.
-                    if part.rest.distance(from).value.abs() <= side && seen.insert([x, y, z]) {
-                        nodes.push(from);
+                    let away = part.rest.distance(from).value.abs() / side;
+                    if away <= 1.0 {
+                        near.push(([x, y, z], from));
                     }
+                    // Nothing is nearer than that, with some to spare.
+                    x += (0.7 * (away - 1.0)).max(1.0) as i32;
                 }
             }
         }
-    }
+        near
+    });
+    let near: Vec<_> = near.collect();
+    // Where limbs overlap, once is enough.
+    let mut seen = HashSet::new();
+    let nodes = near.into_iter().flatten();
+    let nodes = nodes.filter_map(|(node, from)| seen.insert(node).then_some(from));
+    let nodes: Vec<_> = nodes.collect();
     let settled: Vec<_> = nodes
         .par_iter()
         .map(|from| {
+            // Most of those in here are deep inside of another limb.
+            if body.body_at_rest(*from).abs() > 3.0 * side {
+                return None;
+            }
             let p = body.settle_at_rest(*from);
             let is_there =
                 p.distance(*from) <= 2.0 * side && body.body_at_rest(p).abs() <= 0.05 * gap;

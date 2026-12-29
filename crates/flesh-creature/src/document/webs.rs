@@ -156,14 +156,27 @@ impl Document {
         };
         let mut names = FanNames::default();
         let count = fan.rays.len();
-        // On its own it keeps the names that pair it up with the other side, and its scars.
-        let kept = |names: &[String], i: usize, count: usize| {
-            let is_same = side == FanSide::Alone && names.len() == count;
-            is_same.then(|| names[i].clone())
+        // Each part keeps its name, and with that its scars, its pose and its twin. Another
+        // number may have become free since it was made.
+        let kept = |names: &[String], i: usize, count: usize, called: Called<'_>| {
+            let name = names.get(i)?;
+            let fits = match called {
+                Called::Alone if side == FanSide::Alone => names.len() == count,
+                Called::Alone => Side::of(name).is_none(),
+                Called::On(side) => Side::of(name) == Some(side),
+                // That comes from the name of the first one.
+                Called::TwinOf(_) => false,
+            };
+            fits.then(|| name.clone())
+        };
+        // One in the middle that came later may have a name that an old one had.
+        let is_free = |document: &Self, name: &str| {
+            let creature = document.creature();
+            !creature.parts.iter().any(|part| part.name == name)
         };
         for (i, ray) in fan.rays.iter().enumerate() {
             let called = side.call(i, count, &names.rays, &twins.rays)?;
-            let kept = kept(&old.rays, i, count);
+            let kept = kept(&old.rays, i, count, called).filter(|name| is_free(self, name));
             let name = kept.or_else(|| self.fresh_name("ray", called))?;
             let toward = ray.toward.as_ref().map(|(next, t)| (&**next, *t));
             let lines = self.limb_lines(&ray.from, toward, &ray.points, fan.softness)?;
@@ -172,7 +185,7 @@ impl Document {
         }
         for i in 0..fan.heads.map_or(0, |_| count) {
             let called = side.call(i, count, &names.heads, &twins.heads)?;
-            let kept = kept(&old.heads, i, count);
+            let kept = kept(&old.heads, i, count, called).filter(|name| is_free(self, name));
             let name = kept.or_else(|| self.fresh_name("head", called))?;
             let mut lines = vec![(
                 "parent",
@@ -190,7 +203,7 @@ impl Document {
         };
         for i in 1..count {
             let called = side.call(i - 1, count - 1, &names.webs, &twins.webs)?;
-            let kept = kept(&old.webs, i - 1, count - 1);
+            let kept = kept(&old.webs, i - 1, count - 1, called).filter(|name| is_free(self, name));
             let name = kept.or_else(|| self.fresh_name("skin", called))?;
             let end = |i: usize| {
                 let (ray, bones) = (&names.rays[i], fan.rays[i].points.len() - 1);

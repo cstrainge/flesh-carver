@@ -30,7 +30,7 @@ use crate::{
 };
 use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError, Unit};
-use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Vec3};
+use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Sac, Vec3};
 
 mod acts;
 mod animate;
@@ -45,6 +45,8 @@ mod reload;
 mod showing;
 mod trips;
 mod turning;
+#[cfg(test)]
+mod typed;
 
 use animate::{Animate, keeps_stage};
 use reload::Reload;
@@ -274,6 +276,7 @@ pub fn start_in(
         asks_to_print: false,
         order: Parcel {
             in_layers: false,
+            for_unreal: false,
             side: export::NORMAL,
         },
         asks_to_export: false,
@@ -334,6 +337,8 @@ enum Drag {
     /// Muscles that are being laid, moved, turned or sized.
     Muscles,
     Fat,
+    /// Guts.
+    Sac,
     /// A click that picks the limb for veins to grow on.
     VeinLimb,
     Shape,
@@ -402,6 +407,8 @@ enum Target {
     Mouth,
     /// The pull at the skin that was in hand last.
     Tug,
+    /// The guts that were in hand last.
+    Sac,
     /// A strung muscle.
     Strap(Arc<str>),
     /// Skin between limbs.
@@ -692,6 +699,7 @@ impl App {
         }
         self.back_on_stage();
         self.tend_take();
+        self.changed |= self.studio.tend_weight();
         self.glide(now);
         self.swing(now);
         self.changed |= self.studio.change_hide();
@@ -707,6 +715,7 @@ impl App {
             Some((_, Drag::Strap)) => self.pull_strap(),
             Some((_, Drag::Muscles)) => self.pull_muscles(),
             Some((_, Drag::Fat)) => self.pull_fat(),
+            Some((_, Drag::Sac)) => self.pull_sac(),
             Some((_, Drag::Shape)) => self.pull_shape(),
             Some((_, Drag::Fan)) => self.pull_fan(),
             Some((_, Drag::Eye)) => self.pull_eye(),
@@ -725,6 +734,7 @@ impl App {
             None => self.point(),
         }
         self.wobble(now);
+        self.press_flat();
         let is_pointing = !self.is_steering() && self.aim.is_none() && !self.is_over_panel();
         self.lit_bone = match self.drag {
             None if is_pointing => self.bone_under_cursor(),
@@ -973,6 +983,15 @@ impl App {
         self.wobbled = (is_moving || wobbles).then_some(now);
     }
 
+    /// Lets flesh go flat on the ground while the creature is posed or plays, and not while it
+    /// is worked on.
+    fn press_flat(&mut self) {
+        let is_tuning = matches!(self.tuning, Some(Tuning::Floor));
+        if self.tool == Tool::Pose || self.playing.is_some() || self.swung.is_some() || is_tuning {
+            self.changed |= self.studio.press_flat();
+        }
+    }
+
     fn toggle_playing(&mut self) {
         if self.animate.is_on {
             self.toggle_move();
@@ -996,6 +1015,8 @@ impl App {
 
     fn undo(&mut self, redo: bool) {
         self.stop_playing();
+        // It is about what was done before, and may not be true any more.
+        self.message = None;
         // The line is what was done last, though nothing on the creature.
         if !redo && self.studio.has_line() {
             return self.studio.drop_line();
@@ -1012,7 +1033,11 @@ impl App {
         // A turn starts from where the camera was, and would undo it.
         if self.turn.is_none() {
             self.gliding = None;
-            self.camera.zoom(amount);
+            // Toward what is under the pointer, or it would leave the window.
+            let ray = self.ray(self.cursor);
+            let under = self.studio.seen().raycast(self.camera.eye(), ray);
+            let point = under.unwrap_or_else(|| self.camera.beside_target(ray));
+            self.camera.zoom_to(amount, point);
         }
     }
 
@@ -1459,6 +1484,48 @@ pub mod tests {
     }
 
     #[test]
+    fn only_with_the_key_does_a_drag_pull_out_a_piece() {
+        let mut app = table();
+        app.act(Action::Pick(Tool::Fan));
+        app.studio.set_piece("claw");
+        let texts = |app: &App| app.studio.contents().unwrap();
+        let before = texts(&app);
+        let chest = joint(&app, 1);
+        let skin = Point::new(chest.x - 60.0, chest.y - 40.0);
+        let out = Point::new(skin.x - 160.0, skin.y - 120.0);
+        for to in [out, skin] {
+            drag(&mut app, skin, to);
+            assert_eq!(texts(&app), before);
+            assert!(
+                app.message
+                    .take()
+                    .is_some_and(|(text, _)| text.contains("claw"))
+            );
+        }
+        assert_eq!(app.pointer, CursorIcon::Default);
+        let joints = app.studio.handles().len();
+        drag_new(&mut app, skin, out);
+        let made = app.studio.handles().len();
+        assert!(made > joints);
+        // On that claw a drag without the key only bends or moves it.
+        let on_it = joint(&app, made - 1);
+        drag(&mut app, on_it, Point::new(on_it.x, on_it.y - 30.0));
+        assert_eq!(app.studio.handles().len(), made);
+
+        for feature in [Feature::Eye, Feature::Mouth] {
+            app.act(Action::Feature(feature));
+            let before = texts(&app);
+            drag(&mut app, skin, skin);
+            assert_eq!(texts(&app), before);
+            assert!(app.message.take().is_some());
+        }
+        app.act(Action::Feature(Feature::Eye));
+        let eyes = app.studio.armature().eyes().len();
+        drag_new(&mut app, skin, skin);
+        assert!(app.studio.armature().eyes().len() > eyes);
+    }
+
+    #[test]
     fn a_drag_from_a_spare_dot_makes_another_bulge() {
         let mut app = table();
         app.act(Action::Pick(Tool::Muscle));
@@ -1524,6 +1591,153 @@ pub mod tests {
         app
     }
 
+    /// Clicks on the flesh of a finger, which picks all of it. Returns where that was.
+    fn pick_index(app: &mut App) -> Point {
+        app.act(Action::Pick(Tool::Select));
+        let bone = &app.studio.flesh().part("index.1").unwrap().posed;
+        let (start, end) = (bone.start(), bone.end());
+        app.camera.target = start;
+        app.camera.distance = 0.6;
+        let on = spot(app, start.midpoint(end));
+        drag(app, on, on);
+        assert!(app.is_whole && app.limb_in_hand().is_some());
+        on
+    }
+
+    #[test]
+    fn a_picked_limb_goes_along_by_its_flesh_and_escape_puts_it_back() {
+        let mut app = palm();
+        let root = |app: &App| app.studio.flesh().part("index.1").unwrap().posed.start();
+        let on = pick_index(&mut app);
+        let (before, edits, view) = (root(&app), app.studio.edits(), app.camera.yaw);
+        assert!(app.held_limb_under_cursor().is_some());
+        // Another click changes nothing.
+        drag(&mut app, on, on);
+        assert_eq!(app.studio.edits(), edits);
+        assert!(app.limb_in_hand().is_some());
+        let to = Point::new(on.x + 25.0, on.y + 15.0);
+        drag(&mut app, on, to);
+        assert_ne!(app.studio.edits(), edits);
+        assert_eq!(app.camera.yaw, view);
+        assert!(root(&app).distance(before) > 1e-3);
+        app.act(Action::Undo);
+        assert!(root(&app).distance(before) < 1e-5);
+
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.button(MouseButton::Left, true);
+        app.moved(to);
+        app.go_on_to(Instant::now());
+        assert!(root(&app).distance(before) > 1e-3);
+        app.key(Key::Escape);
+        assert!(app.drag.is_none());
+        assert!(root(&app).distance(before) < 1e-5);
+        assert_eq!(app.studio.edits(), edits);
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.button(MouseButton::Left, false);
+        assert!(root(&app).distance(before) < 1e-5);
+        assert_eq!(app.studio.edits(), edits);
+    }
+
+    #[test]
+    fn a_picked_joint_goes_along_by_the_flesh_around_it() {
+        let mut app = palm();
+        let place = |app: &App| app.studio.flesh().part("index.1").unwrap().posed.end();
+        pick_index(&mut app);
+        let bone = &app.studio.flesh().part("index.1").unwrap().posed;
+        // Neither on the joint nor on the dot in the middle that adds one.
+        let near = bone.start().lerp(bone.end(), 0.73);
+        let on = spot(&app, near);
+        app.pick_part(Some(Part::Joint("index.1".into())));
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        assert!(app.joint_under_cursor().is_none(), "beside the joint");
+        assert!(app.held_joint_under_cursor().is_some());
+        assert_eq!(app.pointer, CursorIcon::Move);
+        let (before, edits, view) = (place(&app), app.studio.edits(), app.camera.yaw);
+        let to = Point::new(on.x + 25.0, on.y + 15.0);
+        drag(&mut app, on, to);
+        assert_eq!(app.camera.yaw, view);
+        assert!(place(&app).distance(before) > 1e-3);
+        assert_eq!(app.selected.as_deref(), Some("index.1"));
+        app.act(Action::Undo);
+        assert_eq!(app.studio.edits(), edits);
+        // A click there still picks the whole finger.
+        drag(&mut app, on, on);
+        assert!(app.is_whole && app.limb_in_hand().is_some());
+        assert_eq!(app.studio.edits(), edits);
+    }
+
+    #[test]
+    fn shift_adds_a_joint_of_the_body_by_its_flesh() {
+        let mut app = palm();
+        pick_index(&mut app);
+        let bone = &app.studio.flesh().part("arm.1").unwrap().posed;
+        let (start, end) = (bone.start(), bone.end());
+        app.camera.target = start;
+        app.camera.distance = 2.0;
+        let on = spot(&app, start.lerp(end, 0.4));
+        app.moved(on);
+        assert!(app.joint_under_cursor().is_none());
+        app.set_modifiers(Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        });
+        drag(&mut app, on, on);
+        let parts = app.studio.group().to_vec();
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!(matches!(&parts[1], Part::Joint(name) if name.starts_with("arm.")));
+        // Once more takes it out again.
+        drag(&mut app, on, on);
+        assert!(app.is_whole && app.limb_in_hand().is_some());
+    }
+
+    #[test]
+    fn delete_takes_what_is_picked_and_not_what_is_under_the_pointer() {
+        let mut app = padded_thumb();
+        let name = app.studio.muscles()[0].clone();
+        let line = app.studio.strap_line(&name);
+        let on = spot(&app, line[line.len() / 2]);
+        app.act(Action::Pick(Tool::Select));
+        app.pick_part(Some(Part::Limb("pinky.0".into())));
+        let camera = app.camera;
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.act(Action::Delete);
+        let has = |app: &App, joint: &str| app.studio.armature().find(joint).is_some();
+        let has_muscle = |app: &App| {
+            let mut straps = app.studio.armature().straps().iter();
+            straps.any(|strap| strap.name == name)
+        };
+        assert!(!has(&app, "pinky.1") && has_muscle(&app));
+        // With nothing picked, the pointer says what goes.
+        app.pick_part(None);
+        app.camera = camera;
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.act(Action::Delete);
+        assert!(!has_muscle(&app) && has(&app, "thumb.1"));
+    }
+
+    #[test]
+    fn a_muscle_beside_the_picked_parts_is_taken_at_once() {
+        let mut app = padded_thumb();
+        let name = app.studio.muscles()[0].clone();
+        let line = app.studio.strap_line(&name);
+        let on = spot(&app, line[line.len() / 2]);
+        app.act(Action::Pick(Tool::Select));
+        app.pick_part(None);
+        let [pinky, ring] = ["pinky.0", "ring.0"].map(|limb| Part::Limb(limb.into()));
+        app.studio.toggle_part(pinky, Some(ring));
+        assert_eq!(app.studio.group().len(), 2);
+        let view = app.camera.yaw;
+        drag(&mut app, on, Point::new(on.x + 12.0, on.y));
+        assert!(app.studio.group().is_empty());
+        assert_eq!(app.studio.muscles(), [name]);
+        assert_eq!(app.camera.yaw, view);
+    }
+
     #[test]
     fn limbs_that_are_picked_together_can_be_linked() {
         let mut app = palm();
@@ -1562,8 +1776,34 @@ pub mod tests {
 
     #[test]
     fn small_drags_on_a_muscle_do_what_they_look_like() {
-        const SIDE: f32 = 900.0;
+        check_small_drags(padded_thumb());
+    }
+
+    #[test]
+    fn a_sunk_muscle_can_still_be_grabbed() {
         let mut app = padded_thumb();
+        let name = app.studio.muscles()[0].clone();
+        app.studio.set_strap_dial(2, 1.0);
+        app.studio.finish_strap_dial();
+        let mut straps = app.studio.armature().straps().iter();
+        assert_eq!(straps.find(|strap| strap.name == name).unwrap().deep, 1.0);
+        // A click on the skin over it picks it.
+        let belly = app.studio.knots();
+        let belly = belly
+            .iter()
+            .find(|knot| matches!(knot.kind, KnotKind::Bulge(_)));
+        let at = spot(&app, belly.unwrap().at);
+        app.act(Action::Pick(Tool::Select));
+        app.studio.deselect();
+        assert!(app.studio.muscles().is_empty());
+        drag(&mut app, at, at);
+        assert_eq!(app.studio.muscles(), [name]);
+        app.act(Action::Pick(Tool::Muscle));
+        check_small_drags(app);
+    }
+
+    fn check_small_drags(mut app: App) {
+        const SIDE: f32 = 900.0;
         let count = app.studio.armature().straps().len();
         let name = app.studio.muscles()[0].clone();
         let strap = |app: &App| {
@@ -2266,5 +2506,85 @@ pub mod tests {
         assert!((is.distance / camera.distance - 1.0).abs() < 1e-4);
         let off = (is.target - camera.target).length();
         assert!(off < 1e-4 * camera.distance, "{off}");
+    }
+
+    /// The same moves with every tool, so that a new one works like those that there are.
+    #[test]
+    fn every_tool_keeps_to_the_same_rules() {
+        let none = Modifiers::default();
+        let keys = [
+            ("no key", none),
+            (
+                "Ctrl",
+                Modifiers {
+                    control: true,
+                    ..none
+                },
+            ),
+            (
+                "Shift",
+                Modifiers {
+                    shift: true,
+                    ..none
+                },
+            ),
+            ("Alt", Modifiers { alt: true, ..none }),
+        ];
+        let mut wrong = Vec::new();
+        for tool in Tool::ALL {
+            for (key, modifiers) in keys {
+                for place in ["on the skin", "on a joint", "beside the creature"] {
+                    let mut app = table();
+                    app.act(Action::Pick(tool));
+                    let count = app.studio.handles().len();
+                    let [at, next] = [count / 2, count / 2 - 1].map(|index| joint(&app, index));
+                    let from = match place {
+                        "on the skin" => {
+                            Point::new(0.5 * (at.x + next.x) + 25.0, 0.5 * (at.y + next.y))
+                        }
+                        "on a joint" => at,
+                        _ => Point::new(150.0, 300.0),
+                    };
+                    let (before, look) = (app.studio.contents(), app.camera);
+                    app.set_modifiers(modifiers);
+                    app.moved(from);
+                    app.go_on_to(Instant::now());
+                    let pointer = app.pointer;
+                    drag(&mut app, from, Point::new(from.x + 60.0, from.y - 50.0));
+                    app.set_modifiers(none);
+                    let edits = app.studio.contents() != before;
+                    let turns = app.camera != look;
+                    let is_told = app.desk().message.is_some();
+                    let mut blame = |what: &str| {
+                        let tool = tool.card().label;
+                        wrong.push(format!("{tool} with {key} {place}: {what} ({pointer:?})"));
+                    };
+                    if turns != (pointer == CursorIcon::Grab) {
+                        blame("the open hand is for turning the view, and only for that");
+                    }
+                    if edits && turns {
+                        blame("it changes the creature and turns the view");
+                    }
+                    if pointer == CursorIcon::Default && !is_told {
+                        blame("nothing happens, and nobody says why");
+                    }
+                    if edits {
+                        command(&mut app, "z");
+                        if app.studio.contents() != before || app.studio.can_undo() {
+                            blame("one undo does not take it back");
+                        }
+                        command(&mut app, "y");
+                        if app.studio.contents() == before {
+                            blame("redo does not bring it back");
+                        }
+                    }
+                    app.key(Key::Escape);
+                    if app.desk().tool != tool {
+                        blame("Escape puts the tool away");
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     }
 }

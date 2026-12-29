@@ -97,12 +97,13 @@
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
 use flesh_kernel::{
-    Anchor, Armature, Brush, Coords, Finish, Floor, Gash, HairLook, Move, Places, Quat, Scar,
-    Spread, Stance, Vec2, Vec3, Within,
+    Anchor, Armature, Brush, Coords, FatKind, Finish, Floor, Gash, HairLook, Move, Places, Quat,
+    Scar, Spread, Stance, Vec2, Vec3, Within,
 };
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::iter::Peekable;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fs, io};
@@ -226,6 +227,8 @@ pub struct MaskLabel {
     /// Where it is if it is no mask, but a layer inside the creature that shows in cuts. A later
     /// one is closer to the surface.
     pub inside: Option<Within>,
+    /// What kind of fat there is where it is painted, if any.
+    pub fat: Option<FatKind>,
 }
 
 impl MaskLabel {
@@ -239,6 +242,7 @@ impl MaskLabel {
             is_hidden: false,
             is_locked: false,
             inside: None,
+            fat: None,
         }
     }
 
@@ -604,6 +608,12 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
                 Within::Depth(thick) => text += &number(thick, 1e5).to_string(),
                 Within::Bones => text += BONES,
                 Within::Muscles => text += MUSCLES,
+            }
+        }
+        if let Some(mut fat) = mask.fat {
+            text += " fat";
+            for (word, field) in FatKind::ALL {
+                let _ = write!(text, " {word} {}", number(*field(&mut fat), 1e2));
             }
         }
         entries.push(Entry {
@@ -1316,6 +1326,10 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 }),
                 None => None,
             };
+            let fat = match words.next_if_eq(&"fat") {
+                Some(_) => Some(read_fat(&mut words)?),
+                None => None,
+            };
             let finish = match words.next() {
                 None => None,
                 Some("look") => Some(read_finish(&mut words)?),
@@ -1333,6 +1347,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 is_hidden,
                 is_locked,
                 inside,
+                fat,
             };
         }
         "action" => {
@@ -1522,6 +1537,22 @@ fn read_point(text: &str) -> Option<Pressed> {
     let anchors = text.split(',').map(read_anchor);
     let is_press = (0.0..=1.0).contains(&press);
     is_press.then_some((anchors.collect::<Option<_>>()?, press))
+}
+
+/// Reads what kind of fat there is on a mask. What is left out is 0.
+fn read_fat<'a>(words: &mut Peekable<impl Iterator<Item = &'a str>>) -> Option<FatKind> {
+    let mut kind = FatKind {
+        thick: 0.0,
+        loose: 0.0,
+        hang: 0.0,
+        lumps: 0.0,
+    };
+    let number = |word: &str| FatKind::ALL.into_iter().find(|(name, _)| *name == word);
+    while let Some((_, field)) = words.peek().and_then(|word| number(word)) {
+        words.next();
+        *field(&mut kind) = read_number(words.next()?)?;
+    }
+    Some(kind.within())
 }
 
 /// Reads what a mask makes the creature look like.

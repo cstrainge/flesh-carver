@@ -109,7 +109,8 @@ pub fn bake<'a, E>(
     side: usize,
     mut done: impl FnMut(Texture) -> Result<(), E>,
 ) -> Result<(), E> {
-    let field = &model.open;
+    // Somebody may take the eyeballs out, and then the sockets show.
+    let field = &model.open.without_balls();
     // What was sculpted is in the clay already.
     let scars = scars.into_iter().filter(|scar| scar.brush().is_none());
     let strands: Vec<_> = scars.map(|scar| scar.strand(field)).collect();
@@ -154,6 +155,8 @@ pub fn bake<'a, E>(
     ];
     for (kind, side) in kinds {
         let pieces = model.pieces.iter().filter(|piece| piece.kind == kind);
+        let pieces: Vec<Piece> = pieces.map(opened).collect();
+        let pieces = pieces.iter();
         let pieces: Vec<Patch> = pieces.map(|piece| Patch::new(&ground, piece)).collect();
         if pieces.is_empty() {
             continue;
@@ -317,14 +320,22 @@ struct Spot {
     real: Option<(Vec3, Vec3)>,
 }
 
+/// A piece as it is with its mouths open, which is how it gets its textures.
+fn opened(piece: &Piece) -> Piece {
+    let mut piece = piece.clone();
+    for shape in &mut piece.versions {
+        if !shape.open.is_empty() {
+            shape.mesh.points = std::mem::take(&mut shape.open);
+            shape.normals = std::mem::take(&mut shape.open_normals);
+        }
+    }
+    piece
+}
+
 impl<'a> Patch<'a> {
     fn new(ground: &Ground<'a>, piece: &'a Piece) -> Self {
         let (kind, name, shape) = (piece.kind, &piece.name, &piece.versions[0]);
-        let points = if shape.open.is_empty() {
-            &shape.mesh.points
-        } else {
-            &shape.open
-        };
+        let points = &shape.mesh.points;
         // Light changes slowly, so that at the points of the next lighter version is enough.
         let lighter = piece.versions.get(1).map(|shape| &shape.mesh);
         let lighter = lighter.filter(|mesh| shape.mesh.quads.len() == 4 * mesh.quads.len());
@@ -1028,6 +1039,8 @@ impl Ground<'_> {
         });
         let deepest = mouths.max_by(|a, b| a.0.total_cmp(&b.0));
         let (inside, gum) = deepest.unwrap_or((0.0, Mouth::GUM));
+        let sockets = field.eyes().iter().map(|eye| eye.in_socket(p));
+        let socket = sockets.fold(0.0, f32::max);
 
         let [open, thick, red, green, blue, below] = spot.light;
         // What lies under it is in masks of its own, and does not show in the window.
@@ -1050,11 +1063,11 @@ impl Ground<'_> {
         };
         let coated = self.coated(p, normal, None, site, |p| self.surface(piece, p), old);
         let (color, rough, left) = (coated.color, coated.rough, coated.pores);
-        let metal = coated.metal * (1.0 - inside.max(cut).max(healed));
+        let metal = coated.metal * (1.0 - inside.max(socket).max(cut).max(healed));
         let color = color.lerp(HOLLOW, field.in_hollow(p));
-        let color = color.lerp(gum, inside);
+        let color = color.lerp(gum, inside).lerp(Mouth::GUM, socket);
         let color = color.lerp(Finish::SCAR.light(), healed).lerp(WOUND, cut) * (1.0 - 0.4 * cut);
-        let wet = inside.max(cut);
+        let wet = inside.max(socket).max(cut);
         // Scales and the like have neither pores nor blood.
         let bare = worn.map_or(1.0, |worn| 1.0 - worn.cover);
         let rough = rough + 0.16 * bare * left * self.pores(p, spot.pixel);

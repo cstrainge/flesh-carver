@@ -3,7 +3,7 @@
 
 use std::f32::consts::PI;
 
-use flesh_kernel::{Armature, Field, Floor, JointId, Move, Pose, Quat, Vec3};
+use flesh_kernel::{Armature, Field, Floor, JointId, Move, Pose, Quat, Take, Vec3};
 use rayon::prelude::*;
 
 use crate::{
@@ -17,12 +17,18 @@ use crate::{
 /// the creature stay as they are.
 const STILL: f32 = 1e-4;
 
+/// What comes after the name of the joint that a bone leads to, in the name of the one that
+/// moves the soft flesh around it. See [`Armature::lumps`].
+pub const JIGGLE: &str = "_jiggle";
+
 /// A move, worked out for every frame.
 #[derive(Clone, Debug)]
 pub struct Clip {
     pub name: String,
     /// How long it is. There is a pose for each frame, and one for the end.
     pub frames: u32,
+    /// Whether it goes on from its start when it is over. The last pose is the first then.
+    pub loops: bool,
     /// The joints that move.
     pub tracks: Vec<Track>,
     /// Which [bends](Model::bends) show, and how strong they are at each frame, from 0 to 1.
@@ -82,9 +88,33 @@ struct Mover<'a> {
 
 impl Mover<'_> {
     fn clip(&self, model: &Model, one: &Move) -> Option<Clip> {
-        let poses = (0..=one.frames).map(|frame| self.pose(one, frame));
+        // Limbs that are loose swing as they do on the timeline, and soft flesh jiggles if it
+        // has bones for that.
+        let lumps = self.lumps();
+        let mut firm = self.armature.clone();
+        if lumps.is_empty() {
+            firm.set_jiggle(0.0);
+        }
+        let take = Take::has_any(&firm)
+            .then(|| Take::work_out(&firm, one, self.floor, None, |_| true))
+            .flatten();
+        let poses = (0..=one.frames).map(|frame| self.pose(one, take.as_ref(), frame));
         let poses: Vec<[Pose; 2]> = poses.collect::<Option<_>>()?;
-        let placed: Vec<_> = poses.iter().map(|[_, bare]| self.placed(bare)).collect();
+        let placed = poses.iter().enumerate().map(|(frame, [_, bare])| {
+            let mut placed = self.placed(bare);
+            if let Some(take) = take.as_ref().filter(|_| !lumps.is_empty()) {
+                // The pose has its sway already.
+                if let Ok(body) = self.armature.compile_posed(bare) {
+                    let ids: Vec<JointId> = lumps.iter().map(|(_, id)| *id).collect();
+                    let away = take.lumps(self.armature, &body, &ids, frame as f32);
+                    for ((joint, _), away) in lumps.iter().zip(away) {
+                        placed[*joint].1 += away;
+                    }
+                }
+            }
+            placed
+        });
+        let placed: Vec<_> = placed.collect();
         let far = STILL * self.rest.bounding_sphere().1;
         let tracks = model.joints.iter().enumerate().filter_map(|(joint, own)| {
             // How a joint that is turned and placed like this is so for its parent.
@@ -131,17 +161,31 @@ impl Mover<'_> {
         Some(Clip {
             name: one.name.to_string(),
             frames: one.frames,
+            loops: one.loops,
             tracks: tracks.collect(),
             bends: bends.filter(|(_, strengths)| shown(strengths)).collect(),
             faces: faces.filter(|(_, strengths)| shown(strengths)).collect(),
         })
     }
 
+    /// The joints that move soft flesh, and those that its bones lead to.
+    fn lumps(&self) -> Vec<(usize, JointId)> {
+        let joints = self.skeleton.joints.iter().enumerate();
+        let lumps = joints.filter_map(|(i, joint)| {
+            let bone = joint.name.strip_suffix(JIGGLE)?;
+            Some((i, self.armature.find(bone)?))
+        });
+        lumps.collect()
+    }
+
     /// The creature at a frame, and the same without its expressions. Their shapes hold all
     /// that those do, also to the bones.
-    fn pose(&self, one: &Move, frame: u32) -> Option<[Pose; 2]> {
+    fn pose(&self, one: &Move, take: Option<&Take>, frame: u32) -> Option<[Pose; 2]> {
         // What loops is at its start again after its last frame, and the clip ends there.
-        let pose = one.at(self.armature, self.floor, frame as f32)?;
+        let mut pose = one.at(self.armature, self.floor, frame as f32)?;
+        if let Some(take) = take {
+            pose = take.sway(frame as f32).pose(self.armature, &pose);
+        }
         let mut bare = pose.clone();
         for (name, _) in pose.expressions() {
             bare.express(name, 0.0);

@@ -63,7 +63,12 @@ impl App {
                         return Some(Drag::Group);
                     }
                     // Turning the view keeps them.
-                    self.studio.part_at(&self.camera, at, marked)?;
+                    let is_on_part = self.studio.part_at(&self.camera, at, marked).is_some()
+                        || self.joint_under_cursor().is_some()
+                        || self.is_on_loose_part();
+                    if !is_on_part {
+                        return None;
+                    }
                     self.studio.ungroup();
                 }
                 // What is lit is what gets grabbed, whatever part is behind it. So this goes in
@@ -134,9 +139,22 @@ impl App {
                     self.select(None);
                     return Some(Drag::Muscles);
                 }
+                if self.studio.web_press(&self.camera, ray) {
+                    return Some(Drag::Web);
+                }
+                // One that is picked goes along by its flesh, like any other part.
+                if let Some(joint) = self.held_joint_under_cursor() {
+                    if self.studio.limb_press(joint, &self.camera, at) {
+                        return Some(Drag::Part);
+                    }
+                    self.studio.grab(joint, &self.camera, ray, Tool::Stretch);
+                    self.hovered = Some(joint);
+                    return Some(Drag::Joint);
+                }
+                let limb = self.held_limb_under_cursor()?;
                 self.studio
-                    .web_press(&self.camera, ray)
-                    .then_some(Drag::Web)
+                    .limb_flesh_press(limb, &self.camera, at)
+                    .then_some(Drag::Part)
             }
             Tool::Pose | Tool::Stretch | Tool::Grow => {
                 if let Some(limit) = self.limit_under_cursor()
@@ -286,6 +304,9 @@ impl App {
             Tool::Fan if self.studio.feature() == Some(Feature::Mouth) => {
                 // Beside the creature it turns the view.
                 self.studio.seen().raycast(eye, ray)?;
+                if !self.makes() && self.studio.mouth_under(eye, ray) != Some(true) {
+                    return Some(Drag::Bare);
+                }
                 self.grabbed_at = self.cursor;
                 if !self.studio.jaw_press(&self.camera, ray) {
                     self.say("A mouth goes on the end of a limb that is thick enough for one.");
@@ -295,13 +316,23 @@ impl App {
             }
             Tool::Fan if self.studio.feature() == Some(Feature::Eye) => {
                 self.grabbed_at = self.cursor;
+                if !self.makes() && self.studio.eye_under(eye, ray).is_none() {
+                    return self.is_on_skin().then_some(Drag::Bare);
+                }
                 let has_hold = self.studio.eye_press(&self.camera, ray);
                 has_hold.then_some(Drag::Eye)
             }
-            Tool::Fan if let Some(nose) = self.studio.nose_under(eye, ray) => {
-                self.studio.grab(nose, &self.camera, ray, Tool::Stretch);
+            Tool::Fan if !self.makes() => {
+                let (at, _) = self.touch()?;
                 self.grabbed_at = self.cursor;
-                Some(Drag::Joint)
+                if let Some(nose) = self.studio.nose_under(eye, ray) {
+                    self.studio.grab(nose, &self.camera, ray, Tool::Stretch);
+                    return Some(Drag::Joint);
+                }
+                if self.studio.fan_press(&self.camera, at) {
+                    return Some(Drag::Fan);
+                }
+                self.is_on_skin().then_some(Drag::Bare)
             }
             Tool::Fan if self.studio.lacks_file() => {
                 self.studio.seen().raycast(eye, ray)?;
@@ -311,7 +342,7 @@ impl App {
             Tool::Fan => {
                 let (at, _) = self.touch()?;
                 self.grabbed_at = self.cursor;
-                self.studio.fan_press(&self.camera, at).then_some(Drag::Fan)
+                self.studio.fan_pull(&self.camera, at).then_some(Drag::Fan)
             }
             Tool::Web => {
                 let (at, reach) = self.touch()?;
@@ -347,6 +378,13 @@ impl App {
                 self.studio.dress_press(eye, ray);
                 self.changed = true;
                 Some(Drag::Done)
+            }
+            Tool::Fat if self.studio.stuffs() => {
+                self.stop_playing();
+                self.changed = true;
+                self.studio
+                    .sac_press(&self.camera, ray)
+                    .then_some(Drag::Sac)
             }
             Tool::Fat => self
                 .studio
@@ -468,7 +506,14 @@ impl App {
                 Some(Drag::Done)
             }
             Tool::Duplicate => {
-                let limb = self.limb_to_duplicate().first().copied()?;
+                let Some(limb) = self.limb_to_duplicate().first().copied() else {
+                    self.studio
+                        .seen()
+                        .raycast(eye, ray)
+                        .filter(|_| !self.modifiers.alt_key())?;
+                    self.say("This is the body itself. Click a limb that grows out of it.");
+                    return Some(Drag::Done);
+                };
                 self.studio.set_finished(Some(limb));
                 self.changed = true;
                 Some(Drag::Done)
@@ -522,6 +567,10 @@ impl App {
                 self.studio.lock_cut(lock, along);
                 (true, "")
             }
+            Target::Sac => (
+                self.studio.delete_sac(),
+                "This comes from another creature.",
+            ),
             Target::Tug => (
                 self.studio.delete_tug(),
                 "This comes from another creature.",
@@ -575,6 +624,9 @@ impl App {
         if self.tool == Tool::Pose && self.studio.picked_tug().is_some() {
             return Some(Target::Tug);
         }
+        if self.tool == Tool::Fat && self.studio.stuffs() && self.studio.picked_sac().is_some() {
+            return Some(Target::Sac);
+        }
         let shows_joints = self.tool.markers() != Markers::None;
         if !self.is_over_panel() {
             if let Some((at, reach)) = self.touch()
@@ -588,6 +640,12 @@ impl App {
                 && let Some(hole) = self.studio.hole_near(&self.camera, at)
             {
                 return Some(Target::Hole(hole));
+            }
+            // What is picked goes, and not another part that the pointer happens to rest on.
+            if self.tool == Tool::Select
+                && let Some(picked) = self.picked_target()
+            {
+                return Some(picked);
             }
             if shows_joints && let Some(handle) = self.marker_under_cursor() {
                 return Some(Target::Joint(handle));
@@ -628,6 +686,11 @@ impl App {
                 return Some(Target::Web(web));
             }
         }
+        self.picked_target()
+    }
+
+    /// What is picked, for Delete.
+    fn picked_target(&self) -> Option<Target> {
         if let Some(limb) = self.limb_in_hand().filter(|_| self.is_whole) {
             return Some(Target::Limb(limb));
         }
@@ -754,6 +817,32 @@ impl App {
             .then_some(first)
     }
 
+    /// The whole limb that is picked, if the pointer is on its flesh.
+    pub(super) fn held_limb_under_cursor(&self) -> Option<JointId> {
+        let limb = self.limb_in_hand().filter(|_| self.is_whole)?;
+        let (at, _) = self.touch()?;
+        let under = self.studio.whole_limb_at(&self.camera, at)?;
+        let name = self.studio.armature().name(limb);
+        matches!(under, Part::Limb(under) if *under == *name).then_some(limb)
+    }
+
+    /// The single joint that is picked, if the pointer is on the flesh around it.
+    pub(super) fn held_joint_under_cursor(&self) -> Option<usize> {
+        let is_alone = self.tool == Tool::Select && !self.is_whole;
+        let joint = self.selected().filter(|_| is_alone)?;
+        let ray = self.ray(self.cursor);
+        let under = self.studio.handle_under(self.camera.eye(), ray, false);
+        under.filter(|under| *under == joint)
+    }
+
+    /// Whether the pointer is on a muscle, an eye or skin between bones.
+    pub(super) fn is_on_loose_part(&self) -> bool {
+        let (eye, ray) = (self.camera.eye(), self.ray(self.cursor));
+        self.studio.strap_under(eye, ray).is_some()
+            || self.studio.eye_under(eye, ray).is_some()
+            || self.studio.web_under(eye, ray).is_some()
+    }
+
     /// Selects the muscle under a click on a joint, or else the joint.
     pub(super) fn pick_muscle(&mut self) {
         let ray = self.ray(self.cursor);
@@ -799,6 +888,7 @@ impl App {
                 self.select(self.studio.limb_handle(&name));
                 self.is_whole = true;
             }
+            Some(Part::Strap(name)) => self.studio.pick_muscle(&name),
             None => {}
         }
         self.changed = true;
@@ -824,44 +914,71 @@ impl App {
         true
     }
 
+    /// The muscle under the cursor that Shift adds to what is selected.
+    fn muscle_to_add(&self) -> Option<Arc<str>> {
+        let is_clear = matches!(self.tool, Tool::Select | Tool::Muscle)
+            && (self.tool == Tool::Muscle || self.plate_under_cursor().is_none())
+            && self.marker_under_cursor().is_none();
+        let ray = self.ray(self.cursor);
+        is_clear
+            .then(|| self.studio.strap_under(self.camera.eye(), ray))
+            .flatten()
+    }
+
+    /// Any other part under the cursor that Shift adds to what is selected.
+    fn part_to_add(&self) -> Option<Part> {
+        let (at, reach) = self.touch().filter(|_| self.tool == Tool::Select)?;
+        let part = self.studio.part_at(&self.camera, at, Some(reach));
+        let part = part.or_else(|| self.studio.whole_limb_at(&self.camera, at));
+        // The body itself can't go as a whole, so there it is the joint that a click picks.
+        part.or_else(|| {
+            let ray = self.ray(self.cursor);
+            let handle = self.studio.handle_under(self.camera.eye(), ray, false)?;
+            Some(Part::Joint(self.studio.handle_name(handle).into()))
+        })
+    }
+
+    /// Whether a press with Shift adds to what is selected instead of sliding the view.
+    pub(super) fn can_add_part(&self) -> bool {
+        self.muscle_to_add().is_some() || self.part_to_add().is_some()
+    }
+
     /// Adds what is under the cursor to what is selected, or takes it out. Returns false
     /// if nothing is there, or with another tool in hand.
     pub(super) fn add_part(&mut self) -> bool {
-        if matches!(self.tool, Tool::Select | Tool::Muscle)
-            && (self.tool == Tool::Muscle || self.plate_under_cursor().is_none())
-            && self.marker_under_cursor().is_none()
-        {
-            let ray = self.ray(self.cursor);
-            if let Some(name) = self.studio.strap_under(self.camera.eye(), ray) {
-                self.stop_playing();
-                self.select(None);
-                self.studio.toggle_muscles(&name);
-                self.changed = true;
+        if let Some(name) = self.muscle_to_add() {
+            self.stop_playing();
+            let last = self.part_alone();
+            if self.tool == Tool::Select && (last.is_some() || !self.studio.group().is_empty()) {
+                let alone = self.studio.toggle_muscles_too(&name, last);
+                self.settle_group(alone);
                 return true;
             }
+            self.select(None);
+            self.studio.toggle_muscles(&name);
+            self.changed = true;
+            return true;
         }
-        if self.tool != Tool::Select {
-            return false;
-        }
-        let Some((at, reach)) = self.touch() else {
-            return false;
-        };
-        let marked = Some(reach);
-        let part = self.studio.part_at(&self.camera, at, marked);
-        let Some(part) = part.or_else(|| self.studio.whole_limb_at(&self.camera, at)) else {
+        let Some(part) = self.part_to_add() else {
             return false;
         };
         self.stop_playing();
+        let last = self.part_alone();
+        self.studio.group_muscles();
+        let alone = self.studio.toggle_part(part, last);
+        self.settle_group(alone);
+        true
+    }
+
+    /// The one part that is selected, if that is no muscle.
+    pub(super) fn part_alone(&self) -> Option<Part> {
         let whole = self.limb_in_hand().filter(|_| self.is_whole);
-        let last = match (self.studio.picked(), whole, &self.selected) {
+        match (self.studio.picked(), whole, &self.selected) {
             (Some(plate), ..) => Some(Part::Plate(plate.clone())),
             (None, Some(limb), _) => Some(Part::Limb(self.studio.armature().name(limb).into())),
             (None, None, Some(joint)) => Some(Part::Joint(joint.as_str().into())),
             (None, None, None) => None,
-        };
-        let alone = self.studio.toggle_part(part, last);
-        self.settle_group(alone);
-        true
+        }
     }
 
     pub(super) fn select_box(&mut self) {
@@ -880,7 +997,9 @@ impl App {
 
     /// Lets go of what was selected alone, now that there may be several.
     pub(super) fn settle_group(&mut self, alone: Option<Part>) {
-        if self.studio.group().is_empty() {
+        if self.studio.ungroup_muscles() {
+            self.select(None);
+        } else if self.studio.group().is_empty() {
             self.pick_part(alone);
         } else {
             self.studio.deselect_alone();
