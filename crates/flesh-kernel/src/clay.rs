@@ -2647,9 +2647,7 @@ impl Clay {
                         let (change, near) = self.dragged(dab, q, source, 0.0);
                         let brought = self.sample(source, grid, false);
                         before + (brought + change - before) * near
-                    } else if fine {
-                        self.sample(source, grid, false)
-                    } else if dab.flow.is_some() && self.grid_for(width, BROAD) > 0 {
+                    } else if fine || dab.flow.is_some() && self.grid_for(width, BROAD) > 0 {
                         self.sample(source, grid, false)
                     } else {
                         let base = base.map_or(0.0, |base| base[i]);
