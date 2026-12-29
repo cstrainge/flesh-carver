@@ -306,6 +306,7 @@ impl App {
             | Drag::Strap
             | Drag::Muscles
             | Drag::Fat
+            | Drag::Plug
             | Drag::Sac
             | Drag::VeinLimb
             | Drag::Shape
@@ -621,6 +622,10 @@ impl App {
     pub(super) fn put_back(&mut self) {
         match self.drag {
             Some((_, Drag::Box)) => self.drag = None,
+            Some((_, Drag::Plug)) => {
+                self.drag = None;
+                self.stop_plug();
+            }
             Some((MouseButton::Left, _)) if self.is_dragged => {
                 let before = self.studio.edits();
                 self.let_go();
@@ -671,6 +676,7 @@ impl App {
                 self.studio.sac_release();
                 self.changed = true;
             }
+            Some((_, Drag::Plug)) => self.release_plug(),
             Some((_, Drag::Fat)) => {
                 self.pull_fat();
                 self.studio.release_fat()

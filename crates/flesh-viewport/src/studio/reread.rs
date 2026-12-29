@@ -8,7 +8,7 @@ use flesh_kernel::Floor;
 use super::{Change, Studio, sliders::Whole};
 
 /// A creature together with its file, to put back as one.
-pub(super) struct Reread {
+pub(crate) struct Reread {
     whole: Whole,
     document: Option<Document>,
     is_mirrored: bool,

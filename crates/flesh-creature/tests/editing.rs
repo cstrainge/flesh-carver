@@ -479,6 +479,35 @@ fn a_plate_that_rides_a_joint_is_saved() {
 }
 
 #[test]
+fn a_plate_keeps_its_color_and_shine() {
+    let (mut base, path) = open("colored", &[("base.flesh", PLATED)]);
+    let mut shield = plate(&base, "shield").unwrap();
+    let bone = shield.color;
+    let red = Vec3::new(0.4, 0.2, 0.2);
+    (shield.color, shield.shine) = (red, 0.5);
+    assert!(base.set_plate(&shield));
+    base.release();
+    base.save().unwrap();
+    let again = Document::open(&path).unwrap();
+    let shown = plate(&again, "shield").unwrap();
+    assert!(shown.color.distance(red) < 0.004 && shown.shine == 0.5);
+    let field = again.build().armature.unwrap().compile().unwrap();
+    assert!(
+        field
+            .plates()
+            .iter()
+            .any(|plate| plate.color == shown.color)
+    );
+    // Bone again, also where the file has a color for it.
+    (shield.color, shield.shine) = (bone, 0.0);
+    assert!(base.set_plate(&shield));
+    base.release();
+    base.save().unwrap();
+    let again = plate(&Document::open(&path).unwrap(), "shield").unwrap();
+    assert!(again.color.distance(bone) < 0.004 && again.shine == 0.0);
+}
+
+#[test]
 fn an_inherited_plate_can_be_pushed_but_not_taken_out() {
     let child = "creature child : base { }\n";
     let base = PLATED.replace("creature child : base { }\n", "");

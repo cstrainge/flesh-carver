@@ -18,8 +18,10 @@ identifier=io.github.cstrainge.flesh-carver
 icon=crates/flesh-carver/icon/mac.icns
 category=public.app-category.graphics-design
 copyright="Copyright © 2026 The FleshCarver contributors. MIT or Apache 2.0."
-# What goes into Contents/Resources. The tools' `extensions` folder will be in there too.
-resources="crates/flesh-creature/pieces LICENSE-MIT LICENSE-APACHE crates/flesh-kernel/THIRD-PARTY.md crates/flesh-carver/fonts/OFL.txt"
+# What goes into Contents/Resources.
+resources="extensions crates/flesh-creature/pieces LICENSE-MIT LICENSE-APACHE crates/flesh-kernel/THIRD-PARTY.md crates/flesh-carver/fonts/OFL.txt"
+# Tools in TypeScript run on V8, which compiles them on the spot. macOS stops that without this.
+entitlements=crates/flesh-carver/mac.entitlements
 # The files it opens. Leave the ending empty if there are none.
 file_ending=flesh
 file_kind="Flesh Carver Creature"
@@ -255,7 +257,7 @@ sign() {
 for extension in "$app/Contents/PlugIns/"*.appex; do
     [ ! -d "$extension" ] || sign --entitlements "$preview/preview.entitlements" "$extension"
 done
-sign "$app"
+sign --entitlements "$entitlements" "$app"
 codesign --verify --strict --deep "$app"
 
 if [ -n "$notary_profile" ]; then
