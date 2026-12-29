@@ -430,11 +430,6 @@ fn between([a0, a1]: [Vec3; 2], [b0, b1]: [Vec3; 2]) -> f32 {
 }
 
 impl Layout {
-    /// What it was made from, if there was any.
-    pub fn anatomy(&self) -> Option<&Anatomy> {
-        self.kin.as_ref().map(|kin| &kin.anatomy)
-    }
-
     /// Everything melts, as in a field that knows of no anatomy.
     pub fn melted(parts: usize) -> Self {
         Self {

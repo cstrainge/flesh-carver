@@ -630,6 +630,7 @@ impl Field {
     ///
     /// What is left looks as it did, except where it ran into what is gone.
     pub fn only(&self, is_kept: impl Fn(&str) -> bool) -> Option<Self> {
+        let is_kept: &dyn Fn(&str) -> bool = &is_kept;
         let anatomy = self.layout.anatomy();
         let mut bones: HashMap<usize, bool> = HashMap::new();
         if let Some(anatomy) = anatomy {
@@ -654,6 +655,11 @@ impl Field {
         }
         let mut field = Self::new(kept.iter().map(|i| self.parts[*i].clone()).collect());
         field.folds = kept.iter().map(|i| self.folds[*i]).collect();
+        let rest = self.one_skin.as_ref();
+        let rest = rest.and_then(|skin| skin.rest().only(is_kept));
+        field.one_skin = rest
+            .and_then(|rest| OneSkin::new(rest, &field.parts))
+            .map(Arc::new);
         if let Some(anatomy) = anatomy {
             field.layout = Layout::new(
                 Anatomy {
@@ -662,6 +668,7 @@ impl Field {
                     fused: anatomy.fused.clone(),
                 },
                 &field.parts,
+                field.one_skin.is_none(),
             );
         }
         let webs = self.webs.iter().filter_map(|web| {
@@ -677,7 +684,7 @@ impl Field {
         field.webs = webs.collect();
         let creases = self.creases.iter();
         field.creases = creases
-            .filter(|crease| crease.is_on(&is_kept))
+            .filter(|crease| crease.is_on(is_kept))
             .cloned()
             .collect();
         let heads = self.heads.iter().filter(|head| is_kept(&head.home));

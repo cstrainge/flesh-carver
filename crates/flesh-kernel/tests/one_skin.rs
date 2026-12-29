@@ -102,3 +102,20 @@ fn the_skin_has_no_tears() {
         assert!(steepest.0 < 3.0, "{angles:?}: {steepest:?}");
     }
 }
+
+#[test]
+fn what_is_left_of_it_still_bends_as_one_piece() {
+    let (body, joints) = limb();
+    let field = bent(&body, joints, [1.2, 0.0]);
+    let names: Vec<_> = field.parts().iter().map(|part| part.name.clone()).collect();
+    let far_end = names.last().unwrap();
+    let left = field.only(|name| name != far_end).unwrap();
+    assert!(left.one_skin().is_some());
+    // Around the knee, which is nowhere near what is gone.
+    for i in 0..60 {
+        let turn = Quat::from_rotation_y(i as f32) * Quat::from_rotation_x(0.7 * i as f32);
+        let p = Vec3::Y * 0.3 + turn * Vec3::X * (0.02 + 0.0015 * i as f32);
+        let [whole, less] = [&field, &left].map(|field| field.distance(p).value);
+        assert!((whole - less).abs() < 1e-4, "{whole} is now {less} at {p}");
+    }
+}
