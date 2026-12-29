@@ -59,6 +59,9 @@ const NAME_NEEDED: &str = "It needs a name of its own that starts with a letter.
 
 const TURNING_STAYS: &str = "Something else in the creature's file sets how this turns.";
 
+/// How many steps a drag may take to get to where the hand is.
+const SETTLING: u32 = 2;
+
 /// How many commands the search remembers.
 const RECENT: usize = 6;
 /// How long a message stays.
@@ -181,6 +184,7 @@ pub fn start_in(
         cursor: Point::default(),
         pen: None,
         grabbed_at: Point::default(),
+        rested: None,
         pressed_at: Point::default(),
         trail: Vec::new(),
         heading: None,
@@ -447,6 +451,8 @@ pub struct App {
     pen: Option<Pen>,
     /// Where the cursor was when it last took hold of a joint.
     grabbed_at: Point,
+    /// How the hand was at the last step of a drag, and for how many it has been like that.
+    rested: Option<(Point, Modifiers, OrbitCamera, u32)>,
     /// Where the button went down.
     pressed_at: Point,
     /// Where the pointer went with a brush in hand and the brush did not go yet, from where
@@ -578,7 +584,9 @@ impl App {
         self.check_unsaved();
         self.watch();
         self.reload();
+        let rests = self.drag.is_some() && self.rests();
         match self.drag {
+            Some(_) if rests => {}
             Some((_, Drag::Joint)) => self.pull(),
             Some((_, Drag::Muscle)) => self.pull_muscle(),
             Some((_, Drag::Strap)) => self.pull_strap(),
@@ -3710,6 +3718,18 @@ impl App {
         }
     }
 
+    /// Whether a drag has already brought everything to where the hand still is. Otherwise a
+    /// hand that holds still would have the whole creature worked out again for every image.
+    fn rests(&mut self) -> bool {
+        let hand = (self.cursor, self.modifiers, self.camera);
+        let steps = match self.rested {
+            Some((at, held, from, steps)) if (at, held, from) == hand => steps + 1,
+            _ => 0,
+        };
+        self.rested = Some((hand.0, hand.1, hand.2, steps));
+        steps >= SETTLING
+    }
+
     /// Brings the joint in hand to the cursor.
     fn pull(&mut self) {
         if self.is_still() {
@@ -3977,6 +3997,7 @@ impl App {
     }
 
     pub fn button(&mut self, button: MouseButton, is_down: bool) {
+        self.rested = None;
         self.follow_trail();
         if let Some(aim) = &self.aim {
             if is_down && !aim.is_held {
@@ -4806,6 +4827,8 @@ pub mod tests {
     #[test]
     fn a_pull_that_lasts_does_not_fall_behind() {
         let mut app = table();
+        // In a pose loose flesh goes on to swing.
+        app.act(Action::Pick(Tool::Stretch));
         let from = joint(&app, 1);
         app.moved(from);
         app.go_on_to(Instant::now());
@@ -4820,14 +4843,17 @@ pub mod tests {
             }
         }
         assert!((10..=16).contains(&steps), "{steps} steps");
-        app.go_on_to(Instant::now());
-        app.changed();
+        for _ in 0..2 {
+            app.go_on_to(Instant::now());
+            app.changed();
+        }
+        app.studio.finish_hide();
         let there = app.studio.handles()[1].position;
         for _ in 0..3 {
             app.go_on_to(Instant::now());
-            assert!(app.changed().is_none(), "it moves on without the hand");
+            assert!(app.changed().is_none(), "it goes on without the hand");
+            assert_eq!(app.studio.handles()[1].position, there, "without the hand");
         }
-        assert_eq!(app.studio.handles()[1].position, there);
         app.button(MouseButton::Left, false);
     }
 
