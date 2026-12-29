@@ -47,7 +47,7 @@ function Page($name, $keys, $wait = 2) {
 
 function Msi($arguments, $log) {
     $ended = Start-Process msiexec "$arguments /l*v `"target/logs/$log.txt`"" -Wait -PassThru
-    Assert "$log ended with 0, not $($ended.ExitCode)" ($ended.ExitCode -eq 0)
+    Assert "$log went well, code $($ended.ExitCode)" ($ended.ExitCode -eq 0)
 }
 
 function Listed {
@@ -135,3 +135,5 @@ Assert 'Windows no longer lists it' (@(Listed).Count -eq 0)
 Assert 'creatures are no longer its files' (-not (Test-Path HKCU:\Software\Classes\FleshCarver.Creature))
 Assert 'creatures stay' ((Get-FileHash $mine).Hash -eq (Get-FileHash $creature).Hash)
 Assert 'the path is as before' ([Environment]::GetEnvironmentVariable('Path', 'User') -notlike '*Flesh Carver*')
+# Otherwise it ends the way the last program did, and that check was meant to fail.
+exit 0
