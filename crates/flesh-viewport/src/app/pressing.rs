@@ -922,7 +922,13 @@ impl App {
     fn part_to_add(&self) -> Option<Part> {
         let (at, reach) = self.touch().filter(|_| self.tool == Tool::Select)?;
         let part = self.studio.part_at(&self.camera, at, Some(reach));
-        part.or_else(|| self.studio.whole_limb_at(&self.camera, at))
+        let part = part.or_else(|| self.studio.whole_limb_at(&self.camera, at));
+        // The body itself can't go as a whole, so there it is the joint that a click picks.
+        part.or_else(|| {
+            let ray = self.ray(self.cursor);
+            let handle = self.studio.handle_under(self.camera.eye(), ray, false)?;
+            Some(Part::Joint(self.studio.handle_name(handle).into()))
+        })
     }
 
     /// Whether a press with Shift adds to what is selected instead of sliding the view.

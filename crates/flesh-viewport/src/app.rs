@@ -1666,6 +1666,30 @@ pub mod tests {
     }
 
     #[test]
+    fn shift_adds_a_joint_of_the_body_by_its_flesh() {
+        let mut app = palm();
+        pick_index(&mut app);
+        let bone = &app.studio.flesh().part("arm.1").unwrap().posed;
+        let (start, end) = (bone.start(), bone.end());
+        app.camera.target = start;
+        app.camera.distance = 2.0;
+        let on = spot(&app, start.lerp(end, 0.4));
+        app.moved(on);
+        assert!(app.joint_under_cursor().is_none());
+        app.set_modifiers(Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        });
+        drag(&mut app, on, on);
+        let parts = app.studio.group().to_vec();
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!(matches!(&parts[1], Part::Joint(name) if name.starts_with("arm.")));
+        // Once more takes it out again.
+        drag(&mut app, on, on);
+        assert!(app.is_whole && app.limb_in_hand().is_some());
+    }
+
+    #[test]
     fn delete_takes_what_is_picked_and_not_what_is_under_the_pointer() {
         let mut app = padded_thumb();
         let name = app.studio.muscles()[0].clone();
