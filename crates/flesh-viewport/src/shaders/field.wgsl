@@ -181,7 +181,7 @@ var<private> drift_asked: vec3f = vec3f(1e9);
 var<private> drift_found: vec3f;
 
 fn has_press() -> bool {
-    return false;
+    return textureDimensions(press).y > 1u;
 }
 
 fn has_wobble() -> bool {
