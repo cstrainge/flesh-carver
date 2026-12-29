@@ -276,6 +276,7 @@ impl HeadMap {
         // Both halves of a head are alike, so its middle cannot go to the side. What is near
         // it, such as a nose, must not be drawn apart either.
         const FROM_MIDDLE: f32 = 0.5;
+        const LESS_THAN_MIDDLE: f32 = 0.6;
         let girth = std::f32::consts::PI * own;
         let turned = girth * slide[1];
         let side = size.hypot(FLOW[1] * turned) / girth;
@@ -284,10 +285,17 @@ impl HeadMap {
         let place = [0, 1].map(|k| (from[k] + slide[k]).clamp(0.0, 1.0));
         let turned = std::f32::consts::PI * own * (place[1] - from[1]);
         let slid = turned.hypot(place[0] - from[0]);
+        let reach = size;
         let size = size.hypot(FLOW[0] * own * (by - 1.0)).hypot(FLOW[1] * slid);
         // As wide across as along, but never all the way around.
         let girth = std::f32::consts::PI * self.radius(place[0], place[1]);
-        let wide = [size, (size / girth).min(0.35)];
+        let around = (size / girth).min(0.35);
+        // However far it goes, a pull that starts beside the middle leaves that alone, such as
+        // the nose beside a cheek. With a reach that covers the middle, it comes along.
+        let from_middle = place[1].min(1.0 - place[1]);
+        let beside = (2.0 * from_middle * girth / reach - 1.0).clamp(0.0, 1.0);
+        let around = around + (around.min(LESS_THAN_MIDDLE * from_middle) - around) * beside;
+        let wide = [size, around];
         let cells = [rows - 1, self.spokes - 1].map(|count| LEAST_CELLS / count as f32);
         let wide = [0, 1].map(|k| wide[k].max(cells[k]));
         let mut flow = Flow {

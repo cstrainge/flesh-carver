@@ -85,6 +85,8 @@ pub(crate) struct Pinch {
     /// Which way a pull makes the head bigger there, as seen from the camera. It is as long
     /// as a unit of that looks.
     seen: Vec3,
+    /// Whether the skin there faces the camera.
+    faces: bool,
     /// The head on this side, as it was.
     head: Head,
     /// How far around the pull reaches, relative to the length of the head.
@@ -550,6 +552,7 @@ impl Studio {
         Some(Pinch {
             hit,
             facing,
+            faces: end.is_none() && seen.length() < FACING,
             // Skin that faces the camera comes closer with a pull up.
             seen: if seen.length() < FACING { up } else { seen },
             head: own.clone(),
@@ -597,7 +600,12 @@ impl Studio {
             Some(_) if shorter.is_some() => shorter.map(|(head, _)| head),
             Some(end) => pinch.head.stretched(end, by / pinch.length),
             None => {
-                let slide = pinch.slide(pull - by * pinch.seen);
+                // The skin goes where the hand goes. Only skin that faces the camera comes
+                // closer with a pull up, because nothing else could bring it out.
+                let (by, slide) = match pinch.faces {
+                    true => (by, pinch.slide(pull - by * pinch.seen)),
+                    false => (pull.dot(pinch.spot.out), pinch.slide(pull)),
+                };
                 let by = (1.0 + by / away) * pinch.covered;
                 let place = [along, around];
                 let (head, slid) = pinch.head.flowed(place, by, slide, pinch.size);

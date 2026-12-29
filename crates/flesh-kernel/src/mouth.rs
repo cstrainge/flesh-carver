@@ -617,8 +617,24 @@ impl Mouth {
             Some(place(low))
         };
         let corner = self.corner - self.hinge.x;
-        let front = corner + self.length(&skin);
-        let places = (0..=PLACES).map(|i| corner + (front - corner) * i as f32 / PLACES as f32);
+        // On a flat face the lips go almost straight across at the front, so most of them are in
+        // the last bit of the way there.
+        let is_inside = |along: f32| {
+            let at = self.hinge + ahead * along + ahead.perp() * self.bend(along);
+            skin(Vec3::new(0.0, at.y, at.x)) < 0.0
+        };
+        let mut front = corner + self.length(&skin);
+        let mut step = 0.1;
+        while step > 1e-4 {
+            if is_inside(front + step) {
+                front += step;
+            }
+            step *= 0.5;
+        }
+        let places = (0..=PLACES).map(|i| {
+            let left = 1.0 - i as f32 / PLACES as f32;
+            front - (front - corner) * left * left
+        });
         let was: Vec<Vec3> = places.filter_map(on_skin).collect();
         let now: Vec<Vec3> = was.iter().map(|q| to(*q)).collect();
         let moved = was.iter().zip(&now).map(|(a, b)| a.distance(*b));
@@ -634,6 +650,12 @@ impl Mouth {
         // to bend past the head's own length.
         followed.corner = (lips[0].x + self.hinge.x).min(self.corner.max(FORWARD));
         followed = followed.limited();
+        // Cheeks that were pulled ahead of the front would bend the lips there twice.
+        let front = lips[lips.len() - 1];
+        lips.retain(|at| at.x <= front.x);
+        if lips.len() < 2 {
+            return *self;
+        }
         lips.sort_by(|a, b| a.x.total_cmp(&b.x));
         let last = lips[lips.len() - 1].y;
         // Past the head's own length the lips cannot bend.
@@ -1103,7 +1125,11 @@ impl Mouth {
                 let wide = |lip: Vec3, inset: f32| wide_at(along, lip, inset);
                 // Where the upper lip is pinched, the lower teeth stand outside instead.
                 let [upper, lower] = [LIP, -LIP].map(|off| wide(off * up, 0.0).unwrap_or(0.0));
-                let pinch = ((lower - upper) / PINCH).clamp(0.0, 1.0);
+                // At the front of a flat face the skin goes almost straight across, and much
+                // further to the side is hardly any further out.
+                let at = |side: f32| skin(place(along, upper + side) + LIP * up);
+                let slope = ((at(2e-3) - at(-2e-3)) / 4e-3).clamp(0.0, 1.0);
+                let pinch = (slope * (lower - upper) / PINCH).clamp(0.0, 1.0);
                 let mut bite = OVERBITE[jaw];
                 if !is_lower {
                     // Without a gap between the lips they hang in front of the lower one.
