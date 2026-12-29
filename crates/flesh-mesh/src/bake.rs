@@ -788,16 +788,17 @@ impl Ground<'_> {
         smoothstep(0.25, 0.75, fbm(q.to_array(), 5, 1, perlin))
     }
 
-    /// What shows at a point if something was cut there: the layer that the cut is in.
-    fn opened(&self, p: Vec3, plate: Option<usize>, old: Coated) -> Coated {
+    /// What shows at a point if something was cut there: the layer that the cut is in. Also how
+    /// much of it is open, from 0 to 1.
+    fn opened(&self, p: Vec3, plate: Option<usize>, old: Coated) -> (Coated, f32) {
         let depth = self.cuts.as_ref().map_or(0.0, |cuts| cuts.depth(p, plate));
         let Some((&(first, _), &(_, last))) = self.inside.first().zip(self.inside.last()) else {
-            return old;
+            return (old, 0.0);
         };
         // The rim, where the surface ends.
         let rim = (0.25 * first).min(0.002 * self.size);
         if depth <= 0.2 * rim {
-            return old;
+            return (old, 0.0);
         }
         // No layer is as thick everywhere.
         let q = p / (0.012 * self.size);
@@ -812,12 +813,13 @@ impl Ground<'_> {
         let there = smoothstep(0.2 * rim, rim, depth);
         let own = look.light() * (0.8 + 0.4 * self.patches(p));
         let part = |of: u8| 0.01 * f32::from(of);
-        Coated {
+        let look = Coated {
             color: old.color.lerp(own, there),
             rough: old.rough + (1.0 - part(look.shine) - old.rough) * there,
             metal: old.metal + (part(look.metal) - old.metal) * there,
             pores: old.pores + (part(look.pores) - old.pores) * there,
-        }
+        };
+        (look, there)
     }
 
     /// Puts all materials on what is at a point of the skin or of a plate, where `out` is the
@@ -831,7 +833,7 @@ impl Ground<'_> {
         relief: impl Fn(Vec3) -> f32,
         old: Coated,
     ) -> Coated {
-        let mut look = self.opened(p, plate, old);
+        let (mut look, open) = self.opened(p, plate, old);
         if self.needs_relief() {
             [site.folds, site.edges] = self.relief_at(p, out, relief);
         }
@@ -844,7 +846,9 @@ impl Ground<'_> {
             let mut there = coat.paint.at(p, plate);
             if !finish.places.is_nowhere() {
                 let wiped = coat.wiped.as_ref().map_or(0.0, |wiped| wiped.at(p, plate));
-                there = there.max(finish.places.at(&site) * (1.0 - wiped));
+                // A cut is newer than what has settled on the skin.
+                let settled = finish.places.at(&site) * (1.0 - wiped) * (1.0 - open);
+                there = there.max(settled);
             }
             there *= coat.strength;
             if there > 0.0 {
