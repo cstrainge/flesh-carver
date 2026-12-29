@@ -5,7 +5,7 @@
 //! there is.
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Floor, Pupil};
+use flesh_kernel::{Brush, Finish, Floor, Pupil};
 
 use crate::{
     Brushes, Deed, Dial, Feature, HideLook, HideZone, MaskBrush, MuscleKind, Pull, Stop, Studio,
@@ -788,12 +788,60 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         is_on: mask.exports,
         act: Action::ExportMask,
     });
+    if !is_solid {
+        finish(mask.finish, list);
+    }
     let clear = "Take all paint off this mask";
     let delete = "Undo brings it back";
     list.push(Setting::Buttons(vec![
         Press::new("Clear", clear, Action::ClearMask(picked)),
         Press::new("Delete mask", delete, Action::RemoveMask(picked)),
     ]));
+}
+
+/// What the creature looks like where a mask is painted.
+fn finish(finish: Option<Finish>, list: &mut Vec<Setting>) {
+    let none = "The mask is only for other programs";
+    let own = "Old scars, stains, wet spots: what you paint gets this color and shine when you \
+               export. The view does not show it yet";
+    let look = finish.unwrap_or(Finish::SCAR);
+    list.push(Setting::Choice {
+        label: "Skin there",
+        options: vec![
+            Press::new("Unchanged", none, Action::MaskFinish(None)).picked(finish.is_none()),
+            Press::new("Own look", own, Action::MaskFinish(Some(look))).picked(finish.is_some()),
+        ],
+    });
+    if finish.is_none() {
+        return;
+    }
+    list.push(Setting::Colors {
+        colors: vec![("Color", look.light().to_array())],
+        act: |colors| Action::MaskColor(colors[0]),
+    });
+    let share = |v: f32| (100.0 * v).round() as u8;
+    let shine = Slide::new(
+        "Shine",
+        f32::from(look.shine) / 100.0,
+        [0.0, 1.0],
+        move |v| {
+            let shine = share(v);
+            Action::MaskFinish(Some(Finish { shine, ..look }))
+        },
+    );
+    list.push(Setting::Slide(shine.more("Dull, or wet")));
+    let pores = Slide::new(
+        "Pores",
+        f32::from(look.pores) / 100.0,
+        [0.0, 1.0],
+        move |v| {
+            let pores = share(v);
+            Action::MaskFinish(Some(Finish { pores, ..look }))
+        },
+    );
+    list.push(Setting::Slide(
+        pores.more("How much is left of them. Scars have none"),
+    ));
 }
 
 fn fan(desk: &Desk<'_>, list: &mut Vec<Setting>) {

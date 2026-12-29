@@ -4,7 +4,8 @@ use std::ops::Range;
 
 use bevy_mikktspace::{Geometry, TangentSpace, generate_tangents};
 use flesh_kernel::{
-    Detail, Field, Mask, Mouth, PosedEye, Pupil, Scar, ScarRelief, TaperedCapsule, Vec3,
+    Detail, Field, Finish, Mask, Mouth, PosedEye, PosedMask, Pupil, Scar, ScarRelief,
+    TaperedCapsule, Vec3,
     noise::{cellular, fbm, perlin},
 };
 use glam::Vec2;
@@ -67,7 +68,6 @@ struct Look {
 const FLESH: Vec3 = Vec3::new(0.0685, 0.0075, 0.0110);
 const MEAT: Vec3 = Vec3::new(0.16, 0.013, 0.014);
 const TAUT: Vec3 = Vec3::new(0.21, 0.085, 0.062);
-const SCAR: Vec3 = Vec3::new(0.19, 0.045, 0.040);
 const WOUND: Vec3 = Vec3::new(0.10, 0.002, 0.004);
 const RAW: Vec3 = Vec3::new(0.27, 0.012, 0.012);
 const PLATE: Vec3 = Vec3::new(0.27, 0.21, 0.135);
@@ -105,6 +105,7 @@ pub fn bake<'a, E>(
     model: &Model,
     scars: impl IntoIterator<Item = &'a Scar>,
     masks: &[Mask],
+    coats: &Coats,
     side: usize,
     mut done: impl FnMut(Texture) -> Result<(), E>,
 ) -> Result<(), E> {
@@ -112,8 +113,15 @@ pub fn bake<'a, E>(
     // What was sculpted is in the clay already.
     let scars = scars.into_iter().filter(|scar| scar.brush().is_none());
     let strands: Vec<_> = scars.map(|scar| scar.strand(field)).collect();
+    let on = |mask: &Mask| mask.on(field);
     let ground = Ground {
         field,
+        coats: coats
+            .painted
+            .iter()
+            .map(|(mask, finish)| (on(mask), *finish))
+            .collect(),
+        sculpted: coats.sculpted.each_ref().map(|mask| mask.as_ref().map(on)),
         relief: ScarRelief::new(&strands),
         size: field.bounding_sphere().1,
         muscles: {
@@ -202,6 +210,15 @@ pub fn bake<'a, E>(
     Ok(())
 }
 
+/// Paint that changes what the skin and the plates look like.
+#[derive(Clone, Debug, Default)]
+pub struct Coats {
+    /// The last one is on top.
+    pub painted: Vec<(Mask, Finish)>,
+    /// Scars that healed and cuts that are still open, see [`Mask::of_scars`].
+    pub sculpted: [Option<Mask>; 2],
+}
+
 /// How much light gets to a point and how thick the flesh is there, then how much red, green and
 /// blue light gets through from behind and how dense it is close below.
 type Light = [f32; 6];
@@ -210,6 +227,9 @@ type Light = [f32; 6];
 struct Ground<'a> {
     field: &'a Field,
     relief: ScarRelief,
+    coats: Vec<(PosedMask<'a>, Finish)>,
+    /// Sculpted scars that healed, and open cuts.
+    sculpted: [Option<PosedMask<'a>>; 2],
     size: f32,
     /// Every muscle, and how far around which point it still shows.
     muscles: Vec<(Vec3, f32, &'a TaperedCapsule)>,
@@ -691,6 +711,24 @@ impl Ground<'_> {
         PORED + (pore((p / apart).to_array()) - PORED) * clear
     }
 
+    /// Puts what the masks look like on a color and its roughness, and tells how much of the
+    /// pores that leaves.
+    fn coated(&self, p: Vec3, plate: Option<usize>, old: (Vec3, f32)) -> (Vec3, f32, f32) {
+        let (mut color, mut rough) = old;
+        let mut pores = 1.0;
+        for (mask, finish) in &self.coats {
+            let paint = mask.at(p, plate);
+            if paint > 0.0 {
+                // Nothing alive has the same color all over.
+                let own = finish.light() * (0.85 + 0.3 * self.patches(p));
+                color = color.lerp(own, paint);
+                rough += (1.0 - 0.01 * f32::from(finish.shine) - rough) * paint;
+                pores *= 1.0 - paint * (1.0 - 0.01 * f32::from(finish.pores));
+            }
+        }
+        (color, rough, pores)
+    }
+
     fn skin(&self, piece: &Patch, spot: &Spot) -> Look {
         let field = self.field;
         let (p, normal) = settled(spot, |p| self.surface(piece, p));
@@ -698,6 +736,10 @@ impl Ground<'_> {
         let [healed, open] = self.relief.marks(p);
         let healed = smoothstep(0.05, 1.0, healed);
         let cut = smoothstep(0.25, 0.75, open);
+        let paint = |mask: &Option<PosedMask>| mask.as_ref().map_or(0.0, |mask| mask.at(p, None));
+        let [tissue, gash] = self.sculpted.each_ref().map(paint);
+        let healed = healed.max(tissue);
+        let cut = cut.max(gash);
 
         let muscles = self.muscles.iter();
         let muscles = muscles.filter(|(center, reach, _)| p.distance(*center) < *reach);
@@ -729,18 +771,19 @@ impl Ground<'_> {
         let [open, thick, red, green, blue, below] = spot.light;
         let color = FLESH.lerp(MEAT, 0.8 * muscle).lerp(TAUT, 0.75 * bone);
         let color = worn.map_or(color, |worn| color.lerp(worn.color, worn.cover));
+        let rough = 0.52 - 0.08 * muscle - 0.1 * bone + 0.14 * (1.0 - open);
+        // Taut skin shines, and dry folds do not.
+        let rough = rough + 0.36 * (self.patches(p) - 0.5);
+        let (color, rough, left) = self.coated(p, None, (color, rough));
         let color = color.lerp(HOLLOW, field.in_hollow(p));
         let color = color.lerp(RAW, raw).lerp(gum, inside);
-        let color = color.lerp(SCAR, healed).lerp(WOUND, cut) * (1.0 - 0.4 * cut);
+        let color = color.lerp(Finish::SCAR.light(), healed).lerp(WOUND, cut) * (1.0 - 0.4 * cut);
         let wet = inside.max(raw).max(cut);
-        // Taut skin shines, and dry folds do not.
-        let rough = 0.52 - 0.08 * muscle - 0.1 * bone + 0.14 * (1.0 - open);
         // Scales and the like have neither pores nor blood.
         let bare = worn.map_or(1.0, |worn| 1.0 - worn.cover);
-        let pores = 0.16 * bare * self.pores(p, spot.pixel);
-        let rough = rough + 0.36 * (self.patches(p) - 0.5) + pores;
+        let rough = rough + 0.16 * bare * left * self.pores(p, spot.pixel);
         // Scars have neither pores nor oil.
-        let rough = rough + (0.36 - rough) * healed;
+        let rough = rough + (1.0 - 0.01 * f32::from(Finish::SCAR.shine) - rough) * healed;
         let limb = piece.shape.mesh.quads[spot.quad].map(|i| {
             let shares = &piece.shape.weights[i as usize];
             shares.first().map_or(0, |(joint, _)| *joint)
@@ -779,6 +822,7 @@ impl Ground<'_> {
         };
         let color = bare.lerp(STAIN, 0.85 * stain);
         let rough = rough + 0.2 * (self.patches(p) - 0.5);
+        let (color, rough, _) = self.coated(p, Some(plate), (color, rough));
         Look {
             color: shades(color),
             normal: turned(spot, normal),
