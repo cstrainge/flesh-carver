@@ -41,7 +41,8 @@ pub struct Entry {
 
 /// All of them, tab by tab.
 pub fn entries(desk: &Desk<'_>) -> Vec<Entry> {
-    let tools = Tab::ALL.into_iter().flat_map(Tab::tools);
+    let tools = Tab::ALL.into_iter();
+    let tools = tools.flat_map(|tab| desk.tools().filter(move |tool| tool.tab() == tab));
     tools
         .flat_map(|tool| match tool {
             Tool::Sculpt => brushes(desk),
@@ -59,7 +60,7 @@ fn plain(tool: Tool, desk: &Desk<'_>) -> Entry {
     Entry {
         name: card.label.to_owned(),
         hint: card.hint.to_owned(),
-        key: Some(tool.key()),
+        key: tool.key(),
         tab: tool.tab(),
         tool,
         is_on: desk.tool == tool,
@@ -83,7 +84,7 @@ fn brushes(desk: &Desk<'_>) -> Vec<Entry> {
         name: brush.label,
         hint: brush.more,
         // The key takes the brush that was in hand last.
-        key: brush.is_on.then(|| Tool::Sculpt.key()),
+        key: Tool::Sculpt.key().filter(|_| brush.is_on),
         tab: Tool::Sculpt.tab(),
         tool: Tool::Sculpt,
         is_on: is_sculpting && brush.is_on,

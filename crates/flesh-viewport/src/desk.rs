@@ -104,6 +104,14 @@ pub struct Handles {
 pub const WHICH: &str = "Its file was changed outside the app, and you have changes here that \
                          are not saved. If you take the file's, Undo brings yours back.";
 
+impl Desk<'_> {
+    /// All tools, those of plugins after the ones in the program.
+    pub fn tools(&self) -> impl Iterator<Item = Tool> + use<'_> {
+        let outside = self.plugged.iter().filter_map(|one| one.tool);
+        Tool::ALL.into_iter().chain(outside.map(Tool::Plug))
+    }
+}
+
 /// What the panels show.
 pub struct Desk<'a> {
     /// The commands and tools of plugins.

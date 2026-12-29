@@ -1,4 +1,4 @@
-//! An experiment: what a plugin can do to the creature, and what the app has to know about
+//! What a plugin can do to the creature, and what the app has to know about
 //! plugins. How they run is not in here, see [`Plugs`].
 
 use std::time::Duration;
@@ -8,7 +8,7 @@ use flesh_kernel::Vec3;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::Studio;
+use crate::{Studio, tools::PlugTool};
 
 /// Whatever runs plugins.
 pub trait Plugs {
@@ -38,7 +38,8 @@ pub struct Plugged {
     pub words: String,
     /// The plugin and where it comes from.
     pub from: String,
-    pub is_tool: bool,
+    /// `None` for a command.
+    pub tool: Option<PlugTool>,
     pub dials: Vec<PlugDial>,
 }
 

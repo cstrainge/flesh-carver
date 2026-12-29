@@ -390,9 +390,7 @@ impl App {
                     .sac_press(&self.camera, ray)
                     .then_some(Drag::Sac)
             }
-            Tool::Fat if self.plug_in_hand().is_some() => {
-                (self.is_on_skin() && self.press_plug()).then_some(Drag::Plug)
-            }
+            Tool::Plug(_) => (self.is_on_skin() && self.press_plug()).then_some(Drag::Plug),
             Tool::Fat => self
                 .studio
                 .press_fat(&self.camera, ray)

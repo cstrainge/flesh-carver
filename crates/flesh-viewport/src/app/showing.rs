@@ -337,7 +337,7 @@ impl App {
             plugged: &self.plugins.list,
             open_plug: (self.plugins.list.iter())
                 .find(|p| self.plugins.open.as_ref() == Some(&p.id))
-                .filter(|p| !p.is_tool || self.tool == Tool::Fat),
+                .filter(|p| p.tool.is_none()),
             is_plugin_at_work: self.is_plugin_at_work(),
             camera: self.camera,
             turns: self.turn.and_then(|turn| turn.axis),

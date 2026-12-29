@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     time::{Duration, Instant},
 };
 
@@ -181,7 +181,7 @@ impl Plugin {
                 return Step::Failed("it is not running".into());
             };
             let left = until.saturating_duration_since(Instant::now());
-            let said = match running.ears.recv_timeout(left) {
+            let said = match hear(&running.ears, left) {
                 Ok(said) => said,
                 Err(RecvTimeoutError::Timeout) => return Step::Working,
                 Err(RecvTimeoutError::Disconnected) => {
@@ -216,5 +216,26 @@ impl Plugin {
     /// Ends it at once, whatever it is doing. It starts again when it is needed.
     pub fn stop(&mut self) {
         self.running = None;
+    }
+}
+
+/// Waits for the next word, for at most this long.
+///
+/// Windows wakes whoever sleeps only every 15 ms or so, which is as long as an image takes.
+/// So a short wait there stays awake.
+fn hear(ears: &Receiver<String>, most: Duration) -> Result<String, RecvTimeoutError> {
+    if !cfg!(windows) || most > Duration::from_millis(20) {
+        return ears.recv_timeout(most);
+    }
+    let until = Instant::now() + most;
+    loop {
+        match ears.try_recv() {
+            Ok(said) => return Ok(said),
+            Err(TryRecvError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
+            Err(TryRecvError::Empty) if Instant::now() >= until => {
+                return Err(RecvTimeoutError::Timeout);
+            }
+            Err(TryRecvError::Empty) => std::thread::yield_now(),
+        }
     }
 }

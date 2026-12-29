@@ -49,6 +49,32 @@ pub struct Offer {
     pub menu: Option<String>,
     #[serde(default)]
     pub inputs: Vec<Input>,
+    /// Only for a tool.
+    #[serde(default)]
+    pub look: Option<Look>,
+}
+
+/// How a tool looks, and where it belongs. The window knows the names of the tabs, the marks
+/// and the layers.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Look {
+    pub tab: String,
+    #[serde(default)]
+    pub key: Option<char>,
+    /// The file with its help card.
+    pub help: String,
+    /// Lines on a square of 24 by 24, with y down.
+    #[serde(default)]
+    pub lines: Vec<Vec<[f32; 2]>>,
+    #[serde(default)]
+    pub dots: Vec<[f32; 2]>,
+    /// The marks on the joints while it is in hand.
+    #[serde(default)]
+    pub markers: Option<String>,
+    /// The deepest layer that it works on.
+    #[serde(default)]
+    pub depth: Option<String>,
 }
 
 /// Something to set before it runs: a line in the panel, and an option on the command line.

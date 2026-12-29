@@ -22,7 +22,8 @@ impl App {
             | Tool::Mask
             | Tool::Hair
             | Tool::Fuse
-            | Tool::Duplicate => None,
+            | Tool::Duplicate
+            | Tool::Plug(_) => None,
         }
     }
 
@@ -325,7 +326,8 @@ impl App {
             | Tool::Hair
             | Tool::Plate
             | Tool::Fuse
-            | Tool::Duplicate => None,
+            | Tool::Duplicate
+            | Tool::Plug(_) => None,
             // New limbs come out of the flesh itself, and muscles go on it.
             Tool::Grow | Tool::Muscle => self.marker_under_cursor(),
             // What is solid has no flesh to pull at, so any place on it will do.

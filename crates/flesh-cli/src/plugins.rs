@@ -1,4 +1,4 @@
-//! An experiment: plugins for the window and the command line.
+//! Plugins for the window and the command line.
 
 use std::{
     collections::HashMap,
@@ -11,7 +11,7 @@ use std::{
 use flesh_kernel::Vec3;
 use flesh_plugins::{Kind, Manifest, Offer, Plugin, Step, Way};
 use flesh_viewport::{
-    OrbitCamera, Studio,
+    Anatomy, Icon, Markers, OrbitCamera, Outside, PlugTool, Studio,
     plugged::{PlugDial, Plugged, Plugs},
 };
 use serde_json::{Value, json};
@@ -21,6 +21,7 @@ use crate::{creature, creature::Changes, export};
 /// All plugins in a folder.
 pub struct Shelf {
     plugins: Vec<Plugin>,
+    list: Vec<Plugged>,
     /// How far the one at work says it is.
     progress: HashMap<String, String>,
     /// The files and folders that the person picked, by the name of the input.
@@ -30,33 +31,41 @@ pub struct Shelf {
 }
 
 impl Shelf {
-    pub fn open(folder: &Path, way: Way) -> Self {
-        let all = fs::read_dir(folder).into_iter().flatten().flatten();
-        let mut folders: Vec<_> = all.map(|entry| entry.path()).collect();
-        folders.sort();
-        let folders = folders
-            .into_iter()
-            .filter(|f| f.join("plugin.json").exists());
-        let open = |folder: PathBuf| match Plugin::open(&folder, None, way) {
-            Ok(plugin) => Some(plugin),
-            Err(error) => {
-                eprintln!("{error}");
-                None
+    /// Where a plugin is in more than one of the folders, the first counts.
+    pub fn open(folders: &[PathBuf], way: Way) -> Self {
+        let (mut plugins, mut list) = (Vec::<Plugin>::new(), Vec::new());
+        for folder in folders {
+            let all = fs::read_dir(folder).into_iter().flatten().flatten();
+            let mut own: Vec<_> = all.map(|entry| entry.path()).collect();
+            own.retain(|one| one.join("plugin.json").exists());
+            own.sort();
+            for one in own {
+                let opened = Plugin::open(&one, None, way);
+                let opened = opened.and_then(|it| Ok((plugged(&one, &it.manifest)?, it)));
+                match opened {
+                    Ok((_, plugin))
+                        if plugins.iter().any(|p| p.manifest.id == plugin.manifest.id) => {}
+                    Ok((offers, plugin)) => {
+                        list.extend(offers);
+                        plugins.push(plugin);
+                    }
+                    Err(error) => eprintln!("{error}"),
+                }
             }
-        };
+        }
         Self {
-            plugins: folders.filter_map(open).collect(),
+            plugins,
+            list,
             progress: HashMap::new(),
             picked: HashMap::new(),
             creature: PathBuf::new(),
         }
     }
 
-    /// The one that comes with the program, which for now is a folder in the source.
+    /// Those that come with the program, in the folder `extensions` beside it. On a Mac that is
+    /// in the resources of the app.
     pub fn standard(way: Way) -> Self {
-        let own = concat!(env!("CARGO_MANIFEST_DIR"), "/../../extensions");
-        let folder = std::env::var_os("FLESH_EXTENSIONS").map_or(own.into(), PathBuf::from);
-        Self::open(&folder, way)
+        Self::open(&flesh_creature::pieces::folders_of("extensions", None), way)
     }
 
     fn find(&mut self, id: &str) -> Option<&mut Plugin> {
@@ -109,26 +118,7 @@ fn outside(
 
 impl Plugs for Shelf {
     fn list(&self) -> Vec<Plugged> {
-        let list = |plugin: &Plugin| {
-            let manifest = &plugin.manifest;
-            let from = format!(
-                "{} {}, Standard extensions",
-                manifest.name, manifest.version
-            );
-            let plugged = |offer: &Offer, is_tool| Plugged {
-                id: format!("{}.{}", manifest.id, offer.id),
-                label: offer.label.clone(),
-                more: offer.more.clone(),
-                words: offer.tags.join(" "),
-                from: from.clone(),
-                is_tool,
-                dials: offer.inputs.iter().filter_map(dial).collect(),
-            };
-            let commands = manifest.commands.iter().map(|offer| plugged(offer, false));
-            let tools = manifest.tools.iter().map(|offer| plugged(offer, true));
-            commands.chain(tools).collect::<Vec<_>>()
-        };
-        self.plugins.iter().flat_map(list).collect()
+        self.list.clone()
     }
 
     fn tell(&mut self, id: &str, what: &Value) -> Result<(), String> {
@@ -182,6 +172,57 @@ impl Plugs for Shelf {
     }
 }
 
+/// What the app gets to know about a plugin.
+fn plugged(folder: &Path, manifest: &Manifest) -> Result<Vec<Plugged>, String> {
+    let from = format!(
+        "{} {}, Standard extensions",
+        manifest.name, manifest.version
+    );
+    let one = |offer: &Offer, tool| Plugged {
+        id: format!("{}.{}", manifest.id, offer.id),
+        label: offer.label.clone(),
+        more: offer.more.clone(),
+        words: offer.tags.join(" "),
+        from: from.clone(),
+        tool,
+        dials: offer.inputs.iter().filter_map(dial).collect(),
+    };
+    let commands = manifest.commands.iter().map(|offer| Ok(one(offer, None)));
+    let tools = manifest.tools.iter().map(|offer| {
+        let id = format!("{}.{}", manifest.id, offer.id);
+        let about = tool(folder, id, offer).map_err(|why| format!("{}: {why}", manifest.id))?;
+        Ok(one(offer, Some(about)))
+    });
+    commands.chain(tools).collect()
+}
+
+fn tool(folder: &Path, id: String, offer: &Offer) -> Result<PlugTool, String> {
+    let look = offer.look.as_ref();
+    let look = look.ok_or(format!("the tool {} has no \"look\"", offer.id))?;
+    fn named<T: serde::de::DeserializeOwned>(name: &str) -> Result<T, String> {
+        serde_json::from_value(Value::from(name)).map_err(|error| error.to_string())
+    }
+    if look.help.contains("..") || Path::new(&look.help).is_absolute() {
+        return Err(format!("{} is not in its folder", look.help));
+    }
+    let help = fs::read_to_string(folder.join(&look.help));
+    let lines = look.lines.iter().map(|line| &*line.clone().leak());
+    Ok(PlugTool::new(Outside {
+        id,
+        label: offer.label.clone(),
+        hint: offer.more.clone(),
+        help: help.map_err(|error| format!("{}: {error}", look.help))?,
+        icon: Icon {
+            lines: lines.collect::<Vec<_>>().leak(),
+            dots: look.dots.clone().leak(),
+        },
+        tab: named(&look.tab)?,
+        key: look.key.map(|key| key.to_ascii_uppercase()),
+        markers: look.markers.as_deref().map_or(Ok(Markers::None), named)?,
+        depth: look.depth.as_deref().map_or(Ok(Anatomy::Skin), named)?,
+    }))
+}
+
 fn dial(input: &flesh_plugins::Input) -> Option<PlugDial> {
     let (range, value, is_switch) = match input.kind {
         Kind::Number { range, value } => (range.map(|n| n as f32), value as f32, false),
@@ -214,12 +255,12 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
     let mut args = args.into_iter();
     let Some(id) = args.next().filter(|id| !id.starts_with('-')) else {
         println!("Usage: flesh-carver run PLUGIN.COMMAND CREATURE.flesh [options]\n");
-        for plugged in shelf.list().iter().filter(|plugged| !plugged.is_tool) {
+        for plugged in shelf.list().iter().filter(|plugged| plugged.tool.is_none()) {
             println!("  {:<18} {}. {}", plugged.id, plugged.more, plugged.from);
         }
         return Ok(ExitCode::SUCCESS);
     };
-    let is_tool = |plugged: &Plugged| plugged.is_tool && plugged.id == id;
+    let is_tool = |plugged: &Plugged| plugged.tool.is_some() && plugged.id == id;
     if shelf.list().iter().any(is_tool) {
         return Err(format!(
             "{id} is a tool for the hand, so it only works in the window"

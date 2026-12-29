@@ -22,11 +22,12 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal
       - run: cargo +1.100.1 test --release --locked -p flesh-plugins -- --nocapture
-      - run: cargo +1.100.1 build --release --locked -p flesh-carver
+      - if: always()
+        run: cargo +1.100.1 build --release --locked -p flesh-carver
       - run: ls -l target/release/flesh-carver*
       - run: target/release/flesh-carver run spikes.grow samples/arm.flesh --count 5 --out spiky.flesh
       - run: target/release/flesh-carver time-plugins samples/arm.flesh
-      - if: runner.os == 'macOS'
+      - if: always() && runner.os == 'macOS'
         run: |
           ./mac-app.sh || true
           codesign -d --entitlements - "target/Flesh Carver.app"

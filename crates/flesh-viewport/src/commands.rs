@@ -154,8 +154,8 @@ impl Command {
         Self { words, ..self }
     }
 
-    fn keys<const N: usize>(self, keys: [Keys; N]) -> Self {
-        let keys = keys.into();
+    fn keys(self, keys: impl IntoIterator<Item = Keys>) -> Self {
+        let keys = keys.into_iter().collect();
         Self { keys, ..self }
     }
 
@@ -292,7 +292,7 @@ pub fn all(desk: &Desk<'_>) -> Vec<Command> {
         // There may be no creature yet.
         return list;
     }
-    list.extend(Tool::ALL.map(|tool| pick(tool, tool == desk.tool)));
+    list.extend(desk.tools().map(|tool| pick(desk, tool)));
     list.extend(edits(desk));
     list.extend(views(desk));
     list.extend(plugged(desk));
@@ -306,7 +306,7 @@ pub fn all(desk: &Desk<'_>) -> Vec<Command> {
         let fresh = [Action::Pick(Tool::Sculpt)];
         add(&mut list, "Sculpt", &fresh, settings::brushes(desk));
     }
-    for tool in Tool::ALL.into_iter().filter(|tool| *tool != desk.tool) {
+    for tool in desk.tools().filter(|tool| *tool != desk.tool) {
         let settings = settings::tool(desk, tool);
         add(
             &mut list,
@@ -461,14 +461,21 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
     list
 }
 
-fn pick(tool: Tool, is_in_hand: bool) -> Command {
+fn pick(desk: &Desk<'_>, tool: Tool) -> Command {
     let card = tool.card();
     let label = format!("Tool: {}", card.label);
-    Command::new(label, page::purpose(tool), Action::Pick(tool))
+    let plugged = desk
+        .plugged
+        .iter()
+        .find(|p| p.tool.map(Tool::Plug) == Some(tool));
+    let from = plugged.map_or(String::new(), |p| format!(" From {}.", p.from));
+    let words = plugged.map_or("", |p| &p.words);
+    let more = page::purpose(tool) + &from;
+    Command::new(label, more, Action::Pick(tool))
         .under(Menu::Tools, tool.tab() as usize)
-        .on(is_in_hand)
-        .words(tool.tab().label())
-        .keys([plain(tool.key())])
+        .on(tool == desk.tool)
+        .words(format!("{} {words}", tool.tab().label()))
+        .keys(tool.key().map(plain))
 }
 
 fn edits(desk: &Desk<'_>) -> Vec<Command> {
@@ -523,7 +530,8 @@ fn plugged(desk: &Desk<'_>) -> Vec<Command> {
             .on(open == Some(&one.id))
             .under(Menu::Tools, 99)
     };
-    desk.plugged.iter().map(command).collect()
+    let commands = desk.plugged.iter().filter(|one| one.tool.is_none());
+    commands.map(command).collect()
 }
 
 fn views(desk: &Desk<'_>) -> Vec<Command> {
@@ -1026,7 +1034,7 @@ mod tests {
         assert!(menus.iter().all(|parts| !parts.is_empty()));
         let shown = menus.iter().flatten().flatten().count();
         let mut own = files(&desk);
-        own.extend(Tool::ALL.map(|tool| pick(tool, false)));
+        own.extend(desk.tools().map(|tool| pick(&desk, tool)));
         own.extend(edits(&desk));
         own.extend(views(&desk));
         let missing: Vec<_> = own.iter().filter(|one| one.menu.is_none()).collect();
@@ -1089,8 +1097,9 @@ mod tests {
         let list = all(&app.desk());
         for tab in Tab::ALL {
             let found = find(&list, tab.label(), &[]);
-            assert!(tab.tools().next().is_some(), "{tab:?} is empty");
-            for tool in tab.tools() {
+            let tools: Vec<_> = Tool::ALL.into_iter().filter(|it| it.tab() == tab).collect();
+            assert!(!tools.is_empty(), "{tab:?} is empty");
+            for tool in tools {
                 let action = Action::Pick(tool);
                 let has_it = found.iter().any(|it| it.command.run == [action.clone()]);
                 assert!(has_it, "{tool:?} in {tab:?}");

@@ -85,4 +85,4 @@ pub use studio::{
     HideZone, HungBeat, HungString, Kind, Knot, KnotKind, MaskBrush, MuscleHold, MuscleKind,
     OwnSlider, Part, Pull, Pulled, Room, Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
-pub use tools::{Card, Dial, Icon, Markers, Tab, Tool};
+pub use tools::{Card, Dial, Icon, Markers, Outside, PlugTool, Tab, Tool};

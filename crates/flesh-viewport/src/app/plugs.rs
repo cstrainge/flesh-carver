@@ -1,4 +1,4 @@
-//! An experiment: commands and tools of plugins, run a little for each image so that nothing
+//! Commands and tools of plugins, run a little for each image so that nothing
 //! they do holds up the window.
 
 use serde_json::json;
@@ -75,13 +75,12 @@ impl App {
         let Some(plugged) = self.plugins.list.iter().find(|p| p.id == id) else {
             return self.say("That plugin is not there.");
         };
-        let (is_tool, is_bare) = (plugged.is_tool, plugged.dials.is_empty());
-        if is_tool {
-            // Only this one tool of the experiment, which works on the same layers.
-            self.pick(Tool::Fat);
+        if let Some(tool) = plugged.tool {
+            return self.pick(Tool::Plug(tool));
         }
+        let is_bare = plugged.dials.is_empty();
         self.plugins.open = Some(id.clone());
-        if is_bare && !is_tool {
+        if is_bare {
             self.run_plug(id);
         }
     }
@@ -132,11 +131,10 @@ impl App {
 
     /// Whether the tool in hand comes from a plugin.
     pub(super) fn plug_in_hand(&self) -> Option<&Plugged> {
-        let open = self.plugins.open.as_ref()?;
-        let mut tools = self.plugins.list.iter().filter(|p| p.is_tool);
-        tools
-            .find(|p| p.id == *open)
-            .filter(|_| self.tool == Tool::Fat)
+        let Tool::Plug(tool) = self.tool else {
+            return None;
+        };
+        self.plugins.list.iter().find(|p| p.tool == Some(tool))
     }
 
     pub(super) fn press_plug(&mut self) -> bool {
@@ -257,11 +255,11 @@ mod tests {
         fn list(&self) -> Vec<Plugged> {
             vec![Plugged {
                 id: "fake.swell".into(),
-                label: "Swell up".into(),
+                label: "Puff up".into(),
                 more: "Makes it plumper".into(),
-                words: "balloon".into(),
+                words: "zeppelin".into(),
                 from: "Fake 1.0.0, Standard extensions".into(),
-                is_tool: false,
+                tool: None,
                 dials: vec![PlugDial {
                     id: "by".into(),
                     label: "How much".into(),
@@ -362,11 +360,15 @@ mod tests {
         let app = app(None);
         let desk = app.desk();
         let all = commands::all(&desk);
-        for asked in ["swell", "balloon"] {
-            let found = commands::find(&all, asked, &[]);
+        for asked in ["puff", "zeppelin"] {
+            let found = crate::find::find(&all, asked, &[]);
             let first = found.first().expect("something");
-            assert_eq!(first.label, "Swell up");
-            assert!(first.more.contains("Standard extensions"), "{}", first.more);
+            assert_eq!(first.command.label, "Puff up");
+            assert!(
+                first.command.more.contains("Standard extensions"),
+                "{}",
+                first.command.more
+            );
         }
     }
 }
