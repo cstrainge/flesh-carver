@@ -1213,16 +1213,40 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
         }
     }
     q = clay_held(p, q, (owner - clay_at - CLAY_HEAD) / BONE_WORDS);
+    var at = clay_bricks(q);
+    var cell = clay_cell(at);
+    let known = q;
+    var is_lost = false;
+    if cell == 0u {
+        // Deep in the crook of a bent joint, skin comes from further out than any clay is known.
+        // Skin that is not on this bone now is on a limb that the clay has not heard of yet.
+        let now = clay_bone(owner);
+        is_lost = nearest - skin < clay_radius(now, clay_away(now, p).x);
+    }
+    if is_lost {
+        let mold = clay_bone(owner + 16u);
+        let from_axis = clay_away(mold, q);
+        let middle = mold.start.xyz + mold.axis.xyz * (from_axis.x * mold.axis.w);
+        q = middle + (q - middle) * ((clay_radius(mold, from_axis.x) + skin) / max(from_axis.y, 1e-6));
+        at = clay_bricks(q);
+        cell = clay_cell(at);
+    }
     // The flesh may be fuller here than it was there.
-    for (var step = 0; step < 2; step++) {
-        let at = clay_bricks(q);
-        let cell = clay_cell(at);
-        if cell == 0u {
-            break;
-        }
+    for (var step = 0; step < 2 && cell != 0u; step++) {
         let base = clay_page(clay_data[cell], fract(at) * 8.0);
+        if step == 0 {
+            if is_lost && abs(base.x - skin) >= 8.0 * clay_number(clay_at + CLAY_VOXEL) {
+                // Elsewhere the bone is no guide to where the skin is.
+                q = known;
+                break;
+            }
+        }
         let slope = base.yzw / clay_number(clay_at + CLAY_VOXEL);
         q -= slope * ((base.x - skin) / max(dot(slope, slope), 0.25));
+        if step == 0 {
+            at = clay_bricks(q);
+            cell = clay_cell(at);
+        }
     }
     return vec4f(q, 1.0);
 }
@@ -1358,9 +1382,18 @@ fn painted(p: vec3f, plate: u32) -> f32 {
     if clay_at == 0u {
         return 0.0;
     }
+    let paint_at = clay_at;
+    let is_skin = plate == NO_PLATE && (sizes.clay & 3u) != 0u;
     for (var step = 0; step < 4; step++) {
-        let at = clay_bricks(q);
-        let cell = clay_cell(at);
+        clay_at = paint_at;
+        var at = clay_bricks(q);
+        var cell = clay_cell(at);
+        if cell == 0u && is_skin {
+            // Thick fat holds the skin out further than the mask reaches, but not the clay.
+            clay_at = 0u;
+            at = clay_bricks(q);
+            cell = clay_cell(at);
+        }
         if cell == 0u {
             break;
         }
@@ -1368,6 +1401,7 @@ fn painted(p: vec3f, plate: u32) -> f32 {
         let slope = base.yzw / clay_number(clay_at + CLAY_VOXEL);
         q -= slope * (base.x / max(dot(slope, slope), 0.25));
     }
+    clay_at = paint_at;
     let paint = clamp(clay_coarse(q) + clay_fine(q), 0.0, 1.0);
     clay_at = 0u;
     return paint;

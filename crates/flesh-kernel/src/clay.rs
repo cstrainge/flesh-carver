@@ -4841,6 +4841,17 @@ impl Coat {
             }
             q += off / total.max(1.0);
         }
+        // Deep in the crook of a bent joint, skin comes from further out than any clay is known.
+        // Skin that is not on this bone now is on a limb that the clay has not heard of yet, and
+        // must not get what was sculpted on another one.
+        let is_on = || near(owner) - skin < radius(&owner.now, axis(&owner.now, p).0);
+        if self.clay.base(q).is_none() && is_on() {
+            let below = under(&owner.mold, q, skin);
+            let is_skin = |(base, _): (f32, Vec3)| (base - skin).abs() < self.clay.voxel * 8.0;
+            if self.clay.base(below).is_none_or(is_skin) {
+                q = below;
+            }
+        }
         // The flesh may be fuller here than it was there. Deep in a fold this can go a long
         // way, and then the card's coarser numbers end up somewhere else. So these are the same.
         for _ in 0..2 {
@@ -4972,6 +4983,13 @@ fn axis(bone: &TaperedCapsule, p: Vec3) -> (f32, f32) {
 fn radius(bone: &TaperedCapsule, t: f32) -> f32 {
     let [r0, r1] = bone.radii();
     r0 + (r1 - r0) * t
+}
+
+/// The place that is `skin` away from a bone, straight below or above a point.
+fn under(bone: &TaperedCapsule, p: Vec3, skin: f32) -> Vec3 {
+    let (t, away) = axis(bone, p);
+    let middle = bone.start().lerp(bone.end(), t);
+    middle + (p - middle) * ((radius(bone, t) + skin) / away.max(1e-6))
 }
 
 /// Takes a point along from one shape of a bone to another.
