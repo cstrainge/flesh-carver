@@ -37,6 +37,7 @@ use crate::live::{self, Live, Place};
 use crate::{
     bar::Bar,
     copied::Copied,
+    help,
     look::{self, DEEP, FONT},
     menus, over,
     paint::{color as tint, paint},
@@ -213,6 +214,7 @@ pub struct Shell {
     pub time: Time,
     folds: Folds,
     rooms: Rooms,
+    pub(crate) help: help::Card,
     view: Option<View>,
     /// Whether what the hand did has to wait for the next image.
     is_behind: bool,
@@ -264,6 +266,7 @@ impl Shell {
             bar: Bar::default(),
             side: Side::default(),
             time: Time::default(),
+            help: help::Card::default(),
             folds: Folds::default(),
             rooms: Rooms::new([1280.0, 800.0], Folds::default()),
             view: None,
@@ -477,6 +480,11 @@ impl Shell {
         self.rooms.brush = over::brush_width(&self.app.desk());
         self.rooms.sign = over::sign_width(&self.app.desk());
         self.rooms.opens_stack = self.stack.is_open();
+        let desk = self.app.desk();
+        let has_told = desk.message.is_some() && desk.choices.is_some();
+        self.rooms.lay_hints(desk.shows_help || has_told);
+        self.rooms
+            .lay_help(desk.has_help_open && desk.choices.is_none());
         if self.app.desk().choices.is_none() {
             self.grid.close();
         }
@@ -1128,92 +1136,6 @@ impl Shell {
         let message = desk.message.filter(|_| desk.choices.is_none());
         message.map(str::to_owned)
     }
-
-    /// What the tool in hand does, and how to look around.
-    fn status(&self, window: &Window) -> impl IntoElement + use<> {
-        let desk = self.app.desk();
-        let told = desk
-            .message
-            .filter(|_| self.message().is_none())
-            .map(str::to_owned);
-        let hint = match &desk.timeline {
-            _ if let Some(what) = self.stack.hot => what.hint().into(),
-            Some(_) if desk.is_playing => {
-                "Playing. Stop it, or click the line, to work on a frame.".into()
-            }
-            Some(line) if line.keys.is_empty() => {
-                "Pose the creature to make the first key. Then click further along and pose it again."
-                    .into()
-            }
-            Some(_) => {
-                "Posing makes a key at this frame. Drag a key to move it, with Alt to copy it.".into()
-            }
-            None => flesh_viewport::plain::hint(&desk),
-        };
-        // What the tool does comes first, so this only shows where there is room for both.
-        let view =
-            (self.rooms.window[0] >= 1400.0).then(|| flesh_viewport::plain::view_hint(&desk));
-        let color = tint(if told.is_some() { ALARM } else { BONE });
-        let whole = told.unwrap_or_else(|| hint.into_owned());
-        let width = |text: &str| {
-            let run = gpui::TextRun {
-                len: text.len(),
-                font: gpui::font(FONT),
-                color: color.into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let text = gpui::SharedString::from(text.replace('\n', " "));
-            let system = window.text_system();
-            f32::from(system.shape_line(text, px(STATUS_TEXT), &[run], None).width)
-        };
-        let gaps = 40.0;
-        let more = "More…";
-        let room = self.rooms.window[0] - gaps - view.map_or(0.0, |view| width(view) + gaps);
-        let shown = match width(&whole) <= room {
-            true => whole.as_str(),
-            false => sentences(&whole, |text| width(text) <= room - width(more) - gaps),
-        }
-        .to_owned();
-        let is_cut = shown.len() < whole.len();
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .h(px(self.rooms.bottom))
-            .occlude()
-            .flex()
-            .items_center()
-            .gap_4()
-            .px_3()
-            .bg(tint(DEEP))
-            .text_size(px(STATUS_TEXT))
-            .text_color(color)
-            .child(div().min_w_0().truncate().child(shown))
-            .when(is_cut, |line| {
-                let more = div()
-                    .id("more")
-                    .flex_none()
-                    .text_color(tint(DIM))
-                    .child(more);
-                line.child(look::with_tip(more, whole))
-            })
-            .child(div().flex_1())
-            .children(view.map(|view| div().flex_none().text_color(tint(DIM)).child(view)))
-    }
-}
-
-/// The size of the letters in the line at the bottom.
-const STATUS_TEXT: f32 = 13.0;
-
-/// As many whole sentences from the start as fit, but at least one.
-fn sentences(text: &str, fits: impl Fn(&str) -> bool) -> &str {
-    let ends = text.match_indices(". ").map(|(at, _)| &text[..=at]);
-    let mut ends = ends.collect::<Vec<_>>().into_iter();
-    let first = ends.next().unwrap_or(text);
-    ends.take_while(|text| fits(text)).last().unwrap_or(first)
 }
 
 /// Gets the view ready while the window already shows.
@@ -1451,7 +1373,8 @@ impl Render for Shell {
             .children((rooms.tools > 0.0).then(|| self.tool_bar(&rooms, cx)))
             .children((rooms.side > 0.0).then(|| self.side(&rooms, window, cx)))
             .children(self.timeline(&rooms, cx))
-            .child(self.status(window))
+            .child(self.status(&rooms, window, cx))
+            .children(self.help_card(&rooms, cx))
             .children(self.moves(&rooms, cx))
             .children(self.behind_menu(cx))
             .child(self.top(&rooms, cx))
@@ -1491,6 +1414,7 @@ fn key(stroke: &Keystroke) -> Option<Key> {
         "backspace" => Key::Backspace,
         "pageup" => Key::PageUp,
         "pagedown" => Key::PageDown,
+        "f1" => Key::F1,
         key => {
             let held = stroke.modifiers;
             let is_shortcut = held.control || held.platform || held.alt;

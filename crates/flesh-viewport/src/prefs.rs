@@ -8,6 +8,7 @@ use std::{
 use crate::recovery;
 
 const GROUND: &str = "ground";
+const HELP: &str = "hints";
 const BONES: &str = "bones";
 const UNREAL: &str = "unreal";
 
@@ -60,6 +61,15 @@ pub fn shows_ground() -> bool {
 
 pub fn show_ground(shows: bool) {
     keep(GROUND, if shows { "on" } else { "off" });
+}
+
+/// Whether the line at the bottom says what the tool does. It does until someone turns it off.
+pub fn shows_help() -> bool {
+    value(&read(), HELP) != Some("off")
+}
+
+pub fn show_help(shows: bool) {
+    keep(HELP, if shows { "on" } else { "off" });
 }
 
 /// How strongly the bones cover what is behind them, from 0 to 1.
