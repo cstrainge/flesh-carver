@@ -563,6 +563,8 @@ fn chewing() -> [Field; 2] {
         mouth: Some(Mouth {
             open: 0.2,
             teeth: 0,
+            lips: std::array::from_fn(|i| [0.0, -0.02, -0.035, -0.02][i % 4]),
+            bends: 9,
             ..Mouth::default()
         }),
     });

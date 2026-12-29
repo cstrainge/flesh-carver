@@ -205,7 +205,7 @@ impl Mouth {
     /// Whether a point of the skin is on the lower jaw.
     pub fn is_on_jaw(&self, q: Vec3) -> bool {
         let at = self.on_line(q);
-        -at.y.atan2(at.x) > 0.5 * self.open
+        self.below(at) > 0.5 * self.open
     }
 
     /// Where a point of the lower jaw goes for each radian that the jaw opens.
@@ -253,11 +253,22 @@ impl Mouth {
         Vec2::from_angle(self.line).rotate(from)
     }
 
+    /// How far a place [along the line](Self::on_line) is below the upper lip, as an angle at
+    /// the hinge. Well behind the corners it is how far below the straight line.
+    fn below(&self, at: Vec2) -> f32 {
+        let away = at.length();
+        let bent = (1.0 - self.drapes(away)) * self.bend(away) / away.max(1e-3);
+        bent - at.y.atan2(at.x)
+    }
+
     /// Where the skin at `q` is while the mouth is shut.
     pub(crate) fn shut(&self, q: Vec3) -> Vec3 {
+        if self.open == 0.0 {
+            return q;
+        }
         let at = self.on_line(q);
-        let below = -at.y.atan2(at.x);
-        if below <= -DRAPE * self.open || self.open == 0.0 {
+        let below = self.below(at);
+        if below <= -DRAPE * self.open {
             return q;
         }
         let back = (below - THROAT) / (std::f32::consts::PI - THROAT);
@@ -279,7 +290,7 @@ impl Mouth {
     /// far open as `rest`.
     pub(crate) fn relaxing(&self, q: Vec3, rest: f32) -> f32 {
         let at = self.on_line(q);
-        let below = -at.y.atan2(at.x);
+        let below = self.below(at);
         let drape = self.drapes(at.length());
         let stiff = self.stiffly_relaxing(below, rest);
         if drape == 0.0 {
@@ -481,7 +492,7 @@ impl Mouth {
     /// How much of the way a point of the skin goes along with the jaw, from 0 to 1.
     pub(crate) fn jaw_share(&self, q: Vec3) -> f32 {
         let at = self.on_line(q);
-        let below = -at.y.atan2(at.x);
+        let below = self.below(at);
         let throat = (below - THROAT) / (std::f32::consts::PI - THROAT);
         // Shut lips part right at the line. Behind the corner the cheek stretches.
         let cheek = if at.x > self.corner - self.hinge.x {
