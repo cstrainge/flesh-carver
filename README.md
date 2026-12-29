@@ -496,11 +496,12 @@ color and the normals by itself. For the skin these are:
 
 | File | What it shows |
 | --- | --- |
-| `skin_color` | flesh, redder over muscle and paler over buried bone, or what the Skin tool put on it, with its scars |
+| `skin_color` | flesh, redder over muscle and in folds, and paler over buried bone, or what the Skin tool put on it, with its scars |
 | `skin_normal` | everything finer than the quads, scars included; green points up (OpenGL) |
-| `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it |
+| `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it. Shade is only in here and not in the color |
 | `skin_height` | how far scales and the like stand out, to push the surface out with |
 | `skin_id` | a color for each limb |
+| `skin_subsurface` | how much light glows through, white the most. In Unreal it goes into Opacity of a material with the shading model Subsurface Profile, with sRGB off |
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
 | `skin_mask_NAME`, `plate_mask_NAME` | your own masks: white where you painted, black elsewhere. They are plain amounts, so turn sRGB off for them in Unreal |
 
