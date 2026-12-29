@@ -1,0 +1,21 @@
+# Known limits
+
+What doesn't work yet, or hasn't been tried. Take a line out once it's no longer true.
+
+## The window
+
+- On a Mac, the graphics card of a MacBook restarted in two runs on 28 December 2026. That has been
+  worked on since, but nobody has tried it on a Mac again yet. So save your work in other programs
+  first. Commands such as `flesh-carver export` don't use the graphics card, so they are safe.
+- The view doesn't show the looks of masks and cuts. They are in the exported textures.
+- Hair doesn't swing, and exports leave it out.
+
+## Exports
+
+- Sending to Unreal has worked in Unreal 5.9 on Windows, started from the command line. The entries
+  in the File menu and new Unreal projects haven't been tried there yet.
+- An `.fbx` can't bring roughness or light through the skin into Unreal.
+  [Sending the creature](unreal.md) can.
+- Jiggle and loose plates are not in the clips of an ordinary export.
+- Unity, Godot, Substance, slicers and resin printers haven't been tried.
+- Parts inherited from another creature's file can't be cut off.

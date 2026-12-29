@@ -40,6 +40,7 @@ pub(crate) fn file(kind: Kind, shows: &str) -> String {
         Kind::Plate => "plate",
         Kind::Eye => "eye",
         Kind::Tooth => "tooth",
+        Kind::Hair => "hair",
     };
     format!("{kind}_{shows}.png")
 }
@@ -669,6 +670,8 @@ fn empty(piece: &Patch) -> Look {
             Kind::Plate => PLATE,
             Kind::Eye => piece.eye.map_or(PUPIL, |eye| eye.white),
             Kind::Tooth => TOOTH,
+            // Whoever makes it brings its pictures.
+            Kind::Hair => TOOTH,
         }),
         normal: [128, 128, 255],
         surface: [255, 128, 0],
