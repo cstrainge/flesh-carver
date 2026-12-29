@@ -3,10 +3,7 @@
 //! The creature is on [stage](Studio::stand) for as long as the timeline is open. Whatever works
 //! on the creature itself takes it down from there, and [`App::back_on_stage`] puts it back.
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 
 use flesh_creature::MaskLabel;
 use flesh_kernel::Move;
@@ -176,7 +173,7 @@ impl App {
         let is_over = !timeline.loops && self.animate.frame >= timeline.frames as f32;
         let from = if is_over { 0.0 } else { self.animate.frame };
         let before = Duration::from_secs_f32(from / Move::RATE);
-        let now = Instant::now();
+        let now = self.now();
         self.playing = Some(now.checked_sub(before).unwrap_or(now));
     }
 

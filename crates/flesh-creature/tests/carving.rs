@@ -2,7 +2,7 @@
 //! creature's file in the meantime.
 
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
-use flesh_kernel::{Brush, Field, Finish, Move, Pose, Quat, Scar, Stance, Vec2, Vec3};
+use flesh_kernel::{Brush, Field, Finish, Move, Places, Pose, Quat, Scar, Stance, Vec2, Vec3};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -277,11 +277,24 @@ fn masks_come_back_with_their_paint() {
     let path = write("masks", &beast("bone", SPINE, ""));
     let mut document = Document::open(&path).unwrap();
     let flesh = posed(&document, &[]);
+    let grimy = Finish {
+        metal: 5,
+        places: Places {
+            folds: 80,
+            patchy: 25,
+            ..Places::default()
+        },
+        ..Finish::SCAR
+    };
     let masks: Vec<_> = [("mist-leak", true), ("Glow_2", false), ("empty", true)]
         .map(|(name, exports)| MaskLabel {
             name: name.into(),
             exports,
-            finish: (name != "empty").then_some(Finish::SCAR),
+            finish: match name {
+                "empty" => None,
+                "mist-leak" => Some(grimy),
+                _ => Some(Finish::SCAR),
+            },
         })
         .into();
     let mut strokes = Vec::new();
@@ -304,6 +317,8 @@ fn masks_come_back_with_their_paint() {
         text.contains("\nmask Glow_2 kept look #955F57 0.64 0\n"),
         "{text}"
     );
+    let line = "\nmask mist-leak look #955F57 0.64 0 metal 0.05 folds 0.8 patchy 0.25\n";
+    assert!(text.contains(line), "{text}");
 
     let mut again = Document::open(&path).unwrap();
     assert_eq!(again.carving().masks, masks);

@@ -2,10 +2,12 @@ use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Expression, Eye, Field, Finish, Follow, Form, Head,
-    HeadMap, Joint, JointId, Mask, Mouth, Plate, Pose, Root, Scar, Stiff, Tug, Turning, Vec2, Vec3,
-    Web,
+    HeadMap, Joint, JointId, Mask, Mouth, Places, Plate, Pose, Root, Scar, Stiff, Tug, Turning,
+    Vec2, Vec3, Web,
 };
-use flesh_mesh::{Coats, Density, Model, Role, Surface, Texture, bake, write_fbx, write_obj};
+use flesh_mesh::{
+    Coats, Density, Layer, Model, Role, Surface, Texture, bake, write_fbx, write_obj,
+};
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
@@ -862,6 +864,105 @@ fn masks_become_textures() {
     assert!(full > 20 && none > 1000, "{full} {none}");
 }
 
+/// Smart materials find their places, keep off where they were wiped, and stay where they were
+/// painted.
+#[test]
+fn materials_go_where_they_belong_by_themselves() {
+    const SIDE: usize = 1024;
+    let armature = creature();
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    // Both on the right arm, the first on top and the second below it.
+    let on_arm = |strength: f32, up: f32| {
+        let mut stroke = Scar::painting("gold".into(), 0.08, strength);
+        for i in 0..12 {
+            let p = Vec3::new(-0.22 - 0.01 * i as f32, 0.475 + up, 0.0);
+            stroke.push(&field, Surface::skin(&field).settle(p));
+        }
+        vec![stroke]
+    };
+    let strokes = [on_arm(-1.0, 0.1), on_arm(1.0, -0.1)];
+    let shape = &model.pieces[0].versions[0];
+    let metal = |places: Places, strokes: &[Vec<Scar>]| -> Vec<(Vec3, Vec3, f32)> {
+        let name = "gold".into();
+        let mut paint = Mask::new("gold".into(), &field);
+        paint.follow(&field, strokes);
+        let coats = Coats {
+            painted: vec![Layer {
+                paint,
+                wiped: Mask::of_wiped(&field, &name, strokes),
+                finish: Finish {
+                    metal: 100,
+                    places,
+                    ..Finish::SCAR
+                },
+            }],
+            ..Coats::default()
+        };
+        let all = coated(&model, [], &[], &coats, SIDE);
+        let orm = all.iter().find(|texture| texture.shows == "orm").unwrap();
+        let quads = shape.mesh.quads.iter().zip(&shape.uvs);
+        let shown = quads.map(|(quad, uvs)| {
+            let mean = |of: &[Vec3]| 0.25 * quad.iter().map(|i| of[*i as usize]).sum::<Vec3>();
+            let at = uvs[0] + uvs[1] + uvs[2] + uvs[3];
+            let [x, y] = [at.x, at.y].map(|v| ((0.25 * v * SIDE as f32) as usize).min(SIDE - 1));
+            let pixel = 3 * ((SIDE - 1 - y) * SIDE + x);
+            let out = mean(&shape.normals).normalize();
+            (
+                mean(&shape.mesh.points),
+                out,
+                f32::from(orm.pixels[pixel + 2]),
+            )
+        });
+        shown.collect()
+    };
+    let mean = |all: &[(Vec3, Vec3, f32)], is_there: &dyn Fn(Vec3, Vec3) -> bool| {
+        let there = all.iter().filter(|(p, out, _)| is_there(*p, *out));
+        let there: Vec<f32> = there.map(|(.., metal)| *metal).collect();
+        assert!(there.len() > 5, "{} quads", there.len());
+        there.iter().sum::<f32>() / there.len() as f32
+    };
+    let top = Places {
+        top: 100,
+        ..Places::default()
+    };
+    let snow = metal(top, &strokes);
+    let on_right = |p: Vec3| (-0.31..-0.24).contains(&p.x) && p.y > 0.3;
+    let [above, below] = [1.0, -1.0].map(|side: f32| {
+        move |p: Vec3, out: Vec3, x: f32| {
+            side * out.y > 0.93 && on_right(Vec3::new(x * p.x, p.y, p.z))
+        }
+    });
+    let left = |p: Vec3, out: Vec3| above(p, out, -1.0);
+    assert!(mean(&snow, &left) > 200.0, "{}", mean(&snow, &left));
+    let under = |p: Vec3, out: Vec3| below(p, out, -1.0);
+    assert!(mean(&snow, &under) < 5.0);
+    // Wiped off, and painted on.
+    let wiped = |p: Vec3, out: Vec3| above(p, out, 1.0);
+    assert!(mean(&snow, &wiped) < 40.0, "{}", mean(&snow, &wiped));
+    let painted = |p: Vec3, out: Vec3| below(p, out, 1.0);
+    assert!(mean(&snow, &painted) > 200.0, "{}", mean(&snow, &painted));
+
+    // Folds are where limbs meet, and edges at the tips of the claws.
+    let [folds, edges] = [[100, 0], [0, 100]].map(|[folds, edges]| {
+        let places = Places {
+            folds,
+            edges,
+            ..Places::default()
+        };
+        metal(places, &[])
+    });
+    let tip = |p: Vec3, _: Vec3| p.x > 0.66 && p.y < 0.1;
+    let chest = |p: Vec3, out: Vec3| out.z > 0.95 && p.x.abs() < 0.05 && (0.1..0.4).contains(&p.y);
+    let armpit = |p: Vec3, out: Vec3| {
+        (0.13..0.2).contains(&p.x) && out.y < -0.2 && (0.3..0.48).contains(&p.y)
+    };
+    let all = |of: &[(Vec3, Vec3, f32)]| [mean(of, &tip), mean(of, &chest), mean(of, &armpit)];
+    let ([a, b, c], [d, e, f]) = (all(&folds), all(&edges));
+    assert!(c > a.max(b) + 30.0, "folds: {a} {b} {c}");
+    assert!(d > e.max(f) + 100.0, "edges: {d} {e} {f}");
+}
+
 /// Scar tissue is paler and shinier than the skin around it, whether it was painted or the
 /// Scar brush left it, and nothing else changes.
 #[test]
@@ -881,7 +982,11 @@ fn scar_tissue_is_pale_and_shiny() {
     let mut old = Mask::new("old".into(), &field);
     old.follow(&field, &paint);
     let painted = Coats {
-        painted: vec![(old, Finish::SCAR)],
+        painted: vec![Layer {
+            paint: old,
+            wiped: None,
+            finish: Finish::SCAR,
+        }],
         ..Coats::default()
     };
     let wounds = on_chest(Scar::sculpting(Brush::Scar, 0.1, 0.85));

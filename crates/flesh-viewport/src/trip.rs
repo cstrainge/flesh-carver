@@ -102,6 +102,9 @@ pub struct Table {
     pub is_choosing: bool,
     /// The first joints of the limbs that are sculpted together.
     pub linked: Vec<String>,
+    /// The limb that others are to be made like.
+    #[serde(default)]
+    pub finished: Option<String>,
     /// What to ask for to have all tools set like this.
     pub settings: Vec<Action>,
 }

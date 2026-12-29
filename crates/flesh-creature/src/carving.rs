@@ -56,7 +56,9 @@
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
 //!   the name keeps it out of exports. `look #955F57 0.64 0` after that is what the creature
 //!   looks like there: a color, how much it shines from 0 to 1, and how much is left of the
-//!   pores. `paint` is a stroke on one: the name of the mask,
+//!   pores. `metal` and a number from 0 to 1 can follow, and then where it goes by itself:
+//!   `folds`, `edges`, `bone`, `thin`, `muscle` and `top`, each with how much, and `patchy`.
+//!   What is not there is 0. `paint` is a stroke on one: the name of the mask,
 //!   the width, and how much paint, which is negative if it wiped paint off.
 //!   At the end of the line of any stroke, `slider` and the name of a slider of the creature
 //!   say that the stroke comes and goes with it: `crease 0.004 0.5 slider wrinkled`.
@@ -79,7 +81,7 @@
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
 use flesh_kernel::{
-    Anchor, Armature, Brush, Coords, Finish, Floor, Move, Quat, Scar, Stance, Vec2, Vec3,
+    Anchor, Armature, Brush, Coords, Finish, Floor, Move, Places, Quat, Scar, Stance, Vec2, Vec3,
 };
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
@@ -586,10 +588,17 @@ fn pose_lines(carving: &Carving, set: &mut impl FnMut(String)) {
 
 /// What goes at the end of the line about a mask with a look of its own.
 fn look(finish: Option<Finish>) -> String {
-    finish.map_or(String::new(), |finish| {
+    finish.map_or(String::new(), |mut finish| {
         let [r, g, b] = finish.color;
         let [shine, pores] = [finish.shine, finish.pores].map(|v| f32::from(v) / 100.0);
-        format!(" look #{r:02X}{g:02X}{b:02X} {shine} {pores}")
+        let mut text = format!(" look #{r:02X}{g:02X}{b:02X} {shine} {pores}");
+        let places = Places::ALL.map(|(word, field)| (word, *field(&mut finish.places)));
+        for (word, much) in [("metal", finish.metal)].into_iter().chain(places) {
+            if much > 0 {
+                let _ = write!(text, " {word} {}", f32::from(much) / 100.0);
+            }
+        }
+        text
     })
 }
 
@@ -1275,12 +1284,27 @@ fn read_finish<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<Finish> 
         return None;
     }
     let [_, color @ ..] = u32::from_str_radix(color, 16).ok()?.to_be_bytes();
-    let mut share = || Some((100.0 * read_number(words.next()?)?.clamp(0.0, 1.0)).round() as u8);
-    Some(Finish {
+    let share = |word: Option<&str>| {
+        let share = read_number(word?)?.clamp(0.0, 1.0);
+        Some((100.0 * share).round() as u8)
+    };
+    let mut finish = Finish {
         color,
-        shine: share()?,
-        pores: share()?,
-    })
+        shine: share(words.next())?,
+        pores: share(words.next())?,
+        metal: 0,
+        places: Places::default(),
+    };
+    while let Some(word) = words.next() {
+        let much = share(words.next())?;
+        if word == "metal" {
+            finish.metal = much;
+            continue;
+        }
+        let (_, field) = Places::ALL.iter().find(|(name, _)| *name == word)?;
+        *field(&mut finish.places) = much;
+    }
+    Some(finish)
 }
 
 /// Reads one bone's hold on a point.
