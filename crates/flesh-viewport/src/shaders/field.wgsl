@@ -1224,34 +1224,35 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
         }
     }
     q = clay_held(p, q, (owner - clay_at - CLAY_HEAD) / BONE_WORDS);
-    // Deep in the crook of a bent joint, skin comes from further out than any clay is known.
-    if clay_cell(clay_bricks(q)) == 0u {
+    var at = clay_bricks(q);
+    var cell = clay_cell(at);
+    let known = q;
+    let is_lost = cell == 0u;
+    if is_lost {
+        // Deep in the crook of a bent joint, skin comes from further out than any clay is known.
         let mold = clay_bone(owner + 16u);
         let from_axis = clay_away(mold, q);
         let middle = mold.start.xyz + mold.axis.xyz * (from_axis.x * mold.axis.w);
-        let out = (clay_radius(mold, from_axis.x) + skin) / max(from_axis.y, 1e-6);
-        let below = middle + (q - middle) * out;
-        let at = clay_bricks(below);
-        let cell = clay_cell(at);
-        var off = 0.0;
-        if cell != 0u {
-            off = abs(clay_page(clay_data[cell], fract(at) * 8.0).x - skin);
-        }
-        // Elsewhere the bone is no guide to where the skin is.
-        if off < 8.0 * clay_number(clay_at + CLAY_VOXEL) {
-            q = below;
-        }
+        q = middle + (q - middle) * ((clay_radius(mold, from_axis.x) + skin) / max(from_axis.y, 1e-6));
+        at = clay_bricks(q);
+        cell = clay_cell(at);
     }
     // The flesh may be fuller here than it was there.
-    for (var step = 0; step < 2; step++) {
-        let at = clay_bricks(q);
-        let cell = clay_cell(at);
-        if cell == 0u {
-            break;
-        }
+    for (var step = 0; step < 2 && cell != 0u; step++) {
         let base = clay_page(clay_data[cell], fract(at) * 8.0);
+        if step == 0 {
+            if is_lost && abs(base.x - skin) >= 8.0 * clay_number(clay_at + CLAY_VOXEL) {
+                // Elsewhere the bone is no guide to where the skin is.
+                q = known;
+                break;
+            }
+        }
         let slope = base.yzw / clay_number(clay_at + CLAY_VOXEL);
         q -= slope * ((base.x - skin) / max(dot(slope, slope), 0.25));
+        if step == 0 {
+            at = clay_bricks(q);
+            cell = clay_cell(at);
+        }
     }
     return vec4f(q, 1.0);
 }
