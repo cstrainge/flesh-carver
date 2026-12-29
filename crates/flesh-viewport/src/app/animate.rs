@@ -106,6 +106,7 @@ impl App {
             }),
             can_blink: self.studio.has_lids(),
             frame: self.animate.frame,
+            worked_out: self.studio.take_done(),
             name,
         })
     }
@@ -141,6 +142,14 @@ impl App {
         let name = known.or_else(first).unwrap_or_else(|| "move1".into());
         self.animate.name = Some(name);
         self.scrub_to(self.animate.frame.round() as u32);
+    }
+
+    /// Shows how loose things swing here once that is worked out.
+    pub(super) fn tend_take(&mut self) {
+        let is_free = self.drag.is_none() && self.tuning.is_none() && self.playing.is_none();
+        if self.studio.tend_take() && is_free && self.animate.is_on {
+            self.scrub_to(self.animate.frame.round() as u32);
+        }
     }
 
     /// Stops playing and shows a frame, to work on it.
