@@ -514,6 +514,10 @@ color and the normals by itself. For the skin these are:
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
 | `skin_mask_NAME`, `plate_mask_NAME` | your own masks: white where you painted, black elsewhere. They are plain amounts, so turn sRGB off for them in Unreal |
 
+You pick the size when you export: 4K for most creatures, 8K for a hero that is seen up close,
+and 2K or 1K for crowds and small devices. One set is enough for all levels of detail. Engines
+make smaller copies of it (mipmaps) for creatures that are far away.
+
 In Unreal, turn on Flip Green Channel for the normals. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
@@ -534,7 +538,7 @@ flesh-carver info imp.flesh                                  # its sliders and j
 flesh-carver check creatures                                 # can all of it be read?
 ```
 
-- `export` never changes a creature. `--texture-size 512` is quicker for a trial build,
+- `export` never changes a creature. `--texture-size 8k` is for a hero, `512` is quicker for a trial build,
   `--layers` splits bones and flesh, and `--format obj --lod 2` gives the lightest quads.
 - All variants of a creature have the same bones, turned the same way at rest, and shapes with
   the same names. Only where the bones are differs, so one set of animations fits all of them.
