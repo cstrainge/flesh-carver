@@ -66,6 +66,8 @@ pub fn engine(
     // The renderer outputs linear color.
     config.format = config.format.add_srgb_suffix();
     // Sharp images are drawn elsewhere and copied to it.
+    // Every image that waits for the screen is one more that the hand is ahead of it.
+    config.desired_maximum_frame_latency = 1;
     config.usage |= wgpu::TextureUsages::COPY_DST;
     let engine = Engine::warm_up(gpu, config.format);
     Ok((engine, Canvas { surface, config }))
@@ -96,9 +98,15 @@ impl Live {
     /// Draws the creature, if it would look different from last time. Returns whether to try
     /// again soon. `scale` is that of the display.
     pub fn draw(&mut self, want: Want, scale: f32) -> Result<bool, Box<dyn Error>> {
+        if self.engine.gpu.is_lost() {
+            return Err(flesh_viewport::LOST.into());
+        }
         let Some(want) = want.after(self.shown) else {
             return Ok(false);
         };
+        if self.engine.gpu.is_busy() {
+            return Ok(true);
+        }
         let frame = want.frame();
         let [width, height] = frame.size;
         if width == 0 || height == 0 {

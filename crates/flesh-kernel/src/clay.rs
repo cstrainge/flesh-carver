@@ -121,6 +121,9 @@ pub enum Brush {
     Bone,
     /// Leaves a scar, which gapes where it goes across a limb. Below zero it is fresh.
     Scar,
+    /// Planes off what stands out from a level through the skin under it, so that what is
+    /// round gets flat. Below zero it fills up what is lower.
+    Flat,
     /// Paints a [`Mask`](crate::Mask) and leaves the shape alone. Below zero it wipes.
     Paint,
     /// Pulls a lock of hair out of the skin and leaves the shape alone. Clay never sees it.
@@ -468,7 +471,8 @@ struct Dab {
     /// How far along the stroke it is, in widths, and how much a [`Brush::Scar`] gapes.
     run: f32,
     gape: f32,
-    /// The two sides of a [`Brush::Edge`]: a place on each and the way out of it.
+    /// The two sides of a [`Brush::Edge`]: a place on each and the way out of it. For
+    /// [`Brush::Flat`] both are the level that it is after.
     flanks: [(Vec3, Vec3); 2],
     /// How much the distance to the clay changes there per unit travelled, before the stroke.
     /// It should be 1, and grows where clay is piled up.
@@ -514,6 +518,17 @@ impl Dab {
         } else {
             let up = (q - self.spot.at).dot(self.spot.out);
             distance.max(up - 0.3 * self.strength * self.width)
+        }
+    }
+
+    /// The distance that [`Brush::Flat`] is after, like [`keen`](Self::keen).
+    fn level(&self, q: Vec3, distance: f32) -> f32 {
+        let (at, out) = self.flanks[0];
+        let up = (q - at).dot(out);
+        if self.strength > 0.0 {
+            distance.max(up)
+        } else {
+            distance.min(up)
         }
     }
 
@@ -1310,7 +1325,8 @@ impl Clay {
             let p = near(i)?;
             // The surface as it was before the stroke, or the clay would climb up on
             // itself.
-            let (at, out) = self.land(p, 0.4 * width);
+            let span = if brush == Brush::Flat { 0.7 } else { 0.4 };
+            let (at, out) = self.land(p, span * width);
             let along = near(i + 1).unwrap_or(p) - i.checked_sub(1).and_then(near).unwrap_or(p);
             let gape = if brush == Brush::Scar {
                 self.gape(at, width, along)
@@ -1335,7 +1351,12 @@ impl Clay {
                 .as_ref()
                 .map(|bones| bones.under(spot.at, spot.out, width));
             let run = i as f32 * SPACING;
-            let flanks = [(spot.at, spot.out); 2];
+            let level = if brush == Brush::Flat {
+                self.level(spot, width)
+            } else {
+                spot.at
+            };
+            let flanks = [(level, spot.out); 2];
             self.dab(Dab {
                 brush,
                 spot,
@@ -1612,6 +1633,26 @@ impl Clay {
         (distance(at + step) - distance(at - step)) / (2.0 * self.voxel)
     }
 
+    /// A place that is as high as the skin under a brush was on the whole before the stroke.
+    fn level(&self, spot: Spot, width: f32) -> Vec3 {
+        // As many places all around, near and far.
+        const RINGS: [f32; 2] = [0.35, 0.7];
+        const AROUND: usize = 6;
+        let (across, ahead) = (spot.across(), spot.ahead());
+        let height = |i: usize| {
+            let turn =
+                (i as f32 + 0.5 * (i / AROUND) as f32) * std::f32::consts::TAU / AROUND as f32;
+            let away = RINGS[i / AROUND] * width;
+            let q = spot.at + (across * turn.cos() + ahead * turn.sin()) * away;
+            let distance = self.mold.distance(q) - self.lookup(q, true);
+            // What is far below, behind a rim, is no part of it.
+            (-distance).clamp(-0.5 * width, 0.5 * width)
+        };
+        let count = RINGS.len() * AROUND;
+        let height = (0..count).map(height).sum::<f32>() / count as f32;
+        spot.at + spot.out * height
+    }
+
     /// Marks that the stroke in hand looks at the clay between two places and as far from
     /// there as `reach`.
     fn look(&mut self, from: Vec3, to: Vec3, reach: f32) {
@@ -1649,7 +1690,7 @@ impl Clay {
             _ => 2,
         };
         match brush {
-            Brush::Clay | Brush::Inflate => self.work(dab, grid(BROAD)),
+            Brush::Clay | Brush::Inflate | Brush::Flat => self.work(dab, grid(BROAD)),
             // A line is much narrower than the brush.
             Brush::Crease | Brush::Scar => self.work(dab, grid(4.0 * BROAD)),
             Brush::Edge => self.work(dab, grid(2.0 * BROAD)),
@@ -1984,7 +2025,7 @@ impl Clay {
             let evened;
             let base = if fine {
                 let needs = match dab.brush {
-                    Brush::Clay | Brush::Folds | Brush::Bone | Brush::Edge => true,
+                    Brush::Clay | Brush::Folds | Brush::Bone | Brush::Edge | Brush::Flat => true,
                     Brush::Inflate => dab.steep > PILED,
                     _ => false,
                 };
@@ -2282,6 +2323,22 @@ impl Clay {
                     }
                     let distance = base - before - self.others(q, grid);
                     let wanted = dab.keen(q, distance);
+                    // Where both are far out or deep inside nothing has to change.
+                    let far = distance.min(wanted).max(-distance.max(wanted));
+                    let near = fade(((far / width - 0.05) / (KEEN - 0.05)).max(0.0));
+                    before + (distance - wanted) * weight * near
+                }
+                Brush::Flat => {
+                    let weight = 0.4
+                        * strength.abs()
+                        * fade(((away.sqrt() - 0.4) / 0.6).max(0.0))
+                        * fade(((up.abs() - 0.45) / 0.4).max(0.0));
+                    if weight <= 0.0 {
+                        continue;
+                    }
+                    let base = base.map_or_else(|| self.mold.distance(q), |base| base[i]);
+                    let distance = base - before - self.others(q, grid);
+                    let wanted = dab.level(q, distance);
                     // Where both are far out or deep inside nothing has to change.
                     let far = distance.min(wanted).max(-distance.max(wanted));
                     let near = fade(((far / width - 0.05) / (KEEN - 0.05)).max(0.0));

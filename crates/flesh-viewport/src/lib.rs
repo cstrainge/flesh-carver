@@ -60,7 +60,7 @@ pub use look::{Axis, Face, Glide, Looks, Turn, bearing};
 pub use map::SpaceMap;
 pub use pace::Pace;
 pub use renderer::{
-    FIELD_SHADER, Frame, Gpu, MASK_COLORS, PlateBuffers, Renderer, ScarBuffers, Segment,
+    FIELD_SHADER, Frame, Gpu, LOST, MASK_COLORS, PlateBuffers, Renderer, ScarBuffers, Segment,
     head_buffer, hide_buffer, web_buffer,
 };
 pub use snapshot::{SNAPSHOT, pixels, snapshot};
