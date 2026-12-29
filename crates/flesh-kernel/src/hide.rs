@@ -276,6 +276,8 @@ const STRAYED: f32 = 5e-3;
 const EMERGED: f32 = 0.27;
 /// How much of its way up a spare piece has to have come for that.
 const RISEN: f32 = 0.05;
+/// How much of the colors around it a piece takes on that a pose stretches.
+const STRETCHED_BLEND: f32 = 0.8;
 
 /// Further than any piece gets lost, in meters, so that spare ones go last.
 const SPARE: f32 = 1e3;
@@ -1371,6 +1373,7 @@ fn spaced(own: &[Piece], pieces: Vec<Option<(Tile, f32)>>) -> Vec<Option<Tile>> 
 /// around it inward. `torn` are the pieces at such an edge. Those from `strange` on take the
 /// colors of what is around them, like the new ones.
 fn mend(whole: &Field, open: &Field, tiles: &mut Vec<Tile>, mut torn: Vec<usize>, strange: usize) {
+    let stretched: Vec<usize> = torn.iter().copied().filter(|i| *i < strange).collect();
     if torn.is_empty() {
         return;
     }
@@ -1500,7 +1503,7 @@ fn mend(whole: &Field, open: &Field, tiles: &mut Vec<Tile>, mut torn: Vec<usize>
             break;
         }
     }
-    blend_in(tiles, strange, |tile| {
+    let near = |tile: &Tile| {
         let around = BARE * tile.look.half[0].hypot(tile.look.half[1]);
         let [from, to] = [tile.at - around, tile.at + around].map(key);
         let mut near: Vec<u32> = (from.x..=to.x)
@@ -1513,14 +1516,23 @@ fn mend(whole: &Field, open: &Field, tiles: &mut Vec<Tile>, mut torn: Vec<usize>
         near.sort_unstable();
         near.dedup();
         near
-    });
+    };
+    let new: Vec<usize> = (strange..tiles.len()).collect();
+    blend_in(tiles, &new, 1.0, near);
+    // A pale one that a pose stretches should not shine out of dark ones.
+    blend_in(tiles, &stretched, STRETCHED_BLEND, near);
 }
 
-/// Gives the pieces from `first` on colors between those around them, so that a dark one at
-/// the edge does not run through all that grew from it.
-fn blend_in(tiles: &mut [Tile], first: usize, near: impl Fn(&Tile) -> Vec<u32> + Sync) {
-    let new: Vec<usize> = (first..tiles.len()).collect();
-    let beside: Vec<Vec<u32>> = spread(&new, |i| {
+/// Brings the colors of the pieces in `new` closer to those around them, by `blend`, so that a
+/// dark one at the edge does not run through all that grew from it.
+fn blend_in(
+    tiles: &mut [Tile],
+    new: &[usize],
+    blend: f32,
+    near: impl Fn(&Tile) -> Vec<u32> + Sync,
+) {
+    let own: Vec<Look> = new.iter().map(|i| tiles[*i].look).collect();
+    let beside: Vec<Vec<u32>> = spread(new, |i| {
         let tile = &tiles[*i];
         let size = |tile: &Tile| tile.look.half[0].max(tile.look.half[1]);
         let mut near = near(tile);
@@ -1533,7 +1545,7 @@ fn blend_in(tiles: &mut [Tile], first: usize, near: impl Fn(&Tile) -> Vec<u32> +
         near
     });
     for _ in 0..EVENED {
-        for (i, beside) in new.iter().zip(&beside) {
+        for ((i, beside), own) in new.iter().zip(&beside).zip(&own) {
             if beside.is_empty() {
                 continue;
             }
@@ -1543,7 +1555,9 @@ fn blend_in(tiles: &mut [Tile], first: usize, near: impl Fn(&Tile) -> Vec<u32> +
             let mark = looks().map(|look| look.mark).sum::<Vec3>() * share;
             let marked = looks().map(|look| look.marked).sum::<f32>() * share;
             let look = &mut tiles[*i].look;
-            (look.color, look.mark, look.marked) = (color, mark, marked);
+            look.color = own.color.lerp(color, blend);
+            look.mark = own.mark.lerp(mark, blend);
+            look.marked = own.marked + (marked - own.marked) * blend;
         }
     }
 }
