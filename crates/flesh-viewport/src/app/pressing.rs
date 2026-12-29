@@ -488,7 +488,14 @@ impl App {
                 Some(Drag::Done)
             }
             Tool::Duplicate => {
-                let limb = self.limb_to_duplicate().first().copied()?;
+                let Some(limb) = self.limb_to_duplicate().first().copied() else {
+                    self.studio
+                        .seen()
+                        .raycast(eye, ray)
+                        .filter(|_| !self.modifiers.alt_key())?;
+                    self.say("This is the body itself. Click a limb that grows out of it.");
+                    return Some(Drag::Done);
+                };
                 self.studio.set_finished(Some(limb));
                 self.changed = true;
                 Some(Drag::Done)
