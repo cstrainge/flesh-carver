@@ -10,7 +10,7 @@ extends EditorPlugin
 ##
 ## A project that Flesh Carver just made gets its creature in the main scene, which is saved.
 
-const Skin := preload("skin.gd")
+const Dress := preload("skin.gd")
 
 const INBOX := "res://.flesh_carver"
 const HOME := "res://creatures"
@@ -21,11 +21,15 @@ const EVERY := 1.0
 var _skin: GLTFDocumentExtension
 var _timer: Timer
 var _is_busy := false
+var _is_importing := false
 
 
 func _enter_tree() -> void:
-	_skin = Skin.new()
+	_skin = Dress.new()
 	GLTFDocument.register_gltf_document_extension(_skin, true)
+	var files := EditorInterface.get_resource_filesystem()
+	files.resources_reimporting.connect(_importing.bind(true))
+	files.resources_reimported.connect(_importing.bind(false))
 	_timer = Timer.new()
 	_timer.wait_time = EVERY
 	_timer.autostart = true
@@ -36,21 +40,36 @@ func _enter_tree() -> void:
 func _exit_tree() -> void:
 	GLTFDocument.unregister_gltf_document_extension(_skin)
 	_timer.queue_free()
+	var files := EditorInterface.get_resource_filesystem()
+	files.resources_reimporting.disconnect(_importing)
+	files.resources_reimported.disconnect(_importing)
+
+
+func _importing(_files: PackedStringArray, is_so: bool) -> void:
+	_is_importing = is_so
 
 
 func _look() -> void:
 	var files := EditorInterface.get_resource_filesystem()
-	if _is_busy or files.is_scanning():
+	if _is_busy or _is_importing or files.is_scanning():
 		return
 	_is_busy = true
 	for called in DirAccess.get_directories_at(INBOX):
-		var flag := INBOX.path_join(called).path_join("ready")
-		if not FileAccess.file_exists(flag):
+		var ready := INBOX.path_join(called).path_join("ready")
+		# What was cut off, by closing Godot for example, gets a second chance and no third.
+		var again := INBOX.path_join(called).path_join("again")
+		var is_cut_off := FileAccess.file_exists(again)
+		if not is_cut_off and not FileAccess.file_exists(ready):
 			continue
-		var told = JSON.parse_string(FileAccess.get_file_as_string(flag))
-		# Before anything else, or what fails would be tried again every second.
-		DirAccess.remove_absolute(flag)
+		var told = JSON.parse_string(FileAccess.get_file_as_string(again if is_cut_off else ready))
+		if is_cut_off:
+			DirAccess.remove_absolute(again)
+			DirAccess.remove_absolute(ready)
+		else:
+			DirAccess.rename_absolute(ready, again)
 		await _bring(called, told if told is Dictionary else {})
+		if FileAccess.file_exists(again):
+			DirAccess.remove_absolute(again)
 	_is_busy = false
 
 
@@ -60,7 +79,7 @@ func _bring(called: String, told: Dictionary) -> void:
 	files.scan()
 	await _settled()
 	var model := _model(body)
-	if model == null or not Skin.is_dressed(model):
+	if model == null or not Dress.is_dressed(model):
 		# Godot was faster than this add-on, which happens when a project opens.
 		files.reimport_files([body])
 		await _settled()
@@ -70,55 +89,61 @@ func _bring(called: String, told: Dictionary) -> void:
 		return
 	var path := HOME.path_join(called).path_join(called + ".tscn")
 	if not FileAccess.file_exists(path):
-		_make_scene(model, path, told.get("moves", []))
+		_make_scene(called, model, body, path, told.get("moves", []))
 		files.update_file(path)
 	var is_new := FileAccess.file_exists(INBOX.path_join("new"))
 	if is_new:
-		DirAccess.remove_absolute(INBOX.path_join("new"))
 		EditorInterface.open_scene_from_path(MAIN)
 		await get_tree().process_frame
 	await get_tree().physics_frame
-	if not _put_in_scene(called, path, body):
+	if not _put_in_scene(called, path, body, is_new):
 		EditorInterface.select_file(path)
 	if is_new:
 		_show(called)
 		EditorInterface.save_scene()
+		DirAccess.remove_absolute(INBOX.path_join("new"))
 	_say("%s is here" % called)
 
 
-## Waits until Godot has read and imported everything.
+## Waits until Godot has read and imported everything. It pauses between the two, so a single quiet
+## moment says nothing.
 func _settled() -> void:
 	var files := EditorInterface.get_resource_filesystem()
-	await get_tree().process_frame
-	while files.is_scanning():
+	var quiet := 0
+	while quiet < 10:
 		await get_tree().process_frame
-	await get_tree().process_frame
+		quiet = 0 if files.is_scanning() or _is_importing else quiet + 1
 
 
 func _model(path: String) -> PackedScene:
 	if not ResourceLoader.exists(path):
 		return null
-	return ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_REPLACE) as PackedScene
+	return ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
 
 
-## A scene that inherits all from the imported one, for the artist to add to.
-func _make_scene(model: PackedScene, path: String, moves: Array) -> void:
-	var root := model.instantiate(PackedScene.GEN_EDIT_STATE_MAIN_INHERITED)
-	for player: AnimationPlayer in root.find_children("*", "AnimationPlayer"):
+## A scene that inherits all from the imported one, for the artist to add to. It is written as text,
+## because packing one from a script would copy the whole creature into it.
+func _make_scene(called: String, model: PackedScene, body: String, path: String, moves: Array) -> void:
+	var text := "[gd_scene format=3]\n\n"
+	text += "[ext_resource type=\"PackedScene\" path=\"%s\" id=\"1\"]\n\n" % body
+	text += "[node name=\"%s\" instance=ExtResource(\"1\")]\n" % called
+	var root := model.instantiate()
+	for player: AnimationPlayer in root.find_children("*", "AnimationPlayer", false):
 		var names := player.get_animation_list()
 		# The first one that it has moves as soon as the game runs.
-		for move in moves:
-			if names.has(move):
-				player.autoplay = move
-				break
-	var scene := PackedScene.new()
-	scene.pack(root)
-	ResourceSaver.save(scene, path)
+		var first := moves.filter(func(move): return names.has(move))
+		if first or names:
+			var move: String = first[0] if first else names[0]
+			text += "\n[node name=\"%s\" parent=\".\"]\n" % player.name
+			text += "autoplay = \"%s\"\n" % move.c_escape()
 	root.free()
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file:
+		file.store_string(text)
 
 
 ## Returns whether it is in the open scene now.
-func _put_in_scene(called: String, path: String, body: String) -> bool:
+func _put_in_scene(called: String, path: String, body: String, is_first: bool) -> bool:
 	var top := EditorInterface.get_edited_scene_root() as Node3D
 	if top == null:
 		return false
@@ -129,7 +154,7 @@ func _put_in_scene(called: String, path: String, body: String) -> bool:
 			return true
 	var one: Node3D = load(path).instantiate(PackedScene.GEN_EDIT_STATE_INSTANCE)
 	one.name = called
-	var place := _place(top)
+	var place := Transform3D.IDENTITY if is_first else _place(top)
 	var undo := get_undo_redo()
 	undo.create_action("Add %s" % called, UndoRedo.MERGE_DISABLE, top)
 	undo.add_do_method(top, "add_child", one, true)
@@ -146,8 +171,6 @@ func _put_in_scene(called: String, path: String, body: String) -> bool:
 
 ## On the ground that the view looks at, facing the viewer.
 func _place(top: Node3D) -> Transform3D:
-	if FileAccess.file_exists(INBOX.path_join("new")):
-		return Transform3D.IDENTITY
 	var eye := EditorInterface.get_editor_viewport_3d(0).get_camera_3d()
 	if eye == null:
 		return Transform3D.IDENTITY
@@ -180,7 +203,7 @@ func _show(called: String) -> void:
 	var middle := box.get_center()
 	# A bit from the side shows more of one.
 	var ahead := Vector3(0.6, 0.35, 1.0).normalized()
-	eye.look_at_from_position(middle + ahead * maxf(box.size.length() * 1.1, 0.1), middle)
+	eye.look_at_from_position(middle + ahead * maxf(box.size.length() * 0.8, 0.1), middle)
 
 
 func _say(what: String, is_bad := false) -> void:

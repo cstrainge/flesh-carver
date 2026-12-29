@@ -37,7 +37,7 @@ func _light_skin(state: GLTFState) -> void:
 		if not ResourceLoader.exists(path):
 			continue
 		skin.subsurf_scatter_enabled = true
-		skin.subsurf_scatter_strength = 0.3
+		skin.subsurf_scatter_strength = 0.1
 		skin.subsurf_scatter_skin_mode = true
 		skin.subsurf_scatter_texture = load(path)
 

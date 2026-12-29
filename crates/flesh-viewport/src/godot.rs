@@ -181,7 +181,17 @@ impl Project {
             let file = file?.path();
             let called = file.file_name().unwrap_or_default().to_string_lossy();
             if SHOWN.iter().any(|shown| called.ends_with(shown)) {
-                fs::rename(&file, to.join(&textures).join(&*called))?;
+                let there = to.join(&textures).join(&*called);
+                fs::rename(&file, &there)?;
+                // Godot keeps in here how to read it, and the artist may have changed that.
+                let how = to.join(&textures).join(format!("{called}.import"));
+                if !how.exists() {
+                    let normal = called.replace("_orm.", "_normal.");
+                    let has_normal = from.join(&textures).join(&normal).exists()
+                        || to.join(&textures).join(&normal).exists();
+                    let normal = has_normal.then(|| format!("{}/{textures}/{normal}", res(name)));
+                    fs::write(how, reading(&called, normal.as_deref()))?;
+                }
             } else {
                 fs::remove_file(&file)?;
             }
@@ -209,6 +219,33 @@ impl Project {
         }
         Ok(has_changed)
     }
+}
+
+/// Where Godot finds a creature.
+fn res(name: &str) -> String {
+    format!("res://creatures/{name}")
+}
+
+/// How Godot has to read a texture. Without this it takes them for flat pictures, notices
+/// when the creature is first drawn that they are not, and reads all of them again. `normal`
+/// is what goes with it: from far away, bumps that are too small to see make it rougher.
+fn reading(file: &str, normal: Option<&str>) -> String {
+    let is_normal = file.ends_with("_normal.png");
+    let mut text = format!(
+        "[remap]\n\nimporter=\"texture\"\ntype=\"CompressedTexture2D\"\n\n[params]\n\n\
+         compress/mode=2\ncompress/normal_map={}\nmipmaps/generate=true\n\
+         detect_3d/compress_to=0\n",
+        // 1 is on and 2 is off.
+        if is_normal { 1 } else { 2 }
+    );
+    match normal {
+        // Green is how rough it is.
+        Some(normal) if file.ends_with("_orm.png") => {
+            text += &format!("roughness/mode=3\nroughness/src_normal=\"{normal}\"\n");
+        }
+        _ => text += "roughness/mode=1\n",
+    }
+    text
 }
 
 /// The project's file with our add-on turned on, or `None` if it is.
@@ -276,6 +313,17 @@ mod tests {
             assert_eq!(there("imp.glb").unwrap(), body);
             assert_eq!(there("imp_textures/skin_color.png").unwrap(), body);
             assert!(there("imp_textures/skin_limb.png").is_err());
+            let how = folder.join("creatures/imp/imp_textures/skin_color.png.import");
+            if body == "old" {
+                assert!(
+                    fs::read_to_string(&how)
+                        .unwrap()
+                        .contains("compress/mode=2")
+                );
+                fs::write(how, "mine").unwrap();
+            } else {
+                assert_eq!(fs::read_to_string(how).unwrap(), "mine");
+            }
         }
         let told = fs::read_to_string(folder.join(".flesh_carver/imp/ready")).unwrap();
         assert_eq!(told, r#"{"moves":["look up"]}"#);
