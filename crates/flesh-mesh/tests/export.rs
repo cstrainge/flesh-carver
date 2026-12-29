@@ -2,7 +2,7 @@ use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Expression, Eye, Field, Follow, Form, Head, HeadMap,
-    Hook, Joint, JointId, Mask, Mouth, Plate, Pose, Scar, Stiff, Tug, Turning, Vec2, Vec3, Web,
+    Joint, JointId, Mask, Mouth, Plate, Pose, Root, Scar, Stiff, Tug, Turning, Vec2, Vec3, Web,
 };
 use flesh_mesh::{Density, Model, Role, Surface, Texture, bake, write_fbx, write_obj};
 
@@ -1264,13 +1264,14 @@ fn finned(meat: f32) -> Armature {
                 from = body.grow(from, name, joint(way * far, 0.012), Bone::default());
             }
         }
-        let hook = |ray: usize, i: usize, along| Hook {
+        let hook = |ray: usize, i: usize, along| Root {
             home: format!("ray{ray}_{side}.{i}").into(),
             along,
+            offset: Vec3::ZERO,
         };
         let webs = [0, 1].map(|first| Web {
             name: format!("skin{first}_{side}").into(),
-            sides: [first, first + 1].map(|ray| [hook(ray, 1, 0.0), hook(ray, 2, 0.9)]),
+            sides: [first, first + 1].map(|ray| vec![hook(ray, 1, 0.0), hook(ray, 2, 0.9)]),
             thickness: 0.012 * meat,
             hollow: 0.2,
         });
@@ -1312,6 +1313,56 @@ fn fins_have_straight_rows_and_palms_are_flesh() {
     }
 }
 
+/// A thin crest down a back, out in the open, comes out whole and rides on the bones under it.
+#[test]
+fn a_crest_is_skin_on_the_back() {
+    let joint = |y| Joint::new(Vec3::new(0.0, y, 0.0), 0.1, 0.02);
+    let mut body = Armature::new("body", joint(0.0));
+    let chest = body.grow(Armature::ROOT, "chest", joint(0.4), Bone::default());
+    body.grow(chest, "head", joint(0.8), Bone::default());
+    let side = |far: f32| {
+        let places = [("chest", 0.3), ("chest", 0.9), ("head", 0.5)];
+        let places = places.map(|(home, along)| Root {
+            offset: Vec3::new(0.0, 0.0, -far),
+            ..Root::on(home, along)
+        });
+        places.into()
+    };
+    body.add_web(Web {
+        name: "crest".into(),
+        sides: [side(0.09), side(0.3)],
+        thickness: 0.004,
+        hollow: 0.2,
+    });
+    let field = body.compile().unwrap();
+    let tips: Vec<_> = field
+        .webs()
+        .iter()
+        .map(|web| web.panel.point(0.5, 1.0))
+        .collect();
+    assert_eq!(tips.len(), 2);
+    let density = Density {
+        edge: 0.03,
+        cuts: 1,
+    };
+    let meshes = flesh_mesh::mesh(Surface::skin(&field), density).unwrap();
+    let mut sides = HashMap::new();
+    for quad in &meshes[0].quads {
+        for k in 0..4 {
+            *sides.entry((quad[k], quad[(k + 1) % 4])).or_insert(0) += 1;
+        }
+    }
+    for ((a, b), count) in &sides {
+        assert_eq!((*count, sides.get(&(*b, *a))), (1, Some(&1)));
+    }
+    for tip in tips {
+        let near = meshes[0].points.iter().map(|p| p.distance(tip));
+        let near = near.fold(f32::INFINITY, f32::min);
+        assert!(near < 0.03, "{near} from the edge at {tip}");
+    }
+    Model::new("crest", &body, &field).unwrap();
+}
+
 /// Two arms that end in hands with short, thick fingers, side by side.
 #[test]
 fn a_hand_keeps_all_its_fingers() {
@@ -1348,15 +1399,16 @@ fn a_hand_keeps_all_its_fingers() {
             }
             tips.push(to + (to - from).normalize() * 0.0112);
         }
-        let hook = |finger: usize, i: usize, along| Hook {
+        let hook = |finger: usize, i: usize, along| Root {
             home: format!("finger{finger}_{side}.{i}").into(),
             along,
+            offset: Vec3::ZERO,
         };
         for first in 0..4 {
             arm.add_web(Web {
                 name: format!("palm{first}_{side}").into(),
                 sides: [first, first + 1]
-                    .map(|finger| [hook(finger, 1, 0.0), hook(finger, 2, 0.26)]),
+                    .map(|finger| vec![hook(finger, 1, 0.0), hook(finger, 2, 0.26)]),
                 thickness: 0.0128,
                 hollow: 0.15,
             });

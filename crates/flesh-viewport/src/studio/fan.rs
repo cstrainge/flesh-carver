@@ -11,7 +11,7 @@ use std::sync::Arc;
 use flesh_creature::pieces::FanShape as Shape;
 use flesh_creature::{Document, Fan, FanNames, FanSide, FanSkin, Piece, Ray};
 use flesh_kernel::{
-    Armature, Bone, Field, Head, Hook, Joint, Pose, Quat, Side, Vec3, Web, WebPanel, mirrored,
+    Armature, Bone, Field, Head, Joint, Pose, Quat, Root, Side, Vec3, Web, WebPanel, mirrored,
     mirrored_turn, twin_name,
 };
 
@@ -1168,12 +1168,13 @@ fn add(body: &mut Body, fan: &Fan, names: &FanNames) -> Option<()> {
     };
     let side = |ray: usize| {
         let end = skin.reach * (fan.rays[ray].points.len() - 1) as f32;
-        let spot = |joint: f32, along: f32| Hook {
+        let spot = |joint: f32, along: f32| Root {
             home: format!("{}.{joint}", names.rays[ray]).into(),
             along,
+            offset: Vec3::ZERO,
         };
         let last = end.ceil().max(1.0);
-        [spot(0.0, 1.0), spot(last, end - last + 1.0)]
+        vec![spot(0.0, 1.0), spot(last, end - last + 1.0)]
     };
     for (i, name) in names.webs.iter().enumerate() {
         armature.add_web(Web {
@@ -1301,7 +1302,7 @@ impl Made {
         });
         let web = |body: &Armature, name: &str| {
             let web = body.webs().iter().find(|web| *web.name == *name)?;
-            Some((web.hollow, web.sides.clone().map(|[_, to]| to)))
+            Some((web.hollow, web.sides.clone().map(|side| side[1].clone())))
         };
         let mut skin = self.names.webs.iter().chain(&self.twins.webs);
         let is_near = |a: f32, b: f32| (a - b).abs() < 0.01;
@@ -1310,7 +1311,7 @@ impl Made {
                 (Some((a, on_a)), Some((b, on_b))) => {
                     let mut ends = on_a.iter().zip(&on_b);
                     let is_same =
-                        |(a, b): (&Hook, &Hook)| a.home == b.home && is_near(a.along, b.along);
+                        |(a, b): (&Root, &Root)| a.home == b.home && is_near(a.along, b.along);
                     is_near(a, b) && ends.all(is_same)
                 }
                 _ => false,
