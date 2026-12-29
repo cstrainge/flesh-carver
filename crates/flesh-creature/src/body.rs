@@ -1031,7 +1031,7 @@ fn hide(part: &Part<'_>, properties: &Properties<'_>) -> Result<Hide, Notice> {
 
 /// The numbers of a [`Grain`], and the least and the most that they can be.
 pub(crate) type GrainNumber = (&'static str, [f32; 2], fn(&mut Grain) -> &mut f32);
-pub(crate) const GRAIN: [GrainNumber; 14] = [
+pub(crate) const GRAIN: [GrainNumber; 15] = [
     ("size", [0.0, 1.0], |grain| &mut grain.size),
     ("long", [0.2, 5.0], |grain| &mut grain.long),
     ("square", [0.0, 1.0], |grain| &mut grain.square),
@@ -1045,6 +1045,7 @@ pub(crate) const GRAIN: [GrainNumber; 14] = [
     ("lean", [0.0, 1.0], |grain| &mut grain.lean),
     ("marks", [0.0, 1.0], |grain| &mut grain.marks),
     ("speckle", [0.0, 1.0], |grain| &mut grain.speckle),
+    ("missing", [0.0, 1.0], |grain| &mut grain.missing),
     ("dirt", [0.0, 1.0], |grain| &mut grain.dirt),
 ];
 pub(crate) type GrainColor = (&'static str, fn(&mut Grain) -> &mut Vec3);

@@ -194,7 +194,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   different, and the dials take it from fish scales to armor or tree bark. Spots and their
   colors come with it, and *Speckle* breaks them up into fine specks. Pick *Where I paint*
   to brush it on in patches: scales get smaller, flatter and rarer toward the edge of a
-  patch until only skin is left. `Alt` takes them off again.
+  patch until only skin is left. `Alt` takes them off again. *Missing* leaves single ones
+  out anywhere.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
   it down and it goes under the skin, which closes over it. Drag it up
