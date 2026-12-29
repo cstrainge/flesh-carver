@@ -159,6 +159,9 @@ fn skin_at(p: vec3f, h: f32, skin: f32) -> Skin {
         let smoothed = smooth_normal(p);
         if any(smoothed != vec3f(0.0)) {
             out.normal = smoothed;
+            if !may_shine_through(p, smoothed) {
+                return out;
+            }
             first = 4u;
         }
     }
@@ -166,26 +169,24 @@ fn skin_at(p: vec3f, h: f32, skin: f32) -> Skin {
         clay_measure(p, h * sqrt(3.0), skin);
     }
     var slope = vec3f(0.0);
-    var there = p;
     for (var i = first; i < 5u; i++) {
-        if i == 4u {
-            if first == 0u {
-                clay_measured();
-                out.normal = normalize(slope);
-            }
-            there = p - out.normal * SHEER;
-            if !may_shine_through(p, out.normal) {
-                break;
-            }
-        }
         let way = cube_corner(i);
-        let away = field_distance(select(p + way * h, there, i == 4u));
+        let away = field_distance(select(p + way * h, p - out.normal * SHEER, i == 4u));
         if i == 4u {
             // Out on the other side again, if it is thin enough.
             let thin = clamp(away / SHEER, 0.0, 1.0);
             out.sheer = thin * sqrt(thin) * min(-dot(out.normal, view.lamp), 1.0);
         } else {
             slope += way * away;
+        }
+        // Decided at the end of a round, because some cards go through all of a round that only
+        // starts to find out that it is not needed.
+        if i == 3u {
+            clay_measured();
+            out.normal = normalize(slope);
+            if !may_shine_through(p, out.normal) {
+                break;
+            }
         }
     }
     return out;
