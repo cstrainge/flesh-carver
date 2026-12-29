@@ -1461,7 +1461,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
 }
 
 fn steps(studio: &Studio) -> usize {
-    studio.changes.len() + studio.strokes.len()
+    studio.undo.steps()
 }
 
 /// Where everything is, and how far the plates and the ends of muscles are off the skin.
@@ -1684,6 +1684,9 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
     let (middle, size) = studio.flesh().bounding_sphere();
     if !is_finite(middle) || !(0.01..100.0).contains(&size) {
         return Err(format!("it is {size} big"));
+    }
+    if !studio.undo.is_dirty() && studio.contents().as_ref() != studio.clean_texts() {
+        return Err("it counts as saved, but the file would be another one".to_owned());
     }
     // The file says the same.
     // Reading all of the clay again takes a while, so that is only done in the end.
@@ -1937,6 +1940,10 @@ fn beating(seed: u64) -> Result<(), String> {
             let on = beat(&mut studio, dice, edit);
             *log.last_mut().unwrap() = format!("{edit:?} {on}");
             check(&studio, &path, false)?;
+            if i % 5 == 3 {
+                // From here on it has to know when it is like this again.
+                studio.set_clean();
+            }
             if !edit.removes() {
                 let now = parts(&studio);
                 let mut gone: Vec<_> = before.difference(&now).collect();
@@ -2050,14 +2057,8 @@ fn beating(seed: u64) -> Result<(), String> {
         // Clay may still lie as it did before the last edits. The file has it as it will be.
         studio.finish_clay();
         check(&studio, &path, true)?;
-        // Wiped strokes come back when reading a file again is undone, so this can go up too.
-        let mut left = 10 * steps(&studio);
         while steps(&studio) > PREPARED {
             studio.undo();
-            left -= 1;
-            if left == 0 {
-                return Err("undo is stuck".to_owned());
-            }
         }
         studio.set_mirror(true);
         if !is_same(&all_of(&studio), &first) {

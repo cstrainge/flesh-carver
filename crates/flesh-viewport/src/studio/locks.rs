@@ -532,7 +532,7 @@ impl Studio {
         self.onto_layer(&mut stroke);
         self.strands.push(self.trace(&stroke));
         self.strokes.push(stroke);
-        self.undone.clear();
+        self.undo.did_strokes(self.strokes.len() - 1);
         self.courses.take();
         self.hair.picked = Some((self.strokes.len() - 1, 0));
         self.comb();
@@ -553,9 +553,7 @@ impl Studio {
             return;
         };
         if before != self.strokes[stroke] {
-            self.changes
-                .push((self.strokes.len(), Change::Stroke(stroke, before)));
-            self.undone.clear();
+            self.did(Change::Stroke(stroke, before));
         }
     }
 
@@ -613,7 +611,7 @@ impl Studio {
         let Some(picked) = self.hair.picked else {
             return false;
         };
-        // Its place stays, because undo goes by the number of strokes.
+        // Its place stays, because others are known by their number.
         self.change_lock(picked, None);
         self.hair.picked = Some(picked);
         self.keep_lock();

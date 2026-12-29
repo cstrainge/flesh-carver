@@ -289,8 +289,8 @@ impl Studio {
         if grown.is_empty() {
             return false;
         }
-        // The places of the old ones are free. No other may change, because undo goes by the
-        // number of strokes.
+        // The places of the old ones are free. No other may change, because others are
+        // known by their number.
         let mut free: Vec<usize> = (0..strokes.len())
             .filter(|i| strokes[*i].is_empty())
             .collect();
@@ -348,8 +348,7 @@ impl Studio {
         };
         if strokes != self.strokes {
             let change = Change::Masks(labels, strokes);
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
+            self.did(change);
         }
     }
 

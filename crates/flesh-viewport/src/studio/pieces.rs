@@ -143,7 +143,6 @@ impl Studio {
         }
         self.pose = self.pose.carried(&self.armature, &body.armature);
         let change = Change::Bones(grab.before.clone(), pose, self.strokes.clone());
-        self.undone.clear();
         self.set_body(body);
         self.fan_is_next = true;
         if let Ok(flesh) = self.armature.compile_posed(&self.pose) {
@@ -154,7 +153,7 @@ impl Studio {
         // They come and go with the piece, in one step.
         let sculpted = sculpted.into_iter().filter(|stroke| !stroke.is_empty());
         self.strokes.extend(sculpted);
-        self.changes.push((self.strokes.len(), change));
+        self.did(change);
         self.repose();
         true
     }
@@ -199,9 +198,7 @@ impl Studio {
         let pose = self.pose.carried(&before.armature, &armature);
         let pose = std::mem::replace(&mut self.pose, pose);
         let strokes = std::mem::replace(&mut self.strokes, given.strokes);
-        self.changes
-            .push((self.strokes.len(), Change::Bones(before, pose, strokes)));
-        self.undone.clear();
+        self.did(Change::Bones(before, pose, strokes));
         self.set_body(Body { armature, points });
         self.repose();
         Some(given.count)

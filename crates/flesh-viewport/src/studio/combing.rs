@@ -296,8 +296,7 @@ impl Studio {
     pub(super) fn comb_lift(&mut self, combing: Combing) {
         if combing.has_changed {
             let change = Change::Scars(combing.before);
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
+            self.did(change);
             self.courses.take();
         }
     }
