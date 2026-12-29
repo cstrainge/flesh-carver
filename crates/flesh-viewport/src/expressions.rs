@@ -24,30 +24,44 @@ pub fn shaping(desk: &Desk<'_>) -> Option<Group> {
     } else {
         "Jaw, lips, lids, eyes, brows, ears: whatever you move belongs to it."
     };
+    let settings = vec![
+        Setting::Own(Own::ExpressionName),
+        Setting::Buttons(vec![done, cancel]),
+        Setting::Choice {
+            label: "A drag",
+            options: vec![
+                way(
+                    false,
+                    "Moves parts",
+                    "Jaws, lids and eyes move and limbs bend. Lips and the skin of a head pull.",
+                ),
+                way(
+                    true,
+                    "Pulls skin",
+                    "Pulls the skin wherever it starts, on limbs and jaws too",
+                ),
+            ],
+        },
+    ];
+    // Last, because it changes and nothing should jump away from the pointer.
+    let last = eyes(desk)
+        .into_iter()
+        .chain([Setting::Hint(text.to_owned())]);
     Some(Group {
         title: label(shaped),
         about: About::Creature,
-        settings: vec![
-            Setting::Own(Own::ExpressionName),
-            Setting::Buttons(vec![done, cancel]),
-            Setting::Choice {
-                label: "A drag",
-                options: vec![
-                    way(
-                        false,
-                        "Moves parts",
-                        "Jaws, lids and eyes move and limbs bend. Lips and the skin of a head pull.",
-                    ),
-                    way(
-                        true,
-                        "Pulls skin",
-                        "Pulls the skin wherever it starts, on limbs and jaws too",
-                    ),
-                ],
-            },
-            // Last, because it changes and nothing should jump away from the pointer.
-            Setting::Hint(text.to_owned()),
-        ],
+        settings: settings.into_iter().chain(last).collect(),
+    })
+}
+
+/// Whether one eye is posed at a time, on a creature with more than two.
+pub(crate) fn eyes(desk: &Desk<'_>) -> Option<Setting> {
+    let is_on = desk.eyes_together?;
+    Some(Setting::Switch {
+        label: "All eyes together",
+        more: "Pose one eye, and all of them blink or look that way with it".to_owned(),
+        is_on,
+        act: Action::PoseEyes,
     })
 }
 

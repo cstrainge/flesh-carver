@@ -147,6 +147,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   any limb, or push it in: the ball of a thumb, a calf, a brow or a snout. *Reach* sets how
   much comes along. Where limbs run into each other, select one first and the pull goes to
   that one. Heads always work this way. Skin that faces you comes out with a pull up.
+  On a head, pull the tip of the nose or the back of the skull to make it longer. A skull
+  can be pulled straight out of a neck that is thicker than it.
 - **Grow** pulls out new limbs. Hold `Ctrl` (`Cmd` on a Mac) and drag out of the body, or
   from the end of a limb to add to it. Press `Space` on the way to leave a joint there and
   keep pulling. Without the key, a drag moves the joint it starts on.
@@ -167,10 +169,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Head* pulls a plain head out of a neck, with its nose at the pointer. It is one skin that
   the Shape tool can pull into anything. Pull the snout to aim it.
   *Eye* opens an eye anywhere on the skin with a click. Drag its middle to move it, or its
-  edge to shape the opening. Scroll while you drag for a bigger one. The sliders on the right set
+  edge to shape the opening. Seen from the side, that pulls the lid out from the face or
+  sinks it in. Scroll while you drag for a bigger one. The sliders on the right set
   how wide it is, how angry, and where it looks. With the mirror on you get two, or one in
   the middle of a face. It takes from no lids to eight, coming from any side: two make an
-  eye, one a gill, and five shut like a purse. Turn *Ball* off for an empty hole.
+  eye, one a gill, and five shut like a purse. Turn *Ball* off for an empty
+  socket, *Round* behind its lids like a real one or *Straight* like a hole.
   *Mouth* cuts a mouth into a head, or into the end of any limb, where you click. Drag a jaw
   to open it. Drag where the lips meet to bend them, and drag a tooth to make it longer or
   shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
@@ -436,7 +440,7 @@ Everything has a button. These are quicker:
 | `Z` held, and drag up or down | Zoom |
 | `V` and `Z` held, and drag | Turn the view, also on the creature |
 | `C` held, and move or drag | Sideways for the size of the brush, up and down for its strength |
-| Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
+| Scroll or pinch | Zoom toward the pointer, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
 | `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W`, `E`, `J` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair, Web, Duplicate or Veins |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
