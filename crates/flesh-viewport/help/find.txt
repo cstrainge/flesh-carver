@@ -38,6 +38,7 @@ New creature = start over, start from scratch, new file, new project, new model,
 New from a ball of clay = start from scratch, blank, sphere, dynamesh sphere, lump, blob, empty, just clay, new file, start with a ball, zsphere
 Open a file = where are my files, my saved file, load, import, browse, find my file, open my creature, open project, load from disk, open from folder
 Preferences = settings, options, shortcuts, hotkeys, keybindings, change a key, rebind, remap, keymap, customize keyboard, config, turn off hints, import settings, export settings, toml
+Base clay color = change the red, gray clay, green clay, black clay, unpainted color, default color, starting color, material color, matcap, background color of the model, too red
 Try the sample arm = demo, example, tutorial, practice, play around, test, arm to try things on
 About Flesh Carver = version, which version, license, who made this, credits, source code, github, website
 Record what I do = report a bug, record a video, macro, log, trip, replay, screen recording, show Claude the problem, capture my steps, feedback

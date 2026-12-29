@@ -18,6 +18,7 @@ impl App {
             ground: self.shows_ground,
             hints: self.shows_help,
             bones: self.bone_strength,
+            clay: self.clay,
             keymap: self.keymap.clone(),
         }
     }
@@ -46,6 +47,7 @@ impl App {
         self.shows_ground = choices.ground;
         self.shows_help = choices.hints;
         self.bone_strength = choices.bones;
+        self.clay = choices.clay;
         self.keymap = choices.keymap;
         self.modifiers = self
             .keymap
@@ -59,6 +61,29 @@ impl App {
         self.redraw();
     }
 
+    fn remember(&mut self, before: Before) {
+        self.before.push(before);
+        if self.before.len() > CHANGES {
+            self.before.remove(0);
+        }
+    }
+
+    /// Follows the pointer, so it is one change for as long as the button is down.
+    fn color_clay(&mut self, clay: [u8; 3]) {
+        if clay == self.clay {
+            return;
+        }
+        if self.tuning.is_none() {
+            self.remember(Before {
+                choices: self.choices_now(),
+                folders: None,
+            });
+        }
+        self.clay = clay;
+        self.tuning = Some(Tuning::Clay);
+        self.redraw();
+    }
+
     /// The same, and it can be undone.
     fn change_choices(&mut self, choices: Choices, folders: Option<Folders>) {
         let before = Before {
@@ -68,10 +93,7 @@ impl App {
         if before.choices == choices && folders == before.folders {
             return;
         }
-        self.before.push(before);
-        if self.before.len() > CHANGES {
-            self.before.remove(0);
-        }
+        self.remember(before);
         self.put_choices(choices);
         if let Some(folders) = folders {
             self.prefs.keep_folders(&folders);
@@ -90,6 +112,7 @@ impl App {
             }
             Preference::ResetAllKeys => *keymap = Keymap::default(),
             Preference::Cap(role, cap) => keymap.set_cap(role, cap),
+            Preference::Clay(clay) => return self.color_clay(clay),
             Preference::Keymap(keymap) => {
                 // A recording starts, and there is nothing to go back to.
                 self.keymap = keymap;

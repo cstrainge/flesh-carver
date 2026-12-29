@@ -291,6 +291,7 @@ pub fn start_in(
         parked: None,
         aim: None,
         bone_strength: choices.bones,
+        clay: choices.clay,
         show_bones,
         lit_bone: None,
         limb_follows: true,
@@ -524,6 +525,8 @@ enum Tuning {
     Expression,
     /// How strongly the bones show.
     Bones,
+    /// The color of clay that nobody has painted.
+    Clay,
     Floor,
 }
 
@@ -649,6 +652,8 @@ pub struct App {
     show_bones: bool,
     /// How strongly the bones cover what is behind them.
     bone_strength: f32,
+    /// The color of clay that nobody has painted, as on the screen.
+    clay: [u8; 3],
     /// The ends of the bone under the pointer.
     lit_bone: Option<[Vec3; 2]>,
     limb_follows: bool,

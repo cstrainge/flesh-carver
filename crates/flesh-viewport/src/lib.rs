@@ -6,6 +6,7 @@
 mod anatomy;
 pub mod app;
 pub mod ball;
+pub mod base_clay;
 mod bench;
 mod camera;
 mod change;

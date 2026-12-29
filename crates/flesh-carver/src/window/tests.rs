@@ -3,7 +3,7 @@ use gpui_component::input::InputState;
 
 use flesh_creature::Clay;
 use flesh_viewport::{
-    Anatomy, HairWay, Tool,
+    Anatomy, HairWay, Tool, base_clay,
     keymap::{Cap, Keymap, Keys, Role},
     prefs::{self, Choices, Preference},
     settings::About,
@@ -1176,5 +1176,45 @@ fn the_preferences_fit_any_window(cx: &mut TestAppContext) {
             );
             assert!(end.x <= px(width) && end.y <= px(height), "{width}: {at:?}");
         }
+    }
+}
+
+/// One drag is one change, the creature shows it at once, and Undo takes it back.
+#[gpui::test]
+fn the_base_clay_follows_a_drag_and_can_be_undone(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    let clay = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.app.desk().clay);
+    let page =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.preferences.is_some());
+    for (width, height) in [(1600.0, 1000.0), (640.0, 420.0)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        shell.update_in(cx, |shell, window, cx| shell.open_base_clay(window, cx));
+        cx.run_until_parked();
+        assert_eq!(clay(cx), base_clay::STANDARD);
+        let places = shell.read_with(cx, |shell, _| shell.preferences.as_ref().unwrap().places());
+        assert_eq!(places.len(), 3);
+        for at in &places {
+            let end = at.bottom_right();
+            assert!(at.left() >= px(0.0) && at.top() >= px(0.0), "{at:?}");
+            assert!(end.x <= px(width) && end.y <= px(height), "{at:?}");
+        }
+        // Up from the buttons, over the bar with the hues, into the square.
+        let from = point(places[1].center().x, places[0].top() - px(80.0));
+        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        let first = clay(cx);
+        assert_ne!(first, base_clay::STANDARD);
+        cx.simulate_mouse_move(
+            from + point(px(40.0), px(-20.0)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        assert_ne!(clay(cx), first);
+        cx.simulate_mouse_up(from, MouseButton::Left, Default::default());
+        act(&shell, Action::Prefer(Preference::Undo), cx);
+        assert_eq!(clay(cx), base_clay::STANDARD);
+        cx.simulate_keystrokes("escape");
+        assert!(page(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!page(cx));
     }
 }

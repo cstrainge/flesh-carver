@@ -487,6 +487,7 @@ impl App {
             can_redo: self.studio.can_redo(),
             show_bones: self.show_bones,
             bone_strength: self.bone_strength,
+            clay: self.clay,
             is_mirrored: self.studio.is_mirrored(),
             can_mirror: self.studio.can_mirror(),
             can_play: self.studio.can_play(),

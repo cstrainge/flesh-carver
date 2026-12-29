@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
 use crate::{
+    base_clay,
     commands::Entry,
     engines::EngineKind,
     keymap::{Cap, Keymap, Keys, Role},
@@ -37,6 +38,8 @@ pub struct Choices {
     pub hints: bool,
     /// How strongly the bones cover what is behind them, from 0 to 1.
     pub bones: f32,
+    /// The color of clay that nobody has painted, as on the screen.
+    pub clay: [u8; 3],
     pub keymap: Keymap,
 }
 
@@ -46,6 +49,7 @@ impl Default for Choices {
             ground: true,
             hints: true,
             bones: BONE_STRENGTH,
+            clay: base_clay::STANDARD,
             keymap: Keymap::default(),
         }
     }
@@ -91,6 +95,8 @@ pub enum Preference {
     Reset(String),
     ResetAllKeys,
     Cap(Role, Cap),
+    /// The color of clay that nobody has painted. It goes on until the button is let go.
+    Clay([u8; 3]),
     /// All keys at once, for a recording.
     Keymap(Keymap),
     /// Asks where to write them. `true` is with the folders on this computer.
@@ -150,7 +156,7 @@ fn from_old(text: &str) -> Table {
         ground: is_on("ground"),
         hints: is_on("hints"),
         bones: bones.map_or(BONE_STRENGTH, |bones: f32| bones.clamp(0.05, 1.0)),
-        keymap: Keymap::default(),
+        ..Choices::default()
     };
     put(&mut table, &choices);
     let folders = Folders {
@@ -178,6 +184,7 @@ fn put(table: &mut Table, choices: &Choices) {
     view.insert("hints".into(), choices.hints.into());
     let bones = (f64::from(choices.bones) * 100.0).round() / 100.0;
     view.insert("bones".into(), bones.into());
+    view.insert("clay".into(), base_clay::text(choices.clay).into());
     let held = part(table, "held");
     for role in Role::ALL {
         let cap = choices.keymap.cap(role).text();
@@ -240,6 +247,10 @@ fn read(table: &Table, now: &Choices, skipped: &mut Vec<String>) -> Choices {
             ("bones", _, Some(bones)) if bones.is_finite() => {
                 choices.bones = (bones as f32).clamp(0.05, 1.0);
             }
+            ("clay", ..) => match value.as_str().and_then(base_clay::parse) {
+                Some(clay) => choices.clay = clay,
+                None => skip(name, value, "this is no color such as #4A151B"),
+            },
             _ => skip(name, value, "this version does not know it"),
         }
     }
@@ -296,6 +307,11 @@ fn differences(from: &Choices, to: &Choices, before: &[Entry], after: &[Entry]) 
             "How strongly the bones show",
             format!("{:.0}%", 100.0 * from.bones),
             format!("{:.0}%", 100.0 * to.bones),
+        ),
+        (
+            "Base clay color",
+            base_clay::name(from.clay),
+            base_clay::name(to.clay),
         ),
     ];
     all.retain(|(_, from, to)| from != to);
@@ -506,6 +522,9 @@ impl Prefs {
         if choices.bones != before.bones {
             all.bones = choices.bones;
         }
+        if choices.clay != before.clay {
+            all.clay = choices.clay;
+        }
         if choices.keymap != before.keymap {
             all.keymap = choices.keymap.clone();
         }
@@ -561,6 +580,7 @@ mod tests {
             ground: false,
             hints: false,
             bones: 0.25,
+            clay: [0x12, 0xAB, 0xF0],
             keymap,
         }
     }
@@ -580,7 +600,13 @@ mod tests {
         assert_eq!(import.choices, odd());
         assert_eq!(import.skipped, [""; 0]);
         let changed: Vec<_> = import.changes.iter().map(|one| &*one.what).collect();
-        for what in ["Hints at the bottom", "Show ground", "Undo", "Tool: Pose"] {
+        for what in [
+            "Hints at the bottom",
+            "Show ground",
+            "Base clay color",
+            "Undo",
+            "Tool: Pose",
+        ] {
             assert!(changed.contains(&what), "{what} in {changed:?}");
         }
         // Nothing changes twice.
@@ -617,6 +643,7 @@ mod tests {
             [view]
             hints = false
             ground = "maybe"
+            clay = "mud"
             [held]
             make = "Ctrl"
             smooth = "Ctrl"
@@ -628,10 +655,19 @@ mod tests {
         "#;
         let import = import(text, &Choices::default()).unwrap();
         assert!(!import.choices.hints && import.choices.ground);
+        assert_eq!(import.choices.clay, base_clay::STANDARD);
         assert_eq!(import.choices.keymap.cap(Role::Smooth), Cap::Shift);
         assert_eq!(import.choices.keymap.own().len(), 1);
         let said = import.skipped.join("\n");
-        for what in ["newer", "smell", "ground", "held", "undo", "show-bones"] {
+        for what in [
+            "newer",
+            "smell",
+            "ground",
+            "clay",
+            "held",
+            "undo",
+            "show-bones",
+        ] {
             assert!(said.contains(what), "{what} in {said}");
         }
     }

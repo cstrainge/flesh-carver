@@ -1,12 +1,17 @@
-//! The page with the preferences: the hints, every command with its keys, and taking all of
+//! The page with the preferences: the hints, the base clay, every command with its keys, and taking all of
 //! that to another computer.
 //!
 //! A click on a key waits for the new one. If something has that already, it says what, and asks.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{Arc, LazyLock},
+};
 
 use flesh_viewport::{
-    colors::{ALARM, BONE, DIM, EDGE, OXBLOOD, PANEL, RAISED},
+    base_clay,
+    colors::{ALARM, BONE, Color, DIM, EDGE, OXBLOOD, PANEL, RAISED},
     commands::{Changes, Command, Entry, Keys},
     desk::Action,
     find,
@@ -15,19 +20,30 @@ use flesh_viewport::{
     prefs::{Import, Preference},
 };
 use gpui::{
-    AnyElement, Bounds, Context, Entity, Focusable, FontWeight, Pixels, SharedString, Subscription,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    AnyElement, Bounds, Context, Entity, Focusable, FontWeight, Pixels, RenderImage, SharedString,
+    Subscription, UniformListScrollHandle, Window, div, img, prelude::*, px, uniform_list,
 };
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 
-use super::{Shell, button_like, card};
+use super::{Shell, button_like, card, over_all, plate};
 use crate::{
+    colors::Picker,
     help::rich,
     look::{self, DEEP, with_tip},
     paint::color as tint,
 };
 
 const ROW: f32 = 46.0;
+
+/// A ball of each ready clay. Made once, because GPUI keeps every picture that it ever drew.
+static BALLS: LazyLock<Vec<Option<Arc<RenderImage>>>> = LazyLock::new(|| {
+    let balls = base_clay::READY.iter().map(|(_, clay)| {
+        // As bright as the light over the creature makes it.
+        let rgb = clay.map(|part| (1.5 * f32::from(part)).min(255.0) as u8);
+        look::clay_ball("Clay", Some(Color { rgb, strength: 1.0 }))
+    });
+    balls.collect()
+});
 
 /// A new key that something has already.
 struct Clash {
@@ -48,6 +64,8 @@ pub struct Preferences {
     clash: Option<Clash>,
     /// Whether it asks what to export.
     exports: bool,
+    /// Whether it shows the colors for clay, beside the creature.
+    shows_clay: bool,
     /// Where the rows of buttons are, for the tests.
     places: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     /// What just happened.
@@ -135,11 +153,35 @@ impl Shell {
             waiting: None,
             clash: None,
             exports: false,
+            shows_clay: false,
             places: Rc::default(),
             told: None,
             _typed: typed,
         });
         self.app.set_panels(true, true);
+        cx.notify();
+    }
+
+    pub fn open_base_clay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_preferences(window, cx);
+        self.leave_preferences_field(window, cx);
+        self.side.picker = Some(Picker::base_clay(self.app.desk().clay));
+        if let Some(page) = &mut self.preferences {
+            page.shows_clay = true;
+            page.waiting = None;
+            page.clash = None;
+            page.told = None;
+        }
+        cx.notify();
+    }
+
+    fn leave_base_clay(&mut self, cx: &mut Context<Self>) {
+        // A drag may still be going on, and ends with the button.
+        self.side.picker = None;
+        self.app.answer(Vec::new(), None, false);
+        if let Some(page) = &mut self.preferences {
+            page.shows_clay = false;
+        }
         cx.notify();
     }
 
@@ -187,6 +229,8 @@ impl Shell {
         if key == Some(Key::Escape) {
             if page.waiting.take().is_some() || page.clash.take().is_some() || page.exports {
                 page.exports = false;
+            } else if page.shows_clay {
+                self.leave_base_clay(cx);
             } else if self.app.import().is_some() {
                 self.prefer(Preference::Leave, window, cx);
             } else {
@@ -351,6 +395,9 @@ impl Shell {
 
     pub fn show_preferences(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let page = self.preferences.as_ref()?;
+        if page.shows_clay {
+            return Some(self.shows_base_clay(page, cx));
+        }
         let import = self.app.import();
         let inside = match (import, page.exports) {
             (Some(import), _) => self.imports(import, cx),
@@ -425,6 +472,30 @@ impl Shell {
                     })),
             )
             .child("Hints at the bottom: what the tool does, and which keys to hold");
+        let clay = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .child(
+                look::button("base clay", false)
+                    .child(
+                        div()
+                            .size(px(16.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(tint(BONE))
+                            .bg(gpui::rgb(u32::from_be_bytes([
+                                0,
+                                desk.clay[0],
+                                desk.clay[1],
+                                desk.clay[2],
+                            ]))),
+                    )
+                    .child(base_clay::name(desk.clay))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_base_clay(window, cx))),
+            )
+            .child("Base clay color: everything you haven't painted yet");
         let only = page.only_changed;
         let search = div()
             .flex()
@@ -515,12 +586,93 @@ impl Shell {
             .min_h_0()
             .gap_3()
             .child(hints)
+            .child(clay)
             .child(search)
             .children(nothing)
             .children((count > 0).then_some(rows))
             .children(page.clash.as_ref().map(|clash| self.asks(clash, cx)))
             .children(told)
             .child(ends)
+            .into_any_element()
+    }
+
+    /// Beside the creature, which shows the color at once.
+    fn shows_base_clay(&self, page: &Preferences, cx: &mut Context<Self>) -> AnyElement {
+        let clay = self.app.desk().clay;
+        let ready = base_clay::READY.iter().zip(BALLS.iter());
+        let ready = ready.map(|((name, color), ball)| {
+            let color = *color;
+            div()
+                .id(*name)
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .py_1()
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(tint(if color == clay { BONE } else { PANEL }))
+                .hover(|style| style.bg(tint(EDGE)))
+                .cursor_pointer()
+                .children(ball.clone().map(|ball| img(ball).size(px(36.0))))
+                .child(div().text_size(px(12.0)).whitespace_nowrap().child(*name))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.prefer(Preference::Clay(color), window, cx);
+                }))
+        });
+        let ready: Vec<_> = ready.collect();
+        let undo = match self.app.can_undo_preference() {
+            true => look::button("undo clay", false)
+                .child("Undo")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.prefer(Preference::Undo, window, cx);
+                })),
+            false => {
+                look::dead_button("undo clay", "You haven't changed anything yet").child("Undo")
+            }
+        };
+        let done = look::button("clay done", true)
+            .child("Done")
+            .on_click(cx.listener(|this, _, _, cx| this.leave_base_clay(cx)));
+        let ends = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .child(undo)
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(tint(DIM))
+                    .child(base_clay::name(clay)),
+            )
+            .child(done)
+            .on_children_prepainted({
+                let places = page.places.clone();
+                move |all, _, _| *places.borrow_mut() = all
+            });
+        let more = "Only what you haven't painted. Your creature file stays the same.";
+        let inside = div()
+            .id("base clay colors")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(div().flex_none().text_color(tint(DIM)).child(more))
+            .child(div().flex().flex_none().gap_1().children(ready))
+            .child(self.base_clay_picker(clay, cx));
+        let panel = plate(330.0)
+            .p_4()
+            .child(div().flex_none().text_xl().child("Base clay color"))
+            .child(inside)
+            .child(ends);
+        over_all()
+            .bg(tint(PANEL.faded(0.0)))
+            .justify_end()
+            .id("base clay page")
+            .child(panel)
             .into_any_element()
     }
 
