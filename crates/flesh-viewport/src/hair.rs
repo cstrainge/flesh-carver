@@ -92,7 +92,8 @@ impl Lock {
             *point = (at, thick);
         }
         // It comes out of the skin, and does not show where it ends.
-        points[0].0 -= out_of(flesh, run[0], width) * (0.6 * width);
+        // Out is what it is for all the skin under the lock, and not for a bump in there.
+        points[0].0 -= out_of(flesh, run[0], 12.0 * width) * (0.6 * width);
         Self {
             points,
             strands: 1 + (fill.clamp(0.0, 1.0).powi(2) * (FULL - 1.0)).round() as u32,
