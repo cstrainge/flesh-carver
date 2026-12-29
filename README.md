@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/readme/hero.png" width="700" alt="A green praying mantis, one spiked foreleg folded and one open, turned toward you">
+  <img src="docs/readme/hero.png" width="700" alt="A green praying mantis, its spiked forelegs ready, turned toward you">
 </p>
 
 ## Fuck triangles, they're stupid.
