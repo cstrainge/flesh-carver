@@ -743,21 +743,34 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
         return vec4f(1.0, 1.0, 1.0, covered(position.xy));
     }
     var color = vec3f(0.0);
+    var unfinished = vec3f(0.0);
     var spent = 0u;
-    var count = samples * samples;
+    // How many samples the color is from.
+    var count = 0u;
     for (var i = 0u; i < samples * samples; i++) {
         let offset = (vec2f(f32(i % samples), f32(i / samples)) + 0.5) / f32(samples) - 0.5;
         let uv = (position.xy + offset) / view.size * 2.0 - 1.0;
-        color += shade(vec2f(uv.x, -uv.y)).xyz;
+        let seen = shade(vec2f(uv.x, -uv.y)).xyz;
+        if SHARES_STEPS && steps_left == 0u {
+            // It came out as background, wherever it was.
+            unfinished = seen;
+        } else {
+            color += seen;
+            count++;
+        }
         if SHARES_STEPS {
             // No smaller piece of the image helps against slow rays in one pixel, so it makes do
             // with fewer samples then.
             spent += MOST_STEPS - steps_left;
-            if spent >= MOST_STEPS {
-                count = i + 1u;
+            if spent >= select(MOST_STEPS, 2u * MOST_STEPS, count == 0u) {
                 break;
             }
         }
+    }
+    if !SHARES_STEPS {
+        count = samples * samples;
+    } else if count == 0u {
+        return vec4f(unfinished, 1.0);
     }
     return vec4f(color / f32(count), 1.0);
 }
