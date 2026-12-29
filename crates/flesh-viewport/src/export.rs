@@ -14,7 +14,7 @@ use flesh_creature::MaskLabel;
 use flesh_kernel::{Armature, Cuts, Field, Floor, Mask, Move, Scar};
 use flesh_mesh::{
     Coats, Inside, Layer, Model, Print, Size, Solid, Texture, bake, unreal_file, write_fbx,
-    write_obj, write_unreal_fbx,
+    write_glb, write_obj, write_unreal_fbx,
 };
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +62,7 @@ pub struct Settings {
     pub for_unreal: bool,
     /// Our plugin in Unreal looks after the textures, so the `.fbx` doesn't name them.
     pub is_sent: bool,
-    /// Which level of detail an `.obj` has, from 0, the finest, to 2. An `.fbx` has them all.
+    /// Which level of detail an `.obj` or a `.glb` has, from 0, the finest, to 2. An `.fbx` has them all.
     pub version: usize,
     /// How many times larger the real creature is, and the unit of the file.
     pub size: Size,
@@ -131,7 +131,7 @@ impl Skeleton {
 
 /// Writes a creature for Blender, a game engine or a cloth tool. The ending of the file
 /// picks the format. `original` is what it is a [variant](crate::Studio::original) of. An
-/// `.fbx` gets a folder with textures next to it. A new one in the same place replaces it.
+/// `.fbx` or a `.glb` gets a folder with textures next to it. A new one in the same place replaces it.
 #[expect(clippy::too_many_arguments)]
 pub fn export(
     name: &str,
@@ -244,7 +244,7 @@ fn write(
         .and_then(OsStr::to_str)
         .map(str::to_lowercase);
     let version = match ending.as_deref() {
-        Some("obj") => settings.version,
+        Some("obj" | "glb") => settings.version,
         _ => 0,
     };
     let file = path.file_name().unwrap_or_default().to_string_lossy();
@@ -255,7 +255,7 @@ fn write(
             whole(path, |to| write_obj(&model.joined(), version, to))?;
             told += ".";
         }
-        Some("fbx") => {
+        Some(ending @ ("fbx" | "glb")) => {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             let folder = format!("{stem}_textures");
             let there = path.with_file_name(&folder);
@@ -290,9 +290,13 @@ fn write(
                 }
                 baked.map_err(io::Error::other)
             })?;
+            let ground = floor.map(|floor| floor.height);
             whole(path, |to| {
+                if ending == "glb" {
+                    return write_glb(&model.for_engine(ground), version, Some(&folder), to);
+                }
                 if settings.for_unreal {
-                    let model = model.for_unreal(floor.map(|floor| floor.height));
+                    let model = model.for_unreal(ground);
                     let folder = (!settings.is_sent).then_some(&*folder);
                     return write_unreal_fbx(&model, folder, to);
                 }
@@ -300,7 +304,7 @@ fn write(
             })?;
             told += &format!(". Its textures are in {folder}.");
         }
-        _ => return Err("a mesh is an .fbx or an .obj file".into()),
+        _ => return Err("a mesh is an .fbx, a .glb or an .obj file".into()),
     }
     for notice in &model.notices {
         told += &format!(" {notice}.");

@@ -16,8 +16,8 @@ const SECOND: i64 = 46_186_158_000;
 const BENDING: f64 = 1.0;
 const KEYS: usize = 12;
 /// What shapes are rounded to: a micrometer on a person, and far less than a degree.
-const WAY_STEP: f32 = 1.0 / (1 << 20) as f32;
-const NORMAL_STEP: f32 = 1.0 / (1 << 12) as f32;
+pub(crate) const WAY_STEP: f32 = 1.0 / (1 << 20) as f32;
+pub(crate) const NORMAL_STEP: f32 = 1.0 / (1 << 12) as f32;
 
 enum Value<'a> {
     Bool(bool),
@@ -463,10 +463,7 @@ impl<W: Write + Seek> Scene<W> {
         // Games move a creature by a bone on the ground between its feet.
         let mut root = 0;
         if self.is_unreal {
-            let is_taken = |joint: &crate::Joint| joint.name.eq_ignore_ascii_case("root");
-            let is_taken = model.joints.iter().any(is_taken);
-            let name = if is_taken { "ground" } else { "root" };
-            root = self.limb(name, Vec3::ZERO, Quat::IDENTITY, 0)?;
+            root = self.limb(model.root_name(), Vec3::ZERO, Quat::IDENTITY, 0)?;
             self.root = Some(root);
         }
         for joint in &model.joints {
@@ -976,7 +973,7 @@ fn euler(turn: Quat, last: Option<Vec3>) -> Vec3 {
     }
 }
 
-fn used_kinds(model: &Model) -> impl Iterator<Item = Kind> {
+pub(crate) fn used_kinds(model: &Model) -> impl Iterator<Item = Kind> {
     let all = [Kind::Skin, Kind::Plate, Kind::Eye, Kind::Tooth].into_iter();
     let is_used = |kind: Kind| {
         let mut pieces = model.pieces.iter();
@@ -990,7 +987,10 @@ fn used_kinds(model: &Model) -> impl Iterator<Item = Kind> {
 
 /// The shapes of a piece: which bend each belongs to, its name, and what it does with every
 /// version.
-fn shapes_of(model: &Model, piece: usize) -> impl Iterator<Item = (usize, &str, &[Moves])> {
+pub(crate) fn shapes_of(
+    model: &Model,
+    piece: usize,
+) -> impl Iterator<Item = (usize, &str, &[Moves])> {
     let bends = model.bends.iter().enumerate();
     bends.filter_map(move |(which, bend)| {
         let versions = match model.pieces[piece].kind {
@@ -1003,7 +1003,10 @@ fn shapes_of(model: &Model, piece: usize) -> impl Iterator<Item = (usize, &str, 
 
 /// The expressions that move a piece, with what they do to every version. The clip that bends
 /// every joint leaves them alone.
-fn faces_of(model: &Model, piece: usize) -> impl Iterator<Item = (usize, &str, &[Moves])> {
+pub(crate) fn faces_of(
+    model: &Model,
+    piece: usize,
+) -> impl Iterator<Item = (usize, &str, &[Moves])> {
     let faces = model.faces.iter().enumerate();
     faces.filter_map(move |(which, face)| {
         let (_, versions) = face.moves.iter().find(|(own, _)| *own == piece)?;
@@ -1032,7 +1035,7 @@ fn bending_joints(model: &Model) -> std::collections::BTreeSet<usize> {
 }
 
 /// Where a joint is, in units of the file.
-fn placed(model: &Model, joint: usize, scale: f32) -> Mat4 {
+pub(crate) fn placed(model: &Model, joint: usize, scale: f32) -> Mat4 {
     let joint = &model.joints[joint];
     Mat4::from_rotation_translation(joint.turn, joint.position * scale)
 }
@@ -1047,7 +1050,7 @@ fn packed(count: usize) -> Option<ArrayAttributeEncoding> {
 }
 
 /// Rounds to what can be seen, which makes for many zeros that take no room in the file.
-fn rounded(values: impl Iterator<Item = Vec3>, step: f32) -> Vec<Vec3> {
+pub(crate) fn rounded(values: impl Iterator<Item = Vec3>, step: f32) -> Vec<Vec3> {
     values.map(|v| (v / step).round() * step).collect()
 }
 

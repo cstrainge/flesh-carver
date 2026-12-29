@@ -18,6 +18,7 @@ use crate::{
     Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
     commands::{self, Hold},
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle, Sun},
+    engines,
     export::{self, Parcel, Settings, export},
     expressions,
     hand::{Bend, CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
@@ -114,12 +115,12 @@ pub enum Picked {
         path: PathBuf,
         print: Print,
     },
-    /// The Unreal project to send the creature to, from now on.
+    /// The project of a game to send the creature to, from now on.
     Project(PathBuf),
-    /// The folder that Unreal itself is in.
-    Engine(PathBuf),
+    /// Where an engine itself is.
+    Engine(engines::EngineKind, PathBuf),
     /// Where to make a new project for the creature.
-    NewProject(PathBuf),
+    NewProject(engines::EngineKind, PathBuf),
     /// Where a limb is kept as a piece.
     Piece(PathBuf),
     /// Where the creature is kept to start others from.
@@ -652,7 +653,7 @@ pub struct App {
     /// The same for exports.
     order: Parcel,
     asks_to_export: bool,
-    /// Something else holds this too while a creature is on its way to Unreal.
+    /// Something else holds this too while a creature is on its way to a game.
     sending: Arc<()>,
     /// The names of the commands that were picked there, the last one first.
     recent: Vec<String>,

@@ -5,12 +5,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::recovery;
+use crate::{engines::EngineKind, recovery};
 
 const GROUND: &str = "ground";
 const BONES: &str = "bones";
+const PROJECT: &str = "game";
+/// What that was called when there was only Unreal.
 const UNREAL: &str = "unreal";
-const ENGINE: &str = "unreal_engine";
 
 /// How strongly the bones cover what is behind them, until someone changes it.
 const BONE_STRENGTH: f32 = 0.6;
@@ -77,26 +78,35 @@ pub fn set_bone_strength(strength: f32) {
     keep(BONES, &format!("{strength:.2}"));
 }
 
-/// The Unreal project that creatures were last sent to.
-pub fn unreal_project() -> Option<PathBuf> {
-    value(&read(), UNREAL).map(PathBuf::from)
+/// The project of a game that creatures were last sent to.
+pub fn project() -> Option<PathBuf> {
+    let text = read();
+    let last = value(&text, PROJECT).or_else(|| value(&text, UNREAL));
+    last.map(PathBuf::from)
 }
 
-pub fn set_unreal_project(project: &Path) {
+pub fn set_project(project: &Path) {
     // A path that is not text can't be kept. The app asks again next time.
     if let Some(project) = project.to_str() {
-        keep(UNREAL, project);
+        keep(PROJECT, project);
     }
 }
 
-/// Where the artist said that Unreal itself is.
-pub fn unreal_engine() -> Option<PathBuf> {
-    value(&read(), ENGINE).map(PathBuf::from)
+fn engine_name(kind: EngineKind) -> &'static str {
+    match kind {
+        EngineKind::Unreal => "unreal_engine",
+        EngineKind::Godot => "godot_engine",
+    }
 }
 
-pub fn set_unreal_engine(engine: &Path) {
+/// Where the artist said that an engine is.
+pub fn engine(kind: EngineKind) -> Option<PathBuf> {
+    value(&read(), engine_name(kind)).map(PathBuf::from)
+}
+
+pub fn set_engine(kind: EngineKind, engine: &Path) {
     if let Some(engine) = engine.to_str() {
-        keep(ENGINE, engine);
+        keep(engine_name(kind), engine);
     }
 }
 

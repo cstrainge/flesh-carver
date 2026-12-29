@@ -11,6 +11,7 @@ use flesh_kernel::CAPTURED;
 use crate::{
     Face, Kind, Tool,
     desk::{Action, Desk, Saved, Timeline, command},
+    engines::EngineKind,
     expressions,
     hand::{Key, Modifiers},
     settings::{self, Press, Setting},
@@ -394,26 +395,33 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         .under(Menu::File, 2)
         .words("fbx mesh unity godot game rig topology"),
         Command::new(
-            "Send to Unreal",
-            "Straight into the level that is open there, and again to update it",
-            Action::SendToUnreal,
+            "Send to game engine",
+            "Straight into your Unreal or Godot project, and again to update it",
+            Action::SendToGame,
         )
         .under(Menu::File, 2)
-        .words("export game engine ue5 epic project live update"),
+        .words("export unreal ue5 epic godot project live update"),
         Command::new(
-            "Send to another Unreal project",
-            "Asks which one, and remembers it",
+            "Send to another game",
+            "Asks which Unreal or Godot project, and remembers it",
             Action::SendElsewhere,
         )
         .under(Menu::File, 2)
-        .words("export game engine ue5 epic change uproject"),
+        .words("export engine unreal ue5 epic godot change uproject"),
         Command::new(
             "Send to new Unreal project",
             "Makes the project and opens it, with the creature in it",
-            Action::SendToNew,
+            Action::SendToNew(EngineKind::Unreal),
         )
         .under(Menu::File, 2)
         .words("export game engine ue5 epic create start uproject"),
+        Command::new(
+            "Send to new Godot project",
+            "Makes the project and opens it, with the creature in it",
+            Action::SendToNew(EngineKind::Godot),
+        )
+        .under(Menu::File, 2)
+        .words("export game engine create start gdscript"),
         Command::new(
             "Export for Unreal",
             "One file to drop into Unreal, with nothing to set",

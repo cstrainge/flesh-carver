@@ -357,12 +357,6 @@ impl<'a> Patch<'a> {
             }
             light[shape.mesh.quads[4 * i][2] as usize] = mean(&[0, 1, 2, 3]);
         }
-        let mut tangents = Tangents {
-            shape,
-            corners: vec![[(Vec3::X, 1.0); 4]; shape.mesh.quads.len()],
-        };
-        // It only fails if there is nothing.
-        let _ = generate_tangents(&mut tangents);
         let mut plates = ground.field.plates().iter();
         let mut eyes = ground.field.eyes().iter();
         Self {
@@ -373,7 +367,7 @@ impl<'a> Patch<'a> {
                 .filter(|_| kind == Kind::Plate),
             eye: eyes.find(|eye| *eye.name == *name),
             light,
-            tangents,
+            tangents: Tangents::new(shape),
             shape,
         }
     }
@@ -420,9 +414,21 @@ impl<'a> Patch<'a> {
 
 /// The ways right and up in the texture for every corner, worked out in the same way as in
 /// all other tools (MikkTSpace), or light would show the seams.
-struct Tangents<'a> {
+pub(crate) struct Tangents<'a> {
     shape: &'a Shape,
-    corners: Vec<[(Vec3, f32); 4]>,
+    pub(crate) corners: Vec<[(Vec3, f32); 4]>,
+}
+
+impl<'a> Tangents<'a> {
+    pub(crate) fn new(shape: &'a Shape) -> Self {
+        let mut tangents = Self {
+            shape,
+            corners: vec![[(Vec3::X, 1.0); 4]; shape.mesh.quads.len()],
+        };
+        // It only fails if there is nothing.
+        let _ = generate_tangents(&mut tangents);
+        tangents
+    }
 }
 
 impl Geometry for Tangents<'_> {
