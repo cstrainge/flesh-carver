@@ -290,7 +290,9 @@ impl Studio {
         (count > 0.0).then(|| middles.into_iter().sum::<Vec3>() / count)
     }
 
-    /// Inside of what is in the middle of the image, or as deep as what is closest to it.
+    /// Inside of what is in the middle of the image, or as deep as what is closest to it. Of
+    /// something much deeper than the image is high, such as a body under a head seen from
+    /// above, it is no further in than what the image shows is wide.
     pub fn framed_middle(&self, camera: &OrbitCamera) -> Vec3 {
         let ray = camera.ray(0.0, 0.0);
         let front = self.seen().closest_on_ray(camera.eye(), ray);
@@ -304,7 +306,8 @@ impl Studio {
             }
             deep += distance.step().abs().max(1e-3 * radius);
         }
-        front + ray * (0.5 * deep)
+        let height = 2.0 * OrbitCamera::HALF_HEIGHT * (front - camera.eye()).dot(ray);
+        front + ray * (0.5 * deep.min(height))
     }
 
     /// Lets go of what was selected last, except for a joint.
@@ -807,6 +810,7 @@ impl Studio {
 mod tests {
     use super::*;
     use crate::clawed_arm;
+    use flesh_kernel::{Armature, Bone, Joint};
 
     const REACH: f32 = 0.013;
 
@@ -826,6 +830,25 @@ mod tests {
         studio.plate_release();
         let middle = studio.gizmo(&camera).unwrap().middle;
         (studio, camera, middle)
+    }
+
+    #[test]
+    fn a_close_look_from_above_stays_with_what_is_on_top() {
+        let mut post = Armature::new("foot", Joint::new(Vec3::ZERO, 0.1, 0.05));
+        let top = Joint::new(Vec3::Y, 0.1, 0.05);
+        post.grow(Armature::ROOT, "top", top, Bone::default());
+        let studio = Studio::new(post);
+        let middle = |shown: f32| {
+            let camera = OrbitCamera {
+                yaw: 0.0,
+                pitch: OrbitCamera::MAX_PITCH,
+                target: Vec3::Y,
+                distance: 0.5 * shown / OrbitCamera::HALF_HEIGHT,
+            };
+            studio.framed_middle(&camera).y
+        };
+        assert!((middle(3.0) - 0.5).abs() < 0.05);
+        assert!((0.8..1.1).contains(&middle(0.4)));
     }
 
     fn drag(studio: &mut Studio, camera: &OrbitCamera, from: [f32; 2], to: [f32; 2]) {

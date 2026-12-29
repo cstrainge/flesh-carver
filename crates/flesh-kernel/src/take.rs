@@ -210,7 +210,7 @@ impl Take {
 /// Stands for everything about a body that a take goes by.
 fn body_key(armature: &Armature) -> Key {
     let mut digest = Digest::new();
-    digest.numbers([armature.jiggle(), armature.fat()]);
+    digest.numbers([armature.jiggle(), armature.fat(), armature.squish()]);
     if let Ok(body) = armature.compile() {
         for part in body.parts() {
             digest.put(&part.name);

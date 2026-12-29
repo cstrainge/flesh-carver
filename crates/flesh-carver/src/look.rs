@@ -29,7 +29,7 @@ pub fn load_fonts(cx: &App) {
         include_bytes!("../fonts/SchibstedGrotesk_700Bold.ttf"),
     ];
     if let Err(error) = cx.text_system().add_fonts(fonts.map(Cow::Borrowed).into()) {
-        eprintln!("flesh-desk: {error}");
+        eprintln!("flesh-carver: {error}");
     }
 }
 
