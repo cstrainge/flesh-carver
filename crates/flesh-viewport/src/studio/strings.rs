@@ -65,6 +65,8 @@ pub enum Tied {
     /// It is on a beat now, which is held at its fullest to show the plates where they
     /// belong then.
     Held,
+    /// It was a drag that would have pulled a string with the key held.
+    NeedsKey,
     /// There is no plate on it. Only plates can be pulled.
     NoPlate,
     /// A click on a beat that nothing listens to.
@@ -102,6 +104,8 @@ enum Work {
         /// The plates that it has touched, in order. It catches on all of them.
         caught: Vec<Arc<str>>,
     },
+    /// Something a string can start on was pressed, without the key that pulls one.
+    Pick(End),
     Bead {
         tie: Tie,
         /// Where the pointer was at first.
@@ -135,8 +139,8 @@ enum Knob {
 
 impl Studio {
     /// Uses the string tool on what is here, in this order: slides the bead of a string,
-    /// shows a plate where it belongs in this pose, or pulls a new string from a plate
-    /// or a joint. `reach` is how close to a joint or bead counts as on it, in window
+    /// shows a plate where it belongs in this pose, or picks a plate or a heart. It never
+    /// makes a string. `reach` is how close to a joint or bead counts as on it, in window
     /// heights. Returns false off the body.
     pub fn string_press(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
         self.picked = None;
@@ -148,34 +152,43 @@ impl Studio {
             let Some(end) = self.end_near(camera, at, reach) else {
                 return false;
             };
-            let mut caught = Vec::new();
-            match &end {
-                End::Plate(plate) => {
-                    self.picked = Some(plate.clone());
-                    caught.push(plate.clone());
-                }
-                End::Beat(beat) => self.picked_beat = Some(beat.clone()),
-                End::Joint(_) => {}
-            }
-            match self.start_lesson(camera, at, &end) {
-                Some(work) => work,
-                None => {
-                    let Some(to) = self.end_place(&end, camera) else {
-                        return false;
-                    };
-                    Work::Pull {
-                        from: end,
-                        to,
-                        caught,
-                    }
-                }
-            }
+            self.pick_end(&end);
+            let lesson = self.start_lesson(camera, at, &end);
+            lesson.unwrap_or(Work::Pick(end))
         };
         self.take_hold(StringGrab {
             before: self.body(),
             work,
         });
         true
+    }
+
+    /// Pulls a new string from the plate, heart or joint that is here, whatever hangs on it
+    /// already. Returns false off the body.
+    pub fn string_pull(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        self.picked = None;
+        self.picked_beat = None;
+        let Some(from) = self.end_near(camera, at, reach) else {
+            return false;
+        };
+        let Some(to) = self.end_place(&from, camera) else {
+            return false;
+        };
+        self.pick_end(&from);
+        let caught = self.picked.iter().cloned().collect();
+        self.take_hold(StringGrab {
+            before: self.body(),
+            work: Work::Pull { from, to, caught },
+        });
+        true
+    }
+
+    fn pick_end(&mut self, end: &End) {
+        match end {
+            End::Plate(plate) => self.picked = Some(plate.clone()),
+            End::Beat(beat) => self.picked_beat = Some(beat.clone()),
+            End::Joint(_) => {}
+        }
     }
 
     fn slide_bead(&self, camera: &OrbitCamera, at: [f32; 2], tie: Tie) -> Work {
@@ -269,7 +282,7 @@ impl Studio {
                 }
                 *at = to;
             }
-            Work::Tune => {}
+            Work::Pick(_) | Work::Tune => {}
         }
         self.take_hold(grab);
     }
@@ -287,6 +300,14 @@ impl Studio {
         let Some(grab) = self.in_hand.take::<StringGrab>() else {
             return Tied::Fine;
         };
+        if let Work::Pick(from) = &grab.work {
+            return match (self.end_near(camera, at, reach), from) {
+                (Some(end), _) if end != *from => Tied::NeedsKey,
+                (Some(_), End::Beat(beat)) => self.toggle_beat(beat),
+                (Some(_), _) => Tied::Fine,
+                (None, _) => Tied::NeedsKey,
+            };
+        }
         let mut tied = Tied::Fine;
         if let Work::Pull { from, caught, .. } = &grab.work {
             let mut plates = caught.clone();
@@ -907,13 +928,19 @@ mod tests {
             let (sin, cos) = (i as f32 * 0.063).sin_cos();
             camera.locate(at + Vec3::new(0.03 * cos, 0.045 * sin, 0.0))
         };
-        assert!(studio.plate_press(camera, at(0)));
+        assert!(studio.plate_draw(camera, at(0)));
         (1..100).for_each(|i| studio.plate_drag(camera, at(i)));
         studio.plate_release();
     }
 
     fn drag(studio: &mut Studio, camera: &OrbitCamera, from: [f32; 2], to: [f32; 2]) -> Tied {
-        assert!(studio.string_press(camera, from, REACH));
+        let end = studio.end_near(camera, from, REACH);
+        let is_there = studio.bead_near(camera, from, REACH).is_some()
+            || matches!(&end, Some(End::Plate(plate)) if studio.can_teach(plate));
+        assert!(match is_there {
+            true => studio.string_press(camera, from, REACH),
+            false => studio.string_pull(camera, from, REACH),
+        });
         for i in 1..=10 {
             let t = i as f32 / 10.0;
             let at = [0, 1].map(|k| from[k] + (to[k] - from[k]) * t);

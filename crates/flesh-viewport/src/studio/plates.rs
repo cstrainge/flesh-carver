@@ -44,31 +44,34 @@ impl Studio {
     /// this takes hold of it. Anywhere else on the body it starts to draw a new one.
     /// Returns false off the body.
     pub fn plate_press(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
-        let ray = camera.ray(at[0], at[1]);
-        let work = if let Some(plate) = self.plate_near(camera, at) {
-            let depth = self.plate_named(&plate).map_or(0.0, |plate| plate.depth);
-            Work::Push {
-                name: plate,
-                from: at[1],
-                depth,
-            }
-        } else if let Some(hit) = self.seen().raycast(camera.eye(), ray) {
-            let mut line = Scar::new(LINE);
-            line.push(self.flesh(), hit);
-            Work::Draw {
-                stroke: vec![hit],
-                line,
-            }
-        } else {
+        self.picked = self.plate_near(camera, at);
+        let Some(name) = self.picked.clone() else {
             return false;
         };
-        self.picked = match &work {
-            Work::Push { name, .. } => Some(name.clone()),
-            _ => None,
-        };
+        let depth = self.plate_named(&name).map_or(0.0, |plate| plate.depth);
+        let from = at[1];
         self.take_hold(PlateGrab {
             before: self.body(),
-            work,
+            work: Work::Push { name, from, depth },
+        });
+        true
+    }
+
+    /// Starts to draw a new plate or rib, also on top of another. Returns false off the body.
+    pub fn plate_draw(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
+        let ray = camera.ray(at[0], at[1]);
+        let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
+            return false;
+        };
+        let mut line = Scar::new(LINE);
+        line.push(self.flesh(), hit);
+        self.picked = None;
+        self.take_hold(PlateGrab {
+            before: self.body(),
+            work: Work::Draw {
+                stroke: vec![hit],
+                line,
+            },
         });
         true
     }
@@ -493,7 +496,7 @@ mod tests {
             let (sin, cos) = (i as f32 * 0.063).sin_cos();
             [x + wide * cos, y + high * sin]
         };
-        assert!(studio.plate_press(&camera, at(0)));
+        assert!(studio.plate_draw(&camera, at(0)));
         (1..100).for_each(|i| studio.plate_drag(&camera, at(i)));
         studio.plate_release();
     }
@@ -511,7 +514,7 @@ mod tests {
             // The first spot around the middle of the picture that is on the body.
             for i in 0..100 {
                 let at = [x, y - 0.3 + 0.006 * i as f32];
-                if studio.plate_near(&camera, at).is_none() && studio.plate_press(&camera, at) {
+                if studio.plate_near(&camera, at).is_none() && studio.plate_draw(&camera, at) {
                     press = Some(at);
                     break;
                 }
@@ -615,7 +618,7 @@ mod tests {
         oval(&mut studio, at, [0.001, 0.001]);
         assert!(studio.armature.plates().is_empty() && studio.changes.is_empty());
         let camera = camera(&studio);
-        studio.plate_press(&camera, [at[0] - 0.04, at[1] + 0.03]);
+        studio.plate_draw(&camera, [at[0] - 0.04, at[1] + 0.03]);
         for i in 0..40 {
             let along = i as f32 * 0.002 - 0.04;
             studio.plate_drag(&camera, [at[0] + along, at[1] - along * 0.8]);
