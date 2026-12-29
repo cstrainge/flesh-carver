@@ -195,7 +195,10 @@ impl Studio {
         }
         self.masks.is_open = true;
         if self.masks.labels.is_empty() {
-            self.add_mask();
+            let old = self.swap_labels(vec![MaskLabel::new(self.free_name("mask", None))]);
+            self.changes
+                .push((self.strokes.len(), Change::FirstMask(old)));
+            self.undone.clear();
         }
         self.follow_mask();
         let Some(picked) = self.picked_mask() else {

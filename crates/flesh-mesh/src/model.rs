@@ -1,5 +1,8 @@
 use crate::maps::HashMap;
-use std::hash::{Hash, Hasher};
+use std::{
+    f32::consts::FRAC_PI_2,
+    hash::{Hash, Hasher},
+};
 
 use flesh_kernel::{Armature, Field, JointId, Quat, Vec3};
 use glam::Vec2;
@@ -38,9 +41,9 @@ const BIG: f32 = 0.12;
 const NEAR: f32 = 3.0;
 /// How many joints spread the twist along it, evenly up to its end.
 pub(crate) const TWISTS: usize = 2;
-/// Skin that shrinks to less than this when a mouth shuts is spread out again, with so many
 /// A normal that is further off its quads than this, as a cosine, gives way to theirs.
 const ASKEW: f32 = 0.2;
+/// Skin that shrinks to less than this when a mouth shuts is spread out again, with so many
 /// rings of quads around it, in so many rounds.
 const SQUASHED: f32 = 0.6;
 const CHEEK: usize = 4;
@@ -178,9 +181,20 @@ pub struct Shape {
     /// For every point, how deep the nearest bone is and how far the skin sinks when it is
     /// drawn tight, if this is flesh around bones.
     pub depths: Vec<Vec2>,
+    /// Where quads of another kind than the piece begin, and which, if it is made of several.
+    pub(crate) kinds: Vec<(usize, Kind)>,
 }
 
 impl Shape {
+    /// What each quad is made of, in a piece of this kind.
+    pub(crate) fn kinds(&self, own: Kind) -> Vec<Kind> {
+        let mut kinds = vec![own; self.mesh.quads.len()];
+        for (from, kind) in &self.kinds {
+            kinds[*from..].fill(*kind);
+        }
+        kinds
+    }
+
     /// Adds another hard one, and tells how many points there were before.
     fn append(&mut self, other: &Self) -> u32 {
         let before = self.mesh.points.len() as u32;
@@ -190,6 +204,9 @@ impl Shape {
         self.normals.extend(&other.normals);
         self.weights.extend(other.weights.iter().cloned());
         self.uvs.extend(&other.uvs);
+        if !self.depths.is_empty() {
+            self.depths.resize(self.mesh.points.len(), Vec2::ZERO);
+        }
         before
     }
 
@@ -421,7 +438,76 @@ impl Model {
     /// painted before, because each part has its own look.
     pub fn joined(&self) -> Self {
         let place = |name: &str| self.pieces.iter().position(|piece| piece.name == name);
-        let host = |i: usize| self.pieces[i].on.as_deref().and_then(place).unwrap_or(i);
+        self.gathered(|i| self.pieces[i].on.as_deref().and_then(place).unwrap_or(i))
+    }
+
+    /// The same model as Unreal likes it: a single piece, with z up, standing on the ground
+    /// where its root will be. `ground` is how high that is, which is below its lowest point
+    /// if nobody knows. What it plays moves along.
+    pub fn for_unreal(&self, ground: Option<f32>) -> Self {
+        let mut one = self.gathered(|_| 0);
+        for bend in &mut one.bends {
+            // What belongs to plates has become a part of the skin.
+            if self
+                .pieces
+                .first()
+                .is_some_and(|piece| piece.kind == Kind::Skin)
+            {
+                for (_, versions) in std::mem::take(&mut bend.plates) {
+                    if bend.moves.is_empty() {
+                        bend.moves = versions;
+                    } else {
+                        let own = bend.moves.iter_mut().zip(versions);
+                        own.for_each(|(own, more)| own.extend(more));
+                    }
+                }
+            }
+        }
+        let points = one
+            .pieces
+            .iter()
+            .flat_map(|piece| &piece.versions[0].mesh.points);
+        let lowest = points.map(|p| p.y).fold(f32::INFINITY, f32::min);
+        let down = Vec3::Y * ground.unwrap_or(if lowest.is_finite() { lowest } else { 0.0 });
+        let turn = |v: Vec3| Vec3::new(v.x, -v.z, v.y);
+        let turned = Quat::from_rotation_x(FRAC_PI_2);
+        for shape in one.pieces.iter_mut().flat_map(|piece| &mut piece.versions) {
+            shape
+                .mesh
+                .points
+                .iter_mut()
+                .for_each(|p| *p = turn(*p - down));
+            shape.normals.iter_mut().for_each(|n| *n = turn(*n));
+        }
+        let bends = one.bends.iter_mut();
+        let bends = bends.flat_map(|b| {
+            b.moves
+                .iter_mut()
+                .chain(b.plates.iter_mut().flat_map(|(_, all)| all))
+        });
+        let faces = one.faces.iter_mut().flat_map(|face| &mut face.moves);
+        for (_, by, normal) in bends.chain(faces.flat_map(|(_, all)| all)).flatten() {
+            (*by, *normal) = (turn(*by), turn(*normal));
+        }
+        for joint in &mut one.joints {
+            joint.position = turn(joint.position - down);
+            joint.turn = turned * joint.turn;
+        }
+        for track in one.clips.iter_mut().flat_map(|clip| &mut clip.tracks) {
+            // All others are relative to their parents.
+            if one.joints[track.joint].parent.is_none() {
+                track.turns.iter_mut().for_each(|to| *to = turned * *to);
+                track
+                    .places
+                    .iter_mut()
+                    .for_each(|at| *at = turn(*at - down));
+            }
+        }
+        one
+    }
+
+    /// The same model with every piece made a part of its host.
+    fn gathered(&self, host: impl Fn(usize) -> usize) -> Self {
         let mut pieces: Vec<Piece> = Vec::new();
         // Where each piece went, and how many points were there before, in every version.
         let mut went = vec![(0, Vec::new()); self.pieces.len()];
@@ -434,8 +520,16 @@ impl Model {
         for (i, piece) in self.pieces.iter().enumerate() {
             if host(i) != i {
                 let to = went[host(i)].0;
+                let own = pieces[to].kind;
                 let versions = pieces[to].versions.iter_mut().zip(&piece.versions);
-                went[i] = (to, versions.map(|(all, part)| all.append(part)).collect());
+                let before = versions.map(|(all, part)| {
+                    let last = all.kinds.last().map_or(own, |(_, kind)| *kind);
+                    if last != piece.kind {
+                        all.kinds.push((all.mesh.quads.len(), piece.kind));
+                    }
+                    all.append(part)
+                });
+                went[i] = (to, before.collect());
             }
         }
         let gather = |moves: &[(usize, Vec<Moves>)]| {
@@ -604,6 +698,7 @@ fn versions(
             uvs: Vec::new(),
             open: Vec::new(),
             depths: Vec::new(),
+            kinds: Vec::new(),
             mesh,
         }
     };
