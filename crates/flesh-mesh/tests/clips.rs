@@ -3,7 +3,8 @@
 use std::{io::Cursor, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Expression, Eye, Head, HeadMap, Joint, Mouth, Move, Pose, Quat, Stance, Vec3,
+    Armature, Bone, Expression, Eye, Floor, Head, HeadMap, Joint, Mouth, Move, Pose, Quat, Stance,
+    Vec3,
 };
 use flesh_mesh::{Clip, Model, Surface, write_fbx};
 
@@ -169,4 +170,37 @@ fn it_looks_cocks_its_head_and_blinks_once_as_a_clip() {
 
     let mut file = Cursor::new(Vec::new());
     write_fbx(&model.joined(), None, &mut file).unwrap();
+}
+
+#[test]
+fn a_foot_on_the_floor_stays_put_in_a_clip() {
+    let joint = |x, y| Joint::new(Vec3::new(x, y, 0.0), 0.05, 0.01);
+    let mut armature = Armature::new("pelvis", joint(0.0, 1.0));
+    let hip = armature.grow(Armature::ROOT, "hip", joint(0.12, 0.95), Bone::default());
+    let knee = armature.grow(hip, "knee", joint(0.12, 0.5), Bone::default());
+    let foot = armature.grow(knee, "foot", joint(0.12, 0.05), Bone::default());
+    let field = armature.compile().unwrap();
+    let mut dip = Move::new("dip", 20, false);
+    let mut pose = Pose::default();
+    dip.set_key(0, Stance::of(&armature, &pose));
+    pose.shift(Vec3::new(0.0, -0.3, 0.1));
+    let pose = armature.plant(&pose, &[(foot, Vec3::new(0.12, 0.05, 0.0))], Vec3::Z);
+    dip.set_key(20, Stance::of(&armature, &pose));
+    let slips = |floor: Option<&Floor>| {
+        let mut model = Model::new("creature", &armature, &field).unwrap();
+        model.add_moves(&armature, None, &field, std::slice::from_ref(&dip), floor);
+        // The middle of the skin right around the foot.
+        let middle = |frame: usize| {
+            let start = played(&model, &model.clips[0], 0);
+            let skin = played(&model, &model.clips[0], frame);
+            let of_foot = start.iter().zip(skin).filter(|(at, _)| at.y < 0.05);
+            let of_foot: Vec<Vec3> = of_foot.map(|(_, now)| now).collect();
+            of_foot.iter().sum::<Vec3>() / of_foot.len() as f32
+        };
+        let home = middle(0);
+        let slips = (0..=20).map(|frame| middle(frame).distance(home));
+        slips.fold(0.0, f32::max)
+    };
+    let [free, stands] = [slips(None), slips(Some(&Floor::level(0.0)))];
+    assert!(stands < 0.5 * free, "{stands} against {free}");
 }

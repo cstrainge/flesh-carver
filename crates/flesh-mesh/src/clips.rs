@@ -40,7 +40,8 @@ pub struct Track {
 }
 
 impl Model {
-    /// Adds moves that the creature can make, on a floor if there is one. The rest is what the model was made from.
+    /// Adds moves that the creature can make, on a floor if there is one. The rest is what
+    /// the model was made from.
     pub fn add_moves(
         &mut self,
         armature: &Armature,
