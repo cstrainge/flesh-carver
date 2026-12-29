@@ -10,7 +10,7 @@ use glam::{Vec2, vec2};
 use crate::{
     Grip, TurnGrip,
     colors::{
-        ALARM, ALONG, AROUND, BONE, Color, DIM, NOD, OUT, OXBLOOD, PANEL, STUCK, SWAY, TWIST, WHITE,
+        ALARM, ALONG, AROUND, BONE, Color, DIM, NOD, OUT, OXBLOOD, PANEL, STUCK, SWAY, TRIM, TWIST, WHITE,
     },
     desk::{Desk, Dot, Handles, Heart, Limits, Line, Look, Ring, Spindle, Sun},
 };
@@ -267,6 +267,21 @@ impl Sheet {
         if let Some(cut) = desk.cut {
             for (width, color) in [(6.0, PANEL), (3.0, ALARM)] {
                 self.line(self.places(&cut), width, color);
+            }
+        }
+        if let Some([a, b, way]) = desk.trim {
+            let [from, to] = [self.place(a), self.place(b)];
+            let way = Vec2::from_array(way);
+            // Paler and paler towards what goes.
+            for far in [16.0, 32.0, 48.0] {
+                self.marks.push(Mark::Shape {
+                    corners: vec![from, to, to + way * far, from + way * far],
+                    fill: TRIM.faded(0.12),
+                    edge: None,
+                });
+            }
+            for (width, color) in [(5.0, PANEL), (2.5, TRIM)] {
+                self.line(vec![from, to], width, color);
             }
         }
         if let Some([from, to]) = desk.frame {

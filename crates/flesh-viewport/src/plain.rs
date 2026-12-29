@@ -2,7 +2,7 @@
 //! their own for it.
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::CAPTURED;
+use flesh_kernel::{Brush, CAPTURED};
 
 use crate::{
     Kind, MASK_COLORS, Print, Pull, Room, Tool, TurnGrip,
@@ -27,6 +27,17 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     groups
 }
 
+/// How to look at the creature from elsewhere right now.
+pub fn view_hint(desk: &Desk<'_>) -> &'static str {
+    let is_trimming = desk.tool == Tool::Sculpt && desk.brushes.picked == Brush::Trim;
+    if is_trimming && !desk.picks_strokes {
+        // A line can start beside the creature.
+        return "Right-drag to turn, or hold V and Z and drag. Scroll: zoom.";
+    }
+    "Drag beside the creature to turn it, or right-drag to turn around a spot. Scroll: zoom. \
+     Shift-drag: slide."
+}
+
 /// What the tool in hand does right now.
 pub fn hint(desk: &Desk<'_>) -> &'static str {
     match desk.tool {
@@ -41,6 +52,9 @@ pub fn hint(desk: &Desk<'_>) -> &'static str {
         Tool::Sculpt if desk.picks_strokes => {
             "Click a stroke and drag it over the skin. Delete takes it out. Esc goes back to \
              sculpting."
+        }
+        Tool::Sculpt if desk.brushes.picked == Brush::Trim => {
+            "Drag a line across a part. The shaded side comes off, or the other one with Alt."
         }
         tool => tool.card().hint,
     }
