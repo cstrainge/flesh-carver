@@ -181,8 +181,7 @@ fn run(
     }
     if is_mapped {
         map.update(
-            device,
-            &gpu.queue,
+            &gpu,
             field,
             scar_height,
             (&shape, &moved),
