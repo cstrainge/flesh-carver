@@ -523,24 +523,113 @@ const GRAZES = 3u;
 // Shadows and occlusion ignore scars, which are too shallow to cast any.
 fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
     let end = bounds_span(origin, ray).y;
+    let gap = map_number(MAP_EDGE) / f32(CELL_SAMPLES);
     var light = 1.0;
     var t = 0.01;
+    // How close the ray came to thin flesh since it last got away from it, and where. The distance
+    // to some flesh grows faster than that to a ball, so all of this goes by how fast.
+    var closest = vec2f(gap, 0.0);
     for (var i = 0; i < 64 && t < end && steps_left > 0u; i++) {
         let p = origin + ray * t;
         let cell = cell_at(p);
         // Flesh further out than this does not dim the light.
-        if cell.room > max(t / 12.0, 0.004) {
-            t += cell.room;
-            continue;
+        let is_clear = cell.room > max(t / 12.0, 0.004);
+        var away = cell.room;
+        var steep = 1.0;
+        var is_thin = false;
+        var step = cell.room;
+        if !is_clear {
+            away = solid_distance(p, cell);
+            steep = max(map_number(cell.at + CELL_STEEP), 1.0);
+            light = min(light, 0.5 + 6.0 * away / t);
+            if light <= 0.0 {
+                return 0.0;
+            }
+            step = max(away / steep, 0.004);
+            let near = select(0u, map[cell.at + CELL_NEAR], cell.at != 0u);
+            is_thin = (near & CELL_THIN) != 0u;
+            if near == 0u {
+                // The few samples out here can be off by more than thin flesh is thick. But there
+                // is no skin in this cell, so it is safe to go to its end.
+                step = min(step, way_out(p, ray) + 0.001);
+            }
         }
-        let away = solid_distance(p, cell);
-        light = min(light, 0.5 + 6.0 * away / t);
-        if light <= 0.0 {
-            return 0.0;
+        if is_thin && away / steep < closest.x {
+            closest = vec2f(away / steep, t);
+        } else if closest.x < gap && (is_clear || away / steep > max(closest.x, 0.0) + 0.5 * gap) {
+            // It went through something thin, or right past it.
+            light = min(light, light_past(origin, ray, closest.y, gap));
+            closest = vec2f(gap, 0.0);
         }
-        t += max(away / max(map_number(cell.at + CELL_STEEP), 1.0), 0.004);
+        t += step;
     }
-    return smoothstep(0.0, 1.0, light);
+    if closest.x < gap {
+        light = min(light, light_past(origin, ray, closest.y, gap));
+    }
+    return smoothstep(0.0, 1.0, max(light, 0.0));
+}
+
+// How far a ray goes on in the cell of the map that it is in.
+fn way_out(p: vec3f, ray: vec3f) -> f32 {
+    let edge = map_number(MAP_EDGE);
+    let spot = fract((p - map_low()) / edge);
+    let far = select(spot, 1.0 - spot, ray > vec3f(0.0)) / max(abs(ray), vec3f(1e-6));
+    return min(far.x, min(far.y, far.z)) * edge;
+}
+
+// How much of the lamp shows around something thin that a ray came close to. The samples in the map
+// cannot tell how deep the ray went into flesh that is thinner than the space between them, and
+// how deep says little there anyway. So this looks from just before it whether the flesh goes on
+// to all sides, as far as the lamp is wide.
+fn light_past(origin: vec3f, ray: vec3f, closest: f32, gap: f32) -> f32 {
+    let right = normalize(cross(ray, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(ray.y) > 0.7)));
+    let up = cross(right, ray);
+    var p = vec3f(0.0);
+    var away = 0.0;
+    var slope = vec3f(0.0);
+    // A step can end behind the flesh, so if this is not before it, it goes back once more.
+    for (var i = 1; i <= 2; i++) {
+        let t = closest - 1.5 * f32(i) * gap;
+        if t < 0.01 {
+            return 1.0;
+        }
+        p = origin + ray * t;
+        away = solid_there(p);
+        slope = vec3f(
+            solid_there(p + right * gap),
+            solid_there(p + up * gap),
+            solid_there(p + ray * gap),
+        ) - away;
+        if slope.z < 0.0 {
+            break;
+        }
+    }
+    slope /= gap;
+    let steep = max(length(slope), 1e-6);
+    // Along the skin there is no telling. And the flesh may end before the ray gets there.
+    let ahead = away / max(-slope.z, 0.2 * steep);
+    let sure = smoothstep(0.2, 0.5, -slope.z / steep)
+        * smoothstep(gap, 0.5 * gap, solid_there(p + ray * ahead) / steep);
+    if sure <= 0.0 {
+        return 1.0;
+    }
+    let wide = 0.7 * closest / 12.0;
+    let middle = p + ray * ahead;
+    var hidden = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let way = select(1.0, -1.0, i >= 2u) * select(vec2f(1.0, 0.0), vec2f(0.0, 1.0), (i & 1u) == 1u);
+        // Along the flesh, not straight to the side.
+        let on = -dot(way, slope.xy) / min(slope.z, -0.2 * steep);
+        let there = middle + (right * way.x + up * way.y + ray * on) * wide;
+        // Even in the middle of thin flesh the samples say that there is some way to go.
+        hidden += smoothstep(wide, 0.0, solid_there(there) / steep - 0.6 * gap);
+    }
+    // With flesh on two sides only it is an edge or a thin limb, and half of the lamp shows.
+    return 1.0 - sure * max(0.5 * hidden - 1.0, 0.0);
+}
+
+fn solid_there(p: vec3f) -> f32 {
+    return solid_distance(p, cell_at(p));
 }
 
 fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
