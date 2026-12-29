@@ -342,6 +342,9 @@ impl Mouth {
             return stiff;
         }
         let shut = draped(below, self.open);
+        if shut >= self.throat - rest {
+            return stiff;
+        }
         // Where the same skin is at rest.
         let [mut low, mut high] = [shut, shut + rest];
         for _ in 0..DRAPE_STEPS {

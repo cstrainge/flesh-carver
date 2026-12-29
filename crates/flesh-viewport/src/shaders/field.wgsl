@@ -1891,7 +1891,7 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
             turn = (mouth.open - rest) * max(below, 0.0) / mouth.open;
         }
         let cheek = draped(below, mouth.open);
-        if drape > 0.0 && below < mouth.throat {
+        if drape > 0.0 && below < mouth.throat && cheek < mouth.throat - rest {
             var low = cheek;
             var high = cheek + rest;
             for (var step = 0; step < DRAPE_STEPS; step++) {
