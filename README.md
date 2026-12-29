@@ -50,7 +50,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   A joint has arrows too, along its bone, sideways and out of its front, and the square
   makes it thicker.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
-  held. Then drag one and they all go: a row of plates, or two whole fingers.
+  held. Then drag one and they all go: a row of plates, two whole fingers, or a joint and a
+  muscle. A muscle that holds on to what moves comes along by itself.
   They get one gizmo together: an arrow moves all of them one way, up, sideways or to the
   front. The ring turns, the dot swings and the square sizes each limb and plate on its own
   place, so fingers stay on the hand. Picked joints turn around their middle.
