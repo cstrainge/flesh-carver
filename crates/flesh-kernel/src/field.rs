@@ -525,7 +525,7 @@ impl Field {
     /// Lets the skin of all bones bend as one piece. `rest` is the flesh of the bones at
     /// rest, with the heads that go with them.
     pub(crate) fn set_one_skin(&mut self, rest: Self) {
-        self.one_skin = OneSkin::new(rest, &self.parts).map(Arc::new);
+        self.one_skin = OneSkin::new(rest, &self.parts, &self.heads).map(Arc::new);
         self.measure();
     }
 
@@ -833,7 +833,7 @@ impl Field {
         let rest = self.one_skin.as_ref();
         let rest = rest.and_then(|skin| skin.rest().only(is_kept));
         field.one_skin = rest
-            .and_then(|rest| OneSkin::new(rest, &field.parts))
+            .and_then(|rest| OneSkin::new(rest, &field.parts, &self.heads))
             .map(Arc::new);
         field.is_bones = self.is_bones;
         if let Some(anatomy) = anatomy {

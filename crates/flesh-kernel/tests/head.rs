@@ -1380,3 +1380,24 @@ fn a_mouth_on_the_way_does_not_swallow_a_hole() {
         }
     }
 }
+
+/// On the upright mouth of a face as well as on a snout, teeth curve back into the throat.
+#[test]
+fn teeth_curve_into_the_throat_however_steep_the_mouth_is() {
+    let mut armature = neck();
+    for line in [0.0_f32, 1.2, 1.5] {
+        armature.head_mut("head").unwrap().mouth = Some(Mouth {
+            line,
+            lean: 0.0,
+            corner: 0.6,
+            ..Mouth::default()
+        });
+        let field = armature.compile().unwrap();
+        let back = Vec3::new(0.0, line.sin(), -line.cos());
+        for tooth in &field.heads()[0].teeth {
+            let [root, middle, tip] = [0.0, 0.5, 1.0].map(|t| tooth.at(t).0);
+            let hollow = (root.midpoint(tip) - middle).normalize();
+            assert!(hollow.dot(back) > 0.98, "{line} {hollow} {back} {tooth:?}");
+        }
+    }
+}

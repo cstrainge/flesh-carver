@@ -71,6 +71,8 @@ const SPREAD: f32 = 0.35;
 const LEAST_CHEEK: f32 = 0.05;
 /// How steep the line of the mouth on a snout is at most, up and down, in radians.
 const SNOUT: [f32; 2] = [-0.4, 0.6];
+/// Past that, teeth turn to follow it all the way in so many radians.
+const SNOUT_TURNS: f32 = 0.5;
 /// How round the corners are, unless a mouth says so.
 const ROUND: f32 = 0.09;
 /// How far under the skin the middle of a tooth is, and how far the first is from the corner.
@@ -298,7 +300,8 @@ impl Mouth {
     /// on a mouth that is steeper than those it turns with the mouth.
     fn throatward(&self) -> Vec3 {
         let [up, down] = SNOUT;
-        let (rise, back) = (self.line - self.line.clamp(up, down)).sin_cos();
+        let over = self.line - self.line.clamp(up, down);
+        let (rise, back) = (self.line * smooth(over.abs() / SNOUT_TURNS)).sin_cos();
         Vec3::new(0.0, rise, -back)
     }
 

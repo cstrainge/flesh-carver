@@ -2159,12 +2159,18 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
     return p;
 }
 
+// How steep the line of the mouth on a snout is at most, and past that, in how much teeth turn
+// to follow it, in radians.
+const SNOUT = vec2f(-0.4, 0.6);
+const SNOUT_TURNS = 0.5;
+
 // Distance to the nearest tooth of the head at `at`, relative to its length.
 fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
     let upper = vec3f(abs(q.x), q.yz);
     let shut = turned(q.zy - mouth.hinge, mouth.open) + mouth.hinge;
     let lower = vec3f(upper.x, shut.y, shut.x);
-    let steep = mouth.line - clamp(mouth.line, -0.4, 0.6);
+    let over = mouth.line - clamp(mouth.line, SNOUT.x, SNOUT.y);
+    let steep = mouth.line * smoothstep(0.0, 1.0, abs(over) / SNOUT_TURNS);
     let throat = vec3f(0.0, sin(steep), -cos(steep));
     let start = u32(head_data[at + 24u]);
     let count = u32(head_data[at + 25u]);
