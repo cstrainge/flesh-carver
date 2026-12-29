@@ -7,7 +7,7 @@ use flesh_kernel::{Armature, Field, Floor, JointId, Move, Pose, Quat, Take, Vec3
 
 use crate::{
     Bend, Model,
-    bends::GLIDES,
+    bends::{GLIDES, STRETCH, stretched},
     expressions::{is_sided, own_turns},
     model::{Original, Skeleton, secondary},
 };
@@ -235,6 +235,15 @@ impl Mover<'_> {
             let most = self.armature.joint_at_rest(limb).glide;
             let far = (pose.glided(limb) / most.max(1e-6)).dot(way);
             return far.clamp(0.0, 1.0);
+        }
+        let head = bend.name.strip_suffix(STRETCH).and_then(|name| {
+            let mut heads = self.rest.heads().iter();
+            heads.find(|head| *head.name == *name)
+        });
+        if let Some(head) = head {
+            return pose
+                .opening(&head.name)
+                .map_or(0.0, |open| stretched(head, open));
         }
         let Some(id) = bend.joints.first().and_then(|joint| {
             let mut places = self.skeleton.places.iter();

@@ -1285,9 +1285,11 @@ const EYE_CORNEA = 0.62;
 const EYE_REACH = 1.6;
 const EYE_DARK = 0.7;
 const HEAD_START = 7u;
-const HEAD_SIZE = 60u;
+const HEAD_SIZE = 75u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
+// Closer to its line than this, relative to the skin, distances are smooth. See `Head::height`.
+const HEAD_MIDDLE = 0.5;
 const HEAD_CORE = vec2f(0.2, 0.8);
 const HEAD_OWNED = vec2f(0.08, 0.25);
 
@@ -1334,10 +1336,16 @@ fn head_radius(map: u32, along: f32, around: f32) -> f32 {
 
 // Distance to the skin of a head of length 1, from a place in its own frame.
 fn head_height(map: u32, ends: vec2f, q: vec3f) -> f32 {
-    let away = length(q.xy);
+    var away = length(q.xy);
     // Straight ahead of the nose there is no angle.
     let around = atan2(abs(q.x), select(q.y, 1.0, away == 0.0)) / 3.14159265;
-    let radius = head_radius(map, q.z, around);
+    var radius = head_radius(map, q.z, around);
+    if away < HEAD_MIDDLE * radius {
+        let within = 1.0 - away / (HEAD_MIDDLE * radius);
+        let round = 0.5 * (head_radius(map, q.z, 0.25) + head_radius(map, q.z, 0.75));
+        radius += (round - radius) * within * within * (3.0 - 2.0 * within);
+        away = 0.5 * (away * away / (HEAD_MIDDLE * radius) + HEAD_MIDDLE * radius);
+    }
     let end = select(ends.y, ends.x, q.z < 0.5);
     let past = (end - min(q.z, 1.0 - q.z)) / end;
     if past <= 0.0 {
@@ -1592,15 +1600,40 @@ const MOUTH_FURROW = 0.006;
 const MOUTH_SWELL = 0.7;
 const MOUTH_TONGUE = 0.03;
 const MOUTH_CHEEK = 0.9;
-const MOUTH_ROUND = 0.09;
+const MOUTH_GUM_DEEP = 0.042;
+const MOUTH_GUM_WIDE = 0.013;
+const MOUTH_GUM_ROUND = 0.008;
+// How far apart the ridges on the roof are, half their height, how much they bow, and where under
+// the skin they start and how much further in they are whole. See `Mouth::ridge`.
+const MOUTH_RIDGE_APART = 0.04;
+const MOUTH_RIDGE = 0.0035;
+const MOUTH_RIDGE_BOW = 3.0;
+const MOUTH_RIDGE_FROM = 0.03;
+const MOUTH_RIDGE_FADE = 0.03;
+const MOUTH_PALATE = 0.02;
+const MOUTH_GUM_SOON = 0.01;
+const MOUTH_SEAL = vec2f(0.006, 0.012);
+const MOUTH_INWARD = 3.0;
+const MOUTH_SHALLOW = 0.1;
 const TOOTH_SIZE = 12u;
 const TOOTH_BLUNT = 0.88;
 const TOOTH_HOOK = 0.1;
 const TOOTH_STEP = 0.7;
 const MOUTH_AHEAD = 0.055;
-const MOUTH_THROAT = 1.9;
+// How flat a gullet is, how much skin is left around it, and how dark it gets.
+const GULLET_FLAT = 0.65;
+const GULLET_SKIN = 0.03;
+const GULLET_GLOOM = 0.94;
+// How deep stretched skin sinks in, how far behind the corner, between jaws how far apart, and
+// how high its folds are and how far apart.
+const FOLD = 0.036;
+const FOLD_LONG = 0.17;
+const FOLD_OPEN = 0.05;
+const FOLD_RIPPLE = 0.0055;
+const FOLD_APART = 0.036;
+const MOUTH_NECK = 1.24159265;
 const MOUTH_DRAPE = 0.4;
-const MOUTH_BEHIND_CORNER = 0.12;
+const MOUTH_BEHIND_CORNER = 1.3333333;
 const DRAPE_STEPS = 16;
 
 struct Mouth {
@@ -1615,8 +1648,26 @@ struct Mouth {
     bends: u32,
     lips: u32,
     tongue: f32,
-    // How round the lips are.
+    // How round the lips are, and how far the mouth goes on inside of the cheeks.
     lip: f32,
+    cheeks: f32,
+    // How far down the jaw goes before the skin stretches to the neck.
+    throat: f32,
+    // How round its corners are.
+    round: f32,
+    // How far from where the lips meet the gums are.
+    gums: f32,
+    // Half the width of the arch they stand in, and where its front and its back are.
+    arch: vec3f,
+    // How much the roof has ridges across.
+    ridges: f32,
+    // How wide the gullet is, or 0, and where it begins and ends.
+    gullet: f32,
+    gullet_ends: vec4f,
+    // How much stretched skin behind the corners sinks in.
+    folds: f32,
+    // How far from the hinge the edge of that skin is.
+    fold_edge: f32,
 }
 
 fn turned(v: vec2f, angle: f32) -> vec2f {
@@ -1643,7 +1694,7 @@ fn draped(below: f32, open: f32) -> f32 {
 
 // How much the skin at this distance from the hinge stretches as a cheek.
 fn mouth_drapes(mouth: Mouth, away: f32) -> f32 {
-    return smoothstep(0.0, 1.0, (mouth.corner - mouth.hinge.x - away) / MOUTH_BEHIND_CORNER);
+    return smoothstep(0.0, 1.0, (mouth.corner - mouth.hinge.x - away) / (MOUTH_BEHIND_CORNER * mouth.round));
 }
 
 // How far a place along the line of the mouth is below the upper lip, as an angle at the
@@ -1665,9 +1716,10 @@ fn mouth_shut(mouth: Mouth, q: vec3f) -> vec3f {
     if below <= -MOUTH_DRAPE * mouth.open {
         return q;
     }
-    let back = max((below - MOUTH_THROAT) / (3.14159265 - MOUTH_THROAT), 0.0);
+    let back = clamp((below - mouth.throat) / MOUTH_NECK, 0.0, 1.0);
     var turn = min(mouth.open * (1.0 - back), max(below, 0.0));
-    let drape = mouth_drapes(mouth, length(on_line));
+    // Down the throat and around the back there are no cheeks.
+    let drape = select(0.0, mouth_drapes(mouth, length(on_line)), below < mouth.throat);
     turn += drape * (below - draped(below, mouth.open) - turn);
     let shut = turned(hinged, turn) + mouth.hinge;
     return vec3f(q.x, shut.y, shut.x);
@@ -1798,22 +1850,121 @@ fn level(x: f32, most: f32) -> f32 {
     return most * (1.0 - exp(-x / most));
 }
 
+// How deep a place is as gums see it. See `Mouth::gum_depth`.
+fn mouth_gum_depth(mouth: Mouth, side: f32, along: f32, deep: f32) -> f32 {
+    if mouth.arch.x <= 0.0 {
+        return deep;
+    }
+    let size = vec2f(mouth.arch.x, mouth.arch.y - mouth.arch.z);
+    let at = vec2f(side, max(along - mouth.arch.z, 0.0)) / size;
+    let far = length(at);
+    let steep = length(at / size);
+    let per = select(mouth.arch.x, far / max(steep, 1e-4), steep > 1e-4);
+    return MOUTH_GUM_DEEP - (far - 1.0) * per;
+}
+
+// Takes the gums of one jaw out of the hollow.
+fn mouth_ridge(mouth: Mouth, open: f32, lip: f32, deep: f32) -> f32 {
+    let wide = abs(deep - MOUTH_GUM_DEEP) - MOUTH_GUM_WIDE * min(mouth.gums / MOUTH_GUM_SOON, 1.0);
+    let ridge = round_max(wide, mouth.gums - lip, MOUTH_GUM_ROUND);
+    return round_max(open, -ridge, MOUTH_GUM_ROUND);
+}
+
+// Room behind the lips for gums. See `Mouth::with_gums`.
+fn mouth_gums(mouth: Mouth, gap: f32, lips: vec2f, deep: f32, gums: vec2f) -> f32 {
+    let share = min(mouth.gums / MOUTH_GUM_SOON, 1.0);
+    let roof = mouth.gums + MOUTH_PALATE * share;
+    let behind = max(gums.y - MOUTH_GUM_DEEP - MOUTH_GUM_WIDE - MOUTH_FURROW, 0.0);
+    let tongue = mouth.tongue * level(MOUTH_SWELL * behind, MOUTH_TONGUE + roof);
+    let high = max(lips.x - roof, lips.y - roof + tongue);
+    let room = round_max(MOUTH_THICK - deep, high, MOUTH_GUM_ROUND);
+    let open = -round_max(-gap, -room, MOUTH_GUM_ROUND);
+    let upper = mouth_ridge(mouth, open, lips.x, gums.x);
+    return mouth_ridge(mouth, upper, lips.y, gums.y);
+}
+
+// How far a ridge on the roof hangs down, `deep` under the skin.
+fn mouth_roof(mouth: Mouth, side: f32, along: f32, deep: f32) -> f32 {
+    if mouth.ridges <= 0.0 {
+        return 0.0;
+    }
+    let inside = clamp((deep - MOUTH_RIDGE_FROM) / MOUTH_RIDGE_FADE, 0.0, 1.0);
+    let turn = 6.2831853 * (along + MOUTH_RIDGE_BOW * side * side) / MOUTH_RIDGE_APART;
+    return mouth.ridges * inside * MOUTH_RIDGE * (1.0 + cos(turn));
+}
+
 // Distance to the hollow of the mouth, where the skin of the head is `skin` away.
+// `skin` is how far it is from where the skin has [sunk](mouth_sunk) to.
 fn mouth_hollow(mouth: Mouth, on_upper: vec3f, on_lower: vec3f, skin: f32) -> f32 {
     let upper = turned(on_upper.zy - mouth.hinge, mouth.line);
     let lower = turned(turned(on_lower.zy - mouth.hinge, mouth.line), mouth.open);
-    let above = upper.y - mouth_bend(mouth, upper.x);
+    let ridge = mouth_roof(mouth, on_upper.x, upper.x, -skin);
+    let above = upper.y - mouth_bend(mouth, upper.x) + ridge;
     let below = mouth_bend(mouth, lower.x) - lower.y;
     let deep = max(-skin - MOUTH_THICK, 0.0);
     let rise = level(MOUTH_RISE * deep, MOUTH_HOLLOW);
     let tongue = mouth.tongue * level(MOUTH_SWELL * max(deep - MOUTH_FURROW, 0.0), MOUTH_TONGUE);
     let furrow = min(level(MOUTH_RISE * MOUTH_FURROW, MOUTH_HOLLOW), rise);
     let floor = rise + mouth.tongue * (furrow - rise) - tongue;
-    let gap = max(above / mouth.steep - rise, below / mouth.steep - floor) - MOUTH_LINE * mouth.lip;
-    let between = min(round_max(above, below, MOUTH_ROUND), 0.0);
+    let slit = max(above / mouth.steep - rise, below / mouth.steep - floor);
+    let seal = clamp((-skin - MOUTH_SEAL.x) / MOUTH_SEAL.y, 0.0, 1.0);
+    let share = min(mouth.gums / MOUTH_GUM_SOON, 1.0);
+    var gap = slit - MOUTH_LINE * mouth.lip * (1.0 - share * seal);
+    if mouth.gums > 0.0 {
+        let gums = vec2f(
+            mouth_gum_depth(mouth, on_upper.x, upper.x, -skin),
+            mouth_gum_depth(mouth, on_lower.x, lower.x, -skin),
+        );
+        gap = mouth_gums(mouth, gap, vec2f(above, below) / mouth.steep, -skin, gums);
+    }
+    let between = min(round_max(above, below, mouth.round), 0.0);
     let corner = mouth.corner - mouth.hinge.x - max(upper.x, lower.x) + MOUTH_CHEEK * between;
-    let back = (corner - 2.0 * rise) / (1.0 + MOUTH_CHEEK);
-    return max(round_max(gap, back, 0.3 * MOUTH_ROUND), skin - MOUTH_AHEAD);
+    let inward = MOUTH_INWARD * min(mouth.cheeks / MOUTH_SHALLOW, 1.0);
+    let inside = level(inward * deep, max(mouth.cheeks, 1e-6));
+    let slower = (1.0 + MOUTH_CHEEK) / (1.0 + MOUTH_CHEEK + inward);
+    let back = (corner - 2.0 * rise - inside) / (1.0 + MOUTH_CHEEK) * slower;
+    let hollow = max(round_max(gap, back, 0.3 * mouth.round * slower), skin - MOUTH_AHEAD);
+    if mouth.gullet <= 0.0 {
+        return hollow;
+    }
+    let away = from_gullet(mouth, on_upper.x, upper).x;
+    let gullet = max(away - mouth.gullet, skin + GULLET_SKIN);
+    return -round_max(-hollow, -gullet, 0.5 * mouth.gullet);
+}
+
+// How far a place is from the middle of the gullet, and how far along that it is.
+fn from_gullet(mouth: Mouth, side: f32, at: vec2f) -> vec2f {
+    let way = mouth.gullet_ends.zw - mouth.gullet_ends.xy;
+    let since = at - mouth.gullet_ends.xy;
+    let along = dot(since, way) / max(dot(way, way), 1e-8);
+    let off = since - way * clamp(along, 0.0, 1.0);
+    return vec2f(length(vec3f(off, GULLET_FLAT * side)), along);
+}
+
+// How dark it is inside of the mouth, from 0 to 1. See `Mouth::gloom` in the kernel.
+fn mouth_gloom(mouth: Mouth, q: vec3f) -> f32 {
+    if mouth.gullet <= 0.0 {
+        return 0.0;
+    }
+    let at = from_gullet(mouth, q.x, turned(q.zy - mouth.hinge, mouth.line));
+    let near = 1.0 - smoothstep(1.0, 2.5, at.x / mouth.gullet);
+    return near * smoothstep(-0.1, 0.5, at.y);
+}
+
+// How far the skin sinks in because it is stretched from jaw to jaw. See `Mouth::sunk`.
+fn mouth_sunk(mouth: Mouth, on_upper: vec3f, on_lower: vec3f) -> f32 {
+    if mouth.folds <= 0.0 || mouth.open <= 0.0 {
+        return 0.0;
+    }
+    let upper = turned(on_upper.zy - mouth.hinge, mouth.line);
+    let lower = turned(turned(on_lower.zy - mouth.hinge, mouth.line), mouth.open);
+    let above = upper.y - mouth_bend(mouth, upper.x);
+    let below = mouth_bend(mouth, lower.x) - lower.y;
+    let between = smoothstep(0.0, FOLD_OPEN, -above) * smoothstep(0.0, FOLD_OPEN, -below);
+    let behind = mouth.fold_edge - length(upper);
+    let near = 1.0 - smoothstep(0.0, FOLD_LONG, abs(behind));
+    let ripple = FOLD_RIPPLE * cos(6.28318531 * behind / FOLD_APART);
+    return mouth.folds * between * near * (FOLD + ripple);
 }
 
 fn mouth_carve(mouth: Mouth, flesh: f32, hollow: f32) -> f32 {
@@ -1832,6 +1983,16 @@ fn mouth_of(at: u32) -> Mouth {
         at + 32u,
         head_data[at + 52u],
         head_data[at + 56u],
+        head_data[at + 60u],
+        head_data[at + 61u],
+        head_data[at + 62u],
+        head_data[at + 63u],
+        head_vector(at + 64u),
+        head_data[at + 67u],
+        head_data[at + 68u],
+        vec4f(head_vector(at + 69u), head_data[at + 72u]),
+        head_data[at + 73u],
+        head_data[at + 74u],
     );
 }
 
@@ -1855,19 +2016,22 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
         if below <= 0.0 && drape == 0.0 {
             continue;
         }
-        let throat = 3.14159265 - MOUTH_THROAT;
-        let shut = below - mouth.open * (1.0 - max((below - MOUTH_THROAT) / throat, 0.0));
+        let end = mouth.throat + MOUTH_NECK;
+        if below >= end {
+            continue;
+        }
+        let shut = below - mouth.open * (1.0 - max((below - mouth.throat) / MOUTH_NECK, 0.0));
         let relaxed = select(
-            (shut + rest * 3.14159265 / throat) / (1.0 + rest / throat),
+            (shut + rest * end / MOUTH_NECK) / (1.0 + rest / MOUTH_NECK),
             shut + rest,
-            shut <= MOUTH_THROAT - rest,
+            shut <= mouth.throat - rest,
         );
         var turn = below - relaxed;
         if below < mouth.open {
             turn = (mouth.open - rest) * max(below, 0.0) / mouth.open;
         }
         let cheek = draped(below, mouth.open);
-        if drape > 0.0 && cheek < MOUTH_THROAT - rest {
+        if drape > 0.0 && below < mouth.throat {
             var low = cheek;
             var high = cheek + rest;
             for (var step = 0; step < DRAPE_STEPS; step++) {
@@ -1894,6 +2058,7 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
     let upper = vec3f(abs(q.x), q.yz);
     let shut = turned(q.zy - mouth.hinge, mouth.open) + mouth.hinge;
     let lower = vec3f(upper.x, shut.y, shut.x);
+    let throat = -vec3f(0.0, -sin(mouth.line), cos(mouth.line));
     let start = u32(head_data[at + 24u]);
     let count = u32(head_data[at + 25u]);
     var nearest = 1e6;
@@ -1906,7 +2071,7 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
         let t = clamp(dot(here - root, long) / square, 0.0, 1.0);
         let blunt = head_data[tooth + 11u];
         let size = sqrt(square);
-        let on = root + long * t - vec3f(0.0, 0.0, TOOTH_HOOK * (1.0 - blunt) * size * t * t);
+        let on = root + long * t + throat * (TOOTH_HOOK * (1.0 - blunt) * size * t * t);
         let narrower = mix(0.94, 1.0 - TOOTH_BLUNT, blunt);
         let wide = head_data[tooth + 3u] * (1.0 - narrower * t) * min(0.4 + 3.0 * t, 1.0);
         // As if it were round, and then how much faster that changes the way that it is thin.
@@ -1977,10 +2142,12 @@ fn in_mouth(posed: vec3f) -> vec4f {
             upper = in_head(at, pulled.upper);
             lower = in_head(at, pulled.lower);
         }
-        let near = 1.0 - smoothstep(0.001, 0.011, mouth_hollow(mouth, upper, lower, skin));
-        let inside = near * smoothstep(0.004, 0.014, -skin);
+        let sunk = mouth_sunk(mouth, upper, lower);
+        let near = 1.0 - smoothstep(0.001, 0.011, mouth_hollow(mouth, upper, lower, skin + sunk));
+        let inside = near * smoothstep(0.004, 0.014, -skin - sunk);
         if inside > deepest.w {
-            deepest = vec4f(head_vector(at + 53u), inside);
+            let dark = GULLET_GLOOM * mouth_gloom(mouth, q);
+            deepest = vec4f(head_vector(at + 53u) * (1.0 - dark), inside);
         }
     }
     return deepest;
@@ -2050,8 +2217,9 @@ fn with_heads(posed: vec3f, pulled: Pulled, flesh: f32, slope: f32) -> Melted {
                 upper = in_head(at, pulled.upper);
                 lower = in_head(at, pulled.lower);
             }
-            let hollow = mouth_hollow(mouth, upper, lower, skin);
-            melted.distance = mouth_carve(mouth, melted.distance / size, hollow) * size;
+            let sunk = mouth_sunk(mouth, upper, lower);
+            let hollow = mouth_hollow(mouth, upper, lower, skin + sunk);
+            melted.distance = mouth_carve(mouth, melted.distance / size + sunk, hollow) * size;
         }
         melted.slope = max(melted.slope, head_data[at + 14u] * steep);
     }
@@ -2213,7 +2381,9 @@ fn hide_at(p: vec3f) -> Worn {
 
 // The same, but there is nothing inside of mouths.
 fn worn_at(p: vec3f) -> Worn {
-    var worn = hide_at(p);
+    var share = 1.0;
+    // Where the skin was before it sank in.
+    var full = p;
     let count = sizes.heads;
     for (var i = 0u; i < count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
@@ -2229,9 +2399,13 @@ fn worn_at(p: vec3f) -> Worn {
         let mouth = mouth_of(at);
         let ends = vec2f(head_data[at + 16u], head_data[at + 17u]);
         let skin = head_height(u32(head_data[at + 18u]), ends, mouth_shut(mouth, q));
-        let share = smoothstep(0.0, mouth.lip, mouth_hollow(mouth, q, q, skin));
-        worn.height *= share;
+        let sunk = mouth_sunk(mouth, q, q);
+        let hollow = mouth_hollow(mouth, q, q, skin + sunk);
+        share *= smoothstep(0.0, mouth.lip, hollow);
+        full += head_vector(at + 4u) * (sign(q.x) * sunk * head_data[at + 3u]);
     }
+    var worn = hide_at(full);
+    worn.height *= share;
     return worn;
 }
 

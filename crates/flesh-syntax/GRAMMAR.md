@@ -526,7 +526,9 @@ the folder `pieces`. Their `pulls` are 60 numbers that change that skin.
 A head has a mouth as soon as one of these is there. Angles are in radians.
 
 1. `mouth_line` is how far the line of the mouth goes down from the hinge of the jaw to the
-   nose. It is 0.03 unless it says so.
+   nose, from -1.9 to 1.9. It is 0.03 unless it says so. At 1.57 it goes straight down, for
+   a mouth on the underside of the head. A face that is flat like an ape's has its mouth
+   there too, if the line through the head stands upright and `up` leads to its back.
 2. `mouth_corner` is how far along the head its corners are, up to 0.95, which leaves no
    mouth. It is 0.58 unless it says so.
 3. `mouth_open` is how far the jaw is open, from 0 to 1.1. No pose opens it further than
@@ -547,6 +549,20 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     1. `mouth_full` is how full and round the lips are, from 0 for skin on
     skin to 2, and 1 is as usual. `mouth_color` is the color of all that is behind the
     lips, such as `#5f1a22`, and `teeth_color` that of the tips of the teeth.
+    `mouth_ridges` is how much the roof of the mouth has ridges across it, from 0 for a
+    smooth one, which it is by default, to 1. `mouth_gums` is how far from where the lips meet the gums are, up to 0.1. Then the teeth
+    stand in a ridge behind the lips. With the same number as `teeth_length`, upper and
+    lower teeth meet. At 0, which it is by default, the teeth stand in the lips.
+    `mouth_cheeks` is how far the mouth goes on behind its corners, inside of the cheeks, for
+    a face with a small mouth and teeth further back. It is 0 unless it says so.
+    `mouth_throat` is how far down around its hinge the jaw goes, from 0.5 to 1.9, which it
+    is by default. From there the skin stretches to the neck. A small one is for a short jaw
+    over a neck that stands upright, and such a mouth opens less far.
+    `mouth_gullet` is how far a dark gullet goes back from the open mouth, from 0 for none to
+    1. `mouth_folds` is how much the skin behind the corners sinks in and folds when an open
+    jaw stretches it, from 0 to 1. Both are 0 unless it says so.
+    `mouth_round` is how round its corners are, 0.09 unless it says so. Lips that are short
+    from the corner to the front need less.
 12. `teeth_thickness` is how thick the teeth are for their length. 1 is as usual.
 13. `teeth_lean` is how far the teeth lean out of the mouth, in radians. Below zero they
     lean in.
