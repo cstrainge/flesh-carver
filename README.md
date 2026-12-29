@@ -273,7 +273,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   with a name, a thickness and a look. They show where you dig with *Cut open* on in the Sculpt
   tool, the next one the deeper you go. A layer can also have the shape of the creature's bones or
   muscles, so that a cut lays bare the very ones that are there. Any other groove or dent keeps
-  the skin it had. For now cuts show in exported textures only.
+  the skin it had. How a cut looks is up to the brush: *Ragged*, *Wet* and *Burnt* below *Cut open*
+  go from a clean slice to shreds, blood and char, and each stroke keeps its own. For now cuts
+  show in exported textures only.
   *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
   moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
   back, and the skin between the patches does the stretching. Leave gaps where it should bend.
