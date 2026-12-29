@@ -341,8 +341,8 @@ mod tests {
             studio.pull(camera.eye(), ray, Follow::Limb);
         }
         studio.drop_joint();
-        let new = names(studio).into_iter().filter(|n| !before.contains(n));
-        new.last().expect("a horn has grown")
+        let mut new = names(studio).into_iter().filter(|n| !before.contains(n));
+        new.next_back().expect("a horn has grown")
     }
 
     #[test]

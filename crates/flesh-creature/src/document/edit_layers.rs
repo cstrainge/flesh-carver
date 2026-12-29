@@ -264,7 +264,7 @@ impl Document {
                 file
             }
             Way::Parts(parts) => {
-                let tree = parts.iter().try_fold(now, |tree, part| {
+                parts.iter().try_fold(now, |tree, part| {
                     let view = creatures(&tree).find(|c| c.name() == Some(&self.name))?;
                     let block = view
                         .primitives()
@@ -277,8 +277,7 @@ impl Document {
                     let line = format!("{ON_LAYER} = {}", layer.name);
                     let edit = Edit::add_line(block.node(), &line)?;
                     tree.apply(vec![edit]).ok()
-                });
-                tree
+                })
             }
             Way::Plain(why) => {
                 self.astray = Some(why);
@@ -392,7 +391,7 @@ impl Document {
     fn blocks_of(&self, tree: &Tree) -> Vec<(String, String)> {
         let view = creatures(tree).find(|c| c.name() == Some(&self.name));
         let blocks = view.iter().flat_map(|view| view.primitives());
-        let blocks = blocks.filter_map(|b| Some((b.name()?.to_owned(), b.node().text().into())));
+        let blocks = blocks.filter_map(|b| Some((b.name()?.to_owned(), b.node().text())));
         blocks.collect()
     }
 

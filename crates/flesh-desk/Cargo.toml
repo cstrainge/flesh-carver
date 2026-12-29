@@ -12,7 +12,9 @@ publish.workspace = true
 check = []
 
 [dependencies]
+flesh-cli = { path = "../flesh-cli" }
 flesh-creature = { path = "../flesh-creature" }
+flesh-kernel = { path = "../flesh-kernel" }
 flesh-viewport = { path = "../flesh-viewport" }
 wgpu = "30"
 
@@ -70,3 +72,6 @@ url = "2"
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dev-dependencies]
 gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
 tempfile = "3"
+
+[build-dependencies]
+winresource = "0.1"

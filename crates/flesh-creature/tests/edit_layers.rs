@@ -243,7 +243,7 @@ fn layers_with_parts_can_be_merged_and_deleted() {
     beast.release();
     assert!(beast.merge_layer(&top).is_ok());
     beast.release();
-    assert_eq!(beast.parts_on_layer(&layer), [horn.clone()]);
+    assert_eq!(beast.parts_on_layer(&layer), [&*horn]);
 
     let before = beast.text();
     assert!(beast.turn_layer(&layer, false));
