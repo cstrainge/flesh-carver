@@ -366,7 +366,7 @@ fn pick(tool: Tool, is_in_hand: bool) -> Command {
         Tool::Fan => "hand claw horn finger fin wing paw hoof eye mouth teeth add library",
         Tool::Web => "webbing skin membrane fin wing frill crest fold bat draw line add",
         Tool::Muscle => "abs chest tendon strap flesh add",
-        Tool::Fat => "belly plump skinny weight jiggle wobble loose skin",
+        Tool::Fat => "belly plump skinny weight jiggle wobble loose tight gaunt skin",
         Tool::Plate => "armor bone rib shell scale add",
         Tool::String => "drive rig heart beat move plates",
         Tool::Scar => "wound gash cut skin",

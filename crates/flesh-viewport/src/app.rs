@@ -1222,6 +1222,7 @@ impl App {
             wring: self.turned().and_then(|joint| self.studio.wring(joint)),
             fat: self.studio.fat(),
             jiggle: self.studio.jiggle(),
+            tight: self.studio.tight(),
             fattens_spot: self.studio.fattens_spot(),
             shapes_spot: self.studio.shapes_spot(),
             can_copy: self
@@ -1597,6 +1598,13 @@ impl App {
                 // To see what that does.
                 self.studio.slap();
                 self.wobbled.get_or_insert_with(Instant::now);
+                self.tuning = Some(Tuning::Joint);
+            }
+            Action::Tight(tight) => {
+                self.stop_playing();
+                if !self.studio.set_tight(tight) {
+                    self.say("Something else in the creature's file sets how tight this is.");
+                }
                 self.tuning = Some(Tuning::Joint);
             }
             Action::LimbFollows(follows) => self.limb_follows = follows,

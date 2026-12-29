@@ -714,7 +714,7 @@ impl Clay {
         let near = |a: f32, b: f32, most: f32| (a - b).abs() <= most * a.max(b);
         let grows = |deed: &Deed| match deed {
             Deed::Stroke(stroke) => stroke.iter().any(|scar| scar.girth().is_some()),
-            Deed::Crease(_) => false,
+            Deed::Tight(_) | Deed::Crease(_) => false,
         };
         let grows = self.strokes.iter().any(|(deed, _)| grows(deed));
         let thick = if grows { SWELLING } else { STRETCH };

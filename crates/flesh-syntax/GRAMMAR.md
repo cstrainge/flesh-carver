@@ -1086,6 +1086,10 @@ A limb's own `fat` goes on top of that, as one number or a list spread along it 
 a waterbed: `layer fat { jiggle = 0.3 }`. It hangs, ripples and slides over what is under it
 while the creature moves. The file keeps the shape that it has at rest.
 
+`tight` in the same `layer` pulls the skin in, from 0, which leaves it as it was shaped, to 1:
+`layer fat { tight = 0.5 }`. Skin gets as small as it can until a bone or a muscle stops it.
+What is sculpted lies on top of that.
+
 No other kind of `layer` can be drawn yet.
 
 ## Plates and rods
