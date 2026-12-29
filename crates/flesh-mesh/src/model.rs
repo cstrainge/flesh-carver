@@ -737,8 +737,16 @@ fn lay_out(pieces: &mut [Piece], joints: &[Joint], field: &Field) {
                 most.unwrap_or(0) as u32
             };
             let parts: Vec<u32> = coarsest.mesh.quads.iter().map(limb).collect();
-            let shown = shown(coarsest, field);
-            let meshes = versions.iter().rev().map(|shape| shape.mesh.clone());
+            // With mouths open, or cheeks would get too few pixels for when they stretch.
+            let laid = |shape: &Shape| {
+                let mut mesh = shape.mesh.clone();
+                if !shape.open.is_empty() {
+                    mesh.points.clone_from(&shape.open);
+                }
+                mesh
+            };
+            let shown = shown(&laid(coarsest), &coarsest.normals, field);
+            let meshes = versions.iter().rev().map(laid);
             let mut flats = unwrap(&meshes.collect::<Vec<_>>(), &parts, &shown);
             flats.reverse();
             flats
@@ -771,11 +779,11 @@ pub(crate) fn limbs(joints: &[Joint]) -> Vec<usize> {
 
 /// How much each point of the skin is seen, for seams to go where it is little: in creases,
 /// underneath, behind, and on the inside of limbs.
-fn shown(shape: &Shape, field: &Field) -> Vec<f32> {
+fn shown(mesh: &Mesh, normals: &[Vec3], field: &Field) -> Vec<f32> {
     let surface = Surface::skin(field);
     let (_, size) = field.bounding_sphere();
     let middle = field.parts()[0].posed.start().x;
-    let points = shape.mesh.points.par_iter().zip(&shape.normals);
+    let points = mesh.points.par_iter().zip(normals);
     let shown = points.map(|(p, out)| {
         let free = [0.02, 0.05, 0.12, 0.25].map(|far| {
             let far = far * size;
