@@ -420,3 +420,33 @@ fn a_bend_steers_a_strap_aside() {
         assert!(away < 0.012, "{p} is {away} off");
     }
 }
+
+#[test]
+fn a_deep_strap_only_shows_as_it_swells() {
+    let (mut arm, elbow) = strapped(true, 0.02);
+    let mut bare = arm.clone();
+    bare.remove_strap("muscle1");
+    let mut heights = |deep: f32, soft: f32| {
+        let strap = arm.strap_mut("muscle1").unwrap();
+        (strap.deep, strap.soft, strap.tone) = (deep, soft, 1.0);
+        [0.0, 1.5].map(|angle| {
+            let [with, without] = [&arm, &bare].map(|arm| {
+                let from = Vec3::new(-0.15, 1.0, 0.0);
+                let field = bent(arm, elbow, angle);
+                field.raycast(from, Vec3::NEG_Y).unwrap().y
+            });
+            with - without
+        })
+    };
+    for soft in [0.0, 0.5, 1.0] {
+        let [on_top, _] = heights(0.0, soft);
+        let [half, _] = heights(0.5, soft);
+        let [rest, bent] = heights(1.0, soft);
+        assert!(
+            half < 0.75 * on_top && rest < half,
+            "{on_top} {half} {rest}"
+        );
+        assert!(rest < 0.2 * on_top, "{on_top} {rest}");
+        assert!(bent > rest + 0.0005, "{rest} {bent}");
+    }
+}

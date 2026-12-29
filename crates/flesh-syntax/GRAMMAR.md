@@ -425,11 +425,14 @@ is strung. It bunches up when its ends come closer, and thins when they part.
    around it and is the default, to 1, which only shows as form.
 8. `taut` makes it work like a tendon, from 0 to 1. It lies deeper in the skin, stands out
    where its joints bend toward it, and fades where they bend away. Without it that is 0.
-9. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
-10. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
+9. `deep` sinks it into what it lies on, from 0, which lies on top and is the default, to 1,
+   where it does not stand out at rest. It still pushes the skin out as it bunches up. So a
+   body can have all its muscles without looking flayed.
+10. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
+11. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
    be 8 layers.
-11. Muscles with the same `group`, which can be any name, are selected and moved together.
-12. Cutting off a limb takes the muscles on it away too.
+12. Muscles with the same `group`, which can be any name, are selected and moved together.
+13. Cutting off a limb takes the muscles on it away too.
 
 ## Fusing
 

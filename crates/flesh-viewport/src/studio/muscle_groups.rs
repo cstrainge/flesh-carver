@@ -216,9 +216,9 @@ fn new_name(index: usize) -> Arc<str> {
 /// How softly new ones go over into the body.
 const SOFT: f32 = 0.6;
 
-/// The dials that go in whole steps: how many blocks a muscle is cut into, and on which
-/// layer it is.
-pub(super) fn step_dials(strap: &Strap) -> [Dial; 2] {
+/// The last dials: how many blocks a muscle is cut into, on which layer it is, and how deep it
+/// sits in there. The first two go in whole steps.
+pub(super) fn step_dials(strap: &Strap) -> [Dial; 3] {
     let dial = |label: &str, value: usize, most: usize| Dial {
         label: label.to_owned(),
         value: value as f32,
@@ -227,6 +227,11 @@ pub(super) fn step_dials(strap: &Strap) -> [Dial; 2] {
     [
         dial("Blocks", strap.blocks, Strap::BLOCKS),
         dial("Layer", strap.layer, Strap::LAYERS),
+        Dial {
+            label: "Depth".to_owned(),
+            value: strap.deep,
+            range: [0.0, 1.0],
+        },
     ]
 }
 
@@ -242,7 +247,8 @@ pub(super) fn tuned(strap: &Strap, index: usize, factor: f32, value: f32) -> Str
         4 => strap.taut = value.clamp(0.0, 1.0),
         5 => return bulging_at(&strap, value),
         6 => strap.blocks = step(Strap::BLOCKS),
-        _ => strap.layer = step(Strap::LAYERS),
+        7 => strap.layer = step(Strap::LAYERS),
+        _ => strap.deep = value.clamp(0.0, 1.0),
     }
     strap
 }
@@ -1372,6 +1378,7 @@ impl Recipe {
                 tone: 0.5,
                 soft: SOFT,
                 taut: 0.0,
+                deep: 0.0,
                 bends: Vec::new(),
                 wide: [1.0; 2],
                 blocks: 1,
