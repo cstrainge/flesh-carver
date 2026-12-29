@@ -12,17 +12,17 @@ use egui::{
 use flesh_creature::Clay;
 pub use flesh_viewport::desk::{Action, Desk};
 use flesh_viewport::{
-    Icon, Print, Pull, Tool, colors, commands,
+    Icon, Print, Tool, colors, commands,
     desk::{Saved, WHICH, command},
     export::{HERO, NORMAL, Parcel, SMALLER, TEXTURES},
     hand::CursorIcon,
-    marks,
+    marks, plain,
     recovery::{Answer, Leftover},
     shelf,
 };
 
 use crate::{
-    about, ball, limits,
+    about, ball,
     paint::{self, paint},
     palette, side,
 };
@@ -141,18 +141,6 @@ pub fn panel() -> Frame {
         .stroke(Stroke::new(1.0, EDGE))
         .corner_radius(10.0)
         .inner_margin(Margin::same(8))
-}
-
-/// What a drag with the Pose tool does.
-fn pose_hint(pull: Pull) -> &'static str {
-    match pull {
-        Pull::Reach => {
-            "Drag a part to swing it from its joint. Drag a ring to bring the whole limb."
-        }
-        Pull::Draw => "Press where the bend starts and draw. The limb lies along your line.",
-        Pull::Stretch => "Drag the end of a neck, spine or limb to make it longer or shorter.",
-        Pull::Crack => "Drag what is beyond a joint to bend it past where it should stop.",
-    }
 }
 
 fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
@@ -411,23 +399,7 @@ fn tray(context: &Context, desk: &Desk<'_>) {
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let card = desk.tool.card();
-                let hint = match desk.tool {
-                    Tool::Pose if desk.shaped.is_some() => {
-                        "Drag the face to where this takes it. Press Done when it is there."
-                    }
-                    Tool::Pose if desk.sets_limits => limits::HINT,
-                    Tool::Pose if desk.stop.is_some_and(|stop| stop.is_limit) => {
-                        "The joint is at its limit. On the right you can let it go further."
-                    }
-                    Tool::Pose => pose_hint(desk.pull),
-                    Tool::Sculpt if desk.picks_strokes => {
-                        "Click a stroke and drag it over the skin. Delete takes it out. Esc goes \
-                         back to sculpting."
-                    }
-                    _ => card.hint,
-                };
-                ui.label(hint);
+                ui.label(plain::hint(desk));
                 let hint = "Drag beside the creature to turn it, or right-drag to turn around a \
                             spot. Scroll: zoom. Shift-drag: slide.";
                 ui.label(RichText::new(hint).color(DIM).size(12.0));

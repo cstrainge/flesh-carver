@@ -14,9 +14,6 @@ const TWIST: Color32 = solid(colors::TWIST);
 const NOD: Color32 = solid(colors::NOD);
 const SWAY: Color32 = solid(colors::SWAY);
 
-/// What to do with the pointer while limits are set.
-pub const HINT: &str = "Click a joint, then drag its dots for how far it goes.";
-
 /// The limits of the selected joint, from top to bottom.
 pub fn settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     ui.vertical(|ui| {
