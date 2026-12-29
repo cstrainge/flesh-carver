@@ -3,6 +3,8 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
+    thread,
+    time::Duration,
 };
 
 use flesh_creature::pieces::{FanShape, Ready};
@@ -14,6 +16,7 @@ use flesh_kernel::{
 
 use crate::{
     Anatomy, Dial, OrbitCamera, Tool,
+    app::Progress,
     fat::Kneading,
     larder,
     muscles::Flexing,
@@ -626,6 +629,25 @@ impl Studio {
         Self::open_with(document, true)
     }
 
+    /// Waits for all that is made on the side, and tells how far it is. Returns false if it was
+    /// given up. For another thread than the window's.
+    pub fn make_whole(&mut self, progress: &Progress) -> bool {
+        progress.set([0, self.strokes.len()]);
+        loop {
+            if progress.is_off() {
+                return false;
+            }
+            let has_changed = self.tend_clay();
+            if !has_changed && !self.is_remaking() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        // What the first image and the first touch would have to work out.
+        self.seen();
+        true
+    }
+
     /// From now on it does not wait for clay that can be made on the side, like a creature
     /// that was [opened quickly](Self::open_quickly).
     pub fn hurry(&mut self) {
@@ -664,8 +686,21 @@ impl Studio {
 
     /// The same for work that was never saved, and still is not.
     pub fn restore(path: &Path, draft: Draft) -> Result<Option<Self>, LoadError> {
+        Self::restore_with(path, draft, false)
+    }
+
+    /// The same as [`open_quickly`](Self::open_quickly), for that.
+    pub fn restore_quickly(path: &Path, draft: Draft) -> Result<Option<Self>, LoadError> {
+        Self::restore_with(path, draft, true)
+    }
+
+    fn restore_with(
+        path: &Path,
+        draft: Draft,
+        in_background: bool,
+    ) -> Result<Option<Self>, LoadError> {
         let saved = draft.saved.clone();
-        let studio = Self::open(Document::restore(path, draft)?);
+        let studio = Self::open_with(Document::restore(path, draft)?, in_background);
         Ok(studio.map(|studio| Self {
             clean: Some(saved),
             ..studio

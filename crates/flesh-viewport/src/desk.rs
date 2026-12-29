@@ -413,6 +413,8 @@ pub struct Desk<'a> {
     pub prefabs: &'a [Prefab],
     /// Whether there is a creature to go back to without choosing.
     pub can_go_back: bool,
+    /// The creature that is on its way, once that takes long enough to say so.
+    pub opening: Option<Opening<'a>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -518,6 +520,8 @@ pub enum Action {
     /// Lists the creatures to choose from.
     Choose,
     GoBack,
+    /// Gives up on the creature that is on its way.
+    StopOpening,
     New(Clay),
     /// A new creature that starts out like the body with this name.
     StartFrom(String),
@@ -802,6 +806,21 @@ pub enum Action {
     SayWhy(String),
 }
 
+impl Action {
+    /// Whether it makes sense while a creature is on its way, when there is nothing to work on.
+    pub(crate) fn goes_elsewhere(&self) -> bool {
+        matches!(
+            self,
+            Self::StopOpening
+                | Self::Quit
+                | Self::Discard
+                | Self::KeepWorking
+                | Self::Save
+                | Self::Open(_)
+        )
+    }
+}
+
 /// What the ball asks for. A drag tells how far it went in all.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Spin {
@@ -815,6 +834,14 @@ pub struct Spindle {
     pub around: [f32; 2],
     /// The ends of the axes it turns around.
     pub axes: Vec<[[f32; 2]; 2]>,
+}
+
+/// A creature on its way to the table.
+pub struct Opening<'a> {
+    pub name: &'a str,
+    /// What is being done right now, and how far that is.
+    pub what: String,
+    pub can_stop: bool,
 }
 
 /// The light while it is being moved around the creature, in pixels of the window.

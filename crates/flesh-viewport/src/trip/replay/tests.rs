@@ -21,6 +21,7 @@ fn image(app: &mut App) {
 fn ask(app: &mut App, action: Action) {
     app.answer(vec![action], None, false);
     image(app);
+    app.wait_for_creature();
 }
 
 fn drag(app: &mut App, from: [f64; 2], to: [f64; 2]) {
