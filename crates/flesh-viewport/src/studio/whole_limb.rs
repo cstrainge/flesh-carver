@@ -240,7 +240,7 @@ impl Studio {
             .unwrap_or(corners[0]);
         Some(Gizmo {
             middle,
-            arrows,
+            arrows: arrows.into(),
             ring: Some(RING),
             knob: plus(middle, knob),
             aim: Some(aim),
