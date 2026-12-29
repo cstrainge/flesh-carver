@@ -1,6 +1,6 @@
 //! The grid under the creature, which shows where level is.
 
-use flesh_kernel::{Field, Vec3};
+use flesh_kernel::{Field, Floor, Vec3};
 
 /// About how many squares fit along the creature.
 const ACROSS: f32 = 12.0;
@@ -10,10 +10,11 @@ const GAP: f32 = 0.002;
 /// Where the grid lies and how big its squares are.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ground {
-    pub height: f32,
+    pub floor: Floor,
     /// The side of a square.
     pub square: f32,
-    /// It fades out around here, by `reach` at the latest.
+    /// It fades out around here, by `reach` at the latest. This is how far along the floor from
+    /// its own middle.
     pub middle: [f32; 2],
     pub reach: f32,
 }
@@ -21,15 +22,28 @@ pub struct Ground {
 impl Ground {
     /// Right under the lowest point of a creature.
     pub fn under(flesh: &Field) -> Self {
+        Self::on(floor_under(flesh), flesh)
+    }
+
+    /// On this floor, wherever the creature is.
+    pub fn on(floor: Floor, flesh: &Field) -> Self {
         let (center, radius) = flesh.bounding_sphere();
         let size = 2.0 * radius.max(1e-3);
         Self {
-            height: lowest(flesh) - GAP * size,
+            floor,
             square: rounded(size / ACROSS),
-            middle: [center.x, center.z],
+            middle: floor
+                .along()
+                .map(|along| along.dot(center - floor.middle())),
             reach: 2.5 * size,
         }
     }
+}
+
+/// A level floor right under the lowest point of a creature.
+pub(crate) fn floor_under(flesh: &Field) -> Floor {
+    let (_, radius) = flesh.bounding_sphere();
+    Floor::level(lowest(flesh) - GAP * 2.0 * radius.max(1e-3))
 }
 
 /// The 1, 2 or 5 with zeros that is closest, so that the squares only change size when the
@@ -44,40 +58,49 @@ fn rounded(size: f32) -> f32 {
         .unwrap_or(size)
 }
 
-/// How low the creature reaches. It looks up at the skin from under every end of a bone,
-/// and under the edges of plates.
+/// How low the creature reaches.
 fn lowest(flesh: &Field) -> f32 {
+    -reach(flesh, -1.0)
+}
+
+/// How far the creature reaches up, with `way` at 1, or down, at -1. It looks at the skin from
+/// beyond every end of a bone, and beyond the edges of plates.
+pub(crate) fn reach(flesh: &Field, way: f32) -> f32 {
     let (center, radius) = flesh.bounding_sphere();
-    let floor = center.y - radius;
-    // Each with how low the skin could be there.
+    let limit = way * center.y + radius;
+    // Each with how far the skin could be there.
     let bones = flesh.parts().iter().flat_map(|part| {
         let bone = &part.posed;
         let (middle, reach) = bone.bounding_sphere();
-        [bone.start(), bone.end(), middle].map(|at| (at, middle.y - reach))
+        [bone.start(), bone.end(), middle].map(|at| (at, way * middle.y + reach))
     });
     let heads = flesh.heads().iter().flat_map(|head| {
         let place = head.posed;
         let along = [0.0, 0.25, 0.5, 0.75, 1.0].map(|z| place.outside(Vec3::Z * z));
-        along.map(|at| (at, at.y - place.length))
+        along.map(|at| (at, way * at.y + place.length))
     });
     let plates = flesh.plates().iter().flat_map(|plate| {
-        let least = plate.center.y - plate.radius;
+        let most = way * plate.center.y + plate.radius;
         let edge = plate.path.iter().map(|p| plate.outside(*p));
-        edge.map(move |at| (at, least))
+        edge.map(move |at| (at, most))
     });
     let mut spots: Vec<_> = bones.chain(heads).chain(plates).collect();
-    spots.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let mut lowest = f32::INFINITY;
-    for (at, least) in spots {
-        if least >= lowest {
+    spots.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut farthest = f32::NEG_INFINITY;
+    for (at, most) in spots {
+        if most <= farthest {
             break;
         }
-        let from = Vec3::new(at.x, floor - 0.01 * radius, at.z);
-        if let Some(hit) = flesh.raycast(from, Vec3::Y) {
-            lowest = lowest.min(hit.y);
+        let from = Vec3::new(at.x, way * (limit + 0.01 * radius), at.z);
+        if let Some(hit) = flesh.raycast(from, Vec3::NEG_Y * way) {
+            farthest = farthest.max(way * hit.y);
         }
     }
-    if lowest.is_finite() { lowest } else { floor }
+    if farthest.is_finite() {
+        farthest
+    } else {
+        limit
+    }
 }
 
 #[cfg(test)]
@@ -109,7 +132,7 @@ mod tests {
         for x in -60..=60 {
             for z in -60..=60 {
                 let off = Vec3::new(x as f32, 0.0, z as f32) * radius / 60.0;
-                let at = Vec3::new(center.x, ground.height, center.z) + off;
+                let at = Vec3::new(center.x, ground.floor.height, center.z) + off;
                 closest = closest.min(flesh.distance(at).value);
             }
         }

@@ -325,6 +325,26 @@ fn fat_is_for_the_whole_creature_and_can_react() {
 }
 
 #[test]
+fn flesh_can_be_loose() {
+    let bone = "bone body { points = [(0, 0, 0), (0, 1, 0)]
+      radius = 0.1
+    }";
+    let jiggle = |layer: &str, react: &str| {
+        let source = format!(
+            "creature a {{ params {{ age = 0.5 [0 .. 1] }}\n anatomy {{ {bone}\n {layer} }}\n {react} }}"
+        );
+        let body = build(&source, "a");
+        (messages(&body).len(), body.armature.unwrap().jiggle())
+    };
+    assert_eq!(jiggle("", ""), (0, 0.0));
+    assert_eq!(jiggle("layer fat { jiggle = 0.3 }", ""), (0, 0.3));
+    assert_eq!(jiggle("layer fat { jiggle = 7 }", ""), (0, 1.0));
+    assert_eq!(jiggle("layer fat { jiggle = [1, 2] }", ""), (1, 0.0));
+    let old = jiggle("layer fat { jiggle = 0.25 }", "react { fat.jiggle += age }");
+    assert_eq!(old, (0, 0.75));
+}
+
+#[test]
 fn a_head_covers_the_end_of_a_limb() {
     let creature = |head: &str| {
         let neck = stick("neck", "");
@@ -370,7 +390,7 @@ fn a_head_can_have_any_skin() {
     let body = creature(&format!(
         "{skin}\n ends = [0.2, 0.1]\n overhang = [0, 0.1]\n teeth_upper = [1, 3]
         mouth_hinge = [0.1, 0.02]\n mouth_lips = [0, 0.01, 0.02, 0.01]
-        mouth_color = #ff0000"
+        mouth_color = #ff0000\n teeth_color = #ffff00"
     ));
     assert_eq!(messages(&body), [""; 0]);
     let armature = body.armature.unwrap();
@@ -381,6 +401,7 @@ fn a_head_can_have_any_skin() {
     let mouth = head.mouth.unwrap();
     assert_eq!(mouth.hinge.to_array(), [0.1, 0.02]);
     assert_eq!(mouth.color.to_array(), [1.0, 0.0, 0.0]);
+    assert_eq!(mouth.ivory.to_array(), [1.0, 1.0, 0.0]);
     assert_eq!([mouth.bends as f32, mouth.lips[2]], [4.0, 0.02]);
     // The last number goes for the rest of the teeth.
     assert_eq!(mouth.longer[0][..3], [1.0, 3.0, 3.0]);

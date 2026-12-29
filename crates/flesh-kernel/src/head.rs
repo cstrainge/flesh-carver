@@ -2,7 +2,12 @@ use std::sync::{Arc, Mutex};
 
 use glam::{Quat, Vec3};
 
-use crate::{Distance, Mouth, TaperedCapsule, Tooth, capsule::square_front, mouth::SWELL};
+use crate::{
+    Distance, Mouth, TaperedCapsule, Tooth,
+    capsule::square_front,
+    memo::{Digest, Memo},
+    mouth::{PARTED, SWELL},
+};
 
 /// Headroom on the slope, which is measured on the surface and not proven.
 const SLOPE_MARGIN: f32 = 1.05;
@@ -44,6 +49,22 @@ pub struct HeadMap {
 pub(crate) const CORE: [f32; 2] = [0.2, 0.8];
 
 impl HeadMap {
+    /// Puts all that it is into a digest.
+    fn digest(&self, digest: &mut Digest) {
+        let Self {
+            radii,
+            spokes,
+            ends,
+            slope,
+            reach,
+        } = self;
+        digest.put((radii.len(), spokes));
+        for radii in radii.chunks(16) {
+            digest.put(radii.iter().map(|n| n.to_bits()).collect::<Vec<_>>());
+        }
+        digest.numbers(*ends).numbers([*slope, *reach]);
+    }
+
     /// The rows and spokes of a new one. That is enough for lids, lips and ridges.
     pub const GRID: [usize; 2] = [33, 21];
     /// The most of each.
@@ -355,6 +376,14 @@ impl Head {
 
     /// Puts it on its bone, with its jaw as far open as `open`, or else as it is at rest.
     /// `None` if the bone has no length.
+    fn teeth_of(&self, mouth: Mouth) -> Vec<Tooth> {
+        static TEETH: Memo<Vec<Tooth>, 64> = Memo::new();
+        let mut digest = Digest::new();
+        self.map.digest(&mut digest);
+        let key = digest.printed(&mouth).key();
+        TEETH.get(key, || mouth.grow_teeth(|q| self.map.height(q)))
+    }
+
     pub(crate) fn placed(
         &self,
         rest: &TaperedCapsule,
@@ -394,7 +423,7 @@ impl Head {
             mouth,
             rest_open,
             is_filled: false,
-            teeth: mouth.map_or(Vec::new(), |mouth| mouth.grow_teeth(|q| self.map.height(q))),
+            teeth: mouth.map_or(Vec::new(), |mouth| self.teeth_of(mouth)),
         })
     }
 }
@@ -546,6 +575,26 @@ impl PosedHead {
         (1.0 - away(0.001, 0.011, mouth.hollow(q, skin))) * away(0.004, 0.014, -skin)
     }
 
+    /// The most that how freely the lips move changes per meter.
+    pub(crate) fn lip_fade(&self) -> f32 {
+        self.mouth.map_or(0.0, |mouth| {
+            1.5 / (PARTED * (1.0 - mouth.corner) * self.posed.length)
+        })
+    }
+
+    /// See `Mouth::parted`.
+    pub(crate) fn parted(&self, p: Vec3) -> f32 {
+        let mouth = self.mouth;
+        mouth.map_or(0.0, |mouth| mouth.parted(self.inside(p)))
+    }
+
+    /// See `Mouth::is_nearer_to_lower`.
+    pub(crate) fn is_nearer_to_lower(&self, lips: [Vec3; 2]) -> bool {
+        let lips = lips.map(|p| self.inside(p));
+        self.mouth
+            .is_some_and(|mouth| mouth.is_nearer_to_lower(lips))
+    }
+
     pub(crate) fn is_jaw_at_rest(&self) -> bool {
         self.mouth.is_none_or(|mouth| mouth.open == self.rest_open)
     }
@@ -559,6 +608,20 @@ impl PosedHead {
         let turn = mouth.relaxing(q, self.rest_open) * self.owns(mouth.shut(q));
         let to = mouth.turned(q, turn);
         self.posed.origin + self.posed.turn * to * self.posed.length
+    }
+
+    /// The other way: where a point of the skin goes that is given with the jaw as at rest,
+    /// and how it turns.
+    pub(crate) fn opened(&self, p: Vec3) -> (Vec3, Quat) {
+        let Some(mouth) = self.mouth.filter(|_| !self.is_jaw_at_rest()) else {
+            return (p, Quat::IDENTITY);
+        };
+        let open = self.rest_open;
+        let resting = Mouth { open, ..mouth };
+        let q = self.posed.inside(p);
+        let turn = resting.relaxing(q, mouth.open) * self.owns(resting.shut(q));
+        let way = self.posed.turn * Quat::from_rotation_x(-turn) * self.posed.turn.inverse();
+        (self.posed.outside(resting.turned(q, turn)), way)
     }
 
     /// How much of the skin around a place on the shut head goes with the head: not what
@@ -624,18 +687,36 @@ impl PosedHead {
     }
 
     /// Melts what is `flesh` away from `p` into the head.
-    pub(crate) fn melt(&self, flesh: f32, p: Vec3) -> f32 {
-        self.melt_at(&self.posed, self.mouth, flesh, p)
+    pub(crate) fn melt(&self, flesh: f32, p: Vec3, lips: [Vec3; 2]) -> f32 {
+        self.melt_at(&self.posed, self.mouth, flesh, p, lips)
     }
 
     /// The same with both at rest.
+    /// Puts all that matters to the resting body into a digest.
+    pub(crate) fn digest_at_rest(&self, digest: &mut Digest) {
+        let mouth = self.mouth.map(|mouth| Mouth {
+            open: self.rest_open,
+            ..mouth
+        });
+        self.map.digest(digest);
+        digest.put(self.is_filled).number(self.softness);
+        digest.printed(&(&self.name, &self.home, self.rest, mouth));
+    }
+
     pub(crate) fn melt_at_rest(&self, flesh: f32, p: Vec3) -> f32 {
         let open = self.rest_open;
         let mouth = self.mouth.map(|mouth| Mouth { open, ..mouth });
-        self.melt_at(&self.rest, mouth, flesh, p)
+        self.melt_at(&self.rest, mouth, flesh, p, [p; 2])
     }
 
-    fn melt_at(&self, place: &HeadPlace, mouth: Option<Mouth>, flesh: f32, p: Vec3) -> f32 {
+    fn melt_at(
+        &self,
+        place: &HeadPlace,
+        mouth: Option<Mouth>,
+        flesh: f32,
+        p: Vec3,
+        lips: [Vec3; 2],
+    ) -> f32 {
         let softness = self.softness * place.length;
         // Further away than this it does not reach past the flesh.
         let q = place.turn.inverse() * (p - place.origin);
@@ -651,7 +732,8 @@ impl PosedHead {
         // The mouth goes through the bone inside the head too.
         let mouth = mouth.filter(|_| !self.is_filled);
         mouth.map_or(melted, |mouth| {
-            mouth.carve(melted / place.length, mouth.hollow(q, skin)) * place.length
+            let hollow = mouth.hollow_between(lips.map(|p| place.inside(p)), skin);
+            mouth.carve(melted / place.length, hollow) * place.length
         })
     }
 

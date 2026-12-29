@@ -8,7 +8,7 @@ use super::{Studio, faces::Pull};
 use crate::{Dial, OrbitCamera};
 
 /// What a click on a head with the Pieces tool puts there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Feature {
     Eye,
     Mouth,
@@ -60,13 +60,13 @@ impl Studio {
 
     /// The head under a ray, and whether it has a mouth.
     pub fn mouth_under(&self, origin: Vec3, ray: Vec3) -> Option<bool> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         Some(self.flesh.head_at(hit)?.mouth.is_some_and(is_cut))
     }
 
     /// Selects the mouth of the head under a ray, to tune it. Returns false if there is none.
     pub fn pick_mouth(&mut self, origin: Vec3, ray: Vec3) -> bool {
-        let hit = self.flesh.raycast(origin, ray);
+        let hit = self.seen().raycast(origin, ray);
         let head = hit.and_then(|hit| self.flesh.head_at(hit));
         let Some(head) = head.filter(|head| head.mouth.is_some_and(is_cut)) else {
             return false;
@@ -78,7 +78,7 @@ impl Studio {
     /// Takes hold of the jaw under a ray. A head without a mouth gets one there first.
     /// Returns false if there is no head, or if the creature's file keeps it as it is.
     pub fn jaw_press(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
-        let hit = self.flesh.raycast(camera.eye(), ray);
+        let hit = self.seen().raycast(camera.eye(), ray);
         if let Some(hit) = hit.filter(|hit| self.flesh.head_at(*hit).is_none()) {
             let last = self.tuned_mouth().map(|(_, mouth)| mouth);
             let open = 0.0;
@@ -146,7 +146,7 @@ impl Studio {
             self.hold_face(vec![(grab.head, grab.pull)]);
             return true;
         }
-        self.jaw_grab = Some(grab);
+        self.take_hold(grab);
         true
     }
 
@@ -169,7 +169,7 @@ impl Studio {
     /// Opens or shuts the jaw in hand, to follow the pointer.
     pub fn jaw_drag(&mut self, origin: Vec3, ray: Vec3) {
         self.face_drag(origin, ray);
-        let Some(grab) = &self.jaw_grab else {
+        let Some(grab) = self.in_hand.get::<JawGrab>() else {
             return;
         };
         let Some(by) = grab.pull.by(origin, ray) else {
@@ -187,7 +187,7 @@ impl Studio {
 
     /// Lets go of a jaw or its dials, as one step to undo.
     pub fn jaw_release(&mut self) {
-        self.jaw_grab = None;
+        self.in_hand.take::<JawGrab>();
         self.face_release();
         self.drop_joint();
     }
@@ -256,15 +256,21 @@ impl Studio {
         ]
     }
 
-    /// The color inside of the mouth that was in hand last.
-    pub fn mouth_color(&self) -> Option<Vec3> {
-        Some(self.tuned_mouth()?.1.color)
+    /// The colors inside of the mouth that was in hand last, and of its teeth.
+    pub fn mouth_colors(&self) -> Option<[Vec3; 2]> {
+        let (_, mouth) = self.tuned_mouth()?;
+        Some([mouth.color, mouth.ivory])
     }
 
     /// Finish with [`jaw_release`](Self::jaw_release).
-    pub fn set_mouth_color(&mut self, color: Vec3) {
+    pub fn set_mouth_colors(&mut self, [color, ivory]: [Vec3; 2]) {
         if let Some((head, mouth)) = self.tuned_mouth() {
-            self.set_mouth(&head, Mouth { color, ..mouth });
+            let mouth = Mouth {
+                color,
+                ivory,
+                ..mouth
+            };
+            self.set_mouth(&head, mouth);
         }
     }
 
@@ -400,9 +406,10 @@ mod tests {
 
         // So does the color, and it comes back from the file.
         let plain = text(&studio);
-        studio.set_mouth_color(Vec3::new(0.0, 1.0, 0.0));
+        studio.set_mouth_colors([Vec3::Y, Vec3::X]);
         studio.jaw_release();
         assert_eq!(text(&studio).matches("mouth_color  = #00ff00").count(), 2);
+        assert_eq!(text(&studio).matches("teeth_color  = #ff0000").count(), 2);
         studio.undo();
         assert_eq!(text(&studio), plain);
 
@@ -580,7 +587,7 @@ mod tests {
         // Shape can pull a brow out of it now, and all of it is in the file.
         studio.shape_spot(true);
         let before = studio.armature.heads()[0].map.clone();
-        assert!(studio.press_shape(&camera, ray(Vec3::new(0.2, 0.4, 0.3))));
+        assert!(studio.press_shape(&camera, ray(Vec3::new(0.2, 0.4, 0.3)), None));
         assert!(studio.pull_shape(camera.eye(), ray(Vec3::new(0.2, 0.44, 0.3))));
         studio.release_shape();
         assert_ne!(studio.armature.heads()[0].map, before);

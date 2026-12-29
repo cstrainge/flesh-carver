@@ -1,6 +1,21 @@
 // GPU mirror of flesh-kernel's Field. tests/parity.rs checks that the two agree,
 // so change them together.
 
+// How many more steps all loops together may take for this ray. Some of them are as long as a
+// number in a buffer says, and a graphics card that is stuck in one is reset, which takes other
+// programs down with it. One that runs out is only a little wrong.
+const MOST_STEPS = 60000u;
+var<private> steps_left: u32 = MOST_STEPS;
+
+// Counts a step of a loop. Returns false if there are none left.
+fn spend() -> bool {
+    if steps_left == 0u {
+        return false;
+    }
+    steps_left--;
+    return true;
+}
+
 struct Segment {
     start: vec3f,
     inv_length: f32,
@@ -56,6 +71,8 @@ struct Segment {
     is_secondary: u32,
     // How much softness is left where there is no crook.
     seam: f32,
+    // How far its flesh is wrung about it at each end.
+    wring: vec2f,
 }
 
 struct ScarChunk {
@@ -99,6 +116,17 @@ struct Plate {
     hollow: f32,
     shine: f32,
     color: vec3f,
+    // How high the flesh swells up around it, and how far out from it.
+    bulge: f32,
+    collar: f32,
+    // How deep the rings around a solid limb are cut, and how many there are from one point
+    // to the next.
+    ridge: f32,
+    rings: f32,
+    // How much of the second color there is at the tip, and how blotchy the colors are.
+    fade: f32,
+    tip_color: vec3f,
+    mottle: f32,
 }
 
 // A piece of the thin skin between two bones.
@@ -139,6 +167,58 @@ struct Web {
 // The sculpted clay, all in one: a head, the bones, and the grid. ClayBuffer in clay.rs
 // says what is where. Without clay there is only the head, and that is 0.
 @group(0) @binding(8) var<storage, read> clay_data: array<u32>;
+
+// How far the skin has moved from where the bones have it, on a grid: `Drift` in the kernel.
+// The first layer only says where the grid starts and how long the sides of its cells are, and
+// then how steep it gets at most. If there are no more layers, all skin is where it belongs.
+@group(0) @binding(15) var drift: texture_3d<f32>;
+
+var<private> drift_asked: vec3f = vec3f(1e9);
+var<private> drift_found: vec3f;
+
+fn has_drift() -> bool {
+    return textureDimensions(drift).z > 1u;
+}
+
+// How much steeper distances to the skin can get by it.
+fn drift_steep() -> f32 {
+    if !has_drift() {
+        return 1.0;
+    }
+    return 1.0 + textureLoad(drift, vec3u(1u, 0u, 0u), 0).x;
+}
+
+// Where the skin at `p` would be if it had not moved. The same as `Drift::at`.
+fn undrifted(p: vec3f) -> vec3f {
+    if !has_drift() {
+        return p;
+    }
+    if all(p == drift_asked) {
+        return drift_found;
+    }
+    let grid = textureLoad(drift, vec3u(0u), 0);
+    let count = vec3f(textureDimensions(drift) - vec3u(0u, 0u, 1u));
+    let at = clamp((p - grid.xyz) / grid.w, vec3f(0.5), count - 1.501);
+    let middle = floor(at + 0.5);
+    let t = at - middle;
+    let before = 0.5 * (0.5 - t) * (0.5 - t);
+    let here = 0.75 - t * t;
+    let after = 0.5 * (0.5 + t) * (0.5 + t);
+    let first = vec3i(middle) + vec3i(-1, -1, 0);
+    let x = vec3f(before.x, here.x, after.x);
+    let y = vec3f(before.y, here.y, after.y);
+    let z = vec3f(before.z, here.z, after.z);
+    var away = vec3f(0.0);
+    for (var i = 0; i < 9; i++) {
+        let row = first + vec3i(0, i % 3, i / 3);
+        away += y[i % 3] * z[i / 3] * (x.x * textureLoad(drift, row, 0).xyz
+            + x.y * textureLoad(drift, row + vec3i(1, 0, 0), 0).xyz
+            + x.z * textureLoad(drift, row + vec3i(2, 0, 0), 0).xyz);
+    }
+    drift_asked = p;
+    drift_found = p - away;
+    return drift_found;
+}
 
 fn section_reach(section: vec3f, n: vec3f) -> f32 {
     let w = sqrt(section.x);
@@ -231,6 +311,21 @@ fn miter_section(index: u32, q: vec3f) -> f32 {
     return t;
 }
 
+// A direction turned about y.
+fn spun(n: vec3f, angle: f32) -> vec3f {
+    let turn = vec2f(cos(angle), sin(angle));
+    return vec3f(n.x * turn.x + n.z * turn.y, n.y, n.z * turn.x - n.x * turn.y);
+}
+
+// A direction seen from the flesh of a segment at `t`, as `TaperedCapsule::unwrung` has it.
+fn unwrung(index: u32, t: f32, n: vec3f) -> vec3f {
+    let wring = segments[index].wring;
+    if all(wring == vec2f(0.0)) {
+        return n;
+    }
+    return spun(n, -mix(wring.x, wring.y, t));
+}
+
 // Distance to the ball of flesh that the segment starts from.
 fn start_ball(index: u32, p: vec3f) -> f32 {
     let s = &segments[index];
@@ -238,6 +333,7 @@ fn start_ball(index: u32, p: vec3f) -> f32 {
     if is_mitred(index) {
         q = in_section(index, 0.0, q);
     }
+    q = unwrung(index, 0.0, q);
     let away = length(q);
     let n = select(vec3f(0.0, 0.0, 1.0), q / max(away, 1e-20), away > 0.0);
     return away - (*s).radii.x * section_reach((*s).section0, n)
@@ -316,7 +412,8 @@ fn segment_within(index: u32, p: vec3f, span: vec2f) -> f32 {
         from_bone = in_section(index, t, q - vec3f(middle.x, t, middle.y) * (*s).length);
     }
     let away = length(from_bone);
-    let n = select(vec3f(0.0, 0.0, 1.0), from_bone / max(away, 1e-20), away > 0.0);
+    let ahead = select(vec3f(0.0, 0.0, 1.0), from_bone / max(away, 1e-20), away > 0.0);
+    let n = unwrung(index, t, ahead);
     let section = mix((*s).section0, (*s).section1, t * t * (3.0 - 2.0 * t));
     let curve = t * (1.0 - t) * ((*s).bend.x * (1.0 - t) - (*s).bend.y * t);
     let hump = 4.0 * t * (1.0 - t);
@@ -414,6 +511,49 @@ fn in_plate(index: u32, p: vec3f) -> vec3f {
     );
 }
 
+// A random number from 0 to 1 that always is the same for the same cube.
+fn speck(cell: vec3i) -> f32 {
+    let c = bitcast<vec3u>(cell) * vec3u(0x8da6b343u, 0xd8163841u, 0xcb1ab31fu);
+    var n = c.x ^ c.y ^ c.z;
+    n = (n ^ (n >> 15u)) * 0x2c1b3c6du;
+    n = (n ^ (n >> 12u)) * 0x297a2d39u;
+    return f32((n ^ (n >> 15u)) & 0xffffu) / 65535.0;
+}
+
+// Smooth random numbers from 0 to 1, one for each unit cube and mixed in between.
+fn blotch(p: vec3f) -> f32 {
+    let cell = vec3i(floor(p));
+    let f = p - floor(p);
+    let t = f * f * (3.0 - 2.0 * f);
+    let low = mix(
+        mix(speck(cell), speck(cell + vec3i(1, 0, 0)), t.x),
+        mix(speck(cell + vec3i(0, 1, 0)), speck(cell + vec3i(1, 1, 0)), t.x), t.y);
+    let high = mix(
+        mix(speck(cell + vec3i(0, 0, 1)), speck(cell + vec3i(1, 0, 1)), t.x),
+        mix(speck(cell + vec3i(0, 1, 1)), speck(cell + vec3i(1, 1, 1)), t.x), t.y);
+    return mix(low, high, t.z);
+}
+
+// The color of a place on a plate or solid limb. Keep it the same as `light_at` in the
+// kernel's plate.rs, which colors the export.
+fn plate_light(index: u32, p: vec3f) -> vec3f {
+    let q = in_plate(index, p);
+    var plain = plates[index].color;
+    if plates[index].fade > 0.0 {
+        let first = corners[plates[index].first].xyz;
+        let way = corners[plates[index].first + plates[index].count - 1u].xyz - first;
+        let along = clamp(dot(q - first, way) / max(dot(way, way), 1e-12), 0.0, 1.0);
+        let most = plates[index].fade * along * along * (3.0 - 2.0 * along);
+        plain = mix(plain, plates[index].tip_color, most);
+    }
+    if plates[index].mottle > 0.0 {
+        let near = q / max(plates[index].thickness, 1e-6);
+        let spots = 0.65 * blotch(1.7 * near) + 0.35 * blotch(5.3 * near);
+        plain *= 1.0 + plates[index].mottle * 1.6 * (spots - 0.5);
+    }
+    return plain;
+}
+
 // How a tube that goes `away` from its middle and is `radius` thick there is squashed.
 fn off_rod(index: u32, away: vec3f, radius: f32) -> f32 {
     let deep = select(1.0, plates[index].hollow, away.z < 0.0);
@@ -439,7 +579,7 @@ fn off_curve(index: u32, q: vec3f, near: u32, t: f32) -> f32 {
     var piece = near;
     var along = t;
     var least = 1e6;
-    // Each step goes to where the tube is closest, counting how fast it gets thinner. If
+    // Only the last step counts. Each goes to where the tube is closest, counting how fast it gets thinner. If
     // that is not where every step ends up, the light shows a ring at each point.
     for (var step = 0u; step < 5u; step++) {
         let a = corners[first + piece];
@@ -451,14 +591,21 @@ fn off_curve(index: u32, q: vec3f, near: u32, t: f32) -> f32 {
         let spot = a * (s * s * (1.0 + 2.0 * u)) + b * (u * u * (3.0 - 2.0 * u))
             + start * (u * s * s) - end * (u * u * s);
         let away = q - spot.xyz;
-        least = min(least, off_rod(index, away, spot.w));
+        let wave = 1.0 - abs(sin(3.14159265 * plates[index].rings * (f32(piece) + u)));
+        let plain = off_rod(index, away, spot.w);
+        // It fades out, or the skin around the root would show the grooves too.
+        let near = 1.0 - clamp(plain / (0.3 * spot.w), 0.0, 1.0);
+        least = plain + spot.w * plates[index].ridge * wave * wave * near;
         let way = (b - a) * (6.0 * u * s) + start * (s * (1.0 - 3.0 * u))
             + end * (u * (3.0 * u - 2.0));
         let squash = vec3f(plates[index].narrow, 1.0,
             select(1.0, plates[index].hollow, away.z < 0.0));
         let whole = away * squash;
         let pace = way.xyz * squash;
-        let more = (dot(whole, pace) + length(whole) * way.w) / max(dot(pace, pace), 1e-12);
+        let bend = (b - a) * (6.0 - 12.0 * u) + start * (6.0 * u - 4.0) + end * (6.0 * u - 2.0);
+        // Outside of a tight bend a longer step would end up far past the place.
+        let slow = max(-dot(whole, bend.xyz * squash), 0.0);
+        let more = (dot(whole, pace) + length(whole) * way.w) / max(dot(pace, pace) + slow, 1e-12);
         along = u + more;
         if along > 1.0 && piece + 1u < last {
             piece++;
@@ -480,7 +627,7 @@ fn rod_distance(index: u32, q: vec3f) -> f32 {
     var least = 1e6;
     var piece = 0u;
     var along = 0.0;
-    for (var i = 0u; i + 1u < count; i++) {
+    for (var i = 0u; i + 1u < count && spend(); i++) {
         let a = corners[first + i];
         let step = corners[first + i + 1u] - a;
         let offset = q - a.xyz;
@@ -496,7 +643,9 @@ fn rod_distance(index: u32, q: vec3f) -> f32 {
     if plates[index].is_rod == 1u {
         return least;
     }
-    return off_curve(index, q, piece, along);
+    // The nearest place of a wide one is not always where its distance is least. Far away the
+    // straight pieces tell that well enough.
+    return min(off_curve(index, q, piece, along), least + 0.1 * plates[index].thickness);
 }
 
 // Distance to the hard surface of a plate, without the skin. `q` is in its frame.
@@ -508,7 +657,7 @@ fn plate_distance(index: u32, q: vec3f) -> f32 {
     var within = false;
     let first = plates[index].first;
     let count = plates[index].count;
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let a = corners[first + i].xyz;
         let along = corners[first + u32(corners[first + i].w)].xyz - a;
         var offset = q - a;
@@ -556,11 +705,11 @@ struct Layers {
 // Drapes skin over the plates, or tears it open around them.
 fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
     var layers = Layers(flesh, 1e6, slope, 0.0, 0.0, 1e6, NO_PLATE);
-    if arrayLength(&corners) < 2u {
+    if sizes.corners < 2u {
         return layers;
     }
-    let count = arrayLength(&plates);
-    let masks = cell + CELL_MASKS + map[MAP_SEGMENT_WORDS];
+    let count = sizes.plates;
+    let masks = cell + CELL_MASKS + sizes.map;
     var word = 0u;
     var bits = 0xffffffffu;
     if cell != 0u {
@@ -568,7 +717,7 @@ fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
     }
     loop {
         // The next plate that is marked.
-        while bits == 0u && (word + 1u) * 32u < count {
+        while bits == 0u && (word + 1u) * 32u < count && spend() {
             word++;
             bits = 0xffffffffu;
             if cell != 0u {
@@ -576,7 +725,7 @@ fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
             }
         }
         let i = word * 32u + countTrailingZeros(bits);
-        if bits == 0u || i >= count {
+        if bits == 0u || i >= count || !spend() {
             break;
         }
         bits &= bits - 1u;
@@ -589,7 +738,8 @@ fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
         if shell != 0u {
             margin = max(margin, clay_number(shell + CLAY_REACH));
         }
-        if distance(p, plates[i].center) - plates[i].radius >= layers.skin + margin {
+        let collar = plates[i].collar;
+        if distance(p, plates[i].center) - plates[i].radius >= max(layers.skin + margin, collar) {
             continue;
         }
         let thickness = plates[i].thickness;
@@ -615,6 +765,12 @@ fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
         }
         let near = max(softness - abs(layers.skin - held), 0.0);
         layers.skin = min(layers.skin, held) - near * near / (4.0 * softness);
+        // The flesh swells up in a ring around it, and rolls down to it.
+        if hard < collar {
+            let out = max(hard / collar, 0.0);
+            let left = 1.0 - out * out;
+            layers.skin -= plates[i].bulge * left * left * (0.888 + 1.065 * out);
+        }
     }
     return layers;
 }
@@ -637,9 +793,14 @@ const CLAY_TABLES = 16u;
 // color.
 const CLAY_MASK = 17u;
 const CLAY_PAINT = 18u;
-const CLAY_HEAD = 21u;
+// Where the lists of the solid clay near each bone start, or 0 if nothing is solid.
+const CLAY_STIFF = 21u;
+// A number that is wrong should not keep the card busy.
+const MOST_PATCHES = 512u;
+const CLAY_HEAD = 22u;
+const PATCH_WORDS = 20u;
 // The words of one bone, of one cell and of one page.
-const BONE_WORDS = 32u;
+const BONE_WORDS = 34u;
 const CELL_WORDS = 67u;
 const PAGE_WORDS = 365u;
 // The same as in clay.rs of the kernel.
@@ -671,6 +832,8 @@ struct ClayBone {
     side: vec4f,
     axis: vec4f,
     front: vec4f,
+    // How far its flesh is wrung about it at each end.
+    wring: vec2f,
 }
 
 // `word` is where it starts. The bone as it is now comes first, and then as it was.
@@ -680,7 +843,15 @@ fn clay_bone(word: u32) -> ClayBone {
         clay_vector(word + 4u),
         clay_vector(word + 8u),
         clay_vector(word + 12u),
+        vec2f(0.0),
     );
+}
+
+// The same for how it is now. Only that can be wrung.
+fn clay_bone_now(word: u32) -> ClayBone {
+    var bone = clay_bone(word);
+    bone.wring = vec2f(clay_number(word + 32u), clay_number(word + 33u));
+    return bone;
 }
 
 fn clay_radius(bone: ClayBone, t: f32) -> f32 {
@@ -700,9 +871,14 @@ fn clay_carry(before: ClayBone, after: ClayBone, p: vec3f) -> vec3f {
     let y = dot(offset, before.axis.xyz);
     let t = clamp(y / max(before.axis.w, 1e-9), 0.0, 1.0);
     let scale = clay_radius(after, t) / max(clay_radius(before, t), 1e-6);
+    var around = vec3f(dot(offset, before.side.xyz), 0.0, dot(offset, before.front.xyz));
+    let wrung = mix(after.wring.x, after.wring.y, t) - mix(before.wring.x, before.wring.y, t);
+    if wrung != 0.0 {
+        around = spun(around, wrung);
+    }
     return after.start.xyz
-        + after.side.xyz * (dot(offset, before.side.xyz) * scale)
-        + after.front.xyz * (dot(offset, before.front.xyz) * scale)
+        + after.side.xyz * (around.x * scale)
+        + after.front.xyz * (around.z * scale)
         + after.axis.xyz * (t * after.axis.w + (y - t * before.axis.w) * scale);
 }
 
@@ -817,6 +993,62 @@ fn clay_finest(q: vec3f) -> f32 {
     return clay_page(page, (at - brick) * 8.0).x;
 }
 
+fn stiff_node(word: u32, at: vec3u) -> f32 {
+    let i = at.x + clay_data[word + 16u] * (at.y + clay_data[word + 17u] * at.z);
+    let four = clay_data[clay_data[word + 19u] + i / 4u];
+    return f32((four >> (8u * (i % 4u))) & 255u) / 255.0;
+}
+
+// How solid the clay of a patch is at a place on the mold. The same as in stiff.rs.
+fn stiff_share(word: u32, q: vec3f) -> f32 {
+    let size = vec3u(clay_data[word + 16u], clay_data[word + 17u], clay_data[word + 18u]);
+    let at = (q - clay_vector(word + 12u).xyz) / clay_number(word + 7u);
+    if any(at < vec3f(0.0)) || any(at >= vec3f(size - 1u)) {
+        return 0.0;
+    }
+    let low = vec3u(at);
+    let t = fract(at);
+    return mix(stiff_sheet(word, low, t.xy), stiff_sheet(word, low + vec3u(0u, 0u, 1u), t.xy), t.z);
+}
+
+fn stiff_sheet(word: u32, low: vec3u, t: vec2f) -> f32 {
+    let a = mix(stiff_node(word, low), stiff_node(word, low + vec3u(1u, 0u, 0u)), t.x);
+    let b = mix(stiff_node(word, low + vec3u(0u, 1u, 0u)), stiff_node(word, low + vec3u(1u, 1u, 0u)), t.x);
+    return mix(a, b, t.y);
+}
+
+// Solid clay only goes along as a whole. `q` is where `p` was on the mold if its clay is soft,
+// on the skin of this bone.
+fn clay_held(p: vec3f, q: vec3f, bone: u32) -> vec3f {
+    // Those of the clay on the body, also for a mask, which may have other bones.
+    let lists = clay_data[CLAY_STIFF];
+    let bones = clay_data[CLAY_BONES];
+    if lists == 0u || bone >= bones {
+        return q;
+    }
+    let first = clay_data[lists + 2u * bone];
+    let count = min(clay_data[lists + 2u * bone + 1u], MOST_PATCHES);
+    let patches = lists + 2u * bones;
+    var off = vec3f(0.0);
+    var total = 0.0;
+    for (var i = 0u; i < count && spend(); i++) {
+        let word = patches + PATCH_WORDS * clay_data[first + i];
+        let now = clay_vector(word);
+        let off_center = p - now.xyz;
+        if dot(off_center, off_center) >= now.w * now.w {
+            continue;
+        }
+        // Turned back.
+        let turn = clay_vector(word + 8u);
+        let twice = 2.0 * cross(-turn.xyz, off_center);
+        let there = clay_vector(word + 4u).xyz + off_center + turn.w * twice + cross(-turn.xyz, twice);
+        let share = stiff_share(word, there);
+        off += (there - q) * share;
+        total += share;
+    }
+    return q + off / max(total, 1.0);
+}
+
 // Where a point near the skin was on the mold, and 1, or 0 if the mold does not have that
 // part of the body.
 fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
@@ -826,7 +1058,8 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
     let p = jaws_relaxed(posed);
     var owner = 0u;
     var nearest = 1e6;
-    for (var i = 0u; i < clay_data[clay_at + CLAY_BONES]; i++) {
+    let bones = clay_data[clay_at + CLAY_BONES];
+    for (var i = 0u; i < bones && spend(); i++) {
         let word = clay_at + CLAY_HEAD + i * BONE_WORDS;
         let bone = clay_bone(word);
         let from_axis = clay_away(bone, p);
@@ -841,22 +1074,25 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
     if owner == 0u || (clay_data[owner + 31u] >> 31u) != 0u {
         return vec4f(0.0);
     }
-    var q = clay_carry(clay_bone(owner), clay_bone(owner + 16u), p);
+    var q = clay_carry(clay_bone_now(owner), clay_bone(owner + 16u), p);
     let first = clay_at + clay_data[owner + 31u];
     let count = clay_data[owner + 15u];
     for (var step = 0; step < CLAY_TRIES; step++) {
         var back = vec4f(0.0);
-        for (var i = 0u; i < count; i++) {
+        for (var i = 0u; i < count && spend(); i++) {
             let word = clay_at + CLAY_HEAD + clay_data[first + i] * BONE_WORDS;
-            let now = clay_bone(word);
+            let now = clay_bone_now(word);
             let mold = clay_bone(word + 16u);
             let from_axis = clay_away(mold, q);
             let away = from_axis.y / max(clay_radius(mold, from_axis.x), 1e-6);
             let weight = exp(-CLAY_PULL * away * away) + 1e-12;
             let off = p - clay_carry(mold, now, q);
-            let turned = mold.side.xyz * dot(off, now.side.xyz)
-                + mold.axis.xyz * dot(off, now.axis.xyz)
-                + mold.front.xyz * dot(off, now.front.xyz);
+            var seen = vec3f(dot(off, now.side.xyz), dot(off, now.axis.xyz), dot(off, now.front.xyz));
+            let wrung = mix(now.wring.x, now.wring.y, from_axis.x);
+            if wrung != 0.0 {
+                seen = spun(seen, -wrung);
+            }
+            let turned = mold.side.xyz * seen.x + mold.axis.xyz * seen.y + mold.front.xyz * seen.z;
             back += vec4f(turned, 1.0) * weight;
         }
         let back_step = back.xyz / back.w;
@@ -866,6 +1102,7 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
             break;
         }
     }
+    q = clay_held(p, q, (owner - clay_at - CLAY_HEAD) / BONE_WORDS);
     // The flesh may be fuller here than it was there.
     for (var step = 0; step < 2; step++) {
         let at = clay_bricks(q);
@@ -908,16 +1145,17 @@ fn clay_height(p: vec3f, skin: f32) -> vec3f {
 }
 
 // Gets ready to measure a normal at `p` from points this far from it. Until
-// `clay_measured`, distances are only good for comparing them with each other.
-fn clay_measure(p: vec3f, reach: f32) {
-    if clay_data[CLAY_STATE] == 0u {
+// `clay_measured`, distances are only good for comparing them with each other. `skin` is what
+// `flesh_near` says at `p`.
+fn clay_measure(p: vec3f, reach: f32, skin: f32) {
+    if sizes.clay == 0u {
         return;
     }
-    let skin = flesh_near(p, 1.0).skin;
     clay_spot = p;
     clay_step = reach;
-    if (clay_data[CLAY_STATE] & 3u) != 0u {
-        clay_middle = clay_to_mold(p, skin + clay_height(p, skin).x).xyz;
+    if (sizes.clay & 3u) != 0u {
+        let source = skin_source(p).at;
+        clay_middle = clay_to_mold(source, skin + clay_height(source, skin).x).xyz;
         clay_spread = clay_spread_for(reach);
     }
 }
@@ -955,7 +1193,7 @@ fn clay_coat(p: vec3f, bare: f32, slope: f32, most: f32) -> Coated {
 
 // Where the clay on a plate starts, or 0 for none.
 fn clay_on_plate(index: u32) -> u32 {
-    let list = clay_data[CLAY_STATE] >> 2u;
+    let list = sizes.clay >> 2u;
     if list == 0u {
         return 0u;
     }
@@ -992,7 +1230,7 @@ fn painted(p: vec3f, plate: u32) -> f32 {
     } else if (clay_data[mask + CLAY_STATE] & 3u) == 0u {
         clay_at = 0u;
     } else {
-        let place = clay_to_mold(p, 0.0);
+        let place = clay_to_mold(skin_source(p).at, 0.0);
         q = place.xyz;
         clay_at = select(0u, clay_at, place.w > 0.0);
     }
@@ -1038,8 +1276,9 @@ const EYE_FOLDED = 0.02;
 const EYE_CORNEA = 0.62;
 const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
-const HEAD_START = 4u;
-const HEAD_SIZE = 57u;
+const EYE_DARK = 0.7;
+const HEAD_START = 6u;
+const HEAD_SIZE = 60u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
 const HEAD_CORE = vec2f(0.2, 0.8);
@@ -1159,7 +1398,7 @@ fn eye_slot(at: u32, q: vec3f, away: f32) -> f32 {
     let least = head_data[at + 113u];
     var gap = eye_evened(open.x, length(open.yz), least);
     let lids = u32(head_data[at + 15u]);
-    for (var i = 0u; i < lids; i++) {
+    for (var i = 0u; i < lids && spend(); i++) {
         let lid = at + EYE_FLAPS + i * 4u;
         let way = vec2f(head_data[lid], head_data[lid + 1u]);
         let beyond = dot(q.xy, way) - head_data[lid + 3u];
@@ -1186,7 +1425,7 @@ struct Eyed {
 fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
     var eyed = Eyed(flesh, 1e6, 0u);
     let count = u32(head_data[1]);
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let at = u32(head_data[2]) + i * EYE_SIZE;
         let size = head_data[at + 3u];
         let away = distance(p, head_vector(at)) / size;
@@ -1216,6 +1455,61 @@ fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
         eyed.skin = (max(skin, -slot) + rim * rim / (4.0 * EYE_RIM)) * size;
     }
     return eyed;
+}
+
+// How dark it is at a point in an empty opening, from 0 outside to 1 far down.
+fn in_hollow(posed: vec3f) -> f32 {
+    let still = undrifted(posed);
+    let p = posed + (pulled_back(still).at - still);
+    var dark = 0.0;
+    let count = u32(head_data[1]);
+    for (var i = 0u; i < count && spend(); i++) {
+        let at = u32(head_data[2]) + i * EYE_SIZE;
+        let size = head_data[at + 3u];
+        let offset = p - head_vector(at);
+        if head_data[at + 13u] > 0.0 || length(offset) > EYE_REACH * size {
+            continue;
+        }
+        let turn = mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u));
+        let q = offset * turn / size;
+        // As if it was deep enough, so that only the way across counts.
+        let level = vec3f(q.xy, max(head_data[at + 14u], head_data[at + 114u] - 2.0 * EYE_GROOVE));
+        if eye_slot(at, level, 0.0) <= EYE_RIM {
+            let deep = (head_data[at + 114u] - EYE_RIM - q.z) / EYE_DARK;
+            dark = max(dark, smoothstep(0.0, 1.0, deep));
+        }
+    }
+    return dark;
+}
+
+// Cuts empty openings again through what lies on the skin and is `high` there.
+fn reopened(p: vec3f, flesh: f32, high: f32) -> f32 {
+    var d = flesh;
+    let count = u32(head_data[1]);
+    for (var i = 0u; i < count && spend(); i++) {
+        let at = u32(head_data[2]) + i * EYE_SIZE;
+        let size = head_data[at + 3u];
+        let skin = d / size;
+        let middle = head_vector(at);
+        let is_far = distance(p, middle) - max(high, 0.0) >= size * (EYE_REACH + EYE_RIM - skin);
+        if head_data[at + 13u] > 0.0 || is_far {
+            continue;
+        }
+        let turn = mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u));
+        var q = (p - middle) * turn / size;
+        // Goes on through all of it, however high that is.
+        q.z -= clamp(high / size, 0.0, max(q.z - head_data[at + 114u], 0.0));
+        let away = length(q);
+        if away - EYE_REACH >= EYE_RIM - skin {
+            continue;
+        }
+        let slot = eye_slot(at, q, away);
+        // Where nothing lies on it, its rim is round already.
+        let covers = clamp(high / (EYE_RIM * size), 0.0, 1.0);
+        let near = max(EYE_RIM - abs(skin + slot), 0.0);
+        d = (max(skin, -slot) + covers * near * near / (4.0 * EYE_RIM)) * size;
+    }
+    return d;
 }
 
 // The same as in mouth.rs.
@@ -1323,6 +1617,97 @@ fn mouth_bend(mouth: Mouth, along: f32) -> f32 {
     return bend;
 }
 
+// How much a tug takes up in `head_data`.
+const TUG_SIZE = 9u;
+const MOUTH_PARTED = 0.4;
+
+// Where the skin at a point comes from, with tugs undone. See tug.rs in the kernel.
+struct Pulled {
+    at: vec3f,
+    // How much more distances change per unit travelled here.
+    stretch: f32,
+    // How far away that still holds.
+    horizon: f32,
+    // The head whose lips were pulled apart here, counted from 1, or 0. The skin of its lips
+    // comes from these places.
+    head: u32,
+    upper: vec3f,
+    lower: vec3f,
+}
+
+// The same for skin that has moved as well.
+fn skin_source(posed: vec3f) -> Pulled {
+    return pulled_back(undrifted(posed));
+}
+
+fn pulled_back(p: vec3f) -> Pulled {
+    let count = u32(head_data[4]);
+    var pulled = Pulled(p, 1.0, 1e6, 0u, p, p);
+    if count == 0u {
+        return pulled;
+    }
+    var all = vec3f(0.0);
+    var upper = vec3f(0.0);
+    var lower = vec3f(0.0);
+    for (var i = 0u; i < count && spend(); i++) {
+        let at = u32(head_data[5]) + i * TUG_SIZE;
+        let reach = head_data[at + 3u];
+        let away = distance(p, head_vector(at));
+        if away >= reach {
+            pulled.horizon = min(pulled.horizon, away - reach + 1e-4);
+            continue;
+        }
+        let near = 1.0 - away * away / (reach * reach);
+        let by = head_vector(at + 4u) * (near * near);
+        pulled.stretch += head_data[at + 8u];
+        let lip = u32(head_data[at + 7u]);
+        let head = (lip + 1u) / 2u;
+        if lip == 0u || (pulled.head != 0u && pulled.head != head) {
+            all += by;
+            continue;
+        }
+        pulled.head = head;
+        if lip % 2u == 0u {
+            lower += by;
+        } else {
+            upper += by;
+        }
+    }
+    pulled.at = p - all;
+    if pulled.head == 0u {
+        return pulled;
+    }
+    let at = HEAD_START + (pulled.head - 1u) * HEAD_SIZE;
+    let mouth = mouth_of(at);
+    let q = in_head(at, p);
+    let line = turned(q.zy - mouth.hinge, mouth.line);
+    let furthest = max(line.x, turned(line, mouth.open).x);
+    let ahead = (furthest + mouth.hinge.x - mouth.corner) / (1.0 - mouth.corner);
+    let joined = 1.0 - smoothstep(0.0, MOUTH_PARTED, ahead);
+    pulled.upper = pulled.at - upper - lower * joined;
+    pulled.lower = pulled.at - lower - upper * joined;
+    let sides = mouth_sides(mouth, in_head(at, pulled.upper), in_head(at, pulled.lower));
+    pulled.at = select(pulled.upper, pulled.lower, sides.y > sides.x);
+    // On the other side of the line between them the skin comes from elsewhere.
+    let apart = 0.25 * abs(sides.x - sides.y) / mouth.steep * head_data[at + 3u];
+    pulled.horizon = min(pulled.horizon, apart / pulled.stretch + 5e-4);
+    return pulled;
+}
+
+// Where a point is in the frame of a head, relative to its length.
+fn in_head(at: u32, p: vec3f) -> vec3f {
+    let axes = mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u));
+    return (p - head_vector(at)) * axes / head_data[at + 3u];
+}
+
+// How far above the upper lip and how far below the lower one a point is, where the skin of
+// both comes from two places.
+fn mouth_sides(mouth: Mouth, on_upper: vec3f, on_lower: vec3f) -> vec2f {
+    let upper = turned(on_upper.zy - mouth.hinge, mouth.line);
+    let lower = turned(turned(on_lower.zy - mouth.hinge, mouth.line), mouth.open);
+    return vec2f(upper.y - mouth_bend(mouth, upper.x), mouth_bend(mouth, lower.x) - lower.y);
+}
+
 // How far a point is from between the jaws.
 fn mouth_gap(mouth: Mouth, q: vec3f) -> f32 {
     let upper = turned(q.zy - mouth.hinge, mouth.line);
@@ -1335,9 +1720,9 @@ fn level(x: f32, most: f32) -> f32 {
 }
 
 // Distance to the hollow of the mouth, where the skin of the head is `skin` away.
-fn mouth_hollow(mouth: Mouth, q: vec3f, skin: f32) -> f32 {
-    let upper = turned(q.zy - mouth.hinge, mouth.line);
-    let lower = turned(upper, mouth.open);
+fn mouth_hollow(mouth: Mouth, on_upper: vec3f, on_lower: vec3f, skin: f32) -> f32 {
+    let upper = turned(on_upper.zy - mouth.hinge, mouth.line);
+    let lower = turned(turned(on_lower.zy - mouth.hinge, mouth.line), mouth.open);
     let above = upper.y - mouth_bend(mouth, upper.x);
     let below = mouth_bend(mouth, lower.x) - lower.y;
     let deep = max(-skin - MOUTH_THICK, 0.0);
@@ -1374,8 +1759,8 @@ fn mouth_of(at: u32) -> Mouth {
 // Where a point near the skin would be if only the jaws were as they are at rest.
 fn jaws_relaxed(posed: vec3f) -> vec3f {
     var p = posed;
-    let count = u32(head_data[0]);
-    for (var i = 0u; i < count; i++) {
+    let count = sizes.heads;
+    for (var i = 0u; i < count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         let mouth = mouth_of(at);
         let rest = head_data[at + 27u];
@@ -1433,7 +1818,7 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
     let start = u32(head_data[at + 24u]);
     let count = u32(head_data[at + 25u]);
     var nearest = 1e6;
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let tooth = start + i * TOOTH_SIZE;
         let here = select(upper, lower, head_data[tooth + 7u] > 0.0);
         let root = head_vector(tooth);
@@ -1446,12 +1831,39 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
     return nearest * TOOTH_STEP;
 }
 
+// The color of the tooth nearest to a point.
+fn ivory_at(p: vec3f) -> vec3f {
+    var nearest = 1e6;
+    var ivory = vec3f(0.27, 0.21, 0.135);
+    let count = sizes.heads;
+    for (var i = 0u; i < count && spend(); i++) {
+        let at = HEAD_START + i * HEAD_SIZE;
+        if head_data[at + 19u] <= 0.0 {
+            continue;
+        }
+        let offset = p - head_vector(at);
+        let q = vec3f(
+            dot(offset, head_vector(at + 4u)),
+            dot(offset, head_vector(at + 7u)),
+            dot(offset, head_vector(at + 10u)),
+        ) / head_data[at + 3u];
+        let away = head_teeth(at, mouth_of(at), q) * head_data[at + 3u];
+        if away < nearest {
+            nearest = away;
+            ivory = head_vector(at + 57u);
+        }
+    }
+    return ivory;
+}
+
 // The color inside of the mouth that a point is in, and how much it is, from 0 to 1. See
 // `PosedHead::in_mouth` in the kernel.
-fn in_mouth(p: vec3f) -> vec4f {
+fn in_mouth(posed: vec3f) -> vec4f {
+    let pulled = skin_source(posed);
+    let p = pulled.at;
     var deepest = vec4f(0.0);
-    let count = u32(head_data[0]);
-    for (var i = 0u; i < count; i++) {
+    let count = sizes.heads;
+    for (var i = 0u; i < count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         if head_data[at + 19u] <= 0.0 {
             continue;
@@ -1465,7 +1877,13 @@ fn in_mouth(p: vec3f) -> vec4f {
         let mouth = mouth_of(at);
         let ends = vec2f(head_data[at + 16u], head_data[at + 17u]);
         let skin = head_height(u32(head_data[at + 18u]), ends, mouth_shut(mouth, q));
-        let near = 1.0 - smoothstep(0.001, 0.011, mouth_hollow(mouth, q, skin));
+        var upper = q;
+        var lower = q;
+        if pulled.head == i + 1u {
+            upper = in_head(at, pulled.upper);
+            lower = in_head(at, pulled.lower);
+        }
+        let near = 1.0 - smoothstep(0.001, 0.011, mouth_hollow(mouth, upper, lower, skin));
         let inside = near * smoothstep(0.004, 0.014, -skin);
         if inside > deepest.w {
             deepest = vec4f(head_vector(at + 53u), inside);
@@ -1482,11 +1900,13 @@ struct Melted {
     horizon: f32,
 }
 
-// Melts heads into the flesh.
-fn with_heads(p: vec3f, flesh: f32, slope: f32) -> Melted {
+// Melts heads into the flesh. The skin comes from where `pulled` says, but teeth stay.
+fn with_heads(posed: vec3f, pulled: Pulled, flesh: f32, slope: f32) -> Melted {
+    let p = pulled.at;
+    let steep = drift_steep();
     var melted = Melted(flesh, slope, 1e6, 1e6);
-    let count = u32(head_data[0]);
-    for (var i = 0u; i < count; i++) {
+    let count = sizes.heads;
+    for (var i = 0u; i < count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         let size = head_data[at + 3u];
         let softness = head_data[at + 13u];
@@ -1515,19 +1935,201 @@ fn with_heads(p: vec3f, flesh: f32, slope: f32) -> Melted {
         if has_mouth {
             // Teeth stay this close to the skin.
             let overbite = head_data[at + 26u];
-            let clear = max(skin - 1.5 * overbite, mouth_gap(mouth, q / size) - 1.2 * overbite);
+            var bitten = q / size;
+            var clear = max(skin - 1.5 * overbite, mouth_gap(mouth, bitten) - 1.2 * overbite);
+            if pulled.stretch != 1.0 {
+                bitten = in_head(at, posed);
+                clear = 0.0;
+            } else if has_drift() {
+                bitten = in_head(at, posed);
+                clear -= head_data[at + 14u] * distance(posed, p) / size;
+            }
             // Not right at the edge, or a ray along it would never get anywhere.
             if clear > 0.03 {
                 melted.horizon = min(melted.horizon, clear * size / head_data[at + 14u] + 1e-4);
             } else {
-                melted.hard = min(melted.hard, head_teeth(at, mouth, q / size) * size);
+                melted.hard = min(melted.hard, head_teeth(at, mouth, bitten) * size);
             }
-            let hollow = mouth_hollow(mouth, q / size, skin);
+            var upper = q / size;
+            var lower = upper;
+            if pulled.head == i + 1u {
+                upper = in_head(at, pulled.upper);
+                lower = in_head(at, pulled.lower);
+            }
+            let hollow = mouth_hollow(mouth, upper, lower, skin);
             melted.distance = mouth_carve(mouth, melted.distance / size, hollow) * size;
         }
-        melted.slope = max(melted.slope, head_data[at + 14u]);
+        melted.slope = max(melted.slope, head_data[at + 14u] * steep);
     }
     return melted;
+}
+
+// What lies on the skin: scales and the like, as `hide_words` in hide.rs lays them out.
+@group(0) @binding(16) var<storage, read> hide_data: array<u32>;
+const HIDE_HEAD = 12u;
+const TILE_WORDS = 17u;
+// The same as in hide.rs in the kernel.
+const HIDE_REACH = 1.6;
+const HIDE_END = 1.3;
+const HIDE_SIDE = 1023.0;
+
+struct Worn {
+    height: f32,
+    // 1 on a piece, and 0 where there is none.
+    cover: f32,
+    color: vec3f,
+}
+
+fn hide_number(i: u32) -> f32 {
+    return bitcast<f32>(hide_data[i]);
+}
+
+fn hide_vector(i: u32) -> vec3f {
+    return bitcast<vec3f>(vec3u(hide_data[i], hide_data[i + 1u], hide_data[i + 2u]));
+}
+
+// Where a place is on a piece, in halves of its size, and how far from the middle of it.
+fn on_tile(tile: u32, p: vec3f) -> vec3f {
+    let offset = p - hide_vector(tile);
+    let along = hide_vector(tile + 4u);
+    let out = hide_vector(tile + 8u);
+    let half_size = vec2f(hide_number(tile + 3u), hide_number(tile + 7u));
+    let at = vec2f(dot(offset, cross(along, out)), dot(offset, along)) / half_size;
+    let deep = abs(dot(offset, out)) / min(half_size.x, half_size.y);
+    let square = unpack2x16float(hide_data[tile + 12u]).x;
+    let away = mix(length(at), max(abs(at.x), abs(at.y)), square);
+    return vec3f(at, away + max(deep - 1.0, 0.0));
+}
+
+// Smooth noise on a piece, from 0 to 1. The same as in hide.rs in the kernel.
+fn fleck(i: u32, j: u32, seed: u32) -> f32 {
+    var h = (i * 0x9E3779B1u) ^ (j * 0x85EBCA77u) ^ (seed * 0xC2B2AE3Du);
+    h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+    h = (h ^ (h >> 12u)) * 0x297A2D39u;
+    return f32((h ^ (h >> 15u)) & 0xFFFFu) / 65535.0;
+}
+
+fn flecks(at: vec2f, seed: u32) -> f32 {
+    let cell = floor(max(at, vec2f(0.0)));
+    let s = smoothstep(vec2f(0.0), vec2f(1.0), at - cell);
+    let i = vec2u(cell);
+    let near = mix(fleck(i.x, i.y, seed), fleck(i.x + 1u, i.y, seed), s.x);
+    let far = mix(fleck(i.x, i.y + 1u, seed), fleck(i.x + 1u, i.y + 1u, seed), s.x);
+    return mix(near, far, s.y);
+}
+
+// How much of a place on a piece has the color of its specks.
+fn specked(specks: f32, long: f32, spot: vec2f, index: u32) -> f32 {
+    if specks <= 0.0 {
+        return 0.0;
+    }
+    let at = spot * vec2f(1.0, long);
+    let grain = 0.65 * flecks(6.0 * at + 64.0, index) + 0.35 * flecks(14.0 * at + 64.0, index ^ 0x5555u);
+    return smoothstep(0.0, 1.0, (1.1 * specks - 0.15 - grain) / 0.16 + 0.5);
+}
+
+// What the skin wears near `p`.
+fn hide_at(p: vec3f) -> Worn {
+    let around = unpack4x8unorm(hide_data[11]).rgb;
+    let is_whole = hide_data[10] != 0u;
+    let bare = Worn(0.0, select(0.0, 1.0, is_whole), around * around);
+    let cell = floor((p - hide_vector(4u)) / hide_number(7u));
+    if min(cell.x, min(cell.y, cell.z)) < 0.0 || max(cell.x, max(cell.y, cell.z)) >= HIDE_SIDE {
+        return bare;
+    }
+    let at = vec3u(cell);
+    let key = 1u + (at.x | (at.y << 10u) | (at.z << 20u));
+    let mask = hide_data[1];
+    let mixed = key * 0x9E3779B1u;
+    var slot = (mixed ^ (mixed >> 15u)) & mask;
+    var list = 0u;
+    for (var i = 0; i < 64; i++) {
+        let found = hide_data[HIDE_HEAD + 2u * slot];
+        if found == key {
+            list = hide_data[HIDE_HEAD + 2u * slot + 1u];
+            break;
+        }
+        if found == 0u {
+            break;
+        }
+        slot = (slot + 1u) & mask;
+    }
+    let first_tile = hide_data[2] + (list >> 8u);
+    let count = list & 255u;
+    var first = HIDE_REACH;
+    var second = HIDE_REACH;
+    var best = 0u;
+    var spot = vec2f(0.0);
+    for (var i = 0u; i < count && spend(); i++) {
+        let tile = hide_data[3] + TILE_WORDS * hide_data[first_tile + i];
+        let on = on_tile(tile, p);
+        if on.z < first {
+            second = first;
+            first = on.z;
+            best = tile;
+            spot = on.xy;
+        } else {
+            second = min(second, on.z);
+        }
+    }
+    if best == 0u {
+        return bare;
+    }
+    let edge = max(min(0.5 * (second - first), HIDE_END - first), 0.0);
+    let dome = unpack2x16float(hide_data[best + 12u]).y;
+    let ridge_lean = unpack2x16float(hide_data[best + 13u]);
+    let gap_dirt = unpack2x16float(hide_data[best + 14u]);
+    let clean = smoothstep(0.0, gap_dirt.x, edge);
+    let y = clamp(spot.y, -1.0, 1.0);
+    let ridge = max(1.0 - 4.0 * spot.x * spot.x, 0.0);
+    let keel = ridge * ridge * (0.65 - 0.35 * y);
+    let last = hide_data[best + 15u];
+    let rough = f32((last >> 24u) & 15u) / 15.0;
+    let turn = 40.0 * f32(last >> 28u) / 15.0;
+    let bend = 0.6 * sin(3.1 * spot.y + turn);
+    let wide = sin(5.3 * spot.x + bend + turn) * sin(4.1 * spot.y + 0.8 * sin(2.7 * spot.x + turn));
+    let fine = sin(11.0 * spot.x + 4.0 * spot.y - turn) * sin(9.0 * spot.y - 5.0 * spot.x + 2.0 * turn);
+    let pits = 0.5 + 0.3 * wide + 0.2 * fine;
+    let top = 1.0 - 0.6 * dome * min(dot(spot, spot), 1.0) + ridge_lean.x * keel
+        - ridge_lean.y * 0.45 * (1.0 + y) - 0.3 * rough * pits;
+    let shade = unpack4x8unorm(last).rgb;
+    let speck = unpack4x8unorm(hide_data[best + 16u]);
+    let long = hide_number(best + 7u) / hide_number(best + 3u);
+    let index = (best - hide_data[3]) / TILE_WORDS;
+    let paint = mix(shade * shade, speck.rgb * speck.rgb, specked(speck.a, long, spot, index));
+    let color = paint * (1.0 - gap_dirt.y * (1.0 - clean)) * (1.0 - 0.35 * rough * pits);
+    let cover = smoothstep(0.0, 0.2, HIDE_END - first);
+    let height = hide_number(best + 11u) * clean * max(top, 0.05);
+    if is_whole {
+        // What is between pieces is as dark as their grooves.
+        let near = smoothstep(0.0, HIDE_REACH - HIDE_END, HIDE_REACH - first);
+        return Worn(height, 1.0, mix(bare.color, color, near));
+    }
+    return Worn(height, cover, color);
+}
+
+// The same, but there is nothing inside of mouths.
+fn worn_at(p: vec3f) -> Worn {
+    var worn = hide_at(p);
+    let count = sizes.heads;
+    for (var i = 0u; i < count && spend(); i++) {
+        let at = HEAD_START + i * HEAD_SIZE;
+        if head_data[at + 19u] <= 0.0 {
+            continue;
+        }
+        let offset = p - head_vector(at);
+        let q = vec3f(
+            dot(offset, head_vector(at + 4u)),
+            dot(offset, head_vector(at + 7u)),
+            dot(offset, head_vector(at + 10u)),
+        ) / head_data[at + 3u];
+        let mouth = mouth_of(at);
+        let ends = vec2f(head_data[at + 16u], head_data[at + 17u]);
+        let skin = head_height(u32(head_data[at + 18u]), ends, mouth_shut(mouth, q));
+        let share = smoothstep(0.0, mouth.lip, mouth_hollow(mouth, q, q, skin));
+        worn.height *= share;
+    }
+    return worn;
 }
 
 struct Flesh {
@@ -1554,7 +2156,17 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
 
 // The same, where only the parts can matter that are marked in the cell whose words start at
 // `cell`. All of them can if that is 0.
-fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
+fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
+    // Where the skin comes from, and what can matter there.
+    let pulled = skin_source(posed);
+    let p = pulled.at;
+    let steep = drift_steep();
+    var cell = posed_cell;
+    if pulled.stretch != 1.0 && cell != 0u {
+        // Cells go by where skin is now. Which one has the marks for a place that skin came
+        // from is not known.
+        cell = select(cell_elsewhere(p), 0u, has_drift());
+    }
     // The nearest of the groups before, and the one that is being melted together.
     var nearest_group = 1e6;
     var group = 0u;
@@ -1569,9 +2181,8 @@ fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
     var contact_height = 0.0;
     var contact_slope = 0.0;
     var horizon = 1e6;
-    let count = arrayLength(&segments);
-    // Counted up here, because CPU Vulkan crashed when the loop below did that itself.
-    let web_count = arrayLength(&webs);
+    let count = sizes.segments;
+    let web_count = sizes.webs;
     var word = 0u;
     var bits = 0xffffffffu;
     if cell != 0u {
@@ -1581,7 +2192,7 @@ fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
     }
     loop {
         // The next segment that is marked.
-        while bits == 0u && (word + 1u) * 32u < count {
+        while bits == 0u && (word + 1u) * 32u < count && spend() {
             word++;
             bits = 0xffffffffu;
             if cell != 0u {
@@ -1589,7 +2200,7 @@ fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
             }
         }
         let i = word * 32u + countTrailingZeros(bits);
-        if bits == 0u || i >= count {
+        if bits == 0u || i >= count || !spend() {
             break;
         }
         bits &= bits - 1u;
@@ -1609,11 +2220,11 @@ fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
                 if segments[i].is_contact != 0u {
                     // Those that share a crease do not pile up.
                     pressed += pushed * pushed * pushed * pushed;
-                    let steep = segments[i].fold_slope;
-                    contact_slope += steep * steep * steep * steep;
+                    let sharp = segments[i].fold_slope;
+                    contact_slope += sharp * sharp * sharp * sharp;
                 } else {
                     relief += pushed;
-                    steepest += segments[i].fold_slope;
+                    steepest += segments[i].fold_slope * steep;
                 }
             } else {
                 horizon = min(horizon, away - radius);
@@ -1650,41 +2261,59 @@ fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
         d = min(d, smooth_min(under, segment_distance(i, p), softness, ball, segments[i].seam));
     }
     d = min(d, nearest_group);
-    for (var i = 0u; i < web_count; i++) {
+    for (var i = 0u; i < web_count && spend(); i++) {
         // Further away than this it does not reach past the flesh.
         let away = (distance(p, webs[i].center) - webs[i].radius) / webs[i].steep;
         if away < d + webs[i].softness {
             d = min(d, web_distance(i, p));
         }
     }
-    let melted = with_heads(p, d, steepest);
+    let melted = with_heads(posed, pulled, d, steepest);
     d = melted.distance - relief - sqrt(sqrt(pressed));
     steepest = melted.slope;
     height += sqrt(sqrt(contact_height));
-    steepest += sqrt(sqrt(contact_slope));
+    steepest += sqrt(sqrt(contact_slope)) * steep;
     // A fold cannot matter before the bones are closer than it is high.
-    var horizon_from_here = max(horizon + 1e-4, (d - height) / steepest);
-    var layers = plated(p, d, steepest, cell);
+    var horizon_from_here = max((horizon + 1e-4) / steep, (d - height) / steepest);
+    // Plates stay where they are.
+    var layers = plated(posed, d, steepest, posed_cell);
     if melted.hard < layers.hard {
         layers.hard = melted.hard;
         layers.plate = NO_PLATE;
     }
     horizon_from_here = min(horizon_from_here, min(melted.horizon, layers.clear));
     if head_data[1] > 0.0 {
-        let eyed = with_eyes(p, layers.skin);
+        // Lids stay on their eyes, except for what pulls at them.
+        let eyed = with_eyes(posed + (p - undrifted(posed)), layers.skin);
         layers.skin = eyed.skin;
-        layers.hard = min(layers.hard, eyed.ball);
+        var ball = eyed.ball;
+        if pulled.stretch != 1.0 {
+            ball = with_eyes(posed, 1e6).ball;
+        }
+        layers.hard = min(layers.hard, ball);
         layers.slope = max(layers.slope, EYE_SLOPE);
     }
-    if (clay_data[CLAY_STATE] & 3u) != 0u {
+    if (sizes.clay & 3u) != 0u {
         var most = clay_number(CLAY_REACH);
         if cell != 0u {
             most = min(most, map_number(cell + CELL_CLAY));
         }
         let coated = clay_coat(p, layers.skin, layers.slope, most);
-        layers.skin = coated.distance;
-        layers.slope = coated.slope;
-        horizon_from_here = min(horizon_from_here, coated.clear);
+        let lids = posed + (p - undrifted(posed));
+        layers.skin = reopened(lids, coated.distance, layers.skin - coated.distance);
+        layers.slope += (coated.slope - layers.slope) * steep;
+        horizon_from_here = min(horizon_from_here, coated.clear / steep);
+    }
+    if sizes.hide != 0u {
+        let high = hide_number(8u);
+        // Further out it does not matter which piece is near.
+        if layers.skin > 2.0 * high {
+            horizon_from_here = min(horizon_from_here, (layers.skin - high) / layers.slope);
+            layers.skin -= high;
+        } else {
+            layers.skin -= worn_at(p).height;
+            layers.slope += hide_number(9u) * steep;
+        }
     }
     let nearest = min(layers.skin, layers.hard);
     return Flesh(
@@ -1693,8 +2322,8 @@ fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
         layers.hard,
         layers.raw,
         layers.torn,
-        layers.slope,
-        horizon_from_here,
+        layers.slope * pulled.stretch,
+        min(horizon_from_here / pulled.stretch, pulled.horizon / steep),
         layers.plate,
     );
 }
@@ -1718,10 +2347,10 @@ const CHUNK_LINKS = 8u;
 
 fn scarring(p: vec3f) -> Scarring {
     var most = Scarring(0.0, 0.0, 0.0, 0.0, 0.0);
-    if arrayLength(&scar_points) < 2u {
+    if sizes.scar_points < 2u {
         return most;
     }
-    for (var i = 0u; i < arrayLength(&scar_chunks); i++) {
+    for (var i = 0u; i < sizes.scar_chunks && spend(); i++) {
         let chunk = scar_chunks[i];
         if distance(p, chunk.center) >= chunk.radius {
             continue;
@@ -1757,8 +2386,55 @@ fn scarring(p: vec3f) -> Scarring {
     return most;
 }
 
+// How many there are of each. CPU Vulkan crashes when it meets a buffer for the first time
+// inside a loop, so every entry point has to call `count_all` before anything else.
+struct Sizes {
+    segments: u32,
+    webs: u32,
+    plates: u32,
+    corners: u32,
+    scar_points: u32,
+    scar_chunks: u32,
+    heads: u32,
+    // Not sizes: whether there is any clay and hide.
+    clay: u32,
+    hide: u32,
+    // How many words of the map have a bit for each segment.
+    map: u32,
+}
+var<private> sizes: Sizes;
+
+fn count_all() {
+    sizes = Sizes(
+        arrayLength(&segments),
+        arrayLength(&webs),
+        arrayLength(&plates),
+        arrayLength(&corners),
+        arrayLength(&scar_points),
+        arrayLength(&scar_chunks),
+        u32(head_data[0]),
+        clay_data[CLAY_STATE],
+        hide_data[0],
+        map[MAP_SEGMENT_WORDS],
+    );
+}
+
+// The scars at a point of the skin, which go along when that is pulled, and those on plates.
+fn skin_scarring(p: vec3f) -> Scarring {
+    var scar = scarring(p);
+    if head_data[4] > 0.0 || has_drift() {
+        let source = skin_source(p).at;
+        if any(source != p) {
+            let gouged = scar.gouged;
+            scar = scarring(source);
+            scar.gouged = gouged;
+        }
+    }
+    return scar;
+}
+
 fn field_distance(p: vec3f) -> f32 {
-    let scar = scarring(p);
+    let scar = skin_scarring(p);
     let flesh = flesh_near(p, 1.0);
     return min(flesh.skin - (scar.raised - scar.carved), flesh.hard + scar.gouged);
 }

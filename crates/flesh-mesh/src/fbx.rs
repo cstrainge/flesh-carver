@@ -1,20 +1,23 @@
 use std::io::{self, Seek, Write};
 
 use fbxcel::{
-    low::FbxVersion,
+    low::{FbxVersion, v7400::ArrayAttributeEncoding},
     writer::v7400::binary::{Error, FbxFooter, Writer},
 };
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
-use crate::{Kind, Model, Moves, Piece, Shape, bake::file};
+use crate::{Kind, Model, Moves, Piece, Shape, Size, bake::file};
 
-/// FBX files are in centimeters.
-const SCALE: f32 = 100.0;
+/// FBX files are in centimeters, unless somebody wants something else.
+const UNIT: f32 = 0.01;
 /// What FBX counts time in, for a second.
 const SECOND: i64 = 46_186_158_000;
 /// How long each joint bends and comes back in the clip, and how many keys that takes.
 const BENDING: f64 = 1.0;
 const KEYS: usize = 12;
+/// What shapes are rounded to: a micrometer on a person, and far less than a degree.
+const WAY_STEP: f32 = 1.0 / (1 << 20) as f32;
+const NORMAL_STEP: f32 = 1.0 / (1 << 12) as f32;
 
 enum Value<'a> {
     Bool(bool),
@@ -33,7 +36,7 @@ use Value::{Bool, Double, Doubles, Floats, Int, Ints, Long, Longs, Text};
 /// its versions in groups that game engines switch between by distance. If its textures are
 /// in a folder next to the file, its materials show them.
 pub fn write_fbx(model: &Model, textures: Option<&str>, to: impl Write + Seek) -> io::Result<()> {
-    let written = Scene::new(to).and_then(|scene| scene.write(model, textures));
+    let written = Scene::new(to, model.size).and_then(|scene| scene.write(model, textures));
     written.map_err(|error| match error {
         Error::Io(error) => error,
         error => io::Error::other(error.to_string()),
@@ -49,11 +52,18 @@ struct Scene<W: Write + Seek> {
     drives: Vec<(i64, i64, &'static str)>,
     /// The strength of each bend, for every version of the pieces that it shapes.
     channels: Vec<Vec<i64>>,
+    /// How many units of the file a meter of the model is.
+    scale: f32,
+    /// In meters.
+    unit: f32,
 }
 
 impl<W: Write + Seek> Scene<W> {
-    fn new(to: W) -> Result<Self, Error> {
+    fn new(to: W, size: Size) -> Result<Self, Error> {
+        let unit = size.unit.unwrap_or(UNIT);
         Ok(Self {
+            scale: size.scale / unit,
+            unit,
             to: Writer::new(to, FbxVersion::V7_4)?,
             last_id: 1_000_000,
             links: Vec::new(),
@@ -77,10 +87,10 @@ impl<W: Write + Seek> Scene<W> {
                 Long(v) => to.append_i64(*v)?,
                 Double(v) => to.append_f64(*v)?,
                 Text(v) => to.append_string_direct(v)?,
-                Ints(v) => to.append_arr_i32_from_iter(None, v.iter().copied())?,
-                Longs(v) => to.append_arr_i64_from_iter(None, v.iter().copied())?,
-                Floats(v) => to.append_arr_f32_from_iter(None, v.iter().copied())?,
-                Doubles(v) => to.append_arr_f64_from_iter(None, v.iter().copied())?,
+                Ints(v) => to.append_arr_i32_from_iter(packed(v.len()), v.iter().copied())?,
+                Longs(v) => to.append_arr_i64_from_iter(packed(v.len()), v.iter().copied())?,
+                Floats(v) => to.append_arr_f32_from_iter(packed(v.len()), v.iter().copied())?,
+                Doubles(v) => to.append_arr_f64_from_iter(packed(v.len()), v.iter().copied())?,
             }
         }
         Ok(())
@@ -179,8 +189,9 @@ impl<W: Write + Seek> Scene<W> {
         ] {
             self.integer(name, value)?;
         }
+        let centimeters = (f64::from(self.unit) * 1e4).round() / 100.0;
         for name in ["UnitScaleFactor", "OriginalUnitScaleFactor"] {
-            self.property(name, ["double", "Number", ""], vec![Double(1.0)])?;
+            self.property(name, ["double", "Number", ""], vec![Double(centimeters)])?;
         }
         self.close()?;
         self.close()?;
@@ -199,11 +210,14 @@ impl<W: Write + Seek> Scene<W> {
         let clusters = shapes * model.joints.len();
         let pieces = model.pieces.iter().enumerate();
         let of_piece = |(i, piece): (usize, &Piece)| {
-            let shapes = shapes_of(model, i).count();
-            [shapes, usize::from(shapes > 0)].map(|count| count * piece.versions.len())
+            let bends = shapes_of(model, i).count();
+            let shapes = bends + faces_of(model, i).count();
+            let counts = [shapes, usize::from(shapes > 0), bends];
+            counts.map(|count| count * piece.versions.len())
         };
         let shaped = pieces.map(of_piece);
-        let [targets, blends] = shaped.fold([0; 2], |[a, b], [c, d]| [a + c, b + d]);
+        let [targets, blends, played] =
+            shaped.fold([0; 3], |all, more| [0, 1, 2].map(|i| all[i] + more[i]));
         let is_shifted = |bend: &&crate::Bend| bend.shifts.iter().any(|by| *by != Vec3::ZERO);
         let shifted = model.bends.iter().filter(is_shifted);
         let shifted = shifted.flat_map(|bend| bend.joints.iter().copied());
@@ -227,8 +241,8 @@ impl<W: Write + Seek> Scene<W> {
             ("Pose", 1),
             ("AnimationStack", clips),
             ("AnimationLayer", clips),
-            ("AnimationCurveNode", bending + targets),
-            ("AnimationCurve", 3 * bending + targets),
+            ("AnimationCurveNode", bending + played),
+            ("AnimationCurve", 3 * bending + played),
         ];
         self.open("Definitions", &[])?;
         self.node("Version", &[Int(100)])?;
@@ -306,7 +320,10 @@ impl<W: Write + Seek> Scene<W> {
         let id = self.object("Model", name, ["Model", kind])?;
         self.node("Version", &[Int(232)])?;
         self.open("Properties70", &[])?;
-        let at = (at * SCALE).to_array().map(|v| Double(v.into())).into();
+        let at = (at * self.scale)
+            .to_array()
+            .map(|v| Double(v.into()))
+            .into();
         self.property("Lcl Translation", ["Lcl Translation", "", "A"], at)?;
         let turns = euler(turn, None)
             .to_array()
@@ -378,7 +395,7 @@ impl<W: Write + Seek> Scene<W> {
                 (material, mesh),
                 (skin, geometry),
             ]);
-            if shapes_of(model, index).next().is_some() {
+            if shapes_of(model, index).next().is_some() || faces_of(model, index).next().is_some() {
                 let shapes = self.object("Deformer", &name, ["Deformer", "BlendShape"])?;
                 self.node("Version", &[Int(100)])?;
                 self.close()?;
@@ -388,8 +405,21 @@ impl<W: Write + Seek> Scene<W> {
                     self.links.push((channel, shapes));
                     self.channels[which].push(channel);
                 }
+                for (name, versions) in faces_of(model, index) {
+                    let channel = self.bend(name, &versions[i])?;
+                    self.links.push((channel, shapes));
+                }
             }
+            // The first piece knows every joint, and the others only those that move them. With
+            // hundreds of pieces, all the rest would fill most of the file.
+            let is_moved = |joint: usize| {
+                let mut shares = shape.weights.iter().flatten();
+                shares.any(|(other, _)| *other == joint)
+            };
             for (which, joint) in joints.iter().enumerate() {
+                if index > 0 && !is_moved(which) {
+                    continue;
+                }
                 let cluster = self.cluster(model, which, shape)?;
                 self.links.extend([(cluster, skin), (*joint, cluster)]);
             }
@@ -401,7 +431,10 @@ impl<W: Write + Seek> Scene<W> {
     fn geometry(&mut self, name: &str, shape: &Shape) -> Result<i64, Error> {
         let id = self.object("Geometry", name, ["Geometry", "Mesh"])?;
         self.node("GeometryVersion", &[Int(124)])?;
-        self.node("Vertices", &[Doubles(numbers(&shape.mesh.points, SCALE))])?;
+        self.node(
+            "Vertices",
+            &[Doubles(numbers(&shape.mesh.points, self.scale))],
+        )?;
         // The last corner of a face is marked by turning over all its bits.
         let corners = shape.mesh.quads.iter().flat_map(|q| {
             let [a, b, c, d] = q.map(|i| i as i32);
@@ -440,7 +473,7 @@ impl<W: Write + Seek> Scene<W> {
             self.node("Name", &[Text("Depth")])?;
             self.node("MappingInformationType", &[Text("ByPolygonVertex")])?;
             self.node("ReferenceInformationType", &[Text("IndexToDirect")])?;
-            let depths = shape.depths.iter().map(|depths| *depths * SCALE);
+            let depths = shape.depths.iter().map(|depths| *depths * self.scale);
             let depths = depths.flat_map(|p| [p.x.into(), p.y.into()]);
             self.node("UV", &[Doubles(depths.collect())])?;
             let corners = shape.mesh.quads.iter().flatten().map(|i| *i as i32);
@@ -484,13 +517,13 @@ impl<W: Write + Seek> Scene<W> {
 
     /// A shape that is added to one version of a piece, with its strength.
     fn bend(&mut self, name: &str, moves: &Moves) -> Result<i64, Error> {
-        let ways: Vec<Vec3> = moves.iter().map(|(_, way, _)| *way).collect();
-        let normals: Vec<Vec3> = moves.iter().map(|(_, _, normal)| *normal).collect();
+        let ways = rounded(moves.iter().map(|(_, way, _)| *way), WAY_STEP);
+        let normals = rounded(moves.iter().map(|(.., normal)| *normal), NORMAL_STEP);
         let shape = self.object("Geometry", name, ["Geometry", "Shape"])?;
         self.node("Version", &[Int(100)])?;
         let points = moves.iter().map(|(i, ..)| *i as i32).collect();
         self.node("Indexes", &[Ints(points)])?;
-        self.node("Vertices", &[Doubles(numbers(&ways, SCALE))])?;
+        self.node("Vertices", &[Doubles(numbers(&ways, self.scale))])?;
         self.node("Normals", &[Doubles(numbers(&normals, 1.0))])?;
         self.close()?;
         let channel = self.object("Deformer", name, ["SubDeformer", "BlendShapeChannel"])?;
@@ -506,7 +539,7 @@ impl<W: Write + Seek> Scene<W> {
     }
 
     /// Bends one joint after the other and adds its shapes, to show how they go together.
-    /// In the end all eyes blink.
+    /// Then all eyes blink, and in the end the limbs that can wring do.
     fn clip(&mut self, model: &Model, joints: &[i64]) -> Result<(), Error> {
         let end = SECOND * clip_length(model) as i64;
         let name = "Bend every joint";
@@ -564,7 +597,19 @@ impl<W: Write + Seek> Scene<W> {
             });
             let blink = model.blink.iter();
             let blink = blink.map(|(lid, turn)| (model.bends.len(), *lid, *turn, Vec3::ZERO));
-            let moves = bends.chain(blink).filter(|(_, other, ..)| *other == joint);
+            let first = model.bends.len() + usize::from(!model.blink.is_empty());
+            let twists = model.twists.iter().zip(first..).flat_map(|(twist, which)| {
+                let along = twist.along.iter().copied();
+                let all = std::iter::once((twist.joint, 1.0)).chain(along);
+                all.map(move |(other, share)| {
+                    let turn = Quat::IDENTITY.slerp(twist.turn, share);
+                    (which, other, turn, Vec3::ZERO)
+                })
+            });
+            let moves = bends
+                .chain(blink)
+                .chain(twists)
+                .filter(|(_, other, ..)| *other == joint);
             for (which, _, turn, shift) in moves {
                 for key in 0..=KEYS {
                     let bent = Quat::IDENTITY.slerp(turn, strength(key)) * here.turn;
@@ -573,7 +618,7 @@ impl<W: Write + Seek> Scene<W> {
                     if turns.last().is_none_or(|(at, _)| *at < time(which, key)) {
                         turns.push((time(which, key), angles));
                         let place = start + back * shift * strength(key);
-                        places.push((time(which, key), place * SCALE));
+                        places.push((time(which, key), place * self.scale));
                     }
                 }
             }
@@ -636,7 +681,7 @@ impl<W: Write + Seek> Scene<W> {
             Some((i as i32, f64::from(*share)))
         });
         let (points, shares): (Vec<i32>, Vec<f64>) = moved.unzip();
-        let bind = placed(model, joint);
+        let bind = placed(model, joint, self.scale);
         let id = self.object(
             "Deformer",
             &model.joints[joint].name,
@@ -660,10 +705,11 @@ impl<W: Write + Seek> Scene<W> {
         self.node("Version", &[Int(100)])?;
         self.node("NbPoseNodes", &[Int((joints.len() + meshes.len()) as i32)])?;
         let meshes = meshes.iter().map(|id| (*id, Mat4::IDENTITY));
+        let scale = self.scale;
         let joints = joints
             .iter()
             .enumerate()
-            .map(|(i, id)| (*id, placed(model, i)));
+            .map(|(i, id)| (*id, placed(model, i, scale)));
         for (id, place) in meshes.chain(joints) {
             self.open("PoseNode", &[])?;
             self.node("Node", &[Long(id)])?;
@@ -710,9 +756,18 @@ fn shapes_of(model: &Model, piece: usize) -> impl Iterator<Item = (usize, &str, 
     })
 }
 
+/// The expressions that move a piece, with what they do to every version. The clip leaves them
+/// alone.
+fn faces_of(model: &Model, piece: usize) -> impl Iterator<Item = (&str, &[Moves])> {
+    model.faces.iter().filter_map(move |face| {
+        let (_, versions) = face.moves.iter().find(|(own, _)| *own == piece)?;
+        Some((face.name.as_str(), versions.as_slice()))
+    })
+}
+
 /// How many moves the clip shows, one each second.
 fn clip_length(model: &Model) -> usize {
-    model.bends.len() + usize::from(!model.blink.is_empty())
+    model.bends.len() + usize::from(!model.blink.is_empty()) + model.twists.len()
 }
 
 /// The joints that turn in the clip.
@@ -721,17 +776,33 @@ fn bending_joints(model: &Model) -> std::collections::BTreeSet<usize> {
         .bends
         .iter()
         .flat_map(|bend| bend.joints.iter().copied());
-    bends.chain(model.blink.iter().map(|lid| lid.0)).collect()
+    let twists = model.twists.iter();
+    let twists = twists.flat_map(|twist| {
+        let along = twist.along.iter().map(|(joint, _)| *joint);
+        std::iter::once(twist.joint).chain(along)
+    });
+    let blink = model.blink.iter().map(|lid| lid.0);
+    bends.chain(blink).chain(twists).collect()
 }
 
-/// Where a joint is, in centimeters.
-fn placed(model: &Model, joint: usize) -> Mat4 {
+/// Where a joint is, in units of the file.
+fn placed(model: &Model, joint: usize, scale: f32) -> Mat4 {
     let joint = &model.joints[joint];
-    Mat4::from_rotation_translation(joint.turn, joint.position * SCALE)
+    Mat4::from_rotation_translation(joint.turn, joint.position * scale)
 }
 
 fn matrix(matrix: Mat4) -> Value<'static> {
     Doubles(matrix.to_cols_array().map(f64::from).into())
+}
+
+/// Short lists would only get longer.
+fn packed(count: usize) -> Option<ArrayAttributeEncoding> {
+    (count > 32).then_some(ArrayAttributeEncoding::Zlib)
+}
+
+/// Rounds to what can be seen, which makes for many zeros that take no room in the file.
+fn rounded(values: impl Iterator<Item = Vec3>, step: f32) -> Vec<Vec3> {
+    values.map(|v| (v / step).round() * step).collect()
 }
 
 fn numbers(points: &[Vec3], scale: f32) -> Vec<f64> {

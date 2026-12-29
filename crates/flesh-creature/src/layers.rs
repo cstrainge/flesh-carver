@@ -1,13 +1,17 @@
 use crate::value::{Sliders, Value, evaluate};
 use crate::{Notice, Source};
-use flesh_syntax::Node;
 use flesh_syntax::ast::{self, AssignOp, Assignment};
+use flesh_syntax::{Node, Unit};
 
 /// A creature with its bases and traits merged in, but nothing worked out yet.
 #[derive(Debug, Default)]
 pub struct Creature<'a> {
     sliders: Vec<Slider<'a>>,
     pub(crate) reshapers: Vec<Reshaper<'a>>,
+    /// How many times larger the real creature is.
+    pub(crate) scale: Option<Source<'a>>,
+    /// What the artist sees its size in.
+    pub(crate) unit: Option<Unit>,
     /// The body of the creature that is open for editing. The numbers that it sets itself
     /// are as its sliders have made them already.
     pub(crate) settled: Option<Node<'a>>,
@@ -44,6 +48,26 @@ pub struct SliderSetting {
     pub range: [f64; 2],
     /// Whether it reshapes parts, and does nothing at 0.
     pub reshapes: bool,
+    /// If it is an edit layer, how that is set.
+    pub layer: Option<EditLayer>,
+}
+
+/// An edit layer is a slider that the artist works on like a layer in a painting program:
+/// they pick it, change the creature, and can hide all of that again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EditLayer {
+    pub is_hidden: bool,
+    pub is_locked: bool,
+}
+
+impl SliderSetting {
+    /// How much of what it does shows. That is nothing for a hidden layer.
+    pub fn shows(&self) -> f64 {
+        match self.layer {
+            Some(layer) if layer.is_hidden => 0.0,
+            _ => self.value,
+        }
+    }
 }
 
 /// A slider in `sliders`, which reshapes parts as far as it is moved.
@@ -56,6 +80,8 @@ pub(crate) struct Reshaper<'a> {
     pub range: Option<Source<'a>>,
     /// Where the artist has put it, if they have moved it.
     pub set: Option<f64>,
+    pub is_layer: bool,
+    pub state: EditLayer,
     /// What it does when it is at 1.
     pub lines: Vec<(Source<'a>, Assignment<'a>)>,
 }
@@ -121,6 +147,9 @@ impl<'a> Creature<'a> {
         for primitive in layer.primitives() {
             self.set_primitive(source.with(primitive.node()), primitive);
         }
+        for line in layer.size() {
+            self.set_size(source, line);
+        }
         for slider in layer.sliders() {
             self.set_reshaper(source, slider);
         }
@@ -132,6 +161,40 @@ impl<'a> Creature<'a> {
             self.notices
                 .push(source.with(scatter.node()).notice(message));
         }
+    }
+
+    fn set_size(&mut self, source: Source<'a>, line: Assignment<'a>) {
+        let (Some(target), Some(value)) = (line.target(), line.value()) else {
+            return;
+        };
+        let value = source.with(value);
+        match (target.expr(), line.op(), value.node.expr()) {
+            (Some(ast::Expr::Name("scale")), Some(AssignOp::Set), _) => self.scale = Some(value),
+            (Some(ast::Expr::Name("unit")), Some(AssignOp::Set), Some(ast::Expr::Str(name)))
+                if let Some(unit) = Unit::from_name(name) =>
+            {
+                self.unit = Some(unit);
+            }
+            _ => self.notices.push(source.with(line.node()).notice(
+                "a size has a `scale` and a `unit`, which is \"mm\", \"cm\", \"m\", \"in\" or \"ft\"",
+            )),
+        }
+    }
+
+    /// How many times larger the real creature is than its numbers.
+    pub fn scale(&self) -> f64 {
+        let sliders = self.slider_values(&mut Vec::new());
+        let scale = self.scale.and_then(|scale| evaluate(scale, &sliders).ok());
+        let scale = scale.and_then(|scale| scale.number());
+        // Nothing real is larger or smaller than that, and it has to stay a number.
+        scale
+            .filter(|scale| *scale > 0.0)
+            .map_or(1.0, |scale| scale.clamp(1e-6, 1e6))
+    }
+
+    /// What the artist picked to see its size in.
+    pub fn unit(&self) -> Option<Unit> {
+        self.unit
     }
 
     /// Adds a slider, or changes one that is there.
@@ -148,6 +211,8 @@ impl<'a> Creature<'a> {
                 value: None,
                 range: None,
                 set: None,
+                is_layer: false,
+                state: EditLayer::default(),
                 lines: Vec::new(),
             });
             self.reshapers.len() - 1
@@ -172,6 +237,16 @@ impl<'a> Creature<'a> {
                     Some(text) => slider.group = Some(text),
                     None => fail("this needs a text in quotes"),
                 },
+                (Some(ast::Expr::Name(what @ ("layer" | "hidden" | "locked"))), AssignOp::Set) => {
+                    match value.node.expr() {
+                        Some(ast::Expr::Bool(is_on)) => match what {
+                            "layer" => slider.is_layer = is_on,
+                            "hidden" => slider.state.is_hidden = is_on,
+                            _ => slider.state.is_locked = is_on,
+                        },
+                        _ => fail("this is either true or false"),
+                    }
+                }
                 (Some(ast::Expr::Field { .. }), op) if op != AssignOp::Set => {
                     let target = target.text();
                     // A creature can say what the slider of its base does instead.
@@ -272,6 +347,7 @@ impl<'a> Creature<'a> {
                 .label
                 .map_or_else(|| spoken(slider.name), str::to_owned),
             group: slider.group.map(str::to_owned),
+            layer: slider.is_layer.then_some(slider.state),
             reshapes: true,
             value,
             range,
@@ -312,6 +388,7 @@ impl<'a> Creature<'a> {
                 name: name.to_owned(),
                 label: spoken(name),
                 group: None,
+                layer: None,
                 reshapes: false,
                 value,
                 range: limits.unwrap_or(if value == 0.0 {

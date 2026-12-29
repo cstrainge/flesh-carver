@@ -2,7 +2,10 @@ use std::{f32::consts::TAU, sync::Arc};
 
 use glam::{Vec2, Vec3};
 
-use crate::head::{cell, weights};
+use crate::{
+    head::{cell, weights},
+    memo::{Digest, Key},
+};
 
 /// The shape of a limb's flesh, all the way around it and all the way along.
 ///
@@ -17,6 +20,8 @@ pub struct Contour {
     /// The mean of each row. The tip of a limb has no angle around it, and is that far out.
     means: Vec<f32>,
     most: f32,
+    /// Stands for all of the above.
+    stamp: Key,
 }
 
 impl Contour {
@@ -31,7 +36,7 @@ impl Contour {
     pub fn new(out: Vec<f32>, spokes: usize) -> Option<Arc<Self>> {
         let within = |n: usize, [least, most]: [usize; 2]| (least..=most).contains(&n);
         if !within(spokes, Self::SPOKES)
-            || out.len() % spokes != 0
+            || !out.len().is_multiple_of(spokes)
             || !within(out.len() / spokes, Self::ROWS)
             || !out.iter().all(|out| out.is_finite() && *out > 0.0)
         {
@@ -41,7 +46,13 @@ impl Contour {
         let out: Vec<f32> = out.iter().map(|n| n.clamp(least, furthest)).collect();
         let rows = out.chunks(spokes);
         let means = rows.map(|row| row.iter().sum::<f32>() / spokes as f32);
+        let mut digest = Digest::new();
+        digest.put(spokes);
+        for n in &out {
+            digest.number(*n);
+        }
         Some(Arc::new(Self {
+            stamp: digest.key(),
             spokes,
             means: means.collect(),
             most: out.iter().copied().fold(0.0, f32::max),
@@ -49,8 +60,28 @@ impl Contour {
         }))
     }
 
+    /// This with something added to each number, as far as it can be drawn.
+    pub fn with(&self, more: impl Fn(usize) -> f32) -> Option<Arc<Self>> {
+        let numbers = self.out.iter().enumerate();
+        let numbers = numbers.map(|(i, out)| (out + more(i)).max(Self::OUT[0]));
+        Self::new(numbers.collect(), self.spokes)
+    }
+
+    /// The same on the other side of the body: it goes around the other way.
+    pub fn mirrored(&self) -> Option<Arc<Self>> {
+        let spoke = |i: usize| {
+            let (row, spoke) = (i / self.spokes, i % self.spokes);
+            self.out[row * self.spokes + (self.spokes - spoke) % self.spokes]
+        };
+        Self::new((0..self.out.len()).map(spoke).collect(), self.spokes)
+    }
+
     pub fn spokes(&self) -> usize {
         self.spokes
+    }
+
+    pub(crate) fn stamp(&self) -> Key {
+        self.stamp
     }
 
     /// Row by row.

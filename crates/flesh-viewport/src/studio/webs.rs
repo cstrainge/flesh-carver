@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flesh_kernel::{Hook, JointId, Vec3, Web};
+use flesh_kernel::{JointId, Root, Vec3, Web, mirrored};
 
 use super::{Dial, Studio, faces::Pull};
 use crate::OrbitCamera;
@@ -12,28 +12,56 @@ const LEAST: f32 = 0.05;
 /// How thick it can be made, relative to how long the limbs are.
 const THICKEST: f32 = 0.12;
 
+/// How far to either side of the hand the edge of a frill comes along, in places on it.
+const SPREAD: f32 = 1.8;
+/// As high as the slider makes a frill, relative to how long it is.
+const HIGHEST: f32 = 1.5;
+/// Skin that is held closer to its foot than this, relative to how far out it goes, moves as
+/// if it was held here.
+const LOWEST_HOLD: f32 = 0.4;
+
 /// Skin that is being pulled further out.
 pub(super) struct WebGrab {
-    pull: Pull,
-    /// How far out each side was, and how much of the pull it gets.
-    from: [f32; 2],
-    shares: [f32; 2],
+    from: Web,
+    pull: WebPull,
 }
 
-/// The way along a limb from where a side of some skin starts: each bone, where on it that
-/// is, and how long the rest of the bone is.
-struct Path(Vec<(Arc<str>, f32, f32)>);
+enum WebPull {
+    Reach {
+        pull: Pull,
+        /// How far out each side was, and how much of the pull it gets.
+        from: [f32; 2],
+        shares: [f32; 2],
+    },
+    /// The free edge of a frill.
+    Edge {
+        /// Where the hand took hold, which way it faced, and which place on the edge that is.
+        hit: Vec3,
+        facing: Vec3,
+        at: f32,
+        /// How much the edge moves for each step of the hand.
+        lever: f32,
+    },
+}
+
+/// The way along a limb from where a side of some skin starts: pieces of bones, and how long
+/// each is.
+struct Path(Vec<(Arc<str>, [f32; 2], f32)>);
 
 impl Path {
     fn length(&self) -> f32 {
         self.0.iter().map(|(.., length)| length).sum()
     }
 
-    fn reach(&self, end: &Hook) -> f32 {
+    fn reach(&self, spot: &Root) -> f32 {
         let mut reach = 0.0;
-        for (home, start, length) in &self.0 {
-            if *home == end.home {
-                let share = (end.along - start) / (1.0 - start).max(1e-6);
+        for (home, [from, to], length) in &self.0 {
+            if *home == spot.home {
+                let way = to - from;
+                let share = match way.abs() > 1e-6 {
+                    true => (spot.along - from) / way,
+                    false => 0.0,
+                };
                 return reach + length * share.clamp(0.0, 1.0);
             }
             reach += length;
@@ -41,16 +69,14 @@ impl Path {
         reach
     }
 
-    fn at(&self, reach: f32) -> Option<Hook> {
+    fn at(&self, reach: f32) -> Option<Root> {
         let mut left = reach;
         let is_there = |length: f32| length > 1e-6;
         let last = self.0.iter().rposition(|(.., length)| is_there(*length))?;
-        for (i, (home, start, length)) in self.0.iter().enumerate() {
+        for (i, (home, [from, to], length)) in self.0.iter().enumerate() {
             if is_there(*length) && (left <= *length || i == last) {
-                return Some(Hook {
-                    home: home.clone(),
-                    along: start + (1.0 - start) * (left / length).clamp(0.0, 1.0),
-                });
+                let along = from + (to - from) * (left / length).clamp(0.0, 1.0);
+                return Some(Root::on(home.clone(), along));
             }
             left -= length;
         }
@@ -74,25 +100,41 @@ impl Studio {
         self.picked_web().map(|web| web.name.clone())
     }
 
-    /// The limb that a side of some skin is on, from there to its end.
-    fn path(&self, [from, _]: &[Hook; 2]) -> Option<Path> {
+    /// The bones that a side of some skin goes along, and from there on to the end of the limb.
+    fn path(&self, side: &[Root]) -> Option<Path> {
         let limb = |joint: JointId| {
             let name = self.armature.name(joint);
             name.split('.').next().unwrap_or_default().to_owned()
         };
         let at = |joint: JointId| self.armature.joint_at_rest(joint).position;
-        let first = self.armature.find(&from.home)?;
-        let whole = self
-            .flesh
-            .part(&from.home)
-            .map_or(0.0, |part| part.rest.length());
-        let start = (1.0 - from.along).max(0.0);
-        let mut path = vec![(from.home.clone(), from.along, whole * start)];
-        let mut last = first;
+        let whole = |home: &str| self.flesh.part(home).map_or(0.0, |part| part.rest.length());
+        let start = side.first()?;
+        let mut last = self.armature.find(&start.home)?;
+        let mut is_back = false;
+        let mut path = Vec::new();
+        if !Web::follows(side) {
+            // Along all of it first, whatever limbs it crosses.
+            let way = self.armature.way_between(start, side.last()?)?;
+            let count = way.len();
+            for (i, (home, [from, mut to])) in way.into_iter().enumerate() {
+                if i + 1 == count {
+                    last = self.armature.find(&home)?;
+                    is_back = to < from;
+                    to = if is_back { 0.0 } else { 1.0 };
+                }
+                let length = whole(&home) * (to - from).abs();
+                path.push((home, [from, to], length));
+            }
+        } else {
+            let length = whole(&start.home) * (1.0 - start.along).max(0.0);
+            path.push((start.home.clone(), [start.along, 1.0], length));
+        }
+        let first = last;
         for (joint, _) in self.armature.joints(&self.pose) {
-            if self.armature.parent_of(joint) == Some(last) && limb(joint) == limb(first) {
+            let is_next = self.armature.parent_of(joint) == Some(last);
+            if !is_back && is_next && limb(joint) == limb(first) {
                 let length = at(joint).distance(at(last));
-                path.push((self.armature.name(joint).into(), 0.0, length));
+                path.push((self.armature.name(joint).into(), [0.0, 1.0], length));
                 last = joint;
             }
         }
@@ -102,35 +144,47 @@ impl Studio {
     /// Takes hold of the skin under a ray, to pull it further out or back in. Returns false
     /// if there is none.
     pub fn web_press(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
-        let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
+        let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
         let Some(posed) = self.flesh.web_at(hit) else {
             return false;
         };
         let name = posed.web.clone();
-        let [u, _] = posed.panel.coords(hit);
-        let out = posed.panel.point(u, 1.0) - posed.panel.point(u, 0.0);
-        let pull = Pull::along(camera, hit, out.normalize_or(Vec3::Y));
+        let [u, v] = posed.panel.coords(hit);
         let mut webs = self.armature.webs().iter();
         let Some(web) = webs.find(|web| web.name == name) else {
             return false;
         };
-        let reach = |side: &[Hook; 2]| Some(self.path(side)?.reach(&side[1]));
-        let [Some(a), Some(b)] = web.sides.each_ref().map(reach) else {
-            return false;
+        let pull = if posed.is_frill {
+            let mut pieces = self.flesh.webs().iter().filter(|piece| piece.web == name);
+            let piece = pieces.position(|piece| std::ptr::eq(piece, posed));
+            WebPull::Edge {
+                hit,
+                facing: camera.axes()[2],
+                at: piece.unwrap_or(0) as f32 + u,
+                lever: 1.0 / v.max(LOWEST_HOLD),
+            }
+        } else {
+            let out = posed.panel.point(u, 1.0) - posed.panel.point(u, 0.0);
+            let reach = |side: &Vec<Root>| Some(self.path(side)?.reach(side.last()?));
+            let [Some(a), Some(b)] = web.sides.each_ref().map(reach) else {
+                return false;
+            };
+            // In the middle both sides come along, and at a limb only that one.
+            let shares = match self.is_across(web) {
+                true => [1.0; 2],
+                false => [2.0 * (1.0 - u), 2.0 * u].map(|share| share.min(1.0)),
+            };
+            WebPull::Reach {
+                pull: Pull::along(camera, hit, out.normalize_or(Vec3::Y)),
+                from: [a, b],
+                shares,
+            }
         };
-        // In the middle both sides come along, and at a limb only that one.
-        let shares = match self.is_across(web) {
-            true => [1.0; 2],
-            false => [2.0 * (1.0 - u), 2.0 * u].map(|share| share.min(1.0)),
-        };
+        let from = web.clone();
         self.web_in_hand = Some(name);
-        self.web_grab = Some(WebGrab {
-            pull,
-            from: [a, b],
-            shares,
-        });
+        self.take_hold(WebGrab { from, pull });
         true
     }
 
@@ -141,19 +195,53 @@ impl Studio {
     }
 
     pub fn web_drag(&mut self, origin: Vec3, ray: Vec3) {
-        let Some(grab) = &self.web_grab else {
+        let Some(WebGrab { from, pull }) = self.in_hand.take::<WebGrab>() else {
             return;
         };
-        let Some(by) = grab.pull.by(origin, ray) else {
-            return;
-        };
-        let to = [0, 1].map(|i| grab.from[i] + by * grab.shares[i]);
-        self.change_web(|web, paths| spread(web, paths, to));
+        match &pull {
+            WebPull::Reach {
+                pull,
+                from: reach,
+                shares,
+            } => {
+                if let Some(by) = pull.by(origin, ray) {
+                    let to = [0, 1].map(|i| reach[i] + by * shares[i]);
+                    self.change_web(|web, paths| {
+                        web.sides.clone_from(&from.sides);
+                        spread(web, paths, to);
+                    });
+                }
+            }
+            WebPull::Edge {
+                hit,
+                facing,
+                at,
+                lever,
+            } => {
+                let ahead = (*hit - origin).dot(*facing) / ray.dot(*facing);
+                let by = (origin + ray * ahead - *hit) * *lever;
+                if ahead > 0.0 && by.is_finite() {
+                    let edge = (0..).zip(&from.sides[1]).map(|(i, spot)| {
+                        let off = ((i as f32 - at) / SPREAD).clamp(-1.0, 1.0);
+                        let share = (1.0 - off * off).powi(2);
+                        let turn = spot.seats(&self.flesh).map(|[_, posed]| posed.turn);
+                        let by = turn.unwrap_or_default().inverse() * by;
+                        Root {
+                            offset: spot.offset + by * share,
+                            ..spot.clone()
+                        }
+                    });
+                    let edge = edge.collect();
+                    self.change_web(|web, _| web.sides = [from.sides[0].clone(), edge]);
+                }
+            }
+        }
+        self.take_hold(WebGrab { from, pull });
     }
 
     /// Lets go of skin or of its dials, as one step to undo.
     pub fn web_release(&mut self) {
-        self.web_grab = None;
+        self.in_hand.take::<WebGrab>();
         self.drop_joint();
     }
 
@@ -164,20 +252,30 @@ impl Studio {
         let [Some(a), Some(b)] = web.sides.each_ref().map(|side| self.path(side)) else {
             return Vec::new();
         };
-        let shares = [a.reach(&web.sides[0][1]), b.reach(&web.sides[1][1])];
-        let [a, b] = [a.length(), b.length()];
-        let reach = (shares[0] / a.max(1e-6) + shares[1] / b.max(1e-6)) / 2.0;
-        let [thin, thick] = Web::THICKNESS;
-        let thick = (THICKEST * a.max(b))
-            .max(web.thickness)
-            .clamp(2.0 * thin, thick);
         let dial = |label: &str, value, range| Dial {
             label: label.to_owned(),
             value,
             range,
         };
+        let out = if web.is_free() {
+            let high = highest(web);
+            let most = HIGHEST * a.reach(&web.sides[0][web.sides[0].len() - 1]);
+            dial("Height", high, [0.0, most.max(high).max(1e-3)])
+        } else {
+            let share = |path: &Path, side: &[Root]| {
+                let end = side.last().map_or(0.0, |end| path.reach(end));
+                end / path.length().max(1e-6)
+            };
+            let reach = (share(&a, &web.sides[0]) + share(&b, &web.sides[1])) / 2.0;
+            dial("Reach", reach, [LEAST, 1.0])
+        };
+        let [thin, thick] = Web::THICKNESS;
+        let long = a.length().max(b.length());
+        let thick = (THICKEST * long)
+            .max(web.thickness)
+            .clamp(2.0 * thin, thick);
         vec![
-            dial("Reach", reach, [LEAST, 1.0]),
+            out,
             dial("Scalloped", web.hollow, [0.0, 1.0]),
             dial("Thickness", web.thickness, [thin, thick]),
         ]
@@ -187,15 +285,28 @@ impl Studio {
     /// keeps it from changing.
     pub fn set_web_dial(&mut self, index: usize, value: f32) -> bool {
         // As they were when the hand took hold of the dial.
-        let ends = self.grab.as_ref().and_then(|grab| {
+        let sides = self.grab.as_ref().and_then(|grab| {
             let mut webs = grab.before.armature.webs().iter();
             let web = webs.find(|web| Some(&web.name) == self.web_in_hand.as_ref())?;
             Some(web.sides.clone())
         });
         self.change_web(|web, paths| match index {
             0 => {
-                let ends = ends.as_ref().unwrap_or(&web.sides);
-                let share = |i: usize| paths[i].reach(&ends[i][1]) / paths[i].length().max(1e-6);
+                if let Some(sides) = sides {
+                    web.sides = sides;
+                }
+                if web.is_free() {
+                    let factor = value.max(0.0) / highest(web).max(1e-6);
+                    let [foot, edge] = &mut web.sides;
+                    for (foot, edge) in foot.iter().zip(edge) {
+                        edge.offset = foot.offset + (edge.offset - foot.offset) * factor;
+                    }
+                    return;
+                }
+                let share = |i: usize| {
+                    let end = web.sides[i].last().map_or(0.0, |end| paths[i].reach(end));
+                    end / paths[i].length().max(1e-6)
+                };
                 let shares = [share(0), share(1)];
                 let mean = ((shares[0] + shares[1]) / 2.0).clamp(1e-3, 1.0 - 1e-3);
                 // Both get there together, however far apart they are now.
@@ -217,14 +328,19 @@ impl Studio {
         let [Some(a), Some(b)] = web.sides.each_ref().map(|side| self.path(side)) else {
             return false;
         };
+        // One in the middle has to stay its own mirror image.
+        let is_middle = self.mirror && self.is_in_middle(&web);
         change(&mut web, &[a, b]);
+        if is_middle {
+            center(&mut web);
+        }
         let twin = self.other(&web.name).and_then(|name| {
             let twin = web.twin(&self.armature)?;
             // Its sides may be the other way around there.
             let mut webs = self.armature.webs().iter();
             let now = webs.find(|web| web.name == name)?;
             let [a, b] = twin.sides;
-            let is_same = now.sides[0][0].home == a[0].home;
+            let is_same = web.is_free() || now.sides[0][0].home == a[0].home;
             let sides = if is_same { [a, b] } else { [b, a] };
             Some(Web {
                 sides,
@@ -255,6 +371,14 @@ impl Studio {
         true
     }
 
+    /// Whether a frill runs along the middle of the body, so that it is its own twin.
+    pub(super) fn is_in_middle(&self, web: &Web) -> bool {
+        let is_middle = |spot: &Root| self.armature.twin(&spot.home).as_ref() == Some(&spot.home);
+        web.is_free()
+            && web.sides.iter().flatten().all(is_middle)
+            && web.twin(&self.armature).is_none()
+    }
+
     /// Lines around the skin that is selected.
     pub fn web_marks(&self) -> Vec<Vec<Vec3>> {
         let Some(name) = self.picked_web_name() else {
@@ -265,6 +389,21 @@ impl Studio {
             let panels = self.flesh.webs().iter().filter(|web| *web.web == *name);
             let panels: Vec<_> = panels.map(|web| &web.panel).collect();
             let steps = |n: usize| (0..=n).map(move |i| i as f32 / n as f32);
+            // Along the edge, and back along the foot.
+            if self
+                .flesh
+                .webs()
+                .iter()
+                .any(|web| *web.web == *name && web.is_frill)
+            {
+                let line = |v: f32| {
+                    let panels = panels.iter();
+                    panels.flat_map(move |panel| steps(6).map(move |u| panel.point(u, v)))
+                };
+                let foot: Vec<_> = line(0.0).collect();
+                let back = foot.iter().rev().copied().chain(line(1.0).next());
+                return line(1.0).chain(back).collect();
+            }
             let up = panels
                 .iter()
                 .flat_map(|panel| [0.0, 1.0].map(|v| panel.point(0.0, v)));
@@ -283,14 +422,36 @@ impl Studio {
     }
 }
 
-/// Moves the free ends of both sides out this far.
+/// Moves the free ends of both sides out this far. Places before that come along.
 fn spread(web: &mut Web, paths: &[Path; 2], to: [f32; 2]) {
-    for i in 0..2 {
-        let length = paths[i].length();
-        if let Some(end) = paths[i].at(to[i].clamp(LEAST * length, length)) {
-            web.sides[i][1] = end;
+    for (side, (path, to)) in web.sides.iter_mut().zip(paths.iter().zip(to)) {
+        let length = path.length();
+        let now = side.last().map_or(0.0, |end| path.reach(end));
+        let factor = to.clamp(LEAST * length, length) / now.max(1e-6);
+        for spot in side.iter_mut().skip(1) {
+            if let Some(there) = path.at(path.reach(spot) * factor) {
+                let offset = spot.offset;
+                *spot = Root { offset, ..there };
+            }
         }
     }
+}
+
+/// Puts a frill right in the middle of the body.
+pub(super) fn center(web: &mut Web) {
+    for spot in web.sides.iter_mut().flatten() {
+        spot.offset = 0.5 * (spot.offset + mirrored(spot.offset));
+    }
+}
+
+/// How far out a frill goes where it goes out the furthest.
+fn highest(web: &Web) -> f32 {
+    let [foot, edge] = &web.sides;
+    let high = foot
+        .iter()
+        .zip(edge)
+        .map(|(a, b)| a.offset.distance(b.offset));
+    high.fold(0.0, f32::max)
 }
 
 #[cfg(test)]
@@ -340,8 +501,8 @@ mod tests {
 
     /// How far out the skin goes along its two limbs, on this side.
     fn reach(studio: &Studio, name: &str) -> [f32; 2] {
-        let webs = studio.flesh.webs().iter();
-        let last = webs.filter(|web| *web.web == *name).last().unwrap();
+        let mut webs = studio.flesh.webs().iter();
+        let last = webs.rfind(|web| *web.web == *name).unwrap();
         [0.0, 1.0].map(|u| last.panel.point(u, 1.0).x.abs())
     }
 

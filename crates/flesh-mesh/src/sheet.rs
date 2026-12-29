@@ -1,5 +1,4 @@
-use std::collections::HashMap;
-
+use crate::maps::HashMap;
 use flesh_kernel::{PosedPlate, Vec3};
 use glam::Vec2;
 
@@ -293,7 +292,7 @@ impl Grid {
             }
         }
         // The way out is that of the finest lines, so that all versions lie flat alike.
-        let mut outs = HashMap::new();
+        let mut outs = HashMap::default();
         for edge in self.edges() {
             for (i, spot) in edge.iter().enumerate() {
                 let at = |i: usize| self.points[edge[i % edge.len()]];

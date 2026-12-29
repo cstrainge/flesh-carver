@@ -16,7 +16,7 @@ const START: f32 = 0.04;
 /// more.
 const ANY_SIDE: f32 = 0.15;
 /// A direction that is seen from closer to its end than this cannot be pulled along.
-const LEAST_SEEN: f32 = 0.25;
+pub(crate) const LEAST_SEEN: f32 = 0.25;
 /// The most that a body can be wider than deep, or deeper than wide.
 const FLATTEST: f32 = 5.0;
 /// This close to round counts as round, so that it is easy to find again.
@@ -70,7 +70,7 @@ struct Way {
 }
 
 /// Where a ray meets the plane through `hit` that faces the camera, from there.
-fn pulled([hit, facing]: [Vec3; 2], origin: Vec3, ray: Vec3) -> Option<Vec3> {
+pub(crate) fn pulled([hit, facing]: [Vec3; 2], origin: Vec3, ray: Vec3) -> Option<Vec3> {
     let ahead = (hit - origin).dot(facing) / ray.dot(facing);
     (ahead.is_finite() && ahead > 0.0).then(|| origin + ray * ahead - hit)
 }
@@ -79,7 +79,7 @@ impl Molding {
     /// Works out whether a pull makes the body wider or deeper. That is up to how the
     /// skin faces there and where the pointer goes. `None` if it only goes along the body.
     fn way(&self, pull: Vec3) -> Option<Way> {
-        let [side, _, front] = self.bone.frame();
+        let [side, _, front] = self.bone.frame_at(self.bone.coords(self.hit).t);
         let out = (self.hit - self.along).normalize_or_zero();
         let goes = pull.normalize_or_zero();
         let ways = [(side, true), (front, false)].map(|(axis, is_width)| {
@@ -125,10 +125,18 @@ pub(crate) fn reach(bone: &TaperedCapsule, from: Vec3, way: Vec3) -> f32 {
 
 impl Studio {
     /// Takes hold of the skin under a ray. Returns false if there is none.
-    pub fn press_shape(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
+    ///
+    /// Where limbs run into each other, a pull that only changes the skin near it goes to
+    /// the one with the joint `chosen`, if that is one of them.
+    pub fn press_shape(&mut self, camera: &OrbitCamera, ray: Vec3, chosen: Option<usize>) -> bool {
         self.pinch = self.pinch(camera, ray);
+        self.side_pull = None;
         if self.pinch.is_none() && self.shapes_spot {
-            let hit = self.flesh.raycast(camera.eye(), ray);
+            self.side_pull = self.take_side(camera, ray, chosen);
+            if self.side_pull.is_some() {
+                return true;
+            }
+            let hit = self.seen().raycast(camera.eye(), ray);
             if hit.and_then(|hit| self.cover(hit, None)).is_none() {
                 self.drop_joint();
                 return false;
@@ -168,7 +176,7 @@ impl Studio {
 
     /// Takes hold of the head under a ray, if the skin there is that of one.
     fn pinch(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Pinch> {
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
+        let hit = self.seen().raycast(camera.eye(), ray)?;
         let head = self.flesh.head_at(hit)?;
         let spot = head.spot(hit);
         let [_, up, facing] = camera.axes();
@@ -222,7 +230,7 @@ impl Studio {
     }
 
     fn mold(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Molding> {
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
+        let hit = self.seen().raycast(camera.eye(), ray)?;
         let weights = self.flesh.weights(hit, 0.0);
         let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
         let bone = &part.posed;
@@ -243,6 +251,9 @@ impl Studio {
     pub fn pull_shape(&mut self, origin: Vec3, ray: Vec3) -> bool {
         if self.pinch.is_some() {
             return self.pull_head(origin, ray);
+        }
+        if self.side_pull.is_some() {
+            return self.pull_side(origin, ray);
         }
         let Some(molding) = &mut self.molding else {
             return true;
@@ -347,6 +358,7 @@ impl Studio {
     pub fn release_shape(&mut self) {
         self.molding = None;
         self.pinch = None;
+        self.side_pull = None;
         self.drop_joint();
     }
 }
@@ -427,7 +439,7 @@ mod tests {
     /// Drags the skin that is seen at one point toward another.
     fn drag(studio: &mut Studio, camera: &OrbitCamera, from: Vec3, to: Vec3) {
         let [a, b] = [from, to].map(|at| camera.locate(at));
-        assert!(studio.press_shape(camera, camera.ray(a[0], a[1])));
+        assert!(studio.press_shape(camera, camera.ray(a[0], a[1]), None));
         for i in 0..=8 {
             let t = i as f32 / 8.0;
             let [x, y] = [0, 1].map(|i| a[i] + (b[i] - a[i]) * t);

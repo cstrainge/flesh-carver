@@ -145,7 +145,7 @@ impl Studio {
     }
 
     fn knead(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Kneading> {
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
+        let hit = self.seen().raycast(camera.eye(), ray)?;
         let weights = self.flesh.weights(hit, 0.0);
         let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
         let bone = [part.posed.start(), part.posed.end()];

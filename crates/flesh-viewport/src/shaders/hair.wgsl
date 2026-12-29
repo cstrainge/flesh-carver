@@ -1,5 +1,5 @@
-// Hair, drawn as thin strips over a body that is drawn already. `HAIRS` comes from hair.rs. The
-// first part of `View` is that of viewport.wgsl.
+// Hair, drawn as thin strips over a body that is drawn already. The first part of `View` is that
+// of viewport.wgsl.
 struct View {
     eye: vec3f,
     scar_slope: f32,
@@ -11,6 +11,9 @@ struct View {
     pixel: f32,
     forward: vec3f,
     samples: u32,
+    // Toward the lamp, and toward the brighter side of the sky.
+    lamp: vec3f,
+    sky: vec3f,
 }
 
 struct LockPoint {
@@ -18,15 +21,16 @@ struct LockPoint {
     radius: f32,
     // Points out of the lock, without twisting from one point to the next.
     side: vec3f,
-    spare: f32,
+    // At the root how many strands there are, and after that what their shape goes by.
+    extra: f32,
 }
 
 // These match hair.rs.
 const LOCK_POINTS = 16u;
 const STRAND_STEPS = 12u;
+const STRIDE = 1024u;
 const NEAR = 0.001;
 
-const KEY_LIGHT = vec3f(-0.42, 0.74, 0.52);
 const ROOT_COLOR = vec3f(0.012, 0.007, 0.005);
 const TIP_COLOR = vec3f(0.075, 0.036, 0.018);
 
@@ -75,7 +79,7 @@ fn chance(n: u32) -> f32 {
     return f32(mixed(n) >> 8u) / 16777216.0;
 }
 
-fn strand_at(lock: u32, seed: u32, t: f32) -> vec3f {
+fn strand_at(lock: u32, seed: u32, t: f32, spread: f32) -> vec3f {
     let at = t * f32(LOCK_POINTS - 1u);
     let i = min(u32(at), LOCK_POINTS - 2u);
     let a = locks[lock * LOCK_POINTS + i];
@@ -85,29 +89,31 @@ fn strand_at(lock: u32, seed: u32, t: f32) -> vec3f {
     let side = normalize(mix(a.side, b.side, f));
     let other = cross(ahead, side);
     let angle = 6.2831853 * chance(seed) + 0.8 * sin(5.0 * t + 6.28 * chance(seed + 1u));
-    let away = sqrt(chance(seed + 2u)) * mix(a.radius, b.radius, f);
+    let away = spread * sqrt(chance(seed + 2u)) * mix(a.radius, b.radius, f);
     return mix(a.center, b.center, f) + (side * cos(angle) + other * sin(angle)) * away;
 }
 
 @vertex
 fn strand(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Strand {
-    let count = arrayLength(&locks) / LOCK_POINTS;
-    let lock = index % count;
-    let seed = mixed(index);
+    let lock = index / STRIDE;
+    let root = locks[lock * LOCK_POINTS];
+    let share = max(root.extra, 1.0);
+    // A single one is all there is of the lock, and runs down its middle.
+    let spread = 1.0 - 1.0 / sqrt(share);
+    let seed = mixed(u32(locks[lock * LOCK_POINTS + 1u].extra) * STRIDE + index % STRIDE);
     // Not all of them are as long as the lock.
-    let reach = 1.0 - 0.3 * chance(seed + 3u) * chance(seed + 4u);
+    let reach = 1.0 - 0.3 * chance(seed + 3u) * chance(seed + 4u) * spread;
     let t = f32(corner / 2u) / f32(STRAND_STEPS);
-    let p = strand_at(lock, seed, t * reach);
+    let p = strand_at(lock, seed, t * reach, spread);
     let along = normalize(
-        strand_at(lock, seed, min(t * reach + 0.02, 1.0)) - strand_at(lock, seed, max(t * reach - 0.02, 0.0))
+        strand_at(lock, seed, min(t * reach + 0.02, 1.0), spread)
+            - strand_at(lock, seed, max(t * reach - 0.02, 0.0), spread)
     );
     let from_eye = p - view.eye;
     let ahead = dot(from_eye, view.forward);
     // Fewer strands are fatter, so that they fill the lock just as well. None is so thin that
     // it slips between the samples.
-    let root = locks[lock * LOCK_POINTS];
-    let share = f32(max(HAIRS / count, 1u));
-    let thick = 1.3 * root.radius / sqrt(share) * (1.0 - 0.7 * t * t);
+    let thick = mix(1.0, 1.3, spread) * locks[lock * LOCK_POINTS + 5u].radius / sqrt(share) * (1.0 - 0.7 * t * t);
     let half_width = max(thick, 0.55 * view.pixel * ahead);
     let sideways = normalize(cross(from_eye, along));
     let q = from_eye + sideways * (half_width * (f32(corner & 1u) * 2.0 - 1.0));
@@ -127,7 +133,7 @@ fn strand(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u3
         along,
         out / max(length(out), 1e-6),
         from_eye,
-        vec3f(t, sqrt(chance(seed + 2u)), chance(seed + 5u)),
+        vec3f(t, mix(1.0, sqrt(chance(seed + 2u)), spread), chance(seed + 5u)),
     );
 }
 
@@ -135,7 +141,7 @@ fn strand(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u3
 fn hair(in: Strand) -> @location(0) vec4f {
     let along = normalize(in.along);
     let toward = -normalize(in.ray);
-    let key = normalize(KEY_LIGHT);
+    let key = view.lamp;
     // Light on a thread, dimmed where the rest of the lock is in the way.
     let across = sqrt(max(1.0 - pow(dot(along, key), 2.0), 0.0));
     let facing = 0.5 + 0.5 * dot(normalize(in.out), key);
@@ -143,7 +149,7 @@ fn hair(in: Strand) -> @location(0) vec4f {
     let half_way = normalize(key + toward);
     let glint = pow(max(1.0 - pow(dot(along, half_way), 2.0), 0.0), 60.0);
     let color = mix(ROOT_COLOR, TIP_COLOR, in.place.x) * mix(0.7, 1.4, in.place.z);
-    let sky = mix(0.35, 1.1, 0.5 + 0.5 * in.out.y);
+    let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(in.out, view.sky));
     let lit = color * (across * facing * facing * 3.4 + sky) + vec3f(0.16, 0.14, 0.12) * glint * facing;
     return vec4f(min(lit * open, vec3f(1.0)), 1.0);
 }

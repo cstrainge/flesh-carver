@@ -1,12 +1,11 @@
-//! The creature's own sliders in the panel on the right, and the form to make one.
+//! The creature's own sliders, as settings.
 
-use egui::{Id, Key, TextEdit, Ui};
-use flesh_viewport::OwnSlider;
+use flesh_creature::EditLayer;
 
 use crate::{
-    masks::focus_all,
-    settings::{Group, Press, Setting, Slide},
-    ui::{Action, Desk},
+    OwnSlider,
+    desk::{Action, Desk},
+    settings::{About, Group, Own, Press, Setting, Slide},
 };
 
 /// What the panel shows while a slider is being made, and nothing else about sliders.
@@ -18,16 +17,16 @@ pub fn shaping(desk: &Desk<'_>) -> Option<Group> {
     };
     Some(Group {
         title,
+        about: About::Creature,
         settings: vec![
             Setting::Hint(
                 "Reshape the creature with any tool. How it looks when you press Done is the \
                  slider all the way up. All the way down comes by itself, as the opposite."
                     .to_owned(),
             ),
-            Setting::Own(form),
+            Setting::Own(Own::SliderForm),
             Setting::Hint(
-                "What you sculpt, scar and paint stays on the creature wherever the slider is."
-                    .to_owned(),
+                "What you sculpt, scar and paint now comes and goes with the slider.".to_owned(),
             ),
         ],
     })
@@ -40,22 +39,24 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     }
     let mut groups = vec![Group {
         title: desk.name.to_owned(),
+        about: About::Creature,
         settings: Vec::new(),
     }];
-    for slider in &desk.sliders {
+    for slider in desk.sliders.iter().filter(|slider| slider.layer.is_none()) {
         let title = slider.group.as_deref().unwrap_or(desk.name);
         let group = match groups.iter_mut().find(|group| group.title == title) {
             Some(group) => group,
             None => {
                 groups.push(Group {
                     title: title.to_owned(),
+                    about: About::Creature,
                     settings: Vec::new(),
                 });
                 groups.last_mut().expect("one was just added")
             }
         };
         if desk.naming == Some(&slider.name) {
-            group.settings.push(Setting::Own(form));
+            group.settings.push(Setting::Own(Own::SliderForm));
         } else {
             group.settings.push(Setting::Slide(slide(slider)));
         }
@@ -65,7 +66,10 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         "Reshape the creature, give that a name, and you have a slider for it",
         Action::NewSlider,
     )];
-    let mut reshaping = desk.sliders.iter().filter(|slider| slider.reshapes);
+    let mut reshaping = desk
+        .sliders
+        .iter()
+        .filter(|slider| slider.reshapes && slider.layer.is_none());
     if reshaping.clone().next().is_some() {
         let is_reset = reshaping.all(|slider| slider.value == 0.0);
         let more = "Put these sliders back to 0. Your own work on the creature stays.";
@@ -76,6 +80,114 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     }
     groups[0].settings.push(Setting::Buttons(buttons));
     groups
+}
+
+/// The edit layers, the highest first, and what the one in hand is set to.
+pub fn layers(desk: &Desk<'_>) -> Option<Group> {
+    if desk.shaping.is_some() || desk.shaped.is_some() || !desk.can_make_sliders {
+        return None;
+    }
+    let layers = desk.sliders.iter().rev();
+    let layers = layers.filter_map(|slider| Some((slider, slider.layer?)));
+    let mut settings = Vec::new();
+    let in_hand = desk.layer.as_ref().map(|layer| &layer.name);
+    for (slider, state) in layers {
+        let name = &slider.name;
+        let label = &slider.label;
+        let set = |is_hidden, is_locked| {
+            Action::SetLayer(
+                name.clone(),
+                EditLayer {
+                    is_hidden,
+                    is_locked,
+                },
+            )
+        };
+        let (hide, what) = match state.is_hidden {
+            true => ("Show", format!("Brings back all that is on {label}")),
+            false => ("Hide", format!("Hides all that is on {label}")),
+        };
+        let (lock, why) = match state.is_locked {
+            true => ("Unlock", format!("Lets you work on {label} again")),
+            false => ("Lock", format!("Keeps {label} from changing")),
+        };
+        let pick = Press::new(
+            label,
+            "Everything you do goes on this edit layer",
+            Action::PickLayer(Some(name.clone())),
+        );
+        settings.push(Setting::Buttons(vec![
+            pick.picked(in_hand == Some(name)),
+            Press::new(hide, what, set(!state.is_hidden, state.is_locked)),
+            Press::new(lock, why, set(state.is_hidden, !state.is_locked)),
+        ]));
+        if desk.naming == Some(name) {
+            settings.push(Setting::Own(Own::SliderForm));
+        } else if in_hand == Some(name) {
+            settings.push(Setting::Slide(strength(slider)));
+        }
+    }
+    let has_layers = !settings.is_empty();
+    let mut buttons = Vec::new();
+    if has_layers {
+        let plain = Press::new(
+            "Plain creature",
+            "What you do goes on the creature itself, under all edit layers",
+            Action::PickLayer(None),
+        );
+        buttons.push(plain.picked(in_hand.is_none()));
+    }
+    buttons.push(Press::new(
+        "+ New edit layer",
+        "Whatever you do goes on it until you pick another, and you can hide all of that",
+        Action::NewLayer,
+    ));
+    settings.push(Setting::Buttons(buttons));
+    if let Some(why) = &desk.why_not_on_layer {
+        settings.push(Setting::Hint(format!("{why}, so you can't work on it.")));
+    }
+    Some(Group {
+        title: "Edit layers".to_owned(),
+        about: About::Creature,
+        settings,
+    })
+}
+
+fn strength(layer: &OwnSlider) -> Slide {
+    let name = layer.name.clone();
+    let slide = Slide::new("How much shows", layer.value, layer.range, move |value| {
+        Action::Slider(name.clone(), value)
+    });
+    let menu = |label: &str, more: &str, act: fn(String) -> Action| {
+        Press::new(label, more, act(layer.name.clone()))
+    };
+    let menu = vec![
+        menu("Rename", "Another name", Action::NameSlider),
+        menu(
+            "Duplicate",
+            "Another edit layer that does the same",
+            Action::CopyLayer,
+        ),
+        menu(
+            "Merge down",
+            "Puts all of it on the edit layer below",
+            Action::MergeLayer,
+        ),
+        menu(
+            "Make it a slider",
+            "Goes with the creature's sliders, and below 0 it does the opposite",
+            |name| Action::TurnLayer(name, false),
+        ),
+        menu(
+            "Delete",
+            "Takes out the edit layer and all that is on it",
+            Action::DeleteSlider,
+        ),
+    ];
+    Slide {
+        menu,
+        ..slide.more("The strength of this edit layer")
+    }
 }
 
 fn slide(slider: &OwnSlider) -> Slide {
@@ -98,6 +210,11 @@ fn slide(slider: &OwnSlider) -> Slide {
             Action::NameSlider,
         ),
         menu(
+            "Make it an edit layer",
+            "Then you can hide it, and go on working on it any time",
+            |name| Action::TurnLayer(name, true),
+        ),
+        menu(
             "Delete",
             "Takes out the slider and what it does",
             Action::DeleteSlider,
@@ -110,64 +227,4 @@ fn slide(slider: &OwnSlider) -> Slide {
             false => "Saved with the creature",
         })
     }
-}
-
-/// The name of a slider and the title that it goes under.
-fn form(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
-    let is_shaping = desk.shaping.is_some();
-    let slider = match &desk.shaping {
-        Some(slider) => slider.as_ref(),
-        None => {
-            let mut all = desk.sliders.iter();
-            all.find(|slider| desk.naming == Some(&slider.name))
-        }
-    };
-    let id = Id::unique("slider form").with(desk.form);
-    let kept = ui.data(|data| data.get_temp::<[String; 2]>(id));
-    let is_new = kept.is_none();
-    let mut texts = kept.unwrap_or_else(|| {
-        let label = slider.map(|slider| slider.label.clone());
-        let group = slider.and_then(|slider| slider.group.clone());
-        [label.unwrap_or_default(), group.unwrap_or_default()]
-    });
-    ui.vertical(|ui| {
-        let mut is_entered = false;
-        let [name, group] = &mut texts;
-        let has_name = !name.trim().is_empty();
-        for (i, (text, hint)) in [(name, "Its name"), (group, "Title (if you like)")]
-            .into_iter()
-            .enumerate()
-        {
-            let field = TextEdit::singleline(text)
-                .id(id.with(i))
-                .hint_text(hint)
-                .desired_width(f32::INFINITY);
-            let field = ui.add(field);
-            is_entered |= field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-            // Someone who reshapes needs the keys for the tools first.
-            if is_new && i == 0 && !is_shaping {
-                focus_all(ui, &field, text);
-            }
-        }
-        ui.horizontal(|ui| {
-            let done = ui.add_enabled(has_name, egui::Button::new("Done"));
-            let done = done.on_disabled_hover_text("Give it a name first");
-            let is_done = has_name && (done.clicked() || is_entered);
-            let is_dropped = ui.button("Cancel").clicked();
-            if is_done {
-                let [label, group] = texts.clone();
-                actions.push(match is_shaping {
-                    true => Action::FinishSlider(label, group),
-                    false => Action::LabelSlider(label, group),
-                });
-            } else if is_dropped {
-                actions.push(match is_shaping {
-                    true => Action::CancelSlider,
-                    false => Action::KeepName,
-                });
-            }
-            // Finishing may fail, and then the name is still wanted.
-            ui.data_mut(|data| data.insert_temp(id, texts));
-        });
-    });
 }

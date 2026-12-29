@@ -47,7 +47,7 @@ impl Studio {
         let at = self.handles[handle].position;
         let middle = camera.locate(at);
         let long = ARROW * height_at(camera, at);
-        let arrows = self.joint_ways(handle).map(|(grip, way)| {
+        let arrows = self.joint_ways(handle).into_iter().map(|(grip, way)| {
             let to = minus(camera.locate(at + way * long), middle);
             // Seen from the end it would only be a dot.
             let to = if length(to) < FLATTEST * ARROW {
@@ -60,10 +60,11 @@ impl Studio {
         let side = KNOB * FRAC_1_SQRT_2;
         Gizmo {
             middle,
-            arrows,
+            arrows: arrows.collect(),
             ring: None,
             knob: plus(middle, [side, -side]),
             aim: None,
+            dots: Vec::new(),
         }
     }
 
@@ -97,7 +98,7 @@ impl Studio {
         let (way, pull) = way.map_or((Vec3::ZERO, [0.0; 2]), |((_, way), (_, line))| {
             (way, pull_along(camera, start, line))
         });
-        self.joint_grab = Some(JointGrab {
+        self.take_hold(JointGrab {
             grip,
             from: at,
             start,
@@ -113,7 +114,7 @@ impl Studio {
 
     /// Moves or sizes the joint. Returns false if no gizmo of a joint is in hand.
     pub fn joint_grip_drag(&mut self, at: [f32; 2], follow: Follow) -> bool {
-        let Some(held) = &mut self.joint_grab else {
+        let Some(held) = self.in_hand.get_mut::<JointGrab>() else {
             return false;
         };
         held.has_moved |= length(minus(at, held.from)) > SHAKE;
@@ -135,7 +136,7 @@ impl Studio {
 
     /// Lets go. Returns false if no gizmo of a joint was in hand.
     pub fn joint_grip_release(&mut self) -> bool {
-        let was_held = self.joint_grab.take().is_some();
+        let was_held = self.in_hand.take::<JointGrab>().is_some();
         if was_held {
             self.drop_joint();
         }
@@ -143,7 +144,7 @@ impl Studio {
     }
 
     pub fn joint_grip_in_hand(&self) -> Option<Grip> {
-        self.joint_grab.as_ref().map(|grab| grab.grip)
+        self.in_hand.get::<JointGrab>().map(|grab| grab.grip)
     }
 }
 

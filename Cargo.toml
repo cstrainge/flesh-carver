@@ -1,9 +1,12 @@
 [workspace]
 members = ["crates/*"]
+# What a bare `cargo run` starts. Bare `cargo test` and `cargo build` are only about this one
+# too, so add --workspace for all of them.
+default-members = ["crates/flesh-carver"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/cstrainge/flesh-carver"

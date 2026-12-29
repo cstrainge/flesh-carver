@@ -1,0 +1,458 @@
+use std::sync::Arc;
+
+use flesh_kernel::{
+    Armature, Bone, Brush, Clay, Eye, Field, Grain, Head, Hide, Joint, JointId, Mask, Mouth, Pelt,
+    Pose, Quat, Scar, Vec2, Vec3,
+};
+
+fn joint(x: f32, y: f32, z: f32, radius: f32) -> Joint {
+    Joint::new(Vec3::new(x, y, z), radius, 0.03)
+}
+
+/// A body along z with a leg.
+fn beast() -> (Armature, JointId) {
+    let mut armature = Armature::new("body.0", joint(0.0, 0.5, -0.4, 0.1));
+    let root = Armature::ROOT;
+    let chest = armature.grow(root, "body.1", joint(0.0, 0.5, 0.0, 0.12), Bone::default());
+    armature.grow(chest, "body.2", joint(0.0, 0.5, 0.4, 0.08), Bone::default());
+    let knee = armature.grow(
+        chest,
+        "leg.1",
+        joint(0.15, 0.25, 0.0, 0.05),
+        Bone::default(),
+    );
+    armature.grow(knee, "leg.2", joint(0.15, 0.0, 0.0, 0.04), Bone::default());
+    (armature, knee)
+}
+
+fn hide(size: f32) -> Hide {
+    let grain = Grain {
+        size,
+        ..Grain::default()
+    };
+    Hide {
+        zones: [grain; 3],
+        ..Hide::default()
+    }
+}
+
+/// Points all over the skin.
+fn skin(field: &Field) -> Vec<Vec3> {
+    let (middle, radius) = field.bounding_sphere();
+    let rays = (0..4000).filter_map(|i| {
+        let turn = i as f32;
+        let y = 1.0 - (turn + 0.5) / 2000.0;
+        let (sin, cos) = (turn * 2.399_963).sin_cos();
+        let out =
+            Vec3::new(sin, y, cos) * Vec3::new((1.0 - y * y).sqrt(), 1.0, (1.0 - y * y).sqrt());
+        field.raycast(middle + out * 2.0 * radius, -out)
+    });
+    rays.collect()
+}
+
+#[test]
+fn pieces_cover_all_of_the_skin_and_stay_on_it_when_it_bends() {
+    let (armature, knee) = beast();
+    let rest = armature.compile().unwrap();
+    let pelt = Pelt::lay(&rest, &[hide(0.03)]).unwrap();
+    assert!(pelt.count() > 300, "{} pieces", pelt.count());
+    let mut bent = Pose::default();
+    bent.bend(knee, Quat::from_rotation_x(0.9));
+    let chest = armature.find("body.1").unwrap();
+    bent.bend(chest, Quat::from_rotation_y(0.4));
+    for (pose, most_bare) in [(Pose::default(), 0.0), (bent, 0.01)] {
+        let bare = armature.compile_posed(&pose).unwrap();
+        let points = skin(&bare);
+        assert!(points.len() > 500);
+        let mut dressed = bare.clone();
+        dressed.set_hide(Some(&pelt));
+        let hide = dressed.hide().unwrap();
+        let away = hide
+            .tiles()
+            .iter()
+            .map(|tile| bare.bare_skin(tile.at).abs());
+        let away: Vec<f32> = away.collect();
+        let lost = away.iter().filter(|away| **away > 0.004).count();
+        assert!(lost * 50 <= away.len(), "{lost} pieces hang off the skin");
+        // Down in the crook of a joint, the skin that a piece lay on is gone.
+        let furthest = away.iter().copied().fold(0.0, f32::max);
+        assert!(furthest < 0.01, "a piece hangs {furthest} from the skin");
+        let uncovered = points.iter().filter(|p| {
+            let near = |tile: &&flesh_kernel::Tile| tile.at.distance(**p) < 0.03;
+            hide.tiles().iter().find(near).is_none()
+        });
+        let share = uncovered.count() as f32 / points.len() as f32;
+        assert!(share <= most_bare, "{share} of the skin is bare");
+    }
+}
+
+#[test]
+fn only_the_limbs_that_are_named_wear_it() {
+    let (armature, _) = beast();
+    let rest = armature.compile().unwrap();
+    let mut on_leg = hide(0.03);
+    on_leg.on = vec!["leg".into()];
+    let pelt = Pelt::lay(&rest, &[on_leg.clone()]).unwrap();
+    let mut dressed = rest.clone();
+    dressed.set_hide(Some(&pelt));
+    let back = rest.raycast(Vec3::new(0.0, 1.0, -0.3), -Vec3::Y).unwrap();
+    assert_eq!(dressed.worn(back).unwrap().cover, 0.0);
+    let shin = rest.raycast(Vec3::new(1.0, 0.1, 0.0), -Vec3::X).unwrap();
+    assert_eq!(dressed.worn(shin).unwrap().cover, 1.0);
+
+    // All that is left wears what is on no limb by name.
+    let mut other = hide(0.05);
+    other.name = "other".into();
+    other
+        .zones
+        .iter_mut()
+        .for_each(|grain| grain.color = Vec3::X);
+    let pelt = Pelt::lay(&rest, &[on_leg, other]).unwrap();
+    dressed.set_hide(Some(&pelt));
+    let red = |p: Vec3| dressed.worn(p).unwrap().color;
+    assert!(red(back).y == 0.0 && red(shin).y > 0.0);
+
+    let nothing = Hide {
+        zones: [Grain {
+            size: 0.0,
+            ..Grain::default()
+        }; 3],
+        ..Hide::default()
+    };
+    assert!(Pelt::lay(&rest, &[nothing]).is_none());
+}
+
+#[test]
+fn rays_do_not_step_through_it() {
+    let (armature, _) = beast();
+    let rest = armature.compile().unwrap();
+    let mut spiky = hide(0.04);
+    for grain in &mut spiky.zones {
+        (grain.relief, grain.ridge, grain.gap) = (0.6, 2.0, 0.1);
+        (grain.lean, grain.rough) = (0.8, 1.0);
+    }
+    let mut dressed = rest.clone();
+    dressed.set_hide(Some(&Pelt::lay(&rest, &[spiky]).unwrap()));
+    let bound = dressed.slope_bound();
+    let mut steepest: f32 = 0.0;
+    for p in skin(&rest) {
+        for way in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::ONE.normalize()] {
+            let [a, b] = [-2e-4, 2e-4].map(|t| dressed.distance(p + way * t).value);
+            steepest = steepest.max((a - b).abs() / 4e-4);
+        }
+    }
+    assert!(steepest <= 1.05 * bound, "{steepest} is over {bound}");
+}
+
+#[test]
+fn both_sides_wear_the_same() {
+    let mut armature = beast().0;
+    let chest = armature.find("body.1").unwrap();
+    armature.grow(
+        chest,
+        "arm_left.1",
+        joint(0.3, 0.5, 0.0, 0.04),
+        Bone::default(),
+    );
+    armature.grow(
+        chest,
+        "arm_right.1",
+        joint(-0.3, 0.5, 0.0, 0.04),
+        Bone::default(),
+    );
+    let mut rest = armature.compile().unwrap();
+    rest.set_hide(Some(&Pelt::lay(&rest, &[hide(0.02)]).unwrap()));
+    let tiles = rest.hide().unwrap().tiles();
+    let out = |side: f32| {
+        tiles
+            .iter()
+            .filter(move |tile| tile.at.x * side > 0.18 && tile.at.y > 0.4)
+    };
+    let (left, right) = (out(1.0).count(), out(-1.0).count());
+    assert!(
+        left > 20 && left.abs_diff(right) * 10 < left,
+        "{left} {right}"
+    );
+}
+
+#[test]
+fn a_head_is_covered_even_if_its_bone_lies_in_an_open_mouth() {
+    let joint = |z: f32, radius| Joint::new(Vec3::new(0.0, 0.0, z), radius, 0.02);
+    let mut beast = Armature::new("neck", joint(0.0, 0.05));
+    beast.grow(Armature::ROOT, "nose", joint(0.4, 0.004), Bone::default());
+    let mouth = Mouth {
+        open: 0.3,
+        ..Mouth::default()
+    };
+    beast.add_head(Head {
+        mouth: Some(mouth),
+        ..Head::plain("face", "nose")
+    });
+    let body = beast.compile().unwrap();
+    let pelt = Pelt::lay(&body, &[Hide::default()]).unwrap();
+    let mut dressed = body.clone();
+    dressed.set_hide(Some(&pelt));
+    let tiles = dressed.hide().unwrap().tiles();
+    assert!((200..5000).contains(&tiles.len()), "{}", tiles.len());
+    let whole = body.without_openings();
+    let far = tiles.iter().map(|tile| whole.bare_skin(tile.at).abs());
+    let far = far.fold(0.0, f32::max);
+    assert!(far < 0.01, "a piece hangs {far} from the skin");
+}
+
+#[test]
+fn pieces_ride_up_on_what_is_sculpted_under_them() {
+    let (armature, _) = beast();
+    let body = armature.compile().unwrap();
+    let pelt = Pelt::lay(&body, &[hide(0.02)]).unwrap();
+    // A thick roll along the flank.
+    let mut clay = Clay::new(body.clone());
+    let mut stroke = Scar::sculpting(Brush::Inflate, 0.08, 1.0);
+    let side = |z: f32| body.raycast(Vec3::new(1.0, 0.52, z), Vec3::NEG_X).unwrap();
+    for i in 0..=12 {
+        stroke.extend(clay.bind(side(0.1 + 0.02 * i as f32)));
+    }
+    clay.follow(&body, &[vec![stroke]]);
+    let mut dressed = body.clone();
+    dressed.set_clay(Some(Arc::new(clay)));
+    let bare = dressed.clone();
+    dressed.set_hide(Some(&pelt));
+    let hit = |field: &Field| {
+        field
+            .raycast(Vec3::new(1.0, 0.52, 0.2), Vec3::NEG_X)
+            .unwrap()
+    };
+    let raised = hit(&bare).x - side(0.2).x;
+    assert!(raised > 0.012, "the roll is only {raised} high");
+    let worn = dressed.hide().unwrap();
+    let covered = (0..40).filter(|i| {
+        let from = Vec3::new(1.0, 0.5 + 0.001 * *i as f32, 0.2);
+        let at = bare.raycast(from, Vec3::NEG_X).unwrap();
+        worn.at(at).cover > 0.5
+    });
+    let covered = covered.count();
+    assert!(covered > 35, "only {covered} of 40 places wear anything");
+}
+
+#[test]
+fn lids_wear_it_too() {
+    let (mut armature, _) = beast();
+    let bare = armature.compile().unwrap();
+    let from = Vec3::new(1.0, 0.52, 0.2);
+    let at = bare.raycast(from, Vec3::NEG_X).unwrap();
+    let mut eye = Eye::on("eye", &bare, at, 0.05).unwrap();
+    eye.open = 0.4;
+    eye.sunk = 0.1;
+    armature.add_eye(eye);
+    let body = armature.compile().unwrap();
+    let pelt = Pelt::lay(&body, &[hide(0.01)]).unwrap();
+    let mut dressed = body.clone();
+    dressed.set_hide(Some(&pelt));
+    let tiles = dressed.hide().unwrap().tiles();
+    // The ball stands out of the flank, and the lids go around it.
+    let middle = body.eyes()[0].center;
+    let on_lids = (0..400).filter_map(|i| {
+        let [y, z] = [i / 20, i % 20].map(|k| (k as f32 - 9.5) * 0.004);
+        let from = middle + Vec3::new(0.3, y, z);
+        let p = body.raycast(from, Vec3::NEG_X)?;
+        body.eye_at(p).is_none().then_some(p)
+    });
+    let on_lids: Vec<Vec3> = on_lids.collect();
+    let bald = |p: &&Vec3| tiles.iter().all(|tile| tile.at.distance(**p) > 0.012);
+    let bald = on_lids.iter().filter(bald).count();
+    assert!(on_lids.len() > 100, "only {} hit a lid", on_lids.len());
+    assert!(bald * 20 < on_lids.len(), "{bald} of {}", on_lids.len());
+}
+
+#[test]
+fn skin_that_a_limb_hid_wears_it_once_the_limb_swings_away() {
+    let mut armature = Armature::new("body.0", joint(0.0, 0.5, -0.4, 0.12));
+    let end = joint(0.0, 0.5, 0.4, 0.12);
+    armature.grow(Armature::ROOT, "body.1", end, Bone::default());
+    let hip = joint(0.06, 0.48, 0.0, 0.07);
+    let hip = armature.sprout(Armature::ROOT, None, "leg.0", hip);
+    let knee = joint(0.2, 0.42, 0.24, 0.06);
+    armature.grow(hip, "leg.1", knee, Bone::default());
+    let rest = armature.compile().unwrap();
+    let pelt = Pelt::lay(&rest, &[hide(0.02)]).unwrap();
+    // From along the flank to straight out.
+    let mut away = Pose::default();
+    away.bend(hip, Quat::from_rotation_y(1.1));
+    let bare = armature.compile_posed(&away).unwrap();
+    let mut dressed = bare.clone();
+    dressed.set_hide(Some(&pelt));
+    let tiles = dressed.hide().unwrap().tiles();
+    let sizes = tiles
+        .iter()
+        .map(|tile| 2.0 * tile.look.half[0].max(tile.look.half[1]));
+    let largest = sizes.fold(0.0, f32::max);
+    let bald = |p: &Vec3| tiles.iter().all(|tile| tile.at.distance(*p) > 0.02);
+    let points = skin(&bare);
+    let bald = points.iter().filter(|p| bald(p)).count();
+    assert!(largest < 0.04, "a piece is {largest} long");
+    assert!(bald * 25 < points.len(), "{bald} places are bald");
+}
+
+#[test]
+fn painted_pieces_thin_out_where_the_paint_ends() {
+    let (armature, _) = beast();
+    let rest = armature.compile().unwrap();
+    let painted = Hide {
+        painted: vec!["scales".into()],
+        ..hide(0.015)
+    };
+    let pelt = Pelt::lay(&rest, std::slice::from_ref(&painted)).unwrap();
+    let up = |x: f32, z: f32| {
+        rest.raycast(Vec3::new(x, 2.0, z), Vec3::NEG_Y)
+            .expect("the back is there")
+    };
+    let mut mask = Mask::new("scales".into(), &rest);
+    assert_eq!(pelt.painted(&[mask.clone()]).count(), 0);
+
+    let mut stroke = Scar::painting("scales".into(), 0.12, 1.0);
+    for i in 0..=8 {
+        stroke.extend(Clay::new(rest.clone()).bind(up(0.0, -0.04 + 0.01 * i as f32)));
+    }
+    mask.follow(&rest, &[vec![stroke]]);
+    let patch = pelt.painted(&[mask.clone()]);
+    assert!(patch.count() > 20, "{} pieces", patch.count());
+    assert!(4 * patch.count() < pelt.count());
+    let mut dressed = rest.clone();
+    dressed.set_hide(Some(&patch));
+    assert_eq!(dressed.worn(up(0.0, 0.0)).unwrap().cover, 1.0);
+    assert_eq!(dressed.worn(up(0.0, 0.35)).unwrap().cover, 0.0);
+
+    // Out where the paint ends they are smaller and flatter than in the middle.
+    let on = mask.on(&rest);
+    let average = |low: f32, high: f32| {
+        let tiles = dressed.hide().unwrap().tiles().iter();
+        let tiles = tiles.filter(|tile| (low..=high).contains(&on.at(tile.at, None)));
+        let sizes: Vec<_> = tiles
+            .map(|tile| Vec2::new(tile.look.high, tile.look.half[0]))
+            .collect();
+        assert!(sizes.len() > 3, "{} from {low} to {high}", sizes.len());
+        sizes.iter().sum::<Vec2>() / sizes.len() as f32
+    };
+    let [middle, edge] = [average(0.95, 1.0), average(0.1, 0.6)];
+    assert!(edge.x < 0.8 * middle.x, "{edge} and {middle}");
+    assert!(edge.y < 0.95 * middle.y, "{edge} and {middle}");
+
+    // On top of another hide they take its place and leave the rest of it alone.
+    let mut below = hide(0.03);
+    below
+        .zones
+        .iter_mut()
+        .for_each(|grain| grain.color = Vec3::X);
+    let both = Pelt::lay(&rest, &[below, painted]).unwrap();
+    dressed.set_hide(Some(&both.painted(&[mask])));
+    let red = |p: Vec3| dressed.worn(p).unwrap().color.x;
+    assert!(red(up(0.0, 0.0)) < 0.3);
+    assert!(red(up(0.0, 0.35)) > 0.3);
+}
+
+#[test]
+fn missing_pieces_leave_bare_skin() {
+    let (armature, _) = beast();
+    let rest = armature.compile().unwrap();
+    let mut gappy = hide(0.015);
+    let whole = Pelt::lay(&rest, &[gappy.clone()]).unwrap();
+    gappy.zones.iter_mut().for_each(|grain| grain.missing = 0.3);
+    let gappy = Pelt::lay(&rest, &[gappy]).unwrap();
+    let left = gappy.count() as f32 / whole.count() as f32;
+    assert!((0.6..0.8).contains(&left), "{left} are left");
+    let mut dressed = rest.clone();
+    let bare = |body: &Field| {
+        let places = (0..400).map(|i| {
+            let (x, z) = (
+                (i % 10) as f32 * 0.004 - 0.018,
+                (i / 10) as f32 * 0.005 - 0.1,
+            );
+            rest.raycast(Vec3::new(x, 2.0, z), Vec3::NEG_Y).unwrap()
+        });
+        places
+            .filter(|p| body.worn(*p).unwrap().height < 1e-5)
+            .count()
+    };
+    dressed.set_hide(Some(&whole));
+    let grooves = bare(&dressed);
+    dressed.set_hide(Some(&gappy));
+    let gaps = bare(&dressed);
+    assert!(
+        gaps > 2 * grooves && gaps < 300,
+        "{gaps} of 400 places are bare, and {grooves} with all pieces"
+    );
+}
+
+#[test]
+fn where_patches_meet_the_one_with_more_paint_gets_the_place() {
+    let (armature, _) = beast();
+    let rest = armature.compile().unwrap();
+    let names = ["faint", "strong"];
+    let hides = names.map(|name| Hide {
+        painted: vec![name.into()],
+        ..hide(0.015)
+    });
+    // The second one covers the end of the first.
+    let masks = [(names[0], -0.05, 0.6), (names[1], 0.03, 1.0)].map(|(name, from, strength)| {
+        let mut stroke = Scar::painting(name.into(), 0.12, strength);
+        for i in 0..=8 {
+            let above = Vec3::new(0.0, 2.0, from + 0.01 * i as f32);
+            let p = rest.raycast(above, Vec3::NEG_Y).unwrap();
+            stroke.extend(Clay::new(rest.clone()).bind(p));
+        }
+        let mut mask = Mask::new(name.into(), &rest);
+        mask.follow(&rest, &[vec![stroke]]);
+        mask
+    });
+    let count = |hides: &[Hide]| {
+        let pelt = Pelt::lay(&rest, hides).unwrap().painted(&masks);
+        let mut dressed = rest.clone();
+        dressed.set_hide(Some(&pelt));
+        let [faint, strong] = [0, 1].map(|i| masks[i].on(&rest));
+        let tiles = dressed.hide().unwrap().tiles().to_vec();
+        let clearly = |tile: &&flesh_kernel::Tile| {
+            strong.at(tile.at, None) > faint.at(tile.at, None) + 0.1
+                && faint.at(tile.at, None) > 0.3
+        };
+        tiles.iter().filter(clearly).count()
+    };
+    // By itself the faint one is there as well.
+    assert!(count(&hides[..1]) > 5);
+    let mut bare = hides.clone();
+    bare[1].zones.iter_mut().for_each(|grain| grain.size = 0.0);
+    assert_eq!(count(&bare), 0, "it is still there");
+    assert!(count(&hides) > 5);
+}
+
+#[test]
+fn pieces_look_like_the_side_that_they_face() {
+    // A leg along the flank, with folds where they meet.
+    let mut armature = Armature::new("body.0", joint(0.0, 0.5, -0.4, 0.12));
+    let end = joint(0.0, 0.5, 0.4, 0.06);
+    armature.grow(Armature::ROOT, "body.1", end, Bone::default());
+    let hip = joint(0.06, 0.45, 0.0, 0.08);
+    let hip = armature.sprout(Armature::ROOT, None, "leg.0", hip);
+    let knee = joint(0.2, 0.42, 0.24, 0.03);
+    armature.grow(hip, "leg.1", knee, Bone::default());
+    let mut rest = armature.compile().unwrap();
+    let mut hide = hide(0.02);
+    let colors = [Vec3::X, Vec3::Y, Vec3::Z];
+    for (grain, color) in hide.zones.iter_mut().zip(colors) {
+        (grain.color, grain.marks) = (color, 0.0);
+    }
+    let edges = hide.edges;
+    let pelt = Pelt::lay(&rest, &[hide]).unwrap();
+    rest.set_hide(Some(&pelt));
+    let mut seen = [0; 3];
+    for tile in rest.hide().unwrap().tiles() {
+        // Close to where one side goes over into the next, it can be either.
+        if edges.iter().any(|edge| (tile.out.y - edge).abs() < 0.36) {
+            continue;
+        }
+        let zone = edges.iter().filter(|edge| tile.out.y < **edge).count();
+        let of = colors.map(|color| color.dot(tile.look.color));
+        assert!(of[zone] > 0.9 * of.iter().sum::<f32>(), "{zone}: {tile:?}");
+        seen[zone] += 1;
+    }
+    assert!(seen[0] > 5 && seen[1] > 20 && seen[2] > 5, "{seen:?}");
+}

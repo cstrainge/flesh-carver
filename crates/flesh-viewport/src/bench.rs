@@ -8,7 +8,7 @@ use std::{
 
 use flesh_kernel::{Follow, Vec3};
 
-use crate::{Frame, Gpu, Ground, Lock, OrbitCamera, Renderer, Studio, Tool};
+use crate::{Frame, Gpu, Ground, LOST, Light, Lock, OrbitCamera, Renderer, Studio, Tool};
 
 /// The most images of each kind, and how long to keep going on a slow computer.
 const FRAMES: usize = 120;
@@ -41,6 +41,10 @@ pub struct Row {
     /// Work on the graphics card.
     pub drawing: Times,
     pub whole: Times,
+    /// From a move of the hand until there is an image that shows it. The one before has to
+    /// be finished first, and on average half of that is still to do. The screen adds a
+    /// little.
+    pub behind: Times,
 }
 
 pub struct Report {
@@ -55,20 +59,21 @@ impl fmt::Display for Report {
         writeln!(f, "{}, {width}x{height} pixels", self.card)?;
         writeln!(
             f,
-            "{:<16}{:>10}{:>10}{:>10}{:>10}{:>8}",
-            "milliseconds", "thinking", "drawing", "both", "worst 5%", "fps"
+            "{:<16}{:>10}{:>10}{:>10}{:>10}{:>8}{:>10}",
+            "milliseconds", "thinking", "drawing", "both", "worst 5%", "fps", "lag"
         )?;
         for row in &self.rows {
             let ms = |time: Duration| 1000.0 * time.as_secs_f32();
             let both = ms(row.whole.within(0.5));
             writeln!(
                 f,
-                "{:<16}{:>10.1}{:>10.1}{both:>10.1}{:>10.1}{:>8.0}",
+                "{:<16}{:>10.1}{:>10.1}{both:>10.1}{:>10.1}{:>8.0}{:>10.1}",
                 row.what,
                 ms(row.thinking.within(0.5)),
                 ms(row.drawing.within(0.5)),
                 ms(row.whole.within(0.95)),
                 1000.0 / both.max(1e-3),
+                ms(row.behind.within(0.5)),
             )?;
         }
         Ok(())
@@ -83,6 +88,8 @@ pub fn bench(
     camera: OrbitCamera,
     size: [u32; 2],
 ) -> Result<Report, Box<dyn Error>> {
+    // Or it would time a creature that does not wear its sculpting yet.
+    studio.finish_clay();
     let mut stage = Stage::new(gpu, studio, size)?;
     let frame = Frame {
         camera,
@@ -95,13 +102,19 @@ pub fn bench(
         tool: Tool::Pose,
         // It shows unless someone turns it off.
         ground: Some(Ground::under(studio.flesh())),
+        light: Light::following(&camera),
     };
     let mut rows = Vec::new();
 
     let turned = |i: usize| {
         let mut camera = camera;
         camera.yaw -= i as f32 / FRAMES as f32 * std::f32::consts::TAU;
-        Frame { camera, ..frame }
+        let light = Light::following(&camera);
+        Frame {
+            camera,
+            light,
+            ..frame
+        }
     };
     rows.push(stage.time("turning", studio, |_, i| turned(i))?);
     let smooth = |i| Frame {
@@ -111,27 +124,40 @@ pub fn bench(
     rows.push(stage.time("smooth edges", studio, |_, i| smooth(i))?);
 
     // What hair costs is how much longer this takes than turning without it.
-    let locks = Lock::trial(studio.flesh(), LOCKS);
     for (what, strands) in [("20,000 hairs", 20_000), ("100,000 hairs", 100_000)] {
-        stage.renderer.set_hair(gpu, studio, &locks, strands);
+        let locks = Lock::trial(studio.flesh(), LOCKS, strands);
+        stage.renderer.set_hair(gpu, studio, &locks);
         rows.push(stage.time(what, studio, |_, i| turned(i))?);
     }
-    stage.renderer.set_hair(gpu, studio, &[], 0);
+    stage.renderer.set_hair(gpu, studio, &[]);
 
-    // The joint that is furthest out swings the most.
+    // The joint that is furthest out moves little else, and the one in the middle moves the
+    // most.
     let middle = camera.target;
     let away = |i: &usize| studio.handles()[*i].position.distance(middle);
-    let furthest = (0..studio.handles().len()).max_by(|a, b| away(a).total_cmp(&away(b)));
-    if let Some(handle) = furthest {
-        let position = studio.handles()[handle].position;
+    let mut handles: Vec<usize> = (0..studio.handles().len()).collect();
+    handles.sort_by(|a, b| away(a).total_cmp(&away(b)));
+    // The one that takes the most others with it.
+    let gives = handles.iter().max_by_key(|i| studio.neighbor_count(**i));
+    let ends = [
+        ("posing a tip", handles.last(), Tool::Pose),
+        ("posing a lot", handles.first(), Tool::Pose),
+        ("stretching", gives.or(handles.last()), Tool::Stretch),
+    ];
+    for (what, handle, tool) in ends {
+        let Some(handle) = handle else {
+            continue;
+        };
+        let position = studio.handles()[*handle].position;
         let eye = camera.eye();
-        let reach = 0.3 * position.distance(middle);
-        studio.grab(handle, &camera, (position - eye).normalize(), Tool::Pose);
-        let row = stage.time("posing", studio, |studio, i| {
+        let reach = 0.3 * position.distance(middle).max(0.2 * camera.distance);
+        studio.grab(*handle, &camera, (position - eye).normalize(), tool);
+        let row = stage.time(what, studio, |studio, i| {
             let angle = i as f32 * 0.1;
             let [right, up, _] = camera.axes();
             let to = position + (right * angle.sin() + up * (1.0 - angle.cos())) * reach;
             studio.pull(eye, (to - eye).normalize(), Follow::Limb);
+            studio.wobble(1.0 / 60.0);
             frame
         })?;
         rows.push(row);
@@ -221,7 +247,7 @@ impl<'a> Stage<'a> {
         studio: &mut Studio,
         mut step: impl FnMut(&mut Studio, usize) -> Frame,
     ) -> Result<Row, Box<dyn Error>> {
-        let changes = matches!(what, "posing" | "sculpting");
+        let changes = what.starts_with("posing") || what == "sculpting";
         let [mut thinking, mut drawing, mut whole] = [const { Vec::new() }; 3];
         let started = Instant::now();
         for i in 0..FRAMES {
@@ -233,6 +259,9 @@ impl<'a> Stage<'a> {
             let thought = Instant::now();
             self.renderer.draw(self.gpu, &self.target, &frame);
             self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+            if self.gpu.is_lost() {
+                return Err(LOST.into());
+            }
             // The first one also gets everything ready.
             if i > 0 {
                 thinking.push(thought - start);
@@ -243,8 +272,11 @@ impl<'a> Stage<'a> {
                 }
             }
         }
+        let behind = whole.windows(2).map(|two| two[0] / 2 + two[1]);
+        let behind = behind.collect();
         Ok(Row {
             what,
+            behind: Times::new(behind),
             thinking: Times::new(thinking),
             drawing: Times::new(drawing),
             whole: Times::new(whole),

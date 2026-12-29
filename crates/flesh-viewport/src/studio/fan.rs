@@ -11,7 +11,7 @@ use std::sync::Arc;
 use flesh_creature::pieces::FanShape as Shape;
 use flesh_creature::{Document, Fan, FanNames, FanSide, FanSkin, Piece, Ray};
 use flesh_kernel::{
-    Armature, Bone, Field, Head, Hook, Joint, Pose, Quat, Side, Vec3, Web, WebPanel, mirrored,
+    Armature, Bone, Field, Head, Joint, Pose, Quat, Root, Side, Vec3, Web, WebPanel, mirrored,
     mirrored_turn, twin_name,
 };
 
@@ -226,7 +226,7 @@ impl Studio {
 
     /// Whether a ray hits a fan that was made here.
     pub fn is_on_fan(&self, origin: Vec3, ray: Vec3) -> bool {
-        let Some(hit) = self.flesh.raycast(origin, ray) else {
+        let Some(hit) = self.seen().raycast(origin, ray) else {
             return false;
         };
         let has = |names: &[String], name: &str| names.iter().any(|own| own == name);
@@ -268,7 +268,7 @@ impl Studio {
     /// if there is nothing here.
     pub fn fan_press(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
         let ray = camera.ray(at[0], at[1]);
-        let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
+        let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
         let [_, _, facing] = camera.axes();
@@ -279,14 +279,17 @@ impl Studio {
             .then(|| self.grab_fan(hit, facing))
             .flatten()
             .or_else(|| self.start_fan(hit, facing));
-        self.fan_grab = grabbed;
-        self.fan_grab.is_some()
+        let is_grabbed = grabbed.is_some();
+        if let Some(grab) = grabbed {
+            self.take_hold(grab);
+        }
+        is_grabbed
     }
 
     /// The nose of the head under a ray, if a pull there is to aim that head and it cannot
     /// be made anew. That is so once it has eyes, or when it comes from a file.
     pub fn nose_under(&self, origin: Vec3, ray: Vec3) -> Option<usize> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         let head = self.flesh.head_at(hit)?;
         let is_as_made = || {
             let limb = self.limb_at(hit);
@@ -305,7 +308,7 @@ impl Studio {
     /// Selects the hand or fin under a ray, to tune it. Returns false if there is none, or
     /// if something else has changed it since it was made.
     pub fn pick_fan(&mut self, origin: Vec3, ray: Vec3) -> bool {
-        let made = self.flesh.raycast(origin, ray).and_then(|hit| {
+        let made = self.seen().raycast(origin, ray).and_then(|hit| {
             let web = self.flesh.web_at(hit);
             let (made, ..) = match web {
                 Some(web) => self.made_of(&web.web, true)?,
@@ -407,7 +410,7 @@ impl Studio {
                 let aside = hit - on_bone;
                 let aside = aside - facing * aside.dot(facing);
                 let aside = aside.clamp_length_max(0.6 * thick);
-                let aside = aside + self.fan_flank(end, &bone, on_bone, hit, facing);
+                let aside = aside + self.fan_flank(end, bone, on_bone, hit, facing);
                 // Wings and fins lie on the skin. From the side they belong in the middle or
                 // on the flank, and that is settled already.
                 let lies = self.fan_shape.skin > PALM && facing.x.abs() < 0.7;
@@ -417,7 +420,7 @@ impl Studio {
             // The end of a tail or a limb. A ball of clay has nothing but its root.
             _ if end != Armature::ROOT => (end, None, bone.end()),
             _ => {
-                let aside = self.fan_flank(end, &bone, bone.end(), hit, facing);
+                let aside = self.fan_flank(end, bone, bone.end(), hit, facing);
                 (end, None, bone.end() + aside)
             }
         };
@@ -449,7 +452,7 @@ impl Studio {
 
     /// Brings what is in hand to the pointer.
     pub fn fan_drag(&mut self, camera: &OrbitCamera, to: [f32; 2]) {
-        let Some(mut grab) = self.fan_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<FanGrab>() else {
             return;
         };
         let bare = &grab.bare.armature;
@@ -517,7 +520,7 @@ impl Studio {
         }
         grab.has_moved = true;
         self.show_fan(&grab);
-        self.fan_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Shows the body with the fan in hand, before it is in the file.
@@ -538,14 +541,14 @@ impl Studio {
 
     /// Gives the fan that is being pulled out more bones, or fewer.
     pub fn fan_wheel(&mut self, amount: f32) {
-        let Some(mut grab) = self.fan_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<FanGrab>() else {
             return;
         };
         grab.wheel += amount;
         if grab.piece.is_some() {
             // It turns a piece instead.
             self.show_fan(&grab);
-            self.fan_grab = Some(grab);
+            self.take_hold(grab);
             return;
         }
         if let Work::Pull { shape, .. } = &mut grab.work
@@ -563,13 +566,13 @@ impl Studio {
             }
         }
         self.show_fan(&grab);
-        self.fan_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Lets go of a fan. Returns false if a new one never got out of the body, or if
     /// something in the creature's file keeps it from being there.
     pub fn fan_release(&mut self) -> bool {
-        let Some(grab) = self.fan_grab.take() else {
+        let Some(grab) = self.in_hand.take::<FanGrab>() else {
             return true;
         };
         if !grab.has_moved {
@@ -645,14 +648,16 @@ impl Studio {
     }
 
     fn tune_fan(&mut self, change: impl FnOnce(&mut Plan)) {
-        if self.fan_grab.is_none() {
+        if !self.in_hand.has::<FanGrab>() {
             let made = self.made().and_then(|made| match self.mirror {
                 true => Some(made.clone()),
                 false => made.alone(&self.armature, false),
             });
-            self.fan_grab = made.and_then(|made| self.hold_fan(&made, Work::Tune));
+            if let Some(grab) = made.and_then(|made| self.hold_fan(&made, Work::Tune)) {
+                self.take_hold(grab);
+            }
         }
-        let Some(mut grab) = self.fan_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<FanGrab>() else {
             return;
         };
         if let Some(plan) = &mut grab.plan {
@@ -660,12 +665,12 @@ impl Studio {
             grab.has_moved = true;
         }
         self.show_fan(&grab);
-        self.fan_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// What can be tuned about the fan that was in hand last, or about the next one.
     pub fn fan_dials(&self) -> Vec<Dial> {
-        let plan = match &self.fan_grab {
+        let plan = match self.in_hand.get::<FanGrab>() {
             Some(grab) => grab.plan.as_ref(),
             None => self.fan_to_tune(),
         };
@@ -732,7 +737,7 @@ impl Studio {
 
     /// The skin between limbs that a ray hits first.
     pub fn web_under(&self, origin: Vec3, ray: Vec3) -> Option<Arc<str>> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         self.flesh.web_at(hit).map(|web| web.web.clone())
     }
 
@@ -1168,12 +1173,13 @@ fn add(body: &mut Body, fan: &Fan, names: &FanNames) -> Option<()> {
     };
     let side = |ray: usize| {
         let end = skin.reach * (fan.rays[ray].points.len() - 1) as f32;
-        let spot = |joint: f32, along: f32| Hook {
+        let spot = |joint: f32, along: f32| Root {
             home: format!("{}.{joint}", names.rays[ray]).into(),
             along,
+            offset: Vec3::ZERO,
         };
         let last = end.ceil().max(1.0);
-        [spot(0.0, 1.0), spot(last, end - last + 1.0)]
+        vec![spot(0.0, 1.0), spot(last, end - last + 1.0)]
     };
     for (i, name) in names.webs.iter().enumerate() {
         armature.add_web(Web {
@@ -1301,7 +1307,7 @@ impl Made {
         });
         let web = |body: &Armature, name: &str| {
             let web = body.webs().iter().find(|web| *web.name == *name)?;
-            Some((web.hollow, web.sides.clone().map(|[_, to]| to)))
+            Some((web.hollow, web.sides.clone().map(|side| side[1].clone())))
         };
         let mut skin = self.names.webs.iter().chain(&self.twins.webs);
         let is_near = |a: f32, b: f32| (a - b).abs() < 0.01;
@@ -1310,7 +1316,7 @@ impl Made {
                 (Some((a, on_a)), Some((b, on_b))) => {
                     let mut ends = on_a.iter().zip(&on_b);
                     let is_same =
-                        |(a, b): (&Hook, &Hook)| a.home == b.home && is_near(a.along, b.along);
+                        |(a, b): (&Root, &Root)| a.home == b.home && is_near(a.along, b.along);
                     is_near(a, b) && ends.all(is_same)
                 }
                 _ => false,

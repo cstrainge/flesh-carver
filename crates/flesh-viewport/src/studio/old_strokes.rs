@@ -103,7 +103,7 @@ impl Studio {
 
     /// The plate that a ray meets, if it is one, and where that is on the mold of the clay.
     fn sculpted_at(&self, camera: &OrbitCamera, ray: Vec3) -> Option<(Option<Arc<str>>, Vec3)> {
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
+        let hit = self.seen().raycast(camera.eye(), ray)?;
         let plate = self.sculpted_plate(hit);
         if plate.is_none() && self.flesh.is_hard_at(hit) {
             return None;
@@ -119,8 +119,9 @@ impl Studio {
             scars.map(move |(i, scar)| (stroke, i, scar))
         });
         let courses = scars.filter_map(|(stroke, i, scar)| {
-            // The paint of a mask is not clay.
-            scar.brush().filter(|_| scar.mask().is_none())?;
+            if !self.is_worked_on(scar) || scar.dose() == 0.0 {
+                return None;
+            }
             let plate = self.plate_of(scar);
             let points = self.ground(None, plate.as_deref()).course(scar);
             let bound = |pick: fn(Vec3, Vec3) -> Vec3| points.iter().copied().reduce(pick);
@@ -129,7 +130,7 @@ impl Studio {
             Some(Course {
                 stroke,
                 scar: i,
-                width: scar.width(),
+                width: self.ground(None, plate.as_deref()).fitted(scar).width(),
                 middle,
                 reach: away.fold(0.0, f32::max),
                 plate,
@@ -140,7 +141,7 @@ impl Studio {
     }
 
     /// The plate that a stroke is on.
-    fn plate_of(&self, scar: &Scar) -> Option<Arc<str>> {
+    pub(super) fn plate_of(&self, scar: &Scar) -> Option<Arc<str>> {
         let anchor = scar.points().first()?.first()?;
         self.flesh
             .plate(&anchor.bone)
@@ -163,7 +164,7 @@ impl Studio {
             PickedStroke {
                 index,
                 is_other: side.start > 0,
-                from: self.strokes[index][side].to_vec(),
+                from: self.as_big_as_now(&self.strokes[index][side]),
                 ahead: None,
                 before: None,
                 grab: None,
@@ -176,7 +177,7 @@ impl Studio {
             let is_known = match self.plate_of(&picked.from[0]) {
                 Some(_) => true,
                 None => {
-                    let rest = self.armature.compile().expect("the armature is valid");
+                    let rest = self.resting_shape();
                     self.clay.is_behind(&rest, &without).is_some()
                 }
             };
@@ -202,7 +203,28 @@ impl Studio {
     pub fn stroke_look(&self) -> Option<(Brush, f32, f32)> {
         let scar = self.stroke_in_hand()?.first()?;
         let (brush, strength) = scar.brush()?;
-        Some((brush, scar.width() / self.size, strength))
+        let plate = self.plate_of(scar);
+        let width = self.ground(None, plate.as_deref()).fitted(scar).width();
+        Some((brush, width / self.size, strength))
+    }
+
+    /// Strokes on limbs that may have become thicker or thinner since.
+    fn as_big_as_now(&self, stroke: &[Scar]) -> Vec<Scar> {
+        let fitted = stroke.iter().map(|scar| {
+            let plate = self.plate_of(scar);
+            let clay = self.ground(None, plate.as_deref());
+            clay.fitted(scar).into_owned()
+        });
+        fitted.collect()
+    }
+
+    /// The same strokes, which go by how thick the limbs are where they are now.
+    fn measured(&self, stroke: &[Scar]) -> Vec<Scar> {
+        let measured = stroke.iter().map(|scar| {
+            let plate = self.plate_of(scar);
+            self.ground(None, plate.as_deref()).measured(scar)
+        });
+        measured.collect()
     }
 
     /// The whole stroke as it will be.
@@ -241,9 +263,10 @@ impl Studio {
         // The side that the hand is on.
         let side = self.half_of(picked.index, scar);
         let clay = self.ground(None, plate.as_deref()).clone();
+        let from = self.as_big_as_now(&self.strokes[picked.index][side.clone()]);
         let picked = self.picked_stroke.as_mut().expect("it is there");
         picked.is_other = side.start > 0;
-        picked.from = self.strokes[picked.index][side].to_vec();
+        picked.from = from;
         picked.grab = Some(Grab { plate, at, clay });
         true
     }
@@ -276,8 +299,9 @@ impl Studio {
             let is_pull = |brush: Brush| brush == Brush::Move;
             let own = scar.brush().map_or(brush, |(own, _)| own);
             let can_be = is_pull(own) == is_pull(brush);
-            // Bone does not wrinkle.
-            let can_be = can_be && (brush != Brush::Folds || plate.is_none());
+            // Plates do not wrinkle, and have no bones.
+            let is_for_skin = matches!(brush, Brush::Folds | Brush::Bone);
+            let can_be = can_be && (!is_for_skin || plate.is_none());
             let scar = if (scar.width() - width).abs() < 1e-6 * width {
                 scar.clone()
             } else {
@@ -347,10 +371,7 @@ impl Studio {
             0
         };
         let index = picked.index;
-        if count == 0
-            || self.strokes[index][0].brush().is_none()
-            || self.strokes[index][0].mask().is_some()
-        {
+        if count == 0 || !self.is_worked_on(&self.strokes[index][0]) {
             self.picked_stroke = None;
             return;
         }
@@ -372,10 +393,10 @@ impl Studio {
         let old = &self.strokes[index];
         let last = if picked.is_other { old.len() - 1 } else { 0 };
         let place = self.half_of(index, last);
-        let mut stroke = side;
+        let mut stroke = self.measured(&side);
         if self.mirror && self.is_even(old) {
             let twins = self.twin_scars(&stroke);
-            stroke.extend(twins);
+            stroke.extend(self.measured(&twins));
             if picked.is_other && stroke.len() == old.len() {
                 stroke.rotate_right(place.start);
             }
@@ -407,7 +428,7 @@ impl Studio {
         if !self.in_background || stroke.iter().any(|scar| self.plate_of(scar).is_some()) {
             return false;
         }
-        let rest = self.armature.compile().expect("the armature is valid");
+        let rest = self.resting_shape();
         let old = std::mem::replace(&mut self.strokes[index], stroke.to_vec());
         let behind = self.clay.is_behind(&rest, &self.strokes);
         self.strokes[index] = old;

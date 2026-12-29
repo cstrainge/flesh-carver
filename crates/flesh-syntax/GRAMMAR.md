@@ -23,6 +23,7 @@ section     = "params"    "{" param* "}"
             | "anatomy"   "{" (NAME NAME block | scatter)* "}"
             | "react"     "{" (path op expr NL)* "}"
             | "sliders"   "{" (NAME "{" (path op expr NL)* "}")* "}"
+            | "size"      "{" property* "}"
 param       = NAME "=" expr ("[" range "]")? ("rand" "(" range ")")? NL   (either order)
 block       = "{" property* "}"
 property    = NAME op expr NL
@@ -42,11 +43,19 @@ args        = "(" (arg ("," arg)* ","?)? ")"
 arg         = (NAME ":")? expr
 
 NAME        = a letter or _, then letters, digits and _
-NUMBER      = (digits ("." digits?)? | "." digits) (("e" | "E") ("+" | "-")? digits)? "deg"?
+NUMBER      = (digits ("." digits?)? | "." digits) (("e" | "E") ("+" | "-")? digits)? UNIT?
+UNIT        = "deg" | "mm" | "cm" | "m" | "in" | "ft"
 COLOR       = "#" and six or three hex digits
 STRING      = '"' and any characters except '"' and a line break '"'
 COMMENT     = "//" to the end of the line
 ```
+
+A file can also have a `carving { ... }` block outside of everything else, with one thing to
+a line: the pose, the masks and the sculpting. It is not part of this grammar, because it can
+be very long. `flesh-creature` takes it out before the rest is parsed, and
+`src/carving.rs` there describes it. A new kind of property or part goes in the grammar here.
+Something that is done to a creature stroke by stroke, or that is only about its pose, goes
+in that block.
 
 `*` and `/` bind tighter than `+` and `-`, operators of equal strength group to
 the left, and a leading `-` binds tighter than all four. An `expr` or `path` can
@@ -190,9 +199,9 @@ sliders {
     group = "Hands"                // the title it goes under, if any
     value = 0.4                    // where it stands
     range = [-1, 1]
-    index.stretch *= [1, 1, 1.6]   // one per bone
+    index.stretch *= [1, 1, 1, 1.6]  // one per point
     index.radius  *= [1, 1, 1, 0.8]
-    index.turn    += [(0, 0, 0), (0, 0, 0), (0, 0, 20deg)]
+    index.turn    += [(0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 20deg)]
     index.start   += (0, 0.01, 0)
   }
 }
@@ -202,10 +211,21 @@ sliders {
   `/=` to the power of it. So a slider does nothing at 0, half of it and then the other
   half is the whole, and below 0 it does the opposite. No size ever gets below 0.
 - Sliders add up in any order. They change what `anatomy` says, and `react` comes after them.
-- `stretch`, `turn` and `start` of a limb work on its `points`: how much longer each bone
-  gets, how far it turns with all beyond it, and how far the first point moves. Because they
+- `stretch`, `turn` and `start` of a limb work on its `points`: how much longer the way
+  to each point gets, how far it turns with all beyond it, and how far the first point moves.
+  The first way is the one from the parent. `stretch *= 1.3` goes for all of them. Because they
   are relative, the limb can be reshaped later and the slider still fits.
+- A list for `radius`, `crease`, `wring` and the like is spread evenly along the limb. A limb can
+  have more numbers than the slider, or fewer, and keeps the finer of the two.
+- Sculpting, scars and paint can go with a slider too. Those are in the `carving` block, where the
+  line of such a stroke ends in `slider` and the slider's name.
+- A stroke on the bones inside and not on the skin has `bones` after its numbers, before that. The
+  segments of a divided limb are called `spine/0`, `spine/1` and so on there.
 - `label`, `group` and `range` can be left out. The range is `[-1, 1]` then.
+- `layer = true` makes it an edit layer: the artist picks it, and whatever they do goes into it.
+  Its `value` is how strong it is, and it comes with `range = [0, 1]`. `hidden = true` makes it
+  do nothing, in exports too. `locked = true` keeps it from changing. The first one in the file
+  is the lowest.
 - A slider cannot add or remove parts or joints, or change colors and other things without a
   number.
 - A name in `sliders` never gets in the way of one in a formula. For a number that formulas
@@ -215,6 +235,24 @@ sliders {
 
 The rest of the file always describes the creature with all of these at 0. Moving a slider
 changes its `value` and nothing else.
+
+## Units and real size
+
+Lengths are in meters. A number can say another unit itself, as in `radius = 12mm`. There are
+`mm`, `cm`, `m`, `in` and `ft`. A tool that changes such a number writes it in meters.
+
+```
+size {
+  scale = 50      // the real creature is 50 times as large as the numbers in this file
+  unit = "ft"     // what the artist sees its size in. Left out, the viewport picks
+}
+```
+
+A creature is always sculpted at about the size of a person, and `scale` makes it a kaiju or a
+bug. So brushes, blends and strokes work the same on all of them, and another size changes one
+line. Exports are at the real size. A unit on a number does not change with `scale`: at a scale
+of 50, `12mm` is 60 cm of kaiju. Sizes far from that of a person belong in `scale`, because
+numbers such as `points = [(0, 0, 0), (0, 80m, 0)]` give blends and brushes that do not fit.
 
 ## Splines and bones
 
@@ -250,7 +288,9 @@ The specification's example leaves these open:
     goes for all, and points past the end of the list are free.
     - `hinge(way, open, closed)` bends one way. `open` is 0 or less and `closed` 0 or more,
       counted from rest. `hinge(way, open, closed, give, twist)` also gives that far to
-      either side, and turns that far about itself.
+      either side, and turns that far about itself. The bend turns along with that, like a
+      wrist whose hand is turned over. A sixth number, 0, keeps it where it was, like an
+      elbow.
     - `cone(width)` swings that far from rest. `cone(width, way, lean)` leans the middle of
       the cone, and a fourth number limits the twist.
     - A `way` is an angle around the limb beyond the point, from its front.
@@ -264,6 +304,31 @@ The specification's example leaves these open:
     again: over the creature's left on a limb that runs upward. All rows have equally many
     numbers, from 4 to 48, and there are 2 to 64 rows. The flesh is smooth between them, and
     runs across the joints without a seam. `aspect`, `pinch` and `flatten` come on top.
+13. `crease` is how deep the skin creases at each point, from 0, which it is without this, to
+    1. One number goes for all, and a list is spread along the limb like `radius`. Only
+    points that bend something have creases, and which side they are on goes by the point's
+    `turns`, or else by how the limb bends at rest. A straight joint that turns any way has
+    rings.
+14. `wring` is how much of the twist at each point wrings the limb before it, from 0 to 1,
+    which it is without this. At 1 the flesh turns in proportion from the point before to
+    this one, like a forearm when the hand turns over. At 0 all of the twist is right at the
+    point. One number goes for all, and a list is spread along the limb like `radius`.
+
+### The bones inside
+
+Every limb has a hard bone in it, whether or not the file says so. It only shows when the
+artist looks at the bones.
+
+1. `core` is how thick it is, as a share of the flesh, from 0.02 to 1. Without it that is 0.4.
+   One number goes for all, and a list is spread along the limb like `radius`.
+2. `core_aspect` is how wide it is for its depth, like `aspect`. A shoulder blade is wide and
+   flat.
+3. `segments` divides it, like a backbone into vertebrae: `segments = 12` are equally long, and
+   `segments = [1, 1.4, 0.8]` says how long each is next to the others. Together they are
+   always as long as the limb, so when one grows the others shrink. They bend with the limb and
+   are not joints. Up to 200.
+
+A limb that is `solid` is hard all the way through and ignores these.
 
 ### What is exported
 
@@ -286,7 +351,14 @@ blade is a mix of these, and each goes for the whole limb except `solid`.
    back, from 0 to 1.
 4. `hook` is the way it bends to, and how far, up to a length of 1. The tip stays in place.
 5. `cover` is how far the skin climbs over its root. At 1 all of it is under the skin.
-6. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
+6. `bulge` is how far the flesh swells up in a ring around its root, from 0 to 1, with a seam
+   right at it. That is what makes a nail, a claw or a horn look set in the flesh.
+7. `ridges` is how deep the grooves around it are, from 0 to 1, and `rings` how many there are
+   along it, up to 60. Without `ridges` there are none.
+8. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
+9. `fade` is how much of `tip_color` there is at its end, from 0 to 1. `mottle` is how uneven
+   the color is, from 0 for flat to 1 for dark and light blotches. Without them it is one flat
+   color.
 
 ## Pieces
 
@@ -334,6 +406,9 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 3. `shape` is a list of how thick it is in between: `[(0.3, 0.05), (0.7, 0.02)]` is a
    bulge of 5 cm three tenths of the way along, and 2 cm at seven tenths. It is the
    radius on the resting body.
+   `bends = [(0.3, 0.2)]` takes the muscle aside three tenths of the way along, by a fifth
+   of the way between its ends. That steers it around things. Older files say that with a
+   third number in `shape`, as in `(0.3, 0.05, 0.2)`.
 4. `flat` goes from 0, a round cord, to 1, a broad band.
 5. `tone` is how hard it bunches up, from 0 to 1. Without it that is 0.5.
 6. `wide = [3, 0.8]` makes the two ends three times as wide and four fifths as wide as
@@ -354,8 +429,14 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 Flesh melts where it is connected: around the joint that two bones share, and near the
 place where a limb leaves the body. Everywhere else it only touches. `fuse fuse1 { parts =
 [arm_left, body] }` melts two limbs together wherever they meet. The viewport writes this
-too. A limb can be fused with itself, and cutting off either of the two takes the `fuse`
-away.
+too. A limb can be fused with itself. `parts` can hold more than two limbs, and then each of
+them melts with all the others. Cutting off a limb takes it out of the list, and a `fuse` with
+less than two goes away.
+
+`bond bond1 { parts = [arm_left, arm_right] }` ties the ends of two limbs together, like hands
+that have grown into one lump. The ends stay to each other as they are at rest, however the
+limbs are posed. It says nothing about the flesh, so fuse the limbs too if they should melt.
+Neither limb can hang on the other.
 
 ## Skin between limbs
 
@@ -368,6 +449,26 @@ are `bone`s like any others.
 2. `thickness` is half of how thick it is at the start, in meters.
 3. `hollow` is how far its free edge is scooped out between the limbs, from 0 to 1.
 4. Skin ends where a limb was cut, and goes when nothing is left of one of its sides.
+
+The Web tool draws its sides on the skin, so they can run along anything:
+
+```
+tarp skin1 {
+  from         = [body.points[0.2], body.points[0.8]]
+  from_offsets = [(0.08, 0, 0.01), (0.07, 0, 0.01)]
+  to           = [arm.points[0.4], arm.points[1.2]]
+  to_offsets   = [(0, -0.03, 0.01), (0, -0.02, 0)]
+  thickness    = 0.02
+  hollow       = 0.4
+}
+```
+
+5. `from_offsets` and `to_offsets` say how far each place is from the bone, in the bone's own
+   directions, as with muscles. Then a side has 2 to 16 places, on any limbs, and runs
+   straight from one to the next.
+6. `edge` in place of `to` and `to_offsets` is a free edge, like that of a fin or crest. It has
+   an offset for each place in `from`. `hollow` then rounds the edge outward.
+7. Thick skin gets thinner toward its free edge and melts softly into the body.
 
 A `tarp` without `from` cannot be drawn yet.
 
@@ -433,7 +534,8 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
 10. `mouth_overbite` is how far the upper teeth hang outside the lower lip, from 0 to 1.
 11. `mouth_tongue` is how thick the tongue on the floor of the mouth is, from 0 for none to
     1. `mouth_full` is how full and round the lips are, from 0 for skin on
-    skin to 2, and 1 is as usual. `mouth_color` is the color of all that is behind the lips, such as `#5f1a22`.
+    skin to 2, and 1 is as usual. `mouth_color` is the color of all that is behind the
+    lips, such as `#5f1a22`, and `teeth_color` that of the tips of the teeth.
 12. `teeth_thickness` is how thick the teeth are for their length. 1 is as usual.
 13. `teeth_lean` is how far the teeth lean out of the mouth, in radians. Below zero they
     lean in.
@@ -492,9 +594,89 @@ eye gill {
 }
 ```
 
-A pose in a `.carve` file opens all lids of an eye with `open gill 0.2`, one of them with
+A pose in the `carving` block opens all lids of an eye with `open gill 0.2`, one of them with
 `open gill.lid1 0.2`, and turns its ball with `open eye1_left.look_front 0.3` and
 `look_up`.
+
+## Hides
+
+A `hide` lays pieces side by side all over the skin: scales, studs, cobbles, shingles, bark.
+They go along when the creature moves.
+
+```
+hide hide1 {
+  on = [tail, leg_left, leg_right]
+  size = (0.05, 0.02, 0.03)
+  long = 1.4
+  color = (#3b3a26, #5d5836, #a39a6b)
+  mark = #26231a
+  marks = 0.4
+  bands = 0.8
+}
+```
+
+1. `on` lists the limbs that wear it. A hide without it, or with an empty list, is worn by
+   all limbs that are in no other. A limb in several wears the first.
+2. Each of these is one value for all of the skin, or three: for the upper side, the flanks
+   and the underside. Numbers go from 0 to 1 where nothing else is said.
+   - `size` is how wide a piece is in meters. 0 leaves the skin bare. `long` is its length
+     along the limb relative to that, from 0.2 to 5.
+   - `square` goes from round to cornered, and `stagger` up to 0.5 shifts every other row,
+     like bricks. `uneven` lets them stray and differ in size.
+   - `gap` is how broad the grooves are, and `dirt` how dark.
+   - `relief` is how high a piece stands relative to its size, `dome` how round its top is,
+     `ridge` up to 3 how high its keel is, and `rough` how cracked it is. `lean` raises the
+     far edge, so that it seems to lie over the next.
+   - `color` is that of the skin, `mark` that of its spots, and `marks` how many there are.
+     `speckle` turns the spots from whole pieces into fine specks that get denser.
+   - `missing` is how many pieces are left out, with bare skin in their place.
+3. `mark_size` is how large the spots are in meters. `bands` turns them into bands around
+   the limb.
+4. `painted = [scales]` lists masks of the `carving` block, and the hide is only there where
+   one of them has paint. Where the paint is thin, pieces are smaller, flatter and fewer.
+   On top of a hide without it, it takes the place of that. Where two such patches meet,
+   the one with more paint gets the place. `on` counts as well.
+5. `edges = (0.6, -0.6)` says how far up the skin has to face to be the upper side, and
+   below which it is the underside, from 1 for straight up to -1.
+
+## Expressions
+
+An `expression` is something that the creature can do, such as a snarl, a blink or a breath.
+It says what is different when it is fully there. Several can happen at once.
+
+```
+expression noseSneer {
+  open = [(face, 0.35), (eye1_left, 0.4)]
+  bend = [(ear_left.points[1], (0deg, -30deg, 0deg))]
+}
+
+tug tug1_left {
+  of = noseSneer
+  parent = snout.points[0.8]
+  at = (0.09, 0.05, 0.8)
+  reach = 0.16
+  pull = (0, 0.05, -0.01)
+}
+```
+
+1. `open` lists jaws, eyes, single lids and looks by the names that a pose uses, and how far
+   each is open then.
+2. `bend` lists points of limbs and how the limb beyond turns there: an axis, as long as the
+   angle.
+3. A `tug` pulls skin for the expression in `of`. `at` is where it holds the resting skin,
+   `reach` how far around that the skin comes along, and `pull` where it goes. It never goes
+   further than 0.4 of `reach`.
+4. If the limb in `parent` has a `head`, those three are in the head's own frame, relative to
+   its length: side, up, and along from 0 at the back to 1 at the nose. Otherwise they are
+   from the place on the bone, relative to how thick the limb is there: side, along, front.
+5. A tug on a lip leaves the other lip alone. Teeth, eyeballs and plates stay where they are.
+6. What the creature does not have does nothing.
+
+A pose in a `carving` block has `express noseSneer 0.8` for how much of it there is, or two
+numbers for the left and the right.
+
+Programs for face capture look for names such as `eyeBlink`, `jawOpen` and `noseSneer`. Those
+are the ones of ARKit without `Left` and `Right`. The app lists them.
 
 ## Fat
 
@@ -506,6 +688,14 @@ drive it: `fat.amount -= starvation`.
 
 A limb's own `fat` goes on top of that, as one number or a list spread along it like
 `radius`: `fat = [0, 1.2, 0]` is a big belly.
+
+`jiggle` in the same `layer` sets how loose the flesh is, from 0, which keeps still, to 1 for
+a waterbed: `layer fat { jiggle = 0.3 }`. It hangs, ripples and slides over what is under it
+while the creature moves. The file keeps the shape that it has at rest.
+
+`tight` in the same `layer` pulls the skin in, from 0, which leaves it as it was shaped, to 1:
+`layer fat { tight = 0.5 }`. Skin gets as small as it can until a bone or a muscle stops it.
+What is sculpted lies on top of that.
 
 No other kind of `layer` can be drawn yet.
 
@@ -539,6 +729,11 @@ without an `outline`, cannot be drawn yet.
 12. `lift` raises one edge of a plate off the skin, so that it lies over the next one like
     a shingle. It points at that edge in the bone's own directions, like the corners do,
     and its length is how steep the plate stands. The edge across from it stays down.
+13. `ride` lets it ride over the nearest joint of its bone, like a kneecap. At 0 it stays with
+    the bone before the joint, at 1 it goes with the one after it, and at 0.5 it takes half of
+    the turn. Below 0, or without it, it only turns as far as it reaches over the joint.
+14. `sink` is how much deeper it sinks when that joint bends as far as a knee does, in
+    thicknesses, from -3 to 3. Below 0 it comes out.
 
 ## Strings
 

@@ -11,15 +11,20 @@
 //! blend to matter, so nothing jumps while a limb moves.
 
 use std::{
-    collections::{HashSet, VecDeque},
-    ops::Range,
+    collections::{BTreeSet, HashSet, VecDeque},
     sync::Arc,
 };
 
 use glam::Vec3;
 use rayon::prelude::*;
 
-use crate::{Fold, Part, TaperedCapsule};
+use crate::{
+    Fold, Part, TaperedCapsule,
+    memo::{Digest, Key, Memo},
+};
+
+/// What two bones that touch squeeze out.
+static SQUEEZED: Memo<Option<Fold>, 8192> = Memo::new();
 
 /// How far from the place where it leaves the body a limb still melts with it, relative
 /// to its thickness there. More is left to melt on one that sticks straight out, because
@@ -251,6 +256,13 @@ struct Kin {
     along: Vec<[f32; 2]>,
 }
 
+impl Layout {
+    /// What the parts belong to, unless they all melt together.
+    pub fn anatomy(&self) -> Option<&Anatomy> {
+        self.kin.as_ref().map(|kin| &kin.anatomy)
+    }
+}
+
 impl Kin {
     /// How two bones are connected.
     fn between(&self, a: usize, b: usize) -> Bond {
@@ -329,6 +341,43 @@ impl Bounds {
         }
     }
 
+    /// Pairs of parts that can [`meet`](Self::meet) or [`overlap`](Self::overlap), and some
+    /// that do not. The first of a pair comes before the second, and so do the pairs.
+    fn close(&self) -> Vec<(usize, usize)> {
+        let boxes = self.ends.iter().zip(&self.reach).zip(&self.softness);
+        let boxes: Vec<[Vec3; 2]> = boxes
+            .map(|(([from, to], reach), softness)| {
+                // Rounding must not leave out any.
+                let out = Vec3::splat(1.001 * (reach + MARGIN * softness) + 1e-5);
+                [from.min(*to) - out, from.max(*to) + out]
+            })
+            .collect();
+        let whole = boxes
+            .iter()
+            .fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[low, high], b| {
+                [low.min(b[0]), high.max(b[1])]
+            });
+        // Goes along the way in which the body is longest.
+        let axis = (whole[1] - whole[0]).max_position();
+        let mut order: Vec<usize> = (0..boxes.len()).collect();
+        order.sort_by(|a, b| boxes[*a][0][axis].total_cmp(&boxes[*b][0][axis]));
+        let mut open: Vec<usize> = Vec::new();
+        let mut close = Vec::new();
+        for b in order {
+            let [low, high] = boxes[b];
+            open.retain(|a| boxes[*a][1][axis] >= low[axis]);
+            for a in &open {
+                let [from, to] = boxes[*a];
+                if from.cmple(high).all() && to.cmpge(low).all() {
+                    close.push((b.min(*a), b.max(*a)));
+                }
+            }
+            open.push(b);
+        }
+        close.sort_unstable();
+        close
+    }
+
     /// Whether these pieces of two parts are so close that they change each other's
     /// surface.
     fn meet(&self, a: usize, on_a: [f32; 2], b: usize, on_b: [f32; 2]) -> bool {
@@ -404,9 +453,10 @@ impl Layout {
             anatomy,
         };
         let bounds = Bounds::new(parts);
-        let groups = Sorter::new(&kin, &bounds).sort();
+        let close = bounds.close();
+        let groups = Sorter::new(&kin, &bounds, &close).sort();
         let contacts = if groups.len() > 1 {
-            contacts(&kin, &bounds, parts)
+            contacts(&kin, &bounds, &close, parts)
         } else {
             Vec::new()
         };
@@ -432,7 +482,8 @@ impl Layout {
             name.split('.').next().unwrap_or_default().into()
         };
         let mut found: Vec<(Meeting, f32)> = Vec::new();
-        for (bones, fold) in presses(kin, &Bounds::new(parts), parts, |_| false) {
+        let bounds = Bounds::new(parts);
+        for (bones, fold) in presses(kin, &bounds, &bounds.close(), parts, |_| false) {
             let mut limbs = bones.map(limb);
             limbs.sort();
             let meeting = Meeting {
@@ -475,112 +526,158 @@ impl Layout {
     }
 }
 
+/// What a part and another one near it mean to each other. A pair without one melts and
+/// has no limits.
+struct Tie {
+    other: usize,
+    /// How much of the other may be in a group with all of this one, and the other way
+    /// around.
+    limits: [[f32; 2]; 2],
+    /// How much has to be for the two to melt as they should, the same way.
+    needs: [[f32; 2]; 2],
+    touches: bool,
+}
+
 /// Puts parts into groups.
 struct Sorter<'a> {
     bounds: &'a Bounds,
     count: usize,
-    /// How much of `b` may be in a group with all of `a`, by `a * count + b`.
-    limits: Vec<[f32; 2]>,
-    /// How much of `b` has to be in a group with `a` for the two to melt as they should,
-    /// the same way.
-    needs: Vec<[f32; 2]>,
-    touches: Vec<bool>,
+    /// For each part.
+    ties: Vec<Vec<Tie>>,
     /// Pairs that melt, for each part.
     near: Vec<Vec<usize>>,
     /// Those that do not have to.
     loose: HashSet<(usize, usize)>,
 }
 
+/// Parts that melt together, while they are being collected.
+struct Group {
+    members: Vec<Member>,
+    /// How much of each part is in it.
+    spans: Vec<Option<[f32; 2]>>,
+}
+
+impl Group {
+    fn new(count: usize) -> Self {
+        Self {
+            members: Vec::new(),
+            spans: vec![None; count],
+        }
+    }
+
+    fn push(&mut self, member: Member) {
+        self.spans[member.part] = Some(member.span);
+        self.members.push(member);
+    }
+
+    fn truncate(&mut self, len: usize) {
+        for member in self.members.drain(len..) {
+            self.spans[member.part] = None;
+        }
+    }
+}
+
 impl<'a> Sorter<'a> {
-    fn new(kin: &Kin, bounds: &'a Bounds) -> Self {
+    /// `close` has all pairs that can meet.
+    fn new(kin: &Kin, bounds: &'a Bounds, close: &[(usize, usize)]) -> Self {
         let count = kin.anatomy.owners.len();
-        let mut limits = vec![WHOLE; count * count];
-        let mut needs = limits.clone();
-        let mut touches = vec![false; count * count];
+        let none = |_| Vec::new();
+        let mut ties: Vec<Vec<Tie>> = (0..count).map(none).collect();
         let mut near = vec![Vec::new(); count];
         let mut loose = HashSet::new();
-        for a in 0..count {
-            for b in a + 1..count {
-                if !bounds.meet(a, WHOLE, b, WHOLE) {
+        for &(a, b) in close {
+            if !bounds.meet(a, WHOLE, b, WHOLE) {
+                continue;
+            }
+            let mut tie =
+                |[of_a, of_b]: [[f32; 2]; 2], [most_a, most_b]: [[f32; 2]; 2], touches| {
+                    ties[a].push(Tie {
+                        other: b,
+                        limits: [most_b, most_a],
+                        needs: [of_b, of_a],
+                        touches,
+                    });
+                    ties[b].push(Tie {
+                        other: a,
+                        limits: [most_a, most_b],
+                        needs: [of_a, of_b],
+                        touches,
+                    });
+                };
+            match kin.bond(a, b) {
+                Bond::Melts => {}
+                Bond::May => {
+                    loose.insert((a, b));
+                }
+                Bond::Touches => {
+                    tie([WHOLE; 2], [WHOLE; 2], true);
                     continue;
                 }
-                let bond = kin.bond(a, b);
-                if let Bond::Touches = bond {
-                    for (a, b) in [(a, b), (b, a)] {
-                        touches[a * count + b] = true;
-                    }
-                    continue;
-                }
-                if let Bond::Near(rooms) = bond {
+                Bond::Near(rooms) => {
                     let spans = [kin.span(a, rooms[0]), kin.span(b, rooms[1])];
                     if spans.into_iter().any(is_empty) {
                         // One of them is altogether too far along.
-                        touches[a * count + b] = true;
-                        touches[b * count + a] = true;
+                        tie([WHOLE; 2], [WHOLE; 2], true);
                         continue;
                     }
-                    for (a, b, span) in [(a, b, spans[1]), (b, a, spans[0])] {
-                        needs[a * count + b] = span;
-                        if bounds.meet_outside(a, b, span) {
-                            limits[a * count + b] = span;
+                    let most = [(b, a, spans[0]), (a, b, spans[1])].map(|(from, to, span)| {
+                        if bounds.meet_outside(from, to, span) {
+                            span
+                        } else {
+                            WHOLE
                         }
-                    }
+                    });
+                    tie(spans, most, false);
                 }
-                if let Bond::May = bond {
-                    loose.insert((a, b));
-                }
-                near[a].push(b);
-                near[b].push(a);
             }
+            near[a].push(b);
+            near[b].push(a);
         }
         Self {
             bounds,
             count,
-            limits,
-            needs,
-            touches,
+            ties,
             near,
             loose,
         }
     }
 
     /// How much of a part can join a group.
-    fn fit(&self, group: &[Member], part: usize) -> [f32; 2] {
+    fn fit(&self, group: &Group, part: usize) -> [f32; 2] {
         let mut span = WHOLE;
-        for member in group {
-            let back = self.limits[part * self.count + member.part];
-            if !within(member.span, back) {
+        let ties = self.ties[part].iter();
+        let ties = ties.filter_map(|tie| Some((tie, group.spans[tie.other]?)));
+        for (tie, there) in ties.clone() {
+            let [of_other, of_own] = tie.limits;
+            if !within(there, of_other) {
                 return [0.0; 2];
             }
-            let limit = self.limits[member.part * self.count + part];
-            span = [span[0].max(limit[0]), span[1].min(limit[1])];
+            span = [span[0].max(of_own[0]), span[1].min(of_own[1])];
             if is_empty(span) {
                 return [0.0; 2];
             }
         }
-        let clashes = |member: &Member| {
-            self.touches[member.part * self.count + part]
-                && self.bounds.meet(member.part, member.span, part, span)
-        };
-        if group.iter().any(clashes) {
-            return [0.0, 0.0];
+        for (tie, there) in ties {
+            if tie.touches && self.bounds.meet(tie.other, there, part, span) {
+                return [0.0; 2];
+            }
         }
         span
     }
 
     /// Whether a group has a pair as it should be: whole, or cut short no more than it
     /// must be.
-    fn covers(&self, group: &[Member], a: usize, b: usize) -> bool {
-        let find = |part: usize| group.iter().find(|member| member.part == part);
-        let (Some(on_a), Some(on_b)) = (find(a), find(b)) else {
+    fn covers(&self, group: &Group, a: usize, b: usize) -> bool {
+        let (Some(on_a), Some(on_b)) = (group.spans[a], group.spans[b]) else {
             return false;
         };
-        let [of_a, of_b] = [(b, a), (a, b)].map(|(x, y)| self.needs[x * self.count + y]);
-        within(of_a, on_a.span) && within(of_b, on_b.span)
+        let tie = self.ties[a].iter().find(|tie| tie.other == b);
+        let [of_b, of_a] = tie.map_or([WHOLE; 2], |tie| tie.needs);
+        within(of_a, on_a) && within(of_b, on_b)
     }
 
     fn sort(&self) -> Vec<Vec<Member>> {
-        let mut main: Vec<Member> = Vec::with_capacity(self.count);
+        let mut main = Group::new(self.count);
         for part in 0..self.count {
             let span = self.fit(&main, part);
             if !is_empty(span) {
@@ -596,29 +693,29 @@ impl<'a> Sorter<'a> {
         let mut missing: Vec<_> = pairs
             .filter(|pair| !self.loose.contains(pair) && !self.covers(&main, pair.0, pair.1))
             .collect();
-        let mut groups = vec![main];
+        let mut groups = vec![main.members];
         while !missing.is_empty() && groups.len() < MOST_GROUPS {
             // As much as fits goes in each, because groups cost more than parts.
-            let mut group = Vec::new();
+            let mut group = Group::new(self.count);
             let wanted: HashSet<_> = missing.iter().copied().collect();
             for pair in &missing {
                 self.add(&mut group, [pair.0, pair.1], &wanted);
             }
             missing.retain(|(a, b)| !self.covers(&group, *a, *b));
-            group.sort_by_key(|member| member.part);
-            groups.push(group);
+            group.members.sort_by_key(|member| member.part);
+            groups.push(group.members);
         }
         groups
     }
 
     /// Adds a pair to a group if it fits, with whatever changes how that looks.
-    fn add(&self, group: &mut Vec<Member>, [a, b]: [usize; 2], missing: &HashSet<(usize, usize)>) {
+    fn add(&self, group: &mut Group, [a, b]: [usize; 2], missing: &HashSet<(usize, usize)>) {
         if self.covers(group, a, b) {
             return;
         }
-        let before = group.len();
+        let before = group.members.len();
         for part in [a, b] {
-            if !group.iter().any(|member| member.part == part) {
+            if group.spans[part].is_none() {
                 let span = self.fit(group, part);
                 group.push(Member { part, span });
             }
@@ -627,14 +724,10 @@ impl<'a> Sorter<'a> {
             group.truncate(before);
             return;
         }
-        let mut is_in = vec![false; self.count];
-        for member in group.iter() {
-            is_in[member.part] = true;
-        }
         let mut queue = VecDeque::from([(a, 0), (b, 0)]);
         while let Some((part, ring)) = queue.pop_front() {
             for &other in &self.near[part] {
-                if is_in[other] {
+                if group.spans[other].is_some() {
                     continue;
                 }
                 let is_new = missing.contains(&(part.min(other), part.max(other)));
@@ -645,7 +738,6 @@ impl<'a> Sorter<'a> {
                 let span = self.fit(group, other);
                 if !is_empty(span) {
                     group.push(Member { part: other, span });
-                    is_in[other] = true;
                     queue.push_back((other, ring));
                 }
             }
@@ -714,24 +806,72 @@ pub struct Meeting {
 }
 
 /// Finds where bones touch that do not melt, and what that squeezes out.
-fn contacts(kin: &Kin, bounds: &Bounds, parts: &[Part]) -> Vec<Fold> {
+fn contacts(kin: &Kin, bounds: &Bounds, close: &[(usize, usize)], parts: &[Part]) -> Vec<Fold> {
     let melts = |bones: [usize; 2]| kin.anatomy.is_fused(bones);
-    let found = presses(kin, bounds, parts, melts);
+    let found = presses(kin, bounds, close, parts, melts);
     found.into_iter().map(|(_, fold)| fold).collect()
 }
 
 /// Finds where bones run into each other that would not melt by themselves. Those that
-/// `skip` picks out are left out.
+/// `skip` picks out are left out. `close` has all pairs of parts that can overlap.
 fn presses(
     kin: &Kin,
     bounds: &Bounds,
+    close: &[(usize, usize)],
     parts: &[Part],
     skip: impl Fn([usize; 2]) -> bool,
 ) -> Vec<([usize; 2], Fold)> {
     let anatomy = &kin.anatomy;
-    let bones = 0..anatomy.limbs.len();
-    let of = |bone: usize| (0..parts.len()).filter(move |part| anatomy.owners[*part][0] == bone);
-    let members: Vec<Vec<usize>> = bones.clone().map(|bone| of(bone).collect()).collect();
+    let bone = |part: usize| anatomy.owners[part][0];
+    let mut members = vec![Vec::new(); anatomy.limbs.len()];
+    for part in 0..parts.len() {
+        members[bone(part)].push(part);
+    }
+    // In order, so that it does not matter in which the parts come.
+    let pairs = close.iter().filter_map(|&(x, y)| {
+        let [x, y] = if bone(x) < bone(y) { [x, y] } else { [y, x] };
+        let bones = [bone(x), bone(y)];
+        let is_stub = bones.iter().any(|bone| anatomy.limbs[*bone].is_stub);
+        (bones[0] < bones[1] && !is_stub && bounds.overlap(x, y)).then_some(bones)
+    });
+    let pairs: BTreeSet<_> = pairs.collect();
+
+    // All that goes into a side.
+    let mut keys: Vec<Option<Key>> = vec![None; parts.len()];
+    let mut key = |part: usize| {
+        *keys[part].get_or_insert_with(|| {
+            let mut digest = Digest::new();
+            parts[part].posed.digest(&mut digest);
+            let digest = digest.numbers(kin.along[part]);
+            digest.put(parts[part].is_muscle).key()
+        })
+    };
+    let has_core = |bone: usize| members[bone].iter().any(|part| !parts[*part].is_muscle);
+    let mut found = Vec::new();
+    for bones in pairs {
+        let bond = anatomy.grown(bones, &kin.ways);
+        if matches!(bond, Bond::Melts | Bond::May) || skip(bones) {
+            continue;
+        }
+        if !bones.into_iter().all(has_core) {
+            continue;
+        }
+        let rooms = rooms(bond);
+        let give = 0.5 * (anatomy.limbs[bones[0]].give + anatomy.limbs[bones[1]].give);
+        let mut digest = Digest::new();
+        for bone in bones {
+            digest.put(members[bone].len());
+            for part in &members[bone] {
+                digest.put(key(*part));
+            }
+        }
+        for room in rooms {
+            digest.put(room.map(f32::to_bits));
+        }
+        let key = digest.number(give).key();
+        found.push((bones, rooms, give, key, SQUEEZED.known(&key)));
+    }
+
     let side = |bone: usize| {
         let near = &members[bone];
         let core = near.iter().filter(|part| !parts[**part].is_muscle);
@@ -748,37 +888,16 @@ fn presses(
             core,
         }
     };
-    let mut pressed = Vec::new();
-    for a in bones.clone() {
-        for b in pairs_after(a, &bones) {
-            if [a, b].iter().any(|bone| anatomy.limbs[*bone].is_stub) {
-                continue;
-            }
-            let meet = |x: &usize| members[b].iter().any(|y| bounds.overlap(*x, *y));
-            if !members[a].iter().any(meet) {
-                continue;
-            }
-            let bond = kin.anatomy.grown([a, b], &kin.ways);
-            if matches!(bond, Bond::Melts | Bond::May) || skip([a, b]) {
-                continue;
-            }
-            let sides = [side(a), side(b)];
-            if sides.iter().any(|side| side.core.is_empty()) {
-                continue;
-            }
-            let give = 0.5 * (anatomy.limbs[a].give + anatomy.limbs[b].give);
-            pressed.push(([a, b], sides, bond, give));
-        }
-    }
-    let found = pressed
-        .par_iter()
-        .map(|(bones, sides, bond, give)| contact(sides, *bond, *give).map(|fold| (*bones, fold)));
-    // In the same order as the pairs.
-    found.collect::<Vec<_>>().into_iter().flatten().collect()
-}
-
-fn pairs_after(a: usize, bones: &Range<usize>) -> Range<usize> {
-    a + 1..bones.end
+    let new = found.par_iter_mut().filter(|(.., fold)| fold.is_none());
+    new.for_each(|(bones, rooms, give, key, fold)| {
+        let squeezed = contact(&bones.map(side), *rooms, *give);
+        SQUEEZED.keep(*key, squeezed);
+        *fold = Some(squeezed);
+    });
+    let folds = found.into_iter();
+    folds
+        .filter_map(|(bones, .., fold)| Some((bones, fold??)))
+        .collect()
 }
 
 fn ease(t: f32) -> f32 {
@@ -786,13 +905,17 @@ fn ease(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Looks along each of the two bones and goes by both, so that it makes no difference
-/// which is which. The two sides of a creature would come out different otherwise.
-fn contact([a, b]: &[Side<'_>; 2], bond: Bond, give: f32) -> Option<Fold> {
-    let rooms = match bond {
+/// How far along each of two bones their flesh may melt.
+fn rooms(bond: Bond) -> [Option<f32>; 2] {
+    match bond {
         Bond::Near(rooms) => rooms,
         _ => [Some(0.0); 2],
-    };
+    }
+}
+
+/// Looks along each of the two bones and goes by both, so that it makes no difference
+/// which is which. The two sides of a creature would come out different otherwise.
+fn contact([a, b]: &[Side<'_>; 2], rooms: [Option<f32>; 2], give: f32) -> Option<Fold> {
     let one = contact_along([a, b], rooms, give);
     let two = contact_along([b, a], [rooms[1], rooms[0]], give);
     let (Some(one), Some(two)) = (one, two) else {

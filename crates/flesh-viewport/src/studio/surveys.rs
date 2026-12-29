@@ -1,7 +1,10 @@
 //! Measuring the body on another thread before a brush gets there, so that it does not have
 //! to wait.
 
-use std::{sync::mpsc, thread};
+use std::{
+    sync::{Arc, mpsc},
+    thread,
+};
 
 use flesh_kernel::{Clay, Field, Survey, Surveyed, Vec3, mirrored};
 
@@ -14,6 +17,8 @@ const AHEAD: f32 = 1.5;
 #[derive(Default)]
 pub(super) struct Surveys {
     under_way: Option<mpsc::Receiver<Surveyed>>,
+    /// The slider whose clay it is for, or `None` for the clay that is always there.
+    sheet: Option<Arc<str>>,
     /// Where the brush is over the skin.
     brush: Option<Vec3>,
     /// Whether the clay is on the body as it is now, so that a stroke can begin.
@@ -35,9 +40,17 @@ impl Studio {
         if let Some(under_way) = &self.surveys.under_way {
             match under_way.try_recv() {
                 Ok(known) => {
-                    self.shape_clay(None, &None, &None, |clay, _| {
-                        clay.learn(&known);
-                    });
+                    let sheet = self.surveys.sheet.take();
+                    match sheet.map(|name| self.sheet_named(&name)) {
+                        None => self.shape_clay(None, &None, &None, |clay, _| {
+                            clay.learn(&known);
+                        }),
+                        Some(Some(at)) => self.shape_sheet(at, |clay| {
+                            clay.learn(&known);
+                        }),
+                        // That slider is gone.
+                        Some(None) => {}
+                    }
                     self.surveys.under_way = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => return true,
@@ -62,17 +75,25 @@ impl Studio {
             && let Some(q) = self.on_mold(None, None, at)
         {
             let reach = AHEAD * self.sculpt_width();
-            let ahead = self.clay.survey_ahead(q, reach);
-            let there = || self.clay.survey_ahead(mirrored(q), reach);
+            let clay = self.skin_in_hand();
+            let ahead = clay.survey_ahead(q, reach);
+            let there = || clay.survey_ahead(mirrored(q), reach);
             if let Some(survey) = ahead.or_else(|| self.mirror.then(there).flatten()) {
+                self.surveys.sheet = clay.sheet_name().cloned();
                 return Some(survey);
             }
         }
-        if self.clay.is_filled_in() || self.sculpting.is_some() {
+        if self.sculpting.is_some() {
             return None;
         }
         let mut next = None;
-        self.shape_clay(None, &None, &None, |clay, _| next = clay.survey_around());
+        if !self.clay.is_filled_in() {
+            self.surveys.sheet = None;
+            self.shape_clay(None, &None, &None, |clay, _| next = clay.survey_around());
+        } else if let Some(at) = self.sheet_to_fill_in() {
+            self.surveys.sheet = self.sheet_name(at);
+            self.shape_sheet(at, |clay| next = clay.survey_around());
+        }
         next
     }
 
@@ -82,7 +103,7 @@ impl Studio {
         if self.surveys.is_clay_ready {
             return true;
         }
-        let rest = self.armature.compile().expect("the armature is valid");
+        let rest = self.resting_shape();
         if self.clay.is_bare() {
             if self.remake.is_some() {
                 return false;

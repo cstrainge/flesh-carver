@@ -1,34 +1,39 @@
-use std::{error::Error, fs::File, io::BufWriter, path::Path};
+use std::{error::Error, fs, path::Path};
 
-use crate::{Frame, Gpu, Lock, Renderer, Studio};
+use crate::{Frame, Gpu, LOST, Lock, Renderer, Studio};
 
 /// How [`pixels`] are stored.
 pub const SNAPSHOT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
-/// Renders one image to a PNG without opening a window, with so many strands of hair
-/// shared out between `locks`.
+/// Renders one image to a PNG without opening a window, with these `locks` on the creature if
+/// there are any, and its own if not.
 pub fn snapshot(
     gpu: &Gpu,
     studio: &Studio,
     frame: &Frame,
     locks: &[Lock],
-    strands: u32,
     path: &Path,
 ) -> Result<(), Box<dyn Error>> {
     let mut renderer = Renderer::new(gpu, SNAPSHOT, studio);
-    if strands > 0 && !locks.is_empty() {
-        renderer.set_hair(gpu, studio, locks, strands);
+    if !locks.is_empty() {
+        renderer.set_hair(gpu, studio, locks);
     }
     let pixels = pixels(gpu, &renderer, frame)?;
-    let [width, height] = frame.size;
-    let mut encoder = png::Encoder::new(BufWriter::new(File::create(path)?), width, height);
+    fs::write(path, png(frame.size, &pixels)?)?;
+    Ok(())
+}
+
+/// Packs an image of [`pixels`] into a PNG.
+pub fn png([width, height]: [u32; 2], pixels: &[u8]) -> Result<Vec<u8>, png::EncodingError> {
+    let mut packed = Vec::new();
+    let mut encoder = png::Encoder::new(&mut packed, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
     let mut writer = encoder.write_header()?;
-    writer.write_image_data(&pixels)?;
+    writer.write_image_data(pixels)?;
     writer.finish()?;
-    Ok(())
+    Ok(packed)
 }
 
 /// Red, green, blue and alpha of each pixel of an image, row by row. The renderer has to be
@@ -55,6 +60,9 @@ pub fn pixels(gpu: &Gpu, renderer: &Renderer, frame: &Frame) -> Result<Vec<u8>, 
         view_formats: &[],
     });
     renderer.draw(gpu, &texture.create_view(&Default::default()), frame);
+    if gpu.is_lost() {
+        return Err(LOST.into());
+    }
 
     let row = width * 4;
     let padded_row = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -86,4 +94,17 @@ pub fn pixels(gpu: &Gpu, renderer: &Renderer, frame: &Frame) -> Result<Vec<u8>, 
         .flat_map(|line| &line[..row as usize])
         .copied()
         .collect())
+}
+
+/// Writes one of many images to a PNG. The renderer has to be one for [`SNAPSHOT`], and only
+/// has to be made once.
+pub fn save_image(
+    gpu: &Gpu,
+    renderer: &Renderer,
+    frame: &Frame,
+    path: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let pixels = pixels(gpu, renderer, frame)?;
+    fs::write(path, png(frame.size, &pixels)?)?;
+    Ok(())
 }

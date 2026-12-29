@@ -7,7 +7,7 @@
 //!
 //! A [`Document`] is a creature that is open for editing. It turns a dragged
 //! joint into an edit to the file, with undo. Its [`Carving`], the scars and the
-//! pose, is saved in a `.carve` file next to it.
+//! pose, goes in a block of its own at the end of the same file.
 //!
 //! Loading is forgiving. Anything that makes no sense, or that FleshCarver
 //! cannot draw yet, is left out and explained in a [`Notice`], and the rest of
@@ -48,11 +48,13 @@ mod value;
 pub use body::{Body, Handle};
 pub use carving::{Carving, MaskLabel};
 pub use document::{
-    Called, Clay, Cleave, Cleft, Document, Draft, Fan, FanNames, FanSide, FanSkin, Graft, Grafted,
-    LimbCopy, New, Ray, Renumbered, SaveError, Shape, Shaped, Shoot, Slide, Twin, alike, lone,
+    Called, Clay, Cleave, Cleft, Document, Draft, Fan, FanNames, FanSide, FanSkin, Given, Graft,
+    Grafted, LimbCopy, New, NewPart, Ray, Renumbered, SaveError, Shape, Shaped, Shoot, Slide, Twin,
+    Work, alike, alike_with, lone,
 };
+pub use flesh_syntax::Unit;
 pub use graft::{Fit, Piece, arc};
-pub use layers::{Creature, Slider, SliderSetting};
+pub use layers::{Creature, EditLayer, Slider, SliderSetting};
 pub use library::{Library, LoadError};
 pub use reshape::Mismatch;
 

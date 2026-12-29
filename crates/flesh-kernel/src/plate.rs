@@ -1,11 +1,25 @@
-use std::{f32::consts::PI, ops::Range, sync::Arc};
-
-use glam::{Mat3, Quat, Vec2, Vec3, Vec4};
-
-use crate::{
-    Field, Form, Part, Shift, TaperedCapsule, capsule::square_front, fat::Fat, field::descend,
+use std::{
+    f32::consts::{PI, TAU},
+    ops::Range,
+    sync::Arc,
 };
 
+use glam::{IVec3, Mat3, Quat, Vec2, Vec3, Vec4};
+
+use crate::{
+    Coords, Field, Form, Part, Shift, TaperedCapsule,
+    capsule::square_front,
+    fat::Fat,
+    field::descend,
+    memo::{Digest, Key, Memo},
+};
+
+/// The steepest that the grooves around a solid limb are cut.
+const STEEPEST_RIDGE: f32 = 1.2;
+/// How far out from it they can still be told, in radii.
+const GROOVE_FADE: f32 = 0.3;
+/// How steep the ring of flesh around one is at most, for its height over its breadth.
+const COLLAR_SLOPE: f32 = 2.1;
 /// The most corners that a drawn plate or rod keeps.
 const PLATE_CORNERS: usize = 9;
 const ROD_CORNERS: usize = 6;
@@ -25,7 +39,7 @@ const TATTER: f32 = 0.6;
 /// The most that [`tatter`] changes per unit travelled.
 const TATTER_SLOPE: f32 = 1.12;
 /// Points on the curve from one corner to the next.
-const ROUNDING: usize = 4;
+pub(crate) const ROUNDING: usize = 4;
 /// The steepest that a plate gets where it curves around a limb.
 const STEEPEST: f32 = 1.4;
 /// How steep the fullest dome is at its edge.
@@ -34,6 +48,15 @@ const BULGE: f32 = 1.2;
 const HIGHEST_LIFT: f32 = 1.0;
 /// How high the highest arch of a rod is, compared with its length.
 const ARCH: f32 = 0.35;
+
+/// The least that what is carved into a solid limb is measured by, for how thick the limb is.
+const LEAST_UNIT: f32 = 0.15;
+/// The first place along one that something is told to be at. Zero is for how it was told before.
+const FIRST: f32 = 1e-4;
+/// How often the nearest place on the curve of a solid limb is brought closer.
+const LIMB_STEPS: usize = 5;
+/// How far the straight pieces between its points can be from the curve, for how thick it is.
+const STRAIGHT: f32 = 0.1;
 
 /// A hard piece in a creature's body: a plate of bone or a rod.
 ///
@@ -79,6 +102,14 @@ pub struct Plate {
     pub swell: f32,
     /// How much it lags behind and swings when it is moved, from 0 for fixed to 1.
     pub loose: f32,
+    /// How it rides over the joint at the end of its bone that is nearest, like a kneecap:
+    /// 0 stays with the bone before the joint, 1 goes with the one after it, and in between
+    /// it takes that share of the turn. Without this, it only turns as far as it reaches
+    /// over the joint.
+    pub ride: Option<f32>,
+    /// How much deeper it sinks when that joint is bent as far as a knee goes, in
+    /// thicknesses. Below 0 it comes out.
+    pub sink: f32,
 }
 
 /// The end of a stroke meets its start when it comes this close, relative to its length.
@@ -92,6 +123,8 @@ impl Plate {
     pub const DEPTHS: [f32; 2] = [-3.5, 1.5];
     /// As far out as it goes under skin that stretches.
     pub const HIGHEST: f32 = 6.0;
+    /// How far it can come out and sink in when the joint that it rides on bends.
+    pub const SINKS: [f32; 2] = [-3.0, 3.0];
     /// The most that a plate inflates the skin, in thicknesses.
     pub const FULLEST: f32 = 4.0;
 
@@ -187,7 +220,7 @@ impl Plate {
             (0.08 * limb).min(0.05 * length)
         };
         let corners = if is_rod { ROD_CORNERS } else { PLATE_CORNERS };
-        let seat = Seat::on(&bone, along);
+        let seat = Seat::on(bone, along);
         let rest = Seat::on(&home.rest, along);
         let outline = simplified(stroke, corners, !is_rod)
             .into_iter()
@@ -211,6 +244,8 @@ impl Plate {
             // Ribs fill out the skin that they are under.
             swell: if is_rod { 1.0 } else { 0.0 },
             loose: 0.0,
+            ride: None,
+            sink: 0.0,
         })
     }
 
@@ -221,6 +256,38 @@ impl Plate {
         }
         self.along = along;
         self
+    }
+
+    /// Puts all that it is into a digest.
+    pub(crate) fn digest(&self, digest: &mut Digest) {
+        // Whoever adds something here has to put it in, too.
+        let Self {
+            name,
+            home,
+            along,
+            outline,
+            sharp,
+            holes,
+            dome,
+            lift,
+            is_rod,
+            thickness,
+            depth,
+            stretches,
+            raw,
+            swell,
+            loose,
+            ride,
+            sink,
+        } = self;
+        digest.put((name, home, sharp, holes, is_rod, stretches));
+        digest.numbers([*along, *dome, *thickness, *depth, *raw, *swell, *loose]);
+        digest.put(ride.is_some());
+        digest.numbers([ride.unwrap_or_default(), *sink]);
+        digest.point(*lift).put(outline.len());
+        for corner in outline {
+            digest.point(*corner);
+        }
     }
 
     /// Where its middle is on the resting skin, with the way its own frame is turned.
@@ -242,8 +309,42 @@ impl Plate {
     }
 
     /// Puts it in the body. `near` are the parts whose flesh carries it. It is shifted
-    /// for good, and then some more while it swings.
+    /// for good, and then some more while it swings. `bedded` stands for itself, the resting
+    /// flesh and which of that is `near`.
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn placed(
+        &self,
+        bedded: Key,
+        flesh: &Field,
+        near: &[&Part],
+        [rest, posed]: [Seat; 2],
+        bed: Bed,
+        cover: Cover,
+        [shift, swing]: [Shift; 2],
+    ) -> PosedPlate {
+        // The resting flesh and its bed on it are in there already.
+        let mut digest = Digest::new();
+        digest.put(bedded).put(near.len());
+        for part in near {
+            part.posed.digest(&mut digest);
+        }
+        digest.point(posed.at).turn(posed.turn);
+        digest.numbers([cover.fat.0, cover.limb, cover.sunk]);
+        for Shift {
+            slide,
+            turn,
+            rise,
+            swell,
+        } in [shift, swing]
+        {
+            digest.point(slide).point(turn).numbers([rise, swell]);
+        }
+        PLACED.get(digest.key(), || {
+            self.placed_anew(flesh, near, [rest, posed], bed, cover, [shift, swing])
+        })
+    }
+
+    fn placed_anew(
         &self,
         flesh: &Field,
         near: &[&Part],
@@ -256,12 +357,19 @@ impl Plate {
         let shift = calm.plus(swing, 1.0);
         let r = self.thickness;
         let [deepest, _] = Self::DEPTHS;
-        let depth = cover
-            .fat
-            .plate_depth(self.depth + shift.rise, cover.limb / r, BARE)
-            .max(deepest);
-        let lifted = (depth / BARE).clamp(0.0, 1.0);
-        let shown = if self.stretches { 0.0 } else { lifted };
+        let deep = |depth| {
+            let fat = &cover.fat;
+            fat.plate_depth(depth, cover.limb / r, BARE).max(deepest)
+        };
+        let lifted_at = |depth: f32| (depth / BARE).clamp(0.0, 1.0);
+        // What sinks in a bend still goes by the skin there, as it did before it sank.
+        let lifted = lifted_at(deep(self.depth + shift.rise));
+        let depth = deep(self.depth + shift.rise - cover.sunk);
+        let shown = if self.stretches {
+            0.0
+        } else {
+            lifted_at(depth)
+        };
         let tent = if self.stretches { depth.max(0.0) } else { 0.0 };
         // Where flesh swells or thins in this pose, what lies on it comes along.
         let height = |p: Vec3, place: fn(&Part) -> &TaperedCapsule| {
@@ -389,10 +497,17 @@ impl Plate {
             home,
             is_limb: false,
             color: Form::BONE,
+            tip_color: Form::DARK,
+            fade: 0.0,
+            mottle: 0.0,
             shine: 0.0,
             radii: Vec::new(),
             narrow: 1.0,
             hollow: 1.0,
+            bulge: 0.0,
+            collar: 0.0,
+            ridge: 0.0,
+            rings: 0.0,
         }
     }
 
@@ -561,9 +676,14 @@ fn tilt([a, b, c]: [f32; 3], p: Vec3) -> f32 {
     (a * p.x + b * p.y).hypot(b * p.x + c * p.y)
 }
 
+/// See [`Plate::placed`].
+static PLACED: Memo<PosedPlate, 2048> = Memo::new();
+
 /// What is between a plate and the skin besides what the artist put there.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Cover {
+    /// How much deeper it is than at rest, in thicknesses. See [`Plate::sink`].
+    pub sunk: f32,
     pub fat: Fat,
     /// How thick the limb is, without the fat.
     pub limb: f32,
@@ -624,10 +744,18 @@ pub struct Seat {
 
 impl Seat {
     pub(crate) fn on(bone: &TaperedCapsule, along: f32) -> Self {
-        let [side, axis, front] = bone.frame();
+        let [side, axis, front] = bone.frame_at(along);
         Self {
             at: bone.start().lerp(bone.end(), along),
             turn: Quat::from_mat3(&Mat3::from_cols(side, axis, front)).normalize(),
+        }
+    }
+
+    /// The same after turning about a point.
+    pub(crate) fn turned(self, turn: Quat, about: Vec3) -> Self {
+        Self {
+            at: about + turn * (self.at - about),
+            turn: (turn * self.turn).normalize(),
         }
     }
 
@@ -683,12 +811,22 @@ pub struct PosedPlate {
     /// See [`Form`]. Drawn plates are all of bone.
     pub color: Vec3,
     pub shine: f32,
+    pub tip_color: Vec3,
+    pub fade: f32,
+    pub mottle: f32,
     /// How thick a rod is at each point of its path. Empty if it is as thick everywhere.
     pub radii: Vec<f32>,
     /// How much narrower a rod is than deep.
     pub narrow: f32,
     /// How much shallower a rod is on the back than on the front.
     pub hollow: f32,
+    /// How high the flesh swells up around it, and how far out from it.
+    pub bulge: f32,
+    pub collar: f32,
+    /// How deep the rings around a solid limb are cut, for its radius there, and how many
+    /// there are from one point of its path to the next.
+    pub ridge: f32,
+    pub rings: f32,
 }
 
 impl PosedPlate {
@@ -732,11 +870,42 @@ impl PosedPlate {
             },
             is_limb: true,
             color: Form::BONE,
+            tip_color: Form::DARK,
+            fade: 0.0,
+            mottle: 0.0,
             shine: 0.0,
             radii,
             narrow: 1.0,
             hollow: 1.0,
+            bulge: 0.0,
+            collar: 0.0,
+            ridge: 0.0,
+            rings: 0.0,
         }
+    }
+
+    /// Lets the flesh swell up around it.
+    pub(crate) fn collared(mut self, bulge: f32, collar: f32) -> Self {
+        (self.bulge, self.collar) = (bulge, if bulge > 0.0 { collar } else { 0.0 });
+        self
+    }
+
+    /// Cuts rings around it. Many are cut less deep, or the grooves would be too steep.
+    pub(crate) fn ringed(mut self, ridge: f32, rings: f32) -> Self {
+        let pieces = self.path.len() as f32 - 1.0;
+        let long: f32 = self.path.windows(2).map(|p| p[0].distance(p[1])).sum();
+        let steep = TAU * rings * self.thickness / long.max(1e-6);
+        self.ridge = ridge.min(STEEPEST_RIDGE / steep);
+        self.rings = rings / pieces;
+        self.steepness += self.ridge * (steep + 1.0 / GROOVE_FADE);
+        self
+    }
+
+    /// How deep a groove is cut into a solid limb, for its radius, at a point of its path
+    /// and `t` of the way to the next.
+    fn groove(&self, piece: usize, t: f32) -> f32 {
+        let wave = (PI * self.rings * (piece as f32 + t)).sin().abs();
+        self.ridge * (1.0 - wave) * (1.0 - wave)
     }
 
     pub(crate) fn squashed(mut self, narrow: f32, hollow: f32) -> Self {
@@ -759,12 +928,36 @@ impl PosedPlate {
         self
     }
 
+    pub(crate) fn shaded(mut self, tip_color: Vec3, fade: f32, mottle: f32) -> Self {
+        (self.tip_color, self.fade, self.mottle) = (tip_color, fade, mottle);
+        self
+    }
+
     /// The light that its color stands for, rather than the numbers that a screen shows.
     pub fn light(&self) -> Vec3 {
-        self.color.map(|shown| match shown {
-            dark if dark <= 0.04045 => dark / 12.92,
-            light => ((light + 0.055) / 1.055).powf(2.4),
-        })
+        light(self.color)
+    }
+
+    /// The same for the color at its tip.
+    pub fn tip_light(&self) -> Vec3 {
+        light(self.tip_color)
+    }
+
+    /// The light of a place on it, which can run into another color toward the tip and have
+    /// blotches. Keep it the same as `plate_light` in `field.wgsl`.
+    pub fn light_at(&self, p: Vec3) -> Vec3 {
+        let q = self.turn.inverse() * (p - self.origin);
+        let [first, .., last] = self.path[..] else {
+            return self.light();
+        };
+        let way = last - first;
+        let along = ((q - first).dot(way) / way.length_squared().max(1e-12)).clamp(0.0, 1.0);
+        let along = along * along * (3.0 - 2.0 * along);
+        let plain = self.light().lerp(self.tip_light(), self.fade * along);
+        // Blotches of two sizes, as wide as the limb is thick and a third of it.
+        let q = q / self.thickness.max(1e-6);
+        let spots = 0.65 * blotch(1.7 * q) + 0.35 * blotch(5.3 * q);
+        plain * (1.0 + self.mottle * 1.6 * (spots - 0.5))
     }
 
     /// How thick a rod is at each point of its path.
@@ -773,9 +966,9 @@ impl PosedPlate {
     }
 
     /// A point on the curve through the points of a solid limb, in its own frame, with how
-    /// thick it is there and which way it goes: `t` of the way along the piece after a
-    /// point of the path.
-    fn curve(&self, piece: usize, t: f32) -> (Vec4, Vec4) {
+    /// thick it is there, which way it goes and how it bends: `t` of the way along the piece
+    /// after a point of the path.
+    fn curve(&self, piece: usize, t: f32) -> (Vec4, Vec4, Vec4) {
         let last = self.path.len() - 1;
         let at = |i: usize| self.path[i].extend(self.radius_at(i));
         let slope = |i: usize| {
@@ -789,7 +982,8 @@ impl PosedPlate {
                 - to * (t * t * s);
         let way =
             (b - a) * (6.0 * t * s) + from * (s * (1.0 - 3.0 * t)) + to * (t * (3.0 * t - 2.0));
-        (spot, way)
+        let bend = (b - a) * (6.0 - 12.0 * t) + from * (6.0 * t - 4.0) + to * (6.0 * t - 2.0);
+        (spot, way, bend)
     }
 
     /// The point of the surface of a solid limb that is `along` it, from 0 to 1, on the
@@ -799,7 +993,7 @@ impl PosedPlate {
         let last = self.path.len() - 1;
         let at = along.clamp(0.0, 1.0) * last as f32;
         let piece = (at as usize).min(last - 1);
-        let (spot, way) = self.curve(piece, at - piece as f32);
+        let (spot, way, _) = self.curve(piece, at - piece as f32);
         let way = way.truncate().normalize_or(Vec3::Y);
         let side = way.cross(Vec3::Z).normalize_or(Vec3::X);
         let front = side.cross(way);
@@ -808,22 +1002,98 @@ impl PosedPlate {
         self.outside(spot.truncate() + off * spot.w)
     }
 
+    /// How a solid limb lies at a place of its curve: the middle, which ways are to the side,
+    /// along it and to the front, and how much is one there.
+    fn section(&self, along: f32) -> (Vec3, Mat3, Vec3) {
+        let last = self.path.len() - 1;
+        let at = along.clamp(0.0, 1.0) * last as f32;
+        let piece = (at as usize).min(last - 1);
+        let (spot, way, _) = self.curve(piece, at - piece as f32);
+        let way = way.truncate().normalize_or(Vec3::Y);
+        let side = way.cross(Vec3::Z).normalize_or(Vec3::X);
+        let frame = Mat3::from_cols(side, way, side.cross(way));
+        // A tip has no thickness to measure anything by.
+        let thick = spot.w.max(LEAST_UNIT * self.thickness);
+        let unit = Vec3::new(thick / self.narrow, thick, thick);
+        (spot.truncate(), frame, unit)
+    }
+
+    /// How thick a solid limb is at a place of its curve, or not much thinner than elsewhere.
+    pub(crate) fn thickness_at(&self, along: f32) -> f32 {
+        self.section(along).2.y
+    }
+
+    /// What keeps hold of a point near it, given in its own frame. On a solid limb that is told
+    /// by how far along it is and how thick the limb is there, so that what is carved into it
+    /// goes along when it is made longer, thicker or more bent.
+    pub fn hold(&self, q: Vec3) -> Coords {
+        let from_middle = |t: f32, from: Vec3| Coords {
+            t,
+            direction: from.normalize_or(Vec3::Z),
+            height: from.length(),
+        };
+        if !self.is_limb {
+            return from_middle(0.0, q);
+        }
+        let last = self.path.len() - 1;
+        let far = |along: f32| {
+            let piece = ((along * last as f32) as usize).min(last - 1);
+            let (spot, ..) = self.curve(piece, along * last as f32 - piece as f32);
+            spot.truncate().distance_squared(q)
+        };
+        let count = 8 * last;
+        let nearest = (0..=count).map(|i| i as f32 / count as f32);
+        let mut along = nearest
+            .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+            .unwrap_or_default();
+        let mut step = 0.5 / count as f32;
+        for _ in 0..12 {
+            let tries = [along - step, along, along + step].map(|t| t.clamp(0.0, 1.0));
+            along = tries
+                .into_iter()
+                .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+                .unwrap_or(along);
+            step *= 0.6;
+        }
+        // As exact as it is written down.
+        let along = ((along * 1e4).round() * 1e-4).max(FIRST);
+        let (middle, frame, unit) = self.section(along);
+        from_middle(along, frame.transpose() * (q - middle) / unit)
+    }
+
+    /// Where that is, in its own frame.
+    pub fn held(&self, coords: Coords) -> Vec3 {
+        let from = coords.direction * coords.height;
+        // Holds from before solid limbs had their own way are told from the middle of the frame.
+        if !self.is_limb || coords.t <= 0.0 {
+            return from;
+        }
+        let (middle, frame, unit) = self.section(coords.t);
+        middle + frame * (from * unit)
+    }
+
     /// Distance to a solid limb, whose path is a curve through its points. The straight
     /// `piece` from one point to the next is closest, `t` of the way along.
     fn off_limb(&self, q: Vec3, mut piece: usize, mut t: f32) -> f32 {
-        let mut least = f32::INFINITY;
+        let mut last = f32::INFINITY;
         // Each step goes to where the limb is closest, counting how fast it gets thinner. If
-        // that is not where every step ends up, the light shows a ring at each point.
-        for _ in 0..5 {
+        // that is not where every step ends up, the light shows a ring at each point. Only
+        // the last one counts, because where the first ones are jumps from place to place.
+        for _ in 0..LIMB_STEPS {
             let from = t.clamp(0.0, 1.0);
-            let (spot, way) = self.curve(piece, from);
+            let (spot, way, bend) = self.curve(piece, from);
             let away = q - spot.truncate();
-            least = least.min(self.off_rod(away, spot.w));
+            let plain = self.off_rod(away, spot.w);
+            // It fades out, or the skin around the root would show the grooves too.
+            let near = 1.0 - (plain / (GROOVE_FADE * spot.w)).clamp(0.0, 1.0);
+            last = plain + spot.w * self.groove(piece, from) * near;
             let deep = if away.z < 0.0 { self.hollow } else { 1.0 };
             let squash = Vec3::new(self.narrow, 1.0, deep);
             let (round, pace) = (away * squash, way.truncate() * squash);
-            t = from
-                + (round.dot(pace) + round.length() * way.w) / pace.length_squared().max(1e-12);
+            // Outside of a tight bend a longer step would end up far past the place.
+            let slow = (-round.dot(bend.truncate() * squash)).max(0.0);
+            let pull = round.dot(pace) + round.length() * way.w;
+            t = from + pull / (pace.length_squared() + slow).max(1e-12);
             if t > 1.0 && piece + 2 < self.path.len() {
                 piece += 1;
                 t = (t - 1.0).min(1.0);
@@ -834,7 +1104,7 @@ impl PosedPlate {
                 break;
             }
         }
-        least
+        last
     }
 
     /// Distance to a rod that is `radius` thick, from a point that is `away` from the
@@ -863,25 +1133,37 @@ impl PosedPlate {
             && self.height == other.height
             && self.color == other.color
             && self.shine == other.shine
+            && self.tip_color == other.tip_color
+            && self.fade == other.fade
+            && self.mottle == other.mottle
             && self.radii == other.radii
             && self.narrow == other.narrow
             && self.hollow == other.hollow
+            && self.bulge == other.bulge
+            && self.collar == other.collar
+            && self.ridge == other.ridge
+            && self.rings == other.rings
     }
 
     /// Whether it is cut and curved the same, wherever it is, give or take what a different
     /// pose does to it.
     pub(crate) fn has_shape_of(&self, other: &Self) -> bool {
-        let near = 0.02 * self.radius;
-        let is_near =
-            |(a, b): (&Vec3, &Vec3)| self.on_sheet(*a).distance(other.on_sheet(*b)) < near;
+        let is_near = |(i, (a, b)): (usize, (&Vec3, &Vec3))| {
+            // Fine lines in a solid limb would no longer be on its surface. Only where it leads
+            // out of the body does it change with the pose.
+            let near = if self.is_limb && i > 0 { 0.002 } else { 0.02 };
+            self.on_sheet(*a).distance(other.on_sheet(*b)) < near * self.radius
+        };
         self.is_rod == other.is_rod
             && self.holes == other.holes
             && self.path.len() == other.path.len()
-            && self.path.iter().zip(&other.path).all(is_near)
+            && self.path.iter().zip(&other.path).enumerate().all(is_near)
             && (self.thickness - other.thickness).abs() < 0.1 * self.thickness
             && self.radii == other.radii
             && self.narrow == other.narrow
             && self.hollow == other.hollow
+            && self.ridge == other.ridge
+            && self.rings == other.rings
     }
 
     /// Which way is out of the body in the middle of the plate.
@@ -920,8 +1202,11 @@ impl PosedPlate {
             }
         }
         if self.is_limb {
-            let (_, piece, t) = least;
-            return self.off_limb(q, piece, t);
+            let (straight, piece, t) = least;
+            // The nearest place of a wide one is not always where its distance is least. Far
+            // away the straight pieces tell that well enough.
+            let straight = straight + STRAIGHT * self.thickness;
+            return self.off_limb(q, piece, t).min(straight);
         }
         if self.is_rod {
             return least.0;
@@ -960,16 +1245,40 @@ impl PosedPlate {
 
     /// How far around its [`center`](Self::center) it can move the skin.
     pub fn reach(&self) -> f32 {
-        self.radius + (0.25 * self.softness - self.peel + self.stray()).max(0.0)
+        let lifted = 0.25 * self.softness - self.peel + self.stray();
+        self.radius + lifted.max(self.collar)
     }
 
     /// The skin over it is never further out than this, or further in.
     pub(crate) fn cover(&self) -> f32 {
-        4.0 * self.thickness + self.height + 0.25 * self.softness - self.peel.min(0.0)
+        4.0 * self.thickness + self.height + 0.25 * self.softness - self.peel.min(0.0) + self.bulge
     }
 
     pub fn slope(&self) -> f32 {
-        self.steepness + TATTER * TATTER_SLOPE * self.torn
+        let ring = COLLAR_SLOPE * self.bulge / self.collar.max(1e-9);
+        self.steepness * (1.0 + ring) + TATTER * TATTER_SLOPE * self.torn
+    }
+
+    /// Whether it can change the skin at a point that is `skin` away from it.
+    pub(crate) fn matters(&self, p: Vec3, skin: f32) -> bool {
+        let margin = self.softness + self.stray() - self.peel;
+        self.at_least(p) < (skin + margin).max(self.collar)
+    }
+
+    /// How far around its [`center`](Self::center) skin can lie that it changes.
+    pub(crate) fn touches(&self) -> f32 {
+        self.radius + (self.softness + self.stray() - self.peel).max(self.collar)
+    }
+
+    /// Lets the skin, `skin` away, swell up around the plate that is `hard` away. It is
+    /// highest a little way out and rolls down to the plate, which leaves a seam.
+    pub(crate) fn swollen(&self, skin: f32, hard: f32) -> f32 {
+        if hard >= self.collar {
+            return skin;
+        }
+        let out = (hard / self.collar).max(0.0);
+        let left = 1.0 - out * out;
+        skin - self.bulge * left * left * (0.888 + 1.065 * out)
     }
 
     /// Drapes the skin, `skin` away from `p`, over the plate that is `hard` away.
@@ -979,7 +1288,8 @@ impl PosedPlate {
             held += self.stray() * tatter(self.inside(p) / self.thickness);
         }
         let near = (self.softness - (skin - held).abs()).max(0.0);
-        skin.min(held) - near * near / (4.0 * self.softness)
+        let skin = skin.min(held) - near * near / (4.0 * self.softness);
+        self.swollen(skin, hard)
     }
 
     /// The point of a sheet above or below `p`, in the plate's frame. A rod's points are
@@ -1017,4 +1327,34 @@ impl PosedPlate {
 fn tatter(q: Vec3) -> f32 {
     0.6 * (0.5 * q.x + 1.7 * (0.34 * q.y + 1.1).sin() + 0.2 * q.z).sin()
         + 0.4 * (1.05 * q.y + 1.9 * (0.55 * q.x + 0.25 * q.z).sin()).sin()
+}
+
+/// The light that a color on a screen gives off.
+fn light(shown: Vec3) -> Vec3 {
+    shown.map(|shown| match shown {
+        dark if dark <= 0.04045 => dark / 12.92,
+        light => ((light + 0.055) / 1.055).powf(2.4),
+    })
+}
+
+/// Smooth random numbers from 0 to 1, one for each unit cube and mixed in between.
+fn blotch(p: Vec3) -> f32 {
+    let cell = p.floor();
+    let t = p - cell;
+    let t = t * t * (Vec3::splat(3.0) - 2.0 * t);
+    let cell = cell.as_ivec3();
+    let corner = |x, y, z| speck(cell + IVec3::new(x, y, z));
+    let row = |y, z| corner(0, y, z) + (corner(1, y, z) - corner(0, y, z)) * t.x;
+    let side = |z| row(0, z) + (row(1, z) - row(0, z)) * t.y;
+    side(0) + (side(1) - side(0)) * t.z
+}
+
+/// A random number from 0 to 1 that always is the same for the same cube.
+fn speck(cell: IVec3) -> f32 {
+    let [x, y, z] = cell.to_array().map(|n| n as u32);
+    let mut n =
+        x.wrapping_mul(0x8da6_b343) ^ y.wrapping_mul(0xd816_3841) ^ z.wrapping_mul(0xcb1a_b31f);
+    n = (n ^ (n >> 15)).wrapping_mul(0x2c1b_3c6d);
+    n = (n ^ (n >> 12)).wrapping_mul(0x297a_2d39);
+    ((n ^ (n >> 15)) & 0xffff) as f32 / 65535.0
 }

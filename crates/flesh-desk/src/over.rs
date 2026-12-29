@@ -1,0 +1,423 @@
+//! What lies over the creature: the brush, the ball that turns the view, and the outline of
+//! the whole creature.
+
+use std::{cell::Cell, rc::Rc};
+
+use flesh_viewport::{
+    Tool,
+    ball::{self, BallPart},
+    colors::{ALARM, BONE, DIM, EDGE, OXBLOOD, PANEL},
+    desk::{Action, Desk, Spin},
+    settings::Setting,
+};
+use gpui::{
+    AnyElement, Bounds, Context, CursorStyle, FontWeight, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ObjectFit, Pixels, Point, SharedString, Window, canvas, div, img, prelude::*,
+    px,
+};
+
+use crate::{
+    look::{self, with_tip},
+    paint::{color as tint, paint},
+    rooms::Rooms,
+    window::Shell,
+};
+
+/// The ball while the pointer is on it or holds it.
+#[derive(Default)]
+pub struct Ball {
+    hot: Option<BallPart>,
+    /// Where it was pressed, on what, and whether it has moved from there.
+    held: Option<(Point<Pixels>, BallPart, bool)>,
+}
+
+/// How far a press may slip and still be a click.
+const SLIP: f32 = 3.0;
+
+/// How many sliders the brush has there.
+fn brush_sliders(tool: Tool) -> usize {
+    match tool {
+        Tool::Sculpt | Tool::Mask => 2,
+        Tool::Scar => 1,
+        _ => 0,
+    }
+}
+
+/// How wide the sliders and the switch are.
+pub fn brush_width(desk: &Desk<'_>) -> f32 {
+    let sliders = 132.0 * brush_sliders(desk.tool) as f32;
+    let mirror = if desk.can_mirror { 82.0 } else { 0.0 };
+    match sliders + mirror {
+        0.0 => 0.0,
+        width => width + 8.0,
+    }
+}
+
+/// What the sign for the edit layer in hand says.
+fn sign_text(desk: &Desk<'_>) -> Option<String> {
+    let layer = desk.layer.as_ref()?;
+    let why = desk.why_not_on_layer.clone();
+    Some(why.unwrap_or_else(|| format!("Working on {}", layer.label)))
+}
+
+/// About how wide it is. It covers no more of the creature than it has to.
+pub fn sign_width(desk: &Desk<'_>) -> f32 {
+    sign_text(desk).map_or(0.0, |text| 26.0 + 8.0 * text.chars().count() as f32)
+}
+
+fn from_corner(at: Point<Pixels>, area: Bounds<Pixels>) -> [f32; 2] {
+    let at = at - area.origin;
+    [at.x, at.y].map(f32::from)
+}
+
+impl Shell {
+    pub fn over(&self, rooms: &Rooms, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let desk = self.app.desk();
+        if desk.choices.is_some() {
+            return Vec::new();
+        }
+        let place = |[left, top, width, height]: [f32; 4]| {
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .h(px(height))
+                .occlude()
+        };
+        let brush = rooms.brush().and_then(|room| {
+            let inside = self.brush(&desk, cx)?;
+            Some(place(room).child(inside).into_any_element())
+        });
+        let ball = rooms.ball().map(|room| {
+            place(room)
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(self.ball(&desk, cx))
+                .child(self.under_ball(&desk, cx))
+                .into_any_element()
+        });
+        let outline = rooms.outline().map(|room| {
+            place(room)
+                .child(self.outline(&desk, cx))
+                .into_any_element()
+        });
+        let sign = rooms.sign().and_then(|room| {
+            let inside = self.sign(&desk, cx)?;
+            Some(place(room).child(inside).into_any_element())
+        });
+        let stack = Some(self.stack(rooms, &desk, cx));
+        [brush, sign, ball, outline, stack]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// The size and the strength of what is in hand, and whether it works on both sides.
+    fn brush(&self, desk: &Desk<'_>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let groups = flesh_viewport::plain::groups(desk);
+        let slides = groups
+            .iter()
+            .filter(|_| brush_sliders(desk.tool) > 0)
+            .flat_map(|group| {
+                group.settings.iter().filter_map(move |setting| {
+                    let Setting::Slide(slide) = setting else {
+                        return None;
+                    };
+                    let is_brush = ["Size", "Width", "Strength"].contains(&slide.label.as_str());
+                    (is_brush && group.about == flesh_viewport::settings::About::Tool)
+                        .then_some((group, slide))
+                })
+            });
+        let slides: Vec<_> = slides
+            .map(|(group, slide)| {
+                let id = format!("over {}", slide.label);
+                div().w(px(118.0)).child(self.slide(&id, group, slide, cx))
+            })
+            .collect();
+        let mirror = desk.can_mirror.then(|| {
+            let is_on = desk.is_mirrored;
+            let switch = look::button("mirror", is_on)
+                .child("Mirror")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.act(Action::Mirror(!is_on), window, cx);
+                }));
+            with_tip(
+                switch,
+                "What you do on one side happens on the other too (M)",
+            )
+        });
+        if slides.is_empty() && mirror.is_none() {
+            return None;
+        }
+        let bar = div()
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .h_full()
+            .px(px(10.0))
+            .rounded(px(9.0))
+            .bg(tint(PANEL.faded(0.88)))
+            .children(slides)
+            .children(mirror);
+        Some(bar.into_any_element())
+    }
+
+    /// Which edit layer everything goes on, or why nothing can.
+    fn sign(&self, desk: &Desk<'_>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = sign_text(desk)?;
+        let is_stuck = desk.why_not_on_layer.is_some();
+        let color = if is_stuck { ALARM } else { BONE };
+        let sign = look::button("edit layer in hand", false)
+            .max_w_full()
+            .justify_start()
+            .text_color(tint(color))
+            .child(div().min_w_0().truncate().child(text))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_side();
+                this.point_at("Edit layers: ");
+                cx.notify();
+            }));
+        let more = "The edit layer that everything you do goes on. Click for all of them";
+        Some(with_tip(sign, more).into_any_element())
+    }
+
+    fn ball(&self, desk: &Desk<'_>, cx: &mut Context<Self>) -> AnyElement {
+        let [width, height] = ball::ROOM;
+        let area: Rc<Cell<Bounds<Pixels>>> = Rc::default();
+        let (placed, pressed) = (area.clone(), area.clone());
+        let held = self.ball.held.map(|(_, part, _)| part);
+        let hot = held.or(self.ball.hot);
+        let marks = ball::ball(desk, hot);
+        let cursor = match hot {
+            Some(BallPart::Bar(flesh_viewport::Axis::Around)) => CursorStyle::ResizeLeftRight,
+            Some(BallPart::Bar(_)) => CursorStyle::ResizeUpDown,
+            Some(BallPart::End(_)) if desk.turns.is_none() => CursorStyle::PointingHand,
+            _ if held.is_some() => CursorStyle::ClosedHand,
+            Some(_) => CursorStyle::OpenHand,
+            None => CursorStyle::Arrow,
+        };
+        let letters = ball::letters(&desk.camera).map(|(letter, [x, y])| {
+            div()
+                .absolute()
+                .left(px(x - 10.0))
+                .top(px(y - 10.0))
+                .size(px(20.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::BOLD)
+                .text_color(tint(PANEL))
+                .child(letter)
+        });
+        let words = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .px(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(tint(ball::words_color(desk)))
+                    .text_size(px(12.5))
+                    .whitespace_nowrap()
+                    .child(SharedString::from(ball::words(desk, hot))),
+            );
+        div()
+            .id("ball")
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(height))
+            .cursor(cursor)
+            .child(
+                canvas(
+                    move |bounds, _, _| placed.set(bounds),
+                    move |bounds, _, window, cx| paint(&marks, bounds.origin, window, cx),
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(letters)
+            .child(words)
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let at = from_corner(event.position, area.get());
+                let hot = ball::part_at(&this.app.desk().camera, at);
+                if hot != this.ball.hot {
+                    this.ball.hot = hot;
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|this, is_on, _, cx| {
+                if !is_on {
+                    this.ball.hot = None;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    let at = from_corner(event.position, pressed.get());
+                    let part = ball::part_at(&this.app.desk().camera, at);
+                    this.ball.held = part.map(|part| (event.position, part, false));
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// Goes on turning the view with the ball. Returns whether it is held at all.
+    pub fn pull_ball(
+        &mut self,
+        to: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((from, part, has_moved)) = self.ball.held else {
+            return false;
+        };
+        let by = [to.x - from.x, to.y - from.y].map(f32::from);
+        if !has_moved && by[0].hypot(by[1]) < SLIP {
+            return true;
+        }
+        let start = (!has_moved).then(|| Spin::Start(part.axis(), ball::PACE));
+        self.ball.held = Some((from, part, true));
+        let spins = start.into_iter().chain([Spin::By(by)]);
+        self.act_all(spins.map(Action::Spin).collect(), window, cx);
+        true
+    }
+
+    pub fn drop_ball(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((_, part, has_moved)) = self.ball.held.take() else {
+            return false;
+        };
+        match (part, has_moved) {
+            (_, true) => self.act(Action::Spin(Spin::End), window, cx),
+            (BallPart::End(face), false) => self.act(Action::Face(face), window, cx),
+            _ => cx.notify(),
+        }
+        true
+    }
+
+    fn under_ball(&self, desk: &Desk<'_>, cx: &mut Context<Self>) -> AnyElement {
+        let back = match desk.can_look_back {
+            true => look::button("back", false).on_click(
+                cx.listener(|this, _, window, cx| this.act(Action::LookBack, window, cx)),
+            ),
+            false => look::dead_button("back", ""),
+        };
+        let shows = desk.shows_ground;
+        let ground =
+            look::button("ground", shows).on_click(cx.listener(move |this, _, window, cx| {
+                this.act(Action::ShowGround(!shows), window, cx);
+            }));
+        let small = |button: gpui::Stateful<gpui::Div>, name: &'static str, tip: &'static str| {
+            with_tip(button, tip)
+                .flex_1()
+                .h(px(26.0))
+                .px(px(4.0))
+                .text_size(px(12.5))
+                .child(name)
+        };
+        div()
+            .flex()
+            .gap(px(4.0))
+            .child(small(back, "Back", "The view before this one (comma)"))
+            .child(small(
+                ground,
+                "Ground",
+                "A grid under the creature that shows level (G)",
+            ))
+            .into_any_element()
+    }
+
+    /// Always the whole creature, with a frame around what the view shows of it.
+    fn outline(&self, desk: &Desk<'_>, cx: &mut Context<Self>) -> AnyElement {
+        const SIDE: f32 = Rooms::OUTLINE;
+        let area: Rc<Cell<Bounds<Pixels>>> = Rc::default();
+        let placed = area.clone();
+        let [_, _, width, height] = self.rooms_now().view();
+        let frame = desk.is_close.then(|| {
+            let [x, y] = desk.whole.locate(desk.camera.target);
+            let tall = SIDE * desk.camera.distance / desk.whole.distance;
+            let wide = tall * width / height;
+            // It stays in the picture, however far away the view is.
+            let [left, right] = [x * SIDE - 0.5 * wide, x * SIDE + 0.5 * wide]
+                .map(|x| (x + 0.5 * SIDE).clamp(1.0, SIDE - 1.0));
+            let [top, bottom] = [-y * SIDE - 0.5 * tall, -y * SIDE + 0.5 * tall]
+                .map(|y| (y + 0.5 * SIDE).clamp(1.0, SIDE - 1.0));
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px((right - left).max(6.0)))
+                .h(px((bottom - top).max(6.0)))
+                .border_2()
+                .border_color(tint(OXBLOOD))
+        });
+        let image = self.outline_image().map(|image| {
+            img(image)
+                .absolute()
+                .size_full()
+                .object_fit(ObjectFit::Fill)
+        });
+        let picture = div()
+            .id("outline")
+            .relative()
+            .flex_none()
+            .size(px(SIDE))
+            .rounded(px(9.0))
+            .overflow_hidden()
+            .bg(tint(PANEL.faded(0.88)))
+            .border_1()
+            .border_color(tint(EDGE))
+            .cursor_pointer()
+            .child(
+                canvas(move |bounds, _, _| placed.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .children(image)
+            .children(frame)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    let [x, y] = from_corner(event.position, area.get());
+                    let at = [x / SIDE - 0.5, 0.5 - y / SIDE];
+                    this.act(Action::GoTo(at), window, cx);
+                }),
+            );
+        let (words, can) = match (desk.is_close, desk.can_step_in) {
+            (true, _) => ("Space steps back", true),
+            (false, true) => ("Space goes back in", true),
+            (false, false) => ("Whole creature", false),
+        };
+        let step = div()
+            .id("step")
+            .h(px(20.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.5))
+            .rounded(px(6.0))
+            .bg(tint(PANEL.faded(0.88)))
+            .text_color(tint(if can { BONE } else { DIM }))
+            .child(words)
+            .when(can, |step| {
+                step.cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| this.act(Action::Step, window, cx)))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(with_tip(picture, "Click a spot to go there"))
+            .child(step)
+            .into_any_element()
+    }
+}

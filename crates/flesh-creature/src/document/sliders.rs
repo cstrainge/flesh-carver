@@ -6,13 +6,16 @@
 
 use std::collections::HashMap;
 
+use flesh_kernel::{Armature, Scar};
 use flesh_syntax::ast::Expr;
-use flesh_syntax::{Edit, Tree, parse};
+use flesh_syntax::{Edit, Tree, Unit, parse};
 
 use super::{Document, own_block, word};
 use crate::body::{is_fat, properties};
 use crate::library::creatures;
-use crate::reshape::{Changes, Mismatch, count_points, difference, rewritten, short, written};
+use crate::reshape::{
+    Changes, Difference, Mismatch, count_points, difference, rewritten, short, written,
+};
 use crate::value::Value;
 use crate::{Creature, Library};
 
@@ -218,6 +221,21 @@ impl Document {
         unsettle(&self.library, &self.name, &self.settled).unwrap_or_else(|| self.tree().clone())
     }
 
+    /// The creature with all sliders that reshape it at 0, which all of its variants come
+    /// from. `None` if it has no sliders at all.
+    pub fn original(&self) -> Option<Armature> {
+        if self.slider_settings().is_empty() {
+            return None;
+        }
+        let mut library = self.library.clone();
+        library.files[0].1 = self.file();
+        let mut creature = library.creature(&self.name).ok()?;
+        for slider in &mut creature.reshapers {
+            slider.set = Some(0.0);
+        }
+        creature.build().armature
+    }
+
     /// The same for an earlier version of what is on the table.
     pub(super) fn file_of(&mut self, tree: &Tree, settled: &Settled) -> Tree {
         let now = self.set_tree(tree.clone());
@@ -274,7 +292,7 @@ impl Document {
         let own = |slider: flesh_syntax::ast::Slider<'_>| {
             let mut lines = slider.lines();
             slider.name() == Some(name)
-                && lines.any(|line| matches!(target(line), Some(Expr::Field { .. })))
+                && lines.any(|line| !matches!(target(line), Some(Expr::Name("value"))))
         };
         view.is_some_and(|view| view.sliders().any(own))
     }
@@ -349,7 +367,7 @@ impl Document {
         Some(without.text())
     }
 
-    fn without_slider(&self, slider: &str) -> Option<Tree> {
+    pub(super) fn without_slider(&self, slider: &str) -> Option<Tree> {
         let view = creatures(self.tree()).find(|c| c.name() == Some(&self.name))?;
         let own = view.sliders().filter(|own| own.name() == Some(slider));
         let edits = own.map(|own| Edit::remove(own.node())).collect();
@@ -359,13 +377,21 @@ impl Document {
     /// Makes a slider of all that has changed since [`start_shaping`](Self::start_shaping),
     /// and leaves it all the way up. That is one step to undo. The group is the title that
     /// it goes under, or nothing.
-    pub fn finish_shaping(&mut self, label: &str, group: &str) -> Result<Shaped, Mismatch> {
+    ///
+    /// `is_sculpted` tells that strokes will go with it, and then the shape of the parts can be
+    /// as it was. See [`Scar::on_slider`].
+    pub fn finish_shaping(
+        &mut self,
+        label: &str,
+        group: &str,
+        is_sculpted: bool,
+    ) -> Result<Shaped, Mismatch> {
         self.cancel();
         let Some(shaping) = self.shaping.take() else {
             return Err(Mismatch::Same);
         };
         let table = (self.tree().clone(), self.settled.clone());
-        let shaped = self.try_shaping(&shaping, [label, group]);
+        let shaped = self.try_shaping(&shaping, [label, group], is_sculpted);
         match shaped {
             Ok((file, shaped)) => {
                 self.undo.truncate(shaping.edits);
@@ -386,6 +412,7 @@ impl Document {
         &mut self,
         shaping: &Shaping,
         [label, group]: [&str; 2],
+        is_sculpted: bool,
     ) -> Result<(Tree, Shaped), Mismatch> {
         let mut library = Library::default();
         library.files.clone_from(&self.library.files);
@@ -395,7 +422,10 @@ impl Document {
         self.set_tree(file);
         let to = self.creature();
         let values = from.slider_values(&mut Vec::new());
-        let done = difference(&from.worked_out(&values), &to.worked_out(&values))?;
+        let done = match difference(&from.worked_out(&values), &to.worked_out(&values)) {
+            Err(Mismatch::Same) if is_sculpted => Difference::default(),
+            done => done?,
+        };
 
         self.set_tree(parse(&shaping.before).tree);
         let label = quotable(label);
@@ -438,7 +468,7 @@ impl Document {
         Ok((tree, Shaped { name, left_out }))
     }
 
-    fn free_slider_name(&self, label: &str) -> String {
+    pub(super) fn free_slider_name(&self, label: &str) -> String {
         let stem = word(&label.to_lowercase());
         let creature = self.creature();
         let is_taken = |name: &str| {
@@ -504,8 +534,57 @@ impl Document {
         })
     }
 
+    /// How many times larger the real creature is than its numbers.
+    pub fn scale(&self) -> f64 {
+        self.creature().scale()
+    }
+
+    /// Returns whether it could be changed.
+    pub fn set_scale(&mut self, scale: f64) -> bool {
+        if !(scale.is_finite() && scale > 0.0) {
+            return false;
+        }
+        // Exact enough that a size that was typed comes back the same.
+        let digits = (6 - scale.log10().floor() as i32).clamp(0, 12) as usize;
+        let text = format!("{scale:.digits$}");
+        let text = match text.contains('.') {
+            true => text.trim_end_matches('0').trim_end_matches('.'),
+            false => &text,
+        };
+        self.set_size("scale", Some(text.to_owned()))
+    }
+
+    /// What the artist picked to see its size in.
+    pub fn unit(&self) -> Option<Unit> {
+        self.creature().unit()
+    }
+
+    /// `None` picks the one that fits best. Returns whether it could be changed.
+    pub fn set_unit(&mut self, unit: Option<Unit>) -> bool {
+        self.set_size("unit", unit.map(|unit| format!("\"{}\"", unit.name())))
+    }
+
+    fn set_size(&mut self, property: &str, value: Option<String>) -> bool {
+        self.edit_file(|document| {
+            let tree = document.tree();
+            let view = creatures(tree).find(|c| c.name() == Some(&document.name))?;
+            let mut lines = view.size();
+            let line = lines
+                .find(|line| matches!(target(*line), Some(Expr::Name(name)) if name == property));
+            let edit = match (line, value) {
+                (Some(line), Some(value)) => {
+                    Edit::set_property(line.node().parent()?, property, value)?
+                }
+                (Some(line), None) => Edit::remove(line.node()),
+                (None, Some(value)) => Edit::add_size(view, &format!("{property} = {value}"))?,
+                (None, None) => return Some(tree.clone()),
+            };
+            tree.apply(vec![edit]).ok()
+        })
+    }
+
     /// Changes the file, instead of what is on the table.
-    fn edit_file(&mut self, edit: impl FnOnce(&Self) -> Option<Tree>) -> bool {
+    pub(super) fn edit_file(&mut self, edit: impl FnOnce(&Self) -> Option<Tree>) -> bool {
         self.cancel();
         let drag = self.start("");
         let file = self.file();
@@ -520,6 +599,34 @@ impl Document {
         }
         self.drag = Some(drag);
         is_done
+    }
+
+    /// Lets each stroke that belongs to a slider show as much as that slider says. Those of a
+    /// slider that is not there, such as the one that is being changed, show in full. Only
+    /// strokes that `which` picks change.
+    pub fn dose_strokes(&mut self, strokes: &mut [Vec<Scar>], which: impl Fn(&Scar) -> bool) {
+        self.sculpted.clear();
+        let mut scars = strokes.iter_mut().flatten();
+        let mut scars = scars
+            .by_ref()
+            .filter(|scar| scar.slider().is_some())
+            .peekable();
+        if scars.peek().is_none() {
+            return;
+        }
+        let settings = self.slider_settings();
+        for scar in scars {
+            let Some(name) = scar.slider().cloned() else {
+                continue;
+            };
+            let setting = settings.iter().find(|slider| *slider.name == *name);
+            if which(scar) {
+                scar.set_dose(setting.map_or(1.0, |slider| slider.shows() as f32));
+            }
+            if !self.sculpted.contains(&*name) {
+                self.sculpted.insert(name.to_string());
+            }
+        }
     }
 
     /// Takes out what sliders do to parts that are gone, so that it does not turn up on a new
@@ -537,7 +644,10 @@ impl Document {
                 _ => None,
             });
             let does: Vec<_> = does.collect();
-            if !does.is_empty() && does.iter().all(|(_, is_there)| !is_there) {
+            let is_sculpted = slider
+                .name()
+                .is_some_and(|name| self.sculpted.contains(name));
+            if !does.is_empty() && !is_sculpted && does.iter().all(|(_, is_there)| !is_there) {
                 edits.push(Edit::remove(slider.node()));
             } else {
                 let gone = does.iter().filter(|(_, is_there)| !is_there);
@@ -552,13 +662,18 @@ impl Document {
     }
 }
 
+/// The creature of this name, if the files make sense.
+pub(super) fn creature_in<'a>(library: &'a Library, name: &str) -> Option<Creature<'a>> {
+    library.creature(name).ok()
+}
+
 /// Text that can stand between quotes in a file.
-fn quotable(text: &str) -> String {
+pub(super) fn quotable(text: &str) -> String {
     let text = text.replace(|c: char| c == '"' || c.is_control(), " ");
     text.trim().chars().take(40).collect()
 }
 
-fn target(line: flesh_syntax::ast::Assignment<'_>) -> Option<Expr<'_>> {
+pub(super) fn target(line: flesh_syntax::ast::Assignment<'_>) -> Option<Expr<'_>> {
     line.target()?.expr()
 }
 
@@ -604,7 +719,7 @@ pub(super) fn mirrored_value(
     let flips: [bool; 3] = match property {
         "turn" => [false, true, true],
         "start" | "outline" | "front" | "lift" | "toward" | "hook" | "up" | "from_offset"
-        | "to_offset" => [true, false, false],
+        | "to_offset" | "from_offsets" | "to_offsets" | "edge" => [true, false, false],
         _ => return Some(value.text()),
     };
     let flipped = |tuple: flesh_syntax::Node<'_>| {

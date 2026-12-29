@@ -105,6 +105,8 @@ pub struct Mouth {
     pub full: f32,
     /// The color of the gums and of all that is behind them, as light.
     pub color: Vec3,
+    /// The color of the teeth at their tips, as light. Toward the gums they are darker.
+    pub ivory: Vec3,
 }
 
 impl Default for Mouth {
@@ -128,6 +130,7 @@ impl Default for Mouth {
             tongue: 0.0,
             full: 1.0,
             color: Self::GUM,
+            ivory: Self::IVORY,
         }
     }
 }
@@ -135,6 +138,8 @@ impl Default for Mouth {
 impl Mouth {
     /// The color inside of a mouth that does not say so.
     pub const GUM: Vec3 = Vec3::new(0.115, 0.010, 0.017);
+    /// The color of teeth that do not say so.
+    pub const IVORY: Vec3 = Vec3::new(0.27, 0.21, 0.135);
     /// The furthest that a jaw opens.
     pub const WIDEST: f32 = 1.1;
     /// With its corners this far ahead there is no mouth left.
@@ -169,6 +174,7 @@ impl Mouth {
             tongue: self.tongue.clamp(0.0, 1.0),
             full: self.full.clamp(0.0, 2.0),
             color: self.color.clamp(Vec3::ZERO, Vec3::ONE),
+            ivory: self.ivory.clamp(Vec3::ZERO, Vec3::ONE),
         }
     }
 
@@ -373,6 +379,31 @@ impl Mouth {
         self
     }
 
+    /// Whether a point is nearer to the lower lip, where the skin of both lips comes from two
+    /// places.
+    pub(crate) fn is_nearer_to_lower(&self, lips: [Vec3; 2]) -> bool {
+        let upper = self.on_line(lips[0]);
+        let lower = Vec2::from_angle(self.open).rotate(self.on_line(lips[1]));
+        self.bend(lower.x) - lower.y > upper.y - self.bend(upper.x)
+    }
+
+    /// How freely one lip moves without the other, from 0 at the corner to 1.
+    pub(crate) fn parted(&self, q: Vec3) -> f32 {
+        let upper = self.on_line(q);
+        let lower = Vec2::from_angle(self.open).rotate(upper);
+        let ahead = (upper.x.max(lower.x) + self.hinge.x - self.corner) / (1.0 - self.corner);
+        let t = (ahead / PARTED).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Whether a place on a head whose jaw is this far open is on the lower jaw, and whether
+    /// it is on a lip there. Close to the corner both lips move together.
+    pub(crate) fn lip_at(&self, q: Vec3, open: f32) -> (bool, bool) {
+        let resting = Self { open, ..*self };
+        let is_lower = resting.is_nearer_to_lower([q; 2]);
+        (is_lower, resting.parted(q) > 0.5)
+    }
+
     /// How far the lips bend off the straight line.
     fn bend(&self, along: f32) -> f32 {
         let corner = self.corner - self.hinge.x;
@@ -382,8 +413,13 @@ impl Mouth {
 
     /// Distance to the hollow of the mouth, where the skin of the head is `skin` away.
     pub(crate) fn hollow(&self, q: Vec3, skin: f32) -> f32 {
-        let upper = self.on_line(q);
-        let lower = Vec2::from_angle(self.open).rotate(upper);
+        self.hollow_between([q; 2], skin)
+    }
+
+    /// The same where the skin of the upper and of the lower lip come from two places.
+    pub(crate) fn hollow_between(&self, lips: [Vec3; 2], skin: f32) -> f32 {
+        let upper = self.on_line(lips[0]);
+        let lower = Vec2::from_angle(self.open).rotate(self.on_line(lips[1]));
         let above = upper.y - self.bend(upper.x);
         let below = self.bend(lower.x) - lower.y;
         let deep = (-skin - THICK).max(0.0);
@@ -599,6 +635,8 @@ impl Tooth {
     }
 }
 
+/// How far from the corner lips can move without each other, relative to how long they are.
+pub(crate) const PARTED: f32 = 0.4;
 const DRAPE_STEPS: usize = 16;
 
 /// How far below the line of a shut mouth the skin of a cheek is that is this far below it in

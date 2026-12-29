@@ -1,44 +1,82 @@
-//! Sphere-traced viewport for FleshCarver.
+//! FleshCarver without its window.
 //!
-//! The binary opens a window. The pieces live here so tests can run the same
-//! shader without one.
+//! [`App`](app::App) does what the artist asks for, [`desk`] says what there is to show, and
+//! [`Renderer`] draws the creature. The crate `flesh-carver` puts a window around them.
 
+mod anatomy;
+pub mod app;
+pub mod ball;
 mod bench;
 mod camera;
 mod change;
 mod clay;
+pub mod colors;
+mod coming;
+pub mod commands;
+mod deed;
 mod demo;
+pub mod desk;
+mod drift;
+pub mod export;
+pub mod expressions;
+pub use flesh_mesh::{Print, Size};
 mod fat;
 mod ground;
 mod hair;
+pub mod hand;
+mod hide;
 mod larder;
+pub mod launch;
+mod light;
 mod look;
 mod map;
+pub mod marks;
 mod muscles;
+mod one_side;
+mod overlay;
 mod pace;
+pub mod plain;
+pub mod prefabs;
+mod prefs;
+pub mod recovery;
 mod renderer;
+pub mod settings;
 mod shape;
+pub mod shelf;
+mod size;
+mod sliders;
+mod small;
 mod snapshot;
+mod strips;
 mod studio;
 mod tools;
+pub mod trip;
+pub mod watch;
 
+pub use anatomy::Anatomy;
 pub use bench::{Report, bench};
 pub use camera::OrbitCamera;
 pub use change::Change;
 pub use clay::ClayBuffer;
-pub use demo::clawed_arm;
+pub use coming::Coming;
+pub use deed::Deed;
+pub use demo::{clawed_arm, many_knees};
+pub use drift::drift_texture;
 pub use ground::Ground;
 pub use hair::Lock;
+pub use light::Light;
 pub use look::{Axis, Face, Glide, Looks, Turn, bearing};
 pub use map::SpaceMap;
 pub use pace::Pace;
 pub use renderer::{
-    FIELD_SHADER, Frame, Gpu, MASK_COLORS, PlateBuffers, Renderer, ScarBuffers, Segment,
-    head_buffer, web_buffer,
+    FIELD_SHADER, Frame, Gpu, LOST, MASK_COLORS, PlateBuffers, Renderer, ScarBuffers, Segment,
+    head_buffer, hide_buffer, web_buffer,
 };
-pub use snapshot::{SNAPSHOT, pixels, snapshot};
+pub use small::Small;
+pub use snapshot::{SNAPSHOT, pixels, save_image, snapshot};
 pub use studio::{
-    Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HungBeat, HungString, Kind, Knot, MaskBrush,
-    MuscleKind, OwnSlider, Part, Pull, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
+    BoneDial, Brushes, CornerDot, Feature, Gizmo, Grip, HairWay, Handle, HideLook, HideZone,
+    HungBeat, HungString, Kind, Knot, KnotKind, MaskBrush, MuscleHold, MuscleKind, OwnSlider, Part,
+    Pull, Pulled, Room, Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
-pub use tools::{Card, Dial, Icon, Markers, Tool};
+pub use tools::{Card, Dial, Icon, Markers, Tab, Tool};

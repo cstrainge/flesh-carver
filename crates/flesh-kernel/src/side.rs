@@ -10,8 +10,8 @@ use std::sync::Arc;
 use glam::{Quat, Vec3};
 
 use crate::{
-    Armature, Hook, JointId, Lesson, Plate, Root, Scar, Strap, Tie, Web, scar::Anchor,
-    scar::bind_to_plate,
+    Armature, Bend, JointId, Lesson, Plate, Root, Scar, Strap, Tie, Web, bones::limb_of,
+    scar::Anchor, scar::bind_to_plate,
 };
 
 /// How far off the middle a joint or a plate can be and still count as there, relative
@@ -105,6 +105,13 @@ impl Armature {
     /// The name of the joint, plate, strap or beat on the other side that belongs with this
     /// one. That is the thing itself if it is in the middle. `None` if there is none.
     pub fn twin(&self, name: &str) -> Option<Arc<str>> {
+        if let Some((limb, number)) = name.split_once('/') {
+            // A segment of a limb.
+            let twin = self.twin(self.name(self.first_of(limb)?))?;
+            let twin = limb_of(&twin);
+            let is_there = !self.segments(twin).is_empty();
+            return is_there.then(|| format!("{twin}/{number}").into());
+        }
         let plate = |name: &str| self.plates().iter().find(|plate| *plate.name == *name);
         if let Some(twin) = twin_name(name) {
             let is_there = self.find(&twin).is_some()
@@ -235,8 +242,18 @@ impl Strap {
         (!is_along && !is_across).then(|| Self {
             ends,
             group: group.map(twin_of),
+            bends: self.mirrored_bends(),
             ..self.clone()
         })
+    }
+
+    /// Its bends, as seen in the mirror.
+    pub fn mirrored_bends(&self) -> Vec<Bend> {
+        let mirrored = self.bends.iter().map(|bend| Bend {
+            aside: -bend.aside,
+            ..*bend
+        });
+        mirrored.collect()
     }
 
     /// The side of the body that most of it is on, by its bones or, in the middle, by
@@ -261,16 +278,24 @@ impl Web {
     /// The same skin on the other side of `body`. `None` if that is this one, or if a bone
     /// that it hangs on has no twin. Name it before use.
     pub fn twin(&self, body: &Armature) -> Option<Self> {
-        let spot = |spot: &Hook| {
-            Some(Hook {
-                home: body.twin(&spot.home)?,
-                along: spot.along,
-            })
+        let side = |side: &Vec<Root>| {
+            let side = side.iter().map(|spot| spot.twin(body));
+            side.collect::<Option<Vec<_>>>()
         };
-        let side = |[from, to]: &[Hook; 2]| Some([spot(from)?, spot(to)?]);
         let [a, b] = &self.sides;
         let sides = [side(a)?, side(b)?];
-        let is_same = sides == self.sides || [&sides[1], &sides[0]] == [a, b];
+        // A hand never draws it exactly in the middle.
+        let is_near = |a: &[Root], b: &[Root]| {
+            let mut spots = a.iter().zip(b);
+            a.len() == b.len()
+                && spots.all(|(a, b)| {
+                    a.home == b.home
+                        && a.along == b.along
+                        && a.offset.distance(b.offset) <= self.thickness
+                })
+        };
+        let is_same = (is_near(&sides[0], a) && is_near(&sides[1], b))
+            || (is_near(&sides[1], a) && is_near(&sides[0], b));
         (!is_same).then(|| Self {
             sides,
             ..self.clone()
@@ -292,12 +317,20 @@ impl Scar {
             let flesh = body.compile().ok()?;
             let plate = flesh.plate(name)?;
             let points = self.points().iter().flatten().map(|anchor| {
-                let there = plate.outside(anchor.coords.direction * anchor.coords.height);
+                let there = plate.outside(plate.held(anchor.coords));
                 vec![bind_to_plate(plate, mirrored(there))]
             });
-            return Some(self.with_points(points.collect()));
+            let twin = self.with_points(points.collect());
+            let hair = self.mirrored_hair(Some([plate.turn; 2]));
+            return Some(hair.map_or(twin.clone(), |hair| twin.with_hair(hair)));
         }
-        let points = self.points().iter().filter_map(|anchors| {
+        let on_plates = self.hair().and(holder).and_then(|anchor| {
+            // Both have to be known, and only a creature at rest is even.
+            let flesh = body.compile().ok()?;
+            let from = flesh.plate(&anchor.bone)?.turn;
+            Some([from, flesh.plate(&body.twin(&anchor.bone)?)?.turn])
+        });
+        let points = self.points().iter().map(|anchors| {
             let twins = anchors.iter().filter_map(|anchor| {
                 let mut twin = Anchor {
                     bone: body.twin(&anchor.bone)?,
@@ -310,7 +343,10 @@ impl Scar {
             let weight: f32 = twins.iter().map(|anchor| anchor.weight).sum();
             (weight > 0.5).then_some(twins)
         });
-        let twin = self.with_points(points.collect());
+        let mut twin = self.with_each_point(points);
+        if let Some(hair) = self.mirrored_hair(on_plates) {
+            twin = twin.with_hair(hair);
+        }
         twin.is_visible().then_some(twin)
     }
 }

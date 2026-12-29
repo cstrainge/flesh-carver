@@ -5,43 +5,166 @@ use std::{
     ffi::OsStr,
     fs::{self, File},
     io::{self, BufWriter},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Mutex, mpsc},
+    thread,
 };
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Armature, Field, Mask, Scar};
-use flesh_mesh::{Model, Texture, bake, write_fbx, write_obj};
-use rayon::prelude::*;
+use flesh_kernel::{Armature, Cuts, Field, Mask, Scar};
+use flesh_mesh::{
+    Coats, Inside, Layer, Model, Print, Size, Solid, Texture, bake, write_fbx, write_obj,
+};
+use serde::{Deserialize, Serialize};
 
-/// How many pixels the textures of the skin have along each side.
-const SIDE: usize = 2048;
+/// How many textures are written at the same time.
+const PACKERS: usize = 3;
+
+/// How many pixels most textures have along each side.
+pub const NORMAL: usize = 4096;
+/// The same for a creature that fills the screen.
+pub const HERO: usize = 8192;
+/// Sizes for crowds and small devices.
+pub const SMALLER: [usize; 2] = [2048, 1024];
+
+/// What to say to that.
+pub const TEXTURES: &str = "With its bones, every level of detail and its textures. Larger ones show \
+                            finer sculpting up close, and take longer to make.";
+
+/// What the artist picks before an export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Parcel {
+    pub in_layers: bool,
+    /// How many pixels the textures have along each side.
+    pub side: usize,
+}
+
+/// What to write, and how fine.
+#[derive(Clone, Copy, Debug, Hash)]
+pub struct Settings {
+    /// A file for each layer, named after the one that was asked for.
+    pub in_layers: bool,
+    /// Which level of detail an `.obj` has, from 0, the finest, to 2. An `.fbx` has them all.
+    pub version: usize,
+    /// How many times larger the real creature is, and the unit of the file.
+    pub size: Size,
+    /// How many pixels the textures have along each side.
+    pub side: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            in_layers: false,
+            version: 0,
+            size: Size::default(),
+            side: NORMAL,
+        }
+    }
+}
+
+/// What came of an export.
+#[derive(Clone, Debug)]
+pub struct Exported {
+    /// What to tell the artist.
+    pub told: String,
+    pub files: Vec<PathBuf>,
+    pub skeleton: Skeleton,
+}
+
+/// What an animation has to fit. Creatures can share their animations if this is the same.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Skeleton {
+    /// Parents come before their children.
+    pub bones: Vec<Bone>,
+    /// The names of the shapes that go with bends.
+    pub shapes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bone {
+    pub name: String,
+    pub parent: Option<usize>,
+    /// How it is turned at rest, relative to its parent: a quaternion, w last.
+    pub turn: [f32; 4],
+}
+
+impl Skeleton {
+    fn of(model: &Model) -> Self {
+        let bones = model.joints.iter().map(|joint| {
+            let parent = joint.parent.map(|parent| model.joints[parent].turn);
+            let turn = parent.map_or(joint.turn, |parent| parent.inverse() * joint.turn);
+            Bone {
+                name: joint.name.clone(),
+                parent: joint.parent,
+                turn: turn.to_array(),
+            }
+        });
+        Self {
+            bones: bones.collect(),
+            shapes: model.bends.iter().map(|bend| bend.name.clone()).collect(),
+        }
+    }
+}
 
 /// Writes a creature for Blender, a game engine or a cloth tool. The ending of the file
-/// picks the format. An `.fbx` gets a folder with textures next to it. In layers, every
-/// layer gets a file, named after this one. Returns what to tell the artist.
+/// picks the format. `original` is what it is a [variant](crate::Studio::original) of. An
+/// `.fbx` gets a folder with textures next to it. A new one in the same place replaces it.
+#[expect(clippy::too_many_arguments)]
 pub fn export(
     name: &str,
     armature: &Armature,
+    original: Option<&Armature>,
     flesh: &Field,
     scars: &[Vec<Scar>],
     masks: &[MaskLabel],
     path: &Path,
-    in_layers: bool,
-) -> Result<String, Box<dyn Error>> {
-    let masks = masks.iter().filter(|mask| mask.exports);
-    let masks: Vec<_> = masks
-        .map(|label| {
-            let mut mask = Mask::new(label.name.clone(), flesh);
-            mask.follow(flesh, scars);
-            mask
-        })
-        .collect();
-    if !in_layers {
-        return write(&Model::new(name, armature, flesh)?, scars, &masks, path);
+    settings: &Settings,
+) -> Result<Exported, Box<dyn Error>> {
+    let painted = |label: &MaskLabel| {
+        let mut mask = Mask::new(label.name.clone(), flesh);
+        mask.follow(flesh, scars);
+        mask
+    };
+    let looks = masks
+        .iter()
+        .filter(|label| !label.is_hidden && label.strength > 0 && label.inside.is_none())
+        .filter_map(|label| Some((label, label.finish?)));
+    let coats = Coats {
+        painted: looks
+            .map(|(label, finish)| Layer {
+                paint: painted(label),
+                wiped: Mask::of_wiped(flesh, &label.name, scars),
+                finish,
+                strength: f32::from(label.strength) / 100.0,
+            })
+            .collect(),
+        sculpted: Mask::of_scars(flesh, scars),
+        inside: Inside {
+            layers: masks
+                .iter()
+                .rev()
+                .filter(|label| !label.is_hidden)
+                .filter_map(|label| Some((label.inside?, label.finish?)))
+                .collect(),
+            cuts: Cuts::new(flesh, scars),
+        },
+    };
+    let masks = masks
+        .iter()
+        .filter(|mask| mask.exports && mask.inside.is_none());
+    let masks: Vec<_> = masks.map(painted).collect();
+    if !settings.in_layers {
+        let mut model = Model::variant(name, armature, original, flesh)?;
+        model.size = settings.size;
+        return write(&model, scars, &masks, &coats, path, settings);
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ending = path.extension().unwrap_or_default().to_string_lossy();
-    let layers = Model::layers(name, armature, flesh)?;
+    let mut layers = Model::layers(name, armature, original, flesh)?;
+    for (_, model) in &mut layers {
+        model.size = settings.size;
+    }
     if layers.len() < 2 {
         return Err("it has nothing hard in it that could be a layer of its own".into());
     }
@@ -49,38 +172,94 @@ pub fn export(
         // A creature may come from someone else, and must not pick the folder.
         let layer = layer.replace(|c: char| !c.is_alphanumeric() && c != '-', "_");
         let file = format!("{stem}_{layer}.{ending}");
-        write(model, scars, &masks, &path.with_file_name(file))
+        let path = path.with_file_name(file);
+        write(model, scars, &masks, &coats, &path, settings)
     });
-    Ok(told.collect::<Result<Vec<_>, _>>()?.join(" "))
+    let mut all = told.collect::<Result<Vec<_>, _>>()?.into_iter();
+    let mut first = all.next().expect("there are at least two");
+    for layer in all {
+        first.told += &format!(" {}", layer.told);
+        first.files.extend(layer.files);
+    }
+    Ok(first)
+}
+
+/// Writes a creature as one solid for a resin printer. `flesh` is how it
+/// [stands](crate::Studio::standing_flesh). Returns what to tell the artist.
+pub fn print(flesh: &Field, print: &Print, path: &Path) -> Result<String, Box<dyn Error>> {
+    let solid = Solid::new(flesh, print)?;
+    solid.write_stl(BufWriter::new(File::create(path)?))?;
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut told = format!(
+        "Exported {file}, {:.0} mm at its longest, with {:.0} ml of resin",
+        print.size,
+        solid.volume.max(1.0)
+    );
+    if solid.drains > 0 {
+        told += &format!(" and {} drain holes", solid.drains);
+    }
+    for notice in &solid.notices {
+        told += &format!(". {notice}");
+    }
+    Ok(told + ".")
 }
 
 fn write(
     model: &Model,
     scars: &[Vec<Scar>],
     masks: &[Mask],
+    coats: &Coats,
     path: &Path,
-) -> Result<String, Box<dyn Error>> {
+    settings: &Settings,
+) -> Result<Exported, Box<dyn Error>> {
     let ending = path
         .extension()
         .and_then(OsStr::to_str)
         .map(str::to_lowercase);
+    let version = match ending.as_deref() {
+        Some("obj") => settings.version,
+        _ => 0,
+    };
     let file = path.file_name().unwrap_or_default().to_string_lossy();
-    let mut told = format!("Exported {file} with {} quads", model.sizes()[0]);
+    let mut told = format!("Exported {file} with {} quads", model.sizes()[version]);
+    let mut files = vec![path.to_owned()];
     match ending.as_deref() {
         Some("obj") => {
-            write_obj(model, 0, BufWriter::new(File::create(path)?))?;
+            whole(path, |to| write_obj(&model.joined(), version, to))?;
             told += ".";
         }
         Some("fbx") => {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             let folder = format!("{stem}_textures");
-            let textures = bake(model, scars.iter().flatten(), masks, SIDE);
             let there = path.with_file_name(&folder);
             fs::create_dir_all(&there)?;
-            let saved = textures.par_iter().map(|texture| save(texture, &there));
-            saved.collect::<io::Result<()>>()?;
-            let to = BufWriter::new(File::create(path)?);
-            write_fbx(model, Some(&folder), to)?;
+            // Large ones take a while to pack. Not many may wait for that at once, because
+            // they take a lot of memory.
+            let (ready, next) = mpsc::sync_channel::<Texture>(0);
+            let next = Mutex::new(next);
+            let pack = || -> io::Result<()> {
+                loop {
+                    let texture = next.lock().expect("nobody panics").recv();
+                    let Ok(texture) = texture else {
+                        return Ok(());
+                    };
+                    save(&texture, &there)?;
+                }
+            };
+            thread::scope(|scope| {
+                let packers = [(); PACKERS].map(|()| scope.spawn(pack));
+                let scars = scars.iter().flatten();
+                let baked = bake(model, scars, masks, coats, settings.side, |texture| {
+                    files.push(there.join(texture.file()));
+                    ready.send(texture)
+                });
+                drop(ready);
+                for packer in packers {
+                    packer.join().expect("packing does not panic")?;
+                }
+                baked.map_err(io::Error::other)
+            })?;
+            whole(path, |to| write_fbx(&model.joined(), Some(&folder), to))?;
             told += &format!(". Its textures are in {folder}.");
         }
         _ => return Err("a mesh is an .fbx or an .obj file".into()),
@@ -88,7 +267,27 @@ fn write(
     for notice in &model.notices {
         told += &format!(" {notice}.");
     }
-    Ok(told)
+    Ok(Exported {
+        told,
+        files,
+        skeleton: Skeleton::of(model),
+    })
+}
+
+/// Writes a file in one step. A build that is stopped halfway must not take half a mesh for
+/// a finished one the next time.
+fn whole(path: &Path, write: impl FnOnce(BufWriter<&File>) -> io::Result<()>) -> io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".part");
+    let part = path.with_file_name(name);
+    let written = File::create(&part)
+        .and_then(|file| write(BufWriter::new(&file)))
+        .and_then(|()| fs::rename(&part, path));
+    if written.is_err() {
+        // The first error matters more than a leftover file.
+        let _ = fs::remove_file(&part);
+    }
+    written
 }
 
 fn save(texture: &Texture, folder: &Path) -> io::Result<()> {

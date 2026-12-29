@@ -443,6 +443,7 @@ fn limb() -> (Armature, Vec<JointId>) {
         range: [-0.3, 2.4],
         give: 0.0,
         twist: 0.0,
+        follows: false,
     };
     arm.set_turning(ids[2], hinge);
     (arm, ids)
@@ -736,8 +737,8 @@ fn a_muscled_limb_has_no_ring_at_its_belly() {
         -bone.distance(p + bone.frame()[2] * 1e-4).value
     };
     let step = 0.002;
-    let before = (radius(&upper, 1.0) - radius(&upper, 1.0 - step)) / (upper.length() * step);
-    let after = (radius(&lower, step) - radius(&lower, 0.0)) / (lower.length() * step);
+    let before = (radius(upper, 1.0) - radius(upper, 1.0 - step)) / (upper.length() * step);
+    let after = (radius(lower, step) - radius(lower, 0.0)) / (lower.length() * step);
     assert_near(before, after, 0.02);
 }
 
@@ -1030,6 +1031,46 @@ fn shortcuts_change_nothing() {
             (field.whole_skin(p) - quick.whole_skin(p)).abs() < 1e-5,
             "{p}"
         );
+    }
+}
+
+#[test]
+fn a_long_body_of_level_bones_has_no_rings() {
+    // A tail that is deeper than wide and gets thinner all the way.
+    let joint = |i: i32| {
+        let i = i as f32;
+        Joint::new(Vec3::Y * 0.3 * i, 0.12 - 0.02 * i, 0.1)
+    };
+    let bone = Bone {
+        is_level: true,
+        sections: [CrossSection::new(0.6, 0.0, 0.1); 2],
+        ..Bone::default()
+    };
+    // In one piece, or as a second limb that goes on from the end or the start of another.
+    for splits_at in [None, Some(2), Some(0)] {
+        let mut tail = Armature::new("0", joint(0));
+        let mut last = tail.find("0").unwrap();
+        if splits_at == Some(0) {
+            tail.grow(last, "back", joint(-1), bone.clone());
+        }
+        for i in 1..5 {
+            if splits_at == Some(i - 1) {
+                last = tail.sprout(last, None, "stub", joint(i - 1));
+            }
+            last = tail.grow(last, i.to_string(), joint(i), bone.clone());
+        }
+        let tail = tail.compile().unwrap();
+        assert_eq!(tail.groups().len(), 1, "one piece of flesh");
+        let half_width = |y: f32| {
+            let hit = tail.raycast(Vec3::new(1.0, y, 0.0), Vec3::NEG_X);
+            hit.unwrap().x
+        };
+        // Never thicker than closer to the root.
+        for i in 0..220 {
+            let y = 0.02 + 0.005 * i as f32;
+            let thicker = half_width(y + 0.005) - half_width(y);
+            assert!(thicker < 2e-4, "{thicker} at {y}, {splits_at:?}");
+        }
     }
 }
 

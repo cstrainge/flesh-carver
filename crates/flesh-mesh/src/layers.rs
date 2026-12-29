@@ -6,8 +6,8 @@ use glam::Vec2;
 use rayon::prelude::*;
 
 use crate::{
-    Bend, Kind, MeshError, Model, Moves, Shape,
-    model::{Layer, Skeleton, secondary},
+    Bend, Face, Kind, MeshError, Model, Moves, Shape,
+    model::{Layer, Original, Skeleton, secondary},
 };
 
 /// The layers that things are in if nobody chose another.
@@ -34,16 +34,22 @@ impl Model {
     /// [layer](Armature::export_layer) that was chosen for them instead, if there is one.
     ///
     /// The flesh has a shape called `tight` that draws it onto the bones, and it knows the
-    /// [`depths`](Shape::depths) of its points.
+    /// [`depths`](Shape::depths) of its points. `original` is as for a
+    /// [variant](Self::variant).
     pub fn layers(
         name: &str,
         armature: &Armature,
+        original: Option<&Armature>,
         flesh: &Field,
     ) -> Result<Vec<(String, Self)>, MeshError> {
         let secondary = &secondary(armature);
-        let skeleton = || Skeleton::new(armature, flesh, secondary);
+        let original = original.and_then(|original| Original::new(original, armature));
+        let original = original.as_ref();
+        let first = original.map_or(armature, |first| first.armature);
+        let skeleton = || Skeleton::new([armature, first], flesh, secondary).like(original);
         let build = |cover: &Armature, field: &Field, skeleton: Skeleton, layer: Layer| {
-            Self::build(name, [armature, cover], field, skeleton, secondary, layer)
+            let covers = [armature, cover];
+            Self::build(name, covers, original, field, skeleton, secondary, layer)
         };
         let covered = covered(armature);
         let bones = || build(armature, flesh, skeleton(), Layer::Bones);
@@ -52,7 +58,9 @@ impl Model {
                 return build(armature, flesh, skeleton(), Layer::Flesh);
             };
             let mut field = cover.compile().map_err(|e| MeshError(e.to_string()))?;
+            field.set_stiff(flesh.stiff().cloned());
             field.set_clay(flesh.coat().map(|coat| coat.clay().clone()));
+            field.wear(flesh.hide().cloned());
             let skeleton = skeleton().wearing(armature, &field);
             build(cover, &field, skeleton, Layer::Flesh)
         };
@@ -97,9 +105,14 @@ impl Model {
             plates: Vec::new(),
             ..bend.clone()
         });
+        let faces = self.faces.iter().map(|face| Face {
+            name: face.name.clone(),
+            moves: Vec::new(),
+        });
         Self {
             pieces: Vec::new(),
             bends: bends.collect(),
+            faces: faces.collect(),
             ..self.clone()
         }
     }
@@ -110,6 +123,21 @@ impl Model {
             let plate = theirs.plates.iter().find(|(plate, _)| *plate == index);
             let plate = plate.map(|(_, moves)| (self.pieces.len(), moves.clone()));
             bend.plates.extend(plate);
+        }
+        for face in &other.faces {
+            let moves = face.moves.iter().find(|(piece, _)| *piece == index);
+            let Some((_, moves)) = moves else {
+                continue;
+            };
+            let moves = (self.pieces.len(), moves.clone());
+            // One layer has no shape for what only another does.
+            match self.faces.iter_mut().find(|own| own.name == face.name) {
+                Some(own) => own.moves.push(moves),
+                None => self.faces.push(Face {
+                    name: face.name.clone(),
+                    moves: vec![moves],
+                }),
+            }
         }
         self.pieces.push(other.pieces[index].clone());
     }

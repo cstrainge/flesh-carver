@@ -12,9 +12,11 @@ use crate::body::place;
 use crate::library::creatures;
 
 /// Properties that hold places, and are flipped on the other side.
-const PLACES: [&str; 2] = ["points", "outline"];
+pub(super) const PLACES: [&str; 5] = ["points", "outline", "from_offsets", "to_offsets", "edge"];
 /// The same for properties that hold only one.
-const OFFSETS: [&str; 7] = [
+pub(super) const OFFSETS: [&str; 9] = [
+    "at",
+    "pull",
     "from_offset",
     "to_offset",
     "front",
@@ -79,7 +81,7 @@ pub fn lone(body: &Armature, name: &str) -> Option<String> {
 
 /// What a joint or part is called after its part got a new name.
 pub(super) fn renamed(name: &str, names: &Names) -> Option<String> {
-    let part = name.split('.').next()?;
+    let part = name.split(['.', '/']).next()?;
     Some(format!("{}{}", names.get(part)?, &name[part.len()..]))
 }
 
@@ -113,6 +115,7 @@ impl Document {
         }
         self.copy_strings(&after, &named, side)?;
         self.copy_fuses(&after, &named)?;
+        self.copy_expressions(&after, &named)?;
         Some(named)
     }
 
@@ -176,7 +179,8 @@ impl Document {
         Some(())
     }
 
-    /// Fuses the copies with what the parts they were made from are fused with.
+    /// Fuses the copies with what the parts they were made from are fused with, and ties them
+    /// to what those are tied to.
     fn copy_fuses(&mut self, body: &Body, named: &Names) -> Option<()> {
         let body = body.armature.as_ref()?;
         for [a, b] in body.fuses() {
@@ -188,6 +192,39 @@ impl Document {
                 self.also(|document| document.set_fused(&a, &b, true))
                     .then_some(())?;
             }
+        }
+        // What was tied to a limb in the middle is tied to both copies.
+        for [a, b] in body.bonds() {
+            if [a, b]
+                .iter()
+                .any(|limb| named.values().any(|name| *name == ***limb))
+                && let Some([a, b]) = body.twin_fuse([a, b])
+            {
+                self.also(|document| document.set_bonded(&a, &b, true))
+                    .then_some(())?;
+            }
+        }
+        Some(())
+    }
+
+    /// Lets the copies do what the parts they were made from do in each expression.
+    fn copy_expressions(&mut self, body: &Body, named: &Names) -> Option<()> {
+        let body = body.armature.as_ref()?;
+        let twin = |name: &str| {
+            let part = name.split('.').next()?;
+            let twin = named.values().find(|new| *new == part)?;
+            Some(format!("{}{}", twin_name(twin)?, &name[part.len()..]).into())
+        };
+        for expression in body.expressions() {
+            let more = expression.mirrored(twin);
+            if more.openings.is_empty() && more.bends.is_empty() {
+                continue;
+            }
+            let mut both = expression.clone();
+            both.openings.extend(more.openings);
+            both.bends.extend(more.bends);
+            self.also(|document| document.set_expression(&both))
+                .then_some(())?;
         }
         Some(())
     }
@@ -230,6 +267,10 @@ fn on_part(body: &Body, part: &str) -> HashSet<String> {
     let eyes = eyes.filter(|eye| parts.contains(&part_of(&eye.home)));
     let eyes: Vec<_> = eyes.map(|eye| eye.name.to_string()).collect();
     parts.extend(eyes);
+    let tugs = body.armature.iter().flat_map(|body| body.tugs());
+    let tugs = tugs.filter(|tug| parts.contains(&part_of(&tug.home)));
+    let tugs: Vec<_> = tugs.map(|tug| tug.name.to_string()).collect();
+    parts.extend(tugs);
     // A muscle to a limb that is on this side only has nothing to hold on to over there.
     let straps = body.armature.iter().flat_map(|armature| {
         let is_copied = |home: &str| parts.contains(&part_of(home));
@@ -435,7 +476,8 @@ fn is_copied(before: &Body, after: &Body, named: &Names) -> bool {
                     is_near(other.position, point.position)
                 };
                 let looks = (other.radius - point.radius).abs() < 1e-4
-                    && (other.tone, other.muscle) == (point.tone, point.muscle);
+                    && (other.tone, other.crease, other.wring, other.muscle)
+                        == (point.tone, point.crease, point.wring, point.muscle);
                 place && looks
             })
         };

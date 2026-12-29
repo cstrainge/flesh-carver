@@ -24,6 +24,7 @@ const HINGE: Turning = Turning::Hinge {
     range: [-0.25, 2.0],
     give: 0.1,
     twist: 0.2,
+    follows: true,
 };
 const CONE: Turning = Turning::Cone {
     width: 0.9,
@@ -59,7 +60,15 @@ fn assert_same(a: &[Turning], b: &[Turning]) {
             range: [open, closed],
             give,
             twist,
-        } => [2.0, way, open, closed, give, twist],
+            follows,
+        } => [
+            2.0,
+            way,
+            open,
+            closed,
+            give,
+            twist + 10.0 * f32::from(u8::from(follows)),
+        ],
         Turning::Cone {
             width,
             way,

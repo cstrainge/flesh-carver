@@ -15,6 +15,8 @@ const SOCKET: f32 = 0.55;
 const RIM: f32 = 0.09;
 /// Past this the skin is as it was.
 const REACH: f32 = 1.6;
+/// How far down no light gets into an empty opening.
+const DARK: f32 = 0.7;
 /// The most that the distance to the skin around an eye changes per unit travelled.
 pub(crate) const SLOPE: f32 = 1.35;
 
@@ -37,7 +39,7 @@ const NEAR: f32 = 0.05;
 pub const SPOKES: usize = 48;
 
 /// What the dark in the middle of an eye looks like.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Pupil {
     #[default]
     Round,
@@ -216,14 +218,24 @@ impl Eye {
         }
     }
 
-    /// Puts it in the skin of `flesh`, whose seats for it are `rest` and `posed`.
-    pub(crate) fn placed(&self, flesh: &Field, rest: Seat, posed: Seat, pose: &Pose) -> PosedEye {
+    /// Where it leaves the resting skin, and the way out of that there.
+    pub(crate) fn bed(&self, flesh: &Field, rest: Seat) -> [Vec3; 2] {
         let way = rest.turn * self.toward.normalize();
         let skin = leave(flesh, rest.at, way);
         let h = 0.5 * self.size;
         let slope = [Vec3::X, Vec3::Y, Vec3::Z]
             .map(|e| flesh.body_at_rest(skin + e * h) - flesh.body_at_rest(skin - e * h));
-        let out = Vec3::from_array(slope).normalize_or(way);
+        [skin, Vec3::from_array(slope).normalize_or(way)]
+    }
+
+    /// Puts it in the skin of `flesh`, whose seats for it are `rest` and `posed`.
+    pub(crate) fn placed(
+        &self,
+        [skin, out]: [Vec3; 2],
+        rest: Seat,
+        posed: Seat,
+        pose: &Pose,
+    ) -> PosedEye {
         let up = square_front(Vec3::Y, out);
         let side = up.cross(out);
         // Creatures face along z, and that is where the inner corner is.
@@ -288,6 +300,11 @@ impl Eye {
             pupil: self.pupil,
         }
     }
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Whether points go once around the middle, counterclockwise.
@@ -391,7 +408,7 @@ fn evened(beyond: f32, grows: f32, least: f32) -> f32 {
 
 /// Where the resting skin is on the way out of the body.
 fn leave(flesh: &Field, from: Vec3, way: Vec3) -> Vec3 {
-    let far = 2.0 * flesh.bounding_sphere().1;
+    let far = flesh.rest_size();
     let mut t = 0.0;
     // It may start in the hollow of a mouth.
     for _ in 0..400 {
@@ -574,6 +591,12 @@ impl PosedEye {
         (along / ring).clamp(-1.0, 1.0).asin()
     }
 
+    /// Where a ball looks that is turned this far to the front and up, from its frame to the
+    /// world.
+    pub fn gaze_to(&self, look: Vec2) -> Quat {
+        self.turn * Quat::from_rotation_y(look.x * self.front) * Quat::from_rotation_x(-look.y)
+    }
+
     /// The turns around the middle of the ball that shut each lid, in the world.
     pub fn shutting(&self) -> Vec<Quat> {
         let turns = self.lids.iter().map(|lid| {
@@ -647,6 +670,31 @@ impl PosedEye {
         let slot = self.slot(q, away);
         let near = (RIM - (skin + slot).abs()).max(0.0);
         (skin.max(-slot) + near * near / (4.0 * RIM)) * self.size
+    }
+
+    /// Cuts the opening again through what lies on the skin and is `high` there.
+    pub(crate) fn reopened(&self, p: Vec3, skin: f32, high: f32) -> f32 {
+        let mut q = self.turn.inverse() * (p - self.center) / self.size;
+        // Goes on through all of it, however high that is.
+        q.z -= (high / self.size).clamp(0.0, (q.z - self.skin).max(0.0));
+        let (skin, away) = (skin / self.size, q.length());
+        if away - REACH >= RIM - skin {
+            return skin * self.size;
+        }
+        let slot = self.slot(q, away);
+        // Where nothing lies on it, its rim is round already.
+        let covers = (high / (RIM * self.size)).clamp(0.0, 1.0);
+        let near = (RIM - (skin + slot).abs()).max(0.0);
+        (skin.max(-slot) + covers * near * near / (4.0 * RIM)) * self.size
+    }
+
+    /// How dark it is at a point in an empty opening, from 0 outside to 1 far down.
+    pub(crate) fn dark(&self, p: Vec3) -> f32 {
+        let q = self.turn.inverse() * (p - self.center) / self.size;
+        if self.has_ball || q.length() > REACH || self.gap(q.truncate()) > RIM {
+            return 0.0;
+        }
+        smooth((self.skin - RIM - q.z) / DARK)
     }
 
     /// Distance to the edge of the opening between the lids, across it.

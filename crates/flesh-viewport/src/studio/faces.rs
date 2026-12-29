@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use flesh_kernel::{Eye, Mouth, Pose, PosedEye, PosedHead, Vec2, Vec3, twin_name};
 
-use super::{Change, Studio};
+use super::Studio;
 use crate::OrbitCamera;
 
 /// What is seen moving by less than this, relative to how much it does, goes by up and down
@@ -106,7 +106,7 @@ impl Studio {
     }
 
     fn face_at(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Vec<(Arc<str>, Pull)>> {
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
+        let hit = self.seen().raycast(camera.eye(), ray)?;
         if let Some(name) = self.eye_under(camera.eye(), ray) {
             let eye = self.flesh.eyes().iter().find(|eye| eye.name == name)?;
             if self.flesh.eye_at(hit).is_some_and(|seen| seen.name == name) {
@@ -137,7 +137,7 @@ impl Studio {
             let from = self.opening(&name);
             (name, pull, from)
         });
-        self.face_grab = Some(FaceGrab {
+        self.take_hold(FaceGrab {
             pulls: pulls.collect(),
             before: self.pose.clone(),
         });
@@ -145,7 +145,11 @@ impl Studio {
 
     /// Opens or shuts what is in hand, to follow the pointer.
     pub fn face_drag(&mut self, origin: Vec3, ray: Vec3) {
-        let pulls = self.face_grab.iter().flat_map(|grab| &grab.pulls);
+        let pulls = self
+            .in_hand
+            .get::<FaceGrab>()
+            .into_iter()
+            .flat_map(|grab| &grab.pulls);
         let to = pulls.filter_map(|(name, pull, from)| {
             let by = pull.by(origin, ray)?;
             Some((name.clone(), from + by))
@@ -159,13 +163,14 @@ impl Studio {
 
     /// Lets go of a jaw or an eyelid, as one step to undo.
     pub fn face_release(&mut self) {
-        let Some(grab) = self.face_grab.take() else {
+        let Some(grab) = self.in_hand.take::<FaceGrab>() else {
             return;
         };
-        if self.pose.openings() != grab.before.openings() {
-            let change = Change::Pose(grab.before);
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
+        let before = &grab.before;
+        if self.pose.openings() != before.openings()
+            || self.pose.expressions() != before.expressions()
+        {
+            self.note_pose(grab.before);
         }
     }
 
@@ -176,7 +181,7 @@ impl Studio {
 
     /// Poses a jaw or an eye with a dial.
     pub(super) fn turn_face(&mut self, name: &Arc<str>, to: f32) {
-        if self.face_grab.is_none() {
+        if !self.in_hand.has::<FaceGrab>() {
             let pull = Pull {
                 hit: Vec3::ZERO,
                 facing: Vec3::Z,
@@ -252,6 +257,34 @@ impl Studio {
     pub(super) fn has_face(&self) -> bool {
         let mut heads = self.armature.heads().iter();
         heads.any(|head| head.mouth.is_some()) || !self.armature.eyes().is_empty()
+    }
+
+    /// Whether there is anything to blink with.
+    pub fn has_lids(&self) -> bool {
+        self.armature.eyes().iter().any(|eye| eye.lids > 0)
+    }
+
+    /// Whether there are eyeballs to turn.
+    pub fn has_gaze(&self) -> bool {
+        self.armature.eyes().iter().any(|eye| eye.has_ball)
+    }
+
+    /// Turns all eyes to a point, as far as they go, as one step to undo.
+    pub fn look_at(&mut self, point: Vec3) {
+        let before = self.pose.clone();
+        for eye in self.flesh.eyes().iter().filter(|eye| eye.has_ball) {
+            let way = eye.turn.inverse() * (point - eye.center).normalize_or(eye.turn * Vec3::Z);
+            let front = eye.front * way.x.atan2(way.z);
+            let up = way.y.clamp(-1.0, 1.0).asin();
+            for (part, to) in [("look_front", front), ("look_up", up)] {
+                let to = to.clamp(-MOST_LOOK, MOST_LOOK);
+                self.pose.open(&format!("{}.{part}", eye.name), Some(to));
+            }
+        }
+        if self.pose.openings() != before.openings() {
+            self.note_pose(before);
+            self.repose();
+        }
     }
 
     /// Puts jaws and eyes in `pose` on their way from rest, at 0, to `goal`, at 1. Eyes

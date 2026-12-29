@@ -1,4 +1,7 @@
-use flesh_kernel::{Brush, Clay, CrossSection, Field, Part, Scar, TaperedCapsule, Vec3};
+use flesh_kernel::{
+    Armature, Between, Bone, Brush, Clay, CrossSection, Eye, Field, Joint, Part, Scar,
+    TaperedCapsule, Vec3,
+};
 use std::sync::Arc;
 
 /// A flat limb along x, with its rim up.
@@ -465,4 +468,361 @@ fn a_stroke_slides_around_a_limb_and_keeps_its_length() {
         wide.points().len()
     );
     assert!((length(&wide) - length(&stroke)).abs() < 0.01);
+}
+
+/// The clay on a limb at many places.
+fn heights(clay: &Clay) -> Vec<f32> {
+    let mut body = blade();
+    body.set_clay(Some(Arc::new(clay.clone())));
+    let at = |k: usize, step: f32| (k as f32 * step).fract() - 0.5;
+    (0..40_000)
+        .map(|k| {
+            let [x, y, z] = [0.618_034, 0.754_878, 0.569_84].map(|step| at(k, step));
+            body.distance(Vec3::new(0.85 * x, 0.3 * y, 0.1 * z)).value
+        })
+        .collect()
+}
+
+fn furthest(a: &[f32], b: &[f32]) -> f32 {
+    let gaps = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+    gaps.fold(0.0, f32::max)
+}
+
+/// Every third stroke is done this much. On the skin a slider has clay of its own instead, see
+/// `Stack`, but on plates and in paint its strokes still come and go like this.
+fn dosed(strokes: &[Vec<Scar>], dose: f32) -> Vec<Vec<Scar>> {
+    let mut strokes = strokes.to_vec();
+    for stroke in strokes.iter_mut().step_by(3) {
+        for scar in stroke {
+            scar.set_dose(dose);
+        }
+    }
+    strokes
+}
+
+#[test]
+fn strokes_of_a_slider_come_and_go_with_it() {
+    let strokes = mess(24);
+    let whole = dosed(&strokes, 1.0);
+    let made = |strokes: &[Vec<Scar>]| {
+        let mut clay = Clay::new(blade());
+        clay.follow(&blade(), strokes);
+        clay
+    };
+    let mut clay = made(&strokes);
+    assert!(clay.holds(&whole));
+    let mut without = strokes.clone();
+    for stroke in without.iter_mut().step_by(3) {
+        stroke.clear();
+    }
+    for dose in [0.4, -0.6, 0.0, 1.0] {
+        let now = dosed(&strokes, dose);
+        assert!(!clay.holds(&now));
+        clay.follow(&blade(), &now);
+        assert!(clay.holds(&now));
+        assert_eq!(heights(&clay), heights(&made(&now)), "at {dose}");
+        if dose == 0.0 {
+            assert_eq!(heights(&clay), heights(&made(&without)));
+        }
+    }
+    assert_eq!(heights(&clay), heights(&made(&strokes)));
+}
+
+#[test]
+fn half_a_stroke_does_half_of_it() {
+    let bare = heights(&Clay::new(blade()));
+    for i in [0, 1, 2, 4, 5] {
+        let whole = mess(6)[i].clone();
+        let lift = |dose: f32| {
+            let mut stroke = whole.clone();
+            stroke[0].set_dose(dose);
+            let mut clay = Clay::new(blade());
+            clay.add(&stroke);
+            clay
+        };
+        // Between the nodes, and where it is steep, it is not quite the same.
+        let height = |clay: &Clay| clay.high() + clay.depth();
+        let [half, all] = [0.5, 1.0].map(|dose| height(&lift(dose)));
+        assert!((half - 0.5 * all).abs() < 0.2 * all, "{i}: {half} {all}");
+        assert_eq!(heights(&lift(0.0)), bare);
+    }
+}
+
+#[test]
+fn a_mix_of_clay_is_right_where_it_was_made_and_goes_smoothly_between() {
+    let strokes = mess(24);
+    let mut clay = Clay::new(blade());
+    clay.follow(&blade(), &dosed(&strokes, 0.3));
+    let knots = [-1.0, 0.0, 1.0].map(|at| (at, dosed(&strokes, at)));
+    let mut between = Between::new(&clay, &knots, &|| false).expect("nothing stops it");
+    for (at, strokes) in &knots {
+        let mut real = Clay::new(blade());
+        real.follow(&blade(), strokes);
+        let mixed = between.go_to(*at);
+        assert_eq!(heights(&mixed), heights(&real), "at {at}");
+        assert!(mixed.high() >= real.high() - 1e-6);
+    }
+    // Far from the skin, distances are only rough.
+    let skin = blade();
+    let near: Vec<bool> = heights(&Clay::new(skin))
+        .iter()
+        .map(|d| d.abs() < 0.003)
+        .collect();
+    let near_skin = |clay: &Clay| -> Vec<f32> {
+        let all = heights(clay).into_iter().zip(&near);
+        all.filter(|(_, near)| **near).map(|(d, _)| d).collect()
+    };
+    let all = furthest(
+        &near_skin(&between.go_to(0.0)),
+        &near_skin(&between.go_to(1.0)),
+    );
+    let mut last = near_skin(&between.go_to(-1.0));
+    for i in -19..=20 {
+        let next = near_skin(&between.go_to(i as f32 * 0.05));
+        let gap = furthest(&last, &next);
+        assert!(gap < 0.15 * all, "{i}: {gap} of {all}");
+        last = next;
+    }
+    assert!(Between::new(&clay, &knots, &|| true).is_none());
+}
+
+#[test]
+fn clay_does_not_fill_a_nostril() {
+    let mut armature = Armature::new("chest", Joint::new(Vec3::ZERO, 0.1, 0.02));
+    let along = Joint::new(Vec3::new(0.0, 0.3, 0.0), 0.1, 0.02);
+    armature.grow(Armature::ROOT, "neck", along, Bone::default());
+    let front = |body: &Field| {
+        let from = Vec3::new(0.0, 0.15, 1.0);
+        body.raycast(from, -Vec3::Z).unwrap()
+    };
+    let bare = armature.compile().unwrap();
+    let mut hole = Eye::on("hole", &bare, front(&bare), 0.02).unwrap();
+    (hole.has_ball, hole.open, hole.depth) = (false, 1.0, 1.5);
+    armature.add_eye(hole);
+    let body = armature.compile().unwrap();
+    let mut clay = Clay::new(body.clone());
+    let mut stroke = Scar::sculpting(Brush::Inflate, 0.05, 1.0);
+    for i in -10..=10 {
+        let from = Vec3::new(0.004 * i as f32, 0.15, 1.0);
+        stroke.extend(clay.bind(bare.raycast(from, -Vec3::Z).unwrap()));
+    }
+    clay.add(&[stroke]);
+    let sculpted = wearing(&body, &clay);
+    assert!(front(&sculpted).z < front(&bare).z - 0.015);
+    // It lies all around the hole.
+    let beside = |body: &Field| {
+        let from = Vec3::new(0.035, 0.15, 1.0);
+        body.raycast(from, -Vec3::Z).unwrap().z
+    };
+    assert!(beside(&sculpted) > beside(&bare) + 0.005);
+}
+
+/// Two round fingers along x, side by side.
+fn fingers() -> Field {
+    let finger = |name: &str, z: f32| {
+        let [from, to] = [-0.3, 0.3].map(|x| Vec3::new(x, 0.0, z));
+        let section = [CrossSection::default(); 2];
+        let limb = TaperedCapsule::new(from, to, 0.1, 0.1, Vec3::Z, section);
+        Part {
+            name: name.into(),
+            rest: limb.clone(),
+            posed: limb,
+            softness: 0.0,
+            detail: None,
+            is_muscle: false,
+            continues: false,
+            is_secondary: false,
+        }
+    };
+    Field::new(vec![finger("one", 0.0), finger("other", 0.23)])
+}
+
+/// How high the skin is across the top of the first finger, or the other one.
+fn across(clay: &Clay, middle: f32) -> Vec<f32> {
+    let mut body = fingers();
+    body.set_clay(Some(Arc::new(clay.clone())));
+    let height = |i: i32| {
+        let from = Vec3::new(0.0, 0.5, middle + 0.01 * i as f32);
+        body.raycast(from, -Vec3::Y).expect("it is below").y
+    };
+    (-4..=4).map(height).collect()
+}
+
+fn along_top(clay: &Clay, brush: Brush, width: f32, strength: f32) -> Scar {
+    let mut stroke = Scar::sculpting(brush, width, strength);
+    for i in 0..=30 {
+        let from = Vec3::new(-0.15 + 0.01 * i as f32, 0.5, 0.0);
+        let p = fingers().raycast(from, -Vec3::Y).expect("it is below");
+        stroke.extend(clay.bind(p));
+    }
+    stroke
+}
+
+#[test]
+fn flatten_makes_a_round_top_level_and_leaves_the_next_finger_alone() {
+    let bare = Clay::new(fingers());
+    let spread = |heights: &[f32]| heights[4] - heights[1].min(heights[7]);
+    let round = across(&bare, 0.0);
+    let mut last = round.clone();
+    let mut clay = bare.clone();
+    for _ in 0..3 {
+        clay.add(&[along_top(&bare, Brush::Flat, 0.07, 0.6)]);
+        let now = across(&clay, 0.0);
+        assert!(spread(&now) < spread(&last), "{now:?} {last:?}");
+        // It only takes away.
+        assert!(now.iter().zip(&round).all(|(a, b)| *a < b + 5e-4));
+        last = now;
+    }
+    assert!(spread(&last) < 0.4 * spread(&round), "{last:?} {round:?}");
+    let [a, b] = [&bare, &clay].map(|clay| across(clay, 0.23));
+    assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-4));
+}
+
+#[test]
+fn fill_brings_a_groove_up_to_what_is_around_it() {
+    let bare = Clay::new(fingers());
+    let mut clay = bare.clone();
+    clay.add(&[along_top(&bare, Brush::Crease, 0.04, 1.0)]);
+    let groove = |clay: &Clay| {
+        let heights = across(clay, 0.0);
+        heights[3].min(heights[5]) - heights[4]
+    };
+    let deep = groove(&clay);
+    assert!(deep > 0.003, "{deep}");
+    for _ in 0..2 {
+        clay.add(&[along_top(&bare, Brush::Flat, 0.05, -0.8)]);
+    }
+    let left = groove(&clay);
+    assert!(left < 0.35 * deep, "{left} {deep}");
+}
+
+#[test]
+fn pinch_makes_a_ridge_narrower_and_spread_makes_it_wider() {
+    let bare = Clay::new(fingers());
+    let mut clay = bare.clone();
+    clay.add(&[along_top(&bare, Brush::Crease, 0.06, -1.0)]);
+    // How far it is around the ridge where it is half as high, and how high it is.
+    let ridge = |clay: &Clay| {
+        let mut body = fingers();
+        body.set_clay(Some(Arc::new(clay.clone())));
+        let height = |i: i32| {
+            let ray = Vec3::new(0.0, 0.5, 0.001 * i as f32);
+            let [body, bare] = [&body, &fingers()].map(|body| body.raycast(ray, -Vec3::Y));
+            body.unwrap().y - bare.unwrap().y
+        };
+        let heights: Vec<f32> = (-40..=40).map(height).collect();
+        let top = heights[40];
+        let wide = heights.iter().filter(|h| **h > 0.5 * top).count();
+        (wide, top)
+    };
+    let (wide, top) = ridge(&clay);
+    assert!(wide > 6 && top > 0.004, "{wide} {top}");
+    for (strength, is_narrower) in [(1.0, true), (-1.0, false)] {
+        let mut clay = clay.clone();
+        clay.add(&[along_top(&bare, Brush::Pinch, 0.06, strength)]);
+        let (now, high) = ridge(&clay);
+        assert_eq!(now < wide, is_narrower, "{strength}: {wide} {now}");
+        assert_ne!(now, wide);
+        // It moves what is there, and neither adds nor takes much.
+        assert!(
+            (0.6..1.3).contains(&(high / top)),
+            "{strength}: {top} {high}"
+        );
+        println!("{strength}: {wide} mm to {now}, {top} to {high}");
+    }
+}
+
+#[test]
+fn a_pen_that_presses_harder_leaves_more() {
+    let limb = TaperedCapsule::new(
+        -Vec3::X * 0.2,
+        Vec3::X * 0.2,
+        0.06,
+        0.06,
+        Vec3::Z,
+        [CrossSection::ROUND; 2],
+    );
+    let body = Field::new(vec![Part {
+        name: "limb".into(),
+        rest: limb.clone(),
+        posed: limb,
+        softness: 0.0,
+        detail: None,
+        is_muscle: false,
+        continues: false,
+        is_secondary: false,
+    }]);
+    // It hardly touches where it starts and presses fully where it ends.
+    let stroke = |clay: &Clay, brush, press: &dyn Fn(f32) -> f32| {
+        let mut stroke = Scar::sculpting(brush, 0.02, 0.8);
+        for i in 0..=40 {
+            let t = i as f32 / 40.0;
+            let from = Vec3::new(-0.1 + 0.2 * t, 0.0, 1.0);
+            let p = body.raycast(from, -Vec3::Z).expect("it is in the way");
+            stroke.extend_pressed(clay.bind(p), press(t));
+        }
+        stroke
+    };
+    let height = |clay: &Clay, x: f32| {
+        let mut body = body.clone();
+        body.set_clay(Some(Arc::new(clay.clone())));
+        let hit = body.raycast(Vec3::new(x, 0.0, 1.0), -Vec3::Z).unwrap();
+        (hit.z - 0.06).abs()
+    };
+    for brush in [Brush::Clay, Brush::Inflate, Brush::Crease] {
+        let sculpted = |press: &dyn Fn(f32) -> f32| {
+            let mut clay = Clay::new(body.clone());
+            let stroke = stroke(&clay, brush, press);
+            clay.begin();
+            clay.redo(std::slice::from_ref(&stroke));
+            clay.finish(std::slice::from_ref(&stroke));
+            [-0.08, -0.04, 0.0, 0.04, 0.08].map(|x| height(&clay, x))
+        };
+        let (full, harder) = (sculpted(&|_| 1.0), sculpted(&|t| t));
+        println!("{brush:?} {full:?} {harder:?}");
+        assert!(harder.is_sorted(), "{brush:?} {harder:?}");
+        assert!(harder[0] < 0.35 * full[0], "{brush:?} {harder:?} {full:?}");
+        assert!(harder[4] > 0.6 * full[4], "{brush:?} {harder:?} {full:?}");
+        assert!(sculpted(&|_| 0.0)[2] < 0.05 * full[2], "{brush:?}");
+    }
+
+    // One that tapers is narrower at its light end too, also after it was made wider.
+    let clay = Clay::new(body.clone());
+    let tapered = stroke(&clay, Brush::Inflate, &|t| t).with_taper(true);
+    let wider = clay.resized(&tapered, 0.03);
+    assert!(wider.tapers() && wider.press(0) < 0.05);
+    let count = wider.points().len();
+    assert!(wider.press(count - 1) > 0.9, "{}", wider.press(count - 1));
+    let sides = |scar: &Scar| {
+        let mut clay = Clay::new(body.clone());
+        clay.begin();
+        clay.redo(std::slice::from_ref(scar));
+        clay.finish(std::slice::from_ref(scar));
+        let mut sculpted = body.clone();
+        sculpted.set_clay(Some(Arc::new(clay)));
+        // How far to the side of the stroke it reaches.
+        [-0.06, 0.08].map(|x| {
+            let is_changed = |y: &f32| {
+                let ray = |body: &Field| body.raycast(Vec3::new(x, *y, 1.0), -Vec3::Z);
+                (ray(&sculpted).unwrap().z - ray(&body).unwrap().z).abs() > 1e-4
+            };
+            let steps = (0..50).map(|i| 0.001 * i as f32);
+            steps.filter(is_changed).fold(0.0, f32::max)
+        })
+    };
+    for scar in [&tapered, &wider] {
+        let [light, hard] = sides(scar);
+        println!("{light} {hard}");
+        assert!(light < 0.7 * hard && light > 0.0, "{light} {hard}");
+    }
+
+    // Whoever loses points keeps the others as they were pressed.
+    let clay = Clay::new(body.clone());
+    let stroke = stroke(&clay, Brush::Clay, &|t| t);
+    let points = stroke.points().iter().cloned().enumerate();
+    let half = stroke.with_each_point(points.map(|(i, p)| (i >= 20).then_some(p)));
+    assert_eq!((half.press(0), half.press(20)), (0.5, 1.0));
+    // One with fewer points along all of its way presses as hard on the way.
+    let few = stroke.with_points(stroke.points()[..21].to_vec());
+    assert!((few.press(10) - 0.5).abs() < 0.03 && few.press(20) == 1.0);
 }

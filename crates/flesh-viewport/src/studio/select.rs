@@ -1,7 +1,4 @@
-use std::{
-    f32::consts::{FRAC_1_SQRT_2, PI, TAU},
-    sync::Arc,
-};
+use std::{f32::consts::FRAC_1_SQRT_2, sync::Arc};
 
 use flesh_kernel::{Field, Pattern, Plate, PosedPlate, Vec3};
 
@@ -37,8 +34,12 @@ pub enum Grip {
     Out,
     Turn,
     Size,
-    /// Swings a whole limb to where it points.
+    /// Swings a whole limb to where it points. A solid one gets longer or shorter as well.
     Aim,
+    /// Makes a solid limb thicker or thinner.
+    Thick,
+    /// Bends the middle of a solid limb out.
+    Hook,
     /// Moves it wherever the pointer goes.
     Middle,
     /// Moves one corner of the outline.
@@ -55,14 +56,16 @@ pub enum Grip {
 #[derive(Clone, Debug)]
 pub struct Gizmo {
     pub middle: [f32; 2],
-    /// Along, around and out. Each starts in the middle.
-    pub arrows: [(Grip, Vec<[f32; 2]>); 3],
+    /// Along, around and out, as far as it can go there. Each starts in the middle.
+    pub arrows: Vec<(Grip, Vec<[f32; 2]>)>,
     /// How big the ring is that turns it, if it can turn.
     pub ring: Option<f32>,
     /// The square that sizes it.
     pub knob: [f32; 2],
     /// The dot that swings it, if it is a whole limb.
     pub aim: Option<[f32; 2]>,
+    /// More dots, each for a single thing.
+    pub dots: Vec<(Grip, [f32; 2])>,
 }
 
 /// A corner of the selected plate, or a place for a new one.
@@ -108,8 +111,7 @@ enum Work {
         pull: [f32; 2],
     },
     Turn {
-        last: f32,
-        turned: f32,
+        pull: [f32; 2],
     },
     Size,
     Corner {
@@ -144,8 +146,11 @@ pub(super) fn length(a: [f32; 2]) -> f32 {
     a[0].hypot(a[1])
 }
 
-pub(super) fn angle(a: [f32; 2]) -> f32 {
-    a[1].atan2(a[0])
+/// Multiplies a drag to get how far it turns a ring that faces the camera, counterclockwise. It runs straight on the way that the ring goes where it was grabbed.
+pub(super) fn pull_around(middle: [f32; 2], at: [f32; 2]) -> [f32; 2] {
+    let out = minus(at, middle);
+    let square = dot(out, out).max(1e-6);
+    [-out[1] / square, out[0] / square]
 }
 
 /// How far a point is from a line through points.
@@ -201,6 +206,10 @@ impl Gizmo {
             Grip::Middle => Some(self.middle),
             Grip::Aim => self.aim,
             Grip::Size => Some(self.knob),
+            Grip::Thick | Grip::Hook => {
+                let dot = self.dots.iter().find(|(other, _)| *other == grip);
+                dot.map(|(_, at)| *at)
+            }
             Grip::Turn => Some(minus(self.middle, [self.ring?, 0.0])),
             _ => {
                 let (_, line) = self.arrows.iter().find(|(other, _)| *other == grip)?;
@@ -210,18 +219,33 @@ impl Gizmo {
     }
 
     /// The knob or the tip of an arrow at a point of the image.
-    fn end_near(&self, at: [f32; 2], reach: f32) -> Option<Grip> {
+    pub(super) fn end_near(&self, at: [f32; 2], reach: f32) -> Option<Grip> {
         if length(minus(self.knob, at)) < reach {
             return Some(Grip::Size);
         }
         if self.aim.is_some_and(|aim| length(minus(aim, at)) < reach) {
             return Some(Grip::Aim);
         }
+        let dots = self
+            .dots
+            .iter()
+            .map(|(grip, dot)| (*grip, away(&[*dot, *dot], at)));
+        let dot = dots.filter(|(_, away)| *away < reach);
+        if let Some((grip, _)) = dot.min_by(|a, b| a.1.total_cmp(&b.1)) {
+            return Some(grip);
+        }
         let tip = self.arrows.iter().find(|(_, line)| {
             line.last()
                 .is_some_and(|tip| length(minus(*tip, at)) < reach)
         });
         tip.map(|(grip, _)| *grip)
+    }
+
+    /// The knob and the tips of the arrows.
+    pub(super) fn ends(&self) -> impl Iterator<Item = (Grip, [f32; 2])> {
+        let tips = self.arrows.iter();
+        let tips = tips.filter_map(|(grip, line)| Some((*grip, *line.last()?)));
+        tips.chain([(Grip::Size, self.knob)])
     }
 
     /// Whatever is at a point of the image.
@@ -269,7 +293,7 @@ impl Studio {
     /// Inside of what is in the middle of the image, or as deep as what is closest to it.
     pub fn framed_middle(&self, camera: &OrbitCamera) -> Vec3 {
         let ray = camera.ray(0.0, 0.0);
-        let front = self.flesh.closest_on_ray(camera.eye(), ray);
+        let front = self.seen().closest_on_ray(camera.eye(), ray);
         // On to the far side, or not at all if this is beside the creature.
         let (_, radius) = self.flesh.bounding_sphere();
         let mut deep = 0.0;
@@ -309,7 +333,7 @@ impl Studio {
 
     /// The part of the gizmo that is being dragged, as it is called now.
     pub fn grip_in_hand(&self) -> Option<Grip> {
-        self.select_grab.as_ref()?.grip
+        self.in_hand.get::<SelectGrab>()?.grip
     }
 
     fn picked_pattern(&self) -> Option<(&Plate, &PosedPlate, Pattern)> {
@@ -352,7 +376,7 @@ impl Studio {
         let side = ring * FRAC_1_SQRT_2;
         Some(Gizmo {
             middle,
-            arrows: [
+            arrows: vec![
                 (Grip::Along, over_skin(along)),
                 (Grip::Around, over_skin(around)),
                 (Grip::Out, vec![middle, plus(middle, out)]),
@@ -360,6 +384,7 @@ impl Studio {
             ring: Some(ring),
             knob: plus(middle, [side, -side]),
             aim: None,
+            dots: Vec::new(),
         })
     }
 
@@ -376,10 +401,13 @@ impl Studio {
         let eye = camera.eye();
         let [corners, between] = posed.corners();
         let is_seen = |p: Vec3| {
-            let hit = self.flesh.raycast(eye, (p - eye).normalize());
+            let hit = self.seen().raycast(eye, (p - eye).normalize());
             hit.is_none_or(|hit| eye.distance(hit) + FEEL * posed.thickness > eye.distance(p))
         };
-        let in_hand = self.select_grab.as_ref().map(|grab| (&grab.work, grab));
+        let in_hand = self
+            .in_hand
+            .get::<SelectGrab>()
+            .map(|grab| (&grab.work, grab));
         if let Some((work, grab)) = in_hand
             && !matches!(work, Work::Corner { .. } | Work::Hole { .. })
             && grab.has_moved
@@ -392,7 +420,7 @@ impl Studio {
             let [_, next] = beside(plate, i);
             let next = ends[next];
             // With no room it would only be in the way.
-            if self.select_grab.is_none()
+            if !self.in_hand.has::<SelectGrab>()
                 && length(minus(next, ends[i])) > 3.0 * reach
                 && is_seen(*p)
             {
@@ -527,7 +555,9 @@ impl Studio {
         let [along, around] = pattern.ways(&self.flesh);
         let mut held = self.flesh.in_pose(pattern.middle());
         let work = match grip {
-            None | Some(Grip::Aim | Grip::Middle | Grip::End(_)) => Work::Slide,
+            None | Some(Grip::Aim | Grip::Thick | Grip::Hook | Grip::Middle | Grip::End(_)) => {
+                Work::Slide
+            }
             Some(Grip::Along) => Work::Walk {
                 way: along,
                 pull: pull(Grip::Along),
@@ -541,8 +571,7 @@ impl Studio {
                 pull: pull(Grip::Out),
             },
             Some(Grip::Turn) => Work::Turn {
-                last: angle(minus(at, middle)),
-                turned: 0.0,
+                pull: pull_around(middle, at),
             },
             Some(Grip::Size) => Work::Size,
             Some(Grip::Corner(index) | Grip::Between(index)) => {
@@ -576,7 +605,7 @@ impl Studio {
                 from: on_plane(posed, camera, at),
             },
         };
-        self.select_grab = Some(SelectGrab {
+        self.take_hold(SelectGrab {
             name: plate.name.clone(),
             work,
             skin: self.flesh.bare(),
@@ -598,7 +627,7 @@ impl Studio {
 
     /// Moves what [`select_press`](Self::select_press) took hold of.
     pub fn select_drag(&mut self, camera: &OrbitCamera, at: [f32; 2]) {
-        let Some(mut grab) = self.select_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<SelectGrab>() else {
             return;
         };
         grab.has_moved |= length(minus(at, grab.from)) > SHAKE;
@@ -607,7 +636,7 @@ impl Studio {
         {
             self.set_plate(&plate);
         }
-        self.select_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// What the plate in hand becomes with the pointer at a point of the image. `None` if
@@ -640,12 +669,7 @@ impl Studio {
                     ..old.clone()
                 });
             }
-            Work::Turn { last, turned } => {
-                let now = angle(minus(at, middle()?));
-                *turned += (now - *last + PI).rem_euclid(TAU) - PI;
-                *last = now;
-                pattern.turn(*turned);
-            }
+            Work::Turn { pull } => pattern.turn(dot(by, *pull)),
             Work::Size => {
                 let middle = middle()?;
                 let [now, first] = [at, grab.from].map(|at| length(minus(at, middle)));
@@ -728,13 +752,13 @@ impl Studio {
 
     /// Where letting go cuts the plate in hand in two.
     pub fn cut_in_hand(&self) -> Option<[Vec3; 2]> {
-        let (_, ends) = self.select_grab.as_ref()?.halves.as_ref()?;
+        let (_, ends) = self.in_hand.get::<SelectGrab>()?.halves.as_ref()?;
         Some(*ends)
     }
 
     /// Lets go. The whole drag is one step to undo.
     pub fn select_release(&mut self) {
-        if let Some(mut grab) = self.select_grab.take() {
+        if let Some(mut grab) = self.in_hand.take::<SelectGrab>() {
             if let Some((halves, _)) = grab.halves.take() {
                 self.split_plate(grab.before, halves);
                 return;

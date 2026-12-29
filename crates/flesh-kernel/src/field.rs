@@ -1,16 +1,20 @@
 use std::{
+    collections::HashMap,
     fmt::Debug,
     sync::{Arc, OnceLock},
 };
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 use crate::{
-    Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate, Shaped,
-    TaperedCapsule, WebPanel,
+    Clay, Coat, Crease, Distance, Drift, Fold, Meeting, Member, Mouth, Pelt, PosedEye, PosedHead,
+    PosedPelt, PosedPlate, PosedTug, Shaped, Stiff, TaperedCapsule, WebPanel, Worn,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL, melt, seam},
     eye,
+    memo::{Digest, Key},
+    snug::{Skeleton, Tight},
+    tug::{self, Pulled},
 };
 
 /// How far away flesh can still pull on other flesh, relative to the softest there is.
@@ -231,15 +235,20 @@ struct Steepness {
     /// The steepest of what else melts into the flesh.
     heads: f32,
     folds: f32,
+    /// How much tugs stretch all of that.
+    strain: f32,
     plates: f32,
     /// What lies on all of it.
     cover: f32,
+    /// How much steeper skin gets where it bunches up.
+    drift: f32,
 }
 
 impl Steepness {
     /// The most where these parts are the only ones near.
     fn with(&self, flesh: f32) -> f32 {
-        (flesh.max(self.heads) + self.folds).max(self.plates) + self.cover
+        let flesh = (flesh.max(self.heads) + self.folds + self.cover) * (1.0 + self.strain);
+        flesh.max(self.plates + self.cover) * (1.0 + self.drift)
     }
 }
 
@@ -262,14 +271,27 @@ pub struct Field {
     folds: Vec<Option<Fold>>,
     /// The thin skin between bones.
     webs: Vec<WebPanel>,
+    creases: Vec<Crease>,
+    tight: f32,
+    /// The hard things inside of it at rest, if its skin is tight.
+    skeleton: Option<Arc<Skeleton>>,
     heads: Vec<PosedHead>,
     eyes: Vec<PosedEye>,
+    /// What pulls at the skin.
+    tugs: Vec<PosedTug>,
     plates: Vec<PosedPlate>,
     coat: Option<Coat>,
+    /// Which of the clay on the skin keeps its shape.
+    stiff: Option<Arc<Stiff>>,
+    /// How far the skin has moved from where the bones have it.
+    drift: Option<Arc<Drift>>,
     /// The clay on each of the plates.
     shells: Vec<Option<Arc<Clay>>>,
     /// Whether to show that as it was before the stroke in hand.
     is_looking_back: bool,
+    /// Whether these are the bones inside of a creature.
+    is_bones: bool,
+    hide: Option<PosedPelt>,
     joint_detail: Option<Arc<dyn Detail>>,
     shortcuts: Option<Arc<Shortcuts>>,
     flesh_slope: f32,
@@ -305,12 +327,20 @@ impl Field {
             folds: vec![None; parts.len()],
             parts,
             webs: Vec::new(),
+            creases: Vec::new(),
+            tight: 0.0,
+            skeleton: None,
             heads: Vec::new(),
             eyes: Vec::new(),
+            tugs: Vec::new(),
             plates: Vec::new(),
             coat: None,
+            stiff: None,
+            drift: None,
             shells: Vec::new(),
             is_looking_back: false,
+            is_bones: false,
+            hide: None,
             joint_detail: None,
             shortcuts: None,
             flesh_slope: 1.0,
@@ -322,12 +352,51 @@ impl Field {
         field
     }
 
+    /// Whether these are the bones inside of a creature, and not its flesh. See
+    /// [`Armature::compile_bones`](crate::Armature::compile_bones).
+    pub fn is_bones(&self) -> bool {
+        self.is_bones
+    }
+
+    pub(crate) fn set_is_bones(&mut self) {
+        self.is_bones = true;
+    }
+
     /// Replaces the places where bones squeeze flesh against the one before them, in
     /// posed space. There is one for each part.
     pub(crate) fn set_folds(&mut self, folds: Vec<Option<Fold>>) {
         debug_assert_eq!(folds.len(), self.parts.len());
         self.folds = folds;
         self.measure();
+    }
+
+    pub(crate) fn set_creases(&mut self, creases: Vec<Crease>) {
+        self.creases = creases;
+    }
+
+    pub(crate) fn set_tight(&mut self, tight: f32) {
+        self.tight = tight;
+    }
+
+    pub(crate) fn set_skeleton(&mut self, skeleton: Option<Arc<Skeleton>>) {
+        self.skeleton = skeleton;
+    }
+
+    /// The bones inside of it at rest.
+    pub(crate) fn skeleton(&self) -> Option<&Skeleton> {
+        self.skeleton.as_deref()
+    }
+
+    /// How tight the skin is over what is inside, unless it stays as it was shaped. The
+    /// [strokes](Scar::is_in_bone) on the bones make a difference to that.
+    pub(crate) fn tight(&self, strokes: &[Vec<crate::Scar>]) -> Option<Tight> {
+        Tight::new(self.tight, self, strokes)
+    }
+
+    /// Where the skin creases as joints bend it. They only show with [clay](Clay) that
+    /// follows them.
+    pub fn creases(&self) -> &[Crease] {
+        &self.creases
     }
 
     /// Lets parts that are not connected touch instead of melt.
@@ -397,14 +466,39 @@ impl Field {
         let mut open = self.clone();
         let mouths = open.heads.iter_mut().filter_map(|head| head.mouth.as_mut());
         mouths.for_each(|mouth| mouth.open = mouth.open.max(least));
+        if let Some(hide) = &self.hide {
+            open.hide = Some(hide.moved(|p| open.opened(self.closed(p))));
+        }
         open.measure();
         open
+    }
+
+    /// The same with every jaw as far open as it is at rest, wherever the bones are.
+    pub(crate) fn with_jaws_at_rest(&self) -> Self {
+        let mut still = self.clone();
+        for head in &mut still.heads {
+            if let Some(mouth) = &mut head.mouth {
+                mouth.open = head.rest_open;
+            }
+        }
+        still.measure();
+        still
     }
 
     /// Where a point of the skin goes when the mouths [opened](Self::with_mouths_open) for
     /// it are at rest again.
     pub fn closed(&self, p: Vec3) -> Vec3 {
         self.heads.iter().fold(p, |p, head| head.relaxed(p))
+    }
+
+    /// The other way: where a point of the skin goes that is given with the jaws as they are
+    /// at rest, and how it turns.
+    pub(crate) fn opened(&self, p: Vec3) -> (Vec3, Quat) {
+        let start = (p, Quat::IDENTITY);
+        self.heads.iter().fold(start, |(p, turn), head| {
+            let (to, by) = head.opened(p);
+            (to, by * turn)
+        })
     }
 
     /// The head whose skin is at a point of the surface, and not a neck or a horn.
@@ -425,6 +519,73 @@ impl Field {
 
     pub fn eyes(&self) -> &[PosedEye] {
         &self.eyes
+    }
+
+    pub(crate) fn set_tugs(&mut self, tugs: Vec<PosedTug>) {
+        self.tugs = tug::eased(tugs);
+        self.measure();
+    }
+
+    /// What pulls at the skin in this pose.
+    pub fn tugs(&self) -> &[PosedTug] {
+        &self.tugs
+    }
+
+    /// Where the skin at a point would be if nothing [pulled](crate::Tug) at it.
+    pub fn untugged(&self, p: Vec3) -> Vec3 {
+        self.pulled(p).at
+    }
+
+    /// Where [tugs](crate::Tug) take a point of the skin that would be at `p` without them.
+    /// `is_lower` tells whether it is on the lower lip of one of the [heads](Self::heads).
+    pub fn tugged(&self, p: Vec3, is_lower: impl Fn(usize) -> bool) -> Vec3 {
+        // The way back is known, and tugs never fold it.
+        let mut there = p;
+        for _ in 0..24 {
+            let pulled = self.pulled(there);
+            let from = match pulled.lips {
+                Some((head, lips)) => lips[usize::from(is_lower(head))],
+                None => pulled.at,
+            };
+            let left = p - from;
+            there += left;
+            if left.length_squared() < 1e-14 {
+                break;
+            }
+        }
+        there
+    }
+
+    fn pulled(&self, p: Vec3) -> Pulled {
+        match self.tugs[..] {
+            [] => Pulled { at: p, lips: None },
+            _ => tug::pulled_back(&self.tugs, &self.heads, p),
+        }
+    }
+
+    /// How much more distances change per unit travelled where a tug is.
+    pub fn strain_of(&self, tug: &PosedTug) -> f32 {
+        // Close to the corner of a mouth it also fades out along the lips.
+        let head = tug.lip.map(|lip| &self.heads[lip.head]);
+        let fades = head.map_or(0.0, |head| head.lip_fade());
+        tug.strain() + fades * tug.pull.length()
+    }
+
+    /// The furthest that tugs take the skin.
+    fn furthest_tug(&self) -> f32 {
+        self.tugs.iter().map(|tug| tug.pull.length()).sum()
+    }
+
+    /// The most that tugs strain the skin in one place.
+    fn strain(&self) -> f32 {
+        let around = |tug: &PosedTug| -> f32 {
+            let near = self.tugs.iter().filter(|other| {
+                let away = other.center.distance(tug.center);
+                away < other.reach + tug.reach
+            });
+            near.map(|tug| self.strain_of(tug)).sum()
+        };
+        self.tugs.iter().map(around).fold(0.0, f32::max)
     }
 
     /// The same creature with smooth skin where its eyes are.
@@ -448,14 +609,14 @@ impl Field {
 
     /// Whether the surface at a point is a plate, an eye or a tooth, and not skin.
     pub fn is_hard_at(&self, p: Vec3) -> bool {
-        self.hard(p) < self.skin(p)
+        self.hard(p) < self.skin(p, self.undrifted(p))
     }
 
     /// The eyeball that shows at a point of the surface. `None` on skin or a plate.
     pub fn eye_at(&self, p: Vec3) -> Option<&PosedEye> {
         let nearest = self.eyes.iter().map(|eye| (eye, eye.ball(p)));
         let (eye, ball) = nearest.min_by(|a, b| a.1.total_cmp(&b.1))?;
-        (ball < self.skin(p)).then_some(eye)
+        (ball < self.skin(p, self.undrifted(p))).then_some(eye)
     }
 
     pub(crate) fn set_webs(&mut self, webs: Vec<WebPanel>) {
@@ -469,6 +630,82 @@ impl Field {
         let kept = self.webs.iter().filter(|web| !is_gone(web));
         field.set_webs(kept.cloned().collect());
         field
+    }
+
+    /// Only some bones of the creature, with all that is on them, and the sculpting there.
+    /// The names are those of [`Part`]s and of [plates](PosedPlate). Returns `None` if no
+    /// flesh is left.
+    ///
+    /// What is left looks as it did, except where it ran into what is gone.
+    pub fn only(&self, is_kept: impl Fn(&str) -> bool) -> Option<Self> {
+        let anatomy = self.layout.anatomy();
+        let mut bones: HashMap<usize, bool> = HashMap::new();
+        if let Some(anatomy) = anatomy {
+            for (part, owners) in self.parts.iter().zip(&anatomy.owners) {
+                if !part.is_muscle {
+                    bones.insert(owners[0], is_kept(&part.name));
+                }
+            }
+        }
+        let stays = |i: usize| {
+            let part = &self.parts[i];
+            if !part.is_muscle {
+                return is_kept(&part.name);
+            }
+            // One end of a strap in the air would be no help.
+            let owners = anatomy.map(|anatomy| &anatomy.owners[i]);
+            owners.is_none_or(|owners| owners.iter().all(|bone| bones.get(bone) == Some(&true)))
+        };
+        let kept: Vec<usize> = (0..self.parts.len()).filter(|i| stays(*i)).collect();
+        if kept.is_empty() {
+            return None;
+        }
+        let mut field = Self::new(kept.iter().map(|i| self.parts[*i].clone()).collect());
+        field.folds = kept.iter().map(|i| self.folds[*i]).collect();
+        field.is_bones = self.is_bones;
+        if let Some(anatomy) = anatomy {
+            field.layout = Layout::new(
+                Anatomy {
+                    limbs: anatomy.limbs.clone(),
+                    owners: kept.iter().map(|i| anatomy.owners[*i].clone()).collect(),
+                    fused: anatomy.fused.clone(),
+                },
+                &field.parts,
+            );
+        }
+        let webs = self.webs.iter().filter_map(|web| {
+            let mut bones = web.bones;
+            for bone in &mut bones {
+                *bone = kept.binary_search(bone).ok()?;
+            }
+            Some(WebPanel {
+                bones,
+                ..web.clone()
+            })
+        });
+        field.webs = webs.collect();
+        let creases = self.creases.iter();
+        field.creases = creases
+            .filter(|crease| crease.is_on(&is_kept))
+            .cloned()
+            .collect();
+        let heads = self.heads.iter().filter(|head| is_kept(&head.home));
+        field.heads = heads.cloned().collect();
+        let eyes = self.eyes.iter().filter(|eye| is_kept(&eye.home));
+        field.eyes = eyes.cloned().collect();
+        let plates = self.plates.iter().zip(&self.shells);
+        let plates = plates.filter(|(plate, _)| is_kept(&plate.name));
+        (field.plates, field.shells) = plates.map(|(p, shell)| (p.clone(), shell.clone())).unzip();
+        field.drift = self.drift.clone();
+        field.tugs = self.tugs.clone();
+        field.stiff = self.stiff.clone();
+        field.joint_detail = self.joint_detail.clone();
+        field.is_looking_back = self.is_looking_back;
+        field.set_clay(self.coat.as_ref().map(|coat| coat.clay().clone()));
+        field.look_back(self.is_looking_back);
+        // Scales go by places. Those of the rest have no skin left to show on.
+        field.wear(self.hide.clone());
+        Some(field)
     }
 
     /// The pieces of every [`Web`](crate::Web).
@@ -520,6 +757,22 @@ impl Field {
         self.measure();
     }
 
+    /// Moves the skin off the place where the bones have it, or puts it back. Plates, teeth
+    /// and eyes stay.
+    pub fn set_drift(&mut self, drift: Option<Arc<Drift>>) {
+        self.drift = drift;
+        self.measure();
+    }
+
+    pub fn drift(&self) -> Option<&Arc<Drift>> {
+        self.drift.as_ref()
+    }
+
+    /// Where the skin at `p` would be if it had not moved.
+    fn undrifted(&self, p: Vec3) -> Vec3 {
+        self.drift.as_ref().map_or(p, |drift| p - drift.at(p))
+    }
+
     /// Puts sculpted clay on the plates that it was made on, and takes off what they had.
     pub fn set_shells(&mut self, shells: &[Arc<Clay>]) {
         let on = |plate: &PosedPlate| {
@@ -554,13 +807,76 @@ impl Field {
         }
     }
 
+    /// Puts scales and the like on the skin, or takes them off. They go where the bones and
+    /// the clay are now, so they have to be put on again when those change.
+    pub fn set_hide(&mut self, pelt: Option<&Pelt>) {
+        self.hide = pelt.map(|pelt| pelt.posed(self));
+        self.measure();
+    }
+
+    /// Puts on what another body of the same shape and in the same pose wears.
+    pub fn wear(&mut self, hide: Option<PosedPelt>) {
+        self.hide = hide;
+        self.measure();
+    }
+
+    pub fn hide(&self) -> Option<&PosedPelt> {
+        self.hide.as_ref()
+    }
+
+    /// What the skin at a point of the surface wears. There is nothing inside of mouths.
+    pub fn worn(&self, p: Vec3) -> Option<Worn> {
+        self.worn_from(self.pulled(self.undrifted(p)).at)
+    }
+
+    /// The same where `p` is the place before the skin moved.
+    fn worn_from(&self, p: Vec3) -> Option<Worn> {
+        let hide = self.hide.as_ref()?;
+        let inside = |head: &PosedHead| {
+            let away = head.from_mouth(p) * head.posed.length;
+            let t = (away / head.lip()).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let share = self.heads.iter().map(inside).fold(1.0, f32::min);
+        let mut worn = hide.at(p);
+        worn.height *= share;
+        Some(worn)
+    }
+
+    /// How dark it is at a point in an empty opening, from 0 outside to 1 far down.
+    pub fn in_hollow(&self, p: Vec3) -> f32 {
+        let q = self.undrifted(p);
+        let p = p + (self.pulled(q).at - q);
+        self.eyes.iter().map(|eye| eye.dark(p)).fold(0.0, f32::max)
+    }
+
+    /// The color of the tooth nearest to `p`, as light.
+    pub fn ivory_at(&self, p: Vec3) -> Vec3 {
+        let nearest = self
+            .heads
+            .iter()
+            .min_by(|a, b| a.bite(p).total_cmp(&b.bite(p)));
+        let mouth = nearest.and_then(|head| head.mouth);
+        mouth.map_or(Mouth::IVORY, |mouth| mouth.ivory)
+    }
+
+    /// Says which clay keeps its shape when the creature moves. It goes for clay that is put
+    /// on after this.
+    pub fn set_stiff(&mut self, stiff: Option<Arc<Stiff>>) {
+        self.stiff = stiff;
+    }
+
+    pub fn stiff(&self) -> Option<&Arc<Stiff>> {
+        self.stiff.as_ref()
+    }
+
     pub fn coat(&self) -> Option<&Coat> {
         self.coat.as_ref()
     }
 
     /// Whether the skin of this body, as it is now, is the same as that of `mold`, which is
     /// at rest.
-    pub(crate) fn is_still(&self, mold: &Self) -> bool {
+    pub fn is_still(&self, mold: &Self) -> bool {
         let same = |(a, b): (&Part, &Part)| {
             a.name == b.name && a.softness == b.softness && a.posed.is_like(&b.posed)
         };
@@ -658,8 +974,11 @@ impl Field {
             plate.center.distance(center) + plate.reach() + shell.map_or(0.0, |clay| clay.high())
         });
         self.radius = plates.fold(body, f32::max)
+            + self.furthest_tug()
             + max_relief(joint_detail)
-            + self.coat.as_ref().map_or(0.0, |coat| coat.clay().high());
+            + self.coat.as_ref().map_or(0.0, |coat| coat.clay().high())
+            + self.hide.as_ref().map_or(0.0, PosedPelt::high)
+            + self.drift.as_ref().map_or(0.0, |drift| drift.most());
         self.flesh_slope = steepest;
         let heads = self.heads.iter().map(PosedHead::slope).fold(1.0, f32::max);
         let heads = if self.eyes.is_empty() {
@@ -673,14 +992,21 @@ impl Field {
         let clay = self.coat.as_ref();
         let clay = clay.map_or(0.0, |coat| match coat.is_still() {
             true => coat.clay().slope(),
-            false => 1.3 * coat.clay().slope(),
+            false => coat.stretch() * coat.clay().slope(),
+        });
+        let hide = self.hide.as_ref().map_or(0.0, |hide| {
+            let lips = self.heads.iter().filter(|head| head.mouth.is_some());
+            let lips = lips.map(|head| 1.5 * hide.high() / head.lip());
+            hide.slope() + lips.fold(0.0, f32::max)
         });
         self.steepness = Steepness {
             parts: slopes,
             heads,
             folds: self.most_from_folds(Fold::slope),
+            strain: self.strain(),
             plates: plates.fold(0.0, f32::max),
-            cover: clay + joint_detail.map_or(0.0, |detail| detail.slope()),
+            cover: clay + hide + joint_detail.map_or(0.0, |detail| detail.slope()),
+            drift: self.drift.as_ref().map_or(0.0, |drift| drift.slope()),
         };
         self.slope_bound = self.steepness.with(steepest);
     }
@@ -740,9 +1066,11 @@ impl Field {
     }
 
     pub fn distance(&self, p: Vec3) -> Distance {
-        let (mut skin, mut hard) = (self.skin(p), self.hard(p));
+        // What marks the skin goes along with it.
+        let q = self.undrifted(p);
+        let (mut skin, mut hard) = (self.skin(p, q), self.hard(p));
         if let Some(detail) = &self.joint_detail {
-            skin -= detail.relief(p);
+            skin -= detail.relief(self.untugged(q));
             hard -= detail.plate_relief(p);
         }
         Distance {
@@ -757,11 +1085,24 @@ impl Field {
     /// no scars on it.
     pub fn whole_skin(&self, p: Vec3) -> f32 {
         let covered = self.plates.iter().filter(|plate| plate.peel <= 0.0);
-        self.coated(p, self.lidded(p, self.draped(p, covered)))
+        let pulled = self.pulled(p);
+        let mut skin = self.draped(p, pulled, covered);
+        // The flesh swells up around those that came through all the same.
+        for plate in self.plates.iter().filter(|plate| plate.peel > 0.0) {
+            if plate.bulge > 0.0 && plate.at_least(p) < plate.collar {
+                skin = plate.swollen(skin, plate.distance(p));
+            }
+        }
+        self.coated(pulled.at, self.lidded(pulled.at, skin))
     }
 
     /// Distance to the body as it is without plates and detail.
     pub(crate) fn body(&self, p: Vec3) -> f32 {
+        self.flesh(self.pulled(p))
+    }
+
+    fn flesh(&self, pulled: Pulled) -> f32 {
+        let p = pulled.at;
         let shortcuts = self.shortcuts.as_ref();
         let near = shortcuts.and_then(|shortcuts| shortcuts.near(self, p));
         let nearest = if let Some(Near { members, groups }) = near {
@@ -786,25 +1127,52 @@ impl Field {
         let nearest = self
             .heads
             .iter()
-            .fold(nearest, |nearest, head| head.melt(nearest, p));
+            .enumerate()
+            .fold(nearest, |nearest, (i, head)| {
+                head.melt(nearest, p, pulled.lips_of(i))
+            });
         nearest - self.squeezed(p)
     }
 
-    /// Distance to the skin with the clay on it.
-    fn skin(&self, p: Vec3) -> f32 {
-        self.coated(p, self.bare_skin(p))
+    /// Distance to the skin with the clay on it, and what it wears. At `p` is the skin that
+    /// was at `q` before it moved. It slides over what does not move.
+    fn skin(&self, p: Vec3, q: Vec3) -> f32 {
+        let pulled = self.pulled(q);
+        let bare = self.skin_under_clay(p, q, pulled);
+        let coated = self.coated(pulled.at, bare);
+        let skin = self.reopened(p + (pulled.at - q), bare, coated);
+        let Some(hide) = &self.hide else {
+            return skin;
+        };
+        // Further out it does not matter which piece is near.
+        if skin > 2.0 * hide.high() {
+            return skin - hide.high();
+        }
+        skin - self.worn_from(pulled.at).map_or(0.0, |worn| worn.height)
     }
 
-    fn coated(&self, p: Vec3, skin: f32) -> f32 {
+    pub(crate) fn coated(&self, p: Vec3, skin: f32) -> f32 {
         match &self.coat {
             Some(coat) => skin - coat.height(p, skin),
             None => skin,
         }
     }
 
+    /// Cuts empty openings again that clay has filled. `bare` is the skin under it.
+    fn reopened(&self, p: Vec3, bare: f32, coated: f32) -> f32 {
+        let holes = self.eyes.iter().filter(|eye| !eye.has_ball);
+        holes.fold(coated, |skin, eye| eye.reopened(p, skin, bare - coated))
+    }
+
     /// Distance to the skin without clay, draped over the plates or torn open around them.
     pub fn bare_skin(&self, p: Vec3) -> f32 {
-        self.lidded(p, self.draped(p, self.plates.iter()))
+        self.skin_under_clay(p, p, self.pulled(p))
+    }
+
+    fn skin_under_clay(&self, p: Vec3, q: Vec3, pulled: Pulled) -> f32 {
+        // Lids stay on their eyes, except for what pulls at them.
+        let lids = p + (pulled.at - q);
+        self.lidded(lids, self.draped(p, pulled, self.plates.iter()))
     }
 
     /// Wraps the lids around the eyes in skin that is `skin` away from `p`.
@@ -813,12 +1181,17 @@ impl Field {
         eyes.fold(skin, |skin, eye| eye.lids(p, skin))
     }
 
-    fn draped<'a>(&self, p: Vec3, plates: impl Iterator<Item = &'a PosedPlate>) -> f32 {
-        let mut skin = self.body(p);
+    /// Plates stay where they are when the skin over them is pulled.
+    fn draped<'a>(
+        &self,
+        p: Vec3,
+        pulled: Pulled,
+        plates: impl Iterator<Item = &'a PosedPlate>,
+    ) -> f32 {
+        let mut skin = self.flesh(pulled);
         for plate in plates {
-            // Further away than this it neither lifts the skin nor shows through.
-            let margin = plate.softness + plate.stray() - plate.peel;
-            if plate.at_least(p) < skin + margin {
+            // Further away it neither lifts the skin nor shows through.
+            if plate.matters(p, skin) {
                 skin = plate.drape(p, skin, plate.distance(p));
             }
         }
@@ -845,7 +1218,7 @@ impl Field {
         let nearest = self.plates.iter().enumerate();
         let nearest = nearest.map(|(i, plate)| (plate, self.plate_distance(i, p)));
         let (plate, hard) = nearest.min_by(|a, b| a.1.total_cmp(&b.1))?;
-        (hard < self.skin(p)).then_some(plate)
+        (hard < self.skin(p, self.undrifted(p))).then_some(plate)
     }
 
     /// Distance to the resting body, without plates and detail.
@@ -864,17 +1237,20 @@ impl Field {
             let (center, radius) = self.rest_spheres[i];
             p.distance(center) - radius
         };
-        let mut parts: Vec<(usize, f32)> = (0..self.parts.len()).map(|i| (i, away(i))).collect();
-        let known = |(i, _): &&(usize, f32)| is_in(&self.parts[*i]);
-        let first = parts.iter().filter(known);
-        let first = first.min_by(|a, b| a.1.total_cmp(&b.1));
-        let skin = first.map_or(0.0, |(i, _)| self.parts[*i].rest.distance(p).value);
+        let mut first = (None, f32::INFINITY);
+        for (i, part) in self.parts.iter().enumerate() {
+            let away = away(i);
+            if away < first.1 && is_in(part) {
+                first = (Some(i), away);
+            }
+        }
+        let skin = first
+            .0
+            .map_or(0.0, |i| self.parts[i].rest.distance(p).value);
         // The nearest one itself must not get lost to rounding.
         let far = skin + pull + 1e-4;
-        parts.retain(|(i, away)| *away <= far && is_in(&self.parts[*i]));
-        let parts = parts
-            .iter()
-            .map(|(i, _)| (&self.parts[*i], self.strands[*i]));
+        let parts = (0..self.parts.len()).filter(|i| away(*i) <= far && is_in(&self.parts[*i]));
+        let parts = parts.map(|i| (&self.parts[i], self.strands[i]));
         // The first piece of a muscle can be out of reach when the next is not.
         let mut strand = 0;
         let mut total = Distance {
@@ -905,8 +1281,45 @@ impl Field {
         heads.fold(total.value, |flesh, head| head.melt_at_rest(flesh, p))
     }
 
+    /// Stands for each part of the resting body.
+    pub(crate) fn rest_keys(&self) -> Vec<Key> {
+        let keys = self.parts.iter().map(|part| {
+            let mut digest = Digest::new();
+            part.rest.digest(&mut digest);
+            digest.put((&part.name, part.is_muscle, part.continues));
+            // Joints that are bent melt less, and that counts here too.
+            digest.number(part.softness).key()
+        });
+        keys.collect()
+    }
+
+    /// Those that can matter to the resting skin within `reach` of a point, if that is no
+    /// deeper in the flesh than the thickest bone is thick.
+    pub(crate) fn resting_near(&self, p: Vec3, reach: f32) -> impl Iterator<Item = usize> {
+        let radii = self.parts.iter().flat_map(|part| part.rest.radii());
+        let thick = radii.fold(0.0, f32::max);
+        let far = reach + 2.0 * thick + PULL * self.softest + 1e-3;
+        let spheres = self.rest_spheres.iter().enumerate();
+        let near = spheres.filter(move |(_, (center, radius))| center.distance(p) - radius < far);
+        near.map(|(i, _)| i)
+    }
+
+    /// The softest of all parts. How far away anything can matter goes by it.
+    pub(crate) fn softest(&self) -> f32 {
+        self.softest
+    }
+
+    /// Something longer than the resting body.
+    pub(crate) fn rest_size(&self) -> f32 {
+        let spheres = || self.rest_spheres.iter();
+        let low = spheres().fold(Vec3::INFINITY, |low, (c, r)| low.min(c - r));
+        let high = spheres().fold(Vec3::NEG_INFINITY, |high, (c, r)| high.max(c + r));
+        let heads = self.heads.iter().map(|head| head.rest.length);
+        low.distance(high) + 2.0 * heads.fold(0.0, f32::max)
+    }
+
     /// Moves `p` onto the body, below any plates.
-    pub(crate) fn settle(&self, p: Vec3) -> Vec3 {
+    pub fn settle(&self, p: Vec3) -> Vec3 {
         descend(p, |p| self.body(p))
     }
 
@@ -970,7 +1383,8 @@ impl Field {
         let mut above = high;
         let low = high.max(self.coat.as_ref().map_or(0.0, |coat| coat.clay().depth()));
         for _ in 0..48 {
-            let gap = self.skin(p + out * above);
+            let there = p + out * above;
+            let gap = self.skin(there, there);
             if gap < 2e-5 || above < -low {
                 break;
             }
@@ -1248,7 +1662,10 @@ impl Field {
             (plate.center, plate.reach() + clay)
         });
         let eyes = self.eyes.iter().map(|eye| eye.sphere());
-        let more = coat + max_relief(self.joint_detail.as_ref());
+        let worn = self.hide.as_ref().map_or(0.0, |hide| hide.high());
+        let drift = self.drift.as_ref().map_or(0.0, |drift| drift.most());
+        let more =
+            coat + worn + drift + max_relief(self.joint_detail.as_ref()) + self.furthest_tug();
         let spheres = parts.chain(webs).chain(heads).chain(plates).chain(eyes);
         let (low, high) = spheres.fold(
             (Vec3::INFINITY, Vec3::NEG_INFINITY),

@@ -4,8 +4,7 @@
 //! Every web is a closed pillow of its own. Three of its edges are hidden in the flesh that it
 //! hangs on, and the skin flows up to there the way it does in the creature.
 
-use std::collections::HashMap;
-
+use crate::maps::HashMap;
 use flesh_kernel::{Vec3, WebPanel};
 use rayon::prelude::*;
 
@@ -23,7 +22,7 @@ const LOPSIDED: f32 = 0.1;
 /// A place on the skin of a web.
 #[derive(Clone, Copy, Debug)]
 struct Spot {
-    /// From one limb to the other, from 0 to 1.
+    /// From one limb to the other, or to the free edge of a frill, from 0 to 1.
     across: f32,
     /// Out along them. Every panel adds 1.
     along: f32,
@@ -119,7 +118,15 @@ pub(crate) fn add(surface: Surface, meshes: &mut [Mesh], density: Density) {
         all.rims = rims.map(|(i, _)| i).collect();
         let hung = (0..).zip(&spots).map(|(point, (sheet, spot))| Hung {
             point,
-            between: [0.0, 1.0].map(|across| sheets[*sheet].place(Spot { across, ..*spot }).0),
+            between: [0.0, 1.0].map(|across| {
+                // Nothing holds the far end of a frill, so it goes where its foot goes.
+                let across = if sheets[*sheet].is_frill() {
+                    0.0
+                } else {
+                    across
+                };
+                sheets[*sheet].place(Spot { across, ..*spot }).0
+            }),
             across: spot.across,
         });
         all.hung = hung.collect();
@@ -227,16 +234,25 @@ fn twins(sheets: &[Sheet], middle: f32, edge: f32) -> Option<Vec<(usize, Flips)>
 }
 
 impl Sheet<'_> {
+    fn is_frill(&self) -> bool {
+        self.panels[0].is_frill
+    }
+
     /// Finds how many quads fit.
     fn divide(&mut self, edge: f32) {
+        // Always from side to side first.
+        let corners = |web: &WebPanel| match (web.is_frill, web.panel.corners) {
+            (true, [a0, a1, b0, b1]) => [a0, b0, a1, b1],
+            (false, corners) => corners,
+        };
         let count = |long: f32| ((long / (LONG * edge)).round() as usize).max(1);
         let wide = self.panels.iter().map(|web| {
-            let [a0, a1, b0, b1] = web.panel.corners;
+            let [a0, a1, b0, b1] = corners(web);
             0.5 * (a0.distance(b0) + a1.distance(b1))
         });
         self.columns = count(wide.fold(0.0, f32::max)).max(2);
         let rows = self.panels.iter().map(|web| {
-            let [a0, a1, b0, b1] = web.panel.corners;
+            let [a0, a1, b0, b1] = corners(web);
             count(a0.distance(a1).max(b0.distance(b1)))
         });
         self.rows = rows.collect();
@@ -250,17 +266,22 @@ impl Sheet<'_> {
         let index = (spot.along as usize).min(self.panels.len() - 1);
         let panel = &self.panels[index].panel;
         let (u, v) = (spot.across, spot.along - index as f32);
-        let p = panel.point(u, v);
+        let point = |u: f32, v: f32| match self.is_frill() {
+            true => panel.point(v, u),
+            false => panel.point(u, v),
+        };
+        let p = point(u, v);
         const STEP: f32 = 0.01;
         let slope = |du: f32, dv: f32| {
             let at = |sign: f32| {
                 let u = (u + sign * du).clamp(0.0, 1.0);
-                panel.point(u, (v + sign * dv).clamp(0.0, 1.0))
+                point(u, (v + sign * dv).clamp(0.0, 1.0))
             };
             at(1.0) - at(-1.0)
         };
         let out = slope(STEP, 0.0).cross(slope(0.0, STEP)).normalize_or_zero();
-        let thick = panel.thick[0] + (panel.thick[1] - panel.thick[0]) * v;
+        let out_there = if self.is_frill() { u } else { v };
+        let thick = panel.thick[0] + (panel.thick[1] - panel.thick[0]) * out_there;
         // Round toward the rim.
         let from_rim = 1.0 - spot.side.abs();
         let high = thick * spot.side.signum() * (1.0 - from_rim * from_rim).max(0.0).sqrt();
@@ -274,7 +295,7 @@ impl Sheet<'_> {
             lines.extend((1..=*rows).map(|k| panel as f32 + k as f32 / *rows as f32));
         }
         let (wide, long) = (self.columns, lines.len() - 1);
-        let mut names = HashMap::new();
+        let mut names = HashMap::default();
         let mut spots = Vec::new();
         let mut mesh = Mesh::default();
         for side in [1.0, -1.0] {

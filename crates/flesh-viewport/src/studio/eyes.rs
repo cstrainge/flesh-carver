@@ -129,7 +129,7 @@ impl Studio {
 
     /// The eye under a ray, by its ball or its lids.
     pub fn eye_under(&self, origin: Vec3, ray: Vec3) -> Option<Arc<str>> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         let away = |eye: &flesh_kernel::PosedEye| hit.distance(eye.center) / eye.size;
         let eyes = self.flesh.eyes().iter().filter(|eye| away(eye) < LIDS);
         let nearest = eyes.min_by(|a, b| away(a).total_cmp(&away(b)));
@@ -142,10 +142,13 @@ impl Studio {
         if let Some(name) = self.eye_under(camera.eye(), ray) {
             self.eye_in_hand = Some(name.clone());
             let corner = self.corner_under(camera.eye(), ray, &name);
-            self.eye_grab = self.hold_eye(&name).map(|grab| EyeGrab { corner, ..grab });
-            return self.eye_grab.is_some();
+            let Some(grab) = self.hold_eye(&name) else {
+                return false;
+            };
+            self.take_hold(EyeGrab { corner, ..grab });
+            return true;
         }
-        let hit = self.flesh.raycast(camera.eye(), ray);
+        let hit = self.seen().raycast(camera.eye(), ray);
         let hit = hit.filter(|hit| !self.flesh.is_hard_at(*hit));
         let Some(eye) = hit.and_then(|hit| self.new_eye(hit)) else {
             return false;
@@ -158,7 +161,7 @@ impl Studio {
             corner: None,
         };
         self.show_eye(&grab);
-        self.eye_grab = Some(grab);
+        self.take_hold(grab);
         true
     }
 
@@ -206,7 +209,7 @@ impl Studio {
 
     /// The point of the rim of an eye that a press there would pull.
     fn corner_under(&self, origin: Vec3, ray: Vec3, name: &str) -> Option<usize> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         let mut eyes = self.flesh.eyes().iter();
         let (at, share) = eyes.find(|eye| *eye.name == *name)?.on_rim(hit);
         let rim = &self.eye_named(name)?.rim;
@@ -253,14 +256,14 @@ impl Studio {
 
     /// Moves the eye in hand over the skin, to where a ray meets it.
     pub fn eye_drag(&mut self, origin: Vec3, ray: Vec3) {
-        let Some(mut grab) = self.eye_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<EyeGrab>() else {
             return;
         };
         if let Some(corner) = grab.corner {
             if self.pull_corner(&mut grab, corner, origin, ray) {
                 self.show_eye(&grab);
             }
-            self.eye_grab = Some(grab);
+            self.take_hold(grab);
             return;
         }
         let hit = grab.bare.raycast(origin, ray);
@@ -274,7 +277,7 @@ impl Studio {
             };
             self.show_eye(&grab);
         }
-        self.eye_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Makes the eye in hand bigger or smaller.
@@ -285,7 +288,7 @@ impl Studio {
     /// Lets go of an eye, as one step to undo.
     pub fn eye_release(&mut self) {
         self.face_release();
-        let Some(grab) = self.eye_grab.take() else {
+        let Some(grab) = self.in_hand.take::<EyeGrab>() else {
             return;
         };
         if self.armature.eyes() == grab.before.armature.eyes() {
@@ -454,16 +457,18 @@ impl Studio {
     }
 
     fn tune_eye(&mut self, change: impl FnOnce(&mut Eye)) {
-        if self.eye_grab.is_none() {
+        if !self.in_hand.has::<EyeGrab>() {
             let name = self.eye_in_hand.clone();
-            self.eye_grab = name.and_then(|name| self.hold_eye(&name));
+            if let Some(grab) = name.and_then(|name| self.hold_eye(&name)) {
+                self.take_hold(grab);
+            }
         }
-        let Some(mut grab) = self.eye_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<EyeGrab>() else {
             return;
         };
         change(&mut grab.eye);
         self.show_eye(&grab);
-        self.eye_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Takes an eye out of the creature. Returns false if there is none by that name, or if

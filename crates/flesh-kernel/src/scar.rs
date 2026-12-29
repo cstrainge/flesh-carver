@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use rayon::prelude::*;
 
-use crate::{Brush, Coords, Detail, Field, Part, PosedPlate, TaperedCapsule};
+use crate::{Brush, Coords, Detail, Field, Part, PosedPlate, Seat, TaperedCapsule, mirrored};
 
 /// How far a scar's relief reaches from its center line, in widths.
 const REACH: f32 = 2.0;
@@ -17,7 +17,8 @@ const TAPER: f32 = 6.0;
 /// Links that share one bounding sphere.
 const CHUNK: usize = 8;
 
-/// A stroke on a creature: a scar painted on it, or some [sculpting](Self::sculpting).
+/// A stroke on a creature: a scar painted on it, some [sculpting](Self::sculpting), or a
+/// [lock of hair](Self::lock).
 ///
 /// Every point remembers its place on the bones around it, so the scar follows
 /// the flesh through any pose and stays in one piece across a joint.
@@ -28,7 +29,24 @@ pub struct Scar {
     brush: Option<(Brush, f32)>,
     /// The [`Mask`](crate::Mask) that it is painted on, instead of changing the shape.
     mask: Option<Arc<str>>,
+    /// Whether it is on the bones inside of the flesh, and not on the skin.
+    in_bone: bool,
+    /// How thick the limb was where it was made, if it grows and shrinks with that.
+    girth: Option<f32>,
+    /// How a lock of hair runs: how far each place along it is from its root, in the frame of
+    /// what the root is on.
+    hair: Option<Arc<[Vec3]>>,
+    /// The slider of the creature that it belongs to, and how much of it shows.
+    slider: Option<Arc<str>>,
+    dose: f32,
     points: Vec<Vec<Anchor>>,
+    /// How hard the pen pressed at each point, up to 1. Empty if that was all the way
+    /// everywhere, as with a mouse.
+    presses: Vec<f32>,
+    /// Whether the brush is narrower too where the pen pressed less.
+    tapers: bool,
+    /// Whether it opens the skin, so that what is inside shows. See [`Cuts`](crate::Cuts).
+    cuts: bool,
 }
 
 /// One bone's say in where a point goes.
@@ -65,6 +83,98 @@ impl Scar {
         }
     }
 
+    /// A lock of hair as thick as `width` from its middle to its outside. `run` is where it goes
+    /// in the pose of `flesh`, from its root on the skin to its tip. `fill` is how much hair is
+    /// in it, from 0 for a single one to 1. `None` if it has no length.
+    pub fn lock(width: f32, fill: f32, flesh: &Field, run: &[Vec3]) -> Option<Self> {
+        Self::sculpting(Brush::Hair, width, fill).rerun(flesh, run)
+    }
+
+    /// The same lock of hair on another path. See [`lock`](Self::lock).
+    pub fn rerun(&self, flesh: &Field, run: &[Vec3]) -> Option<Self> {
+        let (root, along) = run.split_first()?;
+        let anchors = match flesh.plate_at(*root) {
+            Some(plate) => vec![bind_to_plate(plate, *root)],
+            None => {
+                let mut anchors = bind(flesh, flesh.settle(*root));
+                // The first one tells which way the hair is turned.
+                anchors.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+                anchors
+            }
+        };
+        let back = turn_of(flesh, &anchors)?.inverse();
+        let lock = Self {
+            hair: Some(along.iter().map(|p| back * (*p - *root)).collect()),
+            ..self.with_points(vec![anchors])
+        };
+        lock.is_visible().then_some(lock)
+    }
+
+    /// The same lock of hair with the same root and another way from there on, in the pose of
+    /// `flesh`. `None` if what it was on is gone.
+    pub fn bent(&self, flesh: &Field, run: &[Vec3]) -> Option<Self> {
+        let (root, along) = run.split_first()?;
+        let back = turn_of(flesh, self.points.first()?)?.inverse();
+        Some(self.with_hair(along.iter().map(|p| back * (*p - *root)).collect()))
+    }
+
+    /// A lock of hair from what [`hair`](Self::hair) and [`points`](Self::points) gave.
+    pub fn with_hair(&self, hair: Arc<[Vec3]>) -> Self {
+        Self {
+            hair: Some(hair),
+            ..self.clone()
+        }
+    }
+
+    /// How a lock of hair runs, from its root and in the frame of what that is on. `None` if
+    /// this is something else.
+    pub fn hair(&self) -> Option<&[Vec3]> {
+        self.hair.as_deref()
+    }
+
+    /// Where a lock of hair goes in the pose of `flesh`, from its root to its tip, if nothing
+    /// is in its way. Empty if this is something else, or what it was on is gone.
+    pub fn run(&self, flesh: &Field) -> Vec<Vec3> {
+        let root = self.points.first();
+        let root = root.and_then(|anchors| {
+            let free = place_freely(flesh, anchors)?;
+            // Where skin is rough, the way to it can lead far aside.
+            let most = 2.5 * flesh.distance(free).value.abs() + 1e-4;
+            let aside = (place(flesh, anchors)? - free).clamp_length_max(most);
+            Some((free + aside, turn_of(flesh, anchors)?))
+        });
+        let (Some(hair), Some((root, turn))) = (&self.hair, root) else {
+            return Vec::new();
+        };
+        let along = hair.iter().map(|p| root + turn * *p);
+        std::iter::once(root).chain(along).collect()
+    }
+
+    /// Whether it changes the shape of the skin or of a plate, as a brush does. Scars, paint and
+    /// hair do not.
+    pub fn is_clay(&self) -> bool {
+        !self.in_bone && self.is_shaping()
+    }
+
+    /// Whether it changes a shape, wherever that is.
+    pub fn is_shaping(&self) -> bool {
+        self.mask.is_none() && self.brush.is_some_and(|(brush, _)| brush != Brush::Hair)
+    }
+
+    /// Whether it is on the bones [inside](crate::Armature::compile_bones) of the flesh. The
+    /// skin knows nothing of it then.
+    pub fn is_in_bone(&self) -> bool {
+        self.in_bone
+    }
+
+    /// The same stroke on the bones, or on the skin.
+    pub fn put_in_bone(&self, in_bone: bool) -> Self {
+        Self {
+            in_bone,
+            ..self.clone()
+        }
+    }
+
     /// The mask that it is painted on, or `None` if it changes the shape.
     pub fn mask(&self) -> Option<&Arc<str>> {
         self.mask.as_ref()
@@ -78,9 +188,86 @@ impl Scar {
         }
     }
 
+    /// The slider that it comes and goes with, or `None` if it is always there.
+    pub fn slider(&self) -> Option<&Arc<str>> {
+        self.slider.as_ref()
+    }
+
+    /// The same stroke as part of a slider, or of none. All of it shows until
+    /// [`set_dose`](Self::set_dose) says something else.
+    pub fn on_slider(&self, slider: Option<Arc<str>>) -> Self {
+        Self {
+            slider,
+            dose: 1.0,
+            ..self.clone()
+        }
+    }
+
+    /// How much of the stroke shows: nothing at 0, all of it at 1, and the opposite below 0.
+    pub fn dose(&self) -> f32 {
+        match self.brush {
+            // There is no opposite of these.
+            None | Some((Brush::Scar | Brush::Hair, _)) => self.dose.max(0.0),
+            Some((Brush::Paint, _)) => self.dose.clamp(0.0, 1.0),
+            // Roughening skin up would be noise.
+            Some((Brush::Smooth, _)) => self.dose.abs().min(1.0),
+            Some(_) => self.dose,
+        }
+    }
+
+    pub fn set_dose(&mut self, dose: f32) {
+        self.dose = dose;
+    }
+
+    /// Whether two strokes do the same, whatever sliders they belong to.
+    pub(crate) fn does_same(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.brush == other.brush
+            && self.dose() == other.dose()
+            && self.mask == other.mask
+            && self.in_bone == other.in_bone
+            && self.hair == other.hair
+            && self.points == other.points
+            && self.presses == other.presses
+            && self.tapers == other.tapers
+    }
+
     /// What it was sculpted with and how strongly, or `None` for a scar.
     pub fn brush(&self) -> Option<(Brush, f32)> {
         self.brush
+    }
+
+    /// The same stroke, narrower where the pen presses less, or as wide everywhere.
+    pub fn with_taper(&self, tapers: bool) -> Self {
+        Self {
+            tapers,
+            ..self.clone()
+        }
+    }
+
+    /// Whether it is narrower where the pen presses less.
+    pub fn tapers(&self) -> bool {
+        self.tapers
+    }
+
+    /// The same stroke as a cut that opens the skin, or as one that only dents it.
+    pub fn with_cut(&self, cuts: bool) -> Self {
+        Self {
+            cuts,
+            ..self.clone()
+        }
+    }
+
+    /// Whether what is inside shows where it dug.
+    pub fn cuts(&self) -> bool {
+        self.cuts
+    }
+
+    /// How wide the brush is where a pen presses this hard.
+    pub fn width_for(&self, press: f32) -> f32 {
+        // Something always stays, or a line would have holes.
+        let part = if self.tapers { 0.2 + 0.8 * press } else { 1.0 };
+        self.width * part
     }
 
     /// The same stroke with a wider or narrower brush. Its points stay as far apart.
@@ -91,6 +278,21 @@ impl Scar {
         }
     }
 
+    /// The same stroke on other parts, given by what each hold on it becomes there. Points that
+    /// lose most of what holds them are left out. `None` if that leaves nothing to see.
+    pub fn rehung(&self, mut on: impl FnMut(&Anchor) -> Option<Anchor>) -> Option<Self> {
+        let weight = |anchors: &[Anchor]| anchors.iter().map(|a| a.weight).sum::<f32>();
+        let points = self.points.iter().map(|anchors| {
+            let there: Vec<_> = anchors.iter().filter_map(&mut on).collect();
+            (weight(&there) > 0.5 * weight(anchors)).then_some(there)
+        });
+        let scar = self.with_each_point(points);
+        // Half of a pull goes somewhere else.
+        let is_torn =
+            matches!(self.brush, Some((Brush::Move, _))) && scar.points.len() != self.points.len();
+        (scar.is_visible() && !is_torn).then_some(scar)
+    }
+
     /// The same stroke with another brush.
     pub fn with_brush(&self, brush: Brush, strength: f32) -> Self {
         Self {
@@ -99,20 +301,70 @@ impl Scar {
         }
     }
 
-    /// The same stroke somewhere else.
+    /// The same stroke somewhere else. With another number of points, the pen presses as hard
+    /// as it did that far along the stroke.
     pub fn with_points(&self, points: Vec<Vec<Anchor>>) -> Self {
+        let last = |count: usize| count.saturating_sub(1) as f32;
+        let step = last(self.points.len()) / last(points.len()).max(1.0);
+        let press = |i: usize| {
+            let at = i as f32 * step;
+            let (a, b) = (self.press(at as usize), self.press(at.ceil() as usize));
+            a + (b - a) * at.fract()
+        };
+        let presses = match self.presses.len() {
+            0 => Vec::new(),
+            count if count == points.len() => self.presses.clone(),
+            _ => (0..points.len()).map(press).collect(),
+        };
         Self {
             width: self.width,
             brush: self.brush,
             mask: self.mask.clone(),
+            in_bone: self.in_bone,
+            girth: self.girth,
+            hair: self.hair.clone(),
+            slider: self.slider.clone(),
+            dose: self.dose,
             points,
+            presses,
+            tapers: self.tapers,
+            cuts: self.cuts,
         }
+    }
+
+    /// The same stroke with what each of its points becomes, or without those that are `None`.
+    pub fn with_each_point(&self, points: impl IntoIterator<Item = Option<Vec<Anchor>>>) -> Self {
+        let mut scar = self.with_points(Vec::new());
+        for (i, anchors) in points.into_iter().enumerate() {
+            if let Some(anchors) = anchors {
+                scar.extend_pressed(anchors, self.press(i));
+            }
+        }
+        scar
     }
 
     /// Continues some sculpting to a point that [`Clay::bind`](crate::Clay::bind) gave.
     /// All that [`Brush::Move`] needs is where it took hold and where it let go.
     pub fn extend(&mut self, anchors: Vec<Anchor>) {
+        self.extend_pressed(anchors, 1.0);
+    }
+
+    /// The same for a pen that presses this hard, from 0 to 1. The brush is that much weaker.
+    pub fn extend_pressed(&mut self, anchors: Vec<Anchor>, press: f32) {
+        // As a file has it, so that a stroke is the same after it was saved.
+        let press = (press.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        if press != 1.0 && self.presses.is_empty() {
+            self.presses = vec![1.0; self.points.len()];
+        }
+        if press != 1.0 || !self.presses.is_empty() {
+            self.presses.push(press);
+        }
         self.points.push(anchors);
+    }
+
+    /// How hard the pen pressed at the `i`th point, from 0 to 1. A mouse always does fully.
+    pub fn press(&self, i: usize) -> f32 {
+        self.presses.get(i).copied().unwrap_or(1.0)
     }
 
     /// A scar that was painted before, from what [`points`](Self::points) gave.
@@ -121,12 +373,34 @@ impl Scar {
             width,
             brush: None,
             mask: None,
+            in_bone: false,
+            girth: None,
+            hair: None,
+            slider: None,
+            dose: 1.0,
             points,
+            presses: Vec::new(),
+            tapers: false,
+            cuts: false,
         }
     }
 
     pub fn width(&self) -> f32 {
         self.width
+    }
+
+    /// How thick the limb was that it was made on, where it was made. On one that has become
+    /// thicker since, all of it is bigger. `None` if it always stays as it is. See
+    /// [`Clay::fitted`](crate::Clay::fitted).
+    pub fn girth(&self) -> Option<f32> {
+        self.girth
+    }
+
+    pub fn with_girth(&self, girth: Option<f32>) -> Self {
+        Self {
+            girth,
+            ..self.clone()
+        }
     }
 
     /// The bones that hold each point of the scar.
@@ -166,7 +440,7 @@ impl Scar {
         };
         let fits = last.is_none_or(|last| plate(last) == plate(&anchors) && is_whole(last));
         if fits {
-            self.points.push(anchors);
+            self.extend(anchors);
         }
         fits
     }
@@ -176,6 +450,10 @@ impl Scar {
     pub fn is_visible(&self) -> bool {
         match self.brush {
             Some((Brush::Move, _)) | None => self.points.len() > 1,
+            Some((Brush::Hair, _)) => {
+                let is_long = |hair: &Arc<[Vec3]>| hair.iter().any(|p| *p != Vec3::ZERO);
+                !self.points.is_empty() && self.hair.as_ref().is_some_and(is_long)
+            }
             Some(_) => !self.points.is_empty(),
         }
     }
@@ -183,18 +461,25 @@ impl Scar {
     /// Forgets bones and plates that no longer exist, and points that were mostly on those. A
     /// new bone with an old name then does not bring back old scars.
     pub fn prune(&mut self, flesh: &Field) {
-        self.points.retain_mut(|anchors| {
-            anchors.retain(|anchor| {
-                flesh.part(&anchor.bone).is_some() || flesh.plate(&anchor.bone).is_some()
-            });
-            anchors.iter().map(|anchor| anchor.weight).sum::<f32>() > 0.5
+        let is_there = |anchor: &Anchor| {
+            flesh.part(&anchor.bone).is_some() || flesh.plate(&anchor.bone).is_some()
+        };
+        let points = std::mem::take(&mut self.points).into_iter();
+        let points = points.map(|mut anchors| {
+            anchors.retain(is_there);
+            let weight: f32 = anchors.iter().map(|anchor| anchor.weight).sum();
+            (weight > 0.5).then_some(anchors)
         });
+        *self = self.with_each_point(points);
     }
 
     /// The same sculpting on a body whose bones or plates have changed, where it was on the
     /// creature. Both bodies are at rest and carry no clay. It comes in more than one piece
     /// if the plate that it was on does.
     pub fn moved_over(&self, old: &Field, new: &Field) -> Vec<Self> {
+        if self.hair.is_some() {
+            return self.moved_lock(old, new).into_iter().collect();
+        }
         let is_pull = matches!(self.brush, Some((Brush::Move, _)));
         let mut pieces: Vec<Self> = Vec::new();
         let mut last: Option<Arc<str>> = None;
@@ -226,11 +511,36 @@ impl Scar {
                 last = plate;
             }
             if let Some(piece) = pieces.last_mut() {
-                piece.points.push(anchors);
+                piece.extend_pressed(anchors, self.press(i));
             }
         }
         pieces.retain(Self::is_visible);
         pieces
+    }
+
+    fn moved_lock(&self, old: &Field, new: &Field) -> Option<Self> {
+        let anchors = self.points.first()?;
+        let root = place_freely(old, anchors)?;
+        let turn = turn_of(old, anchors)?;
+        let shift = match new.plate_at(root) {
+            Some(_) if old.plate(&anchors.first()?.bone).is_some() => Vec3::ZERO,
+            _ => new.settle(root) - root,
+        };
+        let along = self.hair.iter().flat_map(|hair| hair.iter());
+        let along = along.map(|p| root + shift + turn * *p);
+        let run: Vec<Vec3> = std::iter::once(root + shift).chain(along).collect();
+        self.rerun(new, &run)
+    }
+
+    /// The path of this lock of hair on the other side, for one that is at `root` there. The
+    /// frames of bones are each other's mirror images. Those of plates are not.
+    pub(crate) fn mirrored_hair(&self, plates: Option<[Quat; 2]>) -> Option<Arc<[Vec3]>> {
+        let hair = self.hair.as_ref()?;
+        let across = |p: &Vec3| match plates {
+            Some([from, to]) => to.inverse() * mirrored(from * *p),
+            None => mirrored(*p),
+        };
+        Some(hair.iter().map(across).collect())
     }
 
     /// Where the bones hold each point. `None` for those whose bones are all gone.
@@ -244,6 +554,16 @@ impl Scar {
     /// Bones that no longer exist lose their say. A point that has lost all of
     /// them is left out.
     pub fn strand(&self, flesh: &Field) -> Strand {
+        // It grows from nothing instead of fading.
+        let dose = self.dose();
+        if dose <= 0.0 {
+            return Strand::default();
+        }
+        if dose != 1.0 {
+            let mut scar = self.with_width(self.width * dose);
+            scar.dose = 1.0;
+            return scar.strand(flesh);
+        }
         let mut points: Vec<ScarPoint> = Vec::with_capacity(self.points.len());
         let last = self.points.len().saturating_sub(1);
         let holder = self.points.first().and_then(|anchors| anchors.first());
@@ -353,14 +673,9 @@ pub(crate) fn touches(a: &TaperedCapsule, b: &TaperedCapsule) -> bool {
 
 /// Remembers a point of a plate in the plate's own frame.
 pub(crate) fn bind_to_plate(plate: &PosedPlate, p: Vec3) -> Anchor {
-    let from = plate.inside(p);
     Anchor {
         bone: plate.name.clone(),
-        coords: Coords {
-            t: 0.0,
-            direction: from.normalize_or(Vec3::Z),
-            height: from.length(),
-        },
+        coords: plate.hold(plate.inside(p)),
         weight: 1.0,
     }
 }
@@ -369,7 +684,7 @@ pub(crate) fn bind_to_plate(plate: &PosedPlate, p: Vec3) -> Anchor {
 fn place_freely(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
     let Anchor { bone, coords, .. } = anchors.first()?;
     if let Some(plate) = flesh.plate(bone) {
-        return Some(plate.outside(coords.direction * coords.height));
+        return Some(plate.outside(plate.held(*coords)));
     }
     let mut sum = Vec3::ZERO;
     let mut total = 0.0;
@@ -382,12 +697,37 @@ fn place_freely(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
     (total > 0.0).then(|| sum / total)
 }
 
+/// How what holds a point is turned in the world. Where bones share it, it turns as far as they
+/// do together, and is told in the frame of the first one.
+fn turn_of(flesh: &Field, anchors: &[Anchor]) -> Option<Quat> {
+    let first = anchors.first()?;
+    if let Some(plate) = flesh.plate(&first.bone) {
+        return Some(plate.turn);
+    }
+    let turn = |bone: &TaperedCapsule| Seat::on(bone, 0.0).turn;
+    let parts = anchors.iter().filter_map(|anchor| {
+        let part = flesh.part(&anchor.bone)?;
+        Some((part, anchor.weight))
+    });
+    let mut own = None;
+    let mut sum = Quat::from_xyzw(0.0, 0.0, 0.0, 0.0);
+    for (part, weight) in parts {
+        let rest = *own.get_or_insert_with(|| turn(&part.rest));
+        let turned = turn(&part.posed) * turn(&part.rest).inverse() * rest;
+        // Both signs are the same turn.
+        let sign = if sum.dot(turned) < 0.0 { -1.0 } else { 1.0 };
+        sum += turned * (sign * weight);
+    }
+    let long = sum.length();
+    (own.is_some() && long > 1e-6).then(|| sum / long)
+}
+
 fn place(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
     if let Some(Anchor { bone, coords, .. }) = anchors.first()
         && let Some(plate) = flesh.plate(bone)
     {
         // It may have been made thicker since.
-        return Some(plate.settle(plate.outside(coords.direction * coords.height)));
+        return Some(plate.settle(plate.outside(plate.held(*coords))));
     }
     // The average cuts the corner of a bent joint, so bring it back to the skin.
     place_freely(flesh, anchors).map(|p| flesh.lay_down(flesh.settle(p)))

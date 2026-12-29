@@ -351,3 +351,71 @@ fn a_taut_strap_stands_out_where_its_joint_bends_toward_it() {
     let [away, rest, toward] = heights(0.0);
     assert!((away - rest).abs() < 1e-3 && (toward - rest).abs() < 3e-3);
 }
+
+#[test]
+fn a_taut_strap_stays_on_the_skin_across_limbs() {
+    let joint = |x: f32, radius| Joint::new(Vec3::X * x, radius, 0.02);
+    let mut arm = Armature::new("elbow", joint(-0.3, 0.045));
+    let wrist = arm.grow(Armature::ROOT, "wrist", joint(0.0, 0.025), Bone::default());
+    // The hand is a limb of its own.
+    let hand = arm.sprout(wrist, None, "hand", joint(0.005, 0.025));
+    arm.grow(hand, "knuckle", joint(0.12, 0.03), Bone::default());
+    let flesh = arm.compile().unwrap();
+    let on = |x: f32| flesh.raycast(Vec3::new(x, 1.0, 0.0), Vec3::NEG_Y).unwrap();
+    let mut cord = Strap::between("muscle1", &flesh, [on(-0.2), on(0.1)]).unwrap();
+    (cord.thickness, cord.taut, cord.tone) = (0.0035, 1.0, 0.0);
+    cord.bulges[0].radius = 0.004;
+    arm.add_strap(cord);
+    for angle in [-1.0, -0.4, 0.0, 0.5, 1.0] {
+        let mut pose = Pose::default();
+        pose.bend(hand, Quat::from_rotation_z(angle));
+        let field = arm.compile_posed(&pose).unwrap();
+        let bare = |p: Vec3| {
+            let flesh = field.parts().iter().filter(|part| !part.is_muscle);
+            let gaps = flesh.map(|part| part.posed.distance(p).value);
+            gaps.fold(f32::INFINITY, f32::min)
+        };
+        for part in field.strap("muscle1") {
+            for p in [part.posed.start(), part.posed.end()] {
+                assert!(bare(p) < 0.008, "{angle}: {} off the skin", bare(p));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bend_steers_a_strap_aside() {
+    let (mut arm, elbow) = strapped(true, 0.02);
+    let flesh = arm.compile().unwrap();
+    let straight = flesh.strap("muscle1").next().unwrap().rest.end();
+    let from = flesh.settle_at_rest(straight);
+    let to = flesh.settle_at_rest(straight + Vec3::Z * 0.03);
+    let strap = arm.strap_mut("muscle1").unwrap();
+    let at = strap.bulges[0].at;
+    assert_eq!(strap.add_bend(at), 0);
+    assert!(strap.steer(0, &flesh, from, to) && !strap.steer(9, &flesh, from, to));
+    let field = bent(&arm, elbow, 0.0);
+    let now = field.strap("muscle1").next().unwrap().rest.end();
+    assert!((now.z - to.z).abs() < 0.004, "{to} {now}");
+    // It stays aside when the arm closes, and its ends hold on where they did.
+    let closed = bent(&arm, elbow, 1.2);
+    assert!(closed.strap("muscle1").next().unwrap().posed.end().z > 0.02);
+
+    // Its thick part goes along the same way, wherever that is.
+    let way = |arm: &Armature| arm.compile().unwrap().strap_line("muscle1");
+    let line = way(&arm);
+    let strap = arm.strap_mut("muscle1").unwrap();
+    let bends = strap.bends.clone();
+    let old = strap.bulges[0];
+    strap.set_bulge(0, Bulge { at: 0.75, ..old });
+    assert_eq!(strap.bends, bends);
+    for (_, p) in way(&arm) {
+        let away = line.windows(2).map(|ends| {
+            let way = ends[1].1 - ends[0].1;
+            let t = (p - ends[0].1).dot(way) / way.length_squared().max(1e-9);
+            p.distance(ends[0].1 + way * t.clamp(0.0, 1.0))
+        });
+        let away = away.fold(f32::INFINITY, f32::min);
+        assert!(away < 0.012, "{p} is {away} off");
+    }
+}

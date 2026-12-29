@@ -1,4 +1,12 @@
-use std::{error::Error, ops::Range, sync::Arc};
+use std::{
+    cell::Cell,
+    error::Error,
+    ops::Range,
+    sync::Arc,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    thread::JoinHandle,
+    time::Instant,
+};
 
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{
@@ -8,15 +16,19 @@ use flesh_kernel::{
 use wgpu::util::DeviceExt;
 
 use crate::{
-    Change, ClayBuffer, Ground, Lock, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool,
+    Change, ClayBuffer, Ground, Light, Lock, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool,
     change::Shape,
+    drift::{self, drift_texture},
     hair::{self, HairLayer},
+    hide::hide_words,
+    overlay::{self, Overlay},
+    strips::{Piece, Strips},
 };
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
 /// [`PlateBuffers`] at bindings 5 and 6, [`web_buffer`] at binding 7, [`head_buffer`] at binding 9, [`ClayBuffer`]
-/// at binding 8, and a [`SpaceMap`] of all that at binding 10.
+/// at binding 8, a [`SpaceMap`] of all that at binding 10, and [`hide_buffer`] at binding 16.
 pub const FIELD_SHADER: &str = concat!(
     include_str!("shaders/map.wgsl"),
     include_str!("shaders/field.wgsl")
@@ -28,7 +40,13 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    is_lost: Arc<AtomicBool>,
+    /// How many images are under way.
+    images: Arc<AtomicUsize>,
 }
+
+/// What to tell the artist when nothing else helps.
+pub const LOST: &str = "the graphics card gave up, and has been started again";
 
 impl Gpu {
     /// Opens the best device, limited to those that can draw to `surface`.
@@ -68,11 +86,44 @@ impl Gpu {
                 required_limits: limits,
                 ..Default::default()
             }))?;
+        let is_lost = Arc::new(AtomicBool::new(false));
+        let lost = is_lost.clone();
+        device.set_device_lost_callback(move |reason, message| {
+            // Closing the program counts as well.
+            if reason != wgpu::DeviceLostReason::Destroyed {
+                eprintln!("flesh-carver: the graphics card gave up: {message}");
+            }
+            lost.store(true, Ordering::Release);
+        });
+        let lost = is_lost.clone();
+        device.on_uncaptured_error(Arc::new(move |error| {
+            // Whatever is asked of a card that is gone fails, and that is dealt with elsewhere.
+            // Anything else is a mistake of ours.
+            let is_gone = lost.load(Ordering::Acquire) || error.to_string().contains("is lost");
+            assert!(is_gone, "wgpu error: {error}");
+            lost.store(true, Ordering::Release);
+        }));
         Ok(Self {
             adapter,
             device,
             queue,
+            is_lost,
+            images: Arc::default(),
         })
+    }
+
+    /// Whether the card is still at the last image that nobody waited for. Until it is done,
+    /// leave the creature as it is: whatever the hand does by then goes into the next one. Any
+    /// more images would only queue up, and go on moving long after the hand has stopped.
+    pub fn is_busy(&self) -> bool {
+        let is_there = self.device.poll(wgpu::PollType::Poll).is_ok();
+        is_there && !self.is_lost() && self.images.load(Ordering::Acquire) > 0
+    }
+
+    /// Whether the graphics card has given up. Everything on it is gone then, and only opening
+    /// it again helps. Images come out empty until then.
+    pub fn is_lost(&self) -> bool {
+        self.is_lost.load(Ordering::Acquire)
     }
 }
 
@@ -117,7 +168,9 @@ pub struct Segment {
     contour: u32,
     is_secondary: u32,
     seam: f32,
-    pad: [f32; 3],
+    pad: f32,
+    /// How far its flesh is wrung about it at each end.
+    wring: [f32; 2],
 }
 
 impl Segment {
@@ -237,7 +290,8 @@ impl Segment {
             contour: 0,
             is_secondary: part.is_secondary.into(),
             seam: part.seam(),
-            pad: [0.0; 3],
+            pad: 0.0,
+            wring: capsule.wring(),
         }
     }
 }
@@ -334,7 +388,13 @@ pub(crate) struct PlateShape {
     hollow: f32,
     shine: f32,
     color: [f32; 3],
-    pad: u32,
+    bulge: f32,
+    collar: f32,
+    ridge: f32,
+    rings: f32,
+    fade: f32,
+    tip_color: [f32; 3],
+    mottle: f32,
 }
 
 impl PlateShape {
@@ -403,7 +463,13 @@ pub(crate) fn plate_shapes(field: &Field) -> (Vec<PlateShape>, Vec<[f32; 4]>) {
             hollow: plate.hollow,
             shine: plate.shine,
             color: plate.light().into(),
-            pad: 0,
+            bulge: plate.bulge,
+            collar: plate.collar,
+            ridge: plate.ridge,
+            rings: plate.rings,
+            fade: plate.fade,
+            tip_color: plate.tip_light().into(),
+            mottle: plate.mottle,
         });
         let start = corners.len();
         let points = plate.path.iter();
@@ -504,10 +570,11 @@ fn map_size(map: &HeadMap) -> usize {
     map.radii().len() + 2
 }
 
-/// The same as `HEAD_START`, `HEAD_SIZE` and `EYE_SIZE` in `field.wgsl`.
-pub(crate) const HEADS_START: usize = 4;
-pub(crate) const HEAD_NUMBERS: usize = 57;
+/// The same as `HEAD_START`, `HEAD_SIZE`, `EYE_SIZE` and `TUG_SIZE` in `field.wgsl`.
+pub(crate) const HEADS_START: usize = 6;
+pub(crate) const HEAD_NUMBERS: usize = 60;
 pub(crate) const EYE_NUMBERS: usize = 115;
+pub(crate) const TUG_NUMBERS: usize = 9;
 
 /// The heads and eyes of a [`Field`], laid out for the shader.
 pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
@@ -520,12 +587,21 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
     const TOOTH: usize = 8;
     const EYE: usize = EYE_NUMBERS;
     const START: usize = HEADS_START;
+    const TUG: usize = TUG_NUMBERS;
     let maps = START + heads.len() * SIZE;
     let mut map = maps;
     let mut teeth = maps + heads.iter().map(|head| map_size(&head.map)).sum::<usize>();
     let eyes = teeth + heads.iter().map(|head| head.teeth.len()).sum::<usize>() * TOOTH;
-    let contours = eyes + field.eyes().len() * EYE;
-    let counts = [heads.len(), field.eyes().len(), eyes, contours];
+    let tugs = eyes + field.eyes().len() * EYE;
+    let contours = tugs + field.tugs().len() * TUG;
+    let counts = [
+        heads.len(),
+        field.eyes().len(),
+        eyes,
+        contours,
+        field.tugs().len(),
+        tugs,
+    ];
     let mut numbers = counts.map(|count| count as f32).to_vec();
     for (i, head) in heads.iter().enumerate() {
         let place = head.posed;
@@ -552,6 +628,7 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
             numbers.push(mouth.tongue);
             numbers.extend(mouth.color.to_array());
             numbers.push(head.lip() / place.length);
+            numbers.extend(mouth.ivory.to_array());
             teeth += head.teeth.len() * TOOTH;
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
@@ -590,6 +667,16 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
         numbers.resize(eyes + (i + 1) * EYE - 2, 0.0);
         numbers.extend([eye.least, eye.skin]);
     }
+    for tug in field.tugs() {
+        numbers.extend(tug.center.to_array());
+        numbers.push(tug.reach);
+        numbers.extend(tug.pull.to_array());
+        let lip = tug
+            .lip
+            .map_or(0, |lip| 1 + 2 * lip.head + usize::from(lip.is_lower));
+        numbers.push(lip as f32);
+        numbers.push(field.strain_of(tug));
+    }
     // For each shaped bone, where its contour starts and which piece of it the bone has,
     // and how much closer the rows are before and after it. The
     // bones of a limb share one contour.
@@ -620,6 +707,12 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
     numbers
 }
 
+/// The scales and the like on a [`Field`], laid out for the shader.
+pub fn hide_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
+    let words = hide_words(field.hide());
+    storage(device, "hide", bytemuck::cast_slice(&words))
+}
+
 fn storage(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer {
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
@@ -640,6 +733,11 @@ struct View {
     pixel: f32,
     forward: [f32; 3],
     samples: u32,
+    lamp: [f32; 3],
+    /// Whether the creature is only its bones.
+    is_bone: u32,
+    sky: [f32; 3],
+    sky_pad: u32,
     bounds_center: [f32; 3],
     show_bones: u32,
     size: [f32; 2],
@@ -652,14 +750,16 @@ struct View {
     ground_middle: [f32; 2],
     ground_height: f32,
     ground_square: f32,
+    ground_up: [f32; 3],
     ground_reach: f32,
     bone_strength: f32,
-    // The shader starts what follows at multiples of 16.
-    gap: [u32; 2],
+    tile_side: u32,
+    tile_columns: u32,
+    share: f32,
     lit_start: [f32; 3],
-    pad: u32,
+    line: f32,
     lit_end: [f32; 3],
-    end: u32,
+    is_outline: u32,
 }
 
 /// The colors of the masks, one after the other, as the screen takes them. None of them looks
@@ -691,29 +791,70 @@ pub struct Frame {
     pub tool: Tool,
     /// The grid under the creature, if it shows.
     pub ground: Option<Ground>,
+    pub light: Light,
 }
 
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
 pub struct Renderer {
     format: wgpu::TextureFormat,
-    hair: Option<HairLayer>,
-    pipeline: wgpu::RenderPipeline,
+    strips: Strips,
+    /// How far the camera was from what it looks at.
+    distance: Cell<f32>,
+    /// How many segments the creature has.
+    parts: usize,
+    hair: HairLayer,
+    /// Draws the body. The one for a body with hair is only made once there is some.
+    bald: Option<wgpu::RenderPipeline>,
+    hairy: Option<wgpu::RenderPipeline>,
+    /// That one, on its way. It can take long, and nothing waits for it in the window.
+    coming: Option<JoinHandle<wgpu::RenderPipeline>>,
+    /// Which one the creature is bound to.
+    is_hairy: bool,
     bind_group: wgpu::BindGroup,
     view_buffer: wgpu::Buffer,
+    overlay: Overlay,
+    tiles: wgpu::Buffer,
     clay: ClayBuffer,
     map: SpaceMap,
     shape: Shape,
     flesh_slope: f32,
     scar_slope: f32,
     scar_height: f32,
+    is_bone: bool,
     bounds: (Vec3, f32),
 }
 
 impl Renderer {
     /// `format` must be an sRGB format, because the shader outputs linear color.
+    ///
+    /// The first time ever, a card can take long to get ready for this.
+    /// [`Coming`](crate::Coming) does not wait for that.
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
         let device = &gpu.device;
-        let pipeline = body_pipeline(device, format, false);
+        let body = if studio.locks_of_hair().is_empty() {
+            Body::Bare
+        } else {
+            Body::Hairy
+        };
+        let (map, pipeline) = std::thread::scope(|scope| {
+            let map = scope.spawn(|| SpaceMap::new(device));
+            let pipeline = body_pipeline(device, format, body);
+            (map.join().expect("the map"), pipeline)
+        });
+        Self::with(gpu, format, studio, map, (body, pipeline))
+    }
+
+    pub(crate) fn with(
+        gpu: &Gpu,
+        format: wgpu::TextureFormat,
+        studio: &Studio,
+        mut map: SpaceMap,
+        (body, pipeline): (Body, wgpu::RenderPipeline),
+    ) -> Self {
+        let device = &gpu.device;
+        let is_hairy = matches!(body, Body::Hairy);
+        let mut hair = HairLayer::new(gpu, format);
+        hair.set(gpu, studio.locks_of_hair());
 
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
@@ -721,49 +862,128 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let tiles = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tiles"),
+            size: 4 * overlay::WORDS as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let mut clay = ClayBuffer::new(device);
         clay.update(device, &gpu.queue, studio.flesh(), paint(studio));
-        let mut map = SpaceMap::new(device);
         let shape = Shape::new(studio.flesh());
         let mut renderer = Self {
             bind_group: bind(
                 gpu,
-                &pipeline,
-                &view_buffer,
+                [&view_buffer, &tiles],
                 &clay,
                 (&mut map, &shape, &Change::all()),
                 studio,
             ),
             shape,
             format,
-            hair: None,
+            strips: Strips::new(),
+            distance: Cell::new(0.0),
+            parts: studio.flesh().parts().len(),
+            hair,
             clay,
             map,
-            pipeline,
+            bald: (!is_hairy).then(|| pipeline.clone()),
+            hairy: is_hairy.then_some(pipeline),
+            coming: None,
+            is_hairy,
             view_buffer,
+            overlay: Overlay::default(),
+            tiles,
             flesh_slope: 1.0,
             scar_slope: 0.0,
             scar_height: 0.0,
+            is_bone: false,
             bounds: (Vec3::ZERO, 0.0),
         };
         renderer.measure(studio);
+        if renderer.waits_for_hair() {
+            renderer.expect_hair(gpu);
+        }
         renderer
     }
 
-    /// Puts this many strands on the creature, shared out between the locks, or takes the hair
-    /// off if there are none. A creature without hair costs no more to draw than before.
-    pub fn set_hair(&mut self, gpu: &Gpu, studio: &Studio, locks: &[Lock], strands: u32) {
-        let had_hair = self.hair.is_some();
-        self.hair = (!locks.is_empty() && strands > 0)
-            .then(|| HairLayer::new(gpu, self.format, locks, strands));
-        if self.hair.is_some() != had_hair {
-            self.pipeline = body_pipeline(&gpu.device, self.format, !had_hair);
-            self.load(gpu, studio);
+    /// Puts other locks on the creature than its own, until it is loaded again. A creature
+    /// without hair costs no more to draw than before.
+    pub fn set_hair(&mut self, gpu: &Gpu, studio: &Studio, locks: &[Lock]) {
+        if !locks.is_empty() && self.hairy.is_none() {
+            self.hairy = Some(body_pipeline(&gpu.device, self.format, Body::Hairy));
         }
+        self.load(gpu, studio);
+        self.hair.set(gpu, locks);
+        if self.pick_pipeline() {
+            self.show(gpu, studio, &Change::all());
+        }
+    }
+
+    /// Gets ready for hair on the side, because that takes a while the first time.
+    pub fn expect_hair(&mut self, gpu: &Gpu) {
+        if self.hairy.is_none() && self.coming.is_none() {
+            let (device, format) = (gpu.device.clone(), self.format);
+            self.coming = Some(std::thread::spawn(move || {
+                body_pipeline(&device, format, Body::Hairy)
+            }));
+        }
+    }
+
+    /// Whether there is hair that cannot be drawn yet.
+    pub fn waits_for_hair(&self) -> bool {
+        !self.is_hairy && !self.hair.is_empty()
+    }
+
+    /// Whether loading the creature again would bring its hair.
+    pub fn has_hair_come(&self) -> bool {
+        let is_done = self.coming.as_ref().is_some_and(JoinHandle::is_finished);
+        self.waits_for_hair() && (is_done || self.hairy.is_some())
+    }
+
+    fn follow_hair(&mut self, gpu: &Gpu, studio: &Studio) {
+        let locks = studio.locks_of_hair();
+        match studio.flesh().drift() {
+            Some(drift) => {
+                let carried = locks.iter().map(|lock| lock.carried(drift));
+                self.hair.set(gpu, &carried.collect::<Vec<_>>());
+            }
+            None => self.hair.set(gpu, locks),
+        }
+        if let Some(coming) = self.coming.take_if(|coming| coming.is_finished()) {
+            self.hairy = coming.join().ok();
+        }
+        if !self.hair.is_empty() {
+            self.expect_hair(gpu);
+        }
+        self.pick_pipeline();
+    }
+
+    /// Returns whether it is another one.
+    fn pick_pipeline(&mut self) -> bool {
+        let is_hairy = self.bald.is_none() || self.hairy.is_some() && !self.hair.is_empty();
+        std::mem::replace(&mut self.is_hairy, is_hairy) != is_hairy
+    }
+
+    fn pipeline(&self) -> &wgpu::RenderPipeline {
+        let pipeline = if self.is_hairy {
+            &self.hairy
+        } else {
+            &self.bald
+        };
+        pipeline.as_ref().expect("only what is there is picked")
+    }
+
+    /// Draws a body without hair with something better from now on.
+    pub(crate) fn set_bald(&mut self, pipeline: wgpu::RenderPipeline) {
+        self.bald = Some(pipeline);
+        // It may take far longer than the last one did.
+        self.strips.doubt();
     }
 
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
+        self.follow_hair(gpu, studio);
         self.clay
             .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
         let change = self.shape.update(studio.flesh());
@@ -772,6 +992,7 @@ impl Renderer {
 
     /// The same, but forgets all it knew about the creature. It takes longer.
     pub fn load_anew(&mut self, gpu: &Gpu, studio: &Studio) {
+        self.follow_hair(gpu, studio);
         self.clay = ClayBuffer::new(&gpu.device);
         self.clay
             .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
@@ -780,10 +1001,14 @@ impl Renderer {
     }
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
+        let parts = studio.flesh().parts().len();
+        if change.is_all || parts > self.parts + self.parts / 4 {
+            self.strips.doubt();
+        }
+        self.parts = parts;
         self.bind_group = bind(
             gpu,
-            &self.pipeline,
-            &self.view_buffer,
+            [&self.view_buffer, &self.tiles],
             &self.clay,
             (&mut self.map, &self.shape, change),
             studio,
@@ -793,20 +1018,81 @@ impl Renderer {
 
     fn measure(&mut self, studio: &Studio) {
         let (flesh, scars) = (studio.flesh(), studio.scars());
-        self.flesh_slope = flesh.flesh_slope();
-        self.scar_slope = scars.slope();
+        self.overlay = Overlay::new(studio);
+        let steep = drift::steep(flesh);
+        self.flesh_slope = flesh.flesh_slope() * steep;
+        self.scar_slope = scars.slope() * steep;
         self.scar_height = scars.max_relief();
+        self.is_bone = flesh.is_bones();
         let (center, radius) = flesh.bounding_sphere();
         self.bounds = (center, radius + self.scar_height);
     }
 
-    /// Fills as much of the target as the size of the frame, from its top left corner.
-    pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, frame: &Frame) {
-        self.draw_timed(gpu, target, frame, None);
+    /// What the images that it draws to have to be.
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format
     }
 
-    /// The same, and lets `pace` know how long it takes. It has this share of the pixels that
-    /// a sharp one has along each side.
+    /// Fills as much of the target as the size of the frame, from its top left corner. Returns
+    /// once it is done, because it never leaves the card with more than one short piece.
+    pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, frame: &Frame) {
+        let mut done = 0;
+        while !self.draw_until(gpu, target, frame, &mut done, None) {}
+    }
+
+    /// Goes on with an image, and stops soon after `until`. Returns whether it is finished.
+    /// `done` keeps track of how far it is, and starts at 0. Nothing else may be drawn with this renderer in between.
+    pub fn draw_until(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        frame: &Frame,
+        done: &mut u32,
+        until: Option<Instant>,
+    ) -> bool {
+        self.go_on(gpu, target, (frame, 1.0), done, until)
+    }
+
+    /// Does what [`draw_until`](Self::draw_until) says, for an image with this share of the
+    /// pixels of a sharp one along each side.
+    fn go_on(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        (frame, share): (&Frame, f32),
+        done: &mut u32,
+        until: Option<Instant>,
+    ) -> bool {
+        let samples = frame.samples.max(1);
+        self.look(gpu, frame, share, false);
+        // What is still under way would count as time for the first piece.
+        wait(gpu);
+        while let Some(piece) = self.strips.next(done, frame.size, samples) {
+            let start = Instant::now();
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            self.draw_piece(gpu, &mut encoder, target, frame, piece, true, [None, None]);
+            gpu.queue.submit([encoder.finish()]);
+            wait(gpu);
+            self.strips.learn(piece.samples(samples), start.elapsed());
+            if gpu.is_lost() {
+                // Nothing that it is told now makes a difference.
+                *done = u32::MAX;
+            }
+            if until.is_some_and(|until| Instant::now() >= until) {
+                break;
+            }
+        }
+        let is_done = *done >= frame.size[0] * frame.size[1];
+        if is_done {
+            self.strips
+                .finish((frame.size[0] * frame.size[1] * samples * samples) as f32);
+        }
+        is_done
+    }
+
+    /// Draws a whole image without waiting for it, and lets `pace` know how long it takes. It
+    /// has this share of the pixels that a sharp one has along each side. With fewer than all
+    /// something moves faster than the card can follow, so hair does without soft edges.
     pub fn draw_at(
         &self,
         gpu: &Gpu,
@@ -815,23 +1101,102 @@ impl Renderer {
         pace: &mut Pace,
         share: f32,
     ) {
-        pace.learn();
-        self.draw_timed(gpu, target, frame, Some(pace));
-        pace.submitted(share);
+        // This may find that nobody knows any more how long pieces take.
+        self.look(gpu, frame, share, false);
+        if !pace.has_clock() || self.strips.is_new() {
+            // Otherwise nobody would know how large the pieces can be.
+            let mut done = 0;
+            while !self.go_on(gpu, target, (frame, share), &mut done, None) {}
+            return;
+        }
+        let samples = frame.samples.max(1);
+        if let Some((count, took)) = pace.learn() {
+            self.strips.learn_all(count, took);
+        }
+        let is_soft = share >= 1.0;
+        let whole = Piece {
+            corner: [0; 2],
+            size: frame.size,
+        };
+        let mut done = 0;
+        while let Some(piece) = self.strips.next(&mut done, frame.size, samples) {
+            let clock = pace.queries();
+            let is_last = piece.is_last(frame.size);
+            let times = [
+                clock.filter(|_| piece.is_first()),
+                clock.filter(|_| is_last),
+            ];
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            self.draw_piece(gpu, &mut encoder, target, frame, piece, is_soft, times);
+            if is_last {
+                pace.stop(&mut encoder);
+            }
+            // By itself, so that other programs get a turn as well.
+            gpu.queue.submit([encoder.finish()]);
+        }
+        gpu.images.fetch_add(1, Ordering::AcqRel);
+        let images = gpu.images.clone();
+        gpu.queue.on_submitted_work_done(move || {
+            images.fetch_sub(1, Ordering::AcqRel);
+        });
+        let count = whole.samples(samples);
+        pace.submitted(share, count);
     }
 
-    fn draw_timed(
+    /// Draws where the creature is and nothing else: the alpha of each pixel is how much of it
+    /// is covered. Meant for small images, so it does not wait for anything.
+    pub fn draw_outline(
         &self,
         gpu: &Gpu,
         target: &wgpu::TextureView,
-        frame: &Frame,
-        pace: Option<&Pace>,
+        camera: OrbitCamera,
+        side: u32,
     ) {
+        let frame = Frame {
+            camera,
+            size: [side; 2],
+            samples: 1,
+            show_bones: false,
+            bone_strength: 0.0,
+            lit_bone: None,
+            hot_handle: None,
+            tool: Tool::Scar,
+            ground: None,
+            light: Light::following(&camera),
+        };
+        self.look(gpu, &frame, 1.0, true);
+        let mut done = 0;
+        while let Some(piece) = self.strips.next(&mut done, frame.size, 1) {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            self.draw_piece(
+                gpu,
+                &mut encoder,
+                target,
+                &frame,
+                piece,
+                false,
+                [None, None],
+            );
+            gpu.queue.submit([encoder.finish()]);
+        }
+    }
+
+    /// Lets the shaders know what to look at.
+    fn look(&self, gpu: &Gpu, frame: &Frame, share: f32, is_outline: bool) {
+        // Close up each pixel can take many times as long. A step of the wheel is no jump.
+        let distance = frame.camera.distance;
+        if !is_outline && self.distance.replace(distance) > 1.5 * distance {
+            self.strips.doubt();
+        }
         let [width, height] = frame.size.map(|side| side as f32);
         let [right, up, forward] = frame.camera.axes();
         let half_height = OrbitCamera::HALF_HEIGHT;
         let (center, radius) = self.bounds;
         let lit = frame.lit_bone.unwrap_or_default();
+        let tiles = self.overlay.tiles(frame);
+        let words = &tiles.words[..tiles.words.len().min(overlay::WORDS)];
+        gpu.queue
+            .write_buffer(&self.tiles, 0, bytemuck::cast_slice(words));
         let view = View {
             eye: frame.camera.eye().into(),
             scar_slope: self.scar_slope,
@@ -841,6 +1206,10 @@ impl Renderer {
             pixel: 2.0 * half_height / height,
             forward: forward.into(),
             samples: frame.samples.max(1),
+            lamp: frame.light.lamp.into(),
+            is_bone: self.is_bone.into(),
+            sky: frame.light.sky.into(),
+            sky_pad: 0,
             bounds_center: center.into(),
             show_bones: frame.show_bones.into(),
             size: [width, height],
@@ -860,80 +1229,167 @@ impl Renderer {
             .into(),
             lights_bone: frame.lit_bone.is_some().into(),
             ground_middle: frame.ground.map_or([0.0; 2], |ground| ground.middle),
-            ground_height: frame.ground.map_or(0.0, |ground| ground.height),
+            ground_height: frame.ground.map_or(0.0, |ground| ground.floor.height),
             ground_square: frame.ground.map_or(1.0, |ground| ground.square),
+            ground_up: frame
+                .ground
+                .map_or(Vec3::Y, |ground| ground.floor.up())
+                .into(),
             ground_reach: frame.ground.map_or(0.0, |ground| ground.reach),
             bone_strength: frame.bone_strength,
-            gap: [0; 2],
+            tile_side: tiles.side,
+            tile_columns: tiles.columns,
+            share,
             lit_start: lit[0].into(),
-            pad: 0,
+            // Lines keep their weight when the image is large, and when it is a rough one.
+            line: (height / 900.0).max(share).max(0.5),
             lit_end: lit[1].into(),
-            end: 0,
+            is_outline: is_outline.into(),
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
+    }
 
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    /// Draws a piece of the image, and the hair along with the last one. `clock` notes when
+    /// that starts and when it is done. The edges of hair can be soft.
+    #[expect(clippy::too_many_arguments)]
+    fn draw_piece(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        frame: &Frame,
+        piece: Piece,
+        is_soft: bool,
+        clock: [Option<&wgpu::QuerySet>; 2],
+    ) {
+        let size = frame.size.map(|side| side as f32);
+        let is_first = piece.is_first();
+        let is_last = piece.is_last(frame.size);
         let draw_body = |pass: &mut wgpu::RenderPass<'_>| {
-            pass.set_pipeline(&self.pipeline);
+            pass.set_viewport(0.0, 0.0, size[0], size[1], 0.0, 1.0);
+            let [[x, y], [width, height]] = [piece.corner, piece.size];
+            pass.set_scissor_rect(x, y, width, height);
+            pass.set_pipeline(self.pipeline());
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
         };
-        let times = pace.and_then(Pace::start);
-        if let Some(hair) = &self.hair {
-            hair.draw(
+        if self.is_hairy {
+            self.hair.draw_body(
                 gpu,
-                &mut encoder,
+                encoder,
                 target,
                 &self.view_buffer,
-                [width, height],
-                times.as_ref().map(|times| times.query_set),
+                is_first,
+                clock[0],
                 draw_body,
             );
+            if is_last {
+                self.hair.draw(encoder, target, size, is_soft, clock[1]);
+            }
+            return;
+        }
+        let load = if is_first {
+            wgpu::LoadOp::Clear(wgpu::Color::BLACK)
         } else {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("viewport"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                timestamp_writes: times,
-                ..Default::default()
-            });
-            pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
-            draw_body(&mut pass);
-        }
-        if let Some(pace) = pace {
-            pace.stop(&mut encoder);
-        }
-        gpu.queue.submit([encoder.finish()]);
+            wgpu::LoadOp::Load
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("viewport"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            timestamp_writes: clock[0].or(clock[1]).map(|query_set| {
+                wgpu::RenderPassTimestampWrites {
+                    query_set,
+                    beginning_of_pass_write_index: clock[0].map(|_| 0),
+                    end_of_pass_write_index: clock[1].map(|_| 1),
+                }
+            }),
+            ..Default::default()
+        });
+        draw_body(&mut pass);
     }
 }
 
-/// Draws the creature without hair. If it `has_hair`, it also tells how far away it is.
-fn body_pipeline(
+/// Until the card has nothing left to do.
+fn wait(gpu: &Gpu) {
+    // This only fails if the card is lost, which `Gpu::is_lost` tells.
+    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+}
+
+/// A way to draw the creature without its hair.
+#[derive(Clone, Copy)]
+pub(crate) enum Body {
+    Bare,
+    /// Also tells how far away it is.
+    Hairy,
+    /// Only roughly, but a card is ready for it at once.
+    Quick,
+}
+
+/// What every [`Body`] can look at.
+fn body_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let buffer = |ty| wgpu::BindingType::Buffer {
+        ty,
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    };
+    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].map(|binding| {
+        let ty = match binding {
+            1 => buffer(wgpu::BufferBindingType::Uniform),
+            11 | 12 | 15 => wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float {
+                    filterable: binding != 15,
+                },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            13 => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            _ => buffer(wgpu::BufferBindingType::Storage { read_only: true }),
+        };
+        wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty,
+            count: None,
+        }
+    });
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("viewport"),
+        entries: &entries,
+    })
+}
+
+pub(crate) fn body_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
-    has_hair: bool,
+    body: Body,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("viewport"),
         source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{VIEWPORT_SHADER}").into()),
     });
     let targets = [Some(format.into()), Some(hair::DEPTH.into())];
-    let (entry, targets) = if has_hair {
-        ("deep_fragment", &targets[..])
-    } else {
-        ("fragment", &targets[..1])
+    let (entry, targets) = match body {
+        Body::Bare => ("fragment", &targets[..1]),
+        Body::Hairy => ("deep_fragment", &targets[..]),
+        Body::Quick => ("quick_fragment", &targets[..1]),
     };
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("viewport"),
+        bind_group_layouts: &[Some(&body_layout(device))],
+        ..Default::default()
+    });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("viewport"),
-        layout: None,
+        layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vertex"),
@@ -963,10 +1419,12 @@ fn paint(studio: &Studio) -> Option<(&Mask, Vec3)> {
     Some((mask, light.into()))
 }
 
+/// Where a joint goes that does not show.
+const NOWHERE: [f32; 4] = [1e6, 1e6, 1e6, 0.0];
+
 fn bind(
     gpu: &Gpu,
-    pipeline: &wgpu::RenderPipeline,
-    view: &wgpu::Buffer,
+    [view, tiles]: [&wgpu::Buffer; 2],
     clay: &ClayBuffer,
     (map, shape, change): (&mut SpaceMap, &Shape, &Change),
     studio: &Studio,
@@ -977,7 +1435,11 @@ fn bind(
     let handles: Vec<[f32; 4]> = studio
         .handles()
         .iter()
-        .map(|handle| {
+        .enumerate()
+        .map(|(i, handle)| {
+            if studio.is_tucked(i) {
+                return NOWHERE;
+            }
             let is_secondary = studio.armature().is_secondary(handle.joint);
             handle.position.extend(f32::from(is_secondary)).into()
         })
@@ -986,6 +1448,7 @@ fn bind(
     let plates = PlateBuffers::of(device, &shape.plates, &shape.corners);
     let webs = storage(device, "webs", bytemuck::cast_slice(&shape.webs));
     let heads = storage(device, "heads", bytemuck::cast_slice(&shape.heads));
+    let hide = hide_buffer(device, studio.flesh());
     let shape = [
         (0, &segments),
         (2, &scars.chunks),
@@ -995,17 +1458,22 @@ fn bind(
         (7, &webs),
         (8, clay.buffer()),
         (9, &heads),
+        (16, &hide),
     ];
+    let drift = match studio.flesh().drift() {
+        Some(_) => drift_texture(device, &gpu.queue, studio.flesh()),
+        None => map.no_drift().clone(),
+    };
     let scar_height = studio.scars().max_relief();
     map.update(
         device,
         &gpu.queue,
         studio.flesh(),
         scar_height,
-        &shape,
+        (&shape, &drift),
         change,
     );
-    let rest = [(1, view), (4, &handles), (10, map.buffer())];
+    let rest = [(1, view), (4, &handles), (10, map.buffer()), (14, tiles)];
     let entries = shape.into_iter().chain(rest);
     let entries = entries.map(|(binding, buffer)| wgpu::BindGroupEntry {
         binding,
@@ -1025,12 +1493,16 @@ fn bind(
         });
     }
     entries.push(wgpu::BindGroupEntry {
+        binding: 15,
+        resource: wgpu::BindingResource::TextureView(&drift),
+    });
+    entries.push(wgpu::BindGroupEntry {
         binding: 13,
         resource: wgpu::BindingResource::Sampler(&sampler),
     });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("viewport"),
-        layout: &pipeline.get_bind_group_layout(0),
+        layout: &body_layout(device),
         entries: &entries,
     })
 }

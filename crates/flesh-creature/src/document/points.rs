@@ -10,8 +10,20 @@ use crate::Handle;
 use crate::library::creatures;
 
 /// Properties with one number for each point, if the list is that long.
-pub(super) const PER_POINT: [&str; 9] = [
-    "points", "radius", "aspect", "pinch", "flatten", "tone", "fat", "turns", "solid",
+pub(super) const PER_POINT: [&str; 13] = [
+    "points",
+    "radius",
+    "aspect",
+    "pinch",
+    "flatten",
+    "tone",
+    "crease",
+    "wring",
+    "fat",
+    "turns",
+    "solid",
+    "core",
+    "core_aspect",
 ];
 /// How far anything else may move, in meters.
 const SLACK: f32 = 1e-3;

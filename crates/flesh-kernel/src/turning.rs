@@ -31,6 +31,10 @@ pub enum Turning {
         give: f32,
         /// How far the limb turns about itself, either way.
         twist: f32,
+        /// Whether the bend turns along with the twist, like a wrist: a hand that is turned
+        /// over still bends toward its palm. Otherwise the limb only turns about itself
+        /// and bends the same way as before, like an elbow.
+        follows: bool,
     },
     /// Any way within a cone, like a hip.
     Cone {
@@ -74,7 +78,9 @@ impl Turning {
                 range,
                 give,
                 twist,
+                follows,
             } => Self::Hinge {
+                follows,
                 give: sane(give).clamp(0.0, Self::MOST_GIVE),
                 twist: sane(twist).clamp(0.0, Self::FARTHEST),
                 way: around(way),
@@ -166,13 +172,51 @@ fn hinge_swing([bent, aside]: [f32; 2], [along, toward]: [Vec3; 2]) -> Quat {
     Quat::from_axis_angle(axis, bent) * Quat::from_axis_angle(-toward, aside)
 }
 
+/// How far a hinge is bent, how far to the side of that, and how far it is twisted.
+/// `follows` is as in [`Turning::Hinge`].
+fn hinge_parts(rotation: Quat, plane: [Vec3; 2], follows: bool) -> [f32; 3] {
+    let [along, toward] = plane;
+    if !follows {
+        let [bent, aside] = hinged(rotation * along, plane);
+        let twist = untwisted(rotation, along, hinge_swing([bent, aside], plane));
+        return [bent, aside, twist];
+    }
+    // It twists first, then it leans aside, and then it bends about its own axis, which
+    // the bend leaves where it is.
+    let axis = along.cross(toward).normalize();
+    let now = rotation * axis;
+    let aside = (-now.dot(along)).clamp(-1.0, 1.0).asin();
+    let twist = (-now.dot(toward)).atan2(now.dot(axis));
+    let before = Quat::from_axis_angle(along, twist) * Quat::from_axis_angle(-toward, aside);
+    [untwisted(rotation, axis, before), aside, twist]
+}
+
+/// The other way around.
+fn hinge_turn([bent, aside, twist]: [f32; 3], plane: [Vec3; 2], follows: bool) -> Quat {
+    let [along, toward] = plane;
+    let twist = Quat::from_axis_angle(along, twist);
+    if !follows {
+        return hinge_swing([bent, aside], plane) * twist;
+    }
+    let axis = along.cross(toward).normalize();
+    twist * Quat::from_axis_angle(-toward, aside) * Quat::from_axis_angle(axis, bent)
+}
+
 /// The nearest rotation that a hinge can make. `toward` is where the limb goes as it closes.
-fn within_hinge(rotation: Quat, plane: [Vec3; 2], range: [f32; 2], give: f32, twist: f32) -> Quat {
-    let [along, _] = plane;
-    let [bent, aside] = hinged(rotation * along, plane);
-    let turned = untwisted(rotation, along, hinge_swing([bent, aside], plane));
-    let turned = Quat::from_axis_angle(along, turned.clamp(-twist, twist));
-    let held = hinge_swing([stop(range, bent), aside.clamp(-give, give)], plane) * turned;
+fn within_hinge(
+    rotation: Quat,
+    plane: [Vec3; 2],
+    range: [f32; 2],
+    [give, twist]: [f32; 2],
+    follows: bool,
+) -> Quat {
+    let [bent, aside, turned] = hinge_parts(rotation, plane, follows);
+    let parts = [
+        stop(range, bent),
+        aside.clamp(-give, give),
+        turned.clamp(-twist, twist),
+    ];
+    let held = hinge_turn(parts, plane, follows);
     if held.angle_between(rotation) < SLACK {
         rotation
     } else {
@@ -319,15 +363,75 @@ impl Armature {
     /// How far a turn of a joint twists the limb beyond it about itself.
     pub fn twist(&self, joint: JointId, bend: Quat) -> f32 {
         let [along, _] = self.limb_beyond(joint);
-        let now = bend * along;
-        let swing = match self.turning(joint) {
-            Turning::Hinge { way, .. } => {
+        if let Some((plane, follows)) = self.hinge_plane(joint) {
+            let [.., twist] = hinge_parts(bend, plane, follows);
+            return twist;
+        }
+        untwisted(bend, along, Quat::from_rotation_arc(along, bend * along))
+    }
+
+    /// How far a turn of a joint goes in terms of other limits than its own: how far it is
+    /// bent, how far to the side of that, and how far it is twisted. A cone has no side, and
+    /// its bend is told from its middle. Without limits there is nothing to tell it from.
+    pub fn turn_parts(&self, joint: JointId, bend: Quat, limits: Turning) -> [f32; 3] {
+        let [along, _] = self.limb_beyond(joint);
+        match limits {
+            Turning::Free | Turning::Locked => [0.0; 3],
+            Turning::Hinge {
+                way,
+                twist,
+                follows,
+                ..
+            } => {
                 let plane = [along, self.toward(joint, way)];
-                hinge_swing(hinged(now, plane), plane)
+                hinge_parts(bend, plane, follows && twist > 0.0)
             }
-            _ => Quat::from_rotation_arc(along, now),
+            Turning::Cone { way, lean, .. } => {
+                let middle = along * lean.cos() + self.toward(joint, way) * lean.sin();
+                let now = bend * along;
+                let twist = untwisted(bend, along, Quat::from_rotation_arc(along, now));
+                [middle.angle_between(now), 0.0, twist]
+            }
+        }
+    }
+
+    /// Which way a hinge bends, and whether that turns along with its twist.
+    pub(crate) fn hinge_plane(&self, joint: JointId) -> Option<([Vec3; 2], bool)> {
+        let Turning::Hinge {
+            way,
+            twist,
+            follows,
+            ..
+        } = self.turning(joint)
+        else {
+            return None;
         };
-        untwisted(bend, along, swing)
+        let [along, _] = self.limb_beyond(joint);
+        Some(([along, self.toward(joint, way)], follows && twist > 0.0))
+    }
+
+    /// How a joint's twist turns the way that it bends.
+    pub fn wound_bend(&self, joint: JointId, bend: Quat) -> Quat {
+        match self.hinge_plane(joint) {
+            Some(([along, _], true)) => Quat::from_axis_angle(along, self.twist(joint, bend)),
+            _ => Quat::IDENTITY,
+        }
+    }
+
+    /// A turn of a joint, bent further, leaned further to the side of that and twisted
+    /// further. It may be more than the joint can do.
+    pub fn turned_further(&self, joint: JointId, bend: Quat, by: [f32; 3]) -> Quat {
+        let [bent, aside, twist] = by;
+        if let Some((plane, follows)) = self.hinge_plane(joint) {
+            let [was_bent, was_aside, was_twisted] = hinge_parts(bend, plane, follows);
+            let parts = [was_bent + bent, was_aside + aside, was_twisted + twist];
+            return hinge_turn(parts, plane, follows).normalize();
+        }
+        let [along, front] = self.limb_beyond(joint);
+        let more = Quat::from_axis_angle(along.cross(front).normalize(), bent)
+            * Quat::from_axis_angle(-front, aside)
+            * Quat::from_axis_angle(along, twist);
+        (bend * more).normalize()
     }
 
     /// Whether a joint can turn this way in a pose, with its limits and its flesh.
@@ -344,10 +448,11 @@ impl Armature {
                 range,
                 give,
                 twist,
+                follows,
             } => {
                 let [along, _] = self.limb_beyond(joint);
-                let toward = self.toward(joint, way);
-                within_hinge(bend, [along, toward], range, give, twist)
+                let plane = [along, self.toward(joint, way)];
+                within_hinge(bend, plane, range, [give, twist], follows && twist > 0.0)
             }
             Turning::Cone {
                 width,

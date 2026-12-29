@@ -183,3 +183,146 @@ fn rays_never_step_through_it() {
         assert!(worst < 0.02, "{worst} too far with width {}", form.width);
     }
 }
+
+#[test]
+fn flesh_swells_up_around_the_root_and_follows_it() {
+    let plain = Form {
+        cover: 0.0,
+        ..claw()
+    };
+    let full = Form {
+        bulge: 1.0,
+        ..plain
+    };
+    // How far out the flesh is on the side, a little before the root.
+    let side = |form: Form, bend: f32| {
+        let (armature, [_, soft, ..]) = finger(1.0, form);
+        let mut pose = Pose::default();
+        pose.bend(soft, Quat::from_rotation_x(bend));
+        let field = armature.compile_posed(&pose).unwrap();
+        let root = field.plates()[0].origin;
+        let at = root + Vec3::Z * -0.03;
+        let hit = field.raycast(at + Vec3::X, -Vec3::X).unwrap();
+        assert!(!field.is_hard_at(hit));
+        hit.x - at.x
+    };
+    let [flat, swollen] = [plain, full].map(|form| side(form, 0.0));
+    assert!(swollen > flat + 0.1 * R, "{flat} and {swollen}");
+    // It is still there when the finger is bent.
+    let [flat, swollen] = [plain, full].map(|form| side(form, 0.6));
+    assert!(swollen > flat + 0.1 * R, "bent: {flat} and {swollen}");
+}
+
+#[test]
+fn rings_cut_into_a_horn_but_never_overstate_how_near_it_is() {
+    let ringed = Form {
+        ridges: 1.0,
+        rings: 9.0,
+        bulge: 1.0,
+        ..claw()
+    };
+    let [plain, cut] = [
+        Form {
+            ridges: 0.0,
+            ..ringed
+        },
+        ringed,
+    ]
+    .map(|form| finger(1.0, form).0.compile().unwrap());
+    let up = |field: &Field, z: f32| radius(field, Vec3::Z * z, Vec3::Y);
+    let steps = || (0..40).map(|i| 0.5 + 0.005 * i as f32);
+    let deepest = steps()
+        .map(|z| up(&plain, z) - up(&cut, z))
+        .fold(0.0, f32::max);
+    assert!(deepest > 0.05 * R, "only {deepest} deep");
+    // No step of a ray may go through the surface.
+    for i in 0..4000 {
+        let spin = |n: f32| (i as f32 * n).fract() - 0.5;
+        let p = Vec3::new(spin(0.618) * 0.3, spin(0.755) * 0.3, 0.6 + spin(0.57) * 0.5);
+        let way = Vec3::new(spin(0.33), spin(0.71), spin(0.91)).normalize_or(Vec3::X) * 1e-3;
+        let [a, b] = [p, p + way].map(|p| cut.distance(p));
+        let change = (a.value - b.value).abs() / 1e-3;
+        assert!(change < a.slope * 1.01, "{change} at {p}, told {}", a.slope);
+    }
+}
+
+#[test]
+fn a_claw_that_sprouts_backwards_leaves_no_crack_in_the_skin() {
+    let form = Form {
+        bulge: 1.0,
+        ..claw()
+    };
+    let hard = Bone {
+        solid: 1.0,
+        form,
+        ..Bone::default()
+    };
+    let joint = |y: f32, z: f32| Joint::new(Vec3::new(0.0, y, z), 0.7 * R, 0.02);
+    let mut armature = Armature::new("root", Joint::new(Vec3::ZERO, R, 0.02));
+    let end = Joint::new(Vec3::Z * 0.4, R, 0.02);
+    let end = armature.grow(Armature::ROOT, "end", end, Bone::default());
+    // Back a little and then ahead, so that its middle has a sharp bend near the root.
+    let root = armature.grow(end, "claw", joint(0.3 * R, 0.4 - 0.9 * R), hard.clone());
+    armature.grow(root, "tip", joint(1.5 * R, 0.4 + 4.0 * R), hard);
+    let field = armature.compile().unwrap();
+    let plate = &field.plates()[0];
+    let step = 1e-3 * R;
+    let (mut jumps, mut count) = (0, 0);
+    for i in 0..64_000 {
+        let at = [i % 40, i / 40 % 40, i / 1600].map(|n| n as f32 / 20.0 - 1.0);
+        let p = plate.center + Vec3::from_array(at) * (plate.radius + R);
+        let away = plate.distance(p);
+        if away <= 0.0 || away > 1.2 * R {
+            continue;
+        }
+        count += 1;
+        let next = plate.distance(p + Vec3::Z * step);
+        jumps += usize::from((next - away).abs() > 0.02 * R);
+    }
+    assert!(
+        count > 5000 && jumps == 0,
+        "{jumps} jumps at {count} places"
+    );
+}
+
+#[test]
+fn the_color_runs_into_a_second_one_and_can_have_blotches() {
+    let light = |fade: f32, mottle: f32| {
+        let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.1, 0.0));
+        let root = Joint::new(0.1 * Vec3::Y, 0.05, 0.0);
+        let last = body.sprout(Armature::ROOT, None, "horn", root);
+        let form = Form {
+            color: Vec3::splat(0.8),
+            tip_color: Vec3::splat(0.2),
+            fade,
+            mottle,
+            ..Form::default()
+        };
+        body.set_solid(last, 1.0, form);
+        let solid = Bone {
+            solid: 1.0,
+            ..Bone::default()
+        };
+        body.grow(
+            last,
+            "horn_tip",
+            Joint::new(1.1 * Vec3::Y, 0.05, 0.0),
+            solid,
+        );
+        let field = body.compile().unwrap();
+        let horn = field.plates().iter().find(|plate| plate.is_limb).unwrap();
+        (1..=11)
+            .map(|i| horn.light_at(0.1 * i as f32 * Vec3::Y).x)
+            .collect::<Vec<_>>()
+    };
+    let flat = light(0.0, 0.0);
+    assert!(flat.iter().all(|one| *one == flat[0]));
+    let fading = light(1.0, 0.0);
+    assert!(fading.windows(2).all(|two| two[1] <= two[0]));
+    assert!((fading[10] - 0.0331).abs() < 1e-3, "{}", fading[10]);
+    let mottled = light(0.0, 1.0);
+    let [low, high] =
+        [f32::min, f32::max].map(|pick| mottled.iter().copied().reduce(pick).unwrap());
+    assert!(high > 1.1 * low, "{low} to {high}");
+    assert!(low > 0.1 * flat[0] && high < 1.9 * flat[0]);
+}

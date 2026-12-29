@@ -1,11 +1,12 @@
 //! The sliders that come with a creature, and making new ones by reshaping it.
 
 use std::hash::{BuildHasher, RandomState};
+use std::sync::Arc;
 
-use flesh_creature::{Document, MaskLabel};
-use flesh_kernel::{Pose, Scar};
+use flesh_creature::{Document, EditLayer, MaskLabel};
+use flesh_kernel::{Armature, Move, Pose, Scar};
 
-use super::{Body, Change, Studio, own_points};
+use super::{Body, Change, Studio, own_points, sheets::UNNAMED};
 
 /// A slider of the creature.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +23,8 @@ pub struct OwnSlider {
     pub is_own: bool,
     /// Whether it does nothing at 0.
     pub reshapes: bool,
+    /// If it is an edit layer, how that is set.
+    pub layer: Option<EditLayer>,
 }
 
 /// Everything as it was before the creature was reshaped to make a slider.
@@ -30,17 +33,26 @@ pub(super) struct Mark {
     changes: usize,
     strokes: usize,
     before: Whole,
+    /// The slider that strokes belong to until then.
+    pub(super) sheet: Arc<str>,
 }
 
 /// All that can change while a slider is made.
 pub(super) struct Whole {
     body: Body,
     pose: Pose,
+    moves: Arc<[Move]>,
     strokes: Vec<Vec<Scar>>,
     masks: Vec<MaskLabel>,
 }
 
 impl Studio {
+    /// The creature that all [variants](flesh_mesh::Model::variant) of this one come from, if
+    /// it has sliders.
+    pub fn original(&self) -> Option<Armature> {
+        self.document.as_ref()?.original()
+    }
+
     pub fn sliders(&self) -> Vec<OwnSlider> {
         let Some(document) = &self.document else {
             return Vec::new();
@@ -55,6 +67,7 @@ impl Studio {
                 value: slider.value as f32,
                 range: slider.range.map(|end| end as f32),
                 reshapes: slider.reshapes,
+                layer: slider.layer,
             })
             .collect()
     }
@@ -82,7 +95,9 @@ impl Studio {
 
     fn place_sliders(&mut self, place: impl Fn([f64; 2]) -> f64) {
         self.drop_joint();
-        let sliders = self.sliders().into_iter().filter(|slider| slider.reshapes);
+        let sliders = self.sliders().into_iter();
+        // Layers are the artist's own work, not another look of the creature.
+        let sliders = sliders.filter(|slider| slider.reshapes && slider.layer.is_none());
         let sliders: Vec<_> = sliders
             .map(|slider| (slider.name, place(slider.range.map(f64::from))))
             .collect();
@@ -101,7 +116,7 @@ impl Studio {
 
     /// Changes something about the sliders in the file, and the body with it. Returns whether
     /// that was possible.
-    fn edit_sliders(&mut self, edit: impl FnOnce(&mut Document) -> bool) -> bool {
+    pub(crate) fn edit_sliders(&mut self, edit: impl FnOnce(&mut Document) -> bool) -> bool {
         self.stop_playing();
         self.hold_all();
         let Some(document) = &mut self.document else {
@@ -132,8 +147,19 @@ impl Studio {
     /// Takes a slider out, and what it does to the creature with it.
     pub fn delete_slider(&mut self, name: &str) -> bool {
         self.drop_joint();
+        let before = self.is_sculpted_on(name).then(|| self.whole());
         let is_done = self.edit_sliders(|document| document.delete_slider(name));
         self.drop_joint();
+        if let Some(before) = before.filter(|_| is_done) {
+            self.changes.pop();
+            // Their places stay, because undo goes by the number of strokes.
+            for stroke in &mut self.strokes {
+                stroke.retain(|scar| scar.slider().is_none_or(|slider| **slider != *name));
+            }
+            let change = Change::Slider(Box::new(before));
+            self.changes.push((self.strokes.len(), change));
+            self.repose();
+        }
         is_done
     }
 
@@ -153,6 +179,7 @@ impl Studio {
             range: name.range.map(|end| end as f32),
             is_own: true,
             reshapes: true,
+            layer: name.layer,
         })
     }
 
@@ -160,12 +187,14 @@ impl Studio {
     /// another shape, and the creature shows what it does all the way up. Returns false if
     /// the creature has no file, or that slider is not in it.
     pub fn start_slider(&mut self, slider: Option<&str>) -> bool {
+        self.finish_expression();
         self.stop_playing();
         self.drop_joint();
         let mark = Mark {
             changes: self.changes.len(),
             strokes: self.strokes.len(),
             before: self.whole(),
+            sheet: slider.unwrap_or(UNNAMED).into(),
         };
         let Some(document) = &mut self.document else {
             return false;
@@ -189,12 +218,21 @@ impl Studio {
     pub fn finish_slider(&mut self, label: &str, group: &str) -> Result<Vec<String>, String> {
         self.stop_playing();
         self.drop_joint();
-        let Some(document) = self.document.as_mut().filter(|_| self.mark.is_some()) else {
+        let old = self.shaped_slider();
+        let had_strokes = old.is_some_and(|slider| self.is_sculpted_on(&slider.name));
+        let (Some(mark), Some(document)) = (&self.mark, &mut self.document) else {
             return Ok(Vec::new());
         };
-        let shaped = document.finish_shaping(label, group);
+        let new = self.strokes.get(mark.strokes..).unwrap_or_default();
+        let is_sculpted = had_strokes || new.iter().any(|stroke| !stroke.is_empty());
+        let shaped = document.finish_shaping(label, group, is_sculpted);
         let shaped = shaped.map_err(|why| why.to_string())?;
         if let Some(mark) = self.mark.take() {
+            let name: Arc<str> = shaped.name.into();
+            self.name_sheet(&name);
+            for scar in self.strokes.iter_mut().skip(mark.strokes).flatten() {
+                *scar = scar.on_slider(Some(name.clone()));
+            }
             self.changes.truncate(mark.changes);
             let change = Change::Slider(Box::new(mark.before));
             self.changes.push((self.strokes.len(), change));
@@ -223,7 +261,7 @@ impl Studio {
     }
 
     /// What was made last can only be tuned while nothing else has happened.
-    fn forget_steps(&mut self) {
+    pub(super) fn forget_steps(&mut self) {
         self.row = None;
         self.split = None;
         self.fan_found.take();
@@ -237,10 +275,11 @@ impl Studio {
         }
     }
 
-    fn whole(&self) -> Whole {
+    pub(super) fn whole(&self) -> Whole {
         Whole {
             body: self.body(),
             pose: self.pose.clone(),
+            moves: self.moves.clone(),
             strokes: self.strokes.clone(),
             masks: self.masks.labels.clone(),
         }
@@ -250,6 +289,7 @@ impl Studio {
         let old = self.whole();
         self.set_body(to.body);
         self.pose = to.pose;
+        self.moves = to.moves;
         self.strokes = to.strokes;
         self.swap_labels(to.masks);
         old
@@ -355,7 +395,7 @@ mod tests {
         assert!(studio.finish_slider("Long", "").is_err());
         haul(&mut studio, &camera, "arm_left.2", [0.1, 0.05]);
         haul(&mut studio, &camera, "arm_left.1", [0.0, 0.05]);
-        // Sculpting stays, whatever the slider says.
+        // Sculpting goes with it.
         let [x, y] = camera.locate(joint(&studio, "body.1").0);
         assert!(studio.sculpt_press(&camera, camera.ray(x, y), false, false));
         studio.sculpt_drag(camera.eye(), camera.ray(x + 0.05, y));
@@ -377,6 +417,7 @@ mod tests {
             ("long", Some("Arms"), 1.0)
         );
         assert!(joint(&studio, "arm_left.2").0.distance(long) < 2e-3);
+        assert!(studio.is_sculpted_on("long"));
         for value in [1.0, 0.4, -1.0] {
             studio.set_slider("long", value);
             studio.drop_joint();

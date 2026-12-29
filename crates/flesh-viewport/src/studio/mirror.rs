@@ -261,7 +261,10 @@ impl Studio {
         let twins = stroke.iter().filter_map(|scar| {
             let twin = scar.twin(&self.armature)?;
             // Paint on top of the same paint changes nothing.
-            let is_needed = scar.mask().is_some() || !lies_on(&self.flesh, scar, &twin);
+            let is_needed = match scar.hair() {
+                Some(_) => !is_same_run(&self.flesh, scar, &twin),
+                None => scar.mask().is_some() || !lies_on(&self.flesh, scar, &twin),
+            };
             is_needed.then_some(twin)
         });
         twins.collect()
@@ -350,6 +353,13 @@ impl Studio {
 }
 
 /// Whether two scars are so close that they look like one.
+/// Whether two locks of hair go the same way.
+pub(super) fn is_same_run(flesh: &Field, a: &Scar, b: &Scar) -> bool {
+    let [a_run, b_run] = [a, b].map(|lock| lock.run(flesh));
+    let mut both = a_run.iter().zip(&b_run);
+    a_run.len() == b_run.len() && both.all(|(p, q)| p.distance(*q) < a.width())
+}
+
 fn lies_on(flesh: &Field, a: &Scar, b: &Scar) -> bool {
     let [a_strand, b_strand] = [a, b].map(|scar| scar.strand(flesh));
     let near = |point: Vec3| {
@@ -574,6 +584,13 @@ pub(super) mod tests {
         let twin = studio.handle_named("limb_left.1").unwrap();
         assert!((studio.thickness(twin) - 0.08).abs() < 1e-3);
         assert_eq!(studio.tone(twin), 0.8);
+        assert!(studio.set_crease(elbow, 0.6, false));
+        studio.drop_joint();
+        assert_eq!(
+            [elbow, twin].map(|h| studio.crease(h, false)),
+            [Some(0.6); 2]
+        );
+        assert_even(&studio);
         for loose in [0.3, 0.9] {
             assert!(studio.set_loose(elbow, loose));
         }
@@ -605,7 +622,7 @@ pub(super) mod tests {
         assert!(fat("limb_right.1") > 0.1 && fat("limb_right.2") > 0.1);
         assert_eq!(fat("limb_right.1"), fat("limb_left.1"));
         assert_eq!([fat("limb_right.0"), fat("body.0"), studio.fat()], [0.0; 3]);
-        for _ in 0..3 {
+        for _ in 0..4 {
             studio.undo();
         }
 
@@ -1055,7 +1072,10 @@ pub(super) mod tests {
                 .iter()
                 .all(|plate| plate.stretches)
         );
-        let loose = studio.dials().iter().position(|dial| dial.label == "Loose");
+        let loose = studio
+            .dials()
+            .iter()
+            .position(|dial| dial.label == crate::settings::FLOPPY);
         for value in [0.2, 0.5] {
             studio.set_dial(loose.unwrap(), value);
         }
@@ -1305,7 +1325,7 @@ pub(super) mod tests {
 
         // It keeps the shape that it was pulled into.
         let brow = camera.locate(Vec3::new(0.0, 0.07, 0.25));
-        assert!(studio.press_shape(&camera, camera.ray(brow[0], brow[1])));
+        assert!(studio.press_shape(&camera, camera.ray(brow[0], brow[1]), None));
         let ray = camera.ray(brow[0], brow[1] + 0.1);
         assert!(studio.pull_shape(camera.eye(), ray));
         studio.release_shape();

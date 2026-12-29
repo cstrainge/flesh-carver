@@ -33,7 +33,7 @@ impl Armature {
     ///
     /// If `joint` belongs to another armature and does not exist here.
     pub fn reach(&self, pose: &Pose, joint: JointId, to: Vec3, facing: Vec3) -> Pose {
-        if pose.pins().iter().any(|pin| *pin != joint) {
+        if pose.pins().iter().any(|pin| *pin != joint) || !self.bonds().is_empty() {
             return self.reach_pinned(pose, &[(joint, to)], facing);
         }
         self.reach_alone(pose, joint, to, facing)
@@ -41,12 +41,22 @@ impl Armature {
 
     /// The same, where no pin is in the way.
     pub(crate) fn reach_alone(&self, pose: &Pose, joint: JointId, to: Vec3, facing: Vec3) -> Pose {
-        let pivots = self.pivots(pose, joint);
+        self.reach_with(pose, &self.pivots(pose, joint), joint, to, facing)
+    }
+
+    fn reach_with(
+        &self,
+        pose: &Pose,
+        pivots: &[Pivot],
+        joint: JointId,
+        to: Vec3,
+        facing: Vec3,
+    ) -> Pose {
         let Some(base) = pivots.last() else {
             return pose.clone();
         };
         // From where the joints are, not from where firm flesh kept them from going.
-        let (pose, missed) = self.turn(self.settled(pose), &pivots, joint, to);
+        let (pose, missed) = self.turn(self.settled(pose), pivots, joint, to);
 
         let at = self.joints(&pose);
         let reach = at[joint.0].1.distance(at[base.index].1);
@@ -64,7 +74,7 @@ impl Armature {
                 let way = if i % 2 == 0 { side } else { -side };
                 self.nudge(&mut folded, pivot, facing * way * 0.15);
             }
-            let folded = self.turn(folded, &pivots, joint, to);
+            let folded = self.turn(folded, pivots, joint, to);
             if folded.1 < best.1 {
                 best = folded;
             }
@@ -80,6 +90,22 @@ impl Armature {
     /// Whether pulling on a joint can turn anything. Not if all before it is locked.
     pub fn can_reach(&self, joint: JointId) -> bool {
         !self.pivots(&Pose::default(), joint).is_empty()
+    }
+
+    /// The joint that `joint` swings around, the nearest one before it that turns. `None`
+    /// if there is none, and for the start of a limb that glides.
+    pub fn swings_from(&self, pose: &Pose, joint: JointId) -> Option<JointId> {
+        let pivots = self.pivots(pose, joint);
+        let first = pivots.first().filter(|pivot| pivot.ground.is_none())?;
+        Some(JointId(first.index))
+    }
+
+    /// Like [`reach`](Self::reach), but turns only the joint that `joint`
+    /// [swings from](Self::swings_from). So a hand turns and its arm stays. Pins don't matter.
+    pub fn swing(&self, pose: &Pose, joint: JointId, to: Vec3, facing: Vec3) -> Pose {
+        let mut pivots = self.pivots(pose, joint);
+        pivots.truncate(1);
+        self.reach_with(pose, &pivots, joint, to, facing)
     }
 
     /// The joints that turn when `joint` is pulled, nearest first, and the limb that glides.
@@ -320,6 +346,7 @@ impl Armature {
         // Only limbs that sprout from something glide.
         let parent = self.parent(limb).unwrap_or(0);
         let (from, turn) = frames[parent];
+        let turn = turn * self.wrung_under(limb, &self.wrings_under(pose));
         let middle = ground.middle(pose.glided(JointId(limb)));
         let middle = from + turn * (middle - self.joint_at_rest(JointId(parent)).position);
         let along = turn * ground.axis;
@@ -382,6 +409,10 @@ impl Armature {
     pub(crate) fn outer_turn(&self, pose: &Pose, frames: &[(Vec3, Quat)], index: usize) -> Quat {
         let parent = self.parent(index);
         let turn = parent.map_or(Quat::IDENTITY, |parent| frames[parent].1);
+        let turn = match self.sprout_at(index) {
+            Some(_) => turn * self.wrung_under(index, &self.wrings_under(pose)),
+            None => turn,
+        };
         // A limb leans with the skin that it glides over.
         let glided = self.glided(index, pose);
         glided.map_or(turn, |glided| turn * glided.tilt)

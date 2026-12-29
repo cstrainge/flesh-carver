@@ -1,11 +1,14 @@
+use crate::maps::HashMap;
 use std::f32::consts::TAU;
 
 use flesh_kernel::{PosedPlate, Vec3};
+use glam::IVec3;
 use rayon::prelude::*;
 
 use crate::{
     Surface,
     dense::Dense,
+    finer,
     flow::{Flow, Loop, distances},
     iron::iron,
     lids::{self, Lid},
@@ -99,10 +102,21 @@ const SHORT: f32 = 0.85;
 /// How far from the mesh a part of the body may be before it gets a tip of its own,
 /// relative to the length of the edges.
 const MISSED: f32 = 1.2;
+/// How many edges should go around a thin limb. With fewer, there is no gentle way for it to
+/// leave another one.
+const THIN: f32 = 6.0;
+/// How much longer edges may be than those of a limb next to it, if the limb is short, and
+/// for how many limbs in a row that counts.
+const GRADE: f32 = 1.6;
+const GRADES: usize = 3;
+/// Shorter than this, relative to the way around it.
+const SHORT_TUBE: f32 = 0.75;
 /// Corners at least this good, as the sine of their angle, may still get a bit worse.
 const SQUARE_ENOUGH: f32 = 0.6;
 /// Limbs shorter than this, relative to the edges, are left to the loops around them.
 const STUB: f32 = 0.8;
+/// The same for thin limbs, relative to the way around them.
+const STUMP: f32 = 0.3;
 /// Rounds of looking for places where no quad is folded over.
 const UNFOLD: i32 = 8;
 /// Rounds of evening out the quads of a sculpted plate.
@@ -183,8 +197,14 @@ const EFFORTS: [Effort; 3] = [
         edge: 0.64,
     },
 ];
+/// Which of the points on the skin are looked at to find holes, one in so many.
+const SPARSE: usize = 16;
 /// The part of all quads that may be folded over.
 const FOLDED: f32 = 0.015;
+/// How far skin has to be from all quads to count as bare, in edges, and how much of it may be, in
+/// quads of the cage. Blunt tips always leave a bit. A thumb that was cut in two leaves about ten.
+const HOLE: f32 = 0.35;
+const BARE: f32 = 2.0;
 
 /// The meshes of a creature whose cage is that of a smoother `surface`. `None` if one of its
 /// mouths does not fit in.
@@ -193,10 +213,12 @@ fn grow(
     whole: Surface,
     density: Density,
 ) -> Result<Option<Vec<Mesh>>, MeshError> {
+    let notes = surface.notes();
+    let quick = surface.quickly(&notes);
     let mut best: Option<(f32, Mesh, Vec<Vec3>)> = None;
     let mut trouble = None;
     for effort in EFFORTS {
-        let (cage, pins) = match cage(surface, density.edge * effort.edge, effort) {
+        let (cage, [pins, skin]) = match cage(surface, quick, density, effort) {
             Ok(found) => found,
             Err(why) => {
                 trouble.get_or_insert(why);
@@ -205,19 +227,60 @@ fn grow(
         };
         // Some folds only show once it is cut.
         let mut finer = cage.cut();
-        ease(surface, &mut finer, &pins, 10);
-        iron(surface, &mut finer, &pins);
-        let folded = finer.folded(surface) as f32 / finer.quads.len().max(1) as f32;
-        if best.as_ref().is_none_or(|(least, ..)| folded < *least) {
-            best = Some((folded, cage, pins));
+        ease(quick, &mut finer, &pins, 10);
+        iron(quick, &mut finer, &pins);
+        let folded = finer.folded(quick) as f32 / finer.quads.len().max(1) as f32;
+        let bare = finer.bare(&skin, HOLE * density.edge * effort.edge);
+        let bare = bare as f32 / skin.len().max(1) as f32;
+
+        let wrong = folded + bare;
+        if best.as_ref().is_none_or(|(least, ..)| wrong < *least) {
+            best = Some((wrong, cage, pins));
         }
-        if folded <= FOLDED {
+        let quads = bare * finer.area() / (density.edge * effort.edge).powi(2);
+        if folded <= FOLDED && quads <= BARE {
             break;
         }
     }
     let Some((_, mut cage, pins)) = best else {
         return Err(trouble.unwrap_or_else(|| MeshError("there is nothing".into())));
     };
+    let all_cut = |cage: &Mesh| {
+        let mut finest = cage.clone();
+        for _ in 0..density.cuts {
+            finest = finest.cut();
+            ease(quick, &mut finest, &pins, 10);
+            iron(quick, &mut finest, &pins);
+        }
+        finest
+    };
+    let mut finest = all_cut(&cage);
+    for round in 1..=finer::ROUNDS {
+        let refined = |spared: &[bool]| {
+            let mut finer = cage.clone();
+            let from = finer.refine(quick, &finest, density.cuts, spared)?;
+            ease(quick, &mut finer, &[], 4);
+            iron(quick, &mut finer, &[]);
+            let all = all_cut(&finer);
+            Some((finer, all, from))
+        };
+        let Some(mut found) = refined(&vec![false; cage.points.len()]) else {
+            break;
+        };
+        // Some places only get worse from it, and those stay as they were. What is wrong
+        // before the last round often is just too coarse still.
+        let spared = match round {
+            finer::ROUNDS => cage.crumpled(quick, [&finest, &found.1], density.cuts, &found.2),
+            _ => Vec::new(),
+        };
+        if spared.iter().any(|is| *is) {
+            let Some(again) = refined(&spared) else {
+                break;
+            };
+            found = again;
+        }
+        (cage, finest) = (found.0, found.1);
+    }
     let needs_mouths = surface.is_filled();
     let surface = whole;
     if needs_mouths {
@@ -239,11 +302,13 @@ fn grow(
         ease(surface, &mut cage, &[], 12);
         iron(surface, &mut cage, &[]);
     }
+    let notes = surface.notes();
+    let quick = surface.quickly(&notes);
     let mut meshes = vec![cage];
     for _ in 0..density.cuts {
         let mut finer = meshes[meshes.len() - 1].cut();
-        ease(surface, &mut finer, &pins, 10);
-        iron(surface, &mut finer, &pins);
+        ease(quick, &mut finer, &pins, 10);
+        iron(quick, &mut finer, &pins);
         meshes.push(finer);
     }
     for mesh in &mut meshes {
@@ -252,13 +317,21 @@ fn grow(
         lids::place(surface, mesh);
         lips::place(surface, mesh);
         mesh.even_out();
-        iron(surface, mesh, &pins);
+        iron(quick, mesh, &pins);
     }
+
     Ok(Some(meshes))
 }
 
-/// The coarsest quads of a creature without eyes and mouths, and where its limbs end.
-fn cage(surface: Surface, edge: f32, effort: Effort) -> Result<(Mesh, Vec<Vec3>), MeshError> {
+/// The coarsest quads of a creature without eyes and mouths, where its limbs end, and some
+/// points all over its skin.
+fn cage(
+    surface: Surface,
+    quick: Surface,
+    density: Density,
+    effort: Effort,
+) -> Result<(Mesh, [Vec<Vec3>; 2]), MeshError> {
+    let edge = density.edge * effort.edge;
     let thinnest = surface.thinnest();
     let (_, size) = surface.bounds();
     let cell = (effort.cell * thinnest).clamp(size / effort.most, size / 60.0);
@@ -271,18 +344,24 @@ fn cage(surface: Surface, edge: f32, effort: Effort) -> Result<(Mesh, Vec<Vec3>)
     };
     let (mut handles, mut found) = shells(surface);
     // Flesh grew together where it only touches, which makes a cup's handle of it. The small
-    // hole in it is closed.
-    for swell in [0.8, 1.6] {
+    // hole in it is closed, or if that makes it no better, what touches is pulled apart. A thumb
+    // that lies against the palm would be cut in two otherwise.
+    for swell in [0.8, 1.6, -0.4, -0.8] {
         if handles == 0 {
             break;
         }
         let (fewer, better) = shells(surface.swollen(swell * cell));
-        if fewer < handles {
+        if fewer < handles && better.len() <= found.len() {
             (handles, found) = (fewer, better);
         }
     }
+
+    // Some points all over the skin, to see later whether the quads cover it.
+    let all = found.iter().flat_map(|dense| &dense.points);
+    let skin: Vec<Vec3> = all.step_by(SPARSE).copied().collect();
     for (which, mut dense) in found.into_iter().enumerate() {
         let mut tips = tips(surface, &mut dense, cell);
+
         let mut attempt = 0;
         let mut dropped: Vec<u32> = Vec::new();
         let mut kept: Vec<u32> = Vec::new();
@@ -335,7 +414,14 @@ fn cage(surface: Surface, edge: f32, effort: Effort) -> Result<(Mesh, Vec<Vec3>)
             // Nothing pulls the loops into a horn that is no bone, so it has to be found.
             let (missed, away) = shell.farthest(&dense);
             let is_hopeless = tips.contains(&missed) || given_up.contains(&missed);
-            if away < MISSED * edge || attempt > 40 || is_hopeless {
+
+            // The middle of a chest can be far from any point too, but it is no tip.
+            let is_horn = || {
+                let p = surface.settle(dense.points[missed as usize]);
+                let out = surface.gradient(p).normalize_or_zero();
+                sticks_out(surface, p - out * (0.5 * away), p)
+            };
+            if away < MISSED * edge || attempt > 40 || is_hopeless || !is_horn() {
                 break shell;
             }
             let twin = dense.twin(missed);
@@ -360,9 +446,9 @@ fn cage(surface: Surface, edge: f32, effort: Effort) -> Result<(Mesh, Vec<Vec3>)
         cage.append(&shell);
     }
     cage.middle = surface.middle().unwrap_or(0.0);
-    ease(surface, &mut cage, &[], 12);
-    iron(surface, &mut cage, &[]);
-    Ok((cage, pins))
+    ease(quick, &mut cage, &[], 12);
+    iron(quick, &mut cage, &[]);
+    Ok((cage, [pins, skin]))
 }
 
 /// Where a point on a bare plate comes out of what was sculpted over it.
@@ -396,6 +482,20 @@ fn lifted(surface: Surface, plate: &PosedPlate, high: f32, p: Vec3) -> Vec3 {
     p + out * to
 }
 
+/// Whether a limb that ends at `tip`, around a bone that ends at `end`, stands free there. A
+/// bone can also end under the smooth top of a head.
+fn sticks_out(surface: Surface, end: Vec3, tip: Vec3) -> bool {
+    const WAYS: usize = 8;
+    let out = tip - end;
+    let side = out.any_orthogonal_vector().normalize_or_zero() * out.length();
+    let other = out.normalize_or_zero().cross(side);
+    let is_free = |k: &usize| {
+        let (sin, cos) = (*k as f32 * TAU / WAYS as f32).sin_cos();
+        surface.distance(end - out * 0.5 + (side * cos + other * sin) * 1.6) > 0.0
+    };
+    2 * (0..WAYS).filter(is_free).count() >= WAYS
+}
+
 /// Points of the mesh where limbs end. The flow starts at the first. Claws are thinner
 /// than the mesh can show, so these points are put right on their tips. With two sides,
 /// the flow starts in the middle, and every tip has its twin.
@@ -413,6 +513,10 @@ fn tips(surface: Surface, dense: &mut Dense, cell: f32) -> Vec<u32> {
             let others = bones.iter().enumerate().filter(|(j, _)| *j != i);
             let covered = others.map(|(_, other)| other.posed.distance(p).value);
             if covered.fold(f32::INFINITY, f32::min) < 0.35 * radius {
+                continue;
+            }
+            let tip = surface.settle(p);
+            if tip.distance(p) > radius || !sticks_out(surface, end, tip) {
                 continue;
             }
             let (point, away) = match middle {
@@ -532,7 +636,7 @@ impl<'a> Weaver<'a> {
             // Both ends are tips only if there is nothing else.
             let is_limb = tips.iter().any(|end| end.kind != Kind::Tip);
             if let (Some(tip), Some((long, _)), true) = (tip, slices.last(), is_limb)
-                && *long < STUB * edge
+                && *long < (STUMP * widest(slices)).max(2.5 * cell).min(STUB * edge)
                 && tip.point != flow.order[0]
                 && !kept.contains(&tip.point)
             {
@@ -1035,6 +1139,14 @@ pub(crate) fn spread(line: &[Vec3], count: i32) -> Vec<Vec3> {
         .collect()
 }
 
+/// The longest way around a tube.
+fn widest(slices: &[(f32, Loop)]) -> f32 {
+    slices
+        .iter()
+        .map(|(_, line)| line.length)
+        .fold(0.0, f32::max)
+}
+
 pub(crate) fn nearest_slice(slices: &[(f32, Loop)], at: f32) -> &Loop {
     let i = slices.partition_point(|s| s.0 < at).min(slices.len() - 1);
     &slices[i].1
@@ -1060,6 +1172,7 @@ fn slices(flow: &Flow, tube: &Tube, gap: f32) -> Vec<(f32, Loop)> {
     let mut open = vec![(tube.slice(flow, high), 0)];
     while let Some((next, depth)) = open.pop() {
         let last = &lines[lines.len() - 1];
+        let gap = gap.min(0.15 * last.length.max(next.length));
         let is_close = last.gap(&next) < gap && last.middle().distance(next.middle()) < gap;
         if depth >= 18 || is_close || next.level - last.level < 1.0 {
             lines.push(next);
@@ -1089,14 +1202,31 @@ fn around(
 ) -> Result<Vec<i32>, String> {
     let count = limbs.tubes.len();
     let is_middle = |tube: usize| sides.is_some_and(|sides| sides.places[tube] == Place::Middle);
-    let wanted: Vec<f32> = slices
+    let sizes = slices.iter().map(|slices| {
+        let mut lengths: Vec<f32> = slices.iter().map(|(_, line)| line.length).collect();
+        lengths.sort_by(f32::total_cmp);
+        lengths.get(lengths.len() / 2).copied().unwrap_or(0.0)
+    });
+    let sizes: Vec<f32> = sizes.collect();
+    let mut edges: Vec<f32> = sizes.iter().map(|size| edge.min(size / THIN)).collect();
+    // A palm needs quads that fit those of its fingers.
+    for _ in 0..GRADES {
+        let old = edges.clone();
+        for (tube, own) in edges.iter_mut().enumerate() {
+            let is_short = slices[tube]
+                .last()
+                .is_some_and(|(long, _)| *long < SHORT_TUBE * sizes[tube]);
+            let ends = limbs.tubes[tube].ends;
+            let beside = limbs.tubes.iter().zip(&old).filter(|(other, edge)| {
+                is_short && **edge > 0.0 && other.ends.iter().any(|end| ends.contains(end))
+            });
+            *own = beside.fold(*own, |own, (_, edge)| own.min(GRADE * edge));
+        }
+    }
+    let wanted: Vec<f32> = sizes
         .iter()
-        .map(|slices| {
-            let mut lengths: Vec<f32> = slices.iter().map(|(_, line)| line.length).collect();
-            lengths.sort_by(f32::total_cmp);
-            let middle = lengths.get(lengths.len() / 2).copied().unwrap_or(0.0);
-            (middle / edge).clamp(AROUND[0] as f32, AROUND[1] as f32)
-        })
+        .zip(&edges)
+        .map(|(size, edge)| (size / edge.max(1e-9)).clamp(AROUND[0] as f32, AROUND[1] as f32))
         .collect();
     // Loops in the middle have a quarter on each side of both of its lines.
     let step = |tube: usize| if is_middle(tube) { 4 } else { 2 };
@@ -1294,7 +1424,7 @@ impl Mesh {
     /// Cuts every quad in four.
     pub(crate) fn cut(&self) -> Self {
         let mut points = self.points.clone();
-        let mut middles = std::collections::HashMap::new();
+        let mut middles = HashMap::default();
         let mut quads = Vec::with_capacity(self.quads.len() * 4);
         for quad in &self.quads {
             let corners = quad.map(|i| self.points[i as usize]);
@@ -1316,7 +1446,7 @@ impl Mesh {
         let mut twin = self.twin.clone();
         if !twin.is_empty() {
             let twin_of = |quad: &[u32; 4]| quad.map(|i| self.twin[i as usize]);
-            let mut centers = std::collections::HashMap::new();
+            let mut centers = HashMap::default();
             for (i, quad) in self.quads.iter().enumerate() {
                 let mut corners = *quad;
                 corners.sort_unstable();
@@ -1362,13 +1492,39 @@ impl Mesh {
     }
 
     /// How many quads face away from what is out there.
-    fn folded(&self, surface: Surface) -> usize {
-        let is_folded = |quad: &&[u32; 4]| {
+    /// How many of the points are further than `far` from every quad.
+    fn bare(&self, points: &[Vec3], far: f32) -> usize {
+        const SIDE: usize = 5;
+        let cube = |p: Vec3| (p / far).floor().as_ivec3();
+        let mut near: HashMap<IVec3, Vec<Vec3>> = HashMap::default();
+        for quad in &self.quads {
             let [a, b, c, d] = quad.map(|i| self.points[i as usize]);
-            let out = surface.gradient(0.25 * (a + b + c + d));
-            (c - a).cross(d - b).normalize_or_zero().dot(out) < 0.2
+            for k in 0..SIDE * SIDE {
+                let [u, v] = [k % SIDE, k / SIDE].map(|i| i as f32 / (SIDE - 1) as f32);
+                let p = a.lerp(b, u).lerp(d.lerp(c, u), v);
+                near.entry(cube(p)).or_default().push(p);
+            }
+        }
+        let is_bare = |p: &&Vec3| {
+            let middle = cube(**p);
+            !(0..27).any(|i| {
+                let step = IVec3::new(i % 3, i / 3 % 3, i / 9) - 1;
+                let all = near.get(&(middle + step));
+                all.is_some_and(|all| all.iter().any(|q| q.distance_squared(**p) < far * far))
+            })
         };
-        self.quads.par_iter().filter(is_folded).count()
+        points.par_iter().filter(is_bare).count()
+    }
+
+    fn folded(&self, surface: Surface) -> usize {
+        let quads = self.quads.par_iter();
+        quads.filter(|quad| self.is_folded(surface, quad)).count()
+    }
+
+    pub(crate) fn is_folded(&self, surface: Surface, quad: &[u32; 4]) -> bool {
+        let [a, b, c, d] = quad.map(|i| self.points[i as usize]);
+        let out = surface.gradient(0.25 * (a + b + c + d));
+        (c - a).cross(d - b).normalize_or_zero().dot(out) < 0.2
     }
 
     pub(crate) fn append(&mut self, other: &Self) {
@@ -1431,17 +1587,22 @@ impl Mesh {
     /// 1 if a quad has only right angles, 0 if a corner is flat, less if it is folded
     /// over. `normals` are those of the surface, one for each point.
     fn squareness(&self, quad: usize, normals: &[Vec3]) -> f32 {
-        let quad = self.quads[quad];
+        let at = |i: usize| (self.points[i], normals[i]);
+        self.squareness_with(quad, &at)
+    }
+
+    /// The same with points and normals that are not in the mesh yet.
+    fn squareness_with(&self, quad: usize, at: &impl Fn(usize) -> (Vec3, Vec3)) -> f32 {
+        let quad = self.quads[quad].map(|i| at(i as usize));
         let corners = (0..4).map(|k| {
-            let [before, at, after] = [k + 3, k, k + 1].map(|k| quad[k % 4] as usize);
-            let p = self.points[at];
-            let (next, last) = (self.points[after] - p, self.points[before] - p);
+            let [before, (p, normal), after] = [k + 3, k, k + 1].map(|k| quad[k % 4]);
+            let (next, last) = (after.0 - p, before.0 - p);
             let turn = next.normalize_or_zero().cross(last.normalize_or_zero());
-            turn.dot(normals[at])
+            turn.dot(normal)
         });
         let worst = corners.fold(1.0, f32::min);
         // Slivers count as bad too.
-        let place = |k: usize| self.points[quad[k % 4] as usize];
+        let place = |k: usize| quad[k % 4].0;
         let sides: [f32; 4] = std::array::from_fn(|k| place(k).distance(place(k + 1)));
         let [short, long] = [
             sides.iter().copied().fold(f32::INFINITY, f32::min),
@@ -1526,15 +1687,29 @@ fn put(mesh: &mut Mesh, normals: &mut [Vec3], i: usize, mut p: Vec3, mut normal:
     (mesh.points[i], normals[i]) = (p, normal);
 }
 
+/// How fast edges that go through the air slide to where the flesh meets, and how far in one
+/// step, relative to the shortest edge there. Larger steps crumple toes.
+const DOWN: f32 = 1.5;
+const SMALL_STEP: f32 = 0.3;
+/// How many rings of quads around them get more time too.
+const FOLLOW: usize = 6;
+
 /// Evens out a mesh along the surface. The points closest to the `tips` are put right on
 /// them and stay there, which keeps claws sharp.
 fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
     let near = mesh.neighbors();
     let mesh_twin = mesh.twin.clone();
     let mut free = vec![true; near.len()];
-    mesh.points
-        .par_iter_mut()
-        .for_each(|p| *p = surface.settle(*p));
+    let close = 1e-3 * surface.bounds().1;
+    let outs = mesh.normals();
+    let reach = (0..near.len()).map(|i| {
+        let around = near[i].iter().map(|n| mesh.points[*n as usize]);
+        let away = around.map(|n| n.distance(mesh.points[i]));
+        2.0 * away.fold(0.0, f32::max)
+    });
+    let reach: Vec<f32> = reach.collect();
+    let points = mesh.points.par_iter_mut().zip(outs.par_iter().zip(&reach));
+    points.for_each(|(p, (out, far))| *p = surface.surfaced(*p, *out, *far));
     lids::place(surface, mesh);
     lips::place(surface, mesh);
     for i in mesh.held() {
@@ -1558,9 +1733,36 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
     let mut normals: Vec<Vec3> = mesh.points.par_iter().map(|p| normal(*p)).collect();
     // The other side does the same, so it only has to be told.
     let leads = |i: usize| mesh_twin.get(i).is_none_or(|twin| i <= *twin as usize);
-    for round in 0..rounds {
+
+    // Between two fingers an edge can go through the air from one to the other, too far out.
+    let gap = |p: Vec3, q: Vec3| surface.air_between(p, q);
+    let through_air = |points: &[Vec3], near: &[u32], p: Vec3| {
+        let gaps = near.iter().map(|n| gap(p, points[*n as usize]));
+        gaps.map(|gap| gap.max(0.0)).sum::<f32>()
+    };
+    let spans: Vec<Vec<u32>> = (0..near.len())
+        .into_par_iter()
+        .map(|i| {
+            let p = mesh.points[i];
+            let is_span = |n: &&u32| gap(p, mesh.points[**n as usize]) > 0.0;
+            near[i].iter().filter(is_span).copied().collect()
+        })
+        .collect();
+
+    // It takes longer to get down there than to even out the rest, and the skin around has to
+    // follow.
+    let mut is_deep: Vec<bool> = spans.iter().map(|spans| !spans.is_empty()).collect();
+    let more = if is_deep.contains(&true) { rounds } else { 0 };
+    for _ in 0..FOLLOW {
+        let grown = near.iter().zip(&is_deep);
+        is_deep = grown
+            .map(|(near, is)| *is || near.iter().any(|n| is_deep[*n as usize]))
+            .collect();
+    }
+
+    for round in 0..rounds + more {
         let old = &mesh.points;
-        let moved: Vec<Option<(Vec3, Vec3)>> = (0..old.len())
+        let moved: Vec<Option<(Vec3, Vec3, bool)>> = (0..old.len())
             .into_par_iter()
             .map(|i| {
                 let p = old[i];
@@ -1571,8 +1773,22 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
                     way.reject_from_normalized(normals[i]).normalize_or_zero() * way.length()
                 });
                 let way = ways.sum::<Vec3>() / near[i].len() as f32;
-                (free[i] && leads(i)).then(|| {
-                    let mut p = p + way * 0.5;
+                if !free[i] || !leads(i) || (round >= rounds && !is_deep[i]) {
+                    return None;
+                }
+                // Down to where they meet, which is the way that the air gets thinner.
+                let down = spans[i].iter().map(|n| {
+                    let q = old[*n as usize];
+                    let wide = gap(p, q).max(0.0);
+                    let facing = -normals[*n as usize].reject_from_normalized(normals[i]);
+                    facing.normalize_or_zero() * wide
+                });
+                let down = down.sum::<Vec3>() / spans[i].len().max(1) as f32;
+                let edges = near[i].iter().map(|n| old[*n as usize].distance(p));
+                let shortest = edges.fold(f32::INFINITY, f32::min);
+                let down = (down * DOWN).clamp_length_max(SMALL_STEP * shortest);
+                let moved = {
+                    let mut p = p + way * 0.5 + down;
                     for _ in 0..3 {
                         let away = surface.distance(p);
                         if away.abs() < 1e-5 {
@@ -1580,17 +1796,33 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
                         }
                         p -= normals[i] * away;
                     }
+                    if surface.distance(p).abs() > close {
+                        p = surface.surfaced(p, normals[i], reach[i]);
+                        if surface.distance(p).abs() > close {
+                            return None;
+                        }
+                    }
                     let normal = if round % 3 == 2 {
                         normal(p)
                     } else {
                         normals[i]
                     };
                     (p, normal)
-                })
+                };
+                // Where fingers part, the skin has no one normal, and points would slip from
+                // there out along one of them.
+                let air = through_air(old, &near[i], moved.0);
+                let was = through_air(old, &near[i], p);
+                if air > 0.0 && air > was {
+                    return None;
+                }
+                Some((moved.0, moved.1, air < 0.9 * was))
             })
             .collect();
         for (i, moved) in moved.into_iter().enumerate() {
-            let Some((p, normal)) = moved else { continue };
+            let Some((p, normal, is_down)) = moved else {
+                continue;
+            };
             let worst = |mesh: &Mesh, normals: &[Vec3]| {
                 let squareness = faces[i].iter().map(|quad| mesh.squareness(*quad, normals));
                 squareness.fold(1.0, f32::min)
@@ -1599,40 +1831,72 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
             let old = (mesh.points[i], normals[i]);
             put(mesh, &mut normals, i, p, normal);
             // No step may spoil a quad. A loop could slip off its limb otherwise.
-            if worst(mesh, &normals) < was.min(SQUARE_ENOUGH) {
+            if !is_down && worst(mesh, &normals) < was.min(SQUARE_ENOUGH) {
                 put(mesh, &mut normals, i, old.0, old.1);
             }
         }
     }
+
     // What is still folded over sits in sharp creases. There, points look around for a
     // better place.
     for round in 0..UNFOLD {
         let reach = 0.3 * 0.8f32.powi(round);
-        for i in (0..near.len()).filter(|i| free[*i] && leads(*i)) {
-            let worst = |mesh: &Mesh, normals: &[Vec3]| {
-                let squareness = faces[i].iter().map(|quad| mesh.squareness(*quad, normals));
+        let points = (0..near.len()).into_par_iter();
+        let better = points.filter(|i| free[*i] && leads(*i)).filter_map(|i| {
+            let mirrored = |p: Vec3| across(mesh.middle, p);
+            let twin = mesh_twin.get(i).map(|twin| *twin as usize);
+            let worst = |own: Vec3, normal: Vec3| {
+                let at = |k: usize| {
+                    if k == i {
+                        (own, normal)
+                    } else if twin == Some(k) {
+                        (mirrored(own), normal * Vec3::new(-1.0, 1.0, 1.0))
+                    } else {
+                        (mesh.points[k], normals[k])
+                    }
+                };
+                let squareness = faces[i].iter().map(|quad| mesh.squareness_with(*quad, &at));
                 squareness.fold(1.0, f32::min)
             };
-            let mut best = (worst(mesh, &normals), mesh.points[i], normals[i]);
-            if best.0 > 0.2 {
-                continue;
-            }
             let (from, up) = (mesh.points[i], normals[i]);
+            let was = worst(from, up);
+            if was > 0.2 {
+                return None;
+            }
             let away = near[i]
                 .iter()
                 .map(|n| mesh.points[*n as usize].distance(from));
             let step = reach * away.sum::<f32>() / near[i].len() as f32;
             let across = up.any_orthonormal_vector();
-            for k in 0..8 {
+            let air_at = |i: usize, p: Vec3| through_air(&mesh.points, &near[i], p);
+            let places = (0..8).map(|k| {
                 let (sin, cos) = (k as f32 * TAU / 8.0).sin_cos();
-                let p = surface.settle(from + (across * cos + up.cross(across) * sin) * step);
-                put(mesh, &mut normals, i, p, normal(p));
-                let score = worst(mesh, &normals);
-                if score > best.0 {
-                    best = (score, mesh.points[i], normals[i]);
+                let way = across * cos + up.cross(across) * sin;
+                let mut p = surface.surfaced(from + way * step, up, 2.0 * step);
+                if twin == Some(i) {
+                    p.x = mesh.middle;
                 }
+                let up = normal(p);
+                if surface.distance(p).abs() > close || (air_at(i, p) > air_at(i, from)) {
+                    return (-1.0, p, up);
+                }
+                (worst(p, up), p, up)
+            });
+            let best = places.max_by(|a, b| a.0.total_cmp(&b.0))?;
+            (best.0 > was).then_some((i, best))
+        });
+        let better: Vec<_> = better.collect();
+        // Points next to each other may both have moved, which can be worse.
+        for (i, (_, p, up)) in better {
+            let worst = |mesh: &Mesh, normals: &[Vec3]| {
+                let squareness = faces[i].iter().map(|quad| mesh.squareness(*quad, normals));
+                squareness.fold(1.0, f32::min)
+            };
+            let (was, old) = (worst(mesh, &normals), (mesh.points[i], normals[i]));
+            put(mesh, &mut normals, i, p, up);
+            if worst(mesh, &normals) <= was {
+                put(mesh, &mut normals, i, old.0, old.1);
             }
-            put(mesh, &mut normals, i, best.1, best.2);
         }
     }
 }

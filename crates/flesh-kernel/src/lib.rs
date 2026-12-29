@@ -12,31 +12,46 @@
 //! 5. Drape that skin over each [`Plate`], or tear it open around one.
 //!    Bones that are [`solid`](Bone::solid) are laid in the same way.
 //! 6. Subtract the sculpted [`Clay`] from the skin.
-//! 7. Subtract detail that spans joints, such as [`Scar`]s, from the skin or from
+//! 7. Subtract the pieces of the [`Pelt`] that lie on it, such as scales.
+//! 8. Subtract detail that spans joints, such as [`Scar`]s, from the skin or from
 //!    the plates.
 //!
 //! A [`Mask`] is painted on the same places as the clay. It changes nothing about the shape.
 //!
-//! Voids will follow as step 8. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
+//! The [`Skin`] can hang, ripple and slide over all of that. It only says from where the skin
+//! at a place came, and steps 1 to 8 are done there.
+//!
+//! Voids will follow as step 9. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
 //! into a shader, and its tests check that both sides agree.
 
+mod alike;
 mod armature;
 mod beat;
+mod bond;
+mod bones;
+mod bony;
 mod capsule;
+mod capture;
 mod clay;
 mod contact;
 mod contour;
+mod crease;
 mod distance;
 mod eye;
 mod fat;
 mod field;
+mod floor;
 mod fold;
 mod force;
 mod glide;
 mod head;
+mod hide;
 mod lay;
 mod mask;
+mod memo;
 mod mouth;
+mod moves;
+pub mod noise;
 mod pattern;
 mod pins;
 mod plate;
@@ -45,41 +60,59 @@ mod row;
 mod scar;
 mod section;
 mod side;
+mod skin;
+mod snug;
 mod solid;
+mod stiff;
 mod strap;
 mod sway;
 mod tie;
+mod tug;
 mod turning;
 mod web;
 mod wound;
+mod wring;
 mod wrinkle;
 
+pub use alike::{Alike, Echo};
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use beat::Beat;
+pub use bones::{resized, segment_name};
 pub use capsule::{Bow, Coords, TaperedCapsule};
+pub use capture::CAPTURED;
 pub use clay::{
-    Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises, Survey,
-    Surveyed, TRIES, quantized,
+    Between, Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises,
+    Stack, Survey, Surveyed, TRIES, do_same, quantized,
 };
 pub use contact::{Meeting, Member};
 pub use contour::{Contour, Miter, Shaped};
+pub use crease::Crease;
 pub use distance::{Blend, Distance, smooth_min};
 pub use eye::{Eye, Lid, PosedEye, Pupil, SPOKES as EYE_SPOKES};
 pub use field::{Detail, Field, Part};
+pub use floor::Floor;
 pub use fold::Fold;
-pub use glam::{Quat, Vec2, Vec3};
+pub use glam::{Mat3, Quat, Vec2, Vec3};
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
-pub use mask::{Mask, PosedMask};
+pub use hide::{Grain, Hide, Look, MOST_NEAR, Pelt, PosedPelt, Tile, Worn};
+pub use mask::{
+    Cuts, Finish, Mask, PlaceNumber, Places, PosedCuts, PosedMask, Site, Spread, SpreadNumber,
+    Within,
+};
 pub use mouth::{Mouth, Tooth};
+pub use moves::{Key, Move, Only, Stance, face_part};
 pub use pattern::Pattern;
 pub use plate::{Plate, PosedPlate, Seat};
 pub use row::{Row, Spacing, Spot};
 pub use scar::{Anchor, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;
 pub use side::{Side, mirrored, mirrored_turn, twin_name};
+pub use skin::{Drift, Skin};
 pub use solid::Form;
-pub use strap::{Bulge, Root, Strap};
+pub use stiff::{Stiff, StiffNow, StiffPatch};
+pub use strap::{Bend, Bulge, Root, Strap};
 pub use sway::Sway;
 pub use tie::{Lesson, Shift, Tie};
+pub use tug::{Expression, Lip, PosedTug, Tug};
 pub use turning::{Hinge, Turning};
-pub use web::{Hook, Panel, Web, WebPanel};
+pub use web::{Panel, Web, WebPanel};

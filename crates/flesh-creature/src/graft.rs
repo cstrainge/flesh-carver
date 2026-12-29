@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use flesh_kernel::{Quat, Vec3};
+use flesh_kernel::{Quat, Scar, Vec3};
 use flesh_syntax::Num;
 use flesh_syntax::ast::AssignOp;
 
@@ -20,7 +20,7 @@ pub(crate) type Names = HashMap<String, String>;
 
 /// What a property means to a part that gets another size or faces another way. Those that
 /// are not here stay as they are.
-fn meaning(kind: &str, property: &str) -> Meaning {
+pub(crate) fn meaning(kind: &str, property: &str) -> Meaning {
     match (kind, property) {
         (_, "points") => Meaning::Places,
         (_, "front" | "up" | "hook") => Meaning::Way,
@@ -29,13 +29,14 @@ fn meaning(kind: &str, property: &str) -> Meaning {
         ("eye", "size") | ("muscle", "shape") => Meaning::Length,
         // These are in the directions of the bone that they are on.
         (_, "outline" | "from_offset" | "to_offset" | "slide") => Meaning::Length,
+        (_, "from_offsets" | "to_offsets" | "edge") => Meaning::Length,
         (_, "radius" | "softness" | "thickness" | "glide") => Meaning::Length,
         _ => Meaning::Same,
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Meaning {
+pub(crate) enum Meaning {
     Same,
     /// Lengths, or places from a bone in that bone's own directions.
     Length,
@@ -80,6 +81,8 @@ pub struct Piece {
     pub arm: Vec3,
     /// How thick its first limb is where it starts.
     pub thick: f32,
+    /// What was sculpted into it.
+    pub(crate) strokes: Vec<Vec<Scar>>,
 }
 
 /// A part that is ready to be written into another file.
@@ -171,7 +174,12 @@ impl Piece {
         let copied = all_on(creature, seeds.map(|part| part.name).collect());
         let thick = start.radius;
         let blocks = blocks(creature, &copied, hangs);
-        Ok(Self { blocks, arm, thick })
+        Ok(Self {
+            blocks,
+            arm,
+            thick,
+            strokes: Vec::new(),
+        })
     }
 }
 
@@ -181,7 +189,7 @@ fn is_on(point: &crate::Handle, limb: &str) -> bool {
 }
 
 /// The parts that a part's properties name.
-fn mentions<'a>(creature: &Creature<'a>, part: &Part<'a>) -> HashSet<&'a str> {
+pub(crate) fn mentions<'a>(creature: &Creature<'a>, part: &Part<'a>) -> HashSet<&'a str> {
     let lines = part.properties.iter();
     let lines = lines.filter(|line| !NO_PARTS.contains(&line.name));
     let values = lines.flat_map(|line| line.steps.iter().map(|(_, value)| value.node));
@@ -267,7 +275,13 @@ pub(crate) fn blocks(
 }
 
 /// A value with another size, or turned.
-fn fitted(value: &Value, kind: &str, property: &str, meaning: Meaning, fit: Fit) -> Value {
+pub(crate) fn fitted(
+    value: &Value,
+    kind: &str,
+    property: &str,
+    meaning: Meaning,
+    fit: Fit,
+) -> Value {
     let list = |v: Vec3| Value::List(v.to_array().map(|x| Value::Number(x.into())).into());
     let turned = |value: &Value| position(value).map(|way| list(fit.turn * way));
     match (meaning, value) {
@@ -283,9 +297,10 @@ fn fitted(value: &Value, kind: &str, property: &str, meaning: Meaning, fit: Fit)
         // Where along the muscle comes before how thick it is there.
         (Meaning::Length, Value::List(spots)) if (kind, property) == ("muscle", "shape") => {
             let spots = spots.iter().map(|spot| match spot {
-                Value::List(spot) if spot.len() == 2 => {
-                    let thick = scaled(&spot[1], fit.size);
-                    Value::List(vec![spot[0].clone(), thick])
+                Value::List(spot) if spot.len() >= 2 => {
+                    let mut spot = spot.clone();
+                    spot[1] = scaled(&spot[1], fit.size);
+                    Value::List(spot)
                 }
                 other => other.clone(),
             });
@@ -295,7 +310,7 @@ fn fitted(value: &Value, kind: &str, property: &str, meaning: Meaning, fit: Fit)
     }
 }
 
-fn scaled(value: &Value, by: f32) -> Value {
+pub(crate) fn scaled(value: &Value, by: f32) -> Value {
     match value {
         Value::Number(n) => Value::Number(n * f64::from(by)),
         Value::List(all) => Value::List(all.iter().map(|value| scaled(value, by)).collect()),
@@ -303,7 +318,7 @@ fn scaled(value: &Value, by: f32) -> Value {
     }
 }
 
-fn written(value: &Value) -> String {
+pub(crate) fn written(value: &Value) -> String {
     let is_places = |all: &[Value]| all.iter().any(|value| matches!(value, Value::List(_)));
     let all = |all: &[Value]| all.iter().map(written).collect::<Vec<_>>().join(", ");
     match value {

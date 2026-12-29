@@ -4,13 +4,26 @@ use flesh_creature::Called;
 use flesh_kernel::{Bulge, Field, Strap, Vec3};
 
 use super::{
-    Body, Change, Studio,
+    Body, Change, Gizmo, Grip, Studio,
+    carry::Carry,
     muscle_groups::{count_dial, step_dials, tuned},
+    select::{dot, height_at, length, minus, plus},
 };
 use crate::{Dial, OrbitCamera};
 
+/// How far from the middle of a selected muscle the skin still counts as its flesh, relative
+/// to how thick it is.
+const WITHIN: f32 = 1.4;
+/// How far apart dots are at least for another between them, compared with the reach.
+const ROOM: f32 = 2.5;
+/// The same along the muscle, as a part of it.
+const CLOSEST: f32 = 0.37;
+/// Where along a straight muscle the handle is that steers it.
+const BEND: f32 = 0.28;
+/// A bend that takes a muscle no farther aside, relative to its length, goes.
+const HAIR: f32 = 0.01;
 /// The dials from here on are about all muscles of a group together.
-pub(super) const COUNT: usize = 7;
+pub(super) const COUNT: usize = 8;
 /// Bulges that are dragged this close to another, along the muscle, melt into it.
 const MELTS: f32 = 0.05;
 /// How far a hand moves before it counts, in window heights. Less is a click.
@@ -24,8 +37,28 @@ const PINCH: f32 = 0.5;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Knot {
     pub at: Vec3,
-    /// Whether it holds an end, and not a bulge.
-    pub is_end: bool,
+    pub kind: KnotKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnotKind {
+    End(usize),
+    Bulge(usize),
+    /// There is no bulge yet, but a drag from here makes one.
+    Spare(usize),
+    /// Steers the muscle around things.
+    Bend(usize),
+    /// It runs straight here, but a drag from here steers it.
+    SpareBend(usize),
+    /// A drag from here makes a bulge thicker or thinner.
+    Thick(usize),
+}
+
+/// What a press takes hold of on the muscles that are selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MuscleHold {
+    Knot(KnotKind),
+    Grip(Grip),
 }
 
 /// What became of a muscle that was let go.
@@ -54,6 +87,15 @@ enum Work {
         strap: Strap,
         /// The body without it.
         flesh: Field,
+        carry: Carry,
+    },
+    /// The square beside a bulge.
+    Thick {
+        strap: Strap,
+        bulge: usize,
+        pointer: [f32; 2],
+        /// Multiplies a drag to get how much thicker that is, in meters.
+        pull: [f32; 2],
     },
     Belly {
         /// As it was at first. Each move starts over from here.
@@ -63,8 +105,37 @@ enum Work {
         hold: Hold,
         moved: bool,
     },
+    /// One of its bulges, which only goes along it.
+    Slide {
+        strap: Strap,
+        bulge: usize,
+        slide: Slide,
+    },
+    /// One of its bends, to steer it around things.
+    Path {
+        strap: Strap,
+        bend: usize,
+        /// From there to its handle on the image. That stays, or the handle would get away
+        /// from the hand.
+        off: [f32; 2],
+        /// The body without it.
+        flesh: Field,
+        /// Where it was at first, at rest.
+        from: Vec3,
+        carry: Carry,
+    },
     /// A slider changes it.
     Tune,
+}
+
+/// How a hand moves a place along a muscle.
+struct Slide {
+    /// The muscle on the image as it was at first, from its start to its end.
+    line: Vec<(f32, [f32; 2])>,
+    /// Which of these places it is at.
+    on: usize,
+    /// From the pointer to it.
+    hold: [f32; 2],
 }
 
 /// How a hand on a belly moves it.
@@ -97,6 +168,7 @@ impl Studio {
     ) -> bool {
         let work = self
             .grab_end(camera, at, reach, on_joint)
+            .or_else(|| self.grab_bulge(camera, at, reach))
             .or_else(|| self.grab_belly(camera, at, on_joint))
             .or_else(|| {
                 let from = self
@@ -114,7 +186,7 @@ impl Studio {
         if let Work::End { strap, .. } = &work {
             self.picked_strap = Some(strap.name.clone());
         }
-        self.strap_grab = Some(StrapGrab {
+        self.take_hold(StrapGrab {
             before: self.body(),
             work,
         });
@@ -153,13 +225,165 @@ impl Studio {
         if joint < near {
             return None;
         }
-        let mut bare = self.armature.clone();
-        bare.remove_strap(&strap.name);
+        self.take_end(camera, at, strap, end)
+    }
+
+    fn take_end(
+        &self,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        strap: &Strap,
+        end: usize,
+    ) -> Option<Work> {
+        let flesh = self.flesh_without(strap)?;
+        let place = flesh.settle(flesh.in_pose(strap.ends[end].place(&flesh)?));
         Some(Work::End {
             end,
             strap: strap.clone(),
-            flesh: bare.compile_posed(&self.pose).ok()?,
+            carry: Carry::new(&flesh, camera, place, at),
+            flesh,
         })
+    }
+
+    /// The body without one of its muscles.
+    fn flesh_without(&self, strap: &Strap) -> Option<Field> {
+        let mut bare = self.armature.clone();
+        bare.remove_strap(&strap.name);
+        bare.compile_posed(&self.pose).ok()
+    }
+
+    /// What of the selected muscles a press here takes hold of. It is always the nearest
+    /// of what is in reach. With `makes`, only what makes something more of them.
+    pub fn muscle_hold(
+        &self,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+        makes: bool,
+    ) -> Option<MuscleHold> {
+        if self.muscles().is_empty() {
+            return None;
+        }
+        let gizmo = self.muscle_gizmo(camera).filter(|_| !makes);
+        let knots = match makes {
+            true => self.spare_knots(camera, reach),
+            false => self.muscle_knots(camera, reach),
+        };
+        let knots = knots
+            .into_iter()
+            .map(|knot| (MuscleHold::Knot(knot.kind), camera.locate(knot.at)));
+        let ends = self.muscle_ends(camera).into_iter().filter(|_| !makes);
+        let tips = gizmo.iter().flat_map(Gizmo::ends);
+        let grips = ends
+            .chain(tips)
+            .map(|(grip, at)| (MuscleHold::Grip(grip), at));
+        let near = knots.chain(grips).filter_map(|(hold, place)| {
+            let away = length(minus(place, at));
+            (away < reach).then_some((hold, away))
+        });
+        // The first of those that are just as near, so that dots go before the gizmo.
+        let near = near.min_by(|a, b| a.1.total_cmp(&b.1));
+        near.map(|(hold, _)| hold)
+            .or_else(|| Some(MuscleHold::Grip(gizmo?.grip_near(at, reach)?)))
+    }
+
+    /// The dots of a muscle that is selected alone, and the squares beside its bulges.
+    pub fn muscle_knots(&self, camera: &OrbitCamera, reach: f32) -> Vec<Knot> {
+        let mut knots = self.knots();
+        let thick = self.thick_sides(camera, reach).into_iter();
+        knots.extend(thick.map(|(bulge, at, _)| Knot {
+            at,
+            kind: KnotKind::Thick(bulge),
+        }));
+        if !self.is_drawing_strap() {
+            knots.extend(self.bend_knots(camera, reach, false));
+        }
+        knots
+    }
+
+    /// The squares that make each bulge thicker: where they are, and which way is thicker
+    /// on the image.
+    fn thick_sides(&self, camera: &OrbitCamera, reach: f32) -> Vec<(usize, Vec3, [f32; 2])> {
+        let alone = self.picked_strap().filter(|_| self.muscles().len() == 1);
+        let Some(strap) = alone else {
+            return Vec::new();
+        };
+        let line = self.flesh.strap_line(&strap.name);
+        let [right, up, _] = camera.axes();
+        let sides = strap.bulges.iter().enumerate().filter_map(|(i, bulge)| {
+            let on = line
+                .iter()
+                .position(|(at, _)| (at - bulge.at).abs() < 1e-3)?;
+            let side = side_of(&line, bulge.at, camera);
+            let at = line[on].1;
+            let half = bulge.radius * (1.0 + 2.0 * strap.flat).sqrt();
+            let off = half.max(ROOM * reach * height_at(camera, at));
+            Some((i, at + (right * side[0] + up * side[1]) * off, side))
+        });
+        sides.collect()
+    }
+
+    /// Takes hold of a dot of the muscle that is selected alone.
+    pub fn knot_press(
+        &mut self,
+        kind: KnotKind,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> bool {
+        let Some(strap) = self.picked_strap().cloned() else {
+            return false;
+        };
+        let work = match kind {
+            KnotKind::End(end) => self.take_end(camera, at, &strap, end),
+            KnotKind::Bulge(bulge) => self.take_bulge(camera, at, strap, bulge),
+            KnotKind::Bend(bend) => {
+                let handle = self.bend_handle(kind, camera, reach).unwrap_or(at);
+                self.take_bend(camera, at, strap, bend, handle)
+            }
+            KnotKind::SpareBend(_) => {
+                let mut spots = [false, true]
+                    .into_iter()
+                    .flat_map(|more| self.bend_spots(more));
+                let along = spots.find(|(other, _)| *other == kind);
+                along.and_then(|(_, along)| {
+                    let mut strap = strap;
+                    let bend = strap.add_bend(along);
+                    let handle = self.bend_handle(kind, camera, reach).unwrap_or(at);
+                    self.take_bend(camera, at, strap, bend, handle)
+                })
+            }
+            KnotKind::Spare(gap) => {
+                let spare = self.spare_bulges(camera, reach);
+                spare.get(gap).and_then(|(along, _)| {
+                    let mut strap = strap;
+                    let bulge = strap.bulge_at(*along);
+                    self.take_bulge(camera, at, strap, bulge)
+                })
+            }
+            KnotKind::Thick(bulge) => {
+                let sides = self.thick_sides(camera, reach);
+                let side = sides.into_iter().find(|(i, ..)| *i == bulge);
+                side.map(|(_, place, way)| {
+                    let wide = (1.0 + 2.0 * strap.flat).sqrt();
+                    let rate = height_at(camera, place) / wide;
+                    Work::Thick {
+                        strap,
+                        bulge,
+                        pointer: at,
+                        pull: way.map(|way| way * rate),
+                    }
+                })
+            }
+        };
+        let Some(work) = work else {
+            return false;
+        };
+        self.take_hold(StrapGrab {
+            before: self.body(),
+            work,
+        });
+        true
     }
 
     /// The end of a muscle that is close enough to a place in the image, and how close.
@@ -171,12 +395,8 @@ impl Studio {
         reach: f32,
     ) -> Option<(&'a Strap, usize, f32)> {
         let strap = strap?;
-        let line = self.flesh.strap_line(&strap.name);
-        let away = |p: Vec3| {
-            let [x, y] = camera.locate(p);
-            (x - at[0]).hypot(y - at[1])
-        };
-        let ends = [line.first()?.1, line.last()?.1].map(away);
+        let away = |p: Vec3| length(minus(camera.locate(p), at));
+        let ends = self.strap_ends(strap)?.map(away);
         let end = usize::from(ends[1] < ends[0]);
         (ends[end] <= reach).then_some((strap, end, ends[end]))
     }
@@ -215,10 +435,317 @@ impl Studio {
         self.picked_strap.is_some()
     }
 
+    /// The bulge of the selected muscle whose dot is here.
+    fn path_dot(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<usize> {
+        if self.muscles().len() > 1 {
+            return None;
+        }
+        let strap = self.picked_strap()?;
+        let line = self.flesh.strap_line(&strap.name);
+        let away = |bulge: &Bulge| {
+            let (_, place) = line.iter().find(|(at, _)| (at - bulge.at).abs() < 1e-3)?;
+            let [x, y] = camera.locate(*place);
+            Some((x - at[0]).hypot(y - at[1])).filter(|away| *away < reach)
+        };
+        let dots = strap.bulges.iter().enumerate();
+        let dots = dots.filter_map(|(i, bulge)| Some((i, away(bulge)?)));
+        dots.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+    }
+
+    /// Whether a dot in the middle of the selected muscle is here.
+    pub fn is_on_path_dot(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        self.path_dot(camera, at, reach).is_some()
+    }
+
+    /// Whether a dot of a muscle that is selected alone is here.
+    pub fn is_on_dot(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        self.muscles().len() == 1
+            && (self.is_on_picked_end(camera, at, reach) || self.is_on_path_dot(camera, at, reach))
+    }
+
+    /// The muscle that is not selected but shows its dots, because the pointer is on it or
+    /// on one of them.
+    pub fn hinted_muscle(
+        &self,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> Option<Arc<str>> {
+        let hit = self.seen().raycast(camera.eye(), camera.ray(at[0], at[1]));
+        let away = |p: Vec3| {
+            let [x, y] = camera.locate(p);
+            (x - at[0]).hypot(y - at[1])
+        };
+        let is_free = |name: &str| self.muscles().iter().all(|muscle| **muscle != *name);
+        // What is behind the body, or beside it, is not what the hand is after.
+        let is_in_front = |strap: &Strap, p: Vec3| {
+            let off = 4.0 * size(strap);
+            let far = camera.eye().distance(p);
+            hit.is_none_or(|hit| camera.eye().distance(hit) > far - off)
+        };
+        let straps = self.armature.straps().iter();
+        let near = straps
+            .filter(|strap| is_free(&strap.name))
+            .filter_map(|strap| {
+                let dots = self.dots_of(&strap.name);
+                let near = dots.into_iter().filter(|dot| is_in_front(strap, *dot));
+                let near = near.map(away).fold(f32::INFINITY, f32::min);
+                (near < reach).then_some((strap, near))
+            });
+        let near = near.min_by(|a, b| a.1.total_cmp(&b.1));
+        near.map(|(strap, _)| strap.name.clone()).or_else(|| {
+            let (name, _) = self.flesh.strap_at(hit?)?;
+            is_free(name).then(|| name.into())
+        })
+    }
+
+    /// Where a muscle can be taken hold of, or all of its group if it has one.
+    pub fn dots_of(&self, name: &str) -> Vec<Vec3> {
+        let mates = self.mates(name);
+        if mates.len() > 1 {
+            let straps = mates.iter().filter_map(|name| self.strap_named(name));
+            return self.ends_of(&straps.cloned().collect::<Vec<_>>()).into();
+        }
+        self.knots_of(name)
+            .into_iter()
+            .map(|knot| knot.at)
+            .collect()
+    }
+
+    /// Whether one of a muscle's dots is here.
+    pub fn is_near_dot(
+        &self,
+        dots: &[Vec3],
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> bool {
+        dots.iter().any(|dot| {
+            let [x, y] = camera.locate(*dot);
+            (x - at[0]).hypot(y - at[1]) < reach
+        })
+    }
+
+    /// Selects a muscle, or its group, if one of its dots is here to be dragged.
+    /// Returns whether it did.
+    pub fn pick_by_dot(
+        &mut self,
+        name: &str,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> bool {
+        let is_near = self.is_near_dot(&self.dots_of(name), camera, at, reach);
+        if is_near {
+            self.pick_muscles(name);
+        }
+        is_near
+    }
+
+    /// Whether a drag from here moves a whole muscle.
+    pub fn is_on_muscle(&self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
+        let ray = camera.ray(at[0], at[1]);
+        self.strap_under(camera.eye(), ray).is_some() || self.is_on_picked_flesh(camera, at)
+    }
+
+    /// Where along the muscle that is selected alone a point of the skin is, if it is on it.
+    /// A soft one lies so deep that most of what shows is the limb.
+    fn along_picked(&self, hit: Vec3) -> Option<f32> {
+        let strap = self.picked_strap().filter(|_| self.muscles().len() == 1)?;
+        let wide = (1.0 + 2.0 * strap.flat).sqrt();
+        let line = self.flesh.strap_line(&strap.name);
+        let near = line.windows(2).map(|ends| {
+            let [(from, a), (to, b)] = [ends[0], ends[1]];
+            let way = b - a;
+            let t = (hit - a).dot(way) / way.length_squared().max(1e-12);
+            let t = t.clamp(0.0, 1.0);
+            (from + (to - from) * t, hit.distance(a + way * t))
+        });
+        let (at, far) = near.min_by(|a, b| a.1.total_cmp(&b.1))?;
+        (far < WITHIN * wide * strap.profile(at)).then_some(at)
+    }
+
+    /// Whether the skin here belongs to a selected muscle.
+    pub fn is_on_picked_flesh(&self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
+        let hit = self.seen().raycast(camera.eye(), camera.ray(at[0], at[1]));
+        hit.is_some_and(|hit| {
+            let on = self.flesh.strap_at(hit);
+            on.is_some_and(|(name, _)| self.muscles().iter().any(|muscle| **muscle == *name))
+                || self.along_picked(hit).is_some()
+        })
+    }
+
+    /// Places on the muscle that is selected alone where a drag makes another bulge. There
+    /// are none where they would be in the way of its dots.
+    fn spare_bulges(&self, camera: &OrbitCamera, reach: f32) -> Vec<(f32, Vec3)> {
+        let Some(strap) = self.picked_strap().filter(|_| self.muscles().len() == 1) else {
+            return Vec::new();
+        };
+        let line = self.flesh.strap_line(&strap.name);
+        let place = |at: f32| {
+            let ends = line.windows(2).find(|ends| ends[1].0 >= at)?;
+            let [(a, from), (b, to)] = [ends[0], ends[1]];
+            Some(from.lerp(to, ((at - a) / (b - a).max(1e-6)).clamp(0.0, 1.0)))
+        };
+        let mut knots = vec![0.0];
+        knots.extend(strap.bulges.iter().map(|bulge| bulge.at));
+        knots.push(1.0);
+        let spare = knots.windows(2).filter_map(|ends| {
+            let at = 0.5 * (ends[0] + ends[1]);
+            let there = place(at)?;
+            let [x, y] = camera.locate(there);
+            let has_room = [ends[0], ends[1]].into_iter().all(|knot| {
+                place(knot).is_some_and(|knot| {
+                    let [a, b] = camera.locate(knot);
+                    (x - a).hypot(y - b) > ROOM * reach
+                })
+            });
+            (has_room && ends[1] - ends[0] > CLOSEST).then_some((at, there))
+        });
+        spare.collect()
+    }
+
+    /// The same places, to show them.
+    pub fn spare_knots(&self, camera: &OrbitCamera, reach: f32) -> Vec<Knot> {
+        if self.in_hand.has::<StrapGrab>() {
+            return Vec::new();
+        }
+        let alone = self.picked_strap().filter(|_| self.muscles().len() == 1);
+        let is_bent = alone.is_some_and(|strap| !strap.bends.is_empty());
+        let bends = is_bent.then(|| self.bend_knots(camera, reach, true));
+        let spare = self.spare_bulges(camera, reach).into_iter();
+        let knots = spare.enumerate().map(|(gap, (_, at))| Knot {
+            at,
+            kind: KnotKind::Spare(gap),
+        });
+        knots.chain(bends.into_iter().flatten()).collect()
+    }
+
+    fn grab_bulge(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<Work> {
+        let bulge = self.path_dot(camera, at, reach)?;
+        self.take_bulge(camera, at, self.picked_strap()?.clone(), bulge)
+    }
+
+    fn take_bulge(
+        &self,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        strap: Strap,
+        bulge: usize,
+    ) -> Option<Work> {
+        let along = strap.bulges.get(bulge)?.at;
+        let line = self.flesh.strap_line(&strap.name);
+        let slide = Slide::new(&line, along, camera, at)?;
+        Some(Work::Slide {
+            strap,
+            bulge,
+            slide,
+        })
+    }
+
+    fn take_bend(
+        &self,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        strap: Strap,
+        bend: usize,
+        handle: [f32; 2],
+    ) -> Option<Work> {
+        let along = strap.bends.get(bend)?.at;
+        let place = place_on(&self.flesh.strap_line(&strap.name), along)?;
+        let off = minus(handle, camera.locate(place));
+        let flesh = self.flesh_without(&strap)?;
+        let place = flesh.settle(place);
+        Some(Work::Path {
+            strap,
+            bend,
+            off,
+            from: flesh.at_rest(place),
+            carry: Carry::new(&flesh, camera, place, at),
+            flesh,
+        })
+    }
+
+    /// Where along the muscle that is selected alone it can be steered, and by what. One
+    /// that runs straight has one such place. With `more` there is one on either side of
+    /// each bend too.
+    fn bend_spots(&self, more: bool) -> Vec<(KnotKind, f32)> {
+        let Some(strap) = self.picked_strap().filter(|_| self.muscles().len() == 1) else {
+            return Vec::new();
+        };
+        if strap.bends.is_empty() {
+            return vec![(KnotKind::SpareBend(0), BEND)];
+        }
+        let ats: Vec<_> = strap.bends.iter().map(|bend| bend.at).collect();
+        if !more {
+            let bends = ats.into_iter().enumerate();
+            return bends.map(|(i, at)| (KnotKind::Bend(i), at)).collect();
+        }
+        let ends: Vec<_> = [0.0].into_iter().chain(ats).chain([1.0]).collect();
+        let gaps = ends.windows(2).enumerate();
+        let gaps = gaps.filter(|(_, ends)| ends[1] - ends[0] > CLOSEST);
+        gaps.map(|(i, ends)| (KnotKind::SpareBend(i), 0.5 * (ends[0] + ends[1])))
+            .collect()
+    }
+
+    /// Where one of the handles that steer it is on the image.
+    fn bend_handle(&self, kind: KnotKind, camera: &OrbitCamera, reach: f32) -> Option<[f32; 2]> {
+        let mut knots = [false, true]
+            .into_iter()
+            .flat_map(|more| self.bend_knots(camera, reach, more));
+        let knot = knots.find(|knot| knot.kind == kind)?;
+        Some(camera.locate(knot.at))
+    }
+
+    /// The handles that steer the muscle that is selected alone. They are on it, but stand
+    /// off to the side where they would be in the way of its dots.
+    pub fn bend_knots(&self, camera: &OrbitCamera, reach: f32, more: bool) -> Vec<Knot> {
+        let spots = self.bend_spots(more);
+        let Some(strap) = self.picked_strap().filter(|_| !spots.is_empty()) else {
+            return Vec::new();
+        };
+        let line = self.flesh.strap_line(&strap.name);
+        let dots = self.knots();
+        let dots: Vec<_> = dots.iter().map(|dot| camera.locate(dot.at)).collect();
+        let [right, up, _] = camera.axes();
+        let held = self
+            .in_hand
+            .get::<StrapGrab>()
+            .and_then(|grab| match &grab.work {
+                Work::Path { bend, off, .. } => Some((*bend, *off)),
+                _ => None,
+            });
+        let knots = spots.into_iter().filter_map(|(kind, along)| {
+            let at = place_on(&line, along)?;
+            let here = camera.locate(at);
+            if let Some((bend, off)) = held
+                && kind == KnotKind::Bend(bend)
+            {
+                let at = at + (right * off[0] + up * off[1]) * height_at(camera, at);
+                return Some(Knot { at, kind });
+            }
+            let near = dots.iter().map(|dot| length(minus(*dot, here)));
+            let near = near.fold(f32::INFINITY, f32::min);
+            let off = ((ROOM * reach).powi(2) - near * near).max(0.0).sqrt();
+            // The square that makes it thicker is on the other side.
+            let side = side_of(&line, along, camera).map(|side| -side * off);
+            let away = (right * side[0] + up * side[1]) * height_at(camera, at);
+            Some(Knot {
+                at: at + away,
+                kind,
+            })
+        });
+        knots.collect()
+    }
+
     fn grab_belly(&mut self, camera: &OrbitCamera, at: [f32; 2], on_joint: bool) -> Option<Work> {
         let ray = camera.ray(at[0], at[1]);
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
-        let (name, along) = self.flesh.strap_at(hit)?;
+        let hit = self.seen().raycast(camera.eye(), ray)?;
+        let picked = || {
+            let along = self.along_picked(hit)?;
+            Some((self.picked_strap.as_deref()?, along))
+        };
+        let (name, along) = self.flesh.strap_at(hit).or_else(picked)?;
         // From a joint a new one starts, unless this is what is being worked on.
         if on_joint && self.picked_strap.as_deref() != Some(name) {
             return None;
@@ -234,9 +761,10 @@ impl Studio {
         })
     }
 
-    /// Brings what is in hand to the pointer.
-    pub fn strap_drag(&mut self, camera: &OrbitCamera, to: [f32; 2]) {
-        let Some(mut grab) = self.strap_grab.take() else {
+    /// Brings what is in hand to the pointer. Ends and bulges stay on the skin they are on,
+    /// unless they `leap` to what is under it.
+    pub fn strap_drag(&mut self, camera: &OrbitCamera, to: [f32; 2], leaps: bool) {
+        let Some(mut grab) = self.in_hand.take::<StrapGrab>() else {
             return;
         };
         let on = |flesh: &Field| flesh.raycast(camera.eye(), camera.ray(to[0], to[1]));
@@ -255,11 +783,57 @@ impl Studio {
                 }
                 self.repose();
             }
-            Work::End { end, strap, flesh } => {
-                if let Some(to) = on(flesh)
-                    && strap.move_end(*end, flesh, to)
-                {
+            Work::End {
+                end,
+                strap,
+                flesh,
+                carry,
+            } => {
+                let to = carry.to(flesh, camera, to, leaps);
+                if strap.move_end(*end, flesh, to) {
                     self.show_strap(strap);
+                }
+            }
+            Work::Thick {
+                strap,
+                bulge,
+                pointer,
+                pull,
+            } => {
+                let mut thick = strap.clone();
+                let old = strap.bulges[*bulge];
+                let radius = old.radius + dot(minus(to, *pointer), *pull);
+                let radius = radius.max(PINCH * strap.thickness);
+                thick.set_bulge(*bulge, Bulge { radius, ..old });
+                self.show_strap(&thick);
+            }
+            Work::Slide {
+                strap,
+                bulge,
+                slide,
+            } => {
+                let mut slid = strap.clone();
+                let old = strap.bulges[*bulge];
+                let at = slide.to(to);
+                if melts(strap, *bulge, at) {
+                    slid.bulges.remove(*bulge);
+                } else {
+                    slid.set_bulge(*bulge, Bulge { at, ..old });
+                }
+                self.show_strap(&slid);
+            }
+            Work::Path {
+                strap,
+                bend,
+                off: _,
+                flesh,
+                from,
+                carry,
+            } => {
+                let to = flesh.at_rest(carry.to(flesh, camera, to, leaps));
+                let mut steered = strap.clone();
+                if steered.steer(*bend, flesh, *from, to) {
+                    self.show_strap(&steered);
                 }
             }
             Work::Belly {
@@ -277,15 +851,30 @@ impl Studio {
             }
             Work::Tune => {}
         }
-        self.strap_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Lets go of a muscle.
     pub fn strap_release(&mut self) -> Strung {
-        let Some(grab) = self.strap_grab.take() else {
+        let Some(grab) = self.in_hand.take::<StrapGrab>() else {
             return Strung::Fine;
         };
         let is_new = matches!(grab.work, Work::Draw { .. });
+        if let Work::Path { strap, bend, .. } = &grab.work {
+            // Back where it runs straight anyway it steers nothing.
+            // A click on a spare handle has made none yet.
+            let now = self.strap_named(&strap.name);
+            let now = now.filter(|now| now.bends.len() == strap.bends.len());
+            let straight = now.and_then(|now| {
+                let mut without = now.clone();
+                let bend = without.bends.remove(*bend);
+                let off = bend.aside - without.aside(bend.at);
+                (off.abs() < HAIR).then_some(without)
+            });
+            if let Some(strap) = straight {
+                self.show_strap(&strap);
+            }
+        }
         if self.armature.straps() == grab.before.armature.straps() {
             return if is_new {
                 Strung::TooShort
@@ -391,7 +980,7 @@ impl Studio {
 
     /// The strung muscle whose flesh a ray hits first.
     pub fn strap_under(&self, origin: Vec3, ray: Vec3) -> Option<Arc<str>> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         self.flesh.strap_at(hit).map(|(name, _)| name.into())
     }
 
@@ -411,26 +1000,56 @@ impl Studio {
         if self.muscles().len() > 1 {
             return Vec::new();
         }
-        let drawing = self.strap_grab.as_ref();
-        let drawing = drawing.is_some_and(|grab| matches!(grab.work, Work::Draw { .. }));
-        let strap = match drawing {
-            true => self.strap_named(NEW),
-            false => self.picked_strap(),
+        match (self.is_drawing_strap(), &self.picked_strap) {
+            (true, _) => self.knots_of(NEW),
+            (false, Some(name)) => self.knots_of(name),
+            (false, None) => Vec::new(),
+        }
+    }
+
+    pub fn has_strap_in_hand(&self) -> bool {
+        self.in_hand.has::<StrapGrab>()
+    }
+
+    fn is_drawing_strap(&self) -> bool {
+        let grab = self.in_hand.get::<StrapGrab>();
+        grab.is_some_and(|grab| matches!(grab.work, Work::Draw { .. }))
+    }
+
+    /// Where a muscle holds on, on the skin. Its line starts and ends below that, and would
+    /// lag behind the hand on a round limb.
+    pub(super) fn strap_ends(&self, strap: &Strap) -> Option<[Vec3; 2]> {
+        let end = |end: usize| {
+            let root = &strap.ends[end];
+            let home = self.flesh.part(&root.home)?;
+            Some(home.to_posed(root.place(&self.flesh)?))
         };
-        let Some(strap) = strap else {
+        Some([end(0)?, end(1)?])
+    }
+
+    fn knots_of(&self, name: &str) -> Vec<Knot> {
+        let Some(strap) = self.strap_named(name) else {
             return Vec::new();
         };
         let line = self.flesh.strap_line(&strap.name);
+        let ends = self.strap_ends(strap);
         // Joints that it passes are on the line too, but there is nothing to grab.
-        let is_bulge = |at: f32| {
-            strap
-                .bulges
-                .iter()
-                .any(|bulge| (bulge.at - at).abs() < 1e-3)
+        let bulge = |at: f32| {
+            let mut bulges = strap.bulges.iter();
+            bulges.position(|bulge| (bulge.at - at).abs() < 1e-3)
         };
+        let last = line.len().saturating_sub(1);
         let knots = line.iter().enumerate().map(|(i, (at, place))| {
-            let is_end = i == 0 || i + 1 == line.len();
-            (is_end || is_bulge(*at)).then_some(Knot { at: *place, is_end })
+            let kind = match i {
+                0 => KnotKind::End(0),
+                _ if i == last => KnotKind::End(1),
+                _ => KnotKind::Bulge(bulge(*at)?),
+            };
+            let at = match (kind, ends) {
+                (KnotKind::End(end), Some(ends)) => ends[end],
+                _ => *place,
+            };
+            Some(Knot { at, kind })
         });
         knots.flatten().collect()
     }
@@ -457,6 +1076,7 @@ impl Studio {
             dial("Tone", strap.tone, [0.0, 1.0]),
             dial("Soft", strap.soft, [0.0, 1.0]),
             dial("Tendon", strap.taut, [0.0, 1.0]),
+            dial("Bulge at", thickest_at(strap), [0.0, 1.0]),
         ]
         .into_iter()
         .chain(step_dials(strap))
@@ -473,8 +1093,8 @@ impl Studio {
         let Some(mut strap) = self.picked_strap().cloned() else {
             return;
         };
-        if self.strap_grab.is_none() {
-            self.strap_grab = Some(StrapGrab {
+        if !self.in_hand.has::<StrapGrab>() {
+            self.take_hold(StrapGrab {
                 before: self.body(),
                 work: Work::Tune,
             });
@@ -536,8 +1156,52 @@ impl Studio {
             name,
             ends,
             group: twin.group.clone(),
+            bends: strap.mirrored_bends(),
             ..strap.clone()
         })
+    }
+}
+
+impl Slide {
+    /// How many places there are.
+    const PLACES: usize = 400;
+
+    fn new(
+        line: &[(f32, Vec3)],
+        along: f32,
+        camera: &OrbitCamera,
+        pointer: [f32; 2],
+    ) -> Option<Self> {
+        let on = (along * Self::PLACES as f32).round() as usize;
+        let places = (0..=Self::PLACES).map(|i| {
+            // Where it is now is one of them, so that a hand that stays there changes nothing.
+            let along = match i == on {
+                true => along,
+                false => i as f32 / Self::PLACES as f32,
+            };
+            Some((along, camera.locate(place_on(line, along)?)))
+        });
+        let line: Vec<_> = places.collect::<Option<_>>()?;
+        let hold = minus(line.get(on)?.1, pointer);
+        Some(Self { line, on, hold })
+    }
+
+    /// How far along the muscle it is with the pointer at `to`. What the hand does across
+    /// the muscle does not count.
+    fn to(&mut self, to: [f32; 2]) -> f32 {
+        let goal = plus(to, self.hold);
+        let away = |i: &usize| length(minus(self.line[*i].1, goal));
+        loop {
+            // Only as far as it goes there from here, and not to where the muscle comes by
+            // again.
+            let near = self.on.saturating_sub(20)..=(self.on + 20).min(Self::PLACES);
+            let next = near.min_by(|a, b| away(a).total_cmp(&away(b)));
+            let next = next.unwrap_or(self.on);
+            if away(&next) >= away(&self.on) {
+                return self.line[self.on].0;
+            }
+            self.on = next;
+        }
     }
 }
 
@@ -590,26 +1254,72 @@ impl Hold {
     }
 }
 
+/// How far along a muscle it is thickest.
+pub(super) fn thickest_at(strap: &Strap) -> f32 {
+    let bulges = strap.bulges.iter();
+    let thickest = bulges.max_by(|a, b| a.radius.total_cmp(&b.radius));
+    thickest.map_or(0.5, |bulge| bulge.at)
+}
+
+/// A muscle that is thickest somewhere else along it.
+pub(super) fn bulging_at(strap: &Strap, at: f32) -> Strap {
+    let mut strap = strap.clone();
+    let index = strap.bulge_at(thickest_at(&strap));
+    let bulge = strap.bulges[index];
+    strap.set_bulge(index, Bulge { at, ..bulge });
+    strap
+}
+
 /// How thick a muscle is at its thickest.
 pub(super) fn size(strap: &Strap) -> f32 {
     let bulges = strap.bulges.iter().map(|bulge| bulge.radius);
     bulges.fold(strap.thickness, f32::max)
 }
 
+/// Whether a bulge that goes to `at` comes so close to the next one that it melts into it.
+fn melts(strap: &Strap, index: usize, at: f32) -> bool {
+    let before = index.checked_sub(1).map(|i| strap.bulges[i].at);
+    let after = strap.bulges.get(index + 1).map(|next| next.at);
+    before.is_some_and(|before| at < before + MELTS)
+        || after.is_some_and(|after| at > after - MELTS)
+}
+
+/// The place this far along a muscle, given its line.
+fn place_on(line: &[(f32, Vec3)], along: f32) -> Option<Vec3> {
+    let ends = line.windows(2).find(|ends| ends[1].0 >= along)?;
+    let [(a, from), (b, to)] = [ends[0], ends[1]];
+    Some(from.lerp(to, ((along - a) / (b - a).max(1e-6)).clamp(0.0, 1.0)))
+}
+
+/// The direction on the image that is square to a muscle this far along, to its right.
+fn side_of(line: &[(f32, Vec3)], along: f32, camera: &OrbitCamera) -> [f32; 2] {
+    let place = |along: f32| place_on(line, along.clamp(0.0, 1.0)).map(|p| camera.locate(p));
+    let ends = place(along - 0.1).zip(place(along + 0.1));
+    let way = ends.map_or([0.0; 2], |(before, after)| minus(after, before));
+    let long = length(way);
+    match long > 1e-4 {
+        true => [way[1] / long, -way[0] / long],
+        false => [1.0, 0.0],
+    }
+}
+
 /// A muscle after a hand at `at` along it moved its flesh.
+fn nearest_bulge(strap: &Strap, at: f32) -> Option<usize> {
+    let bulges = strap.bulges.iter().map(|bulge| (bulge.at - at).abs());
+    let nearest = bulges.enumerate().min_by(|a, b| a.1.total_cmp(&b.1));
+    nearest.map(|(index, _)| index)
+}
+
 fn kneaded(strap: &Strap, at: f32, along: f32, out: f32) -> Strap {
     let mut strap = strap.clone();
-    let index = strap.bulge_at(at);
+    // The bulge that is there comes along, wherever the hand is on the muscle.
+    let index = nearest_bulge(&strap, at).unwrap_or_else(|| strap.bulge_at(at));
     let bulge = strap.bulges[index];
     let to = Bulge {
         at: bulge.at + along,
         radius: (bulge.radius + out).max(PINCH * strap.thickness),
     };
-    let before = index.checked_sub(1).map(|i| strap.bulges[i].at);
-    let after = strap.bulges.get(index + 1).map(|next| next.at);
-    let melts = before.is_some_and(|before| to.at < before + MELTS)
-        || after.is_some_and(|after| to.at > after - MELTS);
-    if melts {
+    if melts(&strap, index, to.at) {
         strap.bulges.remove(index);
     } else {
         strap.set_bulge(index, to);
@@ -649,7 +1359,7 @@ mod tests {
         for i in 1..=8 {
             let t = i as f32 / 8.0;
             let at = [0, 1].map(|k| a[k] + (b[k] - a[k]) * t);
-            studio.strap_drag(camera, at);
+            studio.strap_drag(camera, at, false);
         }
         Some(studio.strap_release())
     }
@@ -686,7 +1396,7 @@ mod tests {
         assert!(studio.pick_strap_under(camera.eye(), ray));
         studio.deselect();
         assert!(studio.strap_press(&camera, end, REACH, false));
-        let grab = studio.strap_grab.as_ref().unwrap();
+        let grab = studio.in_hand.get::<StrapGrab>().unwrap();
         assert!(matches!(grab.work, Work::End { end: 1, .. }));
         assert_eq!(studio.picked_strap, Some(name));
         studio.strap_release();
@@ -705,23 +1415,42 @@ mod tests {
         assert_eq!(studio.armature.straps().len(), 1);
         assert_eq!(&*studio.armature.straps()[0].name, "muscle1");
         let knots = studio.knots();
-        assert_eq!(knots.iter().filter(|knot| knot.is_end).count(), 2);
+        assert_eq!(
+            knots
+                .iter()
+                .filter(|knot| matches!(knot.kind, KnotKind::End(_)))
+                .count(),
+            2
+        );
         assert_eq!(knots.len(), 3);
 
         // Its flesh goes up and toward the far end with the hand.
         let first = studio.armature.straps()[0].clone();
         let belly = knots[1].at;
-        drag(&mut studio, belly, belly + Vec3::new(0.08, 0.04, 0.0));
+        let flesh = belly + Vec3::X * 0.045;
+        drag(&mut studio, flesh, flesh + Vec3::new(0.08, 0.04, 0.0));
         let beefy = studio.armature.straps()[0].clone();
         assert_eq!(beefy.bulges.len(), 1);
         let [old, new] = [first.bulges[0], beefy.bulges[0]];
         assert!((new.radius - old.radius - 0.04).abs() < 0.004, "{new:?}");
         assert!((new.at - old.at - 0.08 / 0.55).abs() < 0.03, "{new:?}");
 
-        // Elsewhere along it there is another one, until it is dragged into the first.
-        let line = studio.flesh.strap_line("muscle1");
-        let near = line[0].1.lerp(belly, 0.45);
-        drag(&mut studio, near, near + Vec3::Y * 0.01);
+        // The same from farther off, because it has no other bulge.
+        let near = studio.knots()[1].at + Vec3::X * 0.07;
+        drag(&mut studio, near, near + Vec3::new(-0.05, 0.01, 0.0));
+        let [bulge] = studio.armature.straps()[0].bulges[..] else {
+            panic!("it has another bulge");
+        };
+        assert!(bulge.at < new.at - 0.05, "{bulge:?}");
+        studio.undo();
+
+        // Between its dots there is room for another one, until it is dragged into the first.
+        let camera = camera(&studio);
+        let spare = studio.spare_knots(&camera, REACH)[0];
+        let at = camera.locate(spare.at);
+        assert!(studio.knot_press(spare.kind, &camera, at, REACH));
+        studio.strap_drag(&camera, [at[0], at[1] + 0.02], false);
+        studio.strap_release();
         assert_eq!(studio.armature.straps()[0].bulges.len(), 2);
         let second = studio.knots()[1].at;
         drag(&mut studio, second, second + Vec3::X * 0.25);
@@ -744,6 +1473,96 @@ mod tests {
         assert!(studio.strap_delete("muscle1"));
         studio.save().unwrap();
         assert!(reopen(&path).armature.straps().is_empty());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn its_bulge_slides_and_its_bends_steer_it() {
+        let (_, path) = open("steer");
+        std::fs::write(
+            &path,
+            "creature torso { anatomy {
+                bone body { points = [(0, 0, 0), (0, 1, 0)]  radius = [0.3, 0.3] }
+            } }"
+            .replace("  ", "\n"),
+        )
+        .unwrap();
+        let mut studio = reopen(&path);
+        studio.set_mirror(true);
+        let ends = [Vec3::new(0.12, 0.2, 0.27), Vec3::new(0.12, 0.8, 0.27)];
+        let strap = Strap::between("a_left", &studio.flesh, ends).unwrap();
+        let twin = strap.twin(&studio.armature).unwrap();
+        let document = studio.document.as_mut().unwrap();
+        let name = document.add_strap(&strap, Called::On(strap.side(&studio.armature)));
+        let name: Arc<str> = name.unwrap().into();
+        document.also(|document| document.add_strap(&twin, Called::TwinOf(&name)));
+        document.release();
+        studio.armature = document.build().armature.unwrap();
+        studio.repose();
+        studio.pick_muscle(&name);
+
+        let camera = camera(&studio);
+        let bend = |studio: &Studio| {
+            let mut knots = studio.muscle_knots(&camera, REACH).into_iter();
+            let is_bend =
+                |knot: &Knot| matches!(knot.kind, KnotKind::Bend(_) | KnotKind::SpareBend(_));
+            knots.find(is_bend).unwrap()
+        };
+        let steer = |studio: &mut Studio, by: Vec3| {
+            let from = bend(studio);
+            let [a, b] = [from.at, from.at + by].map(|p| camera.locate(p));
+            assert!(studio.knot_press(from.kind, &camera, a, REACH));
+            for i in 1..=8 {
+                let t = i as f32 / 8.0;
+                studio.strap_drag(&camera, [0, 1].map(|k| a[k] + (b[k] - a[k]) * t), false);
+            }
+            studio.strap_release();
+        };
+        let named = |studio: &Studio| studio.strap_named(&name).unwrap().clone();
+        let to = camera.locate(bend(&studio).at + Vec3::X * 0.08);
+        let straight = named(&studio);
+        steer(&mut studio, Vec3::X * 0.08);
+        assert_eq!(named(&studio).bends.len(), 1);
+        assert_eq!(named(&studio).bulges, straight.bulges);
+        let now = camera.locate(bend(&studio).at);
+        assert!(
+            (now[0] - to[0]).hypot(now[1] - to[1]) < 0.02,
+            "{now:?} {to:?}"
+        );
+        // A sloppy hand on the bulge only slides it, back and forth and also past the bend.
+        for by in [(0.1, 0.2), (-0.15, -0.3), (0.12, -0.25), (-0.1, 0.35)] {
+            let old = named(&studio);
+            let dot = studio.knots();
+            let dot = dot.iter().find(|knot| knot.kind == KnotKind::Bulge(0));
+            let dot = dot.unwrap().at;
+            assert!(studio.is_on_path_dot(&camera, camera.locate(dot), REACH));
+            drag_in(&mut studio, &camera, dot, dot + Vec3::new(by.0, by.1, 0.0));
+            let new = named(&studio);
+            assert_eq!((&new.bends, &new.ends), (&old.bends, &old.ends));
+            let went = new.bulges[0].at - old.bulges[0].at;
+            assert!(went.abs() > 0.1 && went * by.1 > 0.0, "{by:?}: {went}");
+        }
+        // Its ends stay, and the other side does the same.
+        for (knot, end) in [(0, ends[0]), (2, ends[1])] {
+            assert!(studio.knots()[knot].at.distance(end) < 0.03);
+        }
+        let twin = studio.other(&name).unwrap();
+        let [line, other] = [&name, &twin].map(|name| studio.strap_line(name));
+        for (a, b) in line.iter().zip(&other) {
+            assert!(flesh_kernel::mirrored(*a).distance(*b) < 1e-3, "{a} {b}");
+        }
+        studio.save().unwrap();
+        let again = reopen(&path);
+        for strap in again.armature.straps() {
+            let line = again.strap_line(&strap.name);
+            for (a, b) in line.iter().zip(studio.strap_line(&strap.name)) {
+                assert!(a.distance(b) < 1e-3);
+            }
+        }
+        for _ in 0..5 {
+            studio.undo();
+        }
+        assert_eq!(named(&studio), straight);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

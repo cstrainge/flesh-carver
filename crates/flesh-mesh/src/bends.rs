@@ -1,7 +1,11 @@
 use flesh_kernel::{Armature, Field, JointId, Pose, Quat, Vec2, Vec3};
 use rayon::prelude::*;
 
-use crate::{Joint, Kind, Piece, Shape, Surface, model::Skeleton};
+use crate::{
+    Joint, Kind, Piece, Shape, Surface,
+    model::{Original, Skeleton},
+    weights::Shares,
+};
 
 /// How far a joint is bent for its shape, in radians.
 const BENT: f32 = std::f32::consts::FRAC_PI_2;
@@ -16,6 +20,13 @@ const STRAIGHT: f32 = 0.2;
 /// Shapes that move nothing further than this are left out, relative to the thickness of
 /// the limb.
 const SEEN: f32 = 0.04;
+/// Where the lightest version changes less than this, the others are left alone, relative to
+/// the same.
+const SLIGHT: f32 = 5e-3;
+/// Skin that the bend leaves alone is this far from where it was at most, relative to the
+/// same, or in the units of the creature where a limb is so thin that this is no longer sure.
+const SAME: f32 = 1e-3;
+const UNSURE: f32 = 3e-5;
 /// How far a point may go to find the bent skin, relative to the thickness of the limb.
 const FAR: f32 = 0.9;
 /// Rounds of filling in what is hidden in the crease from the skin around it.
@@ -72,6 +83,8 @@ pub(crate) struct Bending<'a> {
     pub ids: &'a [(JointId, usize)],
     pub whole: &'a Skeleton,
     pub secondary: &'a [JointId],
+    /// What it is a variant of. That decides which shapes there are.
+    pub original: Option<&'a Original<'a>>,
     /// Whether to leave out what hardly shows.
     pub is_whole: bool,
 }
@@ -87,19 +100,36 @@ pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
         ids,
         whole,
         secondary,
+        original,
         is_whole,
     } = *of;
-    let posed = |pose: &Pose| cover.compile_posed(&armature.settled(pose)).ok();
+    let posed = |pose: &Pose| {
+        let mut posed = cover.compile_posed(&armature.settled(pose)).ok()?;
+        // Sculpting goes along.
+        posed.set_stiff(rest.stiff().cloned());
+        posed.set_clay(rest.coat().map(|coat| coat.clay().clone()));
+        Some(posed)
+    };
+    let (first, first_joints) = match original {
+        Some(original) => (original.armature, &*original.joints),
+        None => (armature, joints),
+    };
     let skin = pieces.iter().filter(|piece| piece.kind == Kind::Skin);
     let skin = skin.flat_map(|piece| &piece.versions);
-    let near: Vec<_> = skin.map(|shape| shape.mesh.neighbors()).collect();
+    let still = Surface::skin(rest);
+    let near = skin.map(|shape| {
+        let points = shape.mesh.points.par_iter();
+        let off = points.map(|p| still.distance(*p));
+        (shape.mesh.neighbors(), off.collect())
+    });
+    let near: Vec<(Vec<Vec<u32>>, Vec<f32>)> = near.collect();
     // What is locked never needs a shape.
     let folding = ids
         .iter()
-        .filter(|(id, _)| armature.folds(*id) && !armature.is_locked(*id))
+        .filter(|(id, _)| first.folds(*id) && !first.is_locked(*id))
         .filter(|(id, _)| !secondary.contains(id));
     let turns = folding.flat_map(|(id, joint)| {
-        let turns = turns(armature, *id, joints, *joint);
+        let turns = turns(first, *id, first_joints, *joint);
         turns.map(|(name, turn)| (*id, *joint, name, turn))
     });
     let turns: Vec<_> = turns.collect();
@@ -107,13 +137,13 @@ pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
         let mut pose = Pose::default();
         pose.bend(id, turn);
         // Its limits and firm flesh may stop it short.
-        let turn = armature.settled(&pose).rotation(id);
-        if turn.angle_between(Quat::IDENTITY) < STILL {
+        let settled = first.settled(&pose).rotation(id);
+        if settled.angle_between(Quat::IDENTITY) < STILL {
             return None;
         }
+        let turn = armature.settled(&pose).rotation(id);
         let posed = posed(&pose)?;
         let bent = Bent {
-            rest: Surface::skin(rest),
             fields: [rest, &posed],
             pivot: joints[joint].position,
             turn,
@@ -129,7 +159,7 @@ pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
         bent.bend(name, vec![joint], vec![Vec3::ZERO], pieces, &near, is_whole)
     });
     let mut bends: Vec<Bend> = bends.collect();
-    let gliding = secondary.iter().filter(|id| armature.glides(**id));
+    let gliding = secondary.iter().filter(|id| first.glides(**id));
     let glides = gliding.flat_map(|id| GLIDES.map(|(name, way)| (*id, name, way)));
     let glides: Vec<_> = glides.collect();
     let glides = glides.into_par_iter().filter_map(|(id, name, way)| {
@@ -160,7 +190,6 @@ pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
         let carried: Vec<usize> = carried.iter().map(|(_, joint)| *joint).collect();
         let start = armature.joint_at_rest(id).position;
         let bent = Bent {
-            rest: Surface::skin(rest),
             fields: [rest, &posed],
             pivot: start,
             turn,
@@ -232,8 +261,6 @@ fn turns(
 }
 
 struct Bent<'a> {
-    /// The skin as it is before.
-    rest: Surface<'a>,
     /// The creature before and after.
     fields: [&'a Field; 2],
     pivot: Vec3,
@@ -254,11 +281,14 @@ impl Bent<'_> {
     fn whole_shares(&self, piece: &Piece, shape: &Shape) -> Option<Vec<f32>> {
         let (armature, whole, limb) = self.glide?;
         let (_, start) = whole.places.iter().find(|(id, _)| *id == limb)?;
-        let shares = shape.mesh.points.par_iter().map(|p| {
-            let shares = match piece.kind {
-                Kind::Plate => whole.on_solid(armature, &piece.name, *p),
-                _ => whole.shares(self.fields[0], *p),
-            };
+        let points = shape.mesh.points.par_iter();
+        let shares: Vec<Shares> = match piece.kind {
+            Kind::Plate => points
+                .map(|p| whole.on_solid(armature, &piece.name, *p))
+                .collect(),
+            _ => whole.weights(self.fields[0], &shape.mesh),
+        };
+        let shares = shares.iter().map(|shares| {
             let along = shares.iter();
             let along = along.filter(|(joint, _)| is_beyond(&whole.joints, *joint, *start));
             along.map(|(_, share)| share).sum()
@@ -344,21 +374,44 @@ impl Bent<'_> {
         joints: Vec<usize>,
         shifts: Vec<Vec3>,
         pieces: &[Piece],
-        near: &[Vec<Vec<u32>>],
+        near: &[(Vec<Vec<u32>>, Vec<f32>)],
         is_whole: bool,
     ) -> Option<Bend> {
         let skin = pieces.iter().find(|piece| piece.kind == Kind::Skin);
-        let moves = skin
+        let versions = skin
             .into_iter()
             .flat_map(|skin| skin.versions.iter().map(move |shape| (skin, shape)));
-        let moves = moves.zip(near);
-        let moves = moves.map(
-            |((skin, shape), near)| match self.whole_shares(skin, shape) {
-                Some(whole) => self.slides(shape, near, whole),
-                None => self.moves(shape, near),
-            },
-        );
-        let moves: Vec<_> = moves.collect();
+        let versions: Vec<_> = versions.zip(near).collect();
+        // The lightest first, because it tells where there is anything to do in the others.
+        let mut moves: Vec<Moves> = Vec::new();
+        let mut lightest: Option<(usize, Vec<bool>)> = None;
+        for ((skin, shape), (near, off)) in versions.into_iter().rev() {
+            if let Some(whole) = self.whole_shares(skin, shape) {
+                moves.push(self.slides(shape, near, whole));
+                continue;
+            }
+            let quads = &shape.mesh.quads;
+            let is_open = match &lightest {
+                Some((count, changes)) if quads.len() % count == 0 => {
+                    // Quads that were cut stay in order.
+                    let parts = quads.len() / count;
+                    let mut is_open = vec![false; shape.mesh.points.len()];
+                    for (i, quad) in quads.iter().enumerate() {
+                        if changes[i / parts] {
+                            quad.iter().for_each(|i| is_open[*i as usize] = true);
+                        }
+                    }
+                    is_open
+                }
+                _ => vec![true; shape.mesh.points.len()],
+            };
+            let (found, changed) = self.moves(shape, near, off, &is_open);
+            if lightest.is_none() {
+                lightest = Some((quads.len(), around(shape, near, changed)));
+            }
+            moves.push(found);
+        }
+        moves.reverse();
         let plates = pieces.iter().enumerate();
         let plates = plates.filter_map(|(i, piece)| Some((i, self.plate(piece)?)));
         let plates: Vec<_> = plates.collect();
@@ -464,7 +517,15 @@ impl Bent<'_> {
         (most > SEEN * self.thick).then_some(versions)
     }
 
-    fn moves(&self, shape: &Shape, near: &[Vec<u32>]) -> Moves {
+    /// What the points that are open do, and which ones differ from what the skeleton does
+    /// alone. `off` is how far each of them is outside of the resting skin.
+    fn moves(
+        &self,
+        shape: &Shape,
+        near: &[Vec<u32>],
+        off: &[f32],
+        is_open: &[bool],
+    ) -> (Moves, Vec<bool>) {
         let points = &shape.mesh.points;
         let shares = self.shares(shape);
         let bent = |i: usize| {
@@ -475,10 +536,21 @@ impl Bent<'_> {
         let found: Vec<Option<f32>> = (0..points.len())
             .into_par_iter()
             .map(|i| {
+                if !is_open[i] {
+                    return Some(0.0);
+                }
+                let there = bent(i);
+                // Next to a toe, no quad of the body is exactly where the skin is. What
+                // counts is whether the bend changes that.
+                let is_stiff = shares[i] < 1e-3 || shares[i] > 1.0 - 1e-3;
+                let same = UNSURE.max(SAME * self.thick);
+                if is_stiff && (self.posed.distance(there) - off[i]).abs() < same {
+                    return Some(0.0);
+                }
                 // Lips that touch have no skin of their own there.
-                let is_plain = self.rest.distance(points[i]).abs() < 0.02 * self.thick;
-                let height = self.height(bent(i), turn(i) * shape.normals[i]);
-                height.filter(|_| is_plain)
+                let is_plain = off[i].abs() < 0.02 * self.thick;
+                let height = self.height(there, turn(i) * shape.normals[i]);
+                height.filter(|_| is_plain).map(|height| height + off[i])
             })
             .collect();
         let mut heights: Vec<f32> = found.iter().map(|h| h.unwrap_or(0.0)).collect();
@@ -499,23 +571,53 @@ impl Bent<'_> {
                 heights[i] = height;
             }
         }
+        let coat = self.fields[1].coat();
+        let held = |i: usize| coat.and_then(|coat| coat.held(points[i]));
+        let held: Vec<_> = (0..points.len()).into_par_iter().map(held).collect();
+        // Solid clay goes along as a whole.
+        let hold = |i: usize, there: Vec3| match held[i] {
+            Some((place, _, share)) => there.lerp(place, share),
+            None => there,
+        };
+        let out = |i: usize| turn(i) * shape.normals[i] * heights[i];
+        let goes = |i: usize| hold(i, bent(i) + out(i));
         let moves = (0..points.len()).into_par_iter().filter_map(|i| {
-            if heights[i].abs() < 2e-3 * self.thick {
+            let there = goes(i);
+            if there.distance(bent(i)) < 2e-3 * self.thick {
                 return None;
             }
             // The skeleton will turn it, so that is taken back first.
-            let away = turn(i) * shape.normals[i] * heights[i];
-            let way = self.linear(shares[i]).inverse() * away;
-            let there = bent(i) + away;
+            let way = self.linear(shares[i]).inverse() * (there - bent(i));
             let normal = match found[i] {
                 Some(_) => self.posed.gradient(there).normalize_or(Vec3::Y),
                 None => turn(i) * shape.normals[i],
             };
+            let normal = match held[i] {
+                Some((_, turned, share)) => normal.lerp(turned * shape.normals[i], share),
+                None => normal,
+            };
+            let normal = normal.normalize_or(Vec3::Y);
             let normal = turn(i).inverse() * normal - shape.normals[i];
             Some((i as u32, way, normal))
         });
-        moves.collect()
+        let changed = (0..points.len()).map(|i| {
+            let is_bent = shares[i] > 1e-3 && shares[i] < 1.0 - 1e-3;
+            is_bent || is_hidden(i) || goes(i).distance(bent(i)) > SLIGHT * self.thick
+        });
+        (moves.collect(), changed.collect())
     }
+}
+
+/// Which quads have a point that changed, or are next to one that has.
+fn around(shape: &Shape, near: &[Vec<u32>], changed: Vec<bool>) -> Vec<bool> {
+    let is_near = (0..changed.len()).map(|i| {
+        let mut beside = near[i].iter().map(|n| changed[*n as usize]);
+        changed[i] || beside.any(|is| is)
+    });
+    let is_near: Vec<bool> = is_near.collect();
+    let quads = shape.mesh.quads.iter();
+    let touches = quads.map(|quad| quad.iter().any(|i| is_near[*i as usize]));
+    touches.collect()
 }
 
 /// The joints that move a plate, with their shares. One that reaches over a joint turns only

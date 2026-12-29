@@ -10,7 +10,11 @@
 //! 4. `cage`: every tube gets rows of quads, closer together where it bends, and tubes
 //!    meet in seams with as few odd corners as there can be. That is the lightest version.
 //!    Cutting all of its quads in four gives the next.
-//! 5. `iron`: what folded over in a narrow crease is pulled flat and laid down again.
+//! 5. `finer`: where the shape is too fine for them, such as in a face, quads are cut in nine,
+//!    with odd ones around that lead back to the large ones.
+//! 6. `iron`: what folded over in a narrow crease is pulled flat and laid down again.
+//!
+//! Most of that only has to be about right, so `quick` measures the surface once on a grid.
 //!
 //! `lids` cuts holes for the eyes and sews in rings of quads that end at the lids. `lips` does
 //! the same for mouths, and lays a palate and a floor inside.
@@ -31,14 +35,19 @@
 //! `layers` splits a creature into its bones, whole, and the flesh around them as a closed
 //! shell that can be drawn tight, both on the same skeleton.
 //!
+//! `solid` is something else entirely: one closed solid of triangles with everything that shows,
+//! for a resin printer.
+//!
 //! `bends` finds what bones alone get wrong when a joint bends, and keeps it as shapes
-//! that other tools add.
+//! that other tools add. `expressions` makes shapes of what faces can do.
 mod bake;
 mod bends;
 mod bits;
 mod cage;
 mod dense;
+mod expressions;
 mod fbx;
+mod finer;
 mod flatten;
 mod flow;
 mod iron;
@@ -46,19 +55,26 @@ mod layers;
 mod lids;
 mod limbs;
 mod lips;
+mod maps;
 mod model;
 mod obj;
 mod pack;
+mod quick;
 mod sheet;
+mod solid;
 mod surface;
+mod through;
 mod twins;
 mod unwrap;
 mod webs;
+mod weights;
 
-pub use bake::{Texture, bake};
+pub use bake::{Coats, Inside, Layer, Texture, bake};
 pub use bends::{Bend, Moves};
 pub use cage::{Density, Mesh, MeshError, mesh};
+pub use expressions::Face;
 pub use fbx::write_fbx;
-pub use model::{Joint, Kind, Model, Piece, Role, Shape};
+pub use model::{Joint, Kind, Model, Piece, Role, Shape, Size, Twist};
 pub use obj::write_obj;
+pub use solid::{Print, Solid};
 pub use surface::Surface;
