@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use bevy_mikktspace::{Geometry, TangentSpace, generate_tangents};
 use flesh_kernel::{
-    Cuts, Detail, Field, Finish, Mask, Mouth, PaintBlend, PosedCuts, PosedEye, PosedMask, Pupil,
-    Scar, ScarRelief, Site, Spread, Strand, TaperedCapsule, Vec3, Within,
+    Cuts, Detail, Field, Finish, Mask, Mouth, PaintBlend, PosedCuts, PosedEye, PosedMask,
+    PosedPlate, Pupil, Scar, ScarRelief, Site, Spread, Strand, TaperedCapsule, Vec3, Within,
     noise::{cellular, fbm, perlin},
 };
 use glam::Vec2;
@@ -742,6 +742,12 @@ fn paint<T: Copy + Send>(
         .collect()
 }
 
+/// How rough a plate is, or a solid limb, for how much it shines.
+fn dullness(plate: &PosedPlate) -> f32 {
+    let dull = if plate.is_limb { 0.65 } else { 0.5 };
+    dull + (0.15 - dull) * plate.shine
+}
+
 /// What is between the pieces.
 fn empty(piece: &Patch) -> Look {
     Look {
@@ -861,16 +867,8 @@ impl<'a> Ground<'a> {
         let site = Site::default();
         let limb = &self.field.plates()[plate];
         let bare = Coated {
-            under: if limb.is_limb {
-                limb.light_at(p)
-            } else {
-                PLATE
-            },
-            under_rough: if limb.is_limb {
-                0.65 - 0.5 * limb.shine
-            } else {
-                0.5
-            },
+            under: limb.light_at(p),
+            under_rough: dullness(limb),
             ..Coated::NOTHING
         };
         self.coated(p, out, Some(plate), site, hard, bare).stain()
@@ -1438,10 +1436,8 @@ impl<'a> Ground<'a> {
             .clamp(0.0, 1.0);
         let out = spot.normal.normalize_or(Vec3::Y);
         let open = spot.light[0] * self.creased(p, out, spot.pixel, hard);
-        let (bare, rough) = match &field.plates()[plate] {
-            limb if limb.is_limb => (limb.light_at(p), 0.65 - 0.5 * limb.shine),
-            _ => (PLATE, 0.5),
-        };
+        let limb = &field.plates()[plate];
+        let (bare, rough) = (limb.light_at(p), dullness(limb));
         let color = bare.lerp(STAIN, 0.85 * stain);
         let rough = rough + 0.2 * (self.patches(p) - 0.5);
         let old = Coated {
