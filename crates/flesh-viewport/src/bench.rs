@@ -58,6 +58,9 @@ pub struct Row {
 pub struct Report {
     pub card: String,
     pub size: [u32; 2],
+    /// Getting a finished image from the card to memory, and from there to the card again. The
+    /// window needs both for each one, except on a Mac.
+    pub copying: [Times; 2],
     pub rows: Vec<Row>,
 }
 
@@ -96,7 +99,12 @@ impl fmt::Display for Report {
                 row.sent as f32 / 1000.0,
             )?;
         }
-        Ok(())
+        let [out, back] = [0, 1].map(|i| 1000.0 * self.copying[i].within(0.5).as_secs_f32());
+        writeln!(
+            f,
+            "Not in there: each image also goes to memory ({out:.1} ms) and to the card again \
+             ({back:.1} ms) in a window, except on a Mac."
+        )
     }
 }
 
@@ -225,8 +233,63 @@ pub fn bench(
     Ok(Report {
         card: format!("{} ({})", info.name, info.backend),
         size,
+        copying: copying(gpu, size)?,
         rows,
     })
+}
+
+/// Times what a window that takes images from memory does with each finished one.
+fn copying(gpu: &Gpu, [width, height]: [u32; 2]) -> Result<[Times; 2], Box<dyn Error>> {
+    let size = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let image = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("copied"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let row = (4 * width).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let layout = wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(row),
+        rows_per_image: None,
+    };
+    let [mut out, mut back] = [const { Vec::new() }; 2];
+    for _ in 0..FRAMES / 2 {
+        gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+        let start = Instant::now();
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("copy"),
+            size: u64::from(row) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let to = wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout,
+        };
+        encoder.copy_texture_to_buffer(image.as_image_copy(), to, size);
+        gpu.queue.submit([encoder.finish()]);
+        buffer.map_async(wgpu::MapMode::Read, .., |_| {});
+        gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+        let pixels = buffer.get_mapped_range(..)?.to_vec();
+        out.push(start.elapsed());
+        let start = Instant::now();
+        gpu.queue
+            .write_texture(image.as_image_copy(), &pixels, layout, size);
+        gpu.queue.submit([]);
+        gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+        back.push(start.elapsed());
+    }
+    Ok([Times::new(out), Times::new(back)])
 }
 
 /// Where in the image there is skin, as close to the middle as can be.

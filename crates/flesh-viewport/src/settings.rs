@@ -275,6 +275,11 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     };
     let after = selected.iter().take_while(is_first).count();
     selected.splice(after..after, dials);
+    if let Some(name) = &desk.picked_name
+        && !selected.is_empty()
+    {
+        selected.insert(0, hint(label_of(name)));
+    }
     let [shape, surface] = solid(desk, &mut selected);
     let of_tools = [
         (About::Tool, desk.tool.card().label, tool(desk, desk.tool)),
@@ -641,6 +646,16 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 play(desk),
                 relax.unless(!desk.is_posed, "It is at rest"),
             ]));
+            for (index, dial) in desk.face_dials.iter().enumerate() {
+                let act = move |to| Action::OpenFace(index, to);
+                let mut slide =
+                    Slide::new(&*dial.label, dial.value, dial.range, act).more(dial.more);
+                if dial.is_jaw {
+                    slide = slide.degrees();
+                }
+                slide.ends = Some(["Shut", "Open"]);
+                list.push(Setting::Slide(slide));
+            }
             if desk.has_gaze {
                 let more = "Turns all eyes to where you are looking from";
                 let look = Press::new("Look at me", more, Action::LookAtMe);

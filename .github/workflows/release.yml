@@ -1,0 +1,60 @@
+# Puts a new version out for everybody. Press "Run workflow" on its page, and that is all: it
+# builds the downloads, starts each on its own system, and only if all of that went well makes the
+# release with its tag. docs/releasing.md has more.
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+jobs:
+  version:
+    name: Is this version new?
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          [ -n "$version" ]
+          if gh release view "v$version" > /dev/null 2>&1; then
+              echo "::error::Version $version is out already. Raise it in Cargo.toml first, in both places."
+              exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  downloads:
+    name: Build
+    needs: version
+    uses: ./.github/workflows/downloads.yml
+    secrets: inherit
+
+  publish:
+    name: Put it out
+    needs: [version, downloads]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { pattern: Flesh-Carver-*, path: downloads, merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Flesh Carver $VERSION" \
+              --notes-file packaging/release-notes.md \
+              downloads/Flesh-Carver-Windows.msi downloads/Flesh-Carver-Mac.dmg downloads/Flesh-Carver-Linux.deb

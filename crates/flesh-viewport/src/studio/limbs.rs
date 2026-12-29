@@ -216,6 +216,20 @@ impl Studio {
             return None;
         }
         let pose = self.pose.carried(&self.armature, &rest);
+        // What is solid is no skin, so a limb on something solid would land on the nearest
+        // flesh, however far away that is. For such a limb, all of it counts as flesh.
+        let hosts = self.armature.bone_under(first);
+        let is_on_solid = |host: JointId| self.armature.is_solid(host);
+        if hosts.into_iter().flatten().any(is_on_solid) {
+            let joints = rest.joints(&pose).into_iter().map(|(joint, _)| joint);
+            for joint in joints.collect::<Vec<_>>() {
+                if rest.is_solid(joint)
+                    && let Some(bone) = rest.bone(joint)
+                {
+                    rest.set_solid(joint, 0.0, bone.form);
+                }
+            }
+        }
         Some(rest.compile_posed(&pose).ok()?.bare())
     }
 
