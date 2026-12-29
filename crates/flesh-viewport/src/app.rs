@@ -21,7 +21,7 @@ use crate::{
     export::{self, Parcel, Settings, export},
     expressions,
     hand::{Bend, CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
-    prefabs::{self, Prefab},
+    prefabs::{self, Picture, Prefab},
     prefs,
     recovery::{self, Answer, Keeper, Leftover, Work},
     shelf::{self, Creature},
@@ -106,6 +106,8 @@ pub enum Picked {
     Exported(String),
     /// Something may have written to the creature's file.
     Touched,
+    /// The picture of a file is done.
+    Drawn(PathBuf, Picture),
     /// From the Dock, or by logging out.
     #[cfg(target_os = "macos")]
     Quit,
@@ -177,6 +179,7 @@ pub fn start_in(
         crashed: folder.as_deref().map_or(Vec::new(), recovery::leftovers),
         keeper: Keeper::start(folder),
         choices: is_asking.then(shelf::creatures),
+        is_drawing: false,
         prefabs: if is_asking {
             prefabs::all(false)
         } else {
@@ -479,6 +482,8 @@ pub struct App {
     /// The creatures to choose from, while choosing one.
     choices: Option<Vec<PathBuf>>,
     prefabs: Vec<Prefab>,
+    /// Whether a picture of one of them is on its way.
+    is_drawing: bool,
     /// Whether one has been chosen before.
     has_begun: bool,
     home: OrbitCamera,
@@ -872,6 +877,7 @@ impl App {
     }
 
     pub fn errands(&mut self) -> Vec<Errand> {
+        self.draw_next();
         std::mem::take(&mut self.errands)
     }
 
@@ -2616,6 +2622,22 @@ impl App {
         });
     }
 
+    /// Has the next picture drawn that is not there yet. One at a time, and only while
+    /// somebody looks at them, so that the graphics card stays free.
+    fn draw_next(&mut self) {
+        let is_soon = |prefab: &&Prefab| matches!(prefab.picture, Picture::Soon);
+        let next = self.prefabs.iter().find(is_soon);
+        if let Some(path) = next.and_then(|prefab| prefab.path.clone())
+            && !self.is_drawing
+        {
+            self.is_drawing = true;
+            self.errands.push(Errand::Work(Box::new(move || {
+                let picture = prefabs::draw(&path);
+                Picked::Drawn(path, picture)
+            })));
+        }
+    }
+
     fn close_choices(&mut self) {
         self.choices = None;
         self.prefabs = Vec::new();
@@ -2705,6 +2727,7 @@ impl App {
         };
         self.studio.finish_clay();
         let flesh = self.studio.resting_flesh();
+        let moves = self.studio.moves().to_vec();
         let scars = self.studio.strokes().to_vec();
         let masks = self.studio.masks().to_vec();
         self.errands.push(Errand::Work(Box::new(move || {
@@ -2719,6 +2742,7 @@ impl App {
                 &armature,
                 original.as_ref(),
                 &flesh,
+                &moves,
                 &scars,
                 &masks,
                 &path,
@@ -5780,8 +5804,18 @@ impl App {
 
     /// Goes on with what came back from outside the window.
     pub fn pick_up(&mut self, picked: Picked) {
+        if let Picked::Drawn(path, picture) = picked {
+            for prefab in &mut self.prefabs {
+                if prefab.path.as_ref() == Some(&path) {
+                    prefab.picture = picture.clone();
+                }
+            }
+            self.is_drawing = false;
+            return self.redraw();
+        }
         self.hear_picked(&picked);
         match picked {
+            Picked::Drawn(..) => {}
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
             Picked::Export { path, order } => self.export(path, order),
