@@ -185,6 +185,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
   big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
   waterbed. It hangs, ripples and slides over the bones while you pose or play.
+  *Skin* pulls the skin tight until bones and muscles stop it, for something gaunt.
 - **Skin** dresses the creature. Pick *Pebbles*, *Tiles*, *Shingles*, *Studs*, *Cobbles* or
   *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
   a limb first to dress only that one. The back, the sides and the belly can each look
@@ -528,13 +529,17 @@ color and the normals by itself. For the skin these are:
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it. Shade is only in here and not in the color |
 | `skin_height` | how far scales and the like stand out, to push the surface out with |
 | `skin_id` | a color for each limb |
-| `skin_subsurface` | how much light glows through, white the most. In Unreal it goes into Opacity of a material with the shading model Subsurface Profile, with sRGB off |
+| `skin_subsurface` | how much light goes into the skin and comes out again nearby, white the most. Bone and muscle close below take some away, thin skin adds some. In Unreal it goes into Opacity of a material with the shading model Subsurface Profile, and in Substance Painter into the Scattering channel. Turn sRGB off for it |
+| `skin_translucency` | the color of light that shines through from behind, worked out through flesh, muscle and bone: red in ears, fingers and webs, black where a body is thick |
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
 | `skin_mask_NAME`, `plate_mask_NAME` | your own masks: white where you painted, black elsewhere. They are plain amounts, so turn sRGB off for them in Unreal |
 
 You pick the size when you export: 4K for most creatures, 8K for a hero that is seen up close,
 and 2K or 1K for crowds and small devices. One set is enough for all levels of detail. Engines
 make smaller copies of it (mipmaps) for creatures that are far away.
+
+In Blender, turn off rendering (the camera icon) for the parts that end in `LOD1` and `LOD2`. Blender hides
+them only in the viewport, and rendered on top of each other they leave dark blotches.
 
 In Unreal, turn on Flip Green Channel for the normals. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).

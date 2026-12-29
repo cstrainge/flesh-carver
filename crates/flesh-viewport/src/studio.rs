@@ -66,6 +66,7 @@ mod standing;
 mod straps;
 mod strings;
 mod surveys;
+mod tight;
 mod webbing;
 mod webs;
 mod whole_limb;

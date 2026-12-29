@@ -1106,6 +1106,12 @@ impl Document {
         self.set_flesh("jiggle", jiggle, Armature::jiggle)
     }
 
+    /// Pulls its skin tight over what is inside, from 0 to 1. Works like
+    /// [`set_fat`](Self::set_fat).
+    pub fn set_tight(&mut self, tight: f32) -> bool {
+        self.set_flesh("tight", tight, Armature::tight)
+    }
+
     fn set_flesh(&mut self, property: &str, to: f32, read: impl Fn(&Armature) -> f32) -> bool {
         let value = Num::from((f64::from(to) * 1e3).round() / 1e3).to_string();
         let written = self.set_lines("layer", "fat", Some(vec![(property, value)]));
