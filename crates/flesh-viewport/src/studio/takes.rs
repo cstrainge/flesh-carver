@@ -12,7 +12,7 @@ use std::{
     thread,
 };
 
-use flesh_kernel::{Move, Take};
+use flesh_kernel::{Floor, Move, Take};
 
 use super::Studio;
 
@@ -29,6 +29,7 @@ pub(super) struct Takes {
 
 struct UnderWay {
     of: Move,
+    floor: Floor,
     goes_on: Arc<AtomicBool>,
     /// How much is done, as the bits of a number from 0 to 1.
     done: Arc<AtomicU32>,
@@ -92,8 +93,9 @@ impl Studio {
             let plays = self.stage.as_ref().is_some_and(|stage| stage.plays);
             return !plays && !self.shows_take() && self.grab.is_none();
         }
+        let floor = self.standing_on();
         if let Some(under_way) = &self.takes.under_way {
-            if under_way.of != of || self.grab.is_some() {
+            if under_way.of != of || under_way.floor != floor || self.grab.is_some() {
                 // The next one starts once this has stopped.
                 under_way.goes_on.store(false, Ordering::Relaxed);
             }
@@ -110,13 +112,14 @@ impl Studio {
         let (send, comes) = mpsc::channel();
         self.takes.under_way = Some(UnderWay {
             of: of.clone(),
+            floor,
             goes_on: goes_on.clone(),
             done: done.clone(),
             comes,
         });
         let (armature, skin) = (self.armature.clone(), self.skin_to_use());
         thread::spawn(move || {
-            let take = Take::work_out(&armature, &of, skin, |part| {
+            let take = Take::work_out(&armature, &of, Some(&floor), skin, |part| {
                 done.store(part.to_bits(), Ordering::Relaxed);
                 goes_on.load(Ordering::Relaxed)
             });
@@ -134,8 +137,8 @@ impl Studio {
             return;
         };
         if !self.has_take_of(&of) {
-            let skin = self.skin_to_use();
-            self.takes.take = Take::work_out(&self.armature, &of, skin, |_| true);
+            let (skin, floor) = (self.skin_to_use(), self.standing_on());
+            self.takes.take = Take::work_out(&self.armature, &of, Some(&floor), skin, |_| true);
             self.takes.is_checked = true;
         }
     }
@@ -152,11 +155,11 @@ impl Studio {
     }
 
     fn has_take_of(&mut self, of: &Move) -> bool {
+        let floor = self.standing_on();
         let takes = &mut self.takes;
-        let is_it = takes
-            .take
-            .as_ref()
-            .is_some_and(|take| take.is_of(of) && (takes.is_checked || take.fits(&self.armature)));
+        let is_it = takes.take.as_ref().is_some_and(|take| {
+            take.is_of(of, Some(&floor)) && (takes.is_checked || take.fits(&self.armature))
+        });
         takes.is_checked |= is_it;
         is_it
     }

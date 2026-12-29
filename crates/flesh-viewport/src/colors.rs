@@ -45,6 +45,10 @@ pub const STUCK: Color = Color::new(0x7C, 0x82, 0x8E);
 /// What the brushes do, each next to its opposite, which is darker.
 pub const SMOOTH: Color = Color::new(0x6B, 0xF2, 0xC4);
 pub const MOVE: Color = Color::new(0xC9, 0xB8, 0xFF);
+pub const TUG: Color = Color::new(0xB0, 0x98, 0xFF);
+pub const WRING: Color = Color::new(0x5F, 0xE0, 0xE8);
+pub const SWELL: Color = Color::new(0xEE, 0xC4, 0xFF);
+pub const SHRINK: Color = Color::new(0xC8, 0x88, 0xEE);
 pub const CLAY: Color = Color::new(0xFF, 0xE0, 0x7A);
 pub const DIG: Color = Color::new(0xE0, 0xA0, 0x1E);
 pub const INFLATE: Color = Color::new(0xFF, 0xBE, 0xE6);

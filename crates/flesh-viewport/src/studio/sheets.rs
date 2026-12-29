@@ -68,7 +68,7 @@ impl Job {
 }
 
 /// Whether a stroke is sculpting on the skin, which is what sheets are for. On plates and in
-/// paint a slider thins its strokes out instead.
+/// paint and on the bones inside a slider thins its strokes out instead.
 fn is_on_skin(flesh: &Field, scar: &Scar) -> bool {
     let mut anchors = scar.points().iter().flatten();
     scar.is_clay() && anchors.any(|anchor| flesh.part(&anchor.bone).is_some())
@@ -242,6 +242,24 @@ impl Studio {
             .stack
             .get_or_insert_with(|| Stack::new(&self.clay));
         stack.wear(&self.clay, &sheets)
+    }
+
+    /// The same for the skin of a creature at `rest` while the work is on the bones, from the
+    /// clay that is always on it.
+    pub(super) fn worn_on_skin(&self, plain: &Clay) -> Arc<Clay> {
+        let settings = self
+            .document
+            .as_ref()
+            .map(|document| document.slider_settings());
+        let settings = settings.unwrap_or_default();
+        let sheets = settings.iter().filter_map(|slider| {
+            let mut sheet = plain.sheet((*slider.name).into());
+            sheet.follow_here(&self.strokes, &|| false);
+            (!sheet.is_bare()).then_some((sheet, slider.value as f32))
+        });
+        let sheets: Vec<_> = sheets.collect();
+        let sheets: Vec<_> = sheets.iter().map(|(sheet, much)| (sheet, *much)).collect();
+        Stack::new(plain).wear(plain, &sheets)
     }
 
     /// The clay that the creature wears now.

@@ -23,8 +23,10 @@ pub struct Look {
 impl Deed {
     /// All that there are for sculpting, each next to its opposite. Smooth comes first,
     /// because it is needed after every other.
-    pub const ROWS: [[Self; 2]; 8] = [
+    pub const ROWS: [[Self; 2]; 10] = [
         [Self::plain(Brush::Smooth), Self::plain(Brush::Move)],
+        [Self::plain(Brush::Tug), Self::plain(Brush::Twist)],
+        Self::pair(Brush::Swell),
         Self::pair(Brush::Clay),
         Self::pair(Brush::Inflate),
         Self::pair(Brush::Flat),
@@ -39,7 +41,7 @@ impl Deed {
     pub fn new(brush: Brush, digs: bool) -> Self {
         let has_other = !matches!(
             brush,
-            Brush::Smooth | Brush::Move | Brush::Folds | Brush::Trim
+            Brush::Smooth | Brush::Move | Brush::Tug | Brush::Twist | Brush::Folds | Brush::Trim
         );
         Self {
             brush,
@@ -50,8 +52,10 @@ impl Deed {
     /// Strokes of one brush can be done with another if this is the same for both.
     pub fn kind(brush: Brush) -> u8 {
         match brush {
-            Brush::Move => 1,
+            Brush::Move | Brush::Tug => 1,
             Brush::Trim => 2,
+            Brush::Twist => 3,
+            Brush::Swell => 4,
             _ => 0,
         }
     }
@@ -140,6 +144,18 @@ impl Deed {
                 [("Smooth", more, colors::SMOOTH); 2]
             }
             Brush::Move => [("Move", "Grabs a lump and pulls it along", colors::MOVE); 2],
+            Brush::Tug => {
+                let more = "Pulls flesh along: it gets thin or bulges, and slides over bone";
+                [("Tug", more, colors::TUG); 2]
+            }
+            Brush::Twist => {
+                let more = "Turns flesh like a knob: drag right or left";
+                [("Twist", more, colors::WRING); 2]
+            }
+            Brush::Swell => [
+                ("Swell", "Drag to swell a whole lump", colors::SWELL),
+                ("Shrink", "Drag to shrink a whole lump", colors::SHRINK),
+            ],
             Brush::Trim => {
                 let more = "Slices off what is past a line you draw";
                 [("Trim", more, colors::TRIM); 2]
