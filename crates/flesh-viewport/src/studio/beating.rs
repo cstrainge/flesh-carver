@@ -1338,9 +1338,13 @@ fn beating(seed: u64) -> Result<(), String> {
                 continue;
             }
             let done = match edit {
-                // It is one step, with all the strokes in it.
-                Edit::MakeSlider => 1,
-                _ => steps(&studio) - then,
+                // It is one step, with all the strokes in it. A file that is read again has no
+                // place for strokes that were wiped off, so there can be fewer.
+                Edit::MakeSlider | Edit::Reread => 1,
+                _ => match steps(&studio).checked_sub(then) {
+                    Some(done) => done,
+                    None => return Err("an edit took back earlier ones".to_owned()),
+                },
             };
             for _ in 0..done {
                 studio.undo();
@@ -1356,8 +1360,14 @@ fn beating(seed: u64) -> Result<(), String> {
             }
         }
         check(&studio, &path, true)?;
+        // Wiped strokes come back when reading a file again is undone, so this can go up too.
+        let mut left = 10 * steps(&studio);
         while steps(&studio) > PREPARED {
             studio.undo();
+            left -= 1;
+            if left == 0 {
+                return Err("undo is stuck".to_owned());
+            }
         }
         studio.set_mirror(true);
         if !is_same(&all_of(&studio), &first) {
