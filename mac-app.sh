@@ -18,7 +18,7 @@ icon=crates/flesh-carver/icon/mac.icns
 category=public.app-category.graphics-design
 copyright="Copyright © 2026 The FleshCarver contributors. MIT or Apache 2.0."
 # What goes into Contents/Resources.
-resources="pieces LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md"
+resources="pieces LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md crates/flesh-carver/fonts/OFL.txt"
 # The files it opens. Leave the ending empty if there are none.
 file_ending=flesh
 file_kind="Flesh Carver Creature"
