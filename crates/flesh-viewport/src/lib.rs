@@ -4,6 +4,7 @@
 //! [`Renderer`] draws the creature. The crate `flesh-carver` puts a window around them.
 
 pub mod app;
+pub mod ball;
 mod bench;
 mod camera;
 mod change;
@@ -65,7 +66,7 @@ pub use renderer::{
 pub use snapshot::{SNAPSHOT, pixels, save_image, snapshot};
 pub use studio::{
     Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HideLook, HideZone, HungBeat, HungString,
-    Kind, Knot, MaskBrush, MuscleKind, OwnSlider, Part, Pull, Pulled, Room, Stop, Strung, Studio,
-    Tied, TurnDial, TurnGrip,
+    Kind, Knot, KnotKind, MaskBrush, MuscleHold, MuscleKind, OwnSlider, Part, Pull, Pulled, Room,
+    Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
 pub use tools::{Card, Dial, Icon, Markers, Tab, Tool};

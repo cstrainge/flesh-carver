@@ -109,4 +109,4 @@ pub use sway::Sway;
 pub use tie::{Lesson, Shift, Tie};
 pub use tug::{Expression, Lip, PosedTug, Tug};
 pub use turning::{Hinge, Turning};
-pub use web::{Hook, Panel, Web, WebPanel};
+pub use web::{Panel, Web, WebPanel};

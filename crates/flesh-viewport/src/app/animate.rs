@@ -135,11 +135,11 @@ impl App {
         let first = || self.studio.moves().first().map(|it| it.name.clone());
         let name = known.or_else(first).unwrap_or_else(|| "move1".into());
         self.animate.name = Some(name);
-        self.go_to(self.animate.frame.round() as u32);
+        self.scrub_to(self.animate.frame.round() as u32);
     }
 
     /// Stops playing and shows a frame, to work on it.
-    fn go_to(&mut self, frame: u32) {
+    fn scrub_to(&mut self, frame: u32) {
         self.playing = None;
         let Some(timeline) = self.timeline() else {
             return;
@@ -157,7 +157,7 @@ impl App {
         if !self.animate.is_on {
             self.stop_playing();
         } else if self.playing.is_some() {
-            self.go_to(self.animate.frame.round() as u32);
+            self.scrub_to(self.animate.frame.round() as u32);
         }
     }
 
@@ -189,7 +189,7 @@ impl App {
         };
         let frame = seconds * Move::RATE;
         if !it.loops && frame >= it.frames as f32 {
-            return self.go_to(it.frames);
+            return self.scrub_to(it.frames);
         }
         self.animate.frame = it.wrap(frame);
         self.studio.perform(&it.name, self.animate.frame, seconds);
@@ -206,7 +206,7 @@ impl App {
         self.studio.change_move(&timeline.name, |it| {
             it.take_key(frame);
         });
-        self.go_to(self.animate.frame.round() as u32);
+        self.scrub_to(self.animate.frame.round() as u32);
     }
 
     pub(super) fn act_on_move(&mut self, action: Action) {
@@ -222,11 +222,11 @@ impl App {
         match action {
             Action::PickMove(name) => {
                 self.animate.name = Some(name);
-                self.go_to(0);
+                self.scrub_to(0);
             }
             Action::NewMove => {
                 self.animate.name = Some(self.studio.new_move());
-                self.go_to(0);
+                self.scrub_to(0);
             }
             Action::NameMove(text) => {
                 let new = MaskLabel::name_from(&text);
@@ -237,7 +237,7 @@ impl App {
                 let new: Arc<str> = new.into();
                 self.studio.change_move(&name, |it| it.name = new.clone());
                 self.animate.name = Some(new);
-                self.go_to(now);
+                self.scrub_to(now);
             }
             Action::DeleteMove => {
                 self.studio.delete_move(&name);
@@ -246,16 +246,16 @@ impl App {
             }
             Action::LoopMove(loops) => {
                 self.studio.change_move(&name, |it| it.loops = loops);
-                self.go_to(now);
+                self.scrub_to(now);
             }
             Action::MoveLength(frames) => {
                 // Keys never get lost beyond the end.
                 let least = timeline.keys.last().map_or(1, |last| (*last).max(1));
                 let frames = frames.clamp(least, Move::LONGEST);
                 self.studio.change_move(&name, |it| it.frames = frames);
-                self.go_to(now);
+                self.scrub_to(now);
             }
-            Action::GoToFrame(frame) => self.go_to(frame),
+            Action::GoToFrame(frame) => self.scrub_to(frame),
             Action::GoToKey { forward } => {
                 let keys = &timeline.keys;
                 let next = match forward {
@@ -263,7 +263,7 @@ impl App {
                     false => keys.iter().rev().find(|key| **key < now).or(keys.last()),
                 };
                 if let Some(next) = next {
-                    self.go_to(*next);
+                    self.scrub_to(*next);
                 }
             }
             Action::SetKey => {
@@ -281,7 +281,7 @@ impl App {
                         it.set_key(to, stance);
                     }
                 });
-                self.go_to(to);
+                self.scrub_to(to);
             }
             _ => {}
         }
