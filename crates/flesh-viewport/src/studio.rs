@@ -24,6 +24,7 @@ use crate::{
 #[cfg(test)]
 mod beating;
 mod bond;
+mod carry;
 mod cleave;
 mod covers;
 mod drags;
@@ -62,6 +63,7 @@ mod standing;
 mod straps;
 mod strings;
 mod surveys;
+mod webbing;
 mod webs;
 mod whole_limb;
 
@@ -98,10 +100,11 @@ pub use sliders::OwnSlider;
 use sliders::{Mark, Whole};
 use solid::Solid;
 use straps::StrapGrab;
-pub use straps::{Knot, Strung};
+pub use straps::{Knot, KnotKind, MuscleHold, Strung};
 use strings::StringGrab;
 pub use strings::{HungBeat, HungString, Tied};
 use surveys::Surveys;
+pub use webbing::Webbed;
 use webs::WebGrab;
 pub(crate) use whole_limb::WHOLE;
 use whole_limb::{LimbRoot, Measure};
@@ -269,6 +272,8 @@ pub struct Studio {
     shelves: Option<PathBuf>,
     /// New clay that is being made while the old one is still in use.
     remake: Option<Remake>,
+    /// Which strokes were made at once and are still one in the clay.
+    in_one: Vec<Range<usize>>,
     /// Clay for a slider that moves.
     fade: Option<fades::Fade>,
     surveys: Surveys,
@@ -345,6 +350,7 @@ pub struct Studio {
     web_grab: Option<WebGrab>,
     /// The skin between limbs that was selected last.
     web_in_hand: Option<Arc<str>>,
+    webbing: webbing::Webbing,
     eye_grab: Option<EyeGrab>,
     /// The eye that was in hand last.
     eye_in_hand: Option<Arc<str>>,
@@ -440,6 +446,7 @@ impl Studio {
             wardrobe: Wardrobe::default(),
             dressing: Dressing::default(),
             remake: None,
+            in_one: Vec::new(),
             fade: None,
             surveys: Surveys::default(),
             shelving: None,
@@ -490,6 +497,7 @@ impl Studio {
             mouth_in_hand: None,
             web_grab: None,
             web_in_hand: None,
+            webbing: webbing::Webbing::default(),
             eye_grab: None,
             eye_in_hand: None,
             pieces: Vec::new(),
