@@ -1,0 +1,108 @@
+//! Skin that is pulled tight.
+
+use std::sync::Arc;
+
+use flesh_kernel::*;
+
+/// A trunk that is broader than deep.
+fn trunk(tight: f32) -> Armature {
+    let joint = |y: f32, radius: f32| Joint::new(Vec3::Y * y, radius, 0.02);
+    let bone = || Bone {
+        sections: [CrossSection::new(1.35, 0.0, 0.0); 2],
+        ..Bone::default()
+    };
+    let mut body = Armature::new("pelvis", joint(0.0, 0.12));
+    let root = body.find("pelvis").unwrap();
+    let belly = body.grow(root, "belly", joint(0.22, 0.115), bone());
+    body.grow(belly, "chest", joint(0.5, 0.13), bone());
+    body.set_tight(tight);
+    body
+}
+
+/// The flesh with its clay on.
+fn dressed(tight: f32, strokes: &[Vec<Scar>]) -> Field {
+    let mut rest = trunk(tight).compile().unwrap();
+    let mut clay = Clay::new(rest.clone());
+    clay.follow(&rest, strokes);
+    rest.set_clay(Some(Arc::new(clay)));
+    rest
+}
+
+/// How far from the middle the skin is at a height, looking from a side.
+fn breadth(flesh: &Field, y: f32, turn: f32) -> f32 {
+    let out = Vec3::new(turn.cos(), 0.0, turn.sin());
+    let from = Vec3::Y * y + out;
+    let at = flesh.raycast(from, -out).expect("there is skin");
+    1.0 - at.distance(from)
+}
+
+#[test]
+fn skin_gets_tighter_and_stops_at_the_bone() {
+    let bodies = [0.0, 0.3, 1.0].map(|tight| dressed(tight, &[]));
+    for i in 0..60 {
+        let (y, turn) = (0.05 + 0.4 * (i as f32 / 60.0), i as f32 * 2.4);
+        let [loose, some, tight] = [0, 1, 2].map(|i| breadth(&bodies[i], y, turn));
+        assert!(
+            some < loose - 0.002 && tight < some,
+            "{loose} {some} {tight}"
+        );
+        assert!(tight > 0.35 * 0.115, "it went into the bone: {tight}");
+    }
+}
+
+#[test]
+fn tight_skin_is_smooth() {
+    let flesh = dressed(1.0, &[]);
+    // Up along it, a bump or a crease would show as a bend.
+    let step = 0.004;
+    for side in 0..12 {
+        let turn = side as f32 * 0.52;
+        let line: Vec<_> = (0..80)
+            .map(|i| breadth(&flesh, 0.08 + step * i as f32, turn))
+            .collect();
+        for three in line.windows(3) {
+            let bend = (three[0] - 2.0 * three[1] + three[2]).abs() / step;
+            assert!(bend < 0.15, "{bend} at side {side}");
+        }
+    }
+}
+
+#[test]
+fn sculpting_stays_on_top() {
+    let bump = |tight: f32| {
+        let bare = dressed(tight, &[]);
+        let mold = Clay::new(trunk(0.0).compile().unwrap());
+        let mut scar = Scar::sculpting(Brush::Clay, 0.03, 1.0);
+        let at = trunk(0.0).compile().unwrap();
+        for i in 0..8 {
+            let from = Vec3::new(0.01 * i as f32, 0.25, 1.0);
+            scar.extend(mold.bind(at.raycast(from, -Vec3::Z).unwrap()));
+        }
+        let carved = dressed(tight, &[vec![scar]]);
+        let front = std::f32::consts::FRAC_PI_2;
+        breadth(&carved, 0.25, front) - breadth(&bare, 0.25, front)
+    };
+    let [loose, tight] = [0.0, 0.7].map(bump);
+    assert!(loose > 0.002, "there is a bump: {loose}");
+    assert!(tight > 0.6 * loose, "{tight} is left of {loose}");
+}
+
+#[test]
+fn a_thicker_bone_holds_the_skin_out() {
+    let waist = |core: f32| {
+        let mut body = trunk(1.0);
+        for name in ["pelvis", "belly", "chest"] {
+            let joint = body.find(name).unwrap();
+            body.set_core(joint, Some(core));
+        }
+        let mut rest = body.compile().unwrap();
+        let mut clay = Clay::new(rest.clone());
+        clay.follow(&rest, &[]);
+        rest.set_clay(Some(Arc::new(clay)));
+        breadth(&rest, 0.25, 0.0)
+    };
+    let [thin, thick] = [0.2, 0.9].map(waist);
+    assert!(thick > thin + 0.01, "{thin} {thick}");
+    // The skin lies on it, and does not go in.
+    assert!(thick > 0.9 * 0.115, "{thick}");
+}

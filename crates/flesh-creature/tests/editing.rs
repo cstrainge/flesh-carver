@@ -3,7 +3,8 @@ use flesh_creature::{
     lone,
 };
 use flesh_kernel::{
-    Beat, Bulge, Field, Form, Lesson, Plate, Quat, Shift, Side, Strap, Tie, Vec3, Web, mirrored,
+    Armature, Beat, Bulge, Field, Form, Lesson, Plate, Quat, Shift, Side, Strap, Tie, Vec3, Web,
+    mirrored,
 };
 use std::f32::consts::TAU;
 use std::fs;
@@ -706,16 +707,30 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
         Bulge {
             at: 0.3,
             radius: 0.05,
-            aside: 0.0,
         },
     );
     (calf.tone, calf.soft, calf.wide) = (0.8, 0.6, [3.0, 0.5]);
     calf.taut = 0.7;
+    let bend = calf.add_bend(0.25);
+    calf.bends[bend].aside = 0.2;
     assert!(arm.set_strap(&calf));
     arm.release();
     arm.save().unwrap();
     let again = Document::open(&path).unwrap();
     assert_eq!(straps(&again), straps(&arm));
+    assert_eq!(straps(&again)[0].bends, calf.bends);
+    // Older files say it with the bulges.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines = text
+        .lines()
+        .filter(|line| !line.trim().starts_with("bends"));
+    let older = lines.collect::<Vec<_>>().join("\n");
+    let older = older.replace("(0.3, 0.05)", "(0.3, 0.05, 0.2)");
+    std::fs::write(&path, older).unwrap();
+    let older = straps(&Document::open(&path).unwrap()).to_vec();
+    assert_eq!((older[0].bends[0].at, older[0].bends[0].aside), (0.3, 0.2));
+    assert_eq!(older[0].bulges, calf.bulges);
+    std::fs::write(&path, text).unwrap();
     assert_eq!((straps(&again)[0].tone, straps(&again)[0].soft), (0.8, 0.6));
     assert_eq!(straps(&again)[0].wide, [3.0, 0.5]);
     // Hard again.
@@ -1712,4 +1727,51 @@ fn a_hand_that_bends_away_is_shared_out_between_the_halves_of_its_arm() {
         let joint = armature.find(arm).unwrap();
         assert!(armature.joint_at_rest(joint).softness >= 0.05, "{arm}");
     }
+}
+
+#[test]
+fn bones_get_a_thickness_and_segments() {
+    let body = "\
+creature Beast {
+  anatomy {
+    spline trunk {
+      points = [(0, 1, 0), (0, 1.5, 0), (0, 2, 0)]
+      radius = 0.2
+      muscle = [1, 0]
+    }
+  }
+}
+";
+    let (mut beast, _) = open("cores", &[("beast.flesh", body)]);
+    let armature = |beast: &Document| {
+        let built = beast.build();
+        assert!(built.notices.is_empty(), "{:?}", built.notices);
+        built.armature.unwrap()
+    };
+    let core = |beast: &Document, joint: &str| {
+        let armature = armature(beast);
+        armature.core(armature.find(joint).unwrap())
+    };
+    assert_eq!(core(&beast, "trunk.1"), Armature::CORE);
+    assert!(beast.set_core("trunk.1", 0.7));
+    beast.release();
+    assert!(beast.set_core_aspect("trunk.2", 2.5));
+    beast.release();
+    assert!(
+        beast.text().contains("core = [0.4, 0.7, 0.4]"),
+        "{}",
+        beast.text()
+    );
+    assert!((core(&beast, "trunk.1") - 0.7).abs() < 1e-3);
+    assert!((core(&beast, "trunk.2") - 0.4).abs() < 1e-3);
+
+    assert!(beast.set_segments("trunk.0", &[1.0; 6]));
+    beast.release();
+    assert!(beast.text().contains("segments = 6"));
+    assert!(beast.set_segments("trunk.0", &[1.0, 1.5, 0.5]));
+    beast.release();
+    assert!(beast.text().contains("segments = [1, 1.5, 0.5]"));
+    assert_eq!(armature(&beast).segments("trunk"), [1.0, 1.5, 0.5]);
+    beast.undo();
+    assert_eq!(armature(&beast).segments("trunk").len(), 6);
 }

@@ -39,7 +39,7 @@ const FATTER: f32 = 1.5;
 const MOST: usize = 12;
 
 /// What a drag with the Muscle tool lays on the body. None of them knows what it is on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MuscleKind {
     /// A single one.
     #[default]
@@ -1367,12 +1367,12 @@ impl Recipe {
                 bulges: vec![Bulge {
                     at: BELLY,
                     radius: thick,
-                    aside: 0.0,
                 }],
                 flat: self.flat,
                 tone: 0.5,
                 soft: SOFT,
                 taut: 0.0,
+                bends: Vec::new(),
                 wide: [1.0; 2],
                 blocks: 1,
                 layer: 1,

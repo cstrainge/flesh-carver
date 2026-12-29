@@ -12,6 +12,9 @@ use flesh_creature::{Clay, Document, Draft};
 
 /// The sample arm.
 const ARM: &str = include_str!("../../../samples/arm.flesh");
+/// What it does, as lines for its `carving` block. They have a file of their own because the
+/// arm is made anew now and then.
+const ARM_MOVES: &str = include_str!("../../../samples/arm_moves.txt");
 
 /// A creature that is ready to work on.
 pub struct Creature {
@@ -26,11 +29,19 @@ pub struct Creature {
     pub is_sample: bool,
 }
 
+/// The sample arm with its moves.
+fn moving_arm() -> String {
+    match ARM.trim_end().strip_suffix('}') {
+        Some(arm) => format!("{arm}{ARM_MOVES}}}\n"),
+        None => ARM.to_owned(),
+    }
+}
+
 impl Creature {
     pub fn demo() -> Self {
         let path = free_place("arm");
         let draft = Draft {
-            texts: [ARM.to_owned(), String::new()],
+            texts: [moving_arm(), String::new()],
             saved: [const { String::new() }; 2],
         };
         let studio = Studio::restore(&path, draft).ok().flatten();

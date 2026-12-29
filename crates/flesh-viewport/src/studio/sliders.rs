@@ -4,7 +4,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use flesh_creature::{Document, MaskLabel};
-use flesh_kernel::{Armature, Pose, Scar};
+use flesh_kernel::{Armature, Move, Pose, Scar};
 
 use super::{Body, Change, Studio, own_points, sheets::UNNAMED};
 
@@ -39,6 +39,7 @@ pub(super) struct Mark {
 pub(super) struct Whole {
     body: Body,
     pose: Pose,
+    moves: Arc<[Move]>,
     strokes: Vec<Vec<Scar>>,
     masks: Vec<MaskLabel>,
 }
@@ -272,6 +273,7 @@ impl Studio {
         Whole {
             body: self.body(),
             pose: self.pose.clone(),
+            moves: self.moves.clone(),
             strokes: self.strokes.clone(),
             masks: self.masks.labels.clone(),
         }
@@ -281,6 +283,7 @@ impl Studio {
         let old = self.whole();
         self.set_body(to.body);
         self.pose = to.pose;
+        self.moves = to.moves;
         self.strokes = to.strokes;
         self.swap_labels(to.masks);
         old

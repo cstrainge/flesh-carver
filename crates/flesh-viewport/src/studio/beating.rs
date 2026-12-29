@@ -51,6 +51,7 @@ impl Dice {
 enum Edit {
     Stretch,
     Pose,
+    Key,
     Thicken,
     Crease,
     Wring,
@@ -95,6 +96,7 @@ enum Edit {
     BendLock,
     TuneLock,
     CutLock,
+    Comb,
     PullWeb,
     MoveWeb,
     TuneWeb,
@@ -110,9 +112,10 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 46] = [
+const ALL: [Edit; 47] = [
     Edit::Stretch,
     Edit::Pose,
+    Edit::Key,
     Edit::Thicken,
     Edit::Crease,
     Edit::Wring,
@@ -161,7 +164,8 @@ const ALL: [Edit; 46] = [
 
 /// These come on top, now and then, so that every creature gets some.
 const ON_MASKS: [Edit; 3] = [Edit::Paint, Edit::Paint, Edit::Mask];
-const ON_HAIR: [Edit; 5] = [
+const ON_HAIR: [Edit; 6] = [
+    Edit::Comb,
     Edit::PullLock,
     Edit::PullLock,
     Edit::BendLock,
@@ -327,6 +331,18 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
             studio.drop_joint();
         }
+        Edit::Key => {
+            studio.stand("move1", dice.below(48) as u32);
+            let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+            let from = studio.handles()[handle].position;
+            let to = from + Vec3::new(dice.between(-0.2, 0.2), dice.between(-0.2, 0.2), 0.0);
+            let ray = |p: Vec3| p - camera.eye();
+            studio.grab(handle, &camera, ray(from), Tool::Pose);
+            studio.pull(camera.eye(), ray(to), Follow::Limb);
+            studio.drop_joint();
+            studio.perform("move1", dice.between(0.0, 48.0), 0.3);
+            studio.stop_playing();
+        }
         Edit::Thicken => {
             let thick = studio.thickness(handle);
             studio.set_thickness(handle, thick * dice.between(0.2, 3.0));
@@ -454,6 +470,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::Fat => {
             studio.set_fat(dice.between(-1.0, 1.0));
             studio.set_jiggle(dice.between(0.0, 1.0));
+            studio.set_tight(dice.between(-0.5, 1.0));
             studio.slap();
             for _ in 0..3 {
                 studio.wobble(1.0 / 60.0);
@@ -759,6 +776,17 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 studio.lock_release();
             }
         }
+        Edit::Comb => {
+            studio.set_combs(true);
+            studio.set_lock_dial(0, dice.between(0.0, 1.0));
+            studio.set_combs(false);
+            if studio.comb_press(&camera, place) {
+                for at in on_way(place, to, 6) {
+                    studio.lock_drag(&camera, at);
+                }
+                studio.lock_release();
+            }
+        }
         Edit::BendLock | Edit::TuneLock | Edit::CutLock => {
             let locks = studio.locks_of_hair();
             let middles: Vec<Vec3> = locks.iter().map(|lock| lock.points()[8].0).collect();
@@ -1028,6 +1056,7 @@ impl Places {
                 | Edit::BendLock
                 | Edit::TuneLock
                 | Edit::CutLock
+                | Edit::Comb
                 | Edit::PullWeb
                 | Edit::MoveWeb
                 | Edit::TuneWeb
@@ -1102,6 +1131,21 @@ fn beyond(studio: &Studio, joint: &str) -> BTreeSet<String> {
     let near = handles.filter(|h| from.iter().any(|from| studio.leads_to(*from, h.joint)));
     near.map(|h| studio.armature.name(h.joint).to_owned())
         .collect()
+}
+
+/// The joints that a tie may move to bring its ends together: those that lead to only one of
+/// them, and what is beyond those.
+fn between_ties(studio: &Studio) -> BTreeSet<String> {
+    let body = &studio.armature;
+    let ends = body.bonds().iter();
+    let ends = ends.filter_map(|[a, b]| Some([body.end_of_limb(a)?, body.end_of_limb(b)?]));
+    let ends: Vec<_> = ends.collect();
+    let joints = || studio.handles().iter().map(|h| h.joint);
+    let leads = |from, to| studio.leads_to(from, to);
+    let bends = joints().filter(|at| ends.iter().any(|[a, b]| leads(*at, *a) != leads(*at, *b)));
+    let bends: Vec<_> = bends.collect();
+    let moves = joints().filter(|to| bends.iter().any(|at| leads(*at, *to)));
+    moves.map(|joint| body.name(joint).to_owned()).collect()
 }
 
 /// What has to be true of any creature.
@@ -1310,7 +1354,10 @@ fn beating(seed: u64) -> Result<(), String> {
                 Edit::Thicken => beside.get(&on),
                 _ => near.get(&on),
             };
-            let near = near.cloned().unwrap_or_default();
+            let mut near = near.cloned().unwrap_or_default();
+            if edit == Edit::Tie {
+                near.extend(between_ties(&studio));
+            }
             let wrong = places.compare(&Places::of(&studio), edit, &on, &near);
             if !wrong.is_empty() {
                 troubles.push(format!("{edit:?} {on}: {}", wrong.join("\n    ")));
@@ -1327,8 +1374,9 @@ fn beating(seed: u64) -> Result<(), String> {
                 continue;
             }
             let done = match edit {
-                // It is one step, with all the strokes in it.
-                Edit::MakeSlider => 1,
+                // It is one step, with all the strokes in it. A file can also come back with
+                // fewer strokes, because it has none of limbs that were cut off.
+                Edit::MakeSlider | Edit::Reread => 1,
                 _ => steps(&studio) - then,
             };
             for _ in 0..done {

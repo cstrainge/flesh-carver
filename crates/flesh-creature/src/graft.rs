@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use flesh_kernel::{Quat, Vec3};
+use flesh_kernel::{Quat, Scar, Vec3};
 use flesh_syntax::Num;
 use flesh_syntax::ast::AssignOp;
 
@@ -81,6 +81,8 @@ pub struct Piece {
     pub arm: Vec3,
     /// How thick its first limb is where it starts.
     pub thick: f32,
+    /// What was sculpted into it.
+    pub(crate) strokes: Vec<Vec<Scar>>,
 }
 
 /// A part that is ready to be written into another file.
@@ -172,7 +174,12 @@ impl Piece {
         let copied = all_on(creature, seeds.map(|part| part.name).collect());
         let thick = start.radius;
         let blocks = blocks(creature, &copied, hangs);
-        Ok(Self { blocks, arm, thick })
+        Ok(Self {
+            blocks,
+            arm,
+            thick,
+            strokes: Vec::new(),
+        })
     }
 }
 
@@ -284,9 +291,10 @@ fn fitted(value: &Value, kind: &str, property: &str, meaning: Meaning, fit: Fit)
         // Where along the muscle comes before how thick it is there.
         (Meaning::Length, Value::List(spots)) if (kind, property) == ("muscle", "shape") => {
             let spots = spots.iter().map(|spot| match spot {
-                Value::List(spot) if spot.len() == 2 => {
-                    let thick = scaled(&spot[1], fit.size);
-                    Value::List(vec![spot[0].clone(), thick])
+                Value::List(spot) if spot.len() >= 2 => {
+                    let mut spot = spot.clone();
+                    spot[1] = scaled(&spot[1], fit.size);
+                    Value::List(spot)
                 }
                 other => other.clone(),
             });

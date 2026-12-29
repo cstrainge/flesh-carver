@@ -98,6 +98,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   the skin and leans with it, and the yellow line shows how far it goes. Pull its first joint
   to slide it, or pull further along and it comes with you. Limits hold in Pose and
   Play, are saved with the creature, and shape the bends in an export.
+  *Animate* opens a timeline, 30 frames to a second. Click a frame and pose the creature
+  there: that makes a key. In between it moves from key to key by itself, muscles, tendons,
+  loose limbs and all. Drag a key to change when it happens, or hold Alt to leave a copy
+  behind. A creature can have many *Moves*, and *Loop* makes one go round and round. What is
+  pinned in two keys in a row stays put on the way, so a foot does not slip. The pose that the
+  creature has outside of the timeline stays as it is. The sample arm comes with one, *fist*.
   Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around. In Play eyes blink, and a creature
   that has no pose bites.
   *New expression* teaches the creature something to do, such as a snarl. Pick a name, drag the
@@ -131,9 +137,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   on the way to leave a joint there and keep pulling.
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
   `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
-  piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, apart from
-  sculpted clay and scars, and every creature can use it.
+  piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, sculpting
+  and scars too, and every creature can use it. Only paint on masks stays behind.
   Pull a claw out of one toe, select it and click *Copy to the rest*, and every toe gets one.
+  What you sculpted into it goes along, and stays on when you change the claw later.
   Change it and click again, and they all follow.
   Hands, paws, hoofs, fins and wings are a kind that can be tuned. They are all
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
@@ -157,11 +164,13 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Muscle** strings muscles between any two places. Hold Ctrl (Cmd on a Mac) and drag from one
   place to the other to make one. Without the key a drag never makes anything: it selects and
   changes what is there. Drag its flesh or its arrows to move all of it. Drag its dots to
-  move the ends, and the one in its middle to move the bulge or steer it around things.
-  Drag the square beside the bulge to make it thicker there. They all stay on the skin that
+  move the ends, and the one in its middle to slide the bulge along it. That never bends it:
+  drag its diamond to steer it around things, and back to make it straight again. Drag the
+  square beside the bulge to make it thicker there. They all stay on the skin that
   they are on, and never jump to what is behind it or next to it. Press Ctrl (Cmd on a Mac)
   during a drag to put them on whatever is under the pointer. With the key held, small dots
-  show where a drag makes another bulge, and one that is dragged into the next melts into it. *Swell* makes the whole flesh of a limb thicker or thinner instead.
+  show where a drag makes another bulge, and small diamonds where one makes another bend. A
+  bulge that is dragged into the next melts into it. *Swell* makes the whole flesh of a limb thicker or thinner instead.
   *Fan*, *Sheet* and *Row* make several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
@@ -178,6 +187,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
   big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
   waterbed. It hangs, ripples and slides over the bones while you pose or play.
+  *Skin* pulls the skin tight until bones and muscles stop it, for something gaunt.
 - **Skin** dresses the creature. Pick *Pebbles*, *Tiles*, *Shingles*, *Studs*, *Cobbles* or
   *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
   a limb first to dress only that one. The back, the sides and the belly can each look
@@ -221,7 +231,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   sculpted over it later stays and adapts.
 - **Hair** pulls locks of hair out of the skin: manes, beards, tendrils, whiskers. Drag out
   of the skin, and the lock goes where you go. It lies on the body where it meets it and
-  hangs free where it does not. Click a lock to pick it. Then drag its first dot to move it
+  hangs free where it does not. Hold Shift, or pick *Comb* on the right, and drag over hair
+  to lay it the way your hand goes. Click a lock to pick it. Then drag its first dot to move it
   over the skin and the others to bend it, and set how thick, full and long it is on the
   right. With no fill at all it is a single hair. Hair goes along when you pose or reshape
   the body and stays out of its way. It does not swing yet, and exports leave it out.
@@ -343,6 +354,9 @@ Everything has a button. These are quicker:
 | Ctrl or Cmd while stretching | Move only this one point, or the rest of the limb too if you turned that off |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
+| `N` | Open or close the timeline |
+| `I` | Set a key at this frame |
+| `.` | Next key |
 | `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |
 | Click beside the creature | Let go of everything that is selected |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
@@ -415,6 +429,7 @@ To render an image without a window:
 
 ```sh
 cargo run --release -- --shot arm.png --yaw 200
+cargo run --release -- --shot fist.png --move fist   # one image per frame
 ```
 
 The light in an image stays in front of the creature. With `--follow-light` it goes along with
@@ -517,7 +532,8 @@ color and the normals by itself. For the skin these are:
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it. Shade is only in here and not in the color |
 | `skin_height` | how far scales and the like stand out, to push the surface out with |
 | `skin_id` | a color for each limb |
-| `skin_subsurface` | how much light glows through, white the most. In Unreal it goes into Opacity of a material with the shading model Subsurface Profile, with sRGB off |
+| `skin_subsurface` | how much light goes into the skin and comes out again nearby, white the most. Bone and muscle close below take some away, thin skin adds some. In Unreal it goes into Opacity of a material with the shading model Subsurface Profile, and in Substance Painter into the Scattering channel. Turn sRGB off for it |
+| `skin_translucency` | the color of light that shines through from behind, worked out through flesh, muscle and bone: red in ears, fingers and webs, black where a body is thick |
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
 | `skin_mask_NAME`, `plate_mask_NAME` | your own masks: white where you painted, black elsewhere. They are plain amounts, so turn sRGB off for them in Unreal |
 
@@ -525,10 +541,32 @@ You pick the size when you export: 4K for most creatures, 8K for a hero that is 
 and 2K or 1K for crowds and small devices. One set is enough for all levels of detail. Engines
 make smaller copies of it (mipmaps) for creatures that are far away.
 
+In Blender, turn off rendering (the camera icon) for the parts that end in `LOD1` and `LOD2`. Blender hides
+them only in the viewport, and rendered on top of each other they leave dark blotches.
+
 In Unreal, turn on Flip Green Channel for the normals. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
+
+### Record what annoys you
+
+Press *Record* at the top, or Ctrl+Shift+R (Cmd+Shift+R on a Mac), and work as you always
+do. When something sucks, press `T`. That marks the moment, and a second `T` right after it
+lets you type why. Without a recording, `T` starts one. *Stop* shows you the file, which is in
+`FleshCarver/Recordings` in your documents.
+
+The file has a copy of your creature, everything you did with its time, how long each step took,
+and a small picture for every mark. It has no sound, and it stays on your computer until
+you send it to someone. What they do with it:
+
+```sh
+flesh-carver replay trip.trip --out looked-at
+```
+
+That goes through all of it again without a window, and says what happened at each mark. For each one
+it saves the creature as it was then, the picture from back then and a new one from today's program.
+`--until 2` stops at the second mark, and `--no-drawing` needs no graphics card.
 
 ### Use it in a build
 
@@ -612,6 +650,9 @@ nearest bone further in that is. If it glides, like a shoulder blade, there are 
 `blade_glide_on` that slide the skin along with it. What it did by itself, such as bending or
 swinging loosely, is lost.
 
+A hard secondary limb, such as a spine on a leg, is joined to the hard limb it grows from, so
+that a game does not draw hundreds of pieces. Give it an `export` layer to keep it separate.
+
 To fill the shell in Unreal, import both onto one skeleton with **Import Morph Targets** on,
 and give the flesh a translucent material that marches from the surface into the shell. The
 bones are opaque, so stop at the scene depth. Take the noise from **Pre-Skinned Local
@@ -644,7 +685,7 @@ From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out
 - `flesh-viewport`: what the app does, without its window: the tools, the commands and their
   shortcuts, and the sphere-tracing shader. New tools start in `src/tools.rs`, and
   `src/commands.rs` lists all that the search finds. `src/shaders/map.wgsl` explains the map
-  that keeps rays from looking at every part.
+  that keeps rays from looking at every part. `src/trip.rs` describes recordings.
 - `flesh-cli`: the commands for scripts and build processes.
 - `flesh-carver`: the program itself, with its window and its panels.
 - `flesh-desk`: the next window, made with GPUI, which gets the new layout. Start it with
