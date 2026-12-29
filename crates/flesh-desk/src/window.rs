@@ -481,6 +481,7 @@ impl Shell {
         // What sticks out would lie over the panels.
         let mask = Some(ContentMask { bounds: area });
         window.with_content_mask(mask, |window| paint(&marks, area.origin, window, cx));
+        self.app.drawn();
     }
 
     fn shows_creature_at(&self, at: gpui::Point<Pixels>) -> bool {
@@ -705,6 +706,22 @@ impl Shell {
             look::with_tip(count.text_color(tint(OUT)), desk.notices.join("\n"))
         });
         let is_open = rooms.side > 0.0;
+        // While it goes on, nobody should forget it, however small the window is.
+        let records = desk.records;
+        let label = match records {
+            None => "Record".to_owned(),
+            Some(_) if !rooms.has_all_menus => "Stop".to_owned(),
+            Some(0) => "Stop recording".to_owned(),
+            Some(1) => "Stop recording, 1 mark".to_owned(),
+            Some(n) => format!("Stop recording, {n} marks"),
+        };
+        let record = (records.is_some() || rooms.has_all_menus).then(|| {
+            look::button("record", records.is_some())
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.act(Action::Record(records.is_none()), window, cx);
+                }))
+        });
         div()
             .absolute()
             .top_0()
@@ -734,6 +751,7 @@ impl Shell {
                     .child(name)
                     .children(missing),
             )
+            .children(record)
             .child(self.find_button(cx))
             .child(
                 look::button("side", false)

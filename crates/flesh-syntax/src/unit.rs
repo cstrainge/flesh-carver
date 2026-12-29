@@ -1,7 +1,7 @@
 //! Units of length.
 
 /// What a length can be written in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Unit {
     Millimeters,
     Centimeters,

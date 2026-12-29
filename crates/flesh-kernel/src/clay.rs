@@ -97,7 +97,7 @@ const SWELLING: f32 = 0.1;
 const HOPS: usize = 2;
 
 /// What a stroke of sculpting does.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Brush {
     /// Lays down a flat strip, and fills what is lower first.
     #[default]
@@ -273,7 +273,7 @@ impl Mold {
             Self::Body(body) => body,
             Self::Plate(plate) => {
                 let on_it = anchors.iter().find(|anchor| anchor.bone == plate.name);
-                return on_it.map(|Anchor { coords, .. }| coords.direction * coords.height);
+                return on_it.map(|anchor| plate.held(anchor.coords));
             }
         };
         let mut sum = Vec3::ZERO;

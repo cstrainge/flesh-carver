@@ -308,6 +308,22 @@ The specification's example leaves these open:
     this one, like a forearm when the hand turns over. At 0 all of the twist is right at the
     point. One number goes for all, and a list is spread along the limb like `radius`.
 
+### The bones inside
+
+Every limb has a hard bone in it, whether or not the file says so. It only shows when the
+artist looks at the bones.
+
+1. `core` is how thick it is, as a share of the flesh, from 0.02 to 1. Without it that is 0.4.
+   One number goes for all, and a list is spread along the limb like `radius`.
+2. `core_aspect` is how wide it is for its depth, like `aspect`. A shoulder blade is wide and
+   flat.
+3. `segments` divides it, like a backbone into vertebrae: `segments = 12` are equally long, and
+   `segments = [1, 1.4, 0.8]` says how long each is next to the others. Together they are
+   always as long as the limb, so when one grows the others shrink. They bend with the limb and
+   are not joints. Up to 200.
+
+A limb that is `solid` is hard all the way through and ignores these.
+
 ### What is exported
 
 1. `secondary = true` keeps the bones of a limb out of the exported skeleton. In the

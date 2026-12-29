@@ -45,6 +45,7 @@ mod snapshot;
 mod strips;
 mod studio;
 mod tools;
+pub mod trip;
 pub mod watch;
 
 pub use bench::{Report, bench};

@@ -1,6 +1,8 @@
 //! Skin of shaped limbs that bends as one piece.
 
-use flesh_kernel::{Armature, Bone, Contour, Field, Joint, JointId, Pose, Quat, Shaped, Vec3};
+use flesh_kernel::{
+    Armature, Bone, Contour, Field, Joint, JointId, Pose, Quat, Shaped, Strap, Vec3,
+};
 
 /// A limb along Y whose three bones share one contour, with an oval, uneven outline.
 fn limb() -> (Armature, [JointId; 2]) {
@@ -125,10 +127,10 @@ fn muscles_lie_on_it_as_wholes() {
     let (mut body, joints) = limb();
     body.add_muscle(joints[0], joints[1], 1.0);
     // Fingers that only touch each other are drawn in groups while nothing is bent.
-    for x in [-0.05, 0.05] {
-        let root = Joint::new(Vec3::new(x, 0.1, 0.0), 0.02, 0.02);
+    for x in [-0.025, 0.025] {
+        let root = Joint::new(Vec3::new(x, 0.7, 0.0), 0.02, 0.02);
         let root = body.grow(joints[1], format!("root{x}"), root, Bone::default());
-        let tip = Joint::new(Vec3::new(x, 0.4, 0.0), 0.02, 0.0);
+        let tip = Joint::new(Vec3::new(x, 1.0, 0.0), 0.02, 0.0);
         body.grow(root, format!("tip{x}"), tip, Bone::default());
     }
     assert!(body.compile().unwrap().groups().len() > 1);
@@ -136,14 +138,28 @@ fn muscles_lie_on_it_as_wholes() {
     let members: Vec<_> = field.groups().iter().flatten().collect();
     assert_eq!(members.len(), field.parts().len());
     assert!(members.iter().all(|member| member.span == [0.0, 1.0]));
+
+    let flesh = body.compile().unwrap();
+    let ends = [0.05, 0.27].map(|y| flesh.settle_at_rest(Vec3::new(0.0, y, 0.09)));
+    let mut strap = Strap::between("soft", &flesh, ends).unwrap();
+    strap.bulges[0].radius = 0.04;
+    strap.soft = 1.0;
+    body.add_strap(strap);
+    let field = bent(&body, joints, [0.0, 0.6]);
     // The skin under a muscle counts as far as the muscle melts into it.
+    // Further out it is only known how far it is at least.
+    let far = 0.5 * field.one_skin().unwrap().far();
     for i in 0..60 {
         let out = Quat::from_rotation_y(i as f32 * 0.4) * Vec3::X;
         let along = |step: i32| Vec3::Y * 0.004 * i as f32 + out * 0.001 * step as f32;
         let away = |step| field.distance(along(step)).value;
         for step in 20..110 {
             let jump = (away(step + 1) - away(step)).abs();
-            assert!(away(step) > 0.02 || jump < 0.002, "{jump} at {}", along(step));
+            assert!(
+                away(step) > far || jump < 0.002,
+                "{jump} at {}",
+                along(step)
+            );
         }
     }
 }
