@@ -75,6 +75,8 @@ struct Segment {
     part: u32,
     // How far its flesh is wrung about it at each end.
     wring: vec2f,
+    // How much the distance to it changes at most per unit travelled.
+    steep: f32,
 }
 
 struct ScarChunk {

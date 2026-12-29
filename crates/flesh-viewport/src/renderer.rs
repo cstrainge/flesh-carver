@@ -173,6 +173,9 @@ pub struct Segment {
     part: u32,
     /// How far its flesh is wrung about it at each end.
     wring: [f32; 2],
+    /// How much the distance to it changes at most per unit travelled.
+    steep: f32,
+    pad: [f32; 3],
 }
 
 impl Segment {
@@ -189,6 +192,8 @@ impl Segment {
             if is_shaped { contours } else { 0 }
         });
         let contours: Vec<_> = contours.collect();
+        let apart = field.slopes_apart();
+        let steep = |part: usize| apart.map_or(field.flesh_slope(), |(slopes, _)| slopes[part]);
         let mut segments = Vec::new();
         for (group, members) in (0..).zip(field.groups()) {
             for member in members {
@@ -197,6 +202,7 @@ impl Segment {
                 let mut segment = Self::new(part, folds[member.part].take());
                 segment.group = group;
                 segment.part = member.part as u32;
+                segment.steep = steep(member.part);
                 segment.rise = rises[member.part];
                 segment.span = member.span;
                 segment.strand = field.strands()[member.part];
@@ -294,6 +300,8 @@ impl Segment {
             is_secondary: part.is_secondary.into(),
             seam: part.seam(),
             part: 0,
+            steep: 1.0,
+            pad: [0.0; 3],
             wring: capsule.wring(),
         }
     }
