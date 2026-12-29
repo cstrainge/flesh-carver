@@ -16,7 +16,7 @@ use glam::Vec3;
 use rayon::prelude::*;
 
 use crate::{
-    Field, PosedPlate, TaperedCapsule,
+    Field, Lump, PosedPlate, TaperedCapsule,
     memo::{Digest, Key},
     skin::{Buckets, spread},
 };
@@ -26,6 +26,8 @@ const MOST: usize = 12_000;
 const FINEST: f32 = 0.006;
 /// How far the tightest skin spans, relative to how thick the limb is.
 const SPAN: f32 = 1.0;
+/// How far skin spans around something that holds it out, even if it is not tight.
+const DRAPE: f32 = 0.3;
 /// How thick a bone is in the flesh around it if nobody knows, and how much of a muscle does
 /// not give.
 const CORE: f32 = 0.4;
@@ -62,7 +64,7 @@ pub(crate) struct Tight {
 impl Tight {
     /// `None` if the skin stays as it is.
     pub fn new(amount: f32, body: &Field) -> Option<Self> {
-        if amount <= 0.0 {
+        if amount <= 0.0 && body.lumps().is_empty() {
             return None;
         }
         let mut digest = Digest::new();
@@ -83,6 +85,11 @@ impl Tight {
                 digest.number(number);
             }
             digest.number(plate.radius);
+        }
+        for lump in body.lumps() {
+            digest.numbers(lump.center.to_array());
+            digest.numbers(lump.turn.to_array());
+            digest.numbers(lump.size.to_array());
         }
         let key = digest.key();
         Some(Self { amount, key })
@@ -116,6 +123,8 @@ pub(crate) struct Place {
     pub out: Vec3,
     /// How far out it went, or in below 0.
     pub height: f32,
+    /// How far the body says that place is from it. On a flat limb that is not the same.
+    level: f32,
     /// How much of the skin it stands for.
     area: f32,
 }
@@ -130,6 +139,13 @@ impl Snug {
         self.gap
     }
 
+    /// Goes by how far a body says that places are from it.
+    pub fn level(&mut self, away: impl Fn(Vec3) -> f32 + Sync) {
+        self.points.par_iter_mut().for_each(|point| {
+            point.level = away(point.at + point.out * point.height);
+        });
+    }
+
     /// How far out the skin went at a place on it, where `out` is the way out of it.
     pub fn height(&self, foot: Vec3, out: Vec3) -> f32 {
         let (mut sum, mut total) = (0.0, 0.0);
@@ -139,7 +155,7 @@ impl Snug {
             // Not from the next finger.
             let faces = point.out.dot(out).max(0.0);
             let share = near(away) * faces * point.area;
-            sum += share * point.height;
+            sum += share * point.level;
             total += share;
         });
         if total > 0.0 { sum / total } else { 0.0 }
@@ -155,7 +171,7 @@ impl Snug {
             let away = gone.distance_squared(at) / (self.gap * self.gap);
             let faces = point.out.dot(out).max(0.0);
             let share = near(away) * faces * point.area;
-            sum += share * point.height;
+            sum += share * point.level;
             total += share;
         });
         if total <= 0.0 {
@@ -319,6 +335,7 @@ impl Net {
     }
 
     fn solve(&mut self, amount: f32) {
+        let is_held = self.points.iter().any(|point| point.room < 0.0);
         for round in 0..ROUNDS {
             let mut most = 0.0f32;
             for i in 0..self.points.len() {
@@ -329,8 +346,11 @@ impl Net {
                     .map(|(j, share)| self.points[*j as usize].depth * share)
                     .sum();
                 let span = amount * SPAN * point.radius;
+                // Even skin that is not tight lies over an edge in a curve.
+                let least = if is_held { DRAPE * point.radius } else { 0.0 };
+                let drape = span.max(least);
                 // The mean of those around stands for how the skin bends between them.
-                let pull = 4.0 * span * span / (point.away * self.gap * self.gap);
+                let pull = 4.0 * drape * drape / (point.away * self.gap * self.gap);
                 let wanted = (span * span * point.bend + pull * mean) / (1.0 + pull);
                 let depth = (point.depth + EAGER * (wanted - point.depth)).min(point.room);
                 most = most.max((depth - point.depth).abs());
@@ -358,6 +378,7 @@ impl Net {
                 at: *at,
                 out: point.out,
                 height: -point.depth,
+                level: -point.depth,
                 area: point.area,
             })
             .collect();
@@ -390,6 +411,7 @@ struct Inside<'a> {
     hard: Vec<Hard>,
     bones: Option<&'a Field>,
     plates: &'a [PosedPlate],
+    lumps: &'a [Lump],
 }
 
 impl<'a> Inside<'a> {
@@ -422,6 +444,7 @@ impl<'a> Inside<'a> {
             hard,
             bones: skeleton.map(|skeleton| &skeleton.bones),
             plates: body.plates(),
+            lumps: body.lumps(),
         }
     }
 
@@ -442,8 +465,14 @@ impl<'a> Inside<'a> {
         if total > 0.0 { sum / total } else { 1e-3 }
     }
 
-    /// How far in from a place on the skin there is something hard.
+    /// How far in from a place on the skin there is something that holds it. Below 0 the skin
+    /// is held further out than it was.
     fn room(&self, at: Vec3, out: Vec3, radius: f32) -> f32 {
+        let lumps = self.lumps.iter().map(|lump| lump.way_out(at, out));
+        let held = lumps.fold(0.0, f32::max);
+        if held > 0.0 {
+            return -held;
+        }
         let most = DEEPEST * radius;
         let melt = MELT * radius;
         // Nothing else can be reached from here.
@@ -462,7 +491,8 @@ impl<'a> Inside<'a> {
             let bones = self.bones.iter().map(|bones| bones.body_at_rest(p));
             let plates = plates.iter().map(|plate| plate.distance(p));
             let all = hard.iter().map(|hard| hard.distance(p));
-            let all = all.chain(bones).chain(plates);
+            let lumps = self.lumps.iter().map(|lump| lump.distance(p));
+            let all = all.chain(bones).chain(plates).chain(lumps);
             let nearest = all.clone().fold(f32::INFINITY, f32::min);
             let sum: f32 = all.map(|away| ((nearest - away) / melt).exp()).sum();
             nearest - melt * sum.max(1.0).ln()

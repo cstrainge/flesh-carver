@@ -1724,7 +1724,8 @@ impl Clay {
         let Some(body) = self.mold.body() else {
             return;
         };
-        let snug = tight.pull(body);
+        let mut snug = tight.pull(body);
+        snug.level(|p| self.mold.distance(p));
         self.clock += 1;
         let brick = self.voxel * SIDE as f32;
         let mut bricks = BTreeSet::new();
@@ -1751,7 +1752,14 @@ impl Clay {
             }
         }
         let bricks: Vec<_> = bricks.into_iter().collect();
-        // Skin only goes further out where it spans a groove, so there is room.
+        // Guts can hold the skin further out than there was a grid for.
+        let ends = |pick: fn(i32, i32) -> i32| {
+            let all = bricks.iter().copied();
+            all.reduce(|a, b| [0, 1, 2].map(|i| pick(a[i], b[i])))
+        };
+        if let Some((low, high)) = ends(i32::min).zip(ends(i32::max)) {
+            self.make_room_for(low, high);
+        }
         let bricks: Vec<_> = bricks
             .into_iter()
             .filter(|at| self.slot(*at).is_some())
@@ -2504,6 +2512,11 @@ impl Clay {
         let reach = dab.width / brick + 3.0;
         let low = (from.min(to) - reach).floor().as_ivec3().to_array();
         let high = (from.max(to) + reach).floor().as_ivec3().to_array();
+        self.make_room_for(low, high);
+    }
+
+    /// Makes the grid bigger if these coarse bricks are not in it.
+    fn make_room_for(&mut self, low: [i32; 3], high: [i32; 3]) {
         let last = [0, 1, 2].map(|i| self.first[i] + self.size[i] as i32 - 1);
         if (0..3).all(|i| low[i] >= self.first[i] && high[i] <= last[i]) {
             return;

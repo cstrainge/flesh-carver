@@ -7,8 +7,8 @@ use std::{
 use glam::{Quat, Vec3};
 
 use crate::{
-    Clay, Coat, Crease, Distance, Drift, Fold, Meeting, Member, Mouth, Pelt, PosedEye, PosedHead,
-    PosedPelt, PosedPlate, PosedTug, Shaped, Stiff, TaperedCapsule, WebPanel, Worn,
+    Clay, Coat, Crease, Distance, Drift, Fold, Lump, Meeting, Member, Mouth, Pelt, PosedEye,
+    PosedHead, PosedPelt, PosedPlate, PosedTug, Shaped, Stiff, TaperedCapsule, WebPanel, Worn,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL, melt, seam},
     eye,
@@ -273,6 +273,8 @@ pub struct Field {
     webs: Vec<WebPanel>,
     creases: Vec<Crease>,
     tight: f32,
+    /// Soft things at rest that hold its skin out.
+    lumps: Vec<Lump>,
     /// The hard things inside of it at rest, if its skin is tight.
     skeleton: Option<Arc<Skeleton>>,
     heads: Vec<PosedHead>,
@@ -327,6 +329,7 @@ impl Field {
             webs: Vec::new(),
             creases: Vec::new(),
             tight: 0.0,
+            lumps: Vec::new(),
             skeleton: None,
             heads: Vec::new(),
             eyes: Vec::new(),
@@ -363,6 +366,14 @@ impl Field {
 
     pub(crate) fn set_tight(&mut self, tight: f32) {
         self.tight = tight;
+    }
+
+    pub(crate) fn set_lumps(&mut self, lumps: Vec<Lump>) {
+        self.lumps = lumps;
+    }
+
+    pub(crate) fn lumps(&self) -> &[Lump] {
+        &self.lumps
     }
 
     pub(crate) fn set_skeleton(&mut self, skeleton: Option<Arc<Skeleton>>) {
@@ -1496,6 +1507,7 @@ impl Field {
         }
         let end = middle + half.sqrt();
         let mut t = (middle - half.sqrt()).max(0.0);
+        let mut before = None;
         for _ in 0..512 {
             if t >= end {
                 return None;
@@ -1503,8 +1515,18 @@ impl Field {
             let p = origin + ray * t;
             let distance = self.distance(p);
             if distance.value < 5e-5 {
-                return Some(p);
+                // From further off clay does not count yet, so the last step can go below it.
+                let [mut above, mut below] = [before.unwrap_or(t), t];
+                while distance.value < -5e-5 && below - above > 2e-5 {
+                    let middle = 0.5 * (above + below);
+                    match self.distance(origin + ray * middle).value < 5e-5 {
+                        true => below = middle,
+                        false => above = middle,
+                    }
+                }
+                return Some(origin + ray * below);
             }
+            before = Some(t);
             t += distance.value / self.slope_within(p, distance.value);
         }
         None

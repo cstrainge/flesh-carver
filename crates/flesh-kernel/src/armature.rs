@@ -9,8 +9,8 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     Beat, CrossSection, Expression, Eye, Field, Fold, Form, Head, Hide, Miter, Part, Plate,
-    PosedPlate, PosedTug, Root, Shaped, Side, Strap, Sway, TaperedCapsule, Tie, Tug, Turning, Web,
-    WebPanel,
+    PosedPlate, PosedTug, Root, Sac, Shaped, Side, Strap, Sway, TaperedCapsule, Tie, Tug, Turning,
+    Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -223,6 +223,8 @@ pub struct Armature {
     hides: Vec<Hide>,
     pub(crate) expressions: Vec<Expression>,
     pub(crate) tugs: Vec<Tug>,
+    /// What holds its skin out from inside.
+    pub(crate) sacs: Vec<Sac>,
     pub(crate) ties: Vec<Tie>,
     pub(crate) beats: Vec<Beat>,
     fuses: Vec<[Arc<str>; 2]>,
@@ -550,6 +552,7 @@ impl Armature {
             hides: Vec::new(),
             expressions: Vec::new(),
             tugs: Vec::new(),
+            sacs: Vec::new(),
             ties: Vec::new(),
             beats: Vec::new(),
             fuses: Vec::new(),
@@ -735,6 +738,9 @@ impl Armature {
         let mut tugs = std::mem::take(&mut self.tugs);
         tugs.retain(|tug| self.find(&tug.home).is_some());
         self.tugs = tugs;
+        let mut sacs = std::mem::take(&mut self.sacs);
+        sacs.retain(|sac| self.find(&sac.home).is_some());
+        self.sacs = sacs;
         let mut straps = std::mem::take(&mut self.straps);
         straps.retain(|strap| strap.ends.iter().all(|end| self.find(&end.home).is_some()));
         self.straps = straps;
@@ -2060,6 +2066,19 @@ impl Armature {
                 });
             }
         }
+        for sac in &self.sacs {
+            let problem = if names.insert(&sac.name) {
+                sac.problem()
+            } else {
+                Some("name is used twice")
+            };
+            if let Some(problem) = problem {
+                return Err(ArmatureError {
+                    joint: sac.name.to_string(),
+                    problem,
+                });
+            }
+        }
         for tug in &self.tugs {
             let problem = if names.insert(&tug.name) {
                 tug.problem()
@@ -2698,7 +2717,14 @@ impl Armature {
         let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
         field.set_creases(self.creases(&fleshed));
         field.set_tight(self.tight);
-        if self.tight > 0.0 {
+        let lumps = self.sacs.iter().filter_map(|sac| {
+            let part = field.part(&sac.home)?;
+            Some(sac.at_rest(&part.rest))
+        });
+        let lumps: Vec<_> = lumps.filter(|lump| !lump.is_empty()).collect();
+        let has_lumps = !lumps.is_empty();
+        field.set_lumps(lumps);
+        if self.tight > 0.0 || has_lumps {
             // What the skin stops at.
             let joints = (0..self.joints_count()).map(JointId);
             let solid = joints.filter(|joint| self.is_solid(*joint));

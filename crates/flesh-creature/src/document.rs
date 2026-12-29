@@ -28,6 +28,7 @@ mod heads;
 mod hides;
 mod points;
 mod row;
+mod sacs;
 mod slide;
 mod sliders;
 mod webs;
@@ -2075,6 +2076,11 @@ impl Document {
         for eye in before.eyes() {
             if after.eyes().iter().all(|left| left.name != eye.name) {
                 edits.extend(block("eye", &eye.name).map(Edit::remove));
+            }
+        }
+        for sac in before.sacs() {
+            if after.sacs().iter().all(|left| left.name != sac.name) {
+                edits.extend(block("sac", &sac.name).map(Edit::remove));
             }
         }
         for tug in before.tugs() {
