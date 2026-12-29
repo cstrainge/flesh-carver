@@ -102,6 +102,7 @@ impl Studio {
     /// Makes more limbs like the one that is done. As long as nothing else is done in
     /// between, all of them are one step to undo. See [`duplicate`](Self::duplicate).
     pub fn duplicate_more(&mut self, onto: &[JointId]) -> Option<usize> {
+        self.drop_joint();
         let from = self.finished.clone()?;
         let now = [self.changes.len(), self.strokes.len()];
         let run = self.duplicated.take();
@@ -132,10 +133,12 @@ impl Studio {
             self.duplicated = run;
             return None;
         }
-        self.duplicated = Some(Run {
+        let after = [self.changes.len(), self.strokes.len()];
+        // If there was nothing to do, there is no step for the next one to join.
+        self.duplicated = (run.is_some() || after != now).then_some(Run {
             from,
             onto: names,
-            after: [self.changes.len(), self.strokes.len()],
+            after,
         });
         count
     }
@@ -154,8 +157,10 @@ impl Studio {
         let own = limb(from)?;
         let others: Vec<_> = onto.iter().filter_map(|joint| limb(*joint)).collect();
         let others: Vec<_> = others.iter().map(|limb| &**limb).collect();
+        self.drop_joint();
         let before = self.body();
         let document = self.document.as_mut()?;
+        let steps = document.steps();
         let works = document.duplicate(&own, &others, self.mirror);
         let built = document.build();
         let points = own_points(&built);
@@ -164,6 +169,7 @@ impl Studio {
             return None;
         };
         document.release();
+        let is_reshaped = document.steps() != steps;
         let shown = self.edit_layers().into_iter();
         let shown = shown.filter(|it| it.layer.is_some_and(|layer| !layer.is_hidden));
         let shown: Vec<String> = shown.map(|layer| layer.name).collect();
@@ -174,9 +180,17 @@ impl Studio {
                 self.onto_layer(stroke);
             }
         }
+        if !is_reshaped && copies.is_empty() {
+            return Some(works.len());
+        }
         let pose = self.pose.carried(&before.armature, &armature);
         let pose = std::mem::replace(&mut self.pose, pose);
-        let change = Change::Bones(before, pose, self.strokes.clone());
+        // If only sculpting went across, the file has no step to undo. It would take back what
+        // was done before this.
+        let change = match is_reshaped {
+            true => Change::Bones(before, pose, self.strokes.clone()),
+            false => Change::Scars(self.strokes.clone()),
+        };
         self.strokes.extend(copies);
         self.changes.push((self.strokes.len(), change));
         self.undone.clear();
@@ -382,7 +396,6 @@ mod tests {
         let after = studio.strokes.len();
         assert_eq!(studio.duplicate(index, &[ring]), Some(1));
         assert_eq!(studio.strokes.len(), after);
-        studio.undo();
 
         // One step takes it all back.
         studio.undo();
@@ -398,6 +411,34 @@ mod tests {
         assert!(front(&studio, "ring.2") > now[2] + 0.02);
         assert!((front(&studio, "middle.2") - now[1]).abs() < 1e-3);
     }
+    #[test]
+    fn undoing_only_sculpting_leaves_what_was_done_before() {
+        let mut studio = Creature::demo().studio;
+        let [index, ring] = ["index.0", "ring.0"].map(|joint| studio.armature.find(joint).unwrap());
+        assert_eq!(studio.duplicate(index, &[ring]), Some(1));
+        // Something else in the file, and then the same settings on both, but new sculpting.
+        let thumb = studio.handle_named("thumb.2").unwrap();
+        assert!(studio.set_tone(thumb, 0.9));
+        studio.drop_joint();
+        line_on(&mut studio, "index.2");
+        let text = studio.contents();
+        let [changes, strokes] = [studio.changes.len(), studio.strokes.len()];
+        assert_eq!(studio.duplicate(index, &[ring]), Some(1));
+        assert_eq!(studio.strokes.len(), strokes + 1);
+        let done = studio.contents();
+        studio.undo();
+        assert_eq!(studio.contents(), text);
+        studio.redo();
+        assert_eq!(studio.contents(), done);
+
+        // With nothing left to do there is nothing to undo either.
+        studio.set_finished(Some(index));
+        assert_eq!(studio.duplicate_more(&[ring]), Some(1));
+        assert_eq!(studio.duplicate_more(&[ring]), Some(1));
+        assert_eq!(studio.contents(), done);
+        assert_eq!(studio.changes.len(), changes + 1);
+    }
+
     #[test]
     fn sculpting_goes_on_the_layer_in_hand_and_hides_with_it() {
         let mut studio = Creature::demo().studio;
