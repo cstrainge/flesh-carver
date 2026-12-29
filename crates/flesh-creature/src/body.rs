@@ -121,6 +121,7 @@ fn belly_name(limb: &str, span: usize) -> String {
 }
 
 /// The creature as the kernel sees it.
+#[derive(Clone)]
 pub struct Body {
     /// `None` if the creature has nothing that can be drawn.
     pub armature: Option<Armature>,

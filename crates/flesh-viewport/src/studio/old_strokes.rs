@@ -103,7 +103,7 @@ impl Studio {
 
     /// The plate that a ray meets, if it is one, and where that is on the mold of the clay.
     fn sculpted_at(&self, camera: &OrbitCamera, ray: Vec3) -> Option<(Option<Arc<str>>, Vec3)> {
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
+        let hit = self.seen().raycast(camera.eye(), ray)?;
         let plate = self.sculpted_plate(hit);
         if plate.is_none() && self.flesh.is_hard_at(hit) {
             return None;
