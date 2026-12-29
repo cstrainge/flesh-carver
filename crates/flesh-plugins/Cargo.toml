@@ -1,0 +1,17 @@
+[package]
+name = "flesh-plugins"
+description = "Runs Flesh Carver's tools and commands that are written in TypeScript"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["plugins", "typescript", "creature"]
+categories = ["development-tools", "graphics"]
+
+[dependencies]
+deno_ast = { version = "0.54", features = ["transpiling"] }
+deno_core = "0.415"
+deno_error = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "time"] }

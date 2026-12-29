@@ -5,7 +5,7 @@ use crate::snapshot::png;
 /// Like the steak that creatures have without a picture, so that both look alike in a list.
 const PAPER: &[u8] = include_bytes!("../pictures/paper.png");
 /// How much of the paper's width and height the creature can take up.
-const ROOM: [f32; 2] = [0.81, 0.7];
+const ROOM: [f32; 2] = [0.86, 0.72];
 /// The rest is in parts of the paper's height. The corner that is folded over takes room at the
 /// top, so the creature lies a little below the middle.
 const LOWER: f32 = 0.035;

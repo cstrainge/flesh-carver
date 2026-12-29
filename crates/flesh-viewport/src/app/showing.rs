@@ -355,6 +355,11 @@ impl App {
         let has_comb = is_working && has_comb && !self.is_over_panel();
         let ring = ring.or_else(|| has_comb.then(comb).flatten());
         Desk {
+            plugged: &self.plugins.list,
+            open_plug: (self.plugins.list.iter())
+                .find(|p| self.plugins.open.as_ref() == Some(&p.id))
+                .filter(|p| p.tool.is_none()),
+            is_plugin_at_work: self.is_plugin_at_work(),
             camera: self.camera,
             turns: self.turn.and_then(|turn| turn.axis),
             spindle: self.spindle(pixels),

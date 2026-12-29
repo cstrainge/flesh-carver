@@ -4,6 +4,9 @@ use super::*;
 
 impl App {
     pub fn act(&mut self, action: Action) {
+        if self.waits_for_plugin(Some(&action)) {
+            return;
+        }
         if self.animate.is_on && !keeps_stage(&action) {
             // It all works on the creature in its own pose.
             self.stop_playing();
@@ -29,6 +32,10 @@ impl App {
             | Action::TakeWeight
             | Action::DeleteKey(_)
             | Action::SlideKey { .. } => self.act_on_move(action),
+            Action::PickPlug(id) => self.pick_plug(id),
+            Action::TurnPlugDial(id, name, value) => self.turn_plug_dial(&id, &name, value),
+            Action::RunPlug(id) => self.run_plug(id),
+            Action::StopPlug => self.stop_plug(),
             Action::Pick(tool) => self.pick(tool),
             Action::Depth(depth) => self.go_down_to(depth),
             Action::Choose => {
@@ -830,6 +837,7 @@ impl App {
     }
 
     pub(super) fn pick(&mut self, tool: Tool) {
+        self.plugins.open = None;
         self.latch(Modifiers::default());
         self.studio.pull_row(false);
         self.studio.set_sets_limits(false);
@@ -855,6 +863,7 @@ impl App {
         }
         self.stop_playing();
         self.studio.rest_beats();
+        self.warm_plug();
         self.changed = true;
     }
 
