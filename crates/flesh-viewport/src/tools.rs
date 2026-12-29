@@ -32,6 +32,8 @@ pub enum Tool {
     Sculpt,
     /// Dresses the creature in scales, bark and the like.
     Skin,
+    /// Grows veins under the skin.
+    Vein,
     /// Paints masks for other programs, which change nothing about the shape.
     Mask,
     /// Pulls locks of hair out of the skin.
@@ -144,9 +146,17 @@ const STRING_HINT: &str = hold_hint!(
      pose the creature or click the heart, and drag the plate there."
 );
 
+const VEIN_HINT: &str = if cfg!(target_os = "macos") {
+    "Press Grow veins on the right. Drag a vein to bend it, or click it and press Delete. Hold \
+     Cmd and drag to draw one."
+} else {
+    "Press Grow veins on the right. Drag a vein to bend it, or click it and press Delete. Hold \
+     Ctrl and drag to draw one."
+};
+
 impl Tool {
     /// In the order of the bar.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Select,
         Self::Sculpt,
         Self::Pose,
@@ -161,6 +171,7 @@ impl Tool {
         Self::Plate,
         Self::String,
         Self::Scar,
+        Self::Vein,
         Self::Hair,
         Self::Mask,
         Self::Cut,
@@ -176,7 +187,7 @@ impl Tool {
                 Tab::Grow
             }
             Self::Stretch | Self::Shape | Self::Fat => Tab::Shape,
-            Self::Sculpt | Self::Scar | Self::Mask | Self::Skin => Tab::Sculpt,
+            Self::Sculpt | Self::Scar | Self::Vein | Self::Mask | Self::Skin => Tab::Sculpt,
             Self::Pose | Self::String => Tab::Move,
         }
     }
@@ -201,6 +212,7 @@ impl Tool {
             Self::Web => 'W',
             Self::Sculpt => 'S',
             Self::Skin => 'D',
+            Self::Vein => 'J',
             Self::Mask => 'K',
             Self::Hair => 'A',
             Self::Duplicate => 'E',
@@ -499,6 +511,25 @@ impl Tool {
                     dots: &[],
                 },
             },
+            Self::Vein => Card {
+                label: "Veins",
+                hint: VEIN_HINT,
+                icon: Icon {
+                    lines: &[
+                        &[
+                            [4.0, 21.0],
+                            [8.0, 16.0],
+                            [9.0, 11.0],
+                            [13.0, 7.0],
+                            [14.0, 2.0],
+                        ],
+                        &[[8.0, 16.0], [13.0, 15.0], [16.0, 11.0], [21.0, 9.0]],
+                        &[[13.0, 15.0], [17.0, 17.0], [18.0, 21.0]],
+                        &[[9.0, 11.0], [6.0, 8.0], [5.0, 3.0]],
+                    ],
+                    dots: &[],
+                },
+            },
             Self::Hair => Card {
                 label: "Hair",
                 hint: "Drag out of the skin to pull a lock of hair from it: a mane, a beard, a \
@@ -572,6 +603,7 @@ impl Tool {
             | Self::Plate
             | Self::Scar
             | Self::Sculpt
+            | Self::Vein
             | Self::Mask
             | Self::Hair
             | Self::Fuse

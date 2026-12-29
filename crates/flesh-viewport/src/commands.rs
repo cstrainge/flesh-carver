@@ -268,7 +268,7 @@ pub fn all(desk: &Desk<'_>) -> Vec<Command> {
         add(&mut list, &group.title, &[], group.settings);
     }
     if desk.picks_strokes && !desk.has_stroke {
-        let fresh = [Action::PickStrokes(false)];
+        let fresh = [Action::Pick(Tool::Sculpt)];
         add(&mut list, "Sculpt", &fresh, settings::brushes(desk));
     }
     for tool in Tool::ALL.into_iter().filter(|tool| *tool != desk.tool) {
@@ -423,6 +423,7 @@ fn pick(tool: Tool, is_in_hand: bool) -> Command {
         Tool::Plate => "armor bone rib shell scale add",
         Tool::String => "drive rig heart beat move plates",
         Tool::Scar => "wound gash cut skin",
+        Tool::Vein => "blood vessel network random root crack bulge grow",
         Tool::Mask => "paint texture glow",
         Tool::Skin => "scales hide armor bark cobbles shingles pattern cover dress",
         Tool::Hair => "fur mane beard whisker lash tendril strand lock comb brush",

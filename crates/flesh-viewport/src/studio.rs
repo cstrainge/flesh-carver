@@ -82,6 +82,7 @@ mod surveys;
 mod takes;
 mod tight;
 mod trim;
+mod veins;
 mod webbing;
 mod webs;
 mod whole_limb;
@@ -115,6 +116,7 @@ pub use straps::{Knot, KnotKind, MuscleHold, Strung};
 pub use strings::{HungBeat, HungString, Tied};
 use surveys::Surveys;
 pub use trim::Trimmed;
+use veins::VeinHand;
 pub use webbing::Webbed;
 pub(crate) use whole_limb::WHOLE;
 use whole_limb::{LimbRoot, Measure};
@@ -285,6 +287,8 @@ pub struct Studio {
     all_segments: bool,
     /// The limb that others are to be made like, by the joint that it starts at.
     finished: Option<Arc<str>>,
+    /// Whether copies replace what was done to the others on their own.
+    starts_over: bool,
     /// The limbs that were made like it since, which are one step to undo together.
     duplicated: Option<duplicates::Run>,
     /// How everything was before the slider that is being made.
@@ -328,6 +332,7 @@ pub struct Studio {
     press: f32,
     masks: Masks,
     solid: Solid,
+    veins: VeinHand,
     hair: Hair,
     sculpting: Option<Sculpting>,
     /// The stroke that was picked to be changed.
@@ -475,6 +480,7 @@ impl Studio {
             linked: Vec::new(),
             all_segments: false,
             finished: None,
+            starts_over: false,
             duplicated: None,
             mark: None,
             handles: Vec::new(),
@@ -503,6 +509,7 @@ impl Studio {
             press: 1.0,
             masks: Masks::default(),
             solid: Solid::default(),
+            veins: VeinHand::default(),
             hair: Hair::default(),
             sculpting: None,
             picked_stroke: None,

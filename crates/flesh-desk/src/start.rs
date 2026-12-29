@@ -1,20 +1,22 @@
-//! Where a creature begins: something ready to change, a ball of clay, or one of the artist's
-//! own. None of them is the main way in, so they stand side by side.
+//! Where a creature begins, and where ready parts come from: a grid of pictures, in tabs. What
+//! is in it comes from the app as a list.
 
 use std::{
-    path::PathBuf,
+    cell::RefCell,
+    collections::HashMap,
     sync::{Arc, LazyLock},
 };
 
 use flesh_creature::Clay;
 use flesh_viewport::{
-    colors::{ALARM, DIM, EDGE, PANEL, RAISED},
+    Tool,
+    colors::{ALARM, BONE, DIM, EDGE, PANEL, RAISED},
     desk::{Action, Desk},
-    shelf,
+    prefabs::{Does, Picture, Prefab, Tab},
 };
 use gpui::{
-    AnyElement, Context, FontWeight, Image, ImageFormat, MouseButton, ObjectFit, div, img,
-    prelude::*, px,
+    AnyElement, Context, FontWeight, Image, ImageFormat, MouseButton, ObjectFit, SharedString, div,
+    img, prelude::*, px,
 };
 
 use crate::{
@@ -23,9 +25,45 @@ use crate::{
     window::{Shell, card},
 };
 
-/// One thing to start from.
+type Pictures = HashMap<usize, (Arc<[u8]>, Arc<Image>)>;
+
+/// What the grid remembers.
+pub struct Grid {
+    pub tab: Tab,
+    /// By where their bytes are, which they keep so that nothing else gets that place.
+    pictures: RefCell<Pictures>,
+}
+
+impl Default for Grid {
+    fn default() -> Self {
+        Self {
+            tab: Tab::Bodies,
+            pictures: RefCell::default(),
+        }
+    }
+}
+
+impl Grid {
+    fn picture(&self, png: &Arc<[u8]>) -> Arc<Image> {
+        let mut pictures = self.pictures.borrow_mut();
+        let made = pictures.entry(png.as_ptr() as usize).or_insert_with(|| {
+            let image = Image::from_bytes(ImageFormat::Png, png.to_vec());
+            (png.clone(), Arc::new(image))
+        });
+        made.1.clone()
+    }
+
+    /// Lets go of the pictures while nobody looks at them.
+    pub fn close(&mut self) {
+        self.pictures.get_mut().clear();
+    }
+}
+
+/// How many creatures the artist can carry on with without another tab.
+const LAST: usize = 3;
+
+/// What the app itself can start with.
 struct Start {
-    name: &'static str,
     more: &'static str,
     picture: Arc<Image>,
     action: Action,
@@ -36,19 +74,16 @@ static STARTS: LazyLock<[Start; 3]> = LazyLock::new(|| {
     let png = |bytes: &[u8]| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()));
     [
         Start {
-            name: "Sample arm",
             more: "Finished, from muscle to claw. Pose it, sculpt it, wreck it.",
             picture: png(include_bytes!("../pictures/arm.png")),
             action: Action::Demo,
         },
         Start {
-            name: "Bare torso",
             more: "Hips, waist and chest, ready for limbs.",
             picture: png(include_bytes!("../pictures/torso.png")),
             action: Action::New(Clay::Torso),
         },
         Start {
-            name: "Ball of clay",
             more: "Just a lump. Pull until you find who is in there.",
             picture: png(include_bytes!("../pictures/ball.png")),
             action: Action::New(Clay::Ball),
@@ -56,71 +91,56 @@ static STARTS: LazyLock<[Start; 3]> = LazyLock::new(|| {
     ]
 });
 
+fn nothing_in(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Bodies | Tab::Parts => "Nothing here.",
+        Tab::Yours => "Nothing yet. Keep as prefab, in the File menu, puts your creature here.",
+        Tab::Recent => "Nothing yet. What you save shows up here.",
+    }
+}
+
 impl Shell {
-    /// The first thing that shows, and what New and Open lead back to.
-    pub fn start(
-        &self,
-        desk: &Desk<'_>,
-        choices: &[PathBuf],
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let height = if self.rooms_now().is_low { 70.0 } else { 124.0 };
-        let starts = STARTS.iter().map(|start| {
-            let action = start.action.clone();
-            div()
-                .id(start.name)
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(170.0))
-                .overflow_hidden()
-                .rounded_lg()
-                .border_1()
-                .border_color(tint(EDGE))
-                .bg(tint(RAISED))
-                .hover(|style| style.border_color(tint(DIM)))
-                .cursor_pointer()
-                .on_click(
+    /// The first thing that shows, and what New, Open and Prefabs lead back to.
+    pub fn start(&self, desk: &Desk<'_>, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.grid.tab;
+        let tabs = Tab::ALL.map(|tab| {
+            look::button(tab.label(), tab == open)
+                .child(tab.label())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.grid.tab = tab;
+                    cx.notify();
+                }))
+        });
+        let shown = desk.prefabs.iter().filter(|prefab| prefab.tab == open);
+        let tiles: Vec<_> = shown
+            .enumerate()
+            .map(|(at, prefab)| self.tile(at, prefab, cx))
+            .collect();
+        let is_empty = tiles.is_empty();
+        let recent = desk.prefabs.iter();
+        let recent = recent.filter(|prefab| prefab.tab == Tab::Recent && prefab.problem.is_none());
+        let recent = recent.take(if open == Tab::Bodies { LAST } else { 0 });
+        let last: Vec<_> = recent
+            .enumerate()
+            .map(|(at, prefab)| {
+                let action = prefab.action.clone();
+                let name = div().min_w_0().truncate().child(prefab.name.clone());
+                let button = look::button(("last", at), false)
+                    .max_w(px(200.0))
+                    .child(name);
+                let path = prefab.path.as_ref();
+                let path = path.map_or(String::new(), |path| path.display().to_string());
+                look::with_tip(button, path).on_click(
                     cx.listener(move |this, _, window, cx| this.act(action.clone(), window, cx)),
                 )
-                .child(
-                    img(start.picture.clone())
-                        .w_full()
-                        .h(px(height))
-                        .object_fit(ObjectFit::Cover),
-                )
-                .child(
-                    div()
-                        .p_3()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(start.name))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(tint(DIM))
-                                .child(start.more),
-                        ),
-                )
-        });
-        let starts: Vec<_> = starts.collect();
-        let own = choices.iter().enumerate().map(|(i, path)| {
-            let action = Action::Open(path.clone());
-            let button = look::button(("own", i), false).max_w(px(240.0)).child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(shelf::name(path).to_string()),
-            );
-            look::with_tip(button, path.display().to_string()).on_click(
-                cx.listener(move |this, _, window, cx| this.act(action.clone(), window, cx)),
-            )
-        });
-        let own: Vec<_> = own.collect();
+            })
+            .collect();
         let press = |label: &'static str, action: Action| {
             look::button(label, false).child(label).on_click(
                 cx.listener(move |this, _, window, cx| this.act(action.clone(), window, cx)),
             )
         };
-        let last = div()
+        let foot = div()
             .flex()
             .flex_none()
             .flex_wrap()
@@ -138,40 +158,57 @@ impl Shell {
                 desk.can_go_back
                     .then(|| press("Never mind", Action::GoBack)),
             );
-        let list = div()
-            .id("choices")
+        let grid = div()
+            .id(("prefabs", open as usize))
             .flex()
-            .flex_col()
-            .gap_3()
+            .flex_1()
+            .flex_wrap()
+            .content_start()
+            .gap(px(12.0))
             .min_h_0()
             .overflow_y_scroll()
-            .children(
-                desk.message
-                    .map(|told| div().text_color(tint(ALARM)).child(told.to_owned())),
-            )
+            .children(tiles)
+            .children(is_empty.then(|| div().py_4().text_color(tint(DIM)).child(nothing_in(open))));
+        // It stays as big as it is when a tab has less in it, so that nothing jumps.
+        let high = (self.rooms_now().window[1] - 210.0).clamp(150.0, 460.0);
+        let all = div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .h(px(high + 90.0))
+            .gap_2()
+            .children(desk.message.map(|told| {
+                div()
+                    .flex_none()
+                    .text_color(tint(ALARM))
+                    .child(told.to_owned())
+            }))
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .flex_wrap()
-                    .gap_3()
-                    .children(starts),
+                    .gap(px(6.0))
+                    .children(tabs),
             )
-            .children((!own.is_empty()).then(|| {
+            .child(grid)
+            .children((!last.is_empty()).then(|| {
                 div()
+                    .flex()
                     .flex_none()
-                    .child(div().pb_2().text_color(tint(DIM)).child("Carry on with"))
-                    .child(div().flex().flex_wrap().gap_2().children(own))
-            }));
-        let all = div()
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .pt_1()
-            .gap_1()
-            .child(list)
-            .child(last);
-        let card = card("What are we making?".into(), String::new(), 720.0, all);
+                    .items_center()
+                    .gap_2()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(tint(DIM))
+                            .child("Carry on with"),
+                    )
+                    .children(last)
+            }))
+            .child(foot);
+        let card = card("What are we making?".into(), String::new(), 746.0, all);
         let can_go_back = desk.can_go_back;
         div()
             .absolute()
@@ -186,5 +223,94 @@ impl Shell {
                 }),
             ))
             .into_any_element()
+    }
+
+    /// One picture with its name, and what a click on it does.
+    fn tile(&self, at: usize, prefab: &Prefab, cx: &mut Context<Self>) -> AnyElement {
+        let height = if self.rooms_now().is_low { 84.0 } else { 112.0 };
+        let start = STARTS.iter().find(|start| start.action == prefab.action);
+        let picture = match &prefab.picture {
+            Picture::Ready(png) => Some(self.grid.picture(png)),
+            _ => start.map(|start| start.picture.clone()),
+        };
+        let picture = match picture {
+            Some(picture) => img(picture)
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            None if matches!(prefab.picture, Picture::Soon) => {
+                div().text_color(tint(DIM)).child("...").into_any_element()
+            }
+            None => {
+                let tool = match prefab.does {
+                    Does::Adds => Tool::Grow,
+                    Does::Starts | Does::Opens => Tool::Shape,
+                };
+                look::icon(tool.card().icon, 34.0, DIM).into_any_element()
+            }
+        };
+        let works = prefab.problem.is_none();
+        let more = match (&prefab.problem, start) {
+            (Some(problem), _) => problem.clone(),
+            (None, Some(start)) => start.more.to_owned(),
+            (None, None) => {
+                let path = prefab.path.as_ref();
+                path.map_or(String::new(), |path| path.display().to_string())
+            }
+        };
+        let says = match &prefab.problem {
+            Some(problem) => SharedString::from(problem.clone()),
+            None => prefab.does.label().into(),
+        };
+        let action = prefab.action.clone();
+        let tile = div()
+            .id(("prefab", at))
+            .flex()
+            .flex_none()
+            .flex_col()
+            .w(px(164.0))
+            .overflow_hidden()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(tint(EDGE))
+            .bg(tint(RAISED))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .h(px(height))
+                    .bg(tint(DEEP))
+                    .when(!works, |picture| picture.opacity(0.4))
+                    .child(picture),
+            )
+            .child(
+                div()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(tint(if works { BONE } else { DIM }))
+                            .child(prefab.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(tint(DIM))
+                            .child(says),
+                    ),
+            )
+            .when(works, |tile| {
+                tile.cursor_pointer()
+                    .hover(|style| style.border_color(tint(BONE)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.act(action.clone(), window, cx);
+                    }))
+            });
+        look::with_tip(tile, more).into_any_element()
     }
 }

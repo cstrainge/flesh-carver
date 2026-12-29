@@ -6,7 +6,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use flesh_viewport::{
-    Tab, Tool,
+    Anatomy, Tab, Tool,
     colors::{BONE, Color, DIM, OXBLOOD, PANEL, RAISED},
     desk::{Action, Desk},
     settings::{self, Setting},
@@ -29,6 +29,8 @@ pub struct Entry {
     /// The tool that has it.
     tool: Tool,
     pub is_on: bool,
+    /// Where the work goes when it is taken, if it does nothing where the work is now.
+    goes_to: Option<Anatomy>,
     pub actions: Vec<Action>,
     /// The color that it has on the creature, if it has one.
     color: Option<Color>,
@@ -47,6 +49,10 @@ pub fn entries(desk: &Desk<'_>) -> Vec<Entry> {
         .collect()
 }
 
+fn goes_to(tool: Tool, desk: &Desk<'_>) -> Option<Anatomy> {
+    (!tool.works_at(desk.depth)).then(|| tool.nearest(desk.depth))
+}
+
 fn plain(tool: Tool, desk: &Desk<'_>) -> Entry {
     let card = tool.card();
     Entry {
@@ -56,6 +62,7 @@ fn plain(tool: Tool, desk: &Desk<'_>) -> Entry {
         tab: tool.tab(),
         tool,
         is_on: desk.tool == tool,
+        goes_to: goes_to(tool, desk),
         actions: vec![Action::Pick(tool)],
         color: None,
         pair: None,
@@ -79,6 +86,7 @@ fn brushes(desk: &Desk<'_>) -> Vec<Entry> {
         tab: Tool::Sculpt.tab(),
         tool: Tool::Sculpt,
         is_on: is_sculpting && brush.is_on,
+        goes_to: goes_to(Tool::Sculpt, desk),
         actions: vec![Action::Pick(Tool::Sculpt), brush.act],
         color: brush.color,
         pair: Some(at),
@@ -334,6 +342,7 @@ impl Shell {
                     .pr(px(if is_half { 3.0 } else { 8.0 }))
                     .rounded(px(7.0))
                     .cursor_pointer()
+                    .when(entry.goes_to.is_some(), |row| row.opacity(0.5))
                     .when(entry.is_on, |row| {
                         row.bg(tint(OXBLOOD)).font_weight(FontWeight::BOLD)
                     })
@@ -361,6 +370,10 @@ impl Shell {
                     Some(key) if is_half => format!("{}. {} ({key})", entry.name, entry.hint),
                     _ if is_half => format!("{}. {}", entry.name, entry.hint),
                     _ => entry.hint.clone(),
+                };
+                let hint = match entry.goes_to {
+                    Some(to) => format!("{hint} Takes you to: {}.", to.label()),
+                    None => hint,
                 };
                 with_tip(row, hint).into_any_element()
             };

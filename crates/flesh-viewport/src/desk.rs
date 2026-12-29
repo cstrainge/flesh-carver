@@ -6,7 +6,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, EditLayer, MaskLabel, Unit};
-use flesh_kernel::{Finish, Floor, Pupil, Vec3, Within};
+use flesh_kernel::{Finish, Floor, Pupil, Vec3, Veins, Within};
 use flesh_mesh::Print;
 
 use crate::{
@@ -211,6 +211,9 @@ pub struct Desk<'a> {
     /// How many limbs are like the one that the others are to be made like, without itself.
     /// `None` if none is picked.
     pub to_match: Option<usize>,
+    /// Whether the others lose their own touches when they are made like it again. `None` if
+    /// there are no copies yet.
+    pub starts_over: Option<bool>,
     /// How many whole limbs are selected together, if not all of them are linked yet.
     pub can_link: usize,
     pub like: usize,
@@ -244,6 +247,10 @@ pub struct Desk<'a> {
     pub has_hair: bool,
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,
+    /// What veins are like, whether there are some, and the only limb that they grow on.
+    pub veins: Veins,
+    pub has_veins: bool,
+    pub veined: Option<&'a str>,
     pub masks: &'a [MaskLabel],
     /// What the thickness of the layers inside goes by.
     pub girth: f32,
@@ -629,6 +636,13 @@ pub enum Action {
     ClearMask(usize),
     RemoveMask(usize),
     MaskBrush(MaskBrush),
+    /// Grows veins in the place of those that are there, or others.
+    GrowVeins,
+    OtherVeins,
+    Veins(Veins),
+    ClearVeins,
+    /// Lets veins grow on the whole creature again.
+    VeinsAllOver,
     DrawRibs(bool),
     StretchSkin(bool),
     /// Lets the plate in hand ride over the joint under it, or fixes it to its bone.
@@ -658,6 +672,8 @@ pub enum Action {
     ItsPoints,
     /// Makes all limbs that are like the picked one the same.
     DuplicateToAll,
+    /// Whether limbs lose their own touches when they are made like the picked one again.
+    StartOver(bool),
     /// Links the limb in hand with those that are linked, or also all that are like it. With
     /// several limbs selected, it links those.
     Link {
