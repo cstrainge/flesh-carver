@@ -42,6 +42,8 @@ pub enum Tool {
     Cut,
     /// Melts limbs together that would only touch.
     Fuse,
+    /// Makes limbs like one that is done.
+    Duplicate,
 }
 
 /// The kinds of tools, each a tab on the bar.
@@ -122,7 +124,7 @@ const WEB_HINT: &str = if cfg!(target_os = "macos") {
 
 impl Tool {
     /// In the order of the bar.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Select,
         Self::Sculpt,
         Self::Pose,
@@ -141,12 +143,13 @@ impl Tool {
         Self::Mask,
         Self::Cut,
         Self::Fuse,
+        Self::Duplicate,
     ];
 
     /// The tab that has it.
     pub fn tab(self) -> Tab {
         match self {
-            Self::Select | Self::Cut | Self::Fuse => Tab::Select,
+            Self::Select | Self::Cut | Self::Fuse | Self::Duplicate => Tab::Select,
             Self::Grow | Self::Fan | Self::Web | Self::Muscle | Self::Plate | Self::Hair => {
                 Tab::Grow
             }
@@ -178,6 +181,7 @@ impl Tool {
             Self::Skin => 'D',
             Self::Mask => 'K',
             Self::Hair => 'A',
+            Self::Duplicate => 'E',
         }
     }
 
@@ -492,6 +496,19 @@ impl Tool {
                     dots: &[],
                 },
             },
+            Self::Duplicate => Card {
+                label: "Duplicate",
+                hint: "Click the limb that is done, then Shift-click the others. They get all that \
+                       you made on it, each at its own size.",
+                icon: Icon {
+                    lines: &[
+                        &[[3.0, 3.0], [6.0, 12.0], [4.0, 21.0]],
+                        &[[13.0, 7.0], [15.0, 13.0], [13.5, 19.0]],
+                        &[[19.0, 10.0], [20.5, 14.0], [19.5, 18.0]],
+                    ],
+                    dots: &[[6.0, 12.0], [15.0, 13.0], [20.5, 14.0]],
+                },
+            },
             Self::Fuse => Card {
                 label: "Fuse",
                 hint: "Click a mark where two parts touch, and their flesh melts together. \
@@ -538,7 +555,8 @@ impl Tool {
             | Self::Sculpt
             | Self::Mask
             | Self::Hair
-            | Self::Fuse => Markers::None,
+            | Self::Fuse
+            | Self::Duplicate => Markers::None,
         }
     }
 }

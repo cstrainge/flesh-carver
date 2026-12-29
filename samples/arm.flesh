@@ -257,11 +257,11 @@ creature arm {
       from_offset = (0.0071, 0, 0.0566)
       to          = pinky.points[0.2891]
       to_offset   = (-0.0039, 0.0001, 0.0141)
-      thickness   = 0.0035
-      shape       = [(0.55, 0.004)]
-      flat        = 0
+      thickness   = 0.0022
+      shape       = [(0.55, 0.00251)]
+      flat        = 0.3
       tone        = 0
-      soft        = 0.7
+      soft        = 1
       taut        = 1
       group       = tendons
     }
@@ -271,11 +271,11 @@ creature arm {
       from_offset = (0.0038, 0, 0.057)
       to          = ring.points[0.6065]
       to_offset   = (0, 0.0001, 0.0145)
-      thickness   = 0.0035
-      shape       = [(0.55, 0.004)]
-      flat        = 0
+      thickness   = 0.0026
+      shape       = [(0.55, 0.00296)]
+      flat        = 0.3
       tone        = 0
-      soft        = 0.7
+      soft        = 1
       taut        = 1
       group       = tendons
     }
@@ -285,11 +285,11 @@ creature arm {
       from_offset = (-0.0034, 0, 0.0568)
       to          = middle.points[0.6294]
       to_offset   = (0, 0.0001, 0.0149)
-      thickness   = 0.0035
-      shape       = [(0.55, 0.004)]
-      flat        = 0
+      thickness   = 0.0028
+      shape       = [(0.55, 0.00319)]
+      flat        = 0.3
       tone        = 0
-      soft        = 0.7
+      soft        = 1
       taut        = 1
       group       = tendons
     }
@@ -299,11 +299,11 @@ creature arm {
       from_offset = (-0.0138, 0, 0.0534)
       to          = index.points[0.6401]
       to_offset   = (0, 0.0001, 0.0146)
-      thickness   = 0.0035
-      shape       = [(0.55, 0.004)]
-      flat        = 0
+      thickness   = 0.0025
+      shape       = [(0.55, 0.00285)]
+      flat        = 0.3
       tone        = 0
-      soft        = 0.7
+      soft        = 1
       taut        = 1
       group       = tendons
     }

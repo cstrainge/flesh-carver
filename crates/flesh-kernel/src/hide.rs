@@ -87,6 +87,8 @@ pub struct Grain {
     pub speckle: f32,
     /// How dark the grooves are, from 0 to 1.
     pub dirt: f32,
+    /// How many pieces are not there, from 0 to 1, with bare skin in their place.
+    pub missing: f32,
 }
 
 impl Default for Grain {
@@ -108,6 +110,7 @@ impl Default for Grain {
             marks: 0.0,
             speckle: 0.0,
             dirt: 0.6,
+            missing: 0.0,
         }
     }
 }
@@ -167,6 +170,7 @@ impl Hide {
                 grain.marks,
                 grain.speckle,
                 grain.dirt,
+                grain.missing,
             ];
             numbers.iter().all(|x| x.is_finite() && *x >= 0.0)
                 && grain.color.is_finite()
@@ -219,6 +223,7 @@ impl Hide {
             marks: mix(own.marks, next.marks),
             speckle: mix(own.speckle, next.speckle),
             dirt: mix(own.dirt, next.dirt),
+            missing: mix(own.missing, next.missing),
             ..*own
         }
     }
@@ -279,6 +284,8 @@ struct Piece {
     beside: Vec<Beside>,
     /// Whether another limb hides it at rest. It shows when that swings away.
     is_spare: bool,
+    /// Whether it only keeps its place free, so that bare skin shows there.
+    is_missing: bool,
     /// Which of the painted hides it is from, counted from 1. 0 for those worn everywhere.
     coat: u32,
 }
@@ -779,7 +786,16 @@ impl Pelt {
                     .fold(0.0, f32::max)
             };
             match piece.coat.checked_sub(1) {
-                Some(coat) => paint(&self.masks[coat as usize]),
+                Some(coat) => {
+                    // Where patches meet, the one with more paint gets the place.
+                    let coat = coat as usize;
+                    let own = paint(&self.masks[coat]);
+                    let is_beaten = self.masks.iter().enumerate().any(|(i, other)| {
+                        let other = if i == coat { 0.0 } else { paint(other) };
+                        other > own || (other == own && i > coat)
+                    });
+                    if is_beaten { 0.0 } else { own }
+                }
                 // What is painted on goes on top.
                 None => {
                     let most = self.masks.iter().map(paint).fold(0.0, f32::max);
@@ -912,6 +928,13 @@ impl Pelt {
                         pieces.push(piece);
                     }
                 }
+            }
+        }
+        if pieces.iter().any(|piece| piece.is_missing) {
+            pieces.retain(|piece| !piece.is_missing);
+            near.cells.clear();
+            for (i, piece) in pieces.iter().enumerate() {
+                near.add(i, piece.at);
             }
         }
         let bound = spread(&pieces, |piece| bind(&body, piece.at));
@@ -1141,7 +1164,7 @@ fn spares<'a>(
         let rows = covering.rows();
         let hidden = spread(&rows, |piece| {
             let is_hidden = body.bare_skin(piece.at) < -0.1 * piece.look.half[0];
-            is_hidden.then(|| Piece {
+            (is_hidden && !piece.is_missing).then(|| Piece {
                 anchors: bind(&alone, piece.at),
                 is_spare: true,
                 ..piece.clone()
@@ -1449,6 +1472,7 @@ impl<'a> Covering<'a> {
             anchors: Vec::new(),
             beside: Vec::new(),
             is_spare: false,
+            is_missing: dice(seed, 5) < grain.missing,
             coat: 0,
         })
     }
