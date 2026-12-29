@@ -204,12 +204,13 @@ impl Rooms {
 
     /// How wide the stack of what the creature is made of is, without and with names.
     pub const STACK: [f32; 2] = [26.0, 108.0];
+    const TITLE: f32 = 22.0;
 
     /// It hangs on the bottom, so that it stays where it is whatever comes and goes above it.
     pub fn stack(&self) -> [f32; 4] {
         let [left, top, width, height] = self.free();
         // What the brush and the sign may take, whether they are there or not.
-        let above = 44.0 + 6.0 + 30.0 + 6.0 + Self::GAP;
+        let above = 44.0 + 6.0 + 30.0 + 6.0 + Self::GAP + Self::TITLE;
         let rows = flesh_viewport::Anatomy::ALL.len() as f32;
         let row = ((height - above - Self::GAP) / rows).clamp(10.0, 26.0);
         let has_names = self.opens_stack || width >= 560.0;
@@ -219,6 +220,12 @@ impl Rooms {
             Self::STACK[usize::from(has_names)],
             rows * row,
         ]
+    }
+
+    /// The title of the stack, right above it. The colors alone are too narrow for one.
+    pub fn stack_title(&self) -> Option<[f32; 4]> {
+        let [left, top, width, _] = self.stack();
+        (width > Self::STACK[0]).then_some([left, top - Self::TITLE, width, Self::TITLE])
     }
 
     /// Whether the creature can be reached here, and no panel is in the way.
@@ -232,6 +239,7 @@ impl Rooms {
             self.ball(),
             self.outline(),
             Some(self.stack()),
+            self.stack_title(),
             self.help(),
         ];
         is_in(self.free()) && !over.into_iter().flatten().any(is_in)

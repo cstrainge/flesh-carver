@@ -306,9 +306,14 @@ fn words(desk: &Desk<'_>) -> (String, String, &'static str) {
         Tool::Skin if desk.paints => ("Drag to paint this look on.", ""),
         Tool::Hair => match desk.hair_way {
             HairWay::Pull => (
-                "Drag out of the skin to pull a lock of hair from it. Click a lock to pick it, \
-                 then drag its dots to bend it.",
-                "Choose Paint on the right to grow whole patches.",
+                "Hold `Ctrl` and drag out of the skin to pull a lock of hair from it.",
+                "Without the key, click a lock to pick it, then drag its dots to bend it. Choose \
+                 Paint on the right to grow whole patches.",
+            ),
+            HairWay::Feathers => (
+                "Hold `Ctrl` and drag out of a limb to pull a row of feathers along it.",
+                "Without the key, drag the dots on the first and the last one. The others fan \
+                 out between them.",
             ),
             HairWay::Paint => ("Drag over the skin, and hair grows wherever you go.", ""),
             HairWay::Comb => ("Drag over hair to comb it.", ""),
@@ -460,7 +465,23 @@ pub fn ways(desk: &Desk<'_>) -> Vec<Way> {
             add(ALT, Drag, "wipe it off", "Drag to wipe it off again.");
         }
         Tool::Hair => {
-            has_wheel = desk.hair_way != HairWay::Pull;
+            has_wheel = !matches!(desk.hair_way, HairWay::Pull | HairWay::Feathers);
+            if desk.hair_way == HairWay::Pull {
+                add(
+                    COMMAND,
+                    Drag,
+                    "pull a new lock",
+                    "Drag out of the skin to pull a lock of hair from it.",
+                );
+            }
+            if desk.hair_way == HairWay::Feathers {
+                add(
+                    COMMAND,
+                    Drag,
+                    "pull a new row",
+                    "Drag out of a limb to pull a row of feathers along it.",
+                );
+            }
             if desk.hair_way != HairWay::Comb {
                 add(SHIFT, Drag, "comb", "Drag over hair to comb it.");
             }
