@@ -479,6 +479,13 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .keys([plain("g")])
         .on(desk.shows_ground),
         Command::new(
+            "Put the ground under the creature",
+            "Level, and right under it as it stands now",
+            Action::FloorToFeet,
+        )
+        .under(Menu::View, 2)
+        .words("floor plane feet reset level stand"),
+        Command::new(
             "Park the light",
             "It stays where it is while you turn the view, or follows you again",
             Action::ParkLight(desk.parked.is_none()),

@@ -5,6 +5,7 @@ use std::ops::Range;
 use bevy_mikktspace::{Geometry, TangentSpace, generate_tangents};
 use flesh_kernel::{
     Detail, Field, Mask, Mouth, PosedEye, Pupil, Scar, ScarRelief, TaperedCapsule, Vec3,
+    noise::{cellular, fbm, perlin},
 };
 use glam::Vec2;
 use rayon::prelude::*;
@@ -72,6 +73,8 @@ const HOLLOW: Vec3 = Vec3::new(0.006, 0.003, 0.003);
 const TOOTH: Vec3 = Vec3::new(0.55, 0.47, 0.32);
 const IRIS_EDGE: Vec3 = Vec3::new(0.333, 0.183, 0.229);
 const PUPIL: Vec3 = Vec3::splat(0.003);
+/// What blood does to a color where it gathers.
+const BLOOD: Vec3 = Vec3::new(1.0, 0.72, 0.74);
 
 /// How much of a texture the pixels around each island cover that take the color of its edge.
 /// Seen from afar, engines blend many pixels into one, and that must not mix in what is
@@ -83,6 +86,12 @@ const BAND: usize = 32;
 const SHADE: f32 = 0.16;
 /// How thick flesh has to be to let no light through, relative to the same.
 const OPAQUE: f32 = 0.2;
+/// How far apart pores are, relative to the same. It is 2 to 3 mm on a grown man.
+const PORES: f32 = 0.0028;
+/// How much of the skin is in a pore, see [`pore`].
+const PORED: f32 = 0.135;
+/// The breadth of oily and dry patches of skin, relative to the same.
+const PATCHES: f32 = 0.12;
 
 /// Paints all textures of a creature with these scars. Those of the skin and the plates
 /// have `side` pixels along each side, and small things have fewer. Every one of the `masks`
@@ -164,6 +173,7 @@ pub fn bake<'a, E>(
             add("bone", 1, &|look| [look.bone; 3])?;
             add("scar", 1, &|look| [look.scar; 3])?;
             add("thickness", 1, &|look| [look.thickness; 3])?;
+            add("subsurface", 1, &|look| [glow(look); 3])?;
             if field.hide().is_some() {
                 add("height", 1, &|look| [look.height; 3])?;
             }
@@ -569,6 +579,8 @@ fn empty(piece: &Patch) -> Look {
         }),
         normal: [128, 128, 255],
         surface: [255, 128, 0],
+        // Neither thin nor thick, since it runs into the edges where a texture is drawn small.
+        thickness: 128,
         ..Look::default()
     }
 }
@@ -636,16 +648,31 @@ impl Ground<'_> {
                 ..Look::default()
             },
             _ => {
-                // Yellow at the gums.
                 let along = (uv.y * 37.0).sin() * 0.04;
                 let own = self.field.ivory_at(spot.p) / Mouth::IVORY;
                 Look {
-                    color: shades(own * TOOTH * (0.6 + 0.4 * spot.light[0] + along)),
+                    color: shades(own * TOOTH * (0.95 + along)),
                     surface: [bits(spot.light[0]), bits(0.3), 0],
                     ..Look::default()
                 }
             }
         }
+    }
+
+    /// How dry the skin is, from 0 to 1, in patches that run into each other.
+    fn patches(&self, p: Vec3) -> f32 {
+        let q = p / (PATCHES * self.size);
+        fbm(q.to_array(), 6, 1, perlin)
+    }
+
+    /// How much of a pixel of this size is in pores. Those too small for it blur into one.
+    fn pores(&self, p: Vec3, pixel: f32) -> f32 {
+        let apart = PORES * self.size;
+        let clear = smoothstep(2.0, 4.0, apart / pixel);
+        if clear == 0.0 {
+            return PORED;
+        }
+        PORED + (pore((p / apart).to_array()) - PORED) * clear
     }
 
     fn skin(&self, piece: &Patch, spot: &Spot) -> Look {
@@ -690,14 +717,22 @@ impl Ground<'_> {
         let color = color.lerp(RAW, raw).lerp(gum, inside);
         let color = color.lerp(SCAR, healed).lerp(WOUND, cut) * (1.0 - 0.4 * cut);
         let wet = inside.max(raw).max(cut);
-        let rough = 0.55 - 0.08 * muscle - 0.1 * bone - 0.15 * healed;
+        // Taut skin shines, and dry folds do not.
+        let rough = 0.52 - 0.08 * muscle - 0.1 * bone + 0.14 * (1.0 - open);
+        // Scales and the like have neither pores nor blood.
+        let bare = worn.map_or(1.0, |worn| 1.0 - worn.cover);
+        let pores = 0.16 * bare * self.pores(p, spot.pixel);
+        let rough = rough + 0.36 * (self.patches(p) - 0.5) + pores;
+        // Scars have neither pores nor oil.
+        let rough = rough + (0.36 - rough) * healed;
         let limb = piece.shape.mesh.quads[spot.quad].map(|i| {
             let shares = &piece.shape.weights[i as usize];
             shares.first().map_or(0, |(joint, _)| *joint)
         });
         Look {
-            // Blood gathers where skin folds.
-            color: shades(color * (0.55 + 0.45 * open)),
+            // Blood gathers where skin folds. The shade there is for the light to make, and
+            // for `surface`.
+            color: shades(color.lerp(color * BLOOD, bare * (1.0 - open))),
             normal: turned(spot, normal),
             surface: [bits(open), bits(rough + (0.2 - rough) * wet), 0],
             limb: self.limbs[limb[0]],
@@ -724,7 +759,8 @@ impl Ground<'_> {
             limb if limb.is_limb => (limb.light_at(p), 0.65 - 0.5 * limb.shine),
             _ => (PLATE, 0.5),
         };
-        let color = bare.lerp(STAIN, 0.85 * stain) * (0.55 + 0.45 * open);
+        let color = bare.lerp(STAIN, 0.85 * stain);
+        let rough = rough + 0.2 * (self.patches(p) - 0.5);
         Look {
             color: shades(color),
             normal: turned(spot, normal),
@@ -819,6 +855,18 @@ fn hue(name: &str) -> [u8; 3] {
     color.map(bits)
 }
 
+/// How much of the light that falls on skin goes in and comes out again nearby. All flesh lets
+/// some in, thin flesh lets it through, and bone stops it.
+fn glow(look: &Look) -> u8 {
+    let [thick, bone] = [look.thickness, look.bone].map(|v| f32::from(v) / 255.0);
+    bits((1.0 - 0.6 * thick) * (1.0 - 0.4 * bone))
+}
+
+/// 1 in the middle of a pore and 0 between them. They are about 1 apart.
+fn pore(p: [f32; 3]) -> f32 {
+    1.0 - smoothstep(0.1, 0.5, cellular(p, 2).0)
+}
+
 fn smoothstep(from: f32, to: f32, v: f32) -> f32 {
     let t = ((v - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -838,4 +886,23 @@ fn shades(color: Vec3) -> [u8; 3] {
         }
     };
     color.to_array().map(|v| bits(curve(v.max(0.0))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blurred_pores_are_as_rough_as_sharp_ones() {
+        let spots = (0..40_000).map(|i| {
+            let i = i as f32;
+            pore([
+                0.618_034 * i % 91.0,
+                0.414_214 * i % 83.0,
+                0.324_718 * i % 97.0,
+            ])
+        });
+        let mean = spots.sum::<f32>() / 40_000.0;
+        assert!((mean - PORED).abs() < 0.01, "{mean}");
+    }
 }
