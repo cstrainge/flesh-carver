@@ -12,7 +12,7 @@ use crate::body::place;
 use crate::library::creatures;
 
 /// Properties that hold places, and are flipped on the other side.
-const PLACES: [&str; 2] = ["points", "outline"];
+const PLACES: [&str; 5] = ["points", "outline", "from_offsets", "to_offsets", "edge"];
 /// The same for properties that hold only one.
 const OFFSETS: [&str; 9] = [
     "at",

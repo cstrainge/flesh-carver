@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use glam::Vec3;
 
-use crate::Armature;
+use crate::{Armature, Root};
 
 /// How thick skin is at its free edge, against where it starts.
 const EDGE: f32 = 0.45;
@@ -20,25 +20,32 @@ const PLEATS: f32 = 2.0;
 /// Rounds of closing in on the nearest point of a panel.
 const ROUNDS: usize = 5;
 
-/// A place on a bone.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Hook {
-    /// The bone, by the joint it leads to.
-    pub home: Arc<str>,
-    /// How far along it, from 0 to 1.
-    pub along: f32,
-}
+/// How much thinner than that the edge of drawn skin gets when it is as thick as a limb.
+const TAPER: f32 = 1.0;
+/// The most that drawn skin melts into the body, relative to how thick it is.
+const FILLET: f32 = 4.0;
+/// The furthest that a free edge curves out or in between two places, relative to how far
+/// out it is.
+const CURVE: f32 = 0.35;
+/// The deepest that the edge of a frill is scooped out between two places.
+const SCOOP: f32 = 0.6;
 
-/// Thin skin between two limbs, or between a limb and the body.
+/// Thin skin between two limbs, between a limb and the body, or out in the open.
 ///
-/// Each side runs along the bones from one spot to another. The skin stretches when
-/// the sides part, and falls into pleats when they close.
+/// A side with two places right on the bones follows the limb from the first to the second.
+/// Any other side goes straight from each place to the next, such as along a line that was
+/// drawn on the skin. The skin stretches when the sides part, and falls into pleats when
+/// they close.
+///
+/// If both sides are on the same places of the same bones, the second is not held by
+/// anything: it is the free edge of a frill, which goes where the first side goes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Web {
     /// Unique among everything in a creature that has a name.
     pub name: Arc<str>,
-    /// Where each side starts and ends. The ends are at the free edge.
-    pub sides: [[Hook; 2]; 2],
+    /// Where each side goes, from its start. The ends are at the free edge, unless the
+    /// second side is that.
+    pub sides: [Vec<Root>; 2],
     /// Half of how thick it is where it starts, in meters.
     pub thickness: f32,
     /// How hollow its free edge is, from 0 to 1.
@@ -48,12 +55,43 @@ pub struct Web {
 impl Web {
     /// The thinnest and thickest that one gets, in meters.
     pub const THICKNESS: [f32; 2] = [0.0003, 0.2];
+    /// The most places that a side has.
+    pub const PLACES: usize = 16;
+
+    /// Whether its second side is a free edge.
+    pub fn is_free(&self) -> bool {
+        let [a, b] = &self.sides;
+        let is_same = |(a, b): (&Root, &Root)| a.home == b.home && a.along == b.along;
+        a.len() == b.len() && a.iter().zip(b).all(is_same)
+    }
+
+    /// Whether a side follows its limb by itself.
+    pub fn follows(side: &[Root]) -> bool {
+        side.len() == 2 && side.iter().all(|spot| spot.offset == Vec3::ZERO)
+    }
+
+    fn is_drawn(&self) -> bool {
+        !self.sides.iter().all(|side| Self::follows(side))
+    }
 
     pub(crate) fn problem(&self) -> Option<&'static str> {
         let [thin, thick] = Self::THICKNESS;
         let mut spots = self.sides.iter().flatten();
         if !spots.all(|spot| (0.0..=1.0).contains(&spot.along)) {
             Some("sides must be on their bones")
+        } else if self
+            .sides
+            .iter()
+            .any(|side| !(2..=Self::PLACES).contains(&side.len()))
+        {
+            Some("sides need 2 to 16 places")
+        } else if !self
+            .sides
+            .iter()
+            .flatten()
+            .all(|spot| spot.offset.is_finite())
+        {
+            Some("sides must be somewhere")
         } else if !(thin..=thick).contains(&self.thickness) {
             Some("thickness is out of range")
         } else if !(0.0..=1.0).contains(&self.hollow) {
@@ -68,15 +106,26 @@ impl Web {
     pub fn kept(&self, before: &Armature, after: &Armature) -> Option<Self> {
         let is_left = |home: &str| after.find(home).is_some();
         let mut web = self.clone();
-        for [from, to] in &mut web.sides {
+        for side in &mut web.sides {
+            if !Self::follows(side) {
+                side.retain(|spot| is_left(&spot.home));
+                if side.len() < 2 {
+                    return None;
+                }
+                continue;
+            }
+            let [from, to] = &mut side[..] else {
+                return None;
+            };
             if !is_left(&from.home) {
                 return None;
             }
             while !is_left(&to.home) {
                 let joint = before.find(&to.home)?;
-                *to = Hook {
+                *to = Root {
                     home: before.name(before.parent_of(joint)?).into(),
                     along: 1.0,
+                    offset: Vec3::ZERO,
                 };
             }
             if from == to {
@@ -88,6 +137,17 @@ impl Web {
 
     /// The panels it is made of, given where its sides run.
     pub(crate) fn panels(&self, [a, b]: [&[Stop]; 2], radius: f32) -> Vec<WebPanel> {
+        let edge = match self.is_drawn() {
+            true => EDGE / (1.0 + TAPER * self.thickness / radius),
+            false => EDGE,
+        };
+        let softness = match self.is_drawn() {
+            true => (radius * SOFTNESS).min(FILLET * self.thickness),
+            false => radius * SOFTNESS,
+        };
+        if self.is_free() {
+            return self.frill(a, b, edge, softness);
+        }
         let fractions = |side: &[Stop]| -> Vec<f32> {
             let steps = side.windows(2).map(|s| s[0].rest.distance(s[1].rest));
             let mut far = 0.0;
@@ -112,7 +172,7 @@ impl Web {
             cuts.sort_by(f32::total_cmp);
             cuts.into_iter().map(|cut| [cut; 2]).collect()
         };
-        let thick = |at: f32| self.thickness * (1.0 + (EDGE - 1.0) * at);
+        let thick = |at: f32| self.thickness * (1.0 + (edge - 1.0) * at);
         let count = cuts.len() - 1;
         let panels = cuts.windows(2).enumerate().map(|(i, cut)| {
             let [from, to] = [cut[0], cut[1]];
@@ -143,7 +203,43 @@ impl Web {
                 web: self.name.clone(),
                 panel: Panel::new(corners, thick, hollow, widths),
                 bones: [on[0][0], on[1][0], on[0][1], on[1][1]],
-                softness: radius * SOFTNESS,
+                softness,
+                is_frill: false,
+            }
+        });
+        panels.collect()
+    }
+
+    /// The pieces of skin that goes out from `a` to a free edge at `b`, side by side.
+    fn frill(&self, a: &[Stop], b: &[Stop], edge: f32, softness: f32) -> Vec<WebPanel> {
+        let panels = (1..a.len()).map(|i| {
+            let ends = [i - 1, i];
+            // A smooth edge through all of its places runs past the middle of this piece here.
+            let at = |k: isize| {
+                let last = b.len() as isize - 1;
+                let [near, next] = if k < 0 { [0, 1] } else { [last, last - 1] };
+                match b.get(k as usize) {
+                    Some(stop) if k >= 0 => stop.rest,
+                    _ => 2.0 * b[near as usize].rest - b[next as usize].rest,
+                }
+            };
+            let k = i as isize;
+            let middle = 0.5 * (at(k - 1) + at(k));
+            let smooth = (9.0 * (at(k - 1) + at(k)) - at(k - 2) - at(k + 1)) / 16.0;
+            let out = middle - 0.5 * (a[i - 1].rest + a[i].rest);
+            let curve = (smooth - middle).dot(out) / out.length_squared().max(1e-12);
+            let curve = curve.clamp(-CURVE, CURVE) * (1.0 - self.hollow);
+            let widths = [a, b].map(|side| side[i - 1].rest.distance(side[i].rest));
+            let [from, to] = ends;
+            let corners = [a[from], b[from], a[to], b[to]].map(|stop| stop.posed);
+            let thick = [self.thickness, self.thickness * edge];
+            let bones = ends.map(|end| a[end].bones[0]);
+            WebPanel {
+                web: self.name.clone(),
+                panel: Panel::new(corners, thick, self.hollow * SCOOP - curve, widths),
+                bones: [bones[0], bones[1], bones[0], bones[1]],
+                softness,
+                is_frill: true,
             }
         });
         panels.collect()
@@ -178,6 +274,9 @@ pub struct WebPanel {
     /// The first two are the bones on either side of it.
     pub bones: [usize; 4],
     pub softness: f32,
+    /// Whether its far end is out in the open. Then `v` runs from the body to there and `u`
+    /// along the body, and its neighbors are at either end of `u`.
+    pub is_frill: bool,
 }
 
 /// A stretch of thin skin between four corners.
@@ -189,7 +288,7 @@ pub struct Panel {
     pub corners: [Vec3; 4],
     /// Half of its thickness at `v` 0 and 1.
     pub thick: [f32; 2],
-    /// How far the end at `v` 1 curves in between the bones.
+    /// How far the end at `v` 1 curves in between the bones, or out if it is below 0.
     pub hang: f32,
     /// How high its pleats stand at `v` 0 and 1.
     pub pleat: [f32; 2],
@@ -215,8 +314,9 @@ impl Panel {
         let steep = steep[0].max(steep[1]).hypot(1.0);
         let center = (a0 + a1 + b0 + b1) * 0.25;
         let far = corners.iter().map(|c| c.distance(center));
+        let out = (-hang).max(0.0) * a0.distance(a1).max(b0.distance(b1));
         let radius =
-            far.fold(0.0, f32::max) + thick[0].max(thick[1]) * steep + pleat[0].max(pleat[1]);
+            out + far.fold(0.0, f32::max) + thick[0].max(thick[1]) * steep + pleat[0].max(pleat[1]);
         Self {
             corners,
             thick,

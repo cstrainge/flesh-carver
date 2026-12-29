@@ -452,6 +452,20 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             }));
         }
         Tool::Fan => fan(desk, &mut list),
+        Tool::Web => {
+            if desk.has_line {
+                list.push(hint(
+                    "Now drag the line. The mouse wheel makes the web thicker.",
+                ));
+            } else {
+                list.push(hint(format!(
+                    "Hold {} and draw a line. From one finger down and up the next, it fills in \
+                     between them.",
+                    command()
+                )));
+                list.push(hint("Click a web to tune it, or drag it to pull its edge."));
+            }
+        }
         Tool::Muscle => {
             let kinds = MuscleKind::ALL.map(|kind| {
                 Press::new(kind.label(), kind.hint(), Action::Muscles(kind))
@@ -812,7 +826,7 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                 "Click a finger to change that one alone, or the skin again for just that skin.",
             ));
         }
-        (Tool::Select, Tunes::Web) => {
+        (Tool::Select | Tool::Web, Tunes::Web) if !desk.dials.is_empty() => {
             list.push(hint(
                 "Drag the skin to pull its edge further out, or back in.",
             ));
@@ -889,7 +903,8 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                 list.push(rerun());
                 list.push(hint(
                     "Drag a dot at an end to move where it holds on, or one in the middle to steer \
-                     it around things. Drag its flesh for another bulge or a pinch.",
+                     it around things. Drag its flesh or an arrow to move all of it, and the \
+                     square beside a bulge to make that thicker.",
                 ));
             }
         }
