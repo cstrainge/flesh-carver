@@ -74,6 +74,15 @@ pub struct Root {
 }
 
 impl Root {
+    /// A place right on a bone.
+    pub fn on(home: impl Into<Arc<str>>, along: f32) -> Self {
+        Self {
+            home: home.into(),
+            along,
+            offset: Vec3::ZERO,
+        }
+    }
+
     /// The place on the bone under a point on the resting skin of `flesh`. `None` if
     /// there is no bone.
     pub fn at_rest(flesh: &Field, p: Vec3) -> Option<Self> {
@@ -90,6 +99,18 @@ impl Root {
     pub fn place(&self, flesh: &Field) -> Option<Vec3> {
         let home = flesh.part(&self.home)?;
         Some(Seat::on(&home.rest, self.along).outside(self.offset))
+    }
+
+    /// The bone's own frame there, at rest and where it is now.
+    pub fn seats(&self, flesh: &Field) -> Option<[Seat; 2]> {
+        let home = flesh.part(&self.home)?;
+        Some([&home.rest, &home.posed].map(|bone| Seat::on(bone, self.along)))
+    }
+
+    /// Where it is now.
+    pub fn posed(&self, flesh: &Field) -> Option<Vec3> {
+        let [_, posed] = self.seats(flesh)?;
+        Some(posed.outside(self.offset))
     }
 
     /// The same place, counted from another point along its bone, which is `length`

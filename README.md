@@ -73,7 +73,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   and whips, like a tail or a tentacle.
   The orange dot bends the limb forward and back, the teal one bends it to the side, and the
   purple one twists it about itself. Point at one and it says so, with a faint hint of where
-  the limb would go. A lock takes the place of a dot that cannot go anywhere.
+  the limb would go. A gray lock takes the place of a dot that cannot go anywhere.
+  Grab a dot or any place on its curve, and keep dragging the way it goes there: the joint
+  turns until its limit, even past the end of the curve, and dragging back undoes it. Joints
+  that are locked show a faint red lock, which stands out when you point at one or pick it.
   To give a joint a limit, turn it as far as it should go and press *Stop bending here*, or
   the same for leaning and twisting. Then turn it the other way and do that again. At a limit
   a lock shows up beside the dot, and the button lets the joint go further instead.
@@ -227,6 +230,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
   moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
   back, and the skin between the patches does the stretching. Leave gaps where it should bend.
+- **Web** pulls skin out of a line. Hold Ctrl (Cmd on a Mac) and draw a line on the skin, then
+  drag the line. Let go on another limb and the web hangs between the two, like a bat's wing.
+  Let go in the open for a fin or crest. A line that dips from one limb into the
+  next, such as from the thumb to the first finger, fills the gap between them. Scroll while
+  you pull for anything from bat skin to a meaty fold. Click a web later to tune it, or drag it
+  to pull its edge.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. It cuts a lock of
   hair right where you click, like scissors. What would go is
   crossed out before you click.
@@ -319,7 +328,7 @@ Everything has a button. These are quicker:
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `D`, `K`, `A` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask or Hair |
+| `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair or Web |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |

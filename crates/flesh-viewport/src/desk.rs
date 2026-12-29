@@ -250,8 +250,8 @@ pub struct Desk<'a> {
     pub limits: Option<Limits>,
     /// Around the places that its limb can glide to, in pixels of the window.
     pub glides: Vec<[f32; 2]>,
-    /// The joints that are locked, in pixels of the window.
-    pub locks: Vec<[f32; 2]>,
+    /// Joints that are locked, in pixels of the window, and whether the lock stands out.
+    pub locks: Vec<([f32; 2], bool)>,
     /// The joints that are pinned, and those that are forced past their limits, in pixels of
     /// the window.
     pub pins: Vec<[f32; 2]>,
@@ -296,6 +296,8 @@ pub struct Desk<'a> {
     pub frame: Option<[[f32; 2]; 2]>,
     /// Whether the plate tool draws ribs.
     pub draws_ribs: bool,
+    /// Whether a line waits for a web to be pulled out of it.
+    pub has_line: bool,
     /// Whether the skin over the plate in hand stretches or tears.
     pub skin_stretches: Option<bool>,
     /// The edge of the plate that is being drawn, in pixels of the window.
