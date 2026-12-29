@@ -610,6 +610,14 @@ impl Document {
         })
     }
 
+    /// Starts a drag of many things at once, or starts it over from before the first move.
+    /// Each edit of it goes into an [`also`](Self::also).
+    pub fn start_over(&mut self) {
+        let drag = self.start("several");
+        self.set_tree(drag.before.clone());
+        self.drag = Some(drag);
+    }
+
     /// Sets how thick the flesh is at a point. It adds to a [`drag`](Self::drag) of
     /// the same point, and like a drag has to be [released](Self::release).
     ///
