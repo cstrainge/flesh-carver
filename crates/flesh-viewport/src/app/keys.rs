@@ -27,6 +27,13 @@ impl App {
     pub fn key(&mut self, key: Key) {
         self.hear(|| Step::Key(key.clone()));
         self.follow_trail();
+        // A key that was clicked is for the hand, and makes no shortcuts of the others.
+        self.modifiers = self.pressed_keys;
+        self.press_key(key);
+        self.modifiers = self.pressed_keys.with(self.latched);
+    }
+
+    fn press_key(&mut self, key: Key) {
         if self.is_typing {
             return self.key_while_typing(&key);
         }
@@ -107,6 +114,14 @@ impl App {
         let is_busy = self.drag.is_some() || self.tuning.is_some();
         if commands::opens_search(&key, self.modifiers) && !is_busy {
             self.searches = true;
+            return self.redraw();
+        }
+        if key == Key::Escape && self.latched != Modifiers::default() && self.choices.is_none() {
+            return self.latch(Modifiers::default());
+        }
+        if key == Key::Escape && self.has_help_open && self.choices.is_none() && self.drag.is_none()
+        {
+            self.has_help_open = false;
             return self.redraw();
         }
         if self.choices.is_some() && key == Key::Escape {
@@ -240,15 +255,23 @@ impl App {
     }
 
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
-        if modifiers != self.modifiers {
+        if modifiers != self.pressed_keys {
             self.hear(|| Step::Held(modifiers));
-            self.modifiers = modifiers;
+            self.pressed_keys = modifiers;
+            self.modifiers = modifiers.with(self.latched);
             // The pointer tells what a drag would do now.
             self.redraw();
         }
         if !modifiers.control_key() && !modifiers.super_key() {
             self.let_light_go();
         }
+    }
+
+    /// Holds these keys without a finger on them.
+    pub(super) fn latch(&mut self, keys: Modifiers) {
+        self.latched = keys;
+        self.modifiers = self.pressed_keys.with(keys);
+        self.redraw();
     }
 
     /// The wheel, sideways and up.
@@ -298,7 +321,7 @@ impl App {
     pub fn pick_up(&mut self, picked: Picked) {
         if let Picked::Drawn(path, picture) = picked {
             for prefab in &mut self.prefabs {
-                if prefab.path.as_ref() == Some(&path) {
+                if prefab.drawn_from.as_ref() == Some(&path) {
                     prefab.picture = picture.clone();
                 }
             }
@@ -312,6 +335,9 @@ impl App {
             Picked::SaveAs(path) => self.save_as(path),
             Picked::Export { path, order } => self.export(path, order),
             Picked::Print { path, print } => self.print(path, print),
+            Picked::Project(path) => self.pick_project(&path),
+            Picked::Engine(path) => self.pick_engine(&path),
+            Picked::NewProject(path) => self.make_project(&path),
             Picked::Piece(path) => self.keep_piece(&path),
             Picked::Body(path) => self.keep_body(&path),
             Picked::Exported(told) => self.say(told),

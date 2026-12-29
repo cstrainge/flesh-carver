@@ -93,7 +93,7 @@ fn a_big_creature_is_no_different() {
 
 #[test]
 fn expressions_leave_nothing_behind() {
-    let mut studio = fixture("../../pieces/deer.flesh");
+    let mut studio = fixture("../flesh-creature/pieces/deer.flesh");
     let mut pair = Pair::new(&studio);
     let mut camera = pair.frame.camera;
     camera.yaw = std::f32::consts::FRAC_PI_2;
@@ -121,7 +121,7 @@ fn expressions_leave_nothing_behind() {
 
 #[test]
 fn clay_goes_along() {
-    let mut studio = fixture("../../pieces/claw.flesh");
+    let mut studio = fixture("../flesh-creature/pieces/claw.flesh");
     let mut pair = Pair::new(&studio);
     let camera = pair.frame.camera;
     let ray = |x: f32| camera.ray(x, 0.0);

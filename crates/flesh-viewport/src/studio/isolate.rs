@@ -104,6 +104,9 @@ impl Studio {
                 if plate.is_some() && self.is_in_hidden_group(name) {
                     return false;
                 }
+                if self.armature.heads().iter().any(|head| *head.name == *name) {
+                    return !self.is_in_hidden_group(name);
+                }
                 let joint = self.armature.find(plate.map_or(name, |plate| &plate.home));
                 joint.is_some_and(|joint| self.shows_bone(joint))
             })
@@ -317,7 +320,7 @@ mod tests {
 
     #[test]
     fn a_limb_alone_looks_as_it_does_on_the_body() {
-        let text = include_str!("../../../../samples/arm.flesh");
+        let text = include_str!("../../samples/arm.flesh");
         let mut studio = open("arm", text);
         let limbs = studio.handles.iter().enumerate();
         let limbs = limbs.filter_map(|(i, _)| studio.whole_limb(i));

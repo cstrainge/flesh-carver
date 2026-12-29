@@ -29,10 +29,16 @@ Pick **New creature** to get a torso to pull limbs out of, or start from a bare 
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
 `.flesh` file on the window.
 
-Pick a tool from the bar on the left, where tabs sort them by what they do, then drag on the creature. The same tools work on every
-creature, and any part of it will do: you do not have to hit a joint. What
+Pick a tool from the bar on the left, where tabs sort them by what they do, then drag on the creature.
+A tab also hands you the tool you last took from it. The same tools work on every creature, and any part of it will do: you do not have to hit a joint. What
 you can set about the tool and about the part that is selected is in the panel on the right,
 and only that. *Hide settings* at the top folds it away, and *Settings* brings it back.
+
+The bottom of the window says what the tool does and what each key changes. Hold a key and it
+lights up, with what a drag would do now. Click a key there and it stays held until you click it
+again. The button with the three dots, or `F1`, opens a card with steps and tricks for the tool.
+The cards are the files in [crates/flesh-viewport/help](crates/flesh-viewport/help). *Show hints* in the *View* menu turns
+the text off.
 
 - **Select** picks up anything: a plate, rib, muscle, joint, eye, mouth, or the skin of a fin.
   A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone. The
@@ -160,11 +166,14 @@ and only that. *Hide settings* at the top folds it away, and *Settings* brings i
   from the end of a limb to add to it. Press `Space` on the way to leave a joint there and
   keep pulling. Without the key, a drag moves the joint it starts on. Pick *Drawn* and the
   limb grows along the line you draw: a curled horn, a tentacle, a vine. Zigzag across a leg
-  and it winds around it. Scroll on the way for a thicker or thinner one.
+  and it winds around it. Scroll on the way for a thicker or thinner one. *Strands* twists
+  several into a rope, *Coil* winds it like a spring, and *Tip* is how pointed it ends.
+  Long ones wind more loosely.
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Hold `Ctrl` (`Cmd` on a
   Mac) for that, and for a new eye or mouth. Without it, a drag only changes what is there.
   Pieces are ordinary
-  `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
+  `.flesh` files in the folder `pieces`, and the program has a copy of them inside for when
+  that folder is missing. To add your own, select a limb and click *Keep as
   piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, sculpting
   and scars too, and every creature can use it. Only paint on masks stays behind.
   Pull a claw out of one toe, select it and click *Copy to the rest*, and every toe gets one.
@@ -370,6 +379,7 @@ and only that. *Hide settings* at the top folds it away, and *Settings* brings i
   Shift-click the others, or press *Do all others like it*. They get its claws, plates, muscles and
   sculpting, each at its own size, and keep their own length, thickness and pose. With the mirror
   on, the limbs across get it too. One undo takes all of it back. Then change each one as you like.
+  A claw goes onto the claw of the finger that you click, and never turns the finger hard.
   Do it again later and they get what is new on the first one, while your changes to each limb
   stay. For that there are two edit layers: *Copied limbs* has what came across, and *Own touches*
   above it has what you did to those limbs since. Hide either one to see what it does. Turn on
@@ -631,8 +641,7 @@ SIGN_AS="Developer ID Application: YOUR NAME (TEAMID)" NOTARY_PROFILE=notary ./m
 Neither the certificate nor the password belongs in this repository. For another program, change
 the names at the top of the script.
 
-The [commands for a build](#use-it-in-a-build) work from inside the app as well. Use an alias, not
-a link, or it does not find its ready-made pieces:
+The [commands for a build](#use-it-in-a-build) work from inside the app as well:
 
 ```sh
 alias flesh-carver='"/Applications/Flesh Carver.app/Contents/MacOS/flesh-carver"'
@@ -640,7 +649,7 @@ alias flesh-carver='"/Applications/Flesh Carver.app/Contents/MacOS/flesh-carver"
 
 ## Take it to Blender or a game engine
 
-**Export** writes the creature at rest as an `.fbx`: quads that loop around every limb, the
+**File > Export whole creature** writes the creature at rest as an `.fbx`: quads that loop around every limb, the
 skeleton with its weights, and two lighter versions for when it is far away. All versions
 share their loops. Faces, hands and other fine shape get smaller quads than the rest, up to a
 hundred thousand or so on a whole person, which takes a few minutes. The lighter ones are hidden when you open the file in Blender. An `.obj`
@@ -698,29 +707,45 @@ How it works is in [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ### Into Unreal
 
-**Export**, then **For Unreal** (`export --unreal` without the window), writes an `.fbx` that is
-made to be dropped into the Content Browser with nothing to set:
+Pick **File > Send to Unreal**. The first time it asks for your project's `.uproject` file, and
+after that it's one click. **Send to another Unreal project** changes which one it is. **Send to new Unreal project** asks for
+a name, makes a project with a floor and a sky, and opens it with the creature inside. It uses the
+newest Unreal on your computer, and asks once where that is if it can't find any. Without the window:
+
+```sh
+flesh-carver export imp.flesh --send-to path/to/MyGame
+```
+
+The creature shows up in the open level, on the ground where the camera looks, with its materials on
+and its first move playing. Nothing to click and nothing to set. It has worked in Unreal 5.9 on
+Windows.
+
+- The first time, this adds a small plugin to the project. Restart Unreal once after that, and again
+  when it says that the plugin has changed.
+- Everything is in `Content/FleshCarver/imp`. The level is not saved for you, except once in
+  a project that Flesh Carver made.
+- **Send it again** and the creature changes where it stands, with new and changed moves. A move
+  that you deleted or renamed leaves its old clip behind.
+- Notifies and curves that you add to a clip in Unreal stay. Edits to its bones or to the creature's
+  own shapes are replaced the next time you send it.
+- Give the materials another parent if you like, and that stays too.
+
+To import by hand instead, there is **File > Export for Unreal** (`export --unreal`). It writes an
+`.fbx` that you drop into the Content Browser with nothing to set. Color and normals are hooked up,
+but an `.fbx` can't tell Unreal about roughness and light through the skin: put `skin_orm` and
+`skin_subsurface` into the material yourself, or send the creature.
+
+Either way:
 
 - The creature is a single mesh with a material for its flesh, its bone, its eyes and its teeth,
   and with all its levels of detail.
 - It stands on the floor, on a bone called `root` that you can move it by.
-- z is up in the file already, so nothing gets turned on the way in.
-- Normal maps have green pointing down, as Unreal wants it.
-- Materials, textures and moves start with the creature's name. Two creatures in one folder do
-  not take each other's.
+- Materials, textures and moves start with the creature's name.
 - The clip that bends every joint is left out, and only your own moves come along.
 - If the flesh jiggles, soft parts get bones of their own, with names that end in `_jiggle`.
   Your moves shift them as the flesh wobbles on the timeline. All other exports have them too.
 
-Color and normals are hooked up in the file. Roughness and light through the skin are not,
-because an `.fbx` has no place for them that Unreal reads: put `skin_orm` and `skin_subsurface`
-into the material yourself for now. We have checked all this in Blender, but not in Unreal yet.
-
-`flesh-carver export imp.flesh --send-to path/to/MyGame` skips all of that. It adds a small plugin
-to the project the first time (restart Unreal once), which then brings in every creature that you
-send: into `Content/FleshCarver/imp`, with its materials set up, and into the open level in front of
-the camera. Send it again and it changes where it stands. **We have not tried this in Unreal yet.**
-[`tests/unreal`](tests/unreal/check_import.py) has a creature and a script that will.
+[`tests/unreal`](tests/unreal/check_import.py) has a creature and a script that check an import.
 
 An export of the whole creature goes into Unreal as well, but then turn on Flip Green Channel for
 the normals.
@@ -764,9 +789,9 @@ flesh-carver check creatures                                 # can all of it be 
 - `export` never changes a creature. `--texture-size 8k` is for a hero, `512` is quicker for a trial build,
   `--layers` splits bones and flesh, `--unreal` is for Unreal, and `--format obj --lod 2` gives the lightest quads.
 - All variants of a creature have the same bones, turned the same way at rest, and shapes with
-  the same names. Only where the bones are differs, so one set of animations fits all of them.
-  Keep the lengths of each variant when you put a clip on it. In Unreal that is **Skeleton**
-  under Translation Retargeting. We have not run this in an engine yet.
+  the same names. Only where the bones are differs. That is made for sharing one set of
+  animations between all of them, with each variant keeping its own lengths. The setting for
+  that in Unreal should be **Skeleton** under Translation Retargeting.
 - `set` saves the result as another creature. It only replaces a file with `--force`, and only
   changes the creature itself with `--in-place`. An export is always at rest, whatever the pose.
 - What `export` already put in an `--out-dir` is skipped as long as nothing about it has
@@ -810,7 +835,7 @@ Blender only. A resin print is as long as you ask for, whatever the real size is
 
 ### Bones and flesh apart
 
-**Export**, then **Bones and flesh apart** (`export --layers` without the window), writes two files on
+**File > Export bones and flesh apart** (`export --layers` without the window), writes two files on
 the same skeleton, for flesh that an engine draws in its own way, like mist or slime:
 
 - `creature_bones.fbx` has everything hard: solid limbs, plates, rods, eyeballs and teeth. They
@@ -835,16 +860,16 @@ swinging loosely, is lost.
 A hard secondary limb, such as a spine on a leg, is joined to the hard limb it grows from, so
 that a game does not draw hundreds of pieces. Give it an `export` layer to keep it separate.
 
-To fill the shell in Unreal, import both onto one skeleton with **Import Morph Targets** on,
+The shell is made for a volume shader, which is yours to write. A recipe for Unreal, as a starting
+point and not a finished material: import both onto one skeleton with **Import Morph Targets** on,
 and give the flesh a translucent material that marches from the surface into the shell. The
 bones are opaque, so stop at the scene depth. Take the noise from **Pre-Skinned Local
 Position**, moved along the view ray, and it sticks to the body when that moves. Unreal's own
-Heterogeneous Volumes play back frames and do not follow a skeleton. We have not run this in
-Unreal yet.
+Heterogeneous Volumes play back frames and do not follow a skeleton.
 
 ## Print it in resin
 
-Export > For resin printing... saves one closed solid as an `.stl`, in the pose the creature is
+**File > Export for resin printing** saves one closed solid as an `.stl`, in the pose the creature is
 in. Eyes, teeth, plates, sculpted detail and scars are all part of its real surface.
 
 - Pick how long its longest side should be, solid or hollow, and how thick the walls are.

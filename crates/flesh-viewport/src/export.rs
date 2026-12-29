@@ -60,6 +60,8 @@ pub struct Settings {
     pub in_layers: bool,
     /// Makes an `.fbx` that can be dropped into Unreal with nothing to set.
     pub for_unreal: bool,
+    /// Our plugin in Unreal looks after the textures, so the `.fbx` doesn't name them.
+    pub is_sent: bool,
     /// Which level of detail an `.obj` has, from 0, the finest, to 2. An `.fbx` has them all.
     pub version: usize,
     /// How many times larger the real creature is, and the unit of the file.
@@ -73,6 +75,7 @@ impl Default for Settings {
         Self {
             in_layers: false,
             for_unreal: false,
+            is_sent: false,
             version: 0,
             size: Size::default(),
             side: NORMAL,
@@ -86,6 +89,8 @@ pub struct Exported {
     /// What to tell the artist.
     pub told: String,
     pub files: Vec<PathBuf>,
+    /// What its moves are called.
+    pub moves: Vec<String>,
     pub skeleton: Skeleton,
 }
 
@@ -330,7 +335,8 @@ fn write(
             whole(path, |to| {
                 if settings.for_unreal {
                     let model = model.for_unreal(floor.map(|floor| floor.height));
-                    return write_unreal_fbx(&model, Some(&folder), to);
+                    let folder = (!settings.is_sent).then_some(&*folder);
+                    return write_unreal_fbx(&model, folder, to);
                 }
                 write_fbx(&model.joined(), Some(&folder), to)
             })?;
@@ -344,6 +350,7 @@ fn write(
     Ok(Exported {
         told,
         files,
+        moves: model.clips.iter().map(|clip| clip.name.clone()).collect(),
         skeleton: Skeleton::of(model),
     })
 }

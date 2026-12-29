@@ -11,10 +11,10 @@ use crate::{Studio, recovery::Work};
 use flesh_creature::{Clay, Document, Draft};
 
 /// The sample arm.
-const ARM: &str = include_str!("../../../samples/arm.flesh");
+const ARM: &str = include_str!("../samples/arm.flesh");
 /// What it does, as lines for its `carving` block. They have a file of their own because the
 /// arm is made anew now and then.
-const ARM_MOVES: &str = include_str!("../../../samples/arm_moves.txt");
+const ARM_MOVES: &str = include_str!("../samples/arm_moves.txt");
 
 /// A creature that is ready to work on.
 pub struct Creature {
@@ -103,12 +103,13 @@ impl Creature {
     pub fn restore(work: Work) -> Result<Self, Box<dyn Error>> {
         let studio = Studio::restore(&work.path, work.draft)?;
         let mut studio = studio.ok_or("it has nothing to draw")?;
+        let notices = studio.document().map_or(Ok(Vec::new()), check)?;
         studio.hurry();
         Ok(Self {
             studio,
             path: Some(work.path),
             is_new: work.is_new,
-            notices: Vec::new(),
+            notices,
             is_sample: false,
         })
     }
@@ -178,9 +179,13 @@ fn free_place(name: &str) -> PathBuf {
 
 /// The folder where new creatures go.
 pub fn shelf() -> PathBuf {
+    documents().join("FleshCarver")
+}
+
+pub fn documents() -> PathBuf {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     let home = home.map(PathBuf::from).unwrap_or_default();
-    home.join("Documents").join("FleshCarver")
+    home.join("Documents")
 }
 
 /// The creatures on the shelf, with the one worked on last in front.

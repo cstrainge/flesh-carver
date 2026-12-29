@@ -10,7 +10,7 @@ use flesh_mesh::{Clip, JIGGLE, Model, Surface, write_fbx, write_unreal_fbx};
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
-    let file = include_str!("../../../pieces/deer.flesh");
+    let file = include_str!("../../flesh-creature/pieces/deer.flesh");
     let list = |name: &str| {
         let from = file.find(&format!("{name} = [")).unwrap();
         file[from..].split_once('[').unwrap().1
@@ -190,7 +190,7 @@ fn it_looks_cocks_its_head_and_blinks_once_as_a_clip() {
     let has = |text: &str| file.windows(text.len()).any(|part| part == text.as_bytes());
     for name in [
         "root",
-        "creature_look",
+        "_look",
         "creature_flesh",
         "creature_skin_normal.png",
         "creature_eye_color.png",

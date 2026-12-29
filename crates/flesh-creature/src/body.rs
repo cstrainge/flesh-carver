@@ -872,7 +872,13 @@ fn head(
                 Some(_) => return Err(fail("needs the name of a piece for its `shape`")),
             };
             let map = pieces::skin(piece);
-            let map = map.ok_or_else(|| fail(&format!("needs the piece `{piece}`")))?;
+            let map = map.ok_or_else(|| {
+                let message = format!(
+                    "`{name}` is not shown, because the ready-made piece `{piece}` is missing. It \
+                     is still in the creature's file and comes back with `{piece}.flesh`"
+                );
+                part.source.notice(message)
+            })?;
             match properties.get("pulls") {
                 None => map,
                 Some(pulls) => {
@@ -908,6 +914,7 @@ fn head(
         ("teeth_lean", |m, x| m.lean = x),
         ("teeth_uneven", |m, x| m.uneven = x),
         ("teeth_count", |m, x| m.teeth = x.round() as usize),
+        ("teeth_shaped", |m, x| m.shaped = x.round() as usize),
         ("teeth_length", |m, x| m.long = x),
         ("teeth_fangs", |m, x| m.fangs = x),
         ("mouth_tongue", |m, x| m.tongue = x),

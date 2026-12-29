@@ -103,6 +103,17 @@ pub struct Modifiers {
 }
 
 impl Modifiers {
+    /// These and the others.
+    #[must_use]
+    pub fn with(self, other: Self) -> Self {
+        Self {
+            shift: self.shift || other.shift,
+            control: self.control || other.control,
+            alt: self.alt || other.alt,
+            logo: self.logo || other.logo,
+        }
+    }
+
     pub fn shift_key(self) -> bool {
         self.shift
     }
@@ -132,6 +143,7 @@ pub enum Key<Text = String> {
     Backspace,
     PageUp,
     PageDown,
+    F1,
 }
 
 impl Key {
@@ -145,6 +157,7 @@ impl Key {
             Self::Backspace => Key::Backspace,
             Self::PageUp => Key::PageUp,
             Self::PageDown => Key::PageDown,
+            Self::F1 => Key::F1,
         }
     }
 }

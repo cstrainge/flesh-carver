@@ -789,7 +789,7 @@ impl Studio {
         self.surveys.is_clay_ready = false;
         if self.sculpting.is_none() && !self.wear_in_one() {
             let is_creased = self.clay.is_creased_like(&self.flesh, &self.strokes);
-            if !self.clay.holds(&self.strokes) || !is_creased {
+            if !self.clay.holds_all_of(&self.flesh, &self.strokes) || !is_creased {
                 let rest = self.resting_shape();
                 let behind = self.clay.is_behind(&rest, &self.strokes);
                 // Creases take long enough to hold up a slider.
@@ -838,7 +838,7 @@ impl Studio {
                 None => strokes.push(stroke.clone()),
             }
         }
-        if self.clay.holds(&strokes) {
+        if self.clay.holds_all_of(&self.flesh, &strokes) {
             return true;
         }
         let rest = self.resting_shape();
@@ -964,7 +964,8 @@ impl Studio {
     /// Whether a change to an old stroke is on its way and does not show yet.
     pub fn is_catching_up(&self) -> bool {
         let is_current = || {
-            self.clay.holds(&self.strokes) && self.clay.is_creased_like(&self.flesh, &self.strokes)
+            self.clay.holds_all_of(&self.flesh, &self.strokes)
+                && self.clay.is_creased_like(&self.flesh, &self.strokes)
         };
         self.remake.is_some() && !is_current()
     }

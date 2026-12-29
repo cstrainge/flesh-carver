@@ -10,7 +10,16 @@ version = "0.0.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/cstrainge/flesh-carver"
-publish = false
+
+# crates.io only takes packages that say which version of each other they need. So a new version
+# goes in here and in `workspace.package`. How to publish: docs/publishing.md.
+[workspace.dependencies]
+flesh-cli = { version = "0.0.0", path = "crates/flesh-cli" }
+flesh-creature = { version = "0.0.0", path = "crates/flesh-creature" }
+flesh-kernel = { version = "0.0.0", path = "crates/flesh-kernel" }
+flesh-mesh = { version = "0.0.0", path = "crates/flesh-mesh" }
+flesh-syntax = { version = "0.0.0", path = "crates/flesh-syntax" }
+flesh-viewport = { version = "0.0.0", path = "crates/flesh-viewport" }
 
 # Making a mesh takes minutes without this.
 [profile.dev.package.flesh-mesh]

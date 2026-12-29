@@ -48,6 +48,8 @@ pub(crate) struct Cap {
 pub(crate) struct Wrinkles {
     joints: Vec<Joint>,
     caps: Vec<Cap>,
+    /// How far along the limb each cap is from each joint, joint by joint.
+    middles: Vec<f32>,
     gap: f32,
     /// What the grid can hold.
     round: f32,
@@ -103,9 +105,14 @@ pub(crate) fn caps(rest: &Field) -> Vec<Cap> {
 impl Wrinkles {
     /// All the folds of a body, for a brush of this width.
     pub fn new(rest: &Field, width: f32, voxel: f32) -> Self {
+        let (joints, caps) = (joints(rest), caps(rest));
+        let middles = joints
+            .iter()
+            .flat_map(|joint| caps.iter().map(|cap| joint.along(cap.at)));
         Self {
-            joints: joints(rest),
-            caps: caps(rest),
+            middles: middles.collect(),
+            joints,
+            caps,
             gap: GAP * width,
             round: voxel / (GAP * width),
         }
@@ -128,33 +135,38 @@ impl Wrinkles {
     }
 
     /// How far a place on the skin stands out, once it is all folded. Below 0 in a crease.
-    /// `near` are the joints to go by.
-    pub fn height(&self, q: Vec3, near: &[usize]) -> f32 {
+    /// `near` are the joints to go by, and `parted` is room to work in.
+    pub fn height(&self, q: Vec3, near: &[usize], parted: &mut Vec<f32>) -> f32 {
+        let shown = self.part(q, parted);
+        if shown <= 0.0 {
+            return 0.0;
+        }
         // Both sides of a body fold alike.
         let even = Vec3::new(q.x.hypot(0.3 * self.gap), q.y, q.z) / self.gap;
-        let joints = near.iter().map(|i| &self.joints[*i]);
-        let far = |joint: &Joint| q.distance(joint.at) / joint.radius;
-        let least = joints.clone().map(far).fold(f32::INFINITY, f32::min);
+        let far = |i: usize| q.distance(self.joints[i].at) / self.joints[i].radius;
+        let least = near.iter().map(|i| far(*i)).fold(f32::INFINITY, f32::min);
         let mut sum = 0.0;
         let mut total = 0.0;
-        for joint in joints {
-            let away = far(joint);
+        for &i in near {
+            let away = far(i);
             // Next to the closest one, or all would be 0 far from any of them.
             let share = ((least * least - away * away) / 2.25).exp();
             total += share;
             let near = ((2.6 - away) / 1.6).clamp(0.0, 1.0);
             let depth = FAR + (1.0 - FAR) * near * near * (3.0 - 2.0 * near);
-            sum += share * depth * self.creases(joint, q, even);
+            sum += share * depth * self.creases(i, q, even, parted);
         }
-        -DEPTH * self.gap * sum / total.max(1e-30)
+        -DEPTH * self.gap * shown * sum / total.max(1e-30)
     }
 
     /// From 0 on top of a fold to 1 down in a crease.
-    fn creases(&self, joint: &Joint, q: Vec3, even: Vec3) -> f32 {
-        let (mut along, shown) = self.around_caps(joint, q);
-        if shown <= 0.0 {
-            return 0.0;
+    fn creases(&self, joint: usize, q: Vec3, even: Vec3, parted: &[f32]) -> f32 {
+        let mut along = self.joints[joint].along(q);
+        let middles = &self.middles[joint * self.caps.len()..];
+        for (middle, stays) in middles.iter().zip(parted) {
+            along = middle + (along - middle) * stays;
         }
+        along /= self.gap;
         // Skin does not fold along a ruler.
         along += 0.22 * wave(even * 0.55) + 0.12 * wave(even * 1.3 + 5.0);
         let line = along.round();
@@ -162,25 +174,24 @@ impl Wrinkles {
         // Some are deep and some shallow, and none of them goes all the way around.
         let depth = 0.75 + 0.25 * (line * 2.4).sin();
         let fades = (0.75 + 0.6 * wave(even * 0.4 + line * 3.7)).clamp(0.15, 1.0);
-        shown * depth * fades * (1.0 - 2.0 * away).max(0.0).powi(3)
+        depth * fades * (1.0 - 2.0 * away).max(0.0).powi(3)
     }
 
-    /// How far along the limb a place is from a joint, in gaps, and how much of the folds
-    /// shows there. Around a cap the lines part, like water around a stone.
-    fn around_caps(&self, joint: &Joint, q: Vec3) -> (f32, f32) {
-        let mut along = joint.along(q);
+    /// Around a cap the lines part, like water around a stone. Writes down how much of the way
+    /// from each cap is left at a place, and returns how much of the folds shows there.
+    fn part(&self, q: Vec3, parted: &mut Vec<f32>) -> f32 {
         let mut shown = 1.0;
-        for cap in &self.caps {
+        parted.clear();
+        parted.extend(self.caps.iter().map(|cap| {
             let from = q - cap.at;
             let up = from.dot(cap.out);
             // Not on the far side of the limb.
             let facing = ease(up / cap.radius + 1.0);
             let away = (from - cap.out * up).length() / cap.radius;
-            let middle = joint.along(cap.at);
-            along = middle + (along - middle) * (1.0 - facing / away.max(1.0).powi(2));
             shown *= 1.0 - facing * (1.0 - ease((away - 0.85) / 0.5));
-        }
-        (along / self.gap, shown)
+            1.0 - facing / away.max(1.0).powi(2)
+        }));
+        shown
     }
 }
 
@@ -235,7 +246,7 @@ mod tests {
     }
 
     fn height(folds: &Wrinkles, q: Vec3) -> f32 {
-        folds.height(q, &folds.near(q, 0.0))
+        folds.height(q, &folds.near(q, 0.0), &mut Vec::new())
     }
 
     /// The deepest crease between two heights, down the front.

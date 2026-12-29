@@ -76,7 +76,7 @@ pub use bends::{Bend, Moves};
 pub use cage::{Density, Mesh, MeshError, mesh};
 pub use clips::{Clip, JIGGLE, Track};
 pub use expressions::Face;
-pub use fbx::{unreal_file, write_fbx, write_unreal_fbx};
+pub use fbx::{plain, unreal_file, write_fbx, write_unreal_fbx};
 pub use model::{Joint, Kind, Model, Piece, Role, Shape, Size, Twist};
 pub use obj::write_obj;
 pub use solid::{Print, Solid};

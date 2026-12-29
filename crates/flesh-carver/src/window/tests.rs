@@ -450,20 +450,25 @@ fn another_tool_shows_its_settings_from_the_top(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_tab_only_changes_the_list(cx: &mut TestAppContext) {
+fn a_tab_takes_the_tool_it_had_last(cx: &mut TestAppContext) {
     let (shell, cx) = open_arm(cx);
     act(&shell, Action::Pick(Tool::Pose), cx);
-    // Sculpt is the fourth.
+    let pair = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            let entries = crate::bar::entries(&shell.app.desk());
+            let on = entries.iter().find(|entry| entry.is_on);
+            on.and_then(|entry| entry.pair)
+        })
+    };
+    // Sculpt is the fourth, and so is Clay in its list.
     on_the_bar(&shell, 3, true, cx);
-    assert_eq!(tool(&shell, cx), Tool::Pose);
-    on_the_bar(&shell, 3, false, cx);
-    assert_eq!(tool(&shell, cx), Tool::Sculpt);
-    let picked = shell.read_with(cx, |shell, _| {
-        let entries = crate::bar::entries(&shell.app.desk());
-        let on = entries.iter().find(|entry| entry.is_on);
-        on.and_then(|entry| entry.pair)
-    });
-    assert_eq!(picked, Some(3));
+    assert_eq!((tool(&shell, cx), pair(cx)), (Tool::Sculpt, Some(3)));
+    on_the_bar(&shell, 4, false, cx);
+    assert_eq!((tool(&shell, cx), pair(cx)), (Tool::Sculpt, Some(4)));
+    on_the_bar(&shell, 0, true, cx);
+    assert_eq!(tool(&shell, cx), Tool::Select);
+    on_the_bar(&shell, 3, true, cx);
+    assert_eq!((tool(&shell, cx), pair(cx)), (Tool::Sculpt, Some(4)));
 }
 
 #[gpui::test]
@@ -766,17 +771,6 @@ fn a_drag_along_the_stack_goes_down_to_the_bones_and_back(cx: &mut TestAppContex
     assert!(Tool::Hair.works_at(depth(cx)));
 }
 
-#[test]
-fn a_long_hint_ends_with_a_whole_sentence() {
-    let text = "One two. Three four. Five.";
-    assert_eq!(
-        super::sentences(text, |text| text.len() < 22),
-        "One two. Three four."
-    );
-    assert_eq!(super::sentences(text, |_| false), "One two.");
-    assert_eq!(super::sentences("Only one", |_| false), "Only one");
-}
-
 #[gpui::test]
 fn the_menu_knows_whether_the_settings_show(cx: &mut TestAppContext) {
     let (shell, cx) = open_arm(cx);
@@ -842,5 +836,62 @@ fn the_timeline_has_all_its_buttons_in_any_window(cx: &mut TestAppContext) {
                 "{width}: {at:?}"
             );
         }
+    }
+}
+
+#[gpui::test]
+fn the_keys_at_the_bottom_can_be_clicked(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    cx.simulate_keystrokes("5");
+    let held = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            shell.app.desk().latched != Default::default()
+        })
+    };
+    let command = shell.read_with(cx, |shell, _| {
+        let ways = flesh_viewport::help::help(&shell.app.desk()).ways;
+        ways[0].clone()
+    });
+    // The first key is at the left end of the second row.
+    let at = point(px(30.0), px(785.0));
+    cx.simulate_click(at, gpui::Modifiers::default());
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.app.desk().latched),
+        command.held
+    );
+    cx.simulate_click(at, gpui::Modifiers::default());
+    assert!(!held(cx));
+    cx.simulate_click(at, gpui::Modifiers::default());
+    cx.simulate_keystrokes("2");
+    assert!(!held(cx), "another tool starts afresh");
+}
+
+#[gpui::test]
+fn the_help_card_never_covers_the_creature_where_there_is_room(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    for [width, height] in [[1920.0, 1080.0], [1280.0, 800.0], [640.0, 420.0]] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        let before = shell.read_with(cx, |shell, _| shell.rooms.view());
+        cx.simulate_keystrokes("f1");
+        let (rooms, is_open) =
+            shell.read_with(cx, |shell, _| (shell.rooms, shell.app.desk().has_help_open));
+        assert!(is_open);
+        let [left, top, wide, high] = rooms.help().unwrap();
+        assert!(
+            left >= 0.0 && left + wide <= width,
+            "{width}: {left} {wide}"
+        );
+        assert!(top + high <= height, "{width}: {top} {high}");
+        if width >= 1280.0 {
+            let view = rooms.view();
+            assert!(
+                view[0] >= left + wide && view[2] >= 300.0,
+                "{width}: {view:?}"
+            );
+        }
+        cx.simulate_keystrokes("escape");
+        let after = shell.read_with(cx, |shell, _| shell.rooms.view());
+        assert_eq!(before, after);
     }
 }

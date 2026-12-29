@@ -1,11 +1,17 @@
 //! What the app remembers from one time to the next. None of it is about a creature.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use crate::recovery;
 
 const GROUND: &str = "ground";
+const HELP: &str = "hints";
 const BONES: &str = "bones";
+const UNREAL: &str = "unreal";
+const ENGINE: &str = "unreal_engine";
 
 /// How strongly the bones cover what is behind them, until someone changes it.
 const BONE_STRENGTH: f32 = 0.6;
@@ -58,6 +64,15 @@ pub fn show_ground(shows: bool) {
     keep(GROUND, if shows { "on" } else { "off" });
 }
 
+/// Whether the line at the bottom says what the tool does. It does until someone turns it off.
+pub fn shows_help() -> bool {
+    value(&read(), HELP) != Some("off")
+}
+
+pub fn show_help(shows: bool) {
+    keep(HELP, if shows { "on" } else { "off" });
+}
+
 /// How strongly the bones cover what is behind them, from 0 to 1.
 pub fn bone_strength() -> f32 {
     strength_in(&read())
@@ -70,6 +85,29 @@ fn strength_in(text: &str) -> f32 {
 
 pub fn set_bone_strength(strength: f32) {
     keep(BONES, &format!("{strength:.2}"));
+}
+
+/// The Unreal project that creatures were last sent to.
+pub fn unreal_project() -> Option<PathBuf> {
+    value(&read(), UNREAL).map(PathBuf::from)
+}
+
+pub fn set_unreal_project(project: &Path) {
+    // A path that is not text can't be kept. The app asks again next time.
+    if let Some(project) = project.to_str() {
+        keep(UNREAL, project);
+    }
+}
+
+/// Where the artist said that Unreal itself is.
+pub fn unreal_engine() -> Option<PathBuf> {
+    value(&read(), ENGINE).map(PathBuf::from)
+}
+
+pub fn set_unreal_engine(engine: &Path) {
+    if let Some(engine) = engine.to_str() {
+        keep(ENGINE, engine);
+    }
 }
 
 #[cfg(test)]
