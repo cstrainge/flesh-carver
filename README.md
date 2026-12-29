@@ -1,6 +1,6 @@
 <img src="docs/icon.png" width="160" alt="A ball of red clay with a cleaver sunk in the top">
 
-# FleshCarver
+# Flesh Carver
 
 An expressive creature design suite, for your dreams as much as your nightmares.
 
@@ -15,7 +15,7 @@ field, and no vertices exist until export.
 cargo run --release
 ```
 
-On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
+On a Mac, `./mac-app.sh` makes `Flesh Carver.app`, to drag into Applications and double-click.
 [For other people's Macs](#a-mac-app-to-hand-out), it needs signing.
 
 Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
@@ -197,8 +197,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
   it down and it goes under the skin, which closes over it. Drag it up
   again and the skin stretches over it like a tent, or pick *Tears* and it breaks out. *Swollen skin* sets how much the skin
-  inflates around it. The dots on its edge reshape it here too. A plate that reaches over
-  a joint turns partway with the bend, like a kneecap.
+  inflates around it. The dots on its edge reshape it here too. A plate drawn on
+  a joint rides it like a kneecap: it stays in front of the joint however far that bends.
+  *Goes with the joint* sets which bone it follows more, *Sinks in the bend* lets it
+  settle in or push out, and *Rides the joint* switches it off.
 - **String** makes a plate move when something else does. Drag from a joint to a plate, or
   from one plate to another that it should go along with. Slide the bead for how much;
   past the middle the plate does the opposite. To show it what you want, pose the
@@ -478,7 +480,7 @@ from someone Apple knows, and after Apple has looked it over. You set that up on
    xcrun notarytool store-credentials notary --apple-id YOU@EXAMPLE.COM --team-id TEAMID
    ```
 
-From then on this signs the app, has Apple check it, and also makes `target/FleshCarver-VERSION.zip`
+From then on this signs the app, has Apple check it, and also makes `target/flesh-carver-VERSION.zip`
 to hand out:
 
 ```sh
@@ -492,7 +494,7 @@ The [commands for a build](#use-it-in-a-build) work from inside the app as well.
 a link, or it does not find its ready-made pieces:
 
 ```sh
-alias flesh-carver=/Applications/FleshCarver.app/Contents/MacOS/flesh-carver
+alias flesh-carver='"/Applications/Flesh Carver.app/Contents/MacOS/flesh-carver"'
 ```
 
 ## Take it to Blender or a game engine

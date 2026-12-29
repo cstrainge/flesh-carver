@@ -1142,6 +1142,11 @@ without an `outline`, cannot be drawn yet.
 12. `lift` raises one edge of a plate off the skin, so that it lies over the next one like
     a shingle. It points at that edge in the bone's own directions, like the corners do,
     and its length is how steep the plate stands. The edge across from it stays down.
+13. `ride` lets it ride over the nearest joint of its bone, like a kneecap. At 0 it stays with
+    the bone before the joint, at 1 it goes with the one after it, and at 0.5 it takes half of
+    the turn. Below 0, or without it, it only turns as far as it reaches over the joint.
+14. `sink` is how much deeper it sinks when that joint bends as far as a knee does, in
+    thicknesses, from -3 to 3. Below 0 it comes out.
 
 ## Strings
 
