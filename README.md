@@ -161,6 +161,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
   teeth hang over the lip, the tongue, and all the teeth at once. Pose moves the jaw and the eyelids
   too, and clay on the jaw comes along.
+- **Prefabs.** *Keep as prefab* in the search (`Ctrl+Shift+P`) keeps a whole creature in
+  `Documents/FleshCarver/Bodies`, to start others from. A folder called `bodies` next to the
+  program works the same way.
 - **Muscle** strings muscles between any two places. Hold Ctrl (Cmd on a Mac) and drag from one
   place to the other to make one. Without the key a drag never makes anything: it selects and
   changes what is there. Drag its flesh or its arrows to move all of it. Drag its dots to
@@ -222,7 +225,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   that you can sculpt the hard bones inside like anything else, and Pose, Select and Stretch
   go on working. Every bone is a plain pole until you do something to it. Select a joint for
   *Bone thickness*, *Bone width* (wide and flat like a shoulder blade) and *Segments*, which
-  divides a bone evenly, like a spine. The flesh comes back with *All*. What you sculpt
+  divides a bone evenly, like a spine. With *Stretch* you drag
+  one segment longer or shorter, and the ones around it give way. The flesh comes back with *All*. What you sculpt
   on a bone lifts the thin flesh over it a little, and a bone that gets to the skin pushes it
   out. Pull the skin tight (*Skin* in the Fat tool) and knuckles and ribs stand out clearly. That
   shows a moment after you come back up. Changing the number of segments hides what was

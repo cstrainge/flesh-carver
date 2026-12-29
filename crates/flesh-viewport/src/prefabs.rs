@@ -2,13 +2,24 @@
 //! is a list for the window to show.
 
 use std::{
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use flesh_creature::{Clay, pieces};
 
-use crate::{desk::Action, shelf};
+use crate::{desk::Action, recovery, shelf};
+
+/// How big the pictures are that the program draws.
+const SIZE: &str = "480x320";
+/// How much closer than a window starts, since there are no panels around them.
+const CLOSE: &str = "1.2";
+/// The first picture after an update can take a minute, while the graphics card gets ready.
+const LONGEST: Duration = Duration::from_secs(180);
 
 /// Where in the grid something is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -124,7 +135,7 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
     all.extend(bodies.map(|(name, path)| Prefab {
         tab: tab(&path, &own, Tab::Bodies),
         does: Does::Starts,
-        picture: beside(&path),
+        picture: picture(&path),
         problem: shelf::problem(&path),
         action: Action::StartFrom(name.clone()),
         name: nice(&name),
@@ -133,13 +144,19 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
     let own = pieces::own_folder().unwrap_or_default();
     let parts = pieces::files(pieces::folders(), Some(&own)).into_iter();
     all.extend(parts.map(|(name, path)| {
-        let text = std::fs::read_to_string(&path).map_err(|error| error.to_string());
-        let broken = text.and_then(|text| pieces::read(&name, &text)).err();
+        let text = fs::read_to_string(&path).map_err(|error| error.to_string());
+        let read = text.and_then(|text| pieces::read(&name, &text));
+        // A fan has no shape before it is pulled out.
+        let has_shape = matches!(read, Ok(pieces::What::Parts(_)));
+        let broken = read.err();
         let alone = (!has_body).then(|| "Start with a body, then add this to it.".to_owned());
         Prefab {
             tab: tab(&path, &own, Tab::Parts),
             does: Does::Adds,
-            picture: beside(&path),
+            picture: match picture(&path) {
+                Picture::Soon if !has_shape => Picture::Missing,
+                picture => picture,
+            },
             problem: broken.or(alone),
             action: Action::Piece(name.clone()),
             name: nice(&name),
@@ -150,11 +167,17 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
         name: shelf::name(&path),
         tab: Tab::Recent,
         does: Does::Opens,
-        picture: beside(&path),
+        picture: picture(&path),
         problem: shelf::problem(&path),
         action: Action::Open(path.clone()),
         path: Some(path),
     }));
+    for prefab in &mut all {
+        // Nothing can be drawn of what cannot be read.
+        if prefab.problem.is_some() && prefab.does != Does::Adds {
+            prefab.picture = Picture::Missing;
+        }
+    }
     all
 }
 
@@ -167,12 +190,80 @@ fn tab(path: &Path, own: &Path, otherwise: Tab) -> Tab {
     }
 }
 
-/// The picture with the name of a file, next to it.
-fn beside(path: &Path) -> Picture {
-    match std::fs::read(path.with_extension("png")) {
-        Ok(png) => Picture::Ready(png.into()),
-        Err(_) => Picture::Missing,
+/// The picture with the name of a file, next to it, or the one that was drawn of the file as
+/// it is now.
+fn picture(path: &Path) -> Picture {
+    let drawn = || fs::read(place(path)?.1).ok();
+    let png = fs::read(path.with_extension("png")).ok().or_else(drawn);
+    png.map_or(Picture::Soon, |png| Picture::Ready(png.into()))
+}
+
+/// Where the picture of a file goes: what all of its pictures start with, and the one of how
+/// it is now.
+fn place(path: &Path) -> Option<(String, PathBuf)> {
+    let number = |what: &[&[u8]]| {
+        let mut hasher = DefaultHasher::new();
+        what.hash(&mut hasher);
+        hasher.finish()
+    };
+    let file = format!("{:016x}", number(&[path.as_os_str().as_encoded_bytes()]));
+    // A new version may draw it differently.
+    let version = env!("CARGO_PKG_VERSION").as_bytes();
+    let now = number(&[&fs::read(path).ok()?, version]);
+    let folder = recovery::data()?.join("Pictures");
+    let picture = folder.join(format!("{file}-{now:016x}.png"));
+    Some((file, picture))
+}
+
+/// Draws a file with another copy of the program, so that the window is never held up and
+/// nothing that goes wrong there can reach it. This takes a while.
+pub(crate) fn draw(path: &Path) -> Picture {
+    draw_with(std::env::current_exe().ok(), path).unwrap_or(Picture::Missing)
+}
+
+fn draw_with(program: Option<PathBuf>, path: &Path) -> Option<Picture> {
+    let (file, picture) = place(path)?;
+    let folder = picture.parent()?;
+    fs::create_dir_all(folder).ok()?;
+    let draft = folder.join(format!("{file}-{}.draft.png", std::process::id()));
+    let mut command = Command::new(program?);
+    command.arg(path).arg("--shot").arg(&draft);
+    command.args(["--size", SIZE, "--zoom", CLOSE, "--no-bones"]);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    command.stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Without a black window that flashes up.
+        command.creation_flags(0x0800_0000);
     }
+    let mut artist = command.spawn().ok()?;
+    let start = Instant::now();
+    let is_drawn = loop {
+        match artist.try_wait() {
+            Ok(Some(end)) => break end.success(),
+            Ok(None) if start.elapsed() < LONGEST => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = artist.kill();
+                let _ = artist.wait();
+                break false;
+            }
+        }
+    };
+    let png = fs::read(&draft).ok().filter(|_| is_drawn);
+    if png.is_some() {
+        // How it looked before is of no use any more.
+        let old = fs::read_dir(folder).into_iter().flatten().flatten();
+        for old in old.filter(|old| old.path() != draft) {
+            if old.file_name().to_string_lossy().starts_with(&file) {
+                let _ = fs::remove_file(old.path());
+            }
+        }
+        let _ = fs::rename(&draft, &picture);
+    } else {
+        let _ = fs::remove_file(&draft);
+    }
+    Some(Picture::Ready(png?.into()))
 }
 
 /// The name of a file as a person would write it.
@@ -202,5 +293,24 @@ mod tests {
         let claw = with_body.iter().find(|prefab| prefab.name == "Claw");
         assert_eq!(claw.unwrap().problem, None);
         assert!(claw.unwrap().is_like("cL"));
+    }
+
+    #[test]
+    fn a_picture_belongs_to_the_file_as_it_is_now() {
+        let folder = std::env::temp_dir().join(format!("flesh_pictures_{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("thing.flesh");
+        fs::write(&file, "one").unwrap();
+        let before = place(&file).unwrap();
+        assert_eq!(place(&file).unwrap(), before);
+        fs::write(&file, "two").unwrap();
+        let after = place(&file).unwrap();
+        assert!(after.0 == before.0 && after.1 != before.1);
+        assert!(matches!(picture(&file), Picture::Soon));
+        fs::write(folder.join("thing.png"), "a picture").unwrap();
+        assert!(matches!(picture(&file), Picture::Ready(_)));
+        // Without a program that can draw there is none, and nobody waits for it.
+        assert!(draw_with(None, &file).is_none());
+        fs::remove_dir_all(folder).unwrap();
     }
 }
