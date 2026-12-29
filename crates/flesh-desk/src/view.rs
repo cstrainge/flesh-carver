@@ -308,6 +308,20 @@ impl View {
         engine.creature.expect_hair(&engine.gpu);
     }
 
+    /// What is not to be seen yet, because the card is getting ready for it.
+    pub fn awaits(&self) -> Option<&'static str> {
+        let creature = &self.engine().creature;
+        if self.is_rough() {
+            Some("Still rough. The details are on their way.")
+        } else if creature.waits_for_press() {
+            Some("Working out where the floor presses the flesh. The first time can take a while.")
+        } else if creature.waits_for_more() {
+            Some("The hair is on its way. The first time can take a while.")
+        } else {
+            None
+        }
+    }
+
     pub fn waits_for_more(&self) -> bool {
         self.engine().creature.waits_for_more()
     }

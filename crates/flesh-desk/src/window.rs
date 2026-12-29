@@ -1114,10 +1114,21 @@ impl Shell {
             .on_click(cx.listener(move |this, _, window, cx| this.act(action.clone(), window, cx)))
     }
 
-    /// Which tool is in hand and what there is to say, until there are panels.
+    /// What there is to say over the creature. With the first card or the prefabs in front of
+    /// that, the line at the bottom says it.
+    fn message(&self) -> Option<String> {
+        let desk = self.app.desk();
+        let message = desk.message.filter(|_| desk.choices.is_none());
+        message.map(str::to_owned)
+    }
+
+    /// What the tool in hand does, and how to look around.
     fn status(&self, window: &Window) -> impl IntoElement + use<> {
         let desk = self.app.desk();
-        let told = desk.message.map(str::to_owned);
+        let told = desk
+            .message
+            .filter(|_| self.message().is_none())
+            .map(str::to_owned);
         let hint = match &desk.timeline {
             _ if let Some(what) = self.stack.hot => what.hint().into(),
             Some(_) if desk.is_playing => {
@@ -1358,24 +1369,31 @@ impl Render for Shell {
                 .text_color(tint(color))
                 .child(div().max_w_full().text_center().child(text))
         });
-        let rough = self.view.as_ref().is_some_and(View::is_rough).then(|| {
+        let bubble = |color: Color| {
             div()
-                .absolute()
-                .bottom_2()
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .bg(tint(PANEL))
-                        .text_color(tint(DIM))
-                        .child("Still rough. The details are on their way."),
-                )
-        });
+                .max_w_full()
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(tint(EDGE))
+                .bg(tint(PANEL))
+                .text_color(tint(color))
+        };
+        let awaited = self.view.as_ref().and_then(View::awaits);
+        // Where the eyes are, and not only in the line at the bottom.
+        let told = self.message().map(|told| bubble(BONE).child(told));
+        let says = div()
+            .absolute()
+            .bottom_2()
+            .left_2()
+            .right_2()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .children(told)
+            .children(awaited.map(|awaited| bubble(DIM).child(awaited)));
         if !cx.has_active_drag() {
             self.held = None;
         }
@@ -1419,10 +1437,10 @@ impl Render for Shell {
                     .children(self.view.as_ref().and_then(View::element))
                     .child(creature.absolute().size_full())
                     .children(waiting)
-                    .children(rough)
                     .child(hand),
             )
             .children(self.over(&rooms, cx))
+            .child(place(div()).child(says))
             .children((rooms.tools > 0.0).then(|| self.tool_bar(&rooms, cx)))
             .children((rooms.side > 0.0).then(|| self.side(&rooms, window, cx)))
             .children(self.timeline(&rooms, cx))
