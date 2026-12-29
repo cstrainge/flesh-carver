@@ -35,7 +35,7 @@ impl Clay {
             let points = course.iter().map(|q| self.bind(to + turn * (*q - from)));
             return scar.with_points(points.collect());
         }
-        let is_pull = matches!(scar.brush(), Some((Brush::Move, _)));
+        let is_pull = scar.grabs();
         if let ([a, b], true) = (&course[..], is_pull) {
             let (start, up) = self.surface(to + turn * (*a - from), span);
             let turn = Quat::from_rotation_arc(out(*a), up);
@@ -164,7 +164,7 @@ impl Clay {
             let points = points.map(|q| self.bind(q)).collect();
             return Cow::Owned(scar.with_width(width).with_points(points));
         }
-        let ([start, end], Some((Brush::Move, _))) = (scar.points(), scar.brush()) else {
+        let ([start, end], true) = (scar.points(), scar.grabs()) else {
             return Cow::Owned(self.resized(&scar, width));
         };
         if on_plate {

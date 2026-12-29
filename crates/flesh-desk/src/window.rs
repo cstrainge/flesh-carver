@@ -1346,6 +1346,8 @@ fn key(stroke: &Keystroke) -> Option<Key> {
         "space" => Key::Space,
         "delete" => Key::Delete,
         "backspace" => Key::Backspace,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
         key => {
             let held = stroke.modifiers;
             let is_shortcut = held.control || held.platform || held.alt;

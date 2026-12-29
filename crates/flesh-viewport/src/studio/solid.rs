@@ -26,6 +26,9 @@ impl Studio {
     /// Finds out again which clay is solid if that has changed, and tells the flesh. The clay
     /// has to be put on after this.
     pub(super) fn follow_solid(&mut self) {
+        if self.is_in_bones() {
+            return;
+        }
         if !self.masks().iter().any(MaskLabel::is_solid) {
             self.solid = Solid::default();
         } else if self.sculpting.is_none() {

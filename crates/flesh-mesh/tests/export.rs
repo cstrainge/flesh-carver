@@ -1609,6 +1609,24 @@ fn thin_wings_keep_their_outline() {
     });
     let mean = off.sum::<f32>() / mesh.quads.len() as f32;
     assert!(mean < 4e-4, "{mean} off on average");
+
+    // It gets about as much texture across as along.
+    let shape = &wing.unwrap().versions[0];
+    let mut seen = [[0.0; 2]; 2];
+    for (quad, uvs) in shape.mesh.quads.iter().zip(&shape.uvs) {
+        for i in 0..4 {
+            let [from, to] = [i, (i + 1) % 4].map(|i| shape.mesh.points[quad[i] as usize]);
+            let way = to - from;
+            let is_across = usize::from(way.y.abs() < 0.5 * way.length());
+            seen[is_across][0] += way.length();
+            seen[is_across][1] += uvs[i].distance(uvs[(i + 1) % 4]);
+        }
+    }
+    let [along, across] = seen.map(|[long, shown]| shown / long);
+    assert!(
+        across > 0.8 * along,
+        "{across} of texture across and {along} along"
+    );
 }
 
 #[test]

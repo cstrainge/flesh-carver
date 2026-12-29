@@ -1,4 +1,4 @@
-use crate::body::{has_outline, is_limb, is_pairing, parent_place, place, steps};
+use crate::body::{BULGE_AT, has_outline, is_limb, is_pairing, parent_place, place, place_on_limb};
 use crate::carving::section::{self, Section};
 use crate::carving::{Carved, older_file};
 use crate::library::creatures;
@@ -26,6 +26,7 @@ mod edit_layers;
 mod expressions;
 mod eyes;
 mod grafts;
+mod groups;
 mod heads;
 mod hides;
 mod points;
@@ -767,6 +768,43 @@ impl Document {
         }
         self.drag = Some(drag);
         changed
+    }
+
+    /// Slides the thickest place of the muscle on the bone that ends at a point to a share of
+    /// the way along it. Call this for every move of the pointer, as with
+    /// [`drag`](Self::drag). Returns false, and leaves the creature as it was, if there is no
+    /// muscle.
+    pub fn set_bulge_at(&mut self, joint: &str, at: f32) -> bool {
+        let drag = self.start(&format!("bulge {joint}"));
+        self.set_tree(drag.before.clone());
+        let [low, high] = BULGE_AT;
+        let at = at.clamp(low, high);
+        let tree = self.with_bulge_at(&drag, joint, at);
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.body().points.clone();
+            let now = points.iter().find(|h| h.joint == joint);
+            now.and_then(|h| h.bulge_at)
+                .is_some_and(|now| (now - at).abs() < 1e-3)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
+    fn with_bulge_at(&self, drag: &Drag, joint: &str, at: f32) -> Option<Tree> {
+        let target = drag.points.iter().find(|h| h.joint == joint)?;
+        target.bulge_at?;
+        let limb = drag.points.iter().filter(|h| h.spline == target.spline);
+        let bones = limb.filter(|h| h.index > 0);
+        let mut places: Vec<f32> = bones.map(|h| h.bulge_at.unwrap_or(0.5)).collect();
+        *places.get_mut(target.index - 1)? = at;
+        while places.len() > 1 && places.last() == Some(&0.5) {
+            places.pop();
+        }
+        self.with_list(drag, target, "bulge_at", &places)
     }
 
     fn with_muscle(&self, drag: &Drag, joint: &str, size: f32) -> Option<Tree> {
@@ -1520,13 +1558,18 @@ impl Document {
                     edits.push(Edit::replace(list, format!("{}]", &list.text()[..end]))?);
                 }
                 // Or the next joint to grow there would find the old muscle.
-                if target.as_deref() == Some("muscle")
+                let usual = match target.as_deref() {
+                    Some("muscle") => Some("[0]"),
+                    Some("bulge_at") => Some("[0.5]"),
+                    _ => None,
+                };
+                if let Some(usual) = usual
                     && let Some(Expr::List(items)) = line.value()?.expr()
                     && items.len() >= keep
                 {
                     let list = line.value()?;
                     let kept = match keep {
-                        1 => "[0]".to_owned(),
+                        1 => usual.to_owned(),
                         _ => {
                             let end = items[keep - 2].span().end - list.span().start;
                             format!("{}]", &list.text()[..end])
@@ -1646,13 +1689,8 @@ impl Document {
         } else {
             let creature = self.creature();
             let host = creature.parts.iter().find(|part| part.name == limb)?;
-            // A muscle divides its bone in two.
-            let point = format!("{limb}.{}", end.ceil());
-            let muscle = drag.points.iter().find(|h| h.joint == point);
-            let is_halved = muscle.and_then(|h| h.muscle).is_some_and(|size| size > 0.0);
-            let bones = if is_halved { 2 } else { steps(host.kind) };
-            let start = end - 1.0 / bones as f64;
-            (start + (end - start) * f64::from(along), along)
+            let at = place_on_limb(&drag.points, limb, host.kind, end, along);
+            (at, along)
         };
         let at = Num::from((at * 1e5).round() / 1e5);
         Some((format!("{limb}.points[{at}]"), along, length))

@@ -219,6 +219,8 @@ sliders {
   have more numbers than the slider, or fewer, and keeps the finer of the two.
 - Sculpting, scars and paint can go with a slider too. Those are in the `carving` block, where the
   line of such a stroke ends in `slider` and the slider's name.
+- A stroke on the bones inside and not on the skin has `bones` after its numbers, before that. The
+  segments of a divided limb are called `spine/0`, `spine/1` and so on there.
 - `label`, `group` and `range` can be left out. The range is `[-1, 1]` then.
 - `layer = true` makes it an edit layer: the artist picks it, and whatever they do goes into it.
   Its `value` is how strong it is, and it comes with `range = [0, 1]`. `hidden = true` makes it
@@ -277,6 +279,8 @@ The specification's example leaves these open:
    limb: `[1.25, 0]` is a bulky first bone and a plain second one. Bones past the end of
    the list have none, and one number goes for all. Each muscle pulls on the bone after
    its own, and bunches up when that one closes. Curves cannot have any yet.
+   `bulge_at = [0.3, 0.5]` is where along each bone the muscle is thickest, from 0.2 to
+   0.8, and 0.5 without it.
 7. `tone` is how firm the flesh is that folds at each point, from 0 to 1. One number
    goes for all, and a list is spread along the limb like `radius`. Soft flesh squashes
    into rolls. Past 0.5, which is the default, it also stops the bend.

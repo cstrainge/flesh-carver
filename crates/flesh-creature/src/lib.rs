@@ -45,7 +45,7 @@ pub mod pieces;
 mod reshape;
 mod value;
 
-pub use body::{Body, Handle};
+pub use body::{BULGE_AT, Body, Handle};
 pub use carving::{Carving, MaskLabel};
 pub use document::{
     Called, Clay, Cleave, Cleft, Document, Draft, Fan, FanNames, FanSide, FanSkin, Given, Graft,

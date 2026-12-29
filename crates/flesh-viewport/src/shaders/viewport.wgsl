@@ -12,6 +12,8 @@ struct View {
     samples: u32,
     // Toward the lamp, and toward the brighter side of the sky.
     lamp: vec3f,
+    // 1 if the creature is only its bones.
+    is_bone: u32,
     sky: vec3f,
     bounds_center: vec3f,
     show_bones: u32,
@@ -67,6 +69,8 @@ const TILE_JOINT = 0x80000000u;
 
 // Palette from the design specification, converted from sRGB to linear.
 const OXBLOOD = vec3f(0.0685, 0.0075, 0.0110); // #4A151B
+// Bones with no flesh on them.
+const BARE_BONE = vec3f(0.30, 0.245, 0.17);
 const SLATE = vec3f(0.0130, 0.0160, 0.0222); // #1E2229
 const BONE = vec3f(0.9301, 0.9131, 0.8714); // #F7F5F0
 const HELPER = vec3f(0.1590, 0.4735, 0.8070); // #6FB7E8
@@ -191,10 +195,6 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
         last = vec2f(t, away);
         t += min(step, flesh.horizon);
     }
-    if t < span.y && steps_left > 0u && last.y >= 0.0 && t - last.x < blur {
-        // Out of patience right along the skin, not past it.
-        return t;
-    }
     return -1.0;
 }
 
@@ -280,7 +280,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     // Wet and dark, down into the throat.
     let mouth = in_mouth(p);
     let inside = mouth.w;
-    var outside = OXBLOOD;
+    var outside = select(OXBLOOD, BARE_BONE, view.is_bone != 0u);
     if sizes.hide != 0u {
         let worn = worn_at(skin_source(p).at);
         outside = mix(outside, worn.color, worn.cover);
@@ -622,30 +622,15 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     var color = vec3f(0.0);
     // A few slow rays in one pixel would keep the card busy for too long, and no smaller piece of
     // the image helps against that. Such a pixel makes do with fewer samples.
-    var unfinished = vec3f(0.0);
     var spent = 0u;
     var count = 0u;
-    for (var i = 0u; i < samples * samples; i++) {
-        // One more try if the first ray did not get anywhere.
-        if spent >= select(MOST_STEPS, 2u * MOST_STEPS, count == 0u) {
-            break;
-        }
-        // From the middle, and then all over the pixel.
-        let spot = (samples * samples / 2u + i * (samples + 1u)) % (samples * samples);
-        let offset = (vec2f(f32(spot % samples), f32(spot / samples)) + 0.5) / f32(samples) - 0.5;
+    while count < samples * samples && spent < MOST_STEPS {
+        let i = count;
+        let offset = (vec2f(f32(i % samples), f32(i / samples)) + 0.5) / f32(samples) - 0.5;
         let uv = (position.xy + offset) / view.size * 2.0 - 1.0;
-        let seen = shade(vec2f(uv.x, -uv.y)).xyz;
+        color += shade(vec2f(uv.x, -uv.y)).xyz;
         spent += MOST_STEPS - steps_left;
-        if steps_left > 0u {
-            color += seen;
-            count++;
-        } else if count == 0u {
-            // Better than nothing, until one gets to its end.
-            unfinished = seen;
-        }
-    }
-    if count == 0u {
-        return vec4f(unfinished, 1.0);
+        count++;
     }
     return vec4f(color / f32(count), 1.0);
 }
