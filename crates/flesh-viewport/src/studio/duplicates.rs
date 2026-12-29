@@ -34,8 +34,9 @@ impl Studio {
     /// The limb under a place in the view.
     pub fn limb_under(&self, camera: &OrbitCamera, at: [f32; 2]) -> Option<JointId> {
         let (eye, ray) = (camera.eye(), camera.ray(at[0], at[1]));
-        let handle = self.handle_under(eye, ray, false);
-        let handle = handle.or_else(|| self.solid_under(eye, ray))?;
+        // A claw shows in front of the flesh that it grows from.
+        let handle = self.solid_under(eye, ray);
+        let handle = handle.or_else(|| self.handle_under(eye, ray, false))?;
         // Unlike a limb that moves as one, it may also grow from something that is locked, as a
         // thumb does from the wrist.
         let (limb, _) = self.handle_name(handle).rsplit_once('.')?;
@@ -443,6 +444,34 @@ mod tests {
                 limb,
                 "{joint}"
             );
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_claw_is_about_the_claw() {
+        let studio = Creature::demo().studio;
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        for finger in ["thumb", "index", "middle", "ring", "pinky"] {
+            let claw = format!("claw_{finger}.0");
+            let plate = studio.flesh().plate(&claw.replace(".0", ".1"));
+            let plate = plate.or_else(|| studio.flesh().plate(&claw));
+            camera.target = plate.expect("it has a claw").origin;
+            // Wherever the claw is what shows, also close to the flesh around its root.
+            let mut count = 0;
+            for i in 0..400 {
+                let off = |i: i32| (i - 10) as f32 * 0.002;
+                let middle = camera.locate(camera.target);
+                let at = [middle[0] + off(i % 20), middle[1] + off(i / 20)];
+                if studio
+                    .solid_under(camera.eye(), camera.ray(at[0], at[1]))
+                    .is_some()
+                {
+                    let limb = studio.limb_under(&camera, at).unwrap();
+                    assert!(studio.is_hard(limb), "{finger} at {at:?}");
+                    count += 1;
+                }
+            }
+            assert!(count > 10, "only {count} on {finger}");
         }
     }
 
