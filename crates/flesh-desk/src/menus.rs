@@ -55,7 +55,16 @@ impl Shell {
         let desk = self.app.desk();
         let menus = Menu::ALL.into_iter();
         let shown = menus.filter(|one| menu.is_none_or(|menu| menu == *one));
-        shown.flat_map(|one| one.parts(&desk)).flatten().collect()
+        let rows = shown.flat_map(|one| one.parts(&desk)).flatten();
+        rows.map(|command| self.marked(command)).collect()
+    }
+
+    /// Says what only the window knows: whether the panel on the right is open.
+    pub fn marked(&self, command: Command) -> Command {
+        match command.shows {
+            Some(Sight::Settings) => command.on(self.shows_side()),
+            _ => command,
+        }
     }
 
     /// Whether an open menu took the key.
@@ -122,7 +131,7 @@ impl Shell {
                 self.show_side();
                 self.point_at(&name);
             }
-            Some(Sight::Settings) => self.show_side(),
+            Some(Sight::Settings) => self.turn_side(),
             Some(Sight::About) => self.shows_about = true,
             None => {}
         }
@@ -255,7 +264,12 @@ impl Shell {
             cx.listener(|this, _, window, cx| this.act(Action::Search(true), window, cx)),
         );
         let keys = search_keys()[0].label();
-        with_tip(button, format!("Search everything the app can do ({keys})"))
+        // What it opens is right under it.
+        let tip = match self.is_searching() {
+            false => format!("Search everything the app can do ({keys})"),
+            true => String::new(),
+        };
+        with_tip(button, tip)
     }
 }
 

@@ -35,6 +35,17 @@ impl Studio {
         self.mirror = on && self.can_mirror();
     }
 
+    /// The same as one step to undo, because it is saved like any other.
+    pub fn turn_mirror(&mut self, on: bool) {
+        let before = self.mirror;
+        self.set_mirror(on);
+        if self.mirror != before {
+            self.changes
+                .push((self.strokes.len(), Change::Mirror(before)));
+            self.undone.clear();
+        }
+    }
+
     /// Whether a joint, a plate or a strung muscle has no twin, but could get one.
     pub fn can_copy_across(&self, name: &str) -> bool {
         self.document.is_some() && lone(&self.armature, name).is_some()
@@ -1529,6 +1540,19 @@ pub(super) mod tests {
         assert_eq!(studio.document.as_ref().unwrap().text(), text);
         studio.undo();
         assert!(!studio.can_undo());
+        clean_up(path);
+    }
+
+    #[test]
+    fn turning_the_mirror_is_one_step_to_undo() {
+        let (mut studio, _, path) = ball("mirror-undo");
+        studio.turn_mirror(true);
+        studio.turn_mirror(false);
+        // Turning on what is on already was no step.
+        studio.undo();
+        assert!(studio.is_mirrored());
+        studio.redo();
+        assert!(!studio.is_mirrored());
         clean_up(path);
     }
 }
