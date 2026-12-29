@@ -5,7 +5,7 @@ use flesh_creature::MaskLabel;
 use flesh_kernel::CAPTURED;
 
 use crate::{
-    Kind, MASK_COLORS, Print, Room, TurnGrip,
+    Kind, MASK_COLORS, Print, Pull, Room, Tool, TurnGrip,
     colors::{Color, NOD, SWAY, TWIST},
     desk::{Action, Desk},
     expressions,
@@ -25,6 +25,37 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
             .collect();
     }
     groups
+}
+
+/// What the tool in hand does right now.
+pub fn hint(desk: &Desk<'_>) -> &'static str {
+    match desk.tool {
+        Tool::Pose if desk.shaped.is_some() => {
+            "Drag the face to where this takes it. Press Done when it is there."
+        }
+        _ if desk.sets_limits => "Click a joint, then drag its dots for how far it goes.",
+        Tool::Pose if desk.stop.is_some_and(|stop| stop.is_limit) => {
+            "The joint is at its limit. On the right you can let it go further."
+        }
+        Tool::Pose => pose_hint(desk.pull),
+        Tool::Sculpt if desk.picks_strokes => {
+            "Click a stroke and drag it over the skin. Delete takes it out. Esc goes back to \
+             sculpting."
+        }
+        tool => tool.card().hint,
+    }
+}
+
+/// What a drag with the Pose tool does.
+fn pose_hint(pull: Pull) -> &'static str {
+    match pull {
+        Pull::Reach => {
+            "Drag a part to swing it from its joint. Drag a ring to bring the whole limb."
+        }
+        Pull::Draw => "Press where the bend starts and draw. The limb lies along your line.",
+        Pull::Stretch => "Drag the end of a neck, spine or limb to make it longer or shorter.",
+        Pull::Crack => "Drag what is beyond a joint to bend it past where it should stop.",
+    }
 }
 
 /// How to print the creature, while that is being asked.

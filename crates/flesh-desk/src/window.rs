@@ -9,12 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flesh_creature::Clay;
 use flesh_viewport::{
-    Tool,
+    Print, Tool,
     app::{self, App, Errand, Picked},
     colors::{ALARM, BONE, Color, DIM, EDGE, OUT, OXBLOOD, PANEL, RAISED},
     desk::{Action, Saved, WHICH},
+    export::{HERO, NORMAL, Parcel, SMALLER, TEXTURES},
     hand::{self, CursorIcon, Key, Point, Sheet},
     marks::marks,
     recovery::Answer,
@@ -117,9 +117,9 @@ fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), B
         set_look(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         look::load_fonts(cx);
-        let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
+        let screen = cx.primary_display().map(|screen| screen.visible_bounds());
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(first_bounds(screen, cx)),
             window_min_size: Some(size(px(640.0), px(420.0))),
             ..Default::default()
         };
@@ -163,6 +163,24 @@ fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), B
     Ok(())
 }
 
+/// Where the window opens. It fills a small screen, so that no part of it is ever outside.
+fn first_bounds(screen: Option<Bounds<Pixels>>, cx: &gpui::App) -> WindowBounds {
+    let wanted = size(px(1280.0), px(800.0));
+    // The title bar has to fit as well.
+    let room = size(px(40.0), px(80.0));
+    match screen {
+        Some(screen)
+            if screen.size.width < wanted.width + room.width
+                || screen.size.height < wanted.height + room.height =>
+        {
+            let least = size(px(640.0), px(420.0));
+            let fits = (screen.size - room).max(&least);
+            WindowBounds::Maximized(Bounds::centered_at(screen.center(), fits.min(&wanted)))
+        }
+        _ => WindowBounds::Windowed(Bounds::centered(None, wanted, cx)),
+    }
+}
+
 #[cfg(all(feature = "check", target_os = "macos"))]
 mod rehearsal;
 mod search;
@@ -196,6 +214,7 @@ pub struct Shell {
     search: Option<Search>,
     pub menu: Option<menus::Open>,
     pub shows_about: bool,
+    icon: Arc<gpui::Image>,
     pub ball: over::Ball,
     /// The file that is held over the window, to be dropped on it.
     held: Option<PathBuf>,
@@ -232,6 +251,10 @@ impl Shell {
             search: None,
             menu: None,
             shows_about: false,
+            icon: Arc::new(gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                include_bytes!("../../flesh-carver/icon/window.png").to_vec(),
+            )),
             ball: over::Ball::default(),
             held: None,
             focus,
@@ -654,10 +677,29 @@ impl Shell {
             press("Undo", undo, Action::Undo),
             press("Redo", redo, Action::Redo),
         ];
-        let name = match desk.saved {
-            Saved::No | Saved::Failed(_) => format!("{}, not saved", desk.name),
-            _ => desk.name.to_owned(),
+        let (state, color, more) = match desk.saved {
+            Saved::Yes => ("", DIM, "Everything is on disk"),
+            Saved::No => ("not saved", ALARM, "There are changes that only exist here"),
+            Saved::New => ("new", DIM, "It gets a file when you save it"),
+            Saved::Never => (
+                "just for play",
+                DIM,
+                "Nothing you do to the sample arm is saved",
+            ),
+            Saved::Failed(why) => ("could not be saved", ALARM, why),
         };
+        let state = div().flex_none().text_color(tint(color)).child(state);
+        let name = div().id("name").flex().min_w_0().gap_2();
+        let name = name.child(div().min_w_0().truncate().child(desk.name.to_owned()));
+        let name = look::with_tip(name.child(state), more.to_owned());
+        let missing = (!desk.notices.is_empty()).then(|| {
+            let count = match desk.notices.len() {
+                1 => "1 thing is missing".to_owned(),
+                count => format!("{count} things are missing"),
+            };
+            let count = div().id("missing").min_w_0().truncate().child(count);
+            look::with_tip(count.text_color(tint(OUT)), desk.notices.join("\n"))
+        });
         let is_open = rooms.side > 0.0;
         div()
             .absolute()
@@ -679,11 +721,14 @@ impl Shell {
             .children(buttons)
             .child(
                 div()
+                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_center()
-                    .child(name),
+                    .overflow_hidden()
+                    .justify_center()
+                    .gap_4()
+                    .child(name)
+                    .children(missing),
             )
             .child(self.find_button(cx))
             .child(
@@ -694,6 +739,11 @@ impl Shell {
                         cx.notify();
                     })),
             )
+    }
+
+    pub fn show_about(&mut self, cx: &mut Context<Self>) {
+        self.shows_about = true;
+        cx.notify();
     }
 
     /// What this program is.
@@ -709,13 +759,14 @@ impl Shell {
             cx.notify();
         }));
         self.shows_about.then(|| {
-            card(
+            ask(
                 "FleshCarver".into(),
                 concat!("Version ", env!("CARGO_PKG_VERSION")).into(),
                 div()
                     .flex()
                     .flex_col()
                     .gap_3()
+                    .child(gpui::img(self.icon.clone()).size(px(112.0)))
                     .children(lines)
                     .child(div().flex().flex_wrap().gap_2().child(close).child(source)),
             )
@@ -731,7 +782,7 @@ impl Shell {
                 ("Don't save", RAISED, Action::Discard),
                 ("Keep working", RAISED, Action::KeepWorking),
             ];
-            return Some(card(
+            return Some(ask(
                 format!("Save {} first?", desk.name),
                 "What you did since you last saved is gone otherwise.".into(),
                 div().flex().flex_wrap().gap_2().children(
@@ -746,13 +797,83 @@ impl Shell {
                 ("Keep mine", RAISED, Action::KeepMine),
                 ("Decide later", RAISED, Action::DecideLater),
             ];
-            return Some(card(
+            return Some(ask(
                 format!("Which {} do you want?", desk.name),
                 WHICH.into(),
                 div().flex().flex_wrap().gap_2().children(
                     answers
                         .map(|(text, color, action)| self.choice(text.into(), color, action, cx)),
                 ),
+            ));
+        }
+        if let Some(order) = desk.order {
+            let sizes = [
+                (NORMAL, "4K, for most creatures"),
+                (HERO, "8K hero, for close-ups"),
+                (SMALLER[0], "2K"),
+                (SMALLER[1], "1K"),
+            ];
+            let sizes = sizes.map(|(side, text)| {
+                let color = if side == order.side { OXBLOOD } else { PANEL };
+                self.choice(
+                    text.into(),
+                    color,
+                    Action::SetExport(Parcel { side, ..order }),
+                    cx,
+                )
+            });
+            return Some(self.asking(
+                match order.in_layers {
+                    true => "Export bones and flesh apart",
+                    false => "Export whole creature",
+                },
+                TEXTURES,
+                vec![sizes.into()],
+                [
+                    ("Export", Action::Export(true)),
+                    ("Keep working", Action::Export(false)),
+                ],
+                cx,
+            ));
+        }
+        if let Some(print) = desk.print {
+            let sizes = [75.0, 100.0, 150.0, 200.0].map(|size| {
+                let color = if size == print.size { OXBLOOD } else { PANEL };
+                let text = format!("{size:.0} mm");
+                self.choice(
+                    text.into(),
+                    color,
+                    Action::SetPrint(Print { size, ..print }),
+                    cx,
+                )
+            });
+            let walls = [
+                (Some(Print::WALL), "Hollow, with drain holes"),
+                (None, "Solid"),
+            ];
+            let walls = walls.map(|(wall, text)| {
+                let color = if wall.is_some() == print.wall.is_some() {
+                    OXBLOOD
+                } else {
+                    PANEL
+                };
+                self.choice(
+                    text.into(),
+                    color,
+                    Action::SetPrint(Print { wall, ..print }),
+                    cx,
+                )
+            });
+            return Some(self.asking(
+                "Print it in resin",
+                "One closed solid in the pose it is in now, this long on its longest side. \
+                 Supports are up to your slicer.",
+                vec![sizes.into(), walls.into()],
+                [
+                    ("Save .stl", Action::Print(true)),
+                    ("Keep working", Action::Print(false)),
+                ],
+                cx,
             ));
         }
         if let Some(leftover) = self.app.leftover() {
@@ -766,7 +887,7 @@ impl Shell {
                     cx.listener(move |this, _, window, cx| this.recover(answer, window, cx)),
                 )
             });
-            return Some(card(
+            return Some(ask(
                 format!("Bring back {}?", shelf::name(&leftover.work.path)),
                 format!(
                     "FleshCarver stopped before you saved. This is your work from {}.",
@@ -786,7 +907,7 @@ impl Shell {
             ];
             let answers =
                 answers.map(|(text, color, action)| self.choice(text.into(), color, action, cx));
-            return Some(card(
+            return Some(ask(
                 group.title.clone(),
                 "One closed solid in the pose it is in now. Supports are up to your slicer.".into(),
                 div()
@@ -798,36 +919,34 @@ impl Shell {
                     .child(div().flex().flex_wrap().gap_2().children(answers)),
             ));
         }
-        let choices = desk.choices?;
-        let mut list = div()
-            .id("choices")
+        Some(self.start(&desk, desk.choices?, cx))
+    }
+
+    /// A question with rows of choices, and what to do with them.
+    fn asking<T: IntoElement>(
+        &self,
+        title: &'static str,
+        more: &'static str,
+        rows: Vec<Vec<T>>,
+        answers: [(&'static str, Action); 2],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rows = rows.into_iter();
+        let rows = rows.map(|row| div().flex().flex_wrap().gap_2().children(row));
+        let [(yes, does), (no, stops)] = answers;
+        let answers = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(self.choice(yes.into(), OXBLOOD, does, cx))
+            .child(self.choice(no.into(), RAISED, stops, cx));
+        let all = div()
             .flex()
             .flex_col()
-            .gap_2()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(self.choice("New creature".into(), OXBLOOD, Action::New(Clay::Torso), cx))
-            .child(self.choice(
-                "Start from a ball of clay".into(),
-                RAISED,
-                Action::New(Clay::Ball),
-                cx,
-            ))
-            .children(choices.iter().map(|path| {
-                self.choice(
-                    shelf::name(path).into(),
-                    PANEL,
-                    Action::Open(path.clone()),
-                    cx,
-                )
-            }))
-            .child(self.choice("Open a file".into(), RAISED, Action::Browse, cx))
-            .child(self.choice("Try the sample arm".into(), RAISED, Action::Demo, cx));
-        if desk.can_go_back {
-            list = list.child(self.choice("Never mind".into(), PANEL, Action::GoBack, cx));
-        }
-        let told = desk.message.unwrap_or("What are we making?").to_owned();
-        Some(card("FleshCarver".into(), told, list))
+            .gap_4()
+            .children(rows)
+            .child(answers);
+        ask(title.into(), more.into(), all)
     }
 
     fn choice(
@@ -858,13 +977,13 @@ impl Shell {
             .px_3()
             .bg(tint(DEEP))
             .text_size(px(13.0))
-            .child(div().min_w_0().truncate().child(told.unwrap_or_else(|| {
-                let hint = match desk.sets_limits {
-                    true => "Click a joint, then drag its dots for how far it goes.",
-                    false => desk.tool.card().hint,
-                };
-                hint.to_owned()
-            })))
+            .text_color(tint(if told.is_some() { ALARM } else { BONE }))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(told.unwrap_or_else(|| flesh_viewport::plain::hint(&desk).to_owned())),
+            )
     }
 }
 
@@ -916,8 +1035,14 @@ fn button_like(text: gpui::SharedString, color: Color) -> gpui::Stateful<gpui::D
         .child(text)
 }
 
+/// A question with its answers.
+fn ask(title: String, told: String, answers: impl IntoElement) -> AnyElement {
+    card(title, told, 420.0, answers).into_any_element()
+}
+
 /// Lies over everything, so that nothing else can be reached before it is answered.
-fn card(title: String, told: String, answers: impl IntoElement) -> AnyElement {
+pub fn card(title: String, told: String, width: f32, answers: impl IntoElement) -> gpui::Div {
+    let told = (!told.is_empty()).then(|| div().flex_none().text_color(tint(DIM)).child(told));
     div()
         .absolute()
         .inset_0()
@@ -929,7 +1054,9 @@ fn card(title: String, told: String, answers: impl IntoElement) -> AnyElement {
         .bg(rgba(0x00000080))
         .child(
             div()
-                .w(px(420.0))
+                .w(px(width))
+                // A click on it is not one beside it.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .max_w_full()
                 .max_h_full()
                 .flex()
@@ -941,10 +1068,9 @@ fn card(title: String, told: String, answers: impl IntoElement) -> AnyElement {
                 .border_color(tint(EDGE))
                 .bg(tint(PANEL))
                 .child(div().flex_none().text_2xl().child(title))
-                .child(div().flex_none().text_color(tint(DIM)).child(told))
+                .children(told)
                 .child(answers),
         )
-        .into_any_element()
 }
 
 impl Render for Shell {

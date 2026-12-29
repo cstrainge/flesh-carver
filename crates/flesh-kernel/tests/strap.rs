@@ -397,9 +397,10 @@ fn a_bulge_steers_a_strap_aside() {
     let (mut arm, elbow) = strapped(true, 0.02);
     let flesh = arm.compile().unwrap();
     let straight = flesh.strap("muscle1").next().unwrap().rest.end();
+    let from = flesh.settle_at_rest(straight);
     let to = flesh.settle_at_rest(straight + Vec3::Z * 0.03);
     let strap = arm.strap_mut("muscle1").unwrap();
-    assert!(strap.steer(0, &flesh, to) && !strap.steer(9, &flesh, to));
+    assert!(strap.steer(0, &flesh, from, to) && !strap.steer(9, &flesh, from, to));
     let field = bent(&arm, elbow, 0.0);
     let now = field.strap("muscle1").next().unwrap().rest.end();
     assert!((now.z - to.z).abs() < 0.004, "{to} {now}");

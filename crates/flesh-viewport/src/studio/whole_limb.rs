@@ -3,7 +3,7 @@
 //! It slides the limb over the skin, swings it, rolls which way it faces, and sizes it.
 //! Nothing here knows what a limb is for. A finger is a thumb when it is put like one.
 
-use std::f32::consts::{FRAC_1_SQRT_2, PI, TAU};
+use std::f32::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
 use flesh_creature::Shape;
@@ -12,7 +12,7 @@ use flesh_kernel::{Field, JointId, Quat, Vec3};
 use super::{
     Studio,
     limbs::{Lay, LimbGrab, seat},
-    select::{ARROW, FLATTEST, Gizmo, Grip, angle, dot, height_at, length, minus, plus},
+    select::{ARROW, FLATTEST, Gizmo, Grip, dot, height_at, length, minus, plus, pull_around},
 };
 use crate::{Dial, OrbitCamera, Tool};
 
@@ -76,9 +76,7 @@ pub(super) enum LimbWork {
     /// It turns around itself. The angle is on the image, and the axis in the pose.
     Roll {
         root: LimbRoot,
-        middle: [f32; 2],
-        last: f32,
-        turned: f32,
+        pull: [f32; 2],
         sign: f32,
     },
     /// It swings to where the pointer is.
@@ -240,7 +238,7 @@ impl Studio {
             .unwrap_or(corners[0]);
         Some(Gizmo {
             middle,
-            arrows,
+            arrows: arrows.into(),
             ring: Some(RING),
             knob: plus(middle, knob),
             aim: Some(aim),
@@ -318,9 +316,7 @@ impl Studio {
             },
             Grip::Out => LimbWork::Out { pull },
             Grip::Turn => LimbWork::Roll {
-                middle,
-                last: angle(minus(at, middle)),
-                turned: 0.0,
+                pull: pull_around(middle, at),
                 // It turns the way that the pointer goes around.
                 sign: if root.aim.dot(forward) < 0.0 {
                     1.0
@@ -443,17 +439,9 @@ impl Studio {
                     None => lay(1.0),
                 }
             }
-            LimbWork::Roll {
-                root,
-                middle,
-                last,
-                turned: total,
-                sign,
-            } => {
-                let now = angle(minus(at, *middle));
-                *total += (now - *last + PI).rem_euclid(TAU) - PI;
-                *last = now;
-                turned(root, Quat::from_axis_angle(root.aim, *sign * *total))
+            LimbWork::Roll { root, pull, sign } => {
+                let by = dot(minus(at, grab.from), *pull);
+                turned(root, Quat::from_axis_angle(root.aim, *sign * by))
             }
             LimbWork::Aim {
                 root,
