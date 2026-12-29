@@ -163,6 +163,8 @@ const FOLDED_SOFTNESS: f32 = 0.1;
 /// far from the crease, relative to the thickness of the flesh that meets there.
 const ROLL_HEIGHT: f32 = 0.95;
 const ROLL_WIDTH: f32 = 0.62;
+/// How far around the limb the rolls go, on the same scale. Much more than this is a cuff.
+const ROLL_REACH: f32 = 1.7;
 /// How much of that is left in the softest and the firmest flesh.
 const ROLL_SOFT: f32 = 1.8;
 const ROLL_FIRM: f32 = 0.25;
@@ -3589,12 +3591,14 @@ impl Armature {
         // Ordinary flesh gives as much as it does, and the rest is relative to that.
         let give = self.give(joint);
         let thick = (reach * (0.5 * angle).sin()).min(self.joint(joint).1.radius * 1.6);
+        // Fades out by the middle of the joint, and halfway around the limb. The outside of the
+        // bend is pulled tight, not squeezed.
+        let long = 0.85 * reach + 0.3 * self.joint(joint).1.radius;
+        let broad = long.min(thick * ROLL_REACH);
         (reach > 0.0).then(|| Fold {
             center: at + way * reach * 0.85,
-            along: Vec3::ZERO,
-            // Fades out by the middle of the joint. The outside of the bend is pulled
-            // tight, not squeezed.
-            radius: 0.85 * reach + 0.3 * self.joint(joint).1.radius,
+            along: way * (long - broad),
+            radius: broad,
             normal: axis.cross(way),
             height: thick * ROLL_HEIGHT * give * squeeze,
             width: thick * ROLL_WIDTH,
