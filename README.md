@@ -613,6 +613,9 @@ nearest bone further in that is. If it glides, like a shoulder blade, there are 
 `blade_glide_on` that slide the skin along with it. What it did by itself, such as bending or
 swinging loosely, is lost.
 
+A hard secondary limb, such as a spine on a leg, is joined to the hard limb it grows from, so
+that a game does not draw hundreds of pieces. Give it an `export` layer to keep it separate.
+
 To fill the shell in Unreal, import both onto one skeleton with **Import Morph Targets** on,
 and give the flesh a translucent material that marches from the surface into the shell. The
 bones are opaque, so stop at the scene depth. Take the noise from **Pre-Skinned Local
