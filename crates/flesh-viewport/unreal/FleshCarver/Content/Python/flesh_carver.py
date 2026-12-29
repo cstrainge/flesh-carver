@@ -433,8 +433,53 @@ def place_for(mesh):
     far = max(1.5 * size, 200.0)
     spot = _ground(eye, ahead, far, size, lambda a, b: _trace(editor.get_editor_world(), a, b))
     back = eye - spot
+    angle = math.atan2(back.y, back.x)
+    try:
+        spot = _beside(mesh, spot, angle)
+    except Exception:
+        # Standing in something is better than not being there.
+        unreal.log_warning("Flesh Carver: found no free place\n%s" % traceback.format_exc())
     # Creatures look along y.
-    return spot, unreal.Rotator(roll=0.0, pitch=0.0, yaw=math.degrees(math.atan2(back.y, back.x)) - 90.0)
+    return spot, unreal.Rotator(roll=0.0, pitch=0.0, yaw=math.degrees(angle) - 90.0)
+
+
+def _beside(mesh, spot, angle):
+    """Moves it to the side until it stands in nothing, or leaves it if there is no room."""
+    bounds = mesh.get_bounds()
+    middle, half = bounds.origin, bounds.box_extent
+    # The mesh looks along y, and is turned to look along the angle.
+    ahead = (math.cos(angle), math.sin(angle))
+    side = (ahead[1], -ahead[0])
+    center = [spot.to_tuple()[i] + side[i] * middle.x + ahead[i] * middle.y for i in (0, 1)]
+    reach = [abs(side[i]) * half.x + abs(ahead[i]) * half.y for i in (0, 1)]
+    low, high = spot.z + 0.2 * half.z, spot.z + 2.0 * half.z
+    size = 2.0 * max(half.x, half.y)
+    others = []
+    for actor in unreal.get_editor_subsystem(unreal.EditorActorSubsystem).get_all_level_actors():
+        origin, extent = actor.get_actor_bounds(False)
+        # The floor is below it, and what is many times larger is a room or a landscape.
+        if (
+            extent.x > 0.0
+            and origin.z + extent.z > low
+            and origin.z - extent.z < high
+            and 2.0 * max(extent.x, extent.y) < 10.0 * size
+        ):
+            others.append((origin.to_tuple(), extent.to_tuple()))
+    step = _free_step(center, reach, side, size, others)
+    return spot + unreal.Vector(side[0] * step, side[1] * step, 0.0)
+
+
+def _free_step(center, reach, side, size, others):
+    """How far to the side nothing of `others` is, each with its middle and half its size."""
+    for step in range(41):
+        # Right, left, further right and so on.
+        far = (step + 1) // 2 * (-0.25 if step % 2 == 0 else 0.25) * size
+        if not any(
+            all(abs(center[i] + side[i] * far - origin[i]) < reach[i] + extent[i] for i in (0, 1))
+            for origin, extent in others
+        ):
+            return far
+    return 0.0
 
 
 def _ground(eye, ahead, far, size, trace):

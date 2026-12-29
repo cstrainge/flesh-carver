@@ -30,13 +30,11 @@ namespace FleshCarver
         const double Every = 1;
 
         /// What Flesh Carver calls its textures, and the material that shows them.
-        static readonly (string file, string material)[] Kinds =
+        static (string file, string material)[] Kinds => new[]
         {
             ("skin", "flesh"), ("plate", "bone"), ("eye", "eye"), ("tooth", "tooth"),
         };
-        static readonly string[] Shown = { "_color.png", "_normal.png", "_surface.png" };
-
-        static double _next;
+        static string[] Shown => new[] { "_color.png", "_normal.png", "_surface.png" };
 
         [Serializable]
         class Told
@@ -47,16 +45,21 @@ namespace FleshCarver
 
         static Inbox()
         {
-            EditorApplication.update += Look;
+            // Unity warns about everything that is static and changes, so this one is not.
+            double next = 0;
+            EditorApplication.update += () =>
+            {
+                if (EditorApplication.timeSinceStartup < next)
+                    return;
+                next = EditorApplication.timeSinceStartup + Every;
+                Look();
+            };
         }
 
         static string Box => Path.Combine(Path.GetDirectoryName(Application.dataPath), ".FleshCarver");
 
         static void Look()
         {
-            if (EditorApplication.timeSinceStartup < _next)
-                return;
-            _next = EditorApplication.timeSinceStartup + Every;
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling
                 || EditorApplication.isUpdating || !Directory.Exists(Box))
                 return;
@@ -328,6 +331,44 @@ namespace FleshCarver
             var toViewer = Vector3.ProjectOnPlane(eye.position - spot, Vector3.up);
             if (toViewer.sqrMagnitude > 0.0001f)
                 one.rotation = Quaternion.LookRotation(toViewer);
+            StepAside(one);
+        }
+
+        /// Moves it to the side until it stands in nothing, or leaves it if there is no room.
+        static void StepAside(Transform one)
+        {
+            var own = one.GetComponentsInChildren<Renderer>();
+            if (own.Length == 0)
+                return;
+            var box = own[0].bounds;
+            foreach (var part in own)
+                box.Encapsulate(part.bounds);
+            var size = Mathf.Max(box.size.x, box.size.z);
+            // The floor is below it, and what is many times larger is a room or a landscape.
+            bool IsInTheWay(Bounds other) => other.max.y > box.min.y + 0.1f * box.size.y
+                && other.min.y < box.max.y
+                && Mathf.Max(other.size.x, other.size.z) < 10 * size;
+            var others = new List<Bounds>();
+            for (var i = 0; i < SceneManager.sceneCount; i++)
+            {
+                var scene = SceneManager.GetSceneAt(i);
+                if (!scene.isLoaded)
+                    continue;
+                others.AddRange(scene.GetRootGameObjects()
+                    .SelectMany(top => top.GetComponentsInChildren<Renderer>())
+                    .Where(other => !other.transform.IsChildOf(one))
+                    .Select(other => other.bounds).Where(IsInTheWay));
+            }
+            for (var step = 0; step <= 40; step++)
+            {
+                // Right, left, further right and so on.
+                var side = (step + 1) / 2 * (step % 2 == 0 ? -0.25f : 0.25f) * size;
+                var there = new Bounds(box.center + one.right * side, box.size);
+                if (others.Any(other => other.Intersects(there)))
+                    continue;
+                one.position += one.right * side;
+                return;
+            }
         }
 
         internal static bool IsOurs(string path)
