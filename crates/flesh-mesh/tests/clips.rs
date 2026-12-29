@@ -391,3 +391,60 @@ fn skin_bends_the_same_with_bones_for_soft_flesh() {
         }
     }
 }
+
+/// The nodes right inside a stretch of a file: their names, where their values start, and
+/// where they end.
+fn nodes(file: &[u8], mut at: usize, end: usize) -> Vec<(String, usize, usize, usize)> {
+    let number = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+    let mut found = Vec::new();
+    while at < end && number(at) > 0 {
+        let name = at + 13..at + 13 + usize::from(file[at + 12]);
+        let values = name.end;
+        let name = String::from_utf8_lossy(&file[name]).into_owned();
+        found.push((name, values, values + number(at + 8), number(at)));
+        at = number(at);
+    }
+    found
+}
+
+#[test]
+fn unreal_can_read_the_file() {
+    let joint = |y| Joint::new(Vec3::Y * y, 0.05, 0.01);
+    let mut armature = Armature::new("root", joint(0.0));
+    let tip = armature.grow(Armature::ROOT, "tip", joint(0.4), Bone::default());
+    armature.grow(tip, "end", joint(0.8), Bone::default());
+    let field = armature.compile().unwrap();
+    let mut wave = Move::new("wave", 10, false);
+    let mut pose = Pose::default();
+    wave.set_key(0, Stance::of(&armature, &pose));
+    pose.shift(Vec3::Z * 0.1);
+    wave.set_key(10, Stance::of(&armature, &pose));
+    let mut model = Model::new("imp", &armature, &field).unwrap();
+    model.add_moves(&armature, None, &field, &[wave], None);
+    let model = model.for_unreal(None);
+    let mut file = Cursor::new(Vec::new());
+    write_unreal_fbx(&model, Some("skins"), &mut file).unwrap();
+    let file = file.into_inner();
+    let top = nodes(&file, 27, file.len());
+    // Only these bytes go together. Unreal refuses the file with any others.
+    let names: Vec<&str> = top.iter().map(|node| &*node.0).collect();
+    assert_eq!(names[..3], ["FBXHeaderExtension", "FileId", "CreationTime"]);
+    let id = b"R\x10\0\0\0\x28\xb3\x2a\xeb\xb6\x24\xcc\xc2\xbf\xc8\xb0\x2a\xa9\x2b\xfc\xf1";
+    assert_eq!(&file[top[1].1..top[1].3], id);
+    assert_eq!(
+        &file[top[2].1..top[2].3],
+        b"S\x17\0\0\x001970-01-01 10:00:00:000"
+    );
+    // The nodes end with an empty one, and the footer comes right after.
+    let footer = top.last().unwrap().3 + 13;
+    let seal = b"\xfa\xbc\xab\x09\xd0\xc8\xd4\x66\xb1\x76\xfb\x83\x1c\xf7\x26\x7e";
+    assert_eq!(&file[footer..footer + 16], seal);
+    // Everything needs its end mark, or Unreal leaves it out and says nothing.
+    let objects = top.iter().find(|node| node.0 == "Objects").unwrap();
+    let objects = nodes(&file, objects.2, objects.3);
+    assert!(objects.iter().any(|node| node.0 == "AnimationLayer"));
+    for (name, _, inside, end) in objects {
+        assert!(end >= inside + 13, "{name} has no end mark");
+        assert_eq!(file[end - 13..end], [0; 13], "{name} has no end mark");
+    }
+}
