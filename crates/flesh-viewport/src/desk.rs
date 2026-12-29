@@ -181,6 +181,8 @@ pub struct Desk<'a> {
     /// Whether the next drag pulls out a row.
     pub pulls_row: bool,
     pub limb_follows: bool,
+    /// Whether a pen that can tell how hard it presses was used since the start.
+    pub has_pen: bool,
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
     /// Whether the joint is on a limb that could be selected as a whole.
@@ -199,6 +201,9 @@ pub struct Desk<'a> {
     pub linked: usize,
     /// Whether the limb in hand is one of them, and how many there are like it, if a limb is.
     pub is_linked: bool,
+    /// How many limbs are like the one that the others are to be made like, without itself.
+    /// `None` if none is picked.
+    pub to_match: Option<usize>,
     /// How many whole limbs are selected together, if not all of them are linked yet.
     pub can_link: usize,
     pub like: usize,
@@ -210,6 +215,8 @@ pub struct Desk<'a> {
     /// The limb that is dressed alone.
     pub dressed: Option<&'a str>,
     pub hide_zone: HideZone,
+    /// Whether what the creature wears is only where it is painted.
+    pub is_hide_painted: bool,
     /// The colors of the skin and of its spots, if it wears anything.
     pub hide_colors: Option<[Vec3; 2]>,
     /// The colors inside of the mouth that was in hand last, and of its teeth.
@@ -540,6 +547,8 @@ pub enum Action {
     DeleteSac,
     ShapeSpot(bool),
     LimbFollows(bool),
+    /// Whether a brush is narrower where a pen presses less.
+    Taper(bool),
     Brush(f32),
     Sculpt(Brushes),
     AddMask,
@@ -568,6 +577,8 @@ pub enum Action {
     Pupil(Pupil),
     HideLook(HideLook),
     HideZone(HideZone),
+    /// Wears scales and the like only where they are painted.
+    PaintHide(bool),
     HideColors([Vec3; 2]),
     Undress,
     Ball(bool),
@@ -579,6 +590,8 @@ pub enum Action {
     WholeLimb,
     /// Shows the joints of a solid limb, to work on them one by one.
     ItsPoints,
+    /// Makes all limbs that are like the picked one the same.
+    DuplicateToAll,
     /// Links the limb in hand with those that are linked, or also all that are like it. With
     /// several limbs selected, it links those.
     Link {
