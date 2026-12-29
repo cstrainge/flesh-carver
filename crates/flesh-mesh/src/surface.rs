@@ -140,7 +140,8 @@ impl<'a> Surface<'a> {
     pub(crate) fn without_webs(self) -> Option<Field> {
         let webs = self.webs();
         let field = self.field().filter(|_| !webs.is_empty());
-        field.map(|field| field.without_webs(|web| webs.iter().any(|(_, gone)| gone.web == web.web)))
+        field
+            .map(|field| field.without_webs(|web| webs.iter().any(|(_, gone)| gone.web == web.web)))
     }
 
     pub(crate) fn heads(self) -> &'a [PosedHead] {

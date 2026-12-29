@@ -468,6 +468,23 @@ tarp skin1 {
    an offset for each place in `from`. `hollow` then rounds the edge outward.
 7. Thick skin gets thinner toward its free edge and melts softly into the body.
 
+With `hangs = true` the skin comes out of the limb in `from`, and its free edge goes from the
+first place in `to` to the second, as behind the arm of a bat. `from` runs over the elbow, and
+`to` names the tip of a finger and a place on the body. Bent at the elbow, such skin folds
+behind the arm and never goes across it. It has no offsets.
+
+```
+tarp wing {
+  from  = [arm.points[2], arm.points[0]]
+  to    = [finger.points[3], body.points[0.1]]
+  hangs = true
+}
+```
+
+Skin remembers how wide it was made. Where the limbs beside it close, it gets slack and then
+falls into pleats that run out along them. Where they part further than that, it gets thin and
+its free edge curves in.
+
 A `tarp` without `from` cannot be drawn yet.
 
 ## Heads

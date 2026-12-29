@@ -325,7 +325,10 @@ impl Sheet<'_> {
         let long = self.rows.len();
         let (strip, row) = (index / long, index % long);
         let corners = |strip: usize, row: usize| self.panels[strip * long + row].panel.corners;
-        let tips = [corners(0, long - 1)[1], corners(self.strips() - 1, long - 1)[3]];
+        let tips = [
+            corners(0, long - 1)[1],
+            corners(self.strips() - 1, long - 1)[3],
+        ];
         let wide = |strip: usize| {
             let [from, _, to, _] = corners(strip, 0);
             from.distance(to)

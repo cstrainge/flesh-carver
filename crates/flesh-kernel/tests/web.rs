@@ -304,7 +304,10 @@ fn a_folded_wing_keeps_its_skin_and_never_goes_through_itself() {
             let long: f32 = (0..2000).map(|i| at(i).distance(at(i + 1))).sum();
             // It draws itself together to a third, and the rest is in the pleats.
             let (now, rest) = (wide(web), wide(before));
-            assert!(long > 0.95 * now.max(0.3 * rest), "{step}: {long}, {now} of {rest}");
+            assert!(
+                long > 0.95 * now.max(0.3 * rest),
+                "{step}: {long}, {now} of {rest}"
+            );
         }
         for (i, u, v, p) in skin(&flesh, 24) {
             // Between closed fingers it is hidden in them.
@@ -314,7 +317,11 @@ fn a_folded_wing_keeps_its_skin_and_never_goes_through_itself() {
             for web in webs {
                 let is_other = webs[i].web != web.web || webs[i].strip != web.strip;
                 let goes_through = is_other && web.panel.distance(p) < 0.0;
-                assert!(!goes_through, "{step}: {} goes through {}", webs[i].web, web.web);
+                assert!(
+                    !goes_through,
+                    "{step}: {} goes through {}",
+                    webs[i].web, web.web
+                );
             }
         }
     }

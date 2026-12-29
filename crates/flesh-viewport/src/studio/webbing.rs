@@ -183,6 +183,7 @@ impl Studio {
         let web = line.and_then(|line| {
             let landed = || bare.raycast(eye, ray);
             line.fold(by)
+                .or_else(|| line.hang(&self.armature, landed()?))
                 .or_else(|| line.wing(&self.armature, landed()?))
                 .or_else(|| line.frill(pull.at, by))
         });
@@ -459,6 +460,68 @@ impl<'a> Line<'a> {
         })
     }
 
+    /// A web that hangs from the limb under the line, over at least one of its joints, and
+    /// ends at another limb or the body. The line can begin further out, on a finger, and
+    /// then the free edge starts there. `None` if the line is on anything else.
+    fn hang(&self, body: &Armature, landed: Vec3) -> Option<Web> {
+        let there = Root::at_rest(self.flesh, self.flesh.at_rest(landed))?;
+        if self
+            .spots
+            .iter()
+            .any(|(own, _)| limb(&own.home) == limb(&there.home))
+        {
+            return None;
+        }
+        let [a, b] = [self.spots[0].0, self.spots[self.spots.len() - 1].0];
+        let from = |spot: &Root| body.find(&spot.home);
+        let is_above = |upper: &Root, lower: &Root| {
+            let mut line = std::iter::successors(from(lower), |joint| body.parent_of(*joint));
+            line.any(|joint| Some(joint) == from(upper))
+        };
+        let (inner, outer) = match (is_above(a, b), is_above(b, a)) {
+            (true, false) => (a, b),
+            (false, true) => (b, a),
+            _ => return None,
+        };
+        let arm = limb(&inner.home);
+        // What grows on the line itself does not hold its other end.
+        let mut below = std::iter::successors(from(&there), |joint| body.parent_of(*joint));
+        if below.any(|joint| limb(body.name(joint)) == arm) {
+            return None;
+        }
+        // Where the arm ends, if the line goes on from there.
+        let way = std::iter::successors(from(outer), |joint| body.parent_of(*joint));
+        let wrist = way
+            .map(|joint| body.name(joint))
+            .find(|name| limb(name) == arm)?;
+        let wrist = match limb(&outer.home) == arm {
+            true => Root::on(outer.home.clone(), outer.along),
+            false => Root::on(wrist, 1.0),
+        };
+        // All of what the line passed has to be there.
+        let is_known = |spot: &Root| [arm, limb(&outer.home)].contains(&limb(&spot.home));
+        if wrist.home == inner.home || !self.spots.iter().all(|(spot, _)| is_known(spot)) {
+            return None;
+        }
+        let on = |spot: &Root| Root::on(spot.home.clone(), spot.along);
+        let web = Web {
+            name: NEW.into(),
+            sides: [vec![wrist, on(inner)], vec![on(outer), on(&there)]],
+            thickness: THIN * self.thick(),
+            hollow: WING_HOLLOW,
+            hangs: true,
+        };
+        let mut trial = body.clone();
+        trial.remove_web(NEW);
+        trial.remove_web(NEW_TWIN);
+        trial.add_web(web.clone());
+        let laid = trial.compile().ok()?;
+        laid.webs()
+            .iter()
+            .any(|panel| *panel.web == *NEW)
+            .then_some(web)
+    }
+
     /// A web to the limb at `landed`. `None` if the line is on that one.
     fn wing(&self, body: &Armature, landed: Vec3) -> Option<Web> {
         let spot = Root::at_rest(self.flesh, self.flesh.at_rest(landed))?;
@@ -721,6 +784,66 @@ mod tests {
         studio.web_release();
         assert!((studio.web_dials()[0].value - 0.5).abs() < 0.03);
         check(studio, &before);
+    }
+
+    #[test]
+    fn a_line_along_the_arm_becomes_a_wing_that_hangs_from_it() {
+        let finger = "bone finger_left {
+            parent = arm_left.points[2]
+            points = [(0.02, -0.02, 0), (0.2, -0.3, 0), (0.35, -0.6, 0)]
+            radius = [0.02, 0.016, 0.012]
+        }
+        bone finger_right {
+            parent = arm_right.points[2]
+            points = [(-0.02, -0.02, 0), (-0.2, -0.3, 0), (-0.35, -0.6, 0)]
+            radius = [0.02, 0.016, 0.012]
+        }
+    } }";
+        let hand = format!("{}{finger}", BEAST.trim_end_matches([' ', '}']));
+        for (name, text, tip) in [
+            ("bare-arm", BEAST, Vec3::new(0.78, 0.8, 0.0)),
+            ("hand", &hand, Vec3::new(1.12, 0.25, 0.0)),
+        ] {
+            let mut studio = open(name, text);
+            studio.set_mirror(true);
+            let before = studio.contents();
+            let camera = facing(&studio, 0.0, 0.0);
+            let elbow = Vec3::new(0.45, 0.85, 0.0);
+            let wrist = Vec3::new(0.8, 0.8, 0.0);
+            let shoulder = Vec3::new(0.2, 0.885, 0.0);
+            let line = match name {
+                "hand" => vec![tip, Vec3::new(1.0, 0.48, 0.0), wrist, elbow, shoulder],
+                _ => vec![tip, elbow, shoulder],
+            };
+            let done = web(
+                &mut studio,
+                &camera,
+                &line,
+                [elbow, Vec3::new(0.0, 0.1, 0.0)],
+            );
+            assert_eq!(done, Webbed::Web);
+            assert_eq!(studio.armature.webs().len(), 2, "{name}");
+            assert!(studio.armature.webs().iter().all(|web| web.hangs));
+            for side in [1.0, -1.0] {
+                assert!(is_solid(&studio, side * 0.3, 0.6), "{name}");
+                assert!(!is_solid(&studio, side * 0.7, 0.1), "{name}");
+            }
+            // It stays behind the elbow when that bends.
+            let mut pose = Pose::default();
+            let bent = studio.armature.find("arm_left.1").unwrap();
+            pose.bend(bent, Quat::from_rotation_z(1.2));
+            let posed = studio.armature.compile_posed(&pose).unwrap();
+            let is_there = |x, y| posed.raycast(Vec3::new(x, y, 5.0), -Vec3::Z).is_some();
+            assert!(!is_there(0.35, 1.0), "{name} crosses the arm");
+            assert!(is_there(0.3, 0.7), "{name}");
+            let reach = studio.web_dials()[0].value;
+            assert!(studio.set_web_dial(0, 0.6 * reach));
+            studio.web_release();
+            let now = studio.web_dials()[0].value;
+            assert!((now - 0.6 * reach).abs() < 0.03, "{name}: {now} of {reach}");
+            assert!(studio.web_marks().iter().all(|line| line.len() > 10));
+            check(studio, &before);
+        }
     }
 
     #[test]

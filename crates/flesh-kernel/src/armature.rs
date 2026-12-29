@@ -2365,8 +2365,15 @@ impl Armature {
             return Vec::new();
         };
         if web.hangs {
-            let ends =
-                [0, 1].map(|end| side(&[web.sides[0][end].clone(), web.sides[1][end].clone()]));
+            let ends = [0, 1].map(|end| {
+                let way = [web.sides[0][end].clone(), web.sides[1][end].clone()];
+                // The edge can start right where the limb ends.
+                let here = || {
+                    let at = if end == 0 { a.first() } else { a.last() };
+                    (way[0] == way[1]).then(|| at.map(|at| vec![*at, *at]))?
+                };
+                side(&way).or_else(here)
+            });
             let [Some(first), Some(last)] = ends else {
                 return Vec::new();
             };

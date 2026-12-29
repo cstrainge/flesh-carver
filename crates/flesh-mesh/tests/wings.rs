@@ -20,11 +20,7 @@ fn wing() -> Armature {
         let mut last = wrist;
         for i in 0..3 {
             let far = 0.02 + 0.5 * i as f32;
-            let at = joint(
-                1.0 + far * cos,
-                0.2 + far * sin,
-                0.013 - 0.002 * i as f32,
-            );
+            let at = joint(1.0 + far * cos, 0.2 + far * sin, 0.013 - 0.002 * i as f32);
             let name = format!("finger{finger}.{i}");
             last = match i {
                 0 => body.sprout(last, None, name, at),
@@ -142,6 +138,9 @@ fn a_wing_folds_the_same_in_a_game() {
         let at = |part: f32| away[((away.len() - 1) as f32 * part) as usize];
         // The wing is 2.3 m long.
         let far = [at(0.5), at(0.95), at(0.99)];
-        assert!(far[0] < 0.002 && far[1] < 0.01 && far[2] < 0.02, "{frame}: {far:?}");
+        assert!(
+            far[0] < 0.002 && far[1] < 0.01 && far[2] < 0.02,
+            "{frame}: {far:?}"
+        );
     }
 }

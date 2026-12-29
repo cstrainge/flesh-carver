@@ -208,14 +208,17 @@ pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
     bends.extend(folds(rest).into_iter().filter_map(|fold| {
         let moves: Vec<Moves> = skins.iter().map(|shape| fold.moves(rest, shape)).collect();
         // Fleshy skin has no points of its own.
-        moves.first().is_some_and(|moves| !moves.is_empty()).then(|| Bend {
-            name: fold.name,
-            joints: Vec::new(),
-            turn: Quat::IDENTITY,
-            shifts: Vec::new(),
-            moves,
-            plates: Vec::new(),
-        })
+        moves
+            .first()
+            .is_some_and(|moves| !moves.is_empty())
+            .then(|| Bend {
+                name: fold.name,
+                joints: Vec::new(),
+                turn: Quat::IDENTITY,
+                shifts: Vec::new(),
+                moves,
+                plates: Vec::new(),
+            })
     }));
     bends
 }
@@ -289,8 +292,8 @@ impl Fold {
         };
         let along = self.at * panels.len() as f32;
         let row = (along as usize).min(panels.len() - 1);
-        let [from, to] = [0, 1]
-            .map(|end| panels[row].panel.pleat[end] / self.deepest[row][end].max(1e-9));
+        let [from, to] =
+            [0, 1].map(|end| panels[row].panel.pleat[end] / self.deepest[row][end].max(1e-9));
         (from + (to - from) * (along - row as f32)).clamp(0.0, 1.0)
     }
 

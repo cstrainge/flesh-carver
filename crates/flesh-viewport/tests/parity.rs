@@ -435,6 +435,43 @@ fn drawn() -> [Field; 2] {
     [Pose::default(), down].map(|pose| body.compile_posed(&pose).unwrap())
 }
 
+/// Skin that hangs behind an arm from a finger to the body: spread, half shut and in deep
+/// pleats.
+fn hanging() -> [Field; 3] {
+    let joint = |x: f32, y: f32, radius| Joint::new(Vec3::new(x, y, 0.0), radius, 0.4 * radius);
+    let mut body = Armature::new("hip", joint(0.0, 0.0, 0.05));
+    let chest = joint(0.0, 0.45, 0.06);
+    let chest = body.grow(Armature::ROOT, "chest", chest, Bone::default());
+    let shoulder = body.sprout(chest, None, "arm.0", joint(0.05, 0.4, 0.03));
+    let elbow = joint(0.23, 0.33, 0.02);
+    let elbow = body.grow(shoulder, "arm.1", elbow, Bone::default());
+    let wrist = body.grow(elbow, "arm.2", joint(0.5, 0.5, 0.015), Bone::default());
+    let knuckle = body.sprout(wrist, None, "finger.0", joint(0.51, 0.49, 0.01));
+    body.grow(
+        knuckle,
+        "finger.1",
+        joint(0.72, 0.04, 0.007),
+        Bone::default(),
+    );
+    body.add_web(Web {
+        name: "wing".into(),
+        sides: [
+            vec![Root::on("arm.2", 1.0), Root::on("arm.1", 0.0)],
+            vec![Root::on("finger.1", 0.97), Root::on("chest", 0.1)],
+        ],
+        thickness: 0.003,
+        hollow: 0.35,
+        hangs: true,
+    });
+    [0.0_f32, 0.5, 1.0].map(|shut| {
+        let mut pose = Pose::default();
+        for (joint, turn) in [(shoulder, -57.0_f32), (elbow, 110.0), (knuckle, -69.0)] {
+            pose.bend(joint, Quat::from_rotation_z((shut * turn).to_radians()));
+        }
+        body.compile_posed(&pose).unwrap()
+    })
+}
+
 /// A deer's head on a bent neck, and a small one on the side of that.
 /// Two heads and an odd eye or two, which `snarl` this much.
 fn headed(snarl: f32) -> Field {
@@ -885,6 +922,8 @@ fn shader_and_kernel_agree() {
     assert_eq!(open.webs().len(), 2);
     let [spread, down] = drawn();
     assert!(spread.webs().iter().any(|web| web.is_frill));
+    let [wing, half_shut, wing_shut] = hanging();
+    assert!(wing_shut.webs().iter().any(|web| web.panel.pleat[1] > 0.02));
     let [headed, snarling] = [0.0, 1.0].map(headed);
     assert_eq!(headed.heads().len(), 2);
     let [scaly, scaly_shut] = [&arm, &folded].map(|field| dressed(&arm, field));
@@ -904,6 +943,9 @@ fn shader_and_kernel_agree() {
         (strapped(), smooth()),
         (open, smooth()),
         (closing, smooth()),
+        (wing, smooth()),
+        (half_shut, smooth()),
+        (wing_shut, smooth()),
         (spread, smooth()),
         (down, smooth()),
         (carved, smooth()),
