@@ -83,6 +83,17 @@ impl Default for Settings {
     }
 }
 
+/// What a creature has that no file gets yet, in words for the artist. `None` if all of it goes
+/// along.
+pub fn left_behind(scars: &[Vec<Scar>]) -> Option<&'static str> {
+    let mut all = scars.iter().flatten();
+    all.any(|scar| scar.hair().is_some() && scar.is_visible())
+        .then_some("Hair can't go along yet, so it stays here.")
+}
+
+/// Hears what is being done, in words for the artist, while a creature is written.
+pub type Hears<'a> = &'a (dyn Fn(String) + Sync);
+
 /// What came of an export.
 #[derive(Clone, Debug)]
 pub struct Exported {
@@ -144,7 +155,9 @@ pub fn export(
     masks: &[MaskLabel],
     path: &Path,
     settings: &Settings,
+    doing: Hears<'_>,
 ) -> Result<Exported, Box<dyn Error>> {
+    doing("Turning flesh into quads".into());
     let painted = |label: &MaskLabel| {
         let mut mask = Mask::new(label.name.clone(), flesh);
         mask.follow(flesh, scars);
@@ -178,11 +191,14 @@ pub fn export(
         .iter()
         .filter(|mask| mask.exports && mask.inside.is_none());
     let masks: Vec<_> = masks.map(painted).collect();
+    let behind = left_behind(scars).map_or(String::new(), |what| format!(" {what}"));
     if !settings.in_layers {
         let mut model = Model::variant(name, armature, original, flesh)?;
         model.size = settings.size;
         model.add_moves(armature, original, flesh, moves, floor);
-        return write(&model, floor, scars, &masks, &coats, path, settings);
+        let mut done = write(&model, floor, scars, &masks, &coats, path, settings, doing)?;
+        done.told += &behind;
+        return Ok(done);
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ending = path.extension().unwrap_or_default().to_string_lossy();
@@ -199,7 +215,7 @@ pub fn export(
         let layer = layer.replace(|c: char| !c.is_alphanumeric() && c != '-', "_");
         let file = format!("{stem}_{layer}.{ending}");
         let path = path.with_file_name(file);
-        write(model, floor, scars, &masks, &coats, &path, settings)
+        write(model, floor, scars, &masks, &coats, &path, settings, doing)
     });
     let mut all = told.collect::<Result<Vec<_>, _>>()?.into_iter();
     let mut first = all.next().expect("there are at least two");
@@ -207,12 +223,18 @@ pub fn export(
         first.told += &format!(" {}", layer.told);
         first.files.extend(layer.files);
     }
+    first.told += &behind;
     Ok(first)
 }
 
 /// Writes a creature as one solid for a resin printer. `flesh` is how it
 /// [stands](crate::Studio::standing_flesh). Returns what to tell the artist.
-pub fn print(flesh: &Field, print: &Print, path: &Path) -> Result<String, Box<dyn Error>> {
+pub fn print(
+    flesh: &Field,
+    scars: &[Vec<Scar>],
+    print: &Print,
+    path: &Path,
+) -> Result<String, Box<dyn Error>> {
     let solid = Solid::new(flesh, print)?;
     solid.write_stl(BufWriter::new(File::create(path)?))?;
     let file = path.file_name().unwrap_or_default().to_string_lossy();
@@ -227,9 +249,14 @@ pub fn print(flesh: &Field, print: &Print, path: &Path) -> Result<String, Box<dy
     for notice in &solid.notices {
         told += &format!(". {notice}");
     }
-    Ok(told + ".")
+    told.push('.');
+    if let Some(behind) = left_behind(scars) {
+        told += &format!(" {behind}");
+    }
+    Ok(told)
 }
 
+#[expect(clippy::too_many_arguments)]
 fn write(
     model: &Model,
     floor: Option<&Floor>,
@@ -238,6 +265,7 @@ fn write(
     coats: &Coats,
     path: &Path,
     settings: &Settings,
+    doing: Hears<'_>,
 ) -> Result<Exported, Box<dyn Error>> {
     let ending = path
         .extension()
@@ -253,7 +281,7 @@ fn write(
     match ending.as_deref() {
         Some("obj") => {
             whole(path, |to| write_obj(&model.joined(), version, to))?;
-            told += ".";
+            told += ". An .obj has only quads, without bones, moves or textures.";
         }
         Some("fbx") => {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -264,6 +292,7 @@ fn write(
             // they take a lot of memory.
             let (ready, next) = mpsc::sync_channel::<Texture>(0);
             let next = Mutex::new(next);
+            doing("Painting the textures".into());
             let called = |texture: &Texture| match settings.for_unreal {
                 true => unreal_file(&model.name, &texture.file()),
                 false => texture.file(),
@@ -282,6 +311,7 @@ fn write(
                 let scars = scars.iter().flatten();
                 let baked = bake(model, scars, masks, coats, settings.side, |texture| {
                     files.push(there.join(called(&texture)));
+                    doing(format!("Painting the textures, {} done", files.len() - 1));
                     ready.send(texture)
                 });
                 drop(ready);
@@ -290,6 +320,7 @@ fn write(
                 }
                 baked.map_err(io::Error::other)
             })?;
+            doing(format!("Writing {file}"));
             whole(path, |to| {
                 if settings.for_unreal {
                     let model = model.for_unreal(floor.map(|floor| floor.height));

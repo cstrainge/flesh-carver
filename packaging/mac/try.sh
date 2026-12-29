@@ -28,7 +28,10 @@ lipo "$program" -verify_arch arm64 x86_64
 
 # The way Finder does it, so this also tells whether macOS knows whose file it is.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
-open "$creature"
+mkdir -p "$HOME/Chloë's creatures"
+mine="$HOME/Chloë's creatures/my arm é.flesh"
+cp "$creature" "$mine"
+open "$mine"
 cat > target/windows.swift <<'SWIFT'
 import CoreGraphics
 let all = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
@@ -44,5 +47,13 @@ echo "Windows: $windows"
 screencapture -x "$pictures/started.png" || true
 sleep 15
 pgrep -f "$program" > /dev/null
+cat > target/icon.swift <<'SWIFT'
+import AppKit
+let icon = NSWorkspace.shared.icon(forFile: CommandLine.arguments[1])
+icon.size = NSSize(width: 256, height: 256)
+let picture = NSBitmapImageRep(data: icon.tiffRepresentation!)!
+try picture.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+SWIFT
+swift target/icon.swift "$mine" "$pictures/file-icon.png"
 pkill -f "$program"
 echo "It started, opened the creature and stayed open."

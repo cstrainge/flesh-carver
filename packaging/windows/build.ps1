@@ -20,6 +20,7 @@ Copy-Item "target/$target/release/flesh-carver.exe" $staged
 rustc -C opt-level=s -C strip=symbols -C target-feature=+crt-static --edition 2024 `
     -o "$staged/flesh-carver.com" packaging/windows/console.rs
 Copy-Item LICENSE-MIT, LICENSE-APACHE, target/staged/LIBRARIES.txt, crates/flesh-kernel/THIRD-PARTY.md $staged
+Copy-Item packaging/windows/creature.ico $staged
 Copy-Item crates/flesh-carver/fonts/OFL.txt "$staged/FONT-LICENSE.txt"
 
 $version = (cargo pkgid -p flesh-carver) -replace '.*[#@]', ''

@@ -28,7 +28,7 @@
         <!-- A double-click on a creature opens it. -->
         <RegistryKey Root="HKMU" Key="Software\Classes\FleshCarver.Creature">
           <RegistryValue Type="string" Value="Flesh Carver Creature" />
-          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#Program]&quot;,0" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]creature.ico&quot;" />
           <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#Program]&quot; &quot;%1&quot;" />
         </RegistryKey>
         <RegistryValue Root="HKMU" Key="Software\Classes\.flesh" Type="string" Value="FleshCarver.Creature" />

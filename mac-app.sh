@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the program, makes a signed Mac app of it in target/ and shows that in Finder.
-# Run it again after an update. README.md tells how to sign it for other people's Macs:
+# Run it again after an update. docs/releasing.md tells how to sign it for other people's Macs:
 #
 #   SIGN_AS         the certificate's name, "Developer ID Application: ...". Without it, the
 #                   app is only sealed: fine on your own Mac, not trusted on others.
@@ -23,6 +23,7 @@ resources="crates/flesh-creature/pieces LICENSE-MIT LICENSE-APACHE crates/flesh-
 # The files it opens. Leave the ending empty if there are none.
 file_ending=flesh
 file_kind="Flesh Carver Creature"
+file_icon=packaging/mac/creature.icns
 
 fail() {
     echo "$1" >&2
@@ -71,6 +72,8 @@ printf 'APPL????' > "$app/Contents/PkgInfo"
 
 files=
 if [ -n "$file_ending" ]; then
+    cp "$file_icon" "$app/Contents/Resources/"
+    file_icon_name=$(basename "$file_icon" .icns)
     files="
     <key>CFBundleDocumentTypes</key>
     <array>
@@ -80,7 +83,7 @@ if [ -n "$file_ending" ]; then
             <key>CFBundleTypeRole</key>
             <string>Editor</string>
             <key>CFBundleTypeIconFile</key>
-            <string>$crate</string>
+            <string>$file_icon_name</string>
             <key>LSHandlerRank</key>
             <string>Owner</string>
             <key>LSItemContentTypes</key>
@@ -97,7 +100,7 @@ if [ -n "$file_ending" ]; then
             <key>UTTypeDescription</key>
             <string>$file_kind</string>
             <key>UTTypeIconFile</key>
-            <string>$crate</string>
+            <string>$file_icon_name</string>
             <key>UTTypeConformsTo</key>
             <array>
                 <string>public.utf8-plain-text</string>
@@ -194,7 +197,7 @@ fi
 
 echo "Made $app, version $version ($build). Drag it into Applications to keep it."
 if [ "$sign_as" = - ]; then
-    echo "Nobody signed it, so other Macs will not trust it. README.md tells how to change that."
+    echo "Nobody signed it, so other Macs will not trust it. docs/releasing.md tells how to change that."
 fi
 # Only for a person: in a build process nobody wants a window to pop up.
 if [ -t 1 ]; then

@@ -49,7 +49,15 @@ wants to see a release and some users first. Once they have accepted Flesh Carve
    `APPLE_ID`, `APPLE_TEAM` and `APPLE_PASSWORD`, which is the app-specific one.
 3. Set the variable `SIGN_MAC` to `true`. Apple then checks the app and the disk image each time.
 
-Neither has been tried yet, because there is nothing to sign with. When they are on, take the
+On your own Mac, `mac-app.sh` signs too. Save the password once, which asks for it, and then name
+the certificate:
+
+```sh
+xcrun notarytool store-credentials notary --apple-id YOU@EXAMPLE.COM --team-id TEAMID
+SIGN_AS="Developer ID Application: YOUR NAME (TEAMID)" NOTARY_PROFILE=notary ./mac-app.sh
+```
+
+Neither signature has been tried yet, because there is nothing to sign with. When they are on, take the
 warnings out of the release notes.
 
 ## The installers

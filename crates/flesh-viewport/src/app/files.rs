@@ -1,8 +1,8 @@
 //! Opening, saving and exporting, and the questions about it.
 
-use std::error::Error;
+use std::{error::Error, sync::Mutex};
 
-use super::*;
+use super::{opening::Source, *};
 use crate::{
     export::Exported,
     unreal::{self, Engine, Project},
@@ -42,16 +42,13 @@ impl App {
         match self.next.take() {
             // The creature comes in the next step.
             Some(next) if self.waits_for_trip(&next) => {}
-            Some(Next::New(clay)) => self.show(Creature::start(clay)),
-            Some(Next::From(name)) => {
-                let path = prefabs::body(&name).ok_or(format!("there is no body called {name}"));
-                self.show(
-                    path.map_err(Into::into)
-                        .and_then(|path| Creature::start_from(&path)),
-                );
-            }
-            Some(Next::Demo) => self.show(Ok(Creature::demo())),
-            Some(Next::Open(path)) => self.show(Creature::open(&path, &[])),
+            Some(Next::New(clay)) => self.bring(Source::New(clay), None),
+            Some(Next::From(name)) => match prefabs::body(&name) {
+                Some(path) => self.bring(Source::From(path), None),
+                None => self.say(format!("there is no body called {name}")),
+            },
+            Some(Next::Demo) => self.bring(Source::Demo, None),
+            Some(Next::Open(path)) => self.bring(Source::Open(path), None),
             Some(Next::Quit) => {
                 self.end_trip();
                 self.keeper.finish();
@@ -69,26 +66,7 @@ impl App {
         match answer {
             Answer::BringBack => {
                 let leftover = self.crashed.remove(0);
-                match Creature::restore(leftover.work.clone()) {
-                    Ok(creature) => {
-                        self.show(Ok(creature));
-                        self.keeper.take_over(leftover);
-                        // Letting go of the others means they are offered the next time.
-                        let others = std::mem::take(&mut self.crashed);
-                        let mut back = "It's back. Press Save to keep it.".to_owned();
-                        if !others.is_empty() {
-                            back += " There is more from other windows, and you are asked \
-                                     about that at the next start.";
-                        }
-                        if let Some(missing) = missing(&self.notices) {
-                            back = format!("{back} {missing}");
-                        }
-                        self.say(back);
-                    }
-                    Err(error) => {
-                        self.say(format!("It could not be brought back: {error}"));
-                    }
-                }
+                self.bring(Source::Restore(leftover.work.clone()), Some(leftover));
             }
             Answer::ThrowAway => self.crashed.remove(0).throw_away(),
             Answer::Later => self.crashed.clear(),
@@ -96,27 +74,66 @@ impl App {
         self.redraw();
     }
 
-    /// Puts another creature on the table, whatever is on it.
-    pub(super) fn show(&mut self, creature: Result<Creature, Box<dyn std::error::Error>>) {
-        let creature = match creature {
-            Ok(creature) => creature,
-            Err(error) => return self.say(error.to_string()),
-        };
-        self.stop_playing();
-        self.animate.forget();
+    /// What was left behind by a crash is on the table again.
+    pub(super) fn bring_back(&mut self, leftover: Leftover) {
+        self.keeper.take_over(leftover);
+        // Letting go of the others means they are offered the next time.
+        let others = std::mem::take(&mut self.crashed);
+        let mut back = "It's back. Press Save to keep it.".to_owned();
+        if !others.is_empty() {
+            back += " There is more from other windows, and you are asked about that at the next \
+                     start.";
+        }
+        if let Some(missing) = self.missing() {
+            back = format!("{back} {missing}");
+        }
+        self.say(back);
+    }
+
+    /// Puts a creature on the table, and leaves everything around it as it is.
+    pub(super) fn lay_down(&mut self, creature: Creature) {
         self.studio = creature.studio;
         self.path = creature.path;
         self.is_new = creature.is_new;
-        let starts_empty = creature.is_new && !creature.is_sample;
+        self.is_sample = creature.is_sample;
+        self.is_bare = false;
+        self.is_unseen = self.waits_for_picture;
         self.notices = creature.notices;
+        self.ground = None;
+        self.tall = None;
+        // Even the same file may have changed.
+        self.reload = Reload::default();
+        if let Some(missing) = self.missing() {
+            self.say(missing);
+        }
+        self.changed = true;
+        self.redraw();
+    }
+
+    /// What to say about parts that cannot be shown.
+    pub(super) fn missing(&self) -> Option<String> {
+        let missing = missing(&self.notices)?;
+        Some(match self.is_new {
+            true => missing,
+            false => format!("{missing} The file on disk is untouched."),
+        })
+    }
+
+    /// Puts another creature on the table, whatever is on it.
+    pub(super) fn show(&mut self, creature: Creature) {
+        self.stop_playing();
+        self.animate.forget();
+        let starts_empty = creature.is_new && !creature.is_sample;
+        self.message = None;
+        self.lay_down(creature);
+        // At first it is there to be looked at.
+        self.show_bones = false;
         self.home = self.framed(first_view(&self.studio, starts_empty));
         self.camera = self.home;
         self.looks.clear();
         self.spot = None;
         self.turn = None;
         self.gliding = None;
-        self.ground = None;
-        self.tall = None;
         self.parked = None;
         self.aim = None;
         self.tool = first_tool(starts_empty);
@@ -126,15 +143,12 @@ impl App {
         self.selected = None;
         self.naming = None;
         self.save_error = None;
-        // Even the same file may have changed.
-        self.reload = Reload::default();
-        self.message = None;
-        if let Some(missing) = missing(&self.notices) {
-            self.say(missing);
-        }
-        self.changed = true;
-        self.redraw();
         self.hear_shown();
+    }
+
+    /// Linux may have nothing that shows a file dialog.
+    pub fn miss_dialog(&mut self) {
+        self.say("No file picked. If no window to pick one opened, install zenity and try again.");
     }
 
     pub(super) fn dialog(&self) -> rfd::AsyncFileDialog {
@@ -352,12 +366,14 @@ impl App {
         if path.extension().is_none() {
             path.set_extension("stl");
         }
-        self.say("Casting it in one piece...");
         self.studio.finish_clay();
         let flesh = self.studio.standing_flesh();
+        let scars = self.studio.strokes().to_vec();
+        let work = self.begin("Casting it in one piece");
         self.errands.push(Errand::Work(Box::new(move || {
-            let told = export::print(&flesh, &print, &path);
+            let told = export::print(&flesh, &scars, &print, &path);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
+            drop(work);
             Picked::Exported(told)
         })));
     }
@@ -446,6 +462,17 @@ impl App {
         }
     }
 
+    /// Shows what is being done until the result is dropped.
+    fn begin(&mut self, doing: &str) -> Arc<Work> {
+        let work = Arc::new(Work {
+            doing: Mutex::new(doing.to_owned()),
+            since: self.now(),
+        });
+        self.works.push(Arc::downgrade(&work));
+        self.redraw();
+        work
+    }
+
     fn can_send(&mut self) -> bool {
         if self.is_kept_by_slider() {
             return false;
@@ -469,8 +496,10 @@ impl App {
         }
         let (name, to) = (unreal::name(self.name()), project.name());
         let side = self.order.side / 1024;
+        let behind = export::left_behind(self.studio.strokes());
+        let behind = behind.map_or(String::new(), |what| format!(" {what}"));
         self.say(format!(
-            "Sending {name} to {to} with {side}K textures. That takes a minute or two."
+            "Sending {name} to {to} with {side}K textures. That takes a minute or two.{behind}"
         ));
         let settings = Settings {
             for_unreal: true,
@@ -503,7 +532,7 @@ impl App {
                 Err(error) => format!("Nothing was sent: {error}"),
             };
             drop(sending);
-            Picked::Exported(told)
+            Picked::Exported(told + &behind)
         })));
     }
 
@@ -513,7 +542,6 @@ impl App {
         if path.extension().is_none() {
             path.set_extension("fbx");
         }
-        self.say("Turning flesh into quads...");
         let settings = Settings {
             in_layers: order.in_layers,
             for_unreal: order.for_unreal,
@@ -546,6 +574,7 @@ impl App {
         };
         self.studio.finish_clay();
         let flesh = self.studio.resting_flesh();
+        let work = self.begin("Turning flesh into quads");
         let moves = self.studio.moves().to_vec();
         let floor = self.studio.standing_on();
         let scars = self.studio.strokes().to_vec();
@@ -562,6 +591,7 @@ impl App {
                 &masks,
                 &path,
                 &Settings { size, ..settings },
+                &|doing| work.is(doing),
             )
         }
     }
@@ -600,6 +630,27 @@ impl App {
     }
 }
 
+/// Something that takes a while and is done on the side.
+pub(super) struct Work {
+    doing: Mutex<String>,
+    since: Instant,
+}
+
+impl Work {
+    fn is(&self, doing: String) {
+        *self.doing.lock().expect("nobody panics") = doing;
+    }
+
+    /// What to show at this moment.
+    pub fn told(&self, now: Instant) -> String {
+        let doing = self.doing.lock().expect("nobody panics");
+        match now.saturating_duration_since(self.since).as_secs() {
+            0 => format!("{doing}..."),
+            seconds => format!("{doing}... {}:{:02}", seconds / 60, seconds % 60),
+        }
+    }
+}
+
 /// What to say about parts of a creature that cannot be shown. `None` if there are none.
 pub(super) fn missing(notices: &[String]) -> Option<String> {
     let first = notices.first()?;
@@ -618,6 +669,54 @@ mod tests {
 
     use super::*;
     use crate::app::{first_view, start_in};
+
+    #[test]
+    fn exports_tell_what_they_do_and_what_stays_behind() {
+        let folder = std::env::temp_dir().join(format!("flesh-tells-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("worm.flesh");
+        let worm = "creature worm {\n  anatomy {\n    bone body {\n      \
+                    points = [(0, 0, 0), (0, 0.4, 0), (0, 0.8, 0)]\n      \
+                    radius = [0.2, 0.18, 0.1]\n    }\n  }\n}\n";
+        fs::write(&path, worm).unwrap();
+        let creature = Creature::open(&path, &[]).unwrap();
+        let camera = first_view(&creature.studio, false);
+        let mut app = start_in(None, creature, camera, true);
+        let flesh = app.studio.resting_flesh();
+        let run = [Vec3::new(0.2, 0.4, 0.0), Vec3::new(0.4, 0.4, 0.0)];
+        let lock = flesh_kernel::Scar::lock(0.02, 0.5, &flesh, &run).unwrap();
+        assert!(export::left_behind(&[vec![lock.clone()]]).is_some());
+        assert!(export::left_behind(app.studio.strokes()).is_none());
+        let told = export::print(
+            &flesh,
+            &[vec![lock]],
+            &Print::default(),
+            &folder.join("worm.stl"),
+        );
+        let told = told.unwrap();
+        assert!(told.contains("Hair"), "{told}");
+
+        app.errands();
+        let order = Parcel {
+            side: 64,
+            ..app.order
+        };
+        app.export(folder.join("worm.fbx"), order);
+        let now = app.now() + Duration::from_secs(75);
+        app.go_on_to(now);
+        let shown = app.desk().message.map(str::to_owned);
+        assert_eq!(shown.as_deref(), Some("Turning flesh into quads... 1:15"));
+        assert!(app.next_change(now).is_some(), "the seconds go on");
+        for errand in app.errands() {
+            if let Errand::Work(work) = errand {
+                app.pick_up(work());
+            }
+        }
+        app.go_on_to(app.now());
+        let shown = app.desk().message.unwrap();
+        assert!(shown.starts_with("Exported worm.fbx"), "{shown}");
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn a_creature_goes_to_unreal_in_one_go() {

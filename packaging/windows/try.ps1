@@ -93,7 +93,10 @@ $path = [Environment]::GetEnvironmentVariable('Path', 'User')
 Assert 'new terminals find it' ($path -like '*Flesh Carver*')
 
 # The program, by a double-click on a creature.
-Start-Process $creature
+$mine = "$HOME\Chlo$([char]0xEB)'s creatures\my arm $([char]0xE9).flesh"
+New-Item -ItemType Directory -Force (Split-Path $mine) | Out-Null
+Copy-Item $creature $mine
+Start-Process $mine
 $window = $null
 foreach ($try in 1..60) {
     $program = Get-Process flesh-carver -ErrorAction Ignore | Where-Object MainWindowTitle | Select-Object -First 1
@@ -107,9 +110,22 @@ Start-Sleep -Seconds 75
 Picture 'windows-started' $null
 $program.Refresh()
 Assert 'it stays open' (-not $program.HasExited)
-Assert 'it has the creature' ($program.MainWindowTitle -match 'arm')
+Assert 'it has the creature' ($program.MainWindowTitle -match "my arm $([char]0xE9)")
 Get-Process flesh-carver | Stop-Process
 Start-Sleep -Seconds 2
+
+# Something else by that name cannot be opened, and the window says so.
+$broken = "$HOME\broken.flesh"
+Set-Content $broken 'not a creature ((('
+Start-Process $broken
+Start-Sleep -Seconds 60
+$program = Get-Process flesh-carver -ErrorAction Ignore | Where-Object MainWindowTitle | Select-Object -First 1
+Picture 'windows-broken-file' $null
+Assert 'a broken file opens a window too' ($null -ne $program)
+$program | Stop-Process
+
+$shown = [Drawing.Icon]::ExtractAssociatedIcon($mine).ToBitmap()
+$shown.Save("$PWD/target/pictures/windows-file-icon.png")
 
 Msi "/i `"$msi`" /qn" 'installing it over itself'
 Msi "/x `"$msi`" /qn" 'uninstalling'
@@ -117,4 +133,5 @@ Assert 'the folder is gone' (-not (Test-Path $folder))
 Assert 'the menu entry is gone' (-not (Test-Path $menu))
 Assert 'Windows no longer lists it' (@(Listed).Count -eq 0)
 Assert 'creatures are no longer its files' (-not (Test-Path HKCU:\Software\Classes\FleshCarver.Creature))
+Assert 'creatures stay' ((Get-FileHash $mine).Hash -eq (Get-FileHash $creature).Hash)
 Assert 'the path is as before' ([Environment]::GetEnvironmentVariable('Path', 'User') -notlike '*Flesh Carver*')

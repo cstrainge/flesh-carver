@@ -7,7 +7,7 @@ pictures=target/pictures
 creature=$PWD/crates/flesh-viewport/samples/arm.flesh
 mkdir -p "$pictures"
 
-export DEBIAN_FRONTEND=noninteractive
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
 apt-get update -qq
 # Its own dependencies come with it, so this tells whether they are complete. The rest is what a
 # desktop has: a screen, and a graphics driver that works without a card.
@@ -29,15 +29,18 @@ apt-get install -y -qq --no-install-recommends $newer mesa-vulkan-drivers > /dev
 apt-get install -y -qq --no-install-recommends xvfb xdotool imagemagick procps \
     libglib2.0-bin shared-mime-info desktop-file-utils > /dev/null
 desktop-file-validate /usr/share/applications/flesh-carver.desktop
-cp "$creature" /tmp/arm.flesh
-gio info -a standard::content-type /tmp/arm.flesh | grep -q application/x-flesh-carver
+mkdir -p "/tmp/Chloë's creatures"
+mine="/tmp/Chloë's creatures/my arm é.flesh"
+cp "$creature" "$mine"
+gio info -a standard::content-type "$mine" | grep -q application/x-flesh-carver
 gio mime application/x-flesh-carver | grep -q flesh-carver.desktop
+gio info -a standard::icon "$mine" | grep -q application-x-flesh-carver
 
 export DISPLAY=:7 GALLIVM_PERF=nopt HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/run
 mkdir -p -m 700 "$HOME" "$XDG_RUNTIME_DIR"
 Xvfb :7 -screen 0 1400x900x24 > /dev/null 2>&1 &
 sleep 2
-gio open /tmp/arm.flesh &
+gio open "$mine" &
 # A window alone says little, so this waits until there is something in it.
 picture=$pictures/linux-$(echo "$1" | tr : -).png
 colors=0
@@ -50,7 +53,7 @@ done
 window=$(xdotool search --onlyvisible --class flesh-carver | head -1)
 echo "Window after $((try * 4)) seconds: $(xdotool getwindowname "$window"), $colors colors"
 [ "$colors" -ge 5000 ]
-xdotool getwindowname "$window" | grep -q arm
+xdotool getwindowname "$window" | grep -q "my arm é"
 sleep 15
 import -window root "$picture"
 pkill -x flesh-carver
@@ -58,4 +61,6 @@ pkill -x flesh-carver
 apt-get remove -y -qq flesh-carver > /dev/null
 [ ! -e /opt/flesh-carver ]
 [ ! -e /usr/bin/flesh-carver ]
-echo "It installed, started, opened the creature, stayed open and left nothing behind."
+! gio info -a standard::content-type "$mine" | grep application/x-flesh-carver
+cmp "$creature" "$mine"
+echo "It installed, started, opened the creature, stayed open and left nothing behind but the creature."
