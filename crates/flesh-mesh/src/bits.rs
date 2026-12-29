@@ -1,7 +1,7 @@
 //! Hard things whose shape is known: eyeballs, teeth and solid limbs.
 
 use crate::maps::HashMap;
-use std::f32::consts::FRAC_PI_4;
+use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
 
 use flesh_kernel::{PosedEye, PosedHead, PosedPlate, Vec3};
 use glam::{IVec3, Vec2};
@@ -47,23 +47,26 @@ fn post(count: i32, rows: i32) -> (Vec<Vec3>, Vec<[u32; 4]>) {
 }
 
 /// Where a quad of the cube is when the cube is unfolded: four sides in a row, with the top
-/// and the bottom at the first.
-fn unfolded(quad: [Vec3; 4]) -> [Vec2; 4] {
+/// and the bottom at the first. `half` is half the size of the box that it stands for, and
+/// `cap` is the same for how far the top and the bottom reach.
+fn unfolded(quad: [Vec3; 4], half: Vec3, cap: f32) -> [Vec2; 4] {
     let middle = quad.iter().sum::<Vec3>() * 0.25;
     let most = middle.abs().max_element();
+    let [wide, deep] = [half.x, half.z];
     quad.map(|p| {
+        let (x, y) = (p.x * wide, p.y * half.y);
         if middle.y == most {
-            Vec2::new(p.x, 2.0 - p.z)
+            Vec2::new(x, half.y + (1.0 - p.z) * cap)
         } else if middle.y == -most {
-            Vec2::new(p.x, p.z - 2.0)
+            Vec2::new(x, (p.z - 1.0) * cap - half.y)
         } else if middle.z == most {
-            Vec2::new(p.x, p.y)
+            Vec2::new(x, y)
         } else if middle.x == most {
-            Vec2::new(2.0 - p.z, p.y)
+            Vec2::new(wide + (1.0 - p.z) * deep, y)
         } else if middle.z == -most {
-            Vec2::new(4.0 - p.x, p.y)
+            Vec2::new(2.0 * (wide + deep) - x, y)
         } else {
-            Vec2::new(6.0 + p.z, p.y)
+            Vec2::new(3.0 * (wide + deep) + p.z * deep, y)
         }
     })
 }
@@ -158,7 +161,7 @@ pub(crate) fn teeth(head: &PosedHead, count: usize, joints: [usize; 2]) -> Shape
             let corners = quad.map(|i| cube[i as usize]);
             Flat {
                 island: which as u32,
-                corners: unfolded(corners)
+                corners: unfolded(corners, Vec3::ONE, 1.0)
                     .map(|p| Vec2::new(p.x * wide, p.y * wide.max(0.5 * long))),
             }
         }));
@@ -295,17 +298,19 @@ pub(crate) fn limb(
     unfold(&mut points, &quads, &distance, settle);
     let steps = plate.path.windows(2);
     let long: f32 = steps.map(|step| step[0].distance(step[1])).sum();
-    // Half of one of its four sides. Round a flat one it is nearly as far as it is wide, or a
-    // wing would get no more texture than a wire.
-    let [deep, broad] = [1.0, 1.0 / plate.narrow].map(|by| plate.thickness * by);
-    let around = (0.5 * (deep * deep + broad * broad)).sqrt();
-    let wide = 0.25 * std::f32::consts::PI * around;
-    let flats = quads.iter().map(|quad| {
-        let corners = unfolded(quad.map(|i| post[i as usize]));
-        Flat {
-            island: 0,
-            corners: corners.map(|p| Vec2::new(p.x * wide, p.y * wide.max(0.5 * long))),
-        }
+    // Half of each of its four sides, from the middle of a side to a corner of the square that
+    // becomes the ellipse. Those at the edges of a flat one are narrow, and so are its ends, or
+    // they would take most of its texture.
+    let [broad, deep] = [plate.thickness / plate.narrow, plate.thickness];
+    let arc = |far: f32, near: f32| {
+        let [far, near] = [far * FRAC_1_SQRT_2, near * (1.0 - FRAC_1_SQRT_2)];
+        1.03 * far.hypot(near)
+    };
+    let [wide, thin] = [arc(broad, deep), arc(deep, broad)];
+    let half = Vec3::new(wide, (0.5 * long).max(wide.min(thin)), thin);
+    let flats = quads.iter().map(|quad| Flat {
+        island: 0,
+        corners: unfolded(quad.map(|i| post[i as usize]), half, 1.5 * thin),
     });
     let mesh = Mesh {
         flats: flats.collect(),
