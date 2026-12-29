@@ -118,6 +118,7 @@ pub fn bench(
 ) -> Result<Report, Box<dyn Error>> {
     // Or it would time a creature that does not wear its sculpting yet.
     studio.finish_clay();
+    studio.finish_tint();
     let mut stage = Stage::new(gpu, studio, size)?;
     // As in the window, where nothing slow keeps the hand waiting.
     studio.hurry();

@@ -56,6 +56,7 @@ mod small;
 mod snapshot;
 mod strips;
 mod studio;
+mod tint;
 mod tools;
 pub mod trip;
 pub mod unreal;
