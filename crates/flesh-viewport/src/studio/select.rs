@@ -1,7 +1,4 @@
-use std::{
-    f32::consts::{FRAC_1_SQRT_2, PI, TAU},
-    sync::Arc,
-};
+use std::{f32::consts::FRAC_1_SQRT_2, sync::Arc};
 
 use flesh_kernel::{Field, Pattern, Plate, PosedPlate, Vec3};
 
@@ -114,8 +111,7 @@ enum Work {
         pull: [f32; 2],
     },
     Turn {
-        last: f32,
-        turned: f32,
+        pull: [f32; 2],
     },
     Size,
     Corner {
@@ -150,8 +146,11 @@ pub(super) fn length(a: [f32; 2]) -> f32 {
     a[0].hypot(a[1])
 }
 
-pub(super) fn angle(a: [f32; 2]) -> f32 {
-    a[1].atan2(a[0])
+/// Multiplies a drag to get how far it turns a ring that faces the camera, counterclockwise. It runs straight on the way that the ring goes where it was grabbed.
+pub(super) fn pull_around(middle: [f32; 2], at: [f32; 2]) -> [f32; 2] {
+    let out = minus(at, middle);
+    let square = dot(out, out).max(1e-6);
+    [-out[1] / square, out[0] / square]
 }
 
 /// How far a point is from a line through points.
@@ -562,8 +561,7 @@ impl Studio {
                 pull: pull(Grip::Out),
             },
             Some(Grip::Turn) => Work::Turn {
-                last: angle(minus(at, middle)),
-                turned: 0.0,
+                pull: pull_around(middle, at),
             },
             Some(Grip::Size) => Work::Size,
             Some(Grip::Corner(index) | Grip::Between(index)) => {
@@ -661,12 +659,7 @@ impl Studio {
                     ..old.clone()
                 });
             }
-            Work::Turn { last, turned } => {
-                let now = angle(minus(at, middle()?));
-                *turned += (now - *last + PI).rem_euclid(TAU) - PI;
-                *last = now;
-                pattern.turn(*turned);
-            }
+            Work::Turn { pull } => pattern.turn(dot(by, *pull)),
             Work::Size => {
                 let middle = middle()?;
                 let [now, first] = [at, grab.from].map(|at| length(minus(at, middle)));
