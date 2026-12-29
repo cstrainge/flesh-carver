@@ -15,6 +15,7 @@ use toml::{Table, Value};
 
 use crate::{
     commands::Entry,
+    engines::EngineKind,
     keymap::{Cap, Keymap, Keys, Role},
 };
 
@@ -50,22 +51,34 @@ impl Default for Choices {
     }
 }
 
+const PROJECT: &str = "Game project";
+
 /// What is only true on this computer.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Folders {
-    /// The Unreal project that creatures were last sent to.
+    /// The project of a game that creatures were last sent to.
     pub project: Option<PathBuf>,
     /// Where the artist said that Unreal itself is.
-    pub engine: Option<PathBuf>,
+    pub unreal: Option<PathBuf>,
+    /// The program that is Godot.
+    pub godot: Option<PathBuf>,
 }
 
 impl Folders {
     /// With what each one is, for the artist.
-    pub fn named(&self) -> [(&'static str, Option<&Path>); 2] {
+    pub fn named(&self) -> [(&'static str, Option<&Path>); 3] {
         [
-            ("Unreal project", self.project.as_deref()),
-            ("Unreal", self.engine.as_deref()),
+            (PROJECT, self.project.as_deref()),
+            ("Unreal", self.unreal.as_deref()),
+            ("Godot", self.godot.as_deref()),
         ]
+    }
+
+    pub fn engine(&self, kind: EngineKind) -> Option<PathBuf> {
+        match kind {
+            EngineKind::Unreal => self.unreal.clone(),
+            EngineKind::Godot => self.godot.clone(),
+        }
     }
 }
 
@@ -142,7 +155,8 @@ fn from_old(text: &str) -> Table {
     put(&mut table, &choices);
     let folders = Folders {
         project: old_value(text, "unreal").map(PathBuf::from),
-        engine: old_value(text, "unreal_engine").map(PathBuf::from),
+        unreal: old_value(text, "unreal_engine").map(PathBuf::from),
+        godot: None,
     };
     put_folders(&mut table, &folders);
     table
@@ -179,8 +193,9 @@ fn put(table: &mut Table, choices: &Choices) {
 fn put_folders(table: &mut Table, folders: &Folders) {
     // A path that is not text can't be kept. The app asks again next time.
     let texts = [
-        ("unreal_project", &folders.project),
-        ("unreal", &folders.engine),
+        ("project", &folders.project),
+        ("unreal", &folders.unreal),
+        ("godot", &folders.godot),
     ];
     for (name, folder) in texts {
         if let Some(folder) = folder.as_deref().and_then(Path::to_str) {
@@ -195,8 +210,10 @@ fn folders(table: &Table) -> Folders {
         (!folder.is_empty()).then(|| PathBuf::from(folder))
     };
     Folders {
-        project: folder("unreal_project"),
-        engine: folder("unreal"),
+        // What it was called when there was only Unreal.
+        project: folder("project").or_else(|| folder("unreal_project")),
+        unreal: folder("unreal"),
+        godot: folder("godot"),
     }
 }
 
@@ -352,10 +369,11 @@ impl Import {
         }
         let mut folders = folders(&table);
         for (what, folder) in [
-            ("Unreal project", &mut folders.project),
-            ("Unreal", &mut folders.engine),
+            (PROJECT, &mut folders.project),
+            ("Unreal", &mut folders.unreal),
+            ("Godot", &mut folders.godot),
         ] {
-            if let Some(gone) = folder.take_if(|folder| !folder.is_dir()) {
+            if let Some(gone) = folder.take_if(|folder| !folder.exists()) {
                 let gone = gone.display();
                 skipped.push(format!("{what}: {gone} is not on this computer"));
             }
@@ -501,7 +519,7 @@ impl Prefs {
         });
     }
 
-    pub fn set_unreal_project(&mut self, project: &Path) {
+    pub fn set_project(&mut self, project: &Path) {
         let project = Some(project.to_owned());
         self.keep_folders(&Folders {
             project,
@@ -509,12 +527,14 @@ impl Prefs {
         });
     }
 
-    pub fn set_unreal_engine(&mut self, engine: &Path) {
-        let engine = Some(engine.to_owned());
-        self.keep_folders(&Folders {
-            engine,
-            ..self.folders()
-        });
+    pub fn set_engine(&mut self, kind: EngineKind, engine: &Path) {
+        let mut folders = self.folders();
+        let place = match kind {
+            EngineKind::Unreal => &mut folders.unreal,
+            EngineKind::Godot => &mut folders.godot,
+        };
+        *place = Some(engine.to_owned());
+        self.keep_folders(&folders);
     }
 }
 
@@ -573,8 +593,10 @@ mod tests {
         let here = folder("along");
         let folders = Folders {
             project: Some(here.clone()),
-            engine: Some(here.join("gone")),
+            unreal: Some(here.join("gone")),
+            godot: Some(here.join("godot.exe")),
         };
+        fs::write(here.join("godot.exe"), "").unwrap();
         let name = here.to_str().unwrap().replace('\\', "");
         let bare = |text: String| text.replace('\\', "");
         assert!(!bare(exported(&odd(), None)).contains(&name));
@@ -582,7 +604,8 @@ mod tests {
         assert!(bare(whole.clone()).contains(&name));
         let import = import(&whole, &Choices::default()).unwrap();
         assert_eq!(import.folders.project, folders.project);
-        assert_eq!(import.folders.engine, None);
+        assert_eq!(import.folders.godot, folders.godot);
+        assert_eq!(import.folders.unreal, None);
         assert!(import.skipped[0].contains("not on this computer"));
     }
 
@@ -626,7 +649,7 @@ mod tests {
         Prefs::in_folder(Some(&here)).keep(&odd());
         let mut prefs = Prefs::in_folder(Some(&here));
         assert_eq!(prefs.choices(), odd());
-        prefs.set_unreal_project(&here);
+        prefs.set_project(&here);
         let prefs = Prefs::in_folder(Some(&here));
         assert_eq!(prefs.choices(), odd());
         assert_eq!(prefs.folders().project, Some(here));
@@ -642,6 +665,18 @@ mod tests {
         assert!(!choices.ground && choices.hints);
         assert!((choices.bones - 0.3).abs() < 0.001);
         assert_eq!(prefs.folders().project, Some("/games/swamp".into()));
+    }
+
+    #[test]
+    fn a_project_from_before_godot_is_still_known() {
+        let here = folder("before");
+        let text = "[folders]\nunreal_project = \"/games/swamp\"";
+        fs::write(here.join(FILE), text).unwrap();
+        let mut prefs = Prefs::in_folder(Some(&here));
+        prefs.set_engine(EngineKind::Godot, Path::new("/godot"));
+        let folders = Prefs::in_folder(Some(&here)).folders();
+        assert_eq!(folders.project, Some("/games/swamp".into()));
+        assert_eq!(folders.engine(EngineKind::Godot), Some("/godot".into()));
     }
 
     #[test]

@@ -105,7 +105,8 @@ impl App {
                 let now = self.prefs.folders();
                 let folders = import.map(|import| Folders {
                     project: import.folders.project.or(now.project.clone()),
-                    engine: import.folders.engine.or(now.engine.clone()),
+                    unreal: import.folders.unreal.or(now.unreal.clone()),
+                    godot: import.folders.godot.or(now.godot.clone()),
                 });
                 let folders = folders.filter(|folders| *folders != now);
                 return self.change_choices(*taken, folders);

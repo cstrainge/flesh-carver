@@ -53,15 +53,14 @@ symmetrical.
 
 ## Get your hands dirty
 
-You need [Rust](https://rustup.rs). Then:
+You need [Rust](https://rustup.rs). On Linux, first run
+`sudo apt install libfontconfig-dev libxkbcommon-x11-dev`. On a Mac, save your work in other
+programs before you start it. Then:
 
 ```sh
 cargo install flesh-carver
 flesh-carver
 ```
-
-On Linux, first run `sudo apt install libfontconfig-dev libxkbcommon-x11-dev`. On a Mac, save
-your work in other programs before the first start.
 
 1. Pick **Bare torso**.
 2. Pick **Grow**, hold `Ctrl` (`Cmd` on a Mac) and drag out of the body. That's a limb. Pull

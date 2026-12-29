@@ -31,6 +31,7 @@ use crate::{
     pad::stamp,
     scar,
     snug::{Snug, Tight},
+    tip::Print,
     wound::wound,
     wrinkle::Wrinkles,
 };
@@ -420,6 +421,10 @@ pub struct Clay {
     spared: Vec<TaperedCapsule>,
     /// The bones that show under the dab in hand.
     shown: Option<bony::Shown>,
+    /// What the paint of the dab in hand looks like, if it is not an even round one.
+    print: Option<Arc<Print>>,
+    /// How much of a round one is at full strength.
+    hardness: f32,
     /// Where the skin folds, for the stroke in hand and a brush of this width.
     folds: Option<(f32, Folds)>,
     /// Coarse bricks that so many around them should have a cell for, see
@@ -891,6 +896,8 @@ impl Clay {
             others: Vec::new(),
             spared: Vec::new(),
             shown: None,
+            print: None,
+            hardness: SOLID,
             folds: None,
             owed: Vec::new(),
             known: Arc::default(),
@@ -1668,6 +1675,20 @@ impl Clay {
         of(cell.height) + most(&cell.fine) + finest.fold(0.0, f32::max)
     }
 
+    /// Whether a page has any clay. An even layer of it is not steep, but still there.
+    fn holds_any(&self, page: u32) -> bool {
+        let i = page as usize - 1;
+        self.highs[i] > 0.0 || self.lows[i] < 0.0
+    }
+
+    /// Whether any page of a coarse brick has clay.
+    fn has_any(&self, cell: &Cell) -> bool {
+        let holds = |page: &u32| *page > 0 && self.holds_any(*page);
+        let finest = self.table(cell.finest).into_iter().flatten();
+        let mut finest = finest.filter_map(|table| self.table(*table)).flatten();
+        holds(&cell.height) || cell.fine.iter().any(holds) || finest.any(holds)
+    }
+
     fn table(&self, number: u32) -> Option<&Table> {
         self.tables.get(number.checked_sub(1)? as usize)
     }
@@ -1690,16 +1711,18 @@ impl Clay {
         self.index.iter().enumerate().filter_map(heap).collect()
     }
 
+    /// How far a brick reaches from its [middle](Self::sculpted_bricks), rounded up.
+    pub(crate) fn brick_radius(&self) -> f32 {
+        (0.5 * 3f32.sqrt() * SIDE as f32 + 1.0) * self.voxel
+    }
+
     /// The middle of each coarse brick that has any clay.
     pub(crate) fn sculpted_bricks(&self) -> Vec<Vec3> {
         let brick = self.voxel * SIDE as f32;
         let cells = self.index.iter().enumerate();
         let sculpted = cells.filter(|(_, cell)| {
             let cell = cell.checked_sub(1).map(|cell| &self.cells[cell as usize]);
-            // Where there is as much of it all over, it has no slope.
-            let any =
-                |cell| self.most(cell, &self.slopes) > 0.0 || self.most(cell, &self.highs) > 0.0;
-            cell.is_some_and(any)
+            cell.is_some_and(|cell| self.has_any(cell))
         });
         let middle = |slot: usize| self.brick_of(slot).map(|i| i as f32 + 0.5);
         sculpted
@@ -1855,8 +1878,29 @@ impl Clay {
         }
         let body = self.mold.body().filter(|_| brush == Brush::Bone);
         let bones = body.map(Bones::new);
-        for (i, p, spot, gape) in dabs {
-            let width = scar.width_for(scar.press(i));
+        let tip = scar.tip();
+        let is_stamped = brush == Brush::Paint && !tip.is_plain();
+        self.hardness = (f32::from(tip.hardness) / 100.0).min(0.99);
+        for (i, p, mut spot, gape) in dabs {
+            let mut width = scar.width_for(scar.press(i));
+            let mut strength = strength * scar.press(i);
+            if is_stamped {
+                if !tip.lands_at(i, SPACING) {
+                    continue;
+                }
+                let run = i as f32 * SPACING;
+                let print = tip.print(i, run, 1.5 * self.step(1) / width);
+                let [across, along] = print.aside;
+                let aside = spot.across() * print.side * across + spot.ahead() * along;
+                self.look(p, spot.at, 2.8 * width);
+                if aside != Vec3::ZERO {
+                    let (at, out) = self.land(spot.at + aside * width, 0.4 * width);
+                    spot = Spot { at, out, ..spot };
+                }
+                width *= print.size;
+                strength *= print.strength;
+                self.print = Some(Arc::new(print));
+            }
             // Smoothing evens out with what is around it.
             self.look(p, spot.at, 1.3 * width);
             self.spare(&spared[i].0);
@@ -1889,7 +1933,7 @@ impl Clay {
                 brush,
                 spot,
                 width,
-                strength: strength * scar.press(i),
+                strength,
                 pull: Vec3::ZERO,
                 steps: 1,
                 run,
@@ -1900,6 +1944,7 @@ impl Clay {
         }
         self.spared.clear();
         self.shown = None;
+        self.print = None;
         if is_end {
             self.round_off();
         }
@@ -2282,7 +2327,7 @@ impl Clay {
             Brush::Paint => {
                 // A broad brush covers the fine paint too. Paint never needs the finest grid.
                 self.work(dab, 1);
-                if self.is_broad(width) {
+                if self.is_broad(width) && self.print.is_none() {
                     self.work(dab, 0);
                 }
             }
@@ -2633,7 +2678,7 @@ impl Clay {
             Brush::Twist | Brush::Swell if fine && !is_own => Some(dab.width),
             brush if brush.grabs() && fine && !is_own => Some(dab.pull.length() * dab.steps as f32),
             Brush::Pinch if !is_own => Some(PINCH / OVERLAP * dab.width),
-            Brush::Paint if fine && self.is_broad(dab.width) => Some(0.0),
+            Brush::Paint if fine && self.is_broad(dab.width) && self.print.is_none() => Some(0.0),
             _ => None,
         };
         let mut bricks = bricks;
@@ -2688,7 +2733,7 @@ impl Clay {
             // Most of those get nothing, because it was not pulled exactly there.
             let has_clay = |at: [i32; 3]| {
                 let page = self.page_at(at, grid);
-                page.is_some_and(|page| self.slopes[page as usize - 1] > 0.0)
+                page.is_some_and(|page| self.holds_any(page))
             };
             bricks.retain(|at| self.is_brought(&dab, *at, grid, has_clay));
         }
@@ -3230,7 +3275,10 @@ impl Clay {
         let voxel = self.step(grid);
         let fine = grid > 0;
         let goal = if dab.strength > 0.0 { 1.0 } else { 0.0 };
-        let is_broad = self.is_broad(dab.width);
+        // The coarse grid is too coarse for a stamp.
+        let print = self.print.as_deref();
+        let is_broad = self.is_broad(dab.width) && print.is_none();
+        let [across, ahead] = [dab.spot.across(), dab.spot.ahead()];
         let mut new: Option<Box<Page>> = None;
         for (i, &now) in old.iter().enumerate() {
             let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
@@ -3258,8 +3306,14 @@ impl Clay {
                     after.min(now)
                 }
             };
-            let weight =
-                fade(((away - SOLID) / (1.0 - SOLID)).max(0.0)) * dab.strength.abs().min(1.0);
+            let shape = match print {
+                Some(print) => {
+                    let off = (q - at) / dab.width;
+                    print.at(off.dot(across), off.dot(ahead))
+                }
+                None => fade(((away - self.hardness) / (1.0 - self.hardness)).max(0.0)),
+            };
+            let weight = shape * dab.strength.abs().min(1.0);
             // Most of it is done already by the dab before.
             if after(weight) == now {
                 continue;
@@ -4247,7 +4301,7 @@ impl Clay {
         let has_clay = |i: usize| {
             let at = [0, 1, 2].map(|axis| low[axis] + (i / strides[axis] % size[axis]) as i32);
             let page = self.page_at(at, grid);
-            page.is_some_and(|page| self.slopes[page as usize - 1] > 0.0)
+            page.is_some_and(|page| self.holds_any(page))
         };
         let mut near: Vec<bool> = (0..count).map(has_clay).collect();
         if !near.contains(&true) {
