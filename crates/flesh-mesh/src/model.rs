@@ -7,7 +7,7 @@ use rayon::prelude::*;
 
 use crate::{
     Bend, Clip, Density, Face, Mesh, MeshError, Surface,
-    bends::{Bending, Moves, bends, plate_shares},
+    bends::{Bending, Moves, bends, plate_shares, stretches},
     bits::{ball, limb, teeth},
     expressions::faces,
     mesh,
@@ -276,7 +276,8 @@ impl Model {
             cuts: CUTS,
         };
 
-        let ajar = field.with_mouths_open(AJAR);
+        // Skin that is stretched once a jaw opens is a shape of its own.
+        let ajar = field.with_mouths_open(AJAR).without_stretched_skin();
         let weigh = |mesh: &Mesh| skeleton.weights(&ajar, mesh);
         // Lids are thin, so nothing that looks for their outside may find the hollow behind.
         // How they are made knows that shape, and only the normals need it.
@@ -288,7 +289,11 @@ impl Model {
         let shut = field.without_openings();
         for shape in &mut skin {
             let closed = shape.mesh.points.iter().map(|p| ajar.closed(*p));
-            let closed: Vec<Vec3> = closed.collect();
+            let mut closed: Vec<Vec3> = closed.collect();
+            for head in field.heads() {
+                let open = head.mouth.map_or(0.0, |mouth| mouth.open);
+                closed.iter_mut().for_each(|p| *p += head.sinking(*p, open));
+            }
             let old = std::mem::replace(&mut shape.mesh.points, closed);
             spread_cheeks(shape, &old, &ajar, Surface::skin(&shut));
             close_normals(shape, &old, &ajar);
@@ -397,7 +402,8 @@ impl Model {
             // So do variants.
             is_whole: layer == Layer::All && original.is_none(),
         };
-        let bends = bends(&of, &pieces);
+        let mut bends = bends(&of, &pieces);
+        bends.extend(stretches(field, &skeleton.jaws, &pieces));
         Ok(Self {
             name: name.to_owned(),
             blink: blink.collect(),

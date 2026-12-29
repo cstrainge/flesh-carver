@@ -521,6 +521,18 @@ impl Field {
         still
     }
 
+    /// The same where jaws stretch no skin, however far they are open.
+    pub fn without_stretched_skin(&self) -> Self {
+        let mut plain = self.clone();
+        let mouths = plain
+            .heads
+            .iter_mut()
+            .filter_map(|head| head.mouth.as_mut());
+        mouths.for_each(|mouth| mouth.folds = 0.0);
+        plain.measure();
+        plain
+    }
+
     /// Where a point of the skin goes when the mouths [opened](Self::with_mouths_open) for
     /// it are at rest again.
     pub fn closed(&self, p: Vec3) -> Vec3 {

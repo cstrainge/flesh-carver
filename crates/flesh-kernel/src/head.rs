@@ -10,7 +10,10 @@ use crate::{
 };
 
 /// Headroom on the slope, which is measured on the surface and not proven.
+/// How dark it is far down a gullet.
 const GLOOM: f32 = 0.94;
+/// How deep what goes along with stretched skin is, and over how much more that fades.
+const SINKS: [f32; 2] = [0.045, 0.03];
 const SLOPE_MARGIN: f32 = 1.05;
 /// How blunt the ends of a head are. 2 is an ellipse, and more is boxier.
 const BLUNT: f32 = 2.4;
@@ -780,6 +783,34 @@ impl PosedHead {
             let sunk = mouth.sunk([q; 2]) * self.posed.length;
             self.posed.turn * Vec3::X * (q.x.signum() * sunk)
         })
+    }
+
+    /// How far a point of the skin sinks in when a jaw opens this far, given as it is at rest,
+    /// where it has not [sunk in](Mouth::folds) at all.
+    pub fn sinking(&self, p: Vec3, open: f32) -> Vec3 {
+        let Some(mouth) = self.mouth.filter(|mouth| mouth.folds > 0.0) else {
+            return Vec3::ZERO;
+        };
+        let q = self.posed.inside(p);
+        let rest = self.rest_open;
+        let resting = Mouth {
+            open: rest,
+            ..mouth
+        };
+        let deep = -self.map.height(resting.shut(q));
+        let near = 1.0 - ((deep - SINKS[0]) / SINKS[1]).clamp(0.0, 1.0);
+        if near == 0.0 {
+            return Vec3::ZERO;
+        }
+        let there = resting.turned(q, resting.relaxing(q, open) * self.owns(resting.shut(q)));
+        let sunk = Mouth { open, ..mouth }.sunk([there; 2]) * near;
+        self.posed.turn * Vec3::X * (-q.x.signum() * sunk * self.posed.length)
+    }
+
+    /// How a jaw turns to open this far from how it is at rest.
+    pub fn jaw_turn(&self, open: f32) -> Quat {
+        let turn = Quat::from_rotation_x(open - self.rest_open);
+        self.posed.turn * turn * self.posed.turn.inverse()
     }
 
     /// The color inside of the mouth at a point, darker the further down the throat it is.
