@@ -60,6 +60,7 @@ mod scar;
 mod section;
 mod side;
 mod skin;
+mod snug;
 mod solid;
 mod stiff;
 mod strap;
