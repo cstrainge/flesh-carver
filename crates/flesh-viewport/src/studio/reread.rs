@@ -93,7 +93,7 @@ mod tests {
 
     use super::*;
 
-    const ARM: &str = include_str!("../../../../samples/arm.flesh");
+    const ARM: &str = include_str!("../../samples/arm.flesh");
 
     #[test]
     fn strokes_that_go_together_stay_with_their_file() {
