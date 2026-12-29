@@ -58,8 +58,16 @@ pub(crate) struct Pinch {
     covered: f32,
     /// The back (0) or the nose (1), if it was taken hold of there.
     end: Option<usize>,
+    /// The end that it is near, and how the way out of that looks, until it is clear whether
+    /// the pull goes along there.
+    near_end: Option<(usize, Vec3)>,
     length: f32,
 }
+
+/// This much of the head at each end comes along when it is pulled straight that way.
+const NEAR_END: f32 = 0.35;
+/// How straight, as the cosine of the angle.
+const STRAIGHT: f32 = 0.85;
 
 /// Skin that faces this much along a head is the end of it, where that rounds off. The
 /// brow over a snout can face as much to the front.
@@ -227,6 +235,14 @@ impl Studio {
             Some(_) => seen,
             None => spot.out.reject_from_normalized(facing),
         };
+        // The side of a snout, seen from the side, can go along it too.
+        let near_end = match spot.along {
+            along if along > 1.0 - NEAR_END => Some((1, front)),
+            along if along < NEAR_END => Some((0, -front)),
+            _ => None,
+        };
+        let near_end = near_end.map(|(end, out)| (end, out.reject_from_normalized(facing)));
+        let near_end = near_end.filter(|(_, seen)| end.is_none() && seen.length() >= LEAST_SEEN);
         let skin = own.map.skin(spot.along, spot.around) * length;
         Some(Pinch {
             hit,
@@ -236,6 +252,7 @@ impl Studio {
             head: own.clone(),
             covered: (spot.away / skin.max(1e-4)).clamp(1.0, MOST_COVERED),
             end,
+            near_end,
             length,
             size: self.pinch_size,
             spot,
@@ -244,12 +261,21 @@ impl Studio {
 
     /// Pulls the head in hand into another shape, and its twin if the mirror is on.
     fn pull_head(&mut self, origin: Vec3, ray: Vec3) -> bool {
-        let Some(pinch) = &self.pinch else {
+        let Some(pinch) = &mut self.pinch else {
             return true;
         };
         let Some(pull) = pulled([pinch.hit, pinch.facing], origin, ray) else {
             return true;
         };
+        if let Some((end, seen)) = pinch.near_end {
+            if pull.length() < START * pinch.spot.away {
+                return true;
+            }
+            pinch.near_end = None;
+            if pull.normalize().dot(seen.normalize()).abs() > STRAIGHT {
+                (pinch.end, pinch.seen) = (Some(end), seen);
+            }
+        }
         let by = pull.dot(pinch.seen) / pinch.seen.length_squared();
         let away = pinch.spot.away.max(1e-4);
         let HeadSpot { along, around, .. } = pinch.spot;
@@ -695,6 +721,22 @@ mod tests {
         studio.save().unwrap();
         let again = Studio::open(Document::open(&path).unwrap()).unwrap();
         assert!((nose(&again) - nose(&studio)).abs() < 1e-3);
+        studio.undo();
+        assert_eq!(text(&studio), before);
+
+        // The side of the snout goes along when it is pulled that way, and gets no wider.
+        let beside = |studio: &Studio| skin(studio, Vec3::new(0.0, 0.3, 0.24), Vec3::X);
+        let was = [nose(&studio), beside(&studio)];
+        let from = Vec3::new(was[1] - 0.003, 0.29, 0.24);
+        drag(
+            &mut studio,
+            &side,
+            from,
+            from + Vec3::new(0.0, -0.006, 0.05),
+        );
+        let now = [nose(&studio), beside(&studio)];
+        assert!(now[0] > was[0] + 0.035, "{was:?} {now:?}");
+        assert!((now[1] - was[1]).abs() < 0.012, "{was:?} {now:?}");
         studio.undo();
         assert_eq!(text(&studio), before);
 
