@@ -44,6 +44,7 @@ mod floor;
 mod fold;
 mod force;
 mod glide;
+mod hair_look;
 mod head;
 mod hide;
 mod lay;
@@ -94,6 +95,7 @@ pub use field::{Detail, Field, Part};
 pub use floor::Floor;
 pub use fold::Fold;
 pub use glam::{Mat3, Quat, Vec2, Vec3};
+pub use hair_look::HairLook;
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
 pub use hide::{Grain, Hide, Look, MOST_NEAR, Pelt, PosedPelt, Tile, Worn};
 pub use mask::{

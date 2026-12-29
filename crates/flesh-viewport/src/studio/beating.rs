@@ -101,6 +101,7 @@ enum Edit {
     CutLock,
     Comb,
     PaintHair,
+    StyleHair,
     PullWeb,
     MoveWeb,
     TuneWeb,
@@ -174,7 +175,8 @@ const ALL: [Edit; 50] = [
 
 /// These come on top, now and then, so that every creature gets some.
 const ON_MASKS: [Edit; 3] = [Edit::Paint, Edit::Paint, Edit::Mask];
-const ON_HAIR: [Edit; 8] = [
+const ON_HAIR: [Edit; 9] = [
+    Edit::StyleHair,
     Edit::PaintHair,
     Edit::PaintHair,
     Edit::Comb,
@@ -874,6 +876,19 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
             studio.set_hair_way(HairWay::Pull);
         }
+        Edit::StyleHair => {
+            studio.set_hair_way(HairWay::Style);
+            for dial in 0..6 {
+                studio.set_lock_dial(dial, dice.between(0.0, 1.0));
+            }
+            let mut color = || Vec3::from([0; 3].map(|_| dice.between(0.0, 1.0)));
+            studio.set_hair_colors([color(), color()]);
+            if studio.style_press(&camera, place) {
+                studio.lock_drag(&camera, to);
+                studio.lock_release();
+            }
+            studio.set_hair_way(HairWay::Pull);
+        }
         Edit::Comb => {
             studio.set_hair_way(HairWay::Comb);
             studio.set_lock_dial(0, dice.between(0.0, 1.0));
@@ -909,7 +924,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                     studio.lock_release();
                 }
                 Edit::TuneLock => {
-                    let dial = dice.below(3);
+                    let dial = dice.below(8);
                     studio.set_lock_dial(dial, dice.between(0.0, 1.0));
                     studio.lock_release();
                 }
@@ -1234,6 +1249,7 @@ impl Places {
                 | Edit::CutLock
                 | Edit::Comb
                 | Edit::PaintHair
+                | Edit::StyleHair
                 | Edit::PullWeb
                 | Edit::MoveWeb
                 | Edit::TuneWeb
@@ -1586,7 +1602,11 @@ fn beating(seed: u64) -> Result<(), String> {
             let done = match edit {
                 // It is one step, with all the strokes in it. A file can also come back with
                 // fewer strokes, because it has none of limbs that were cut off.
-                Edit::MakeSlider | Edit::Layers | Edit::Reread | Edit::PaintHair => 1,
+                Edit::MakeSlider
+                | Edit::Layers
+                | Edit::Reread
+                | Edit::PaintHair
+                | Edit::Duplicate => 1,
                 _ => match steps(&studio).checked_sub(then) {
                     Some(done) => done,
                     None => return Err("an edit took back earlier ones".to_owned()),

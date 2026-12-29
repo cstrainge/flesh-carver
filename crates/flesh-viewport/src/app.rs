@@ -1267,6 +1267,8 @@ impl App {
             picks_strokes: self.picks_strokes,
             has_lock: self.studio.has_lock(),
             hair_way: self.studio.hair_way(),
+            hair_colors: self.studio.hair_colors(),
+            has_hair: !self.studio.locks_of_hair().is_empty(),
             has_stroke: self.studio.has_stroke(),
             can_join: self.studio.can_join(),
             cut: self
@@ -1999,6 +2001,11 @@ impl App {
                 self.tuning = Some(Tuning::Dial);
                 self.studio.set_mouth_colors(colors.map(Vec3::from));
             }
+            Action::HairColors(colors) => {
+                self.tuning = Some(Tuning::Dial);
+                self.studio.set_hair_colors(colors);
+            }
+            Action::StyleAllHair => self.studio.style_all(),
             Action::EyeColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
                 self.studio.set_eye_colors(colors);
@@ -3918,6 +3925,10 @@ impl App {
             Tool::Hair => {
                 let (at, reach) = self.touch()?;
                 self.grabbed_at = self.cursor;
+                if self.styles_hair() {
+                    let is_down = self.studio.style_press(&self.camera, at);
+                    return is_down.then_some(Drag::Lock);
+                }
                 if self.combs() {
                     let is_down = self.studio.comb_press(&self.camera, at);
                     return is_down.then_some(Drag::Lock);
@@ -4891,10 +4902,17 @@ impl App {
         flesh.raycast(self.camera.eye(), ray).is_some()
     }
 
-    /// Whether a drag combs hair. Shift does that for as long as it is held.
+    /// Whether a drag gives hair its look.
+    fn styles_hair(&self) -> bool {
+        let is_held = self.modifiers.shift_key() && !self.has_command();
+        self.tool == Tool::Hair && self.studio.styles_hair() && !is_held
+    }
+
+    /// Whether a drag combs hair, or goes over it with a brush as wide. Shift does that for as
+    /// long as it is held.
     fn combs(&self) -> bool {
         let is_held = self.modifiers.shift_key() && !self.has_command();
-        self.tool == Tool::Hair && (self.studio.combs() || is_held)
+        self.tool == Tool::Hair && (self.studio.combs() || self.studio.styles_hair() || is_held)
     }
 
     /// Whether a drag grows hair, or takes it off while Alt is held.
