@@ -563,9 +563,10 @@ fn quick_march(origin: vec3f, ray: vec3f) -> f32 {
 }
 
 // Stands in for `fragment` until a card is done getting that ready. This has to stay without
-// anything from field.wgsl, or it would take as long itself.
+// distances from field.wgsl, or it would take as long itself.
 @fragment
 fn quick_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    count_all();
     let uv = (position.xy / view.size * 2.0 - 1.0) * vec2f(1.0, -1.0);
     let ray = normalize(view.forward + view.right * uv.x + view.up * uv.y);
     var color = background(uv);
