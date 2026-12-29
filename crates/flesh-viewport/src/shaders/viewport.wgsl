@@ -39,6 +39,8 @@ struct View {
     bone_strength: f32,
     lit_start: vec3f,
     lit_end: vec3f,
+    // 1 to only tell how much of each pixel the creature covers.
+    is_outline: u32,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
@@ -509,10 +511,20 @@ fn shade(uv: vec2f) -> vec4f {
     return vec4f(min(color, vec3f(1.0)), ahead);
 }
 
+// Whether a ray through the middle of the pixel meets the creature.
+fn covered(position: vec2f) -> f32 {
+    let uv = position / view.size * 2.0 - 1.0;
+    let ray = normalize(view.forward + view.right * uv.x - view.up * uv.y);
+    return f32(march(view.eye, ray) >= 0.0);
+}
+
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     count_all();
     let samples = view.samples;
+    if view.is_outline != 0u {
+        return vec4f(1.0, 1.0, 1.0, covered(position.xy));
+    }
     var color = vec3f(0.0);
     for (var i = 0u; i < samples * samples; i++) {
         let offset = (vec2f(f32(i % samples), f32(i / samples)) + 0.5) / f32(samples) - 0.5;
@@ -543,5 +555,6 @@ fn deep_fragment(@builtin(position) position: vec4f) -> Deep {
             ahead = select(min(ahead, seen.w), seen.w, ahead == 0.0);
         }
     }
-    return Deep(vec4f(color / f32(samples * samples), 1.0), ahead);
+    let cover = select(1.0, f32(ahead > 0.0), view.is_outline != 0u);
+    return Deep(vec4f(color / f32(samples * samples), cover), ahead);
 }

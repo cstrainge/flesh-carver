@@ -974,7 +974,7 @@ impl Field {
         let mut skin = self.draped(p, pulled, covered);
         // The flesh swells up around those that came through all the same.
         for plate in self.plates.iter().filter(|plate| plate.peel > 0.0) {
-            if plate.at_least(p) < plate.collar {
+            if plate.bulge > 0.0 && plate.at_least(p) < plate.collar {
                 skin = plate.swollen(skin, plate.distance(p));
             }
         }
@@ -1201,7 +1201,7 @@ impl Field {
     }
 
     /// Moves `p` onto the body, below any plates.
-    pub(crate) fn settle(&self, p: Vec3) -> Vec3 {
+    pub fn settle(&self, p: Vec3) -> Vec3 {
         descend(p, |p| self.body(p))
     }
 

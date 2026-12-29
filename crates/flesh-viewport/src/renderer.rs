@@ -756,7 +756,7 @@ struct View {
     lit_start: [f32; 3],
     pad: u32,
     lit_end: [f32; 3],
-    end: u32,
+    is_outline: u32,
 }
 
 /// The colors of the masks, one after the other, as the screen takes them. None of them looks
@@ -982,6 +982,11 @@ impl Renderer {
         self.bounds = (center, radius + self.scar_height);
     }
 
+    /// What the images that it draws to have to be.
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
     /// Fills as much of the target as the size of the frame, from its top left corner. Returns
     /// once it is done, because it never leaves the card with more than one short piece.
     pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, frame: &Frame) {
@@ -1000,7 +1005,7 @@ impl Renderer {
         until: Option<Instant>,
     ) -> bool {
         let samples = frame.samples.max(1);
-        self.look(gpu, frame);
+        self.look(gpu, frame, false);
         // What is still under way would count as time for the first piece.
         wait(gpu);
         while let Some(piece) = self.strips.next(done, frame.size, samples) {
@@ -1037,7 +1042,7 @@ impl Renderer {
         pace: &mut Pace,
         share: f32,
     ) {
-        self.look(gpu, frame);
+        self.look(gpu, frame, false);
         if !pace.has_clock() || self.strips.is_new() {
             // Otherwise nobody would know how large the pieces can be.
             return self.draw(gpu, target, frame);
@@ -1076,11 +1081,49 @@ impl Renderer {
         pace.submitted(share, count);
     }
 
+    /// Draws where the creature is and nothing else: the alpha of each pixel is how much of it
+    /// is covered. Meant for small images, so it does not wait for anything.
+    pub fn draw_outline(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        camera: OrbitCamera,
+        side: u32,
+    ) {
+        let frame = Frame {
+            camera,
+            size: [side; 2],
+            samples: 1,
+            show_bones: false,
+            bone_strength: 0.0,
+            lit_bone: None,
+            hot_handle: None,
+            tool: Tool::Scar,
+            ground: None,
+            light: Light::following(&camera),
+        };
+        self.look(gpu, &frame, true);
+        let mut done = 0;
+        while let Some(piece) = self.strips.next(&mut done, frame.size, 1) {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            self.draw_piece(
+                gpu,
+                &mut encoder,
+                target,
+                &frame,
+                piece,
+                false,
+                [None, None],
+            );
+            gpu.queue.submit([encoder.finish()]);
+        }
+    }
+
     /// Lets the shaders know what to look at.
-    fn look(&self, gpu: &Gpu, frame: &Frame) {
+    fn look(&self, gpu: &Gpu, frame: &Frame, is_outline: bool) {
         // Close up each pixel can take many times as long. A step of the wheel is no jump.
         let distance = frame.camera.distance;
-        if self.distance.replace(distance) > 1.5 * distance {
+        if !is_outline && self.distance.replace(distance) > 1.5 * distance {
             self.strips.doubt();
         }
         let [width, height] = frame.size.map(|side| side as f32);
@@ -1132,7 +1175,11 @@ impl Renderer {
             lit_start: lit[0].into(),
             pad: 0,
             lit_end: lit[1].into(),
-            end: 0,
+            is_outline: 0,
+        };
+        let view = View {
+            is_outline: is_outline.into(),
+            ..view
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
