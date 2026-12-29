@@ -166,7 +166,8 @@ and only that. *Hide settings* at the top folds it away, and *Settings* brings i
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Hold `Ctrl` (`Cmd` on a
   Mac) for that, and for a new eye or mouth. Without it, a drag only changes what is there.
   Pieces are ordinary
-  `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
+  `.flesh` files in the folder `pieces`, and the program has a copy of them inside for when
+  that folder is missing. To add your own, select a limb and click *Keep as
   piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, sculpting
   and scars too, and every creature can use it. Only paint on masks stays behind.
   Pull a claw out of one toe, select it and click *Copy to the rest*, and every toe gets one.
@@ -623,8 +624,7 @@ SIGN_AS="Developer ID Application: YOUR NAME (TEAMID)" NOTARY_PROFILE=notary ./m
 Neither the certificate nor the password belongs in this repository. For another program, change
 the names at the top of the script.
 
-The [commands for a build](#use-it-in-a-build) work from inside the app as well. Use an alias, not
-a link, or it does not find its ready-made pieces:
+The [commands for a build](#use-it-in-a-build) work from inside the app as well:
 
 ```sh
 alias flesh-carver='"/Applications/Flesh Carver.app/Contents/MacOS/flesh-carver"'

@@ -369,7 +369,8 @@ fn a_head_covers_the_end_of_a_limb() {
     let message = "`face` needs the name of a piece for its `shape`, so it is not drawn";
     assert_eq!(messages(&body), [message]);
     let body = creature("head face {\n parent = snout.points[1]\n shape = unicorn\n }");
-    let message = "`face` needs the piece `unicorn`, so it is not drawn";
+    let message = "`face` is not shown, because the ready-made piece `unicorn` is missing. It is \
+                   still in the creature's file and comes back with `unicorn.flesh`";
     assert_eq!(messages(&body), [message]);
 }
 
