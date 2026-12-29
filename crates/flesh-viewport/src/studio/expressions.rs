@@ -269,14 +269,18 @@ impl Studio {
         self.skin_to_pull(camera, ray).is_some()
     }
 
-    fn skin_to_pull(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Vec3> {
+    /// What a ray hits, and the skin that a drag from there pulls at.
+    fn skin_to_pull(&self, camera: &OrbitCamera, ray: Vec3) -> Option<[Vec3; 2]> {
         self.shaped()?;
         let hit = self.seen().raycast(camera.eye(), ray)?;
+        if let Some(lip) = self.lip_over(camera, hit) {
+            return Some([hit, lip]);
+        }
         if self.flesh.eye_at(hit).is_some() || self.flesh.is_hard_at(hit) {
             return None;
         }
         if self.pulls_skin {
-            return Some(hit);
+            return Some([hit; 2]);
         }
         if self.eye_under(camera.eye(), ray).is_some() {
             return None;
@@ -291,7 +295,28 @@ impl Studio {
             let [behind, above] = head.mouth.unwrap_or_default().from_lips(at);
             behind > -LIP && above.abs() < LIP
         };
-        (!is_on_jaw || is_on_lip()).then_some(hit)
+        (!is_on_jaw || is_on_lip()).then_some([hit; 2])
+    }
+
+    /// The upper lip over the tooth that is at `hit`. Whoever takes hold of one means the lip,
+    /// which is thin and right beside it.
+    fn lip_over(&self, camera: &OrbitCamera, hit: Vec3) -> Option<Vec3> {
+        /// How far up to look for it, relative to the length of the head.
+        const FAR: f32 = 0.2;
+        const STEPS: usize = 20;
+        let mut heads = self.flesh.heads().iter();
+        let (head, tooth) = heads.find_map(|head| Some((head, head.tooth_at(hit)?)))?;
+        if tooth.is_lower {
+            return None;
+        }
+        let up = head.posed.turn * Vec3::Y * (FAR * head.posed.length);
+        (1..=STEPS).find_map(|step| {
+            let aim = hit + up * (step as f32 / STEPS as f32) - camera.eye();
+            let lip = self.seen().raycast(camera.eye(), aim.normalize())?;
+            let is_skin = !self.flesh.is_hard_at(lip) && head.tooth_at(lip).is_none();
+            let is_near = lip.distance(hit) < 1.5 * FAR * head.posed.length;
+            (is_skin && is_near && head.in_mouth(lip) <= 0.0).then_some(lip)
+        })
     }
 
     /// Takes hold of the skin under a ray, for the expression that is being made. Returns
@@ -300,7 +325,8 @@ impl Studio {
         let hit = self.skin_to_pull(camera, ray);
         let name = self.shaped().cloned();
         let new = name.zip(hit);
-        let new = new.and_then(|(name, hit)| Some((Tug::on("new", name, &self.flesh, hit)?, hit)));
+        let new = new
+            .and_then(|(name, [hit, skin])| Some((Tug::on("new", name, &self.flesh, skin)?, hit)));
         let Some((mut new, hit)) = new else {
             return false;
         };
@@ -529,6 +555,24 @@ mod tests {
         assert!(studio.new_expression("noseSneer"));
         assert!(!studio.new_expression("noseSneer"));
         studio.edit_expression("noseSneer");
+
+        // A tooth takes its lip along, and not the snout.
+        let head = &studio.flesh.heads()[0];
+        let upper = head.teeth.iter().filter(|tooth| !tooth.is_lower);
+        let sides = [Vec3::ONE, Vec3::new(-1.0, 1.0, 1.0)];
+        let mut aims = upper.flat_map(|tooth| sides.map(|side| tooth.at(0.6).0 * side));
+        let to_tooth = aims.find_map(|at| {
+            let ray = (head.posed.outside(at) - camera.eye()).normalize();
+            let hit = studio.flesh.raycast(camera.eye(), ray)?;
+            let tooth = head.tooth_at(hit)?;
+            (!tooth.is_lower).then_some(ray)
+        });
+        let to_tooth = to_tooth.unwrap();
+        let hit = studio.flesh.raycast(camera.eye(), to_tooth).unwrap();
+        assert!(head.tooth_at(hit).is_some_and(|tooth| !tooth.is_lower));
+        let [_, lip] = studio.skin_to_pull(&camera, to_tooth).unwrap();
+        assert!(head.tooth_at(lip).is_none() && head.in_mouth(lip) <= 0.0);
+        assert!(lip.y > hit.y && lip.distance(hit) < 0.15 * head.posed.length);
 
         // The jaw opens, and that goes into it.
         assert!(!studio.tug_press(&camera, at(-0.12, 0.6)));

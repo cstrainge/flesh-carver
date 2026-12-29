@@ -889,3 +889,44 @@ fn a_tug_follows_the_hand_on_an_open_jaw_and_on_a_bone() {
         assert_eq!(there.heads()[0].mouth.unwrap().open, 0.5);
     }
 }
+
+#[test]
+fn an_expression_keeps_its_hold_when_the_head_changes_shape() {
+    let mut armature = neck();
+    let mut head = armature.heads()[0].clone();
+    head.mouth = Some(Mouth::default());
+    *armature.head_mut(&head.name.clone()).unwrap() = head.clone();
+    let before = armature.compile().unwrap();
+    let field = &before;
+    let place = field.heads()[0].posed;
+    // On the cheek, and further out than anything gets.
+    let aim = place.outside(Vec3::new(1.0, 0.25, 0.7));
+    let way = (place.outside(Vec3::new(0.0, 0.0, 0.7)) - aim).normalize();
+    let hit = field.raycast(aim, way).unwrap();
+    let mut tug = Tug::on("tug1", "noseSneer", field, hit).unwrap();
+    tug.pull = Vec3::Y * 0.05;
+    let spot = field.heads()[0].spot(hit);
+
+    let thinner = Head {
+        map: head.map.pull(spot.along, spot.around, 0.6, 0.2),
+        ..head.clone()
+    };
+    let longer = head.stretched(1, 0.3).unwrap();
+    let shorter = head.stretched(0, -0.1).unwrap();
+    let both = thinner.stretched(1, 0.3).unwrap();
+    for to in [&head, &thinner, &longer, &shorter, &both] {
+        *armature.head_mut(&head.name).unwrap() = to.clone();
+        let field = armature.compile().unwrap();
+        let now = field.heads()[0].posed;
+        let moved = head.carried(to, &tug).settled(&field, &tug, &before);
+        let moved = moved.unwrap();
+        let center = moved.center(&field).unwrap();
+        let off = field.distance(center).value.abs();
+        assert!(off < 0.01 * now.length, "{off} of {}", now.length);
+        let [was, is] = [tug.reach * place.length, moved.reach * now.length];
+        assert!((was - is).abs() < 1e-3 * place.length, "{was} {is}");
+        if to.map == head.map {
+            assert!(center.distance(hit) < 1e-3 * now.length);
+        }
+    }
+}

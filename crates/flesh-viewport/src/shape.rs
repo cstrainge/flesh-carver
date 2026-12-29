@@ -2,7 +2,8 @@
 
 use flesh_creature::{Document, Shape};
 use flesh_kernel::{
-    Armature, Follow, Head, HeadSpot, JointId, Pose, PosedHead, TaperedCapsule, Vec3, twin_name,
+    Armature, Follow, Head, HeadSpot, JointId, Pose, PosedHead, TaperedCapsule, Tug, Vec3,
+    twin_name,
 };
 
 use crate::{Dial, OrbitCamera, Studio};
@@ -267,13 +268,29 @@ impl Studio {
             return true;
         };
         let is_longer = pinch.end.is_some();
+        let was = pinch.head.clone();
         let name = pinch.head.name.clone();
         let twin = twin_name(&name).filter(|_| self.is_mirrored());
         self.hold_all();
+        let Some(grab) = &self.grab else {
+            return true;
+        };
+        // What expressions hold goes along with the skin.
+        let body = &grab.before.armature;
+        let carried = |name: &str| -> Vec<Tug> {
+            let home = body.heads().iter().find(|own| *own.name == *name);
+            let tugs = body.tugs().iter();
+            let own = tugs.filter(|tug| home.is_some_and(|own| own.home == tug.home));
+            own.map(|tug| was.carried(&head, tug)).collect()
+        };
+        let mut tugs = carried(&name);
+        tugs.extend(twin.iter().flat_map(|twin| carried(twin)));
+        let body = body.clone();
         let Some(document) = &mut self.document else {
             if let Some(own) = self.armature.head_mut(&name) {
                 *own = head;
             }
+            self.keep_hold(&body, tugs);
             self.reshaped();
             return true;
         };
@@ -291,8 +308,43 @@ impl Studio {
             return false;
         };
         self.armature = armature;
+        self.keep_hold(&body, tugs);
         self.reshaped();
         true
+    }
+
+    /// Lets the pulls of expressions hold the skin that they held in `before`, as a part of
+    /// the drag that gave the body another shape. `carried` are those that are known to have
+    /// gone somewhere.
+    fn keep_hold(&mut self, before: &Armature, carried: Vec<Tug>) {
+        if before.tugs().is_empty() {
+            return;
+        }
+        let bodies = [before, &self.armature].map(Armature::compile);
+        let [Ok(was), Ok(now)] = bodies else {
+            return;
+        };
+        let moved = before.tugs().iter().filter_map(|old| {
+            let mut known = carried.iter();
+            let tug = known.find(|tug| tug.name == old.name).unwrap_or(old);
+            let tug = tug.settled(&now, old, &was)?;
+            (tug != *old).then_some(tug)
+        });
+        let moved: Vec<_> = moved.collect();
+        if moved.is_empty() {
+            return;
+        }
+        if let Some(document) = &mut self.document {
+            document.also(|document| document.carry_tugs(&moved));
+            // As the file rounds them.
+            if let Some(armature) = document.build().armature {
+                self.armature = armature;
+            }
+        } else {
+            for tug in moved {
+                self.armature.set_tug(tug);
+            }
+        }
     }
 
     fn mold(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Molding> {
@@ -382,6 +434,7 @@ impl Studio {
                 armature.move_joint(&Pose::default(), joint, to, Follow::Limb);
             }
             self.armature = armature;
+            self.keep_hold(before, Vec::new());
             self.reshaped();
             return true;
         }
@@ -416,6 +469,7 @@ impl Studio {
             armature = built;
         }
         self.armature = armature;
+        self.keep_hold(before, Vec::new());
         self.reshaped();
         true
     }
@@ -529,12 +583,34 @@ mod tests {
                 radius = 0.02
               }
               head face { parent = snout.points[1] }
+              expression noseSneer {}
+              tug held_l {
+                of = noseSneer
+                parent = snout.points[1]
+                at = (0.2, 0, 0.45)
+                reach = 0.2
+                pull = (0, 0.05, 0)
+              }
+              tug held_r {
+                of = noseSneer
+                parent = snout.points[1]
+                at = (-0.2, 0, 0.45)
+                reach = 0.2
+                pull = (0, 0.05, 0)
+              }
             } }";
         std::fs::write(&path, beast).unwrap();
         let text_of = |studio: &Studio| studio.document.as_ref().unwrap().text();
         let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
         studio.set_mirror(true);
         assert_eq!(studio.flesh().heads().len(), 1);
+        // How high above the skin an expression holds it.
+        let high = |studio: &Studio| {
+            let tugs = studio.armature.tugs().iter();
+            let high = tugs.map(|tug| studio.flesh.distance(tug.center(&studio.flesh).unwrap()));
+            high.map(|high| high.value).collect::<Vec<_>>()
+        };
+        let held = high(&studio);
         let before = text_of(&studio);
 
         // The cheek from the front, and then the top of the snout from the side.
@@ -548,6 +624,11 @@ mod tests {
         let [left, right] = [1.0, -1.0].map(|x| cheek(&studio, x));
         assert!(left > was + 0.008, "{was} {left}");
         assert!((left - right).abs() < 1e-3);
+        // The expression still holds it.
+        assert_eq!(held.len(), 2);
+        for (was, is) in held.iter().zip(high(&studio)) {
+            assert!((was - is).abs() < 1e-3, "{was} {is}");
+        }
         let wide = text_of(&studio);
 
         let bridge = |studio: &Studio| skin(studio, at(Vec3::Z * 0.75), Vec3::Y);
