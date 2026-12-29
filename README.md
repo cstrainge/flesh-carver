@@ -691,7 +691,9 @@ How it works is in [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 ### Into Unreal
 
 Pick **File > Send to Unreal**. The first time it asks for your project's `.uproject` file, and
-after that it's one click. **Send to another Unreal project** changes which one it is. Without the window:
+after that it's one click. **Send to another Unreal project** changes which one it is. **Send to new Unreal project** asks for
+a name, makes a project with a floor and a sky, and opens it with the creature inside. It uses the
+newest Unreal on your computer, and asks once where that is if it can't find any. Without the window:
 
 ```sh
 flesh-carver export imp.flesh --send-to path/to/MyGame
@@ -703,7 +705,8 @@ Windows.
 
 - The first time, this adds a small plugin to the project. Restart Unreal once after that, and again
   when it says that the plugin has changed.
-- Everything is in `Content/FleshCarver/imp`. The level is not saved for you.
+- Everything is in `Content/FleshCarver/imp`. The level is not saved for you, except once in
+  a project that Flesh Carver made.
 - **Send it again** and the creature changes where it stands, with new and changed moves. A move
   that you deleted or renamed leaves its old clip behind.
 - Notifies and curves that you add to a clip in Unreal stay. Edits to its bones or to the creature's
