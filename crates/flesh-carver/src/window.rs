@@ -59,6 +59,7 @@ pub fn run(
     let context = egui::Context::default();
     ui::set_look(&context);
     let mut app = app::start(creature, camera, show_bones);
+    app.give_timeline();
     app.set_build(env!("FLESH_BUILD"));
     let mut shell = Shell {
         app,
@@ -104,7 +105,7 @@ impl Shell {
         context.memory_mut(|there| *there = memory);
         context.data_mut(|data| data.remove_by_type::<egui::TextureHandle>());
         self.context = context;
-        match Screen::on(window, events, self.app.studio(), &self.context) {
+        match Screen::on(window, events, &self.context) {
             Ok(screen) => {
                 screen.window.request_redraw();
                 self.screen = Some(screen);
@@ -253,6 +254,9 @@ impl Shell {
         } else if screen.has_hair_come() {
             screen.load(self.app.studio());
         }
+        if let Err(error) = screen.get_ready(self.app.studio()) {
+            return self.fail(events, error);
+        }
         let shutter = self.app.shutter();
         let again = match screen.draw(frame, output, is_still, shutter) {
             Ok(again) => again,
@@ -288,7 +292,7 @@ impl ApplicationHandler<Picked> for Shell {
         if self.screen.is_some() {
             return;
         }
-        match Screen::open(events, self.app.studio(), &self.context) {
+        match Screen::open(events, &self.context) {
             Ok(screen) => {
                 screen.window.request_redraw();
                 self.screen = Some(screen);

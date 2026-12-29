@@ -22,6 +22,8 @@ pub(super) struct Split {
     spread: f32,
     /// How far the cut is turned around the limb, in degrees.
     turn: f32,
+    /// Each joint that is there twice now, and its copy.
+    copies: Vec<(String, String)>,
     /// How many steps there were to undo right after it.
     steps: usize,
     /// Whether a dial is changing it.
@@ -74,10 +76,11 @@ impl Studio {
             joint,
             spread: SPREAD,
             turn: 0.0,
+            copies: Vec::new(),
             steps: 0,
             is_tuned: false,
         };
-        if !self.lay_split(&split) {
+        if !self.lay_split(&mut split) {
             return Err(FAILED);
         }
         self.keep_split(&mut split);
@@ -122,9 +125,9 @@ impl Studio {
             0 => split.spread = value,
             _ => split.turn = value,
         }
-        if !self.lay_split(&split) {
+        if !self.lay_split(&mut split) {
             (split.spread, split.turn) = old;
-            self.lay_split(&split);
+            self.lay_split(&mut split);
         }
         self.split = Some(split);
     }
@@ -146,12 +149,23 @@ impl Studio {
             split.pose.clone(),
             split.strokes.clone(),
         );
+        let copies = &split.copies;
+        self.fit_moves(|stance| {
+            for (name, copy) in copies {
+                let turn = stance.turns.iter().find(|(turned, _)| turned == name);
+                let turn = turn.map(|(_, turn)| (copy.clone(), *turn));
+                stance.turns.extend(turn);
+                let glide = stance.glides.iter().find(|(moved, _)| moved == name);
+                let glide = glide.map(|(_, by)| (copy.clone(), *by));
+                stance.glides.extend(glide);
+            }
+        });
         split.is_tuned = false;
         split.steps = self.changes.len();
     }
 
     /// Splits the limb of the body as it was before.
-    fn lay_split(&mut self, split: &Split) -> bool {
+    fn lay_split(&mut self, split: &mut Split) -> bool {
         self.set_body(split.before.clone());
         self.pose = split.pose.clone();
         self.strokes = split.strokes.clone();
@@ -162,10 +176,12 @@ impl Studio {
             document.cancel();
         }
         self.repose();
-        done.is_some()
+        let is_done = done.is_some();
+        split.copies = done.unwrap_or_default();
+        is_done
     }
 
-    fn try_split(&mut self, split: &Split) -> Option<()> {
+    fn try_split(&mut self, split: &Split) -> Option<Vec<(String, String)>> {
         let turn = Quat::from_axis_angle(split.axis, split.turn.to_radians());
         let twin = self.other(&split.joint);
         let document = self.document.as_mut()?;
@@ -192,11 +208,13 @@ impl Studio {
         let armature = built.armature?;
         let old = split.before.armature.compile().ok()?;
 
+        let mut twice = Vec::new();
         let mut pose = split.pose.carried(&split.before.armature, &armature);
         for (joint, _) in split.before.armature.joints(&split.pose) {
             let name = split.before.armature.name(joint);
             let mut copies = clefts.iter().filter_map(|cleft| cleft.copy_of(name));
             if let Some(copy) = copies.find_map(|name| armature.find(&name)) {
+                twice.push((name.to_owned(), armature.name(copy).to_owned()));
                 pose.bend(copy, split.pose.rotation(joint));
                 pose.glide(copy, split.pose.glided(joint));
             }
@@ -210,7 +228,7 @@ impl Studio {
             }
         }
         self.set_body(Body { armature, points });
-        Some(())
+        Some(twice)
     }
 }
 
