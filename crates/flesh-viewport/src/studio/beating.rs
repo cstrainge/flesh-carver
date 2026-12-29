@@ -349,6 +349,8 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             studio.grab(handle, &camera, ray(from), Tool::Pose);
             studio.pull(camera.eye(), ray(to), Follow::Limb);
             studio.drop_joint();
+            studio.stand("move1", dice.below(48) as u32);
+            studio.blink();
             studio.perform("move1", dice.between(0.0, 48.0), 0.3);
             studio.stop_playing();
         }
@@ -952,8 +954,15 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                             shine,
                             places: flesh_kernel::Places {
                                 folds: shine / 2,
+                                seams: shine,
                                 ..flesh_kernel::Places::default()
                             },
+                            spread: flesh_kernel::Spread {
+                                size: dice.below(101) as u8,
+                                seed: shine,
+                                ..flesh_kernel::Spread::default()
+                            },
+                            wears: dice.below(101) as u8,
                             ..flesh_kernel::Finish::SCAR
                         };
                         studio.set_mask_finish((shine > 20).then_some(look));
@@ -964,7 +973,9 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 6 => studio.move_mask(mask, dice.below(2) == 0),
                 8 => {
                     studio.add_inside();
-                    studio.set_inside(mask, dice.between(0.0, 0.1));
+                    let thick = flesh_kernel::Within::Depth(dice.between(0.0, 0.1));
+                    let bones = flesh_kernel::Within::Bones;
+                    studio.set_inside(mask, [thick, bones][dice.below(2)]);
                     studio.finish_release();
                 }
                 9 => {
