@@ -5,7 +5,9 @@
 //! there is.
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Finish, Floor, Gash, PaintBlend, Places, Pupil, Spread, Within};
+use flesh_kernel::{
+    Brush, Finish, Floor, Gash, PaintBlend, Places, Pupil, Spread, Stamp, Tip, Within,
+};
 
 use crate::{
     Anatomy, BoneDial, Brushes, Deed, Dial, Feature, HairWay, HideLook, HideZone, MaskBrush,
@@ -1017,6 +1019,36 @@ fn paint_strength(brush: MaskBrush, more: String) -> Setting {
     Setting::Slide(strength.more(more))
 }
 
+/// How the brush for paint touches down.
+fn tip(brush: MaskBrush, list: &mut Vec<Setting>) {
+    let act = move |tip| Action::MaskBrush(MaskBrush { tip, ..brush });
+    let ready = Tip::presets().map(|(label, more, tip)| {
+        Press::new(label, more, act(tip)).picked(brush.tip.is_like(&tip))
+    });
+    list.push(Setting::Choice {
+        label: "Brush",
+        options: ready.into(),
+    });
+    let stamps = Stamp::ALL.map(|(stamp, _, label)| {
+        let tip = Tip { stamp, ..brush.tip };
+        let more = "What it leaves where it touches down";
+        Press::new(label, more, act(tip)).picked(brush.tip.stamp == stamp)
+    });
+    list.push(Setting::Choice {
+        label: "Stamp",
+        options: stamps.into(),
+    });
+    for (label, more, range, field) in TIP {
+        let now = f32::from(*field(&mut brush.tip.clone())) / 100.0;
+        let slide = Slide::new(label, now, range, move |value| {
+            let mut tip = brush.tip;
+            *field(&mut tip) = (100.0 * value).round() as u8;
+            act(tip)
+        });
+        list.push(Setting::Slide(slide.more(more)));
+    }
+}
+
 fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     list.push(Setting::Own(Own::Masks));
     let more = "What the inside of the creature is made of. It shows where you cut it open.";
@@ -1046,6 +1078,7 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         ));
     } else {
         list.push(paint_strength(brush, more));
+        tip(brush, list);
     }
     let Some(picked) = desk.picked_mask else {
         return;
@@ -1354,6 +1387,46 @@ const GASH: [Cutting; 3] = [
     ("Burnt", "Charred, most of all around the rim", |to| {
         &mut to.burnt
     }),
+];
+
+/// How a brush for paint touches down.
+type Tipping = (
+    &'static str,
+    &'static str,
+    [f32; 2],
+    fn(&mut Tip) -> &mut u8,
+);
+const TIP: [Tipping; 6] = [
+    ("Hardness", "How sharp its edge is", [0.0, 1.0], |tip| {
+        &mut tip.hardness
+    }),
+    (
+        "Spacing",
+        "How far apart the stamps are. At 1 they just touch",
+        [0.08, 2.5],
+        |tip| &mut tip.spacing,
+    ),
+    ("Turn", "Turns each stamp at random", [0.0, 1.0], |tip| {
+        &mut tip.turn
+    }),
+    (
+        "Vary size",
+        "Makes some stamps smaller",
+        [0.0, 1.0],
+        |tip| &mut tip.sizes,
+    ),
+    (
+        "Scatter",
+        "Throws them off to the side",
+        [0.0, 1.0],
+        |tip| &mut tip.scatter,
+    ),
+    (
+        "Vary strength",
+        "Makes some stamps weaker",
+        [0.0, 1.0],
+        |tip| &mut tip.fading,
+    ),
 ];
 
 /// How a look spreads over its places.

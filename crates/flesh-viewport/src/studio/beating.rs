@@ -11,7 +11,7 @@ use std::{
 };
 
 use flesh_creature::Document;
-use flesh_kernel::{Floor, Follow, PaintBlend, Vec3, twin_name};
+use flesh_kernel::{Floor, Follow, PaintBlend, Tip, Vec3, twin_name};
 
 use super::*;
 
@@ -1056,6 +1056,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let brush = studio.mask_brush();
             studio.set_mask_brush(MaskBrush {
                 width: dice.between(0.006, 0.2),
+                tip: Tip::presets()[dice.below(14)].2,
                 ..brush
             });
             let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];

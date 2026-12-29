@@ -289,6 +289,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   and its paint stays where it is when you pose or reshape the body. Export makes a gray
   texture of every mask, except those where you turn *Export* off. Eyes and teeth take no
   paint.
+  *Brush* has more than a soft one: *Splatter*, *Dry brush*, *Scratches*, *Cracks*, *Stitches* and
+  others. Each is a *Stamp* that touches down again and again along the stroke, and the sliders
+  below it say how hard its edge is, how far apart the stamps are and how much they differ.
   Under *Skin there*, *Own look* gives what you paint a color, shine and pores of its own:
   old scars, stains, wet spots, gold leaf. A moment after each stroke the view shows it too, all but
   the pores, which are in the exported textures. Scars from the Scar tool look like scars by

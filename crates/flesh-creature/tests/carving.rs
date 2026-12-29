@@ -3,8 +3,8 @@
 
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{
-    Brush, Field, Finish, Gash, Move, PaintBlend, Places, Pose, Quat, Scar, Spread, Stance, Vec2,
-    Vec3, Within,
+    Brush, Field, Finish, Gash, Move, PaintBlend, Places, Pose, Quat, Scar, Spread, Stance, Tip,
+    Vec2, Vec3, Within,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -484,6 +484,17 @@ fn cuts_and_what_they_show_are_kept() {
     carving
         .strokes
         .push(vec![slit.on_slider(Some("scabs".into()))]);
+    let splat = Tip {
+        seed: 4711,
+        is_flipped: true,
+        ..Tip::presets()[8].2
+    };
+    let of = |mask: &str| Scar::painting(mask.into(), 0.02, 1.0).with_points(points.clone());
+    // One whose name looks like the start of that.
+    carving.masks.push(MaskLabel::new("tip"));
+    carving
+        .strokes
+        .push(vec![of("tip").with_tip(splat), of("tip")]);
     carving.masks.push(MaskLabel {
         exports: false,
         finish: Some(Finish::SCAR),
@@ -499,6 +510,8 @@ fn cuts_and_what_they_show_are_kept() {
     for line in [
         "clay 0.02 -0.5 tapers cuts",
         "lift 0.02 -0.5 cuts",
+        "paint tip 0.02 1 tip splatter hard 0.9 apart 1.2 turned 1 sized 0.5 strewn 0.8 fading 0.2 seed 4711 flipped",
+        "lift 0.02 1",
         "clay 0.02 -0.5 cuts ragged 0.4 burnt 1",
         "clay 0.02 -0.5 cuts slider scabs",
         "mask fat kept inside 0.0125 look #955F57 0.64 0",
@@ -511,7 +524,9 @@ fn cuts_and_what_they_show_are_kept() {
     assert_eq!(again.carving().masks, carving.masks);
     let read = &again.carving().strokes;
     assert!(read[..count].iter().flatten().all(|scar| !scar.cuts()));
-    let cut = read[count..].iter().flatten();
+    let paint = &read[read.len() - 1];
+    assert_eq!([paint[0].tip(), paint[1].tip()], [splat, Tip::default()]);
+    let cut = read[count..read.len() - 1].iter().flatten();
     assert!(cut.clone().count() == 4 && cut.clone().all(Scar::cuts));
     assert_eq!(cut.clone().filter(|scar| scar.tapers()).count(), 1);
     assert_eq!(cut.filter(|scar| scar.gash() == charred).count(), 1);

@@ -4,7 +4,7 @@ use glam::{Quat, Vec3};
 use rayon::prelude::*;
 
 use crate::{
-    Brush, Coords, Detail, Field, HairLook, Part, PosedPlate, Seat, TaperedCapsule, mirrored,
+    Brush, Coords, Detail, Field, HairLook, Part, PosedPlate, Seat, TaperedCapsule, Tip, mirrored,
 };
 
 /// How far a scar's relief reaches from its center line, in widths.
@@ -51,6 +51,8 @@ pub struct Scar {
     /// Whether it opens the skin, so that what is inside shows. See [`Cuts`](crate::Cuts).
     cuts: bool,
     gash: Gash,
+    /// How paint touches down. The rest of the brushes do not have one.
+    tip: Tip,
 }
 
 /// What the brush makes of a [cut](Scar::cuts), whatever it goes through. Each is from 0 to 100.
@@ -272,6 +274,7 @@ impl Scar {
             && self.points == other.points
             && self.presses == other.presses
             && self.tapers == other.tapers
+            && self.tip == other.tip
     }
 
     /// What it was sculpted with and how strongly, or `None` for a scar.
@@ -318,6 +321,19 @@ impl Scar {
         self.gash
     }
 
+    /// The same stroke with a brush for paint that touches down like that.
+    pub fn with_tip(&self, tip: Tip) -> Self {
+        Self {
+            tip,
+            ..self.clone()
+        }
+    }
+
+    /// How its paint touches down.
+    pub fn tip(&self) -> Tip {
+        self.tip
+    }
+
     /// How wide the brush is where a pen presses this hard.
     pub fn width_for(&self, press: f32) -> f32 {
         // Something always stays, or a line would have holes.
@@ -353,10 +369,13 @@ impl Scar {
     }
 
     /// The same stroke for a body that is the other way around, where a twist to the left is
-    /// one to the right.
+    /// one to the right, and a stamp is a mirror image.
     pub(crate) fn turned_over(mut self) -> Self {
         if let Some((Brush::Twist, strength)) = &mut self.brush {
             *strength = -*strength;
+        }
+        if !self.tip.is_plain() {
+            self.tip.is_flipped = !self.tip.is_flipped;
         }
         self
     }
@@ -404,6 +423,7 @@ impl Scar {
             tapers: self.tapers,
             cuts: self.cuts,
             gash: self.gash,
+            tip: self.tip,
         }
     }
 
@@ -459,6 +479,7 @@ impl Scar {
             tapers: false,
             cuts: false,
             gash: Gash::default(),
+            tip: Tip::default(),
         }
     }
 

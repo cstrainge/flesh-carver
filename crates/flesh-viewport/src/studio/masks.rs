@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Finish, Mask, PaintBlend, Scar, Vec3, Within};
+use flesh_kernel::{Finish, Mask, PaintBlend, Scar, Stamp, Tip, Vec3, Within};
 
 use super::{Change, Studio};
 use crate::OrbitCamera;
@@ -38,6 +38,9 @@ pub struct MaskBrush {
     pub width: f32,
     /// How much paint one stroke leaves at most, up to 1.
     pub strength: f32,
+    /// How it touches down. Each stroke gets a seed of its own.
+    #[serde(default)]
+    pub tip: Tip,
 }
 
 impl Default for Masks {
@@ -48,6 +51,7 @@ impl Default for Masks {
             brush: MaskBrush {
                 width: 0.07,
                 strength: 1.0,
+                tip: Tip::default(),
             },
             is_open: false,
             tuned: None,
@@ -93,6 +97,7 @@ impl Studio {
         self.masks.brush = MaskBrush {
             width: brush.width.clamp(narrow, wide),
             strength: brush.strength.clamp(0.05, 1.0),
+            tip: brush.tip,
         };
     }
 
@@ -207,7 +212,17 @@ impl Studio {
         let strength = self.masks.brush.strength;
         let strength = if is_solid { 1.0 } else { strength };
         let strength = if wipes { -strength } else { strength };
-        let blank = Scar::painting(name, self.mask_width(), strength);
+        let mut tip = self.masks.brush.tip;
+        if is_solid {
+            tip = Tip::default();
+        } else if tip.stamp != Stamp::Round || tip.varies() {
+            let sum = hit.to_array().map(f32::to_bits).into_iter();
+            let sum = sum.fold(self.strokes.len() as u32, |sum, bits| {
+                (sum ^ bits).wrapping_mul(0x0100_0193)
+            });
+            tip.seed = (sum >> 16) as u16;
+        }
+        let blank = Scar::painting(name, self.mask_width(), strength).with_tip(tip);
         self.sculpt_with(blank, camera, ray)
     }
 
@@ -572,6 +587,59 @@ pub(super) mod tests {
         assert!(paint(&studio, 0.06, 0.0) > 0.95);
         studio.redo();
         assert_eq!(paint(&studio, 0.06, 0.0), half);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn stamps_are_the_same_on_both_sides_and_after_saving() {
+        let (mut studio, camera, path) = beast("mask-stamps");
+        let look = |studio: &Studio, side: f32| -> Vec<f32> {
+            let mask = studio.shown_mask().unwrap().on(studio.flesh());
+            let at = |i: usize| {
+                let [x, y] = [
+                    0.02 + 0.001 * (i % 80) as f32,
+                    0.001 * (i / 80) as f32 - 0.025,
+                ];
+                let from = Vec3::new(side * x, y, 5.0);
+                let hit = studio.flesh().raycast(from, -Vec3::Z);
+                hit.map_or(0.0, |hit| mask.at(hit, None))
+            };
+            (0..80 * 50).map(at).collect()
+        };
+        let apart = |a: &[f32], b: &[f32]| {
+            let all = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+            all.sum::<f32>() / a.len() as f32
+        };
+        let [from, to] = [0.035, 0.085].map(|x| Vec3::X * x);
+        let mut soft = Vec::new();
+        for (name, _, tip) in Tip::presets() {
+            let brush = studio.mask_brush();
+            studio.set_mask_brush(MaskBrush {
+                width: 0.05,
+                tip,
+                ..brush
+            });
+            stroke(&mut studio, &camera, from, to, false);
+            let left = look(&studio, 1.0);
+            let sum = left.iter().sum::<f32>() / left.len() as f32;
+            assert!((0.01..0.9).contains(&sum), "{name} covers {sum}");
+            let off = apart(&left, &look(&studio, -1.0));
+            assert!(off < 0.02 * sum, "{name} is {off} off on the other side");
+            if soft.is_empty() {
+                soft.clone_from(&left);
+            } else {
+                assert!(apart(&left, &soft) > 0.01, "{name} is like a soft one");
+            }
+            studio.save().unwrap();
+            let mut again = Studio::open(Document::open(&path).unwrap()).unwrap();
+            again.show_masks(true);
+            let off = apart(&left, &look(&again, 1.0));
+            assert!(off < 0.03 * sum, "{name} is {off} off after saving");
+            studio.undo();
+            studio.redo();
+            assert_eq!(left, look(&studio, 1.0), "{name}");
+            studio.undo();
+        }
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

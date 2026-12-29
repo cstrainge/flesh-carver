@@ -72,7 +72,11 @@
 //!   What is not there is 0. `size`, `contrast`, `blotches` and `seed` say how it spreads there,
 //!   and are 0.5 and for the last one 0 if they are not there. `wears` says how deep it wears the
 //!   surface off, to show what is inside. `paint` is a stroke on one: the name of the mask,
-//!   the width, and how much paint, which is negative if it wiped paint off.
+//!   the width, and how much paint, which is negative if it wiped paint off. `tip` after that is
+//!   how the brush touches down: the shape of its stamp, and `hard`, `apart`, `turned`, `sized`,
+//!   `strewn` and `fading` where they are not as in a plain round one, such as
+//!   `paint mud 0.02 1 tip splatter apart 1.2 turned 1 seed 4711`. `seed` picks one of the many
+//!   ways to be random, and `flipped` makes it a mirror image.
 //!   At the end of the line of any stroke, `slider` and the name of a slider of the creature
 //!   say that the stroke comes and goes with it: `crease 0.004 0.5 slider wrinkled`.
 //!   Before that, `bones` says that it is on the bones inside of the flesh and not on the skin.
@@ -100,7 +104,7 @@ use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
 use flesh_kernel::{
     Anchor, Armature, Brush, Coords, Finish, Floor, Gash, HairLook, Move, PaintBlend, Places, Quat,
-    Scar, Spread, Stance, Vec2, Vec3, Within,
+    Scar, Spread, Stamp, Stance, Tip, Vec2, Vec3, Within,
 };
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
@@ -129,6 +133,10 @@ const PRESS: &str = "press";
 
 /// Says of a stroke that it is narrower where the pen pressed less.
 const TAPERS: &str = "tapers";
+/// Before how a brush for paint touches down.
+const TIP: &str = "tip";
+const SEED: &str = "seed";
+const FLIPPED: &str = "flipped";
 
 /// Ends the line of a stroke that opens the skin.
 const CUTS: &str = "cuts";
@@ -781,6 +789,23 @@ fn stroke_text(stroke: &[Scar]) -> String {
         if i == 0 && scar.is_in_bone() {
             let _ = write!(text, " {IN_BONE}");
         }
+        let mut tip = scar.tip();
+        if tip != Tip::default() {
+            let _ = write!(text, " {TIP} {}", tip.stamp.word());
+            let plain = Tip::default();
+            for (word, field) in Tip::NUMBERS {
+                let much = *field(&mut tip);
+                if much != *field(&mut plain.clone()) {
+                    let _ = write!(text, " {word} {}", f32::from(much) / 100.0);
+                }
+            }
+            if tip.seed > 0 {
+                let _ = write!(text, " {SEED} {}", tip.seed);
+            }
+            if tip.is_flipped {
+                let _ = write!(text, " {FLIPPED}");
+            }
+        }
         if scar.tapers() {
             let _ = write!(text, " {TAPERS}");
         }
@@ -1224,6 +1249,28 @@ fn read_gash(text: &str) -> Option<Gash> {
     Some(gash)
 }
 
+/// Reads how a brush for paint touches down.
+fn read_tip(text: &str) -> Option<Tip> {
+    let mut words = text.split_whitespace();
+    let mut tip = Tip {
+        stamp: Stamp::from_word(words.next()?)?,
+        ..Tip::default()
+    };
+    while let Some(word) = words.next() {
+        match word {
+            FLIPPED => tip.is_flipped = true,
+            SEED => tip.seed = words.next()?.parse().ok()?,
+            _ => {
+                let most = f32::from(u8::MAX) / 100.0;
+                let much = read_number(words.next()?).filter(|much| (0.0..=most).contains(much))?;
+                let (_, field) = Tip::NUMBERS.iter().find(|(name, _)| *name == word)?;
+                *field(&mut tip) = (100.0 * much).round() as u8;
+            }
+        }
+    }
+    Some(tip)
+}
+
 /// Reads anything but a point.
 fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>>) -> Option<()> {
     // A mask or a limb can have that name too.
@@ -1273,6 +1320,15 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             CUTS => scar.with_cut(true),
             _ => scar.with_taper(true),
         };
+        return Some(());
+    }
+    let tip = line.rsplit_once(&format!(" {TIP} "));
+    let tip = tip.filter(|_| matches!(first, "paint" | "lift"));
+    // A mask can have that name too.
+    if let Some((line, tip)) = tip.and_then(|(line, tip)| Some((line, read_tip(tip)?))) {
+        read_line(line, contents, strokes)?;
+        let (scar, _) = last_of(strokes)?;
+        *scar = scar.with_tip(tip);
         return Some(());
     }
     let (word, rest) = line.split_once(' ')?;
