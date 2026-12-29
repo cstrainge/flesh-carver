@@ -1066,11 +1066,7 @@ impl Clay {
     }
 
     fn repeat(&mut self, stroke: &[Scar]) {
-        // On the skin a slider has its own clay, and that is in it in full.
-        let dose = match self.is_skin() {
-            true => 1.0,
-            false => stroke.first().map_or(1.0, Scar::dose),
-        };
+        let dose = stroke.first().map_or(1.0, Scar::dose);
         if dose == 0.0 {
             return;
         }
