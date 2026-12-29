@@ -844,7 +844,7 @@ impl Studio {
         let [_, _, forward] = camera.axes();
         let is_ahead = |p: Vec3| (p - camera.eye()).dot(forward) > 0.0;
         let at = Vec2::from(at);
-        let bones = self.flesh().parts().iter().filter(|part| !part.is_muscle);
+        let bones = self.seen().parts().iter().filter(|part| !part.is_muscle);
         bones
             .map(|part| [part.posed.start(), part.posed.end()])
             .filter(|ends| ends.iter().copied().all(is_ahead))

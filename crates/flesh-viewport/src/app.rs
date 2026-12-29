@@ -1020,6 +1020,7 @@ impl App {
                     KnotKind::Bend(_) => Look::Bend,
                     KnotKind::SpareBend(_) => Look::BendMore,
                     KnotKind::Thick(_) => Look::Thick,
+                    KnotKind::Wide => Look::Wide,
                 },
                 is_hot: [self.held_knot, made].contains(&Some(knot.kind)),
             })
@@ -3520,6 +3521,7 @@ impl App {
             self.pointer = match hold {
                 MuscleHold::Knot(KnotKind::Spare(_)) => CursorIcon::Copy,
                 MuscleHold::Knot(KnotKind::Thick(_)) => CursorIcon::ResizeNwSe,
+                MuscleHold::Knot(KnotKind::Wide) => CursorIcon::ResizeHorizontal,
                 MuscleHold::Grip(grip) => pointer_on(grip),
                 MuscleHold::Knot(_) => CursorIcon::Move,
             };
@@ -6682,6 +6684,14 @@ pub mod tests {
                             assert_eq!(new.ends, old.ends, "{what}");
                             assert_eq!(new.bulges[0].at, old.bulges[0].at, "{what}");
                         }
+                        MuscleHold::Knot(KnotKind::Wide) => {
+                            assert_eq!(new.ends, old.ends, "{what}");
+                            assert_eq!(new.bulges[0].at, old.bulges[0].at, "{what}");
+                            let deep = |strap: &Strap| {
+                                strap.bulges[0].radius / (1.0 + 2.0 * strap.flat).sqrt()
+                            };
+                            assert!((deep(&new) / deep(&old) - 1.0).abs() < 0.01, "{what}");
+                        }
                         MuscleHold::Knot(KnotKind::Bulge(_)) => {
                             assert_eq!(new.ends, old.ends, "{what}");
                             // Along the muscle it keeps up with the hand.
@@ -6716,7 +6726,8 @@ pub mod tests {
                     }
                     let is_sizing = matches!(
                         hold,
-                        MuscleHold::Knot(KnotKind::Thick(_)) | MuscleHold::Grip(Grip::Size)
+                        MuscleHold::Knot(KnotKind::Thick(_) | KnotKind::Wide)
+                            | MuscleHold::Grip(Grip::Size)
                     );
                     assert!(is_sizing || thick(&new) == thick(&old), "{what}");
                     // Pulled along itself a straight one stays straight.

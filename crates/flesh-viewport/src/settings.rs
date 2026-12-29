@@ -333,6 +333,13 @@ fn hidden(desk: &Desk<'_>) -> Vec<Setting> {
     ]
 }
 
+/// To work on some parts with nothing in the way.
+fn isolate(desk: &Desk<'_>) -> Option<Setting> {
+    let more = "What is not selected is still there, but out of sight and out of the way";
+    desk.can_isolate
+        .then(|| Setting::Buttons(vec![Press::new("Hide the rest", more, Action::Isolate)]))
+}
+
 /// Takes out what only solid parts have, because it is too much for one list: what shapes them,
 /// and what they look like.
 fn solid(desk: &Desk<'_>, selected: &mut Vec<Setting>) -> [Vec<Setting>; 2] {
@@ -905,7 +912,7 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let keys = format!("{}+wheel, or [ and ]", command());
     list.push(Setting::Slide(size.logarithmic().more(keys)));
     // What moves goes where the hand goes.
-    if brushes.picked != Brush::Move {
+    if !brushes.picked.grabs() {
         let strength = brushes.strength().abs();
         let slide = Slide::new("Strength", strength, [0.0, 1.0], move |to| {
             let mut brushes = brushes;
@@ -1516,6 +1523,7 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                 )));
             }
             list.extend(link_group(desk));
+            list.extend(isolate(desk));
             if desk.is_group_locked.is_some() {
                 list.push(Setting::Own(Own::GroupLock));
             }
@@ -1537,7 +1545,9 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
         }
         (Tool::Select | Tool::Stretch | Tool::Grow, _) => {
             joint(desk, &mut list);
-            if desk.tool == Tool::Select {}
+            if desk.tool == Tool::Select {
+                list.extend(isolate(desk));
+            }
         }
         (Tool::Pose, _) => {
             list.extend(tone(desk));

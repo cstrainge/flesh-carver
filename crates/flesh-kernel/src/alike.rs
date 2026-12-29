@@ -267,7 +267,7 @@ impl Echo {
         let Some(body) = clay.body() else {
             return;
         };
-        if let (Some((Brush::Move, _)), [start, end, ..]) = (scar.brush(), scar.points()) {
+        if let (true, [start, end, ..]) = (scar.grabs(), scar.points()) {
             self.scar = self.pull(clay, body, scar, [start, end]);
             return;
         }
@@ -322,7 +322,10 @@ impl Echo {
             .places(body);
         let way = ends[1]? - ends[0]?;
         let to = spot.at + self.alike.turn(spot.frames, way) * spot.bigger;
-        let same = scar.with_width(scar.width() * spot.bigger);
+        let mut same = scar.with_width(scar.width() * spot.bigger);
+        if self.alike.is_flipped {
+            same = same.turned_over();
+        }
         Some(same.with_points(vec![clay.bind(spot.at), clay.bind(to)]))
     }
 }
