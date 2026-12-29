@@ -161,10 +161,11 @@ impl Line {
     /// Goes on to where the pointer is now.
     fn go(&mut self, eye: Vec3, to: Vec3) {
         self.trail.push((eye, to));
+        // Measured once, or a long line would take longer with every step.
+        let drawn = self.places();
+        let mut long: f32 = drawn.windows(2).map(|pair| pair[0].distance(pair[1])).sum();
         loop {
             let last = self.spots[self.spots.len() - 1];
-            let drawn = self.places();
-            let long: f32 = drawn.windows(2).map(|pair| pair[0].distance(pair[1])).sum();
             let radius = self.radius(long);
             let step = SPACING * radius;
             // Bones are straight, so they take a little more line than they are long.
@@ -176,6 +177,7 @@ impl Line {
                 return;
             };
             self.add(eye, at, ray, radius);
+            long += last.at.distance(at);
         }
     }
 
@@ -784,9 +786,6 @@ mod tests {
             _ => "limb",
         };
         let joints = count(&studio, limb);
-        for i in 0..=joints {
-            eprintln!("{limb}.{i} {}", place(&studio, &format!("{limb}.{i}")));
-        }
         assert!((5..=20).contains(&joints), "{joints} joints");
         let tip = place(&studio, &format!("{limb}.{joints}"));
         let end = from + *curl.last().unwrap();
@@ -827,6 +826,19 @@ mod tests {
             }
         }
         assert_eq!(sides, [true; 2], "it passes the leg in front and behind");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_very_long_line_grows() {
+        let (mut studio, camera, folder) = beast("long");
+        studio.set_mirror(false);
+        let spiral = (1..=200).map(|i| {
+            let turn = i as f32 * 0.15;
+            Vec3::new(turn.sin(), turn.cos(), 0.0) * (0.02 * turn)
+        });
+        draw_limb(&mut studio, &camera, "spine.3", &spiral.collect::<Vec<_>>());
+        assert!(count(&studio, "spine") > 20);
         std::fs::remove_dir_all(folder).unwrap();
     }
 }
