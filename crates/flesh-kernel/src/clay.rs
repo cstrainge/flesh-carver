@@ -26,6 +26,7 @@ use crate::{
     Anchor, Crease, Field, Part, PosedHead, PosedPlate, Scar, Stiff, StiffNow, TaperedCapsule,
     bony::{self, Bones},
     crease::Line,
+    pad::stamp,
     scar,
     snug::{Snug, Tight},
     wound::wound,
@@ -801,6 +802,16 @@ impl Clay {
             && self.bones.iter().enumerate().all(is_near)
     }
 
+    /// Whether it can stay on a body. What holds the skin out from inside has to be right below
+    /// it, so then it takes the very same one.
+    fn goes_on(&self, rest: &Field) -> bool {
+        let is_same = || {
+            let own = self.mold.body();
+            own.is_none_or(|own| stamp(own) == stamp(rest))
+        };
+        self.fits(rest) && (!self.has_creases() || rest.tight().is_none() || is_same())
+    }
+
     /// Whether these strokes, and no others, are in it. Scars do not count.
     pub fn holds(&self, strokes: &[Vec<Scar>]) -> bool {
         let is_stroke = |deed: &&Deed| matches!(deed, Deed::Stroke(_));
@@ -862,7 +873,7 @@ impl Clay {
         };
         let all = self.tasks(tight.as_ref(), &creases, strokes);
         let [old, new] = self.compare(&all);
-        let fits = rest.is_none_or(|rest| self.fits(rest));
+        let fits = rest.is_none_or(|rest| self.goes_on(rest));
         if let Some(rest) = rest.filter(|rest| !fits && self.can_move_to(rest)) {
             let shift = self.shift_to(rest);
             // If it is most of it anyway, a grid that was made for the new body is better.
@@ -1038,7 +1049,7 @@ impl Clay {
         let tight = rest.tight();
         let all = self.tasks(tight.as_ref(), rest.creases(), strokes);
         let [old, new] = self.compare(&all);
-        if !self.remembers(old.start) || !self.fits(rest) {
+        if !self.remembers(old.start) || !self.goes_on(rest) {
             return None;
         }
         if old.is_empty() && new.is_empty() {

@@ -12,12 +12,13 @@
 
 use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use rayon::prelude::*;
 
 use crate::{
     Field, Lump, Pad, PosedPlate, TaperedCapsule,
     memo::{Digest, Key},
+    pad::stamp,
     skin::{Buckets, spread},
 };
 
@@ -28,6 +29,8 @@ const FINEST: f32 = 0.006;
 const SPAN: f32 = 1.0;
 /// How far skin spans around something that holds it out, even if it is not tight.
 const DRAPE: f32 = 0.3;
+/// How broadly painted fat goes over into the skin around it, relative to how thick it is.
+const SHOULDER: f32 = 0.6;
 /// How thick a bone is in the flesh around it if nobody knows, and how much of a muscle does
 /// not give.
 const CORE: f32 = 0.4;
@@ -50,6 +53,14 @@ const ROUNDS: usize = 400;
 const RAGGED: usize = 12;
 /// How often the skin is evened out at the end.
 const EVENED: usize = 3;
+/// How often painted fat is evened out before.
+const BRUSHED: usize = 14;
+/// How often how broad the shoulders of fat are is handed on to those around.
+const SPREAD: usize = 16;
+/// How often the ways that it faces are evened out.
+const FACED: usize = 3;
+/// How steeply fat rises at most.
+const UPHILL: f32 = 1.0;
 /// It is done when nothing goes further than this in a round, relative to the gaps.
 const DONE: f32 = 2e-3;
 
@@ -75,9 +86,7 @@ impl Tight {
         }
         let mut digest = Digest::new();
         digest.number(amount);
-        for key in body.rest_keys() {
-            digest.put(key);
-        }
+        digest.put(stamp(body));
         if let Some(skeleton) = body.skeleton() {
             for key in skeleton.bones.rest_keys() {
                 digest.put(key);
@@ -232,6 +241,43 @@ fn near(away: f32) -> f32 {
     (1.0 - away / (REACH * REACH)).max(0.0).powi(4)
 }
 
+/// Makes the points around one count so that their middle is where it is. If there are more on
+/// one side, or closer ones, an even slope would otherwise turn into steps. Returns how far they
+/// are away then on average, squared, or `None` if they are all on one side.
+fn balance(around: &mut [(u32, f32)], spots: &[Vec3], at: Vec3, out: Vec3) -> Option<f32> {
+    let (side, ahead) = out.any_orthonormal_pair();
+    let to = |j: u32| {
+        let to = spots[j as usize] - at;
+        Vec2::new(to.dot(side), to.dot(ahead))
+    };
+    let (mut middle, mut spread) = (Vec2::ZERO, [0.0; 3]);
+    for (j, share) in around.iter() {
+        let to = to(*j);
+        middle += *share * to;
+        spread[0] += share * to.x * to.x;
+        spread[1] += share * to.x * to.y;
+        spread[2] += share * to.y * to.y;
+    }
+    let [xx, xy, yy] = spread;
+    let det = xx * yy - xy * xy;
+    if det <= 1e-3 * (xx + yy) * (xx + yy) {
+        return None;
+    }
+    let tilt = Vec2::new(yy * middle.x - xy * middle.y, xx * middle.y - xy * middle.x) / det;
+    let mut total = 0.0;
+    for (j, share) in around.iter_mut() {
+        // None may push the point away from itself.
+        *share *= (1.0 - tilt.dot(to(*j))).max(0.0);
+        total += *share;
+    }
+    let mut away = 0.0;
+    for (j, share) in around.iter_mut() {
+        *share /= total;
+        away += *share * spots[*j as usize].distance_squared(at);
+    }
+    Some(away)
+}
+
 struct Net {
     points: Vec<Point>,
     /// Those around each point, one after the other, and how much each counts there. Together
@@ -250,8 +296,11 @@ struct Point {
     /// How far in it can go before there is something hard, and before it turns inside out.
     room: f32,
     deepest: f32,
-    /// How far out painted fat would hold it.
+    /// How far out painted fat would hold it, and how far that evens out along the skin.
     padded: f32,
+    shoulder: f32,
+    /// How much of that lumps add or take.
+    lumpy: f32,
     around: std::ops::Range<usize>,
     /// How much of the skin it stands for. Where there are more points, each has less.
     area: f32,
@@ -299,6 +348,12 @@ impl Net {
                         .iter()
                         .map(|pad| pad.height(*at, out, radius))
                         .sum(),
+                    shoulder: 0.0,
+                    lumpy: body
+                        .pads()
+                        .iter()
+                        .map(|pad| pad.lump(*at, out, radius))
+                        .sum(),
                     around: 0..0,
                     area: 1.0,
                     away: 1.0,
@@ -329,11 +384,14 @@ impl Net {
                 total += *share;
                 away += *share * spots[*j as usize].distance_squared(*at) / (gap * gap);
             }
-            for (_, share) in around {
+            for (_, share) in around.iter_mut() {
                 *share /= total;
             }
             if total > 0.0 {
                 points[i].away = away / total;
+                if let Some(away) = balance(around, &spots, *at, points[i].out) {
+                    points[i].away = away / (gap * gap);
+                }
             }
         }
         let mut net = Self {
@@ -354,6 +412,30 @@ impl Net {
         for point in &mut net.points {
             point.room = point.room.min(point.deepest);
         }
+        // Fat has no edge, and a small patch of it gets less thick than a big one. Around it the
+        // skin rises too.
+        if net.points.iter().any(|point| point.padded > 0.0) {
+            // Nor does it show where one touch of the brush ended.
+            for _ in 0..BRUSHED {
+                let padded = net.averaged(|point| point.padded);
+                for (point, padded) in net.points.iter_mut().zip(padded) {
+                    point.padded = padded;
+                }
+            }
+            net.flatten_pads();
+        }
+        for point in &mut net.points {
+            point.shoulder = SHOULDER * point.padded;
+        }
+        let thickest = net.points.iter().map(|point| point.shoulder);
+        if thickest.fold(0.0, f32::max) > 0.0 {
+            for _ in 0..SPREAD {
+                let shoulders = net.averaged(|point| point.shoulder);
+                for (point, shoulder) in net.points.iter_mut().zip(shoulders) {
+                    point.shoulder = point.shoulder.max(shoulder);
+                }
+            }
+        }
         for _ in 0..EVENED {
             let rooms = net.averaged(|point| point.room);
             for (point, room) in net.points.iter_mut().zip(rooms) {
@@ -361,6 +443,29 @@ impl Net {
             }
         }
         net
+    }
+
+    /// Keeps painted fat from rising too steeply, which a net this coarse could not follow. So a
+    /// small patch of it stays low.
+    fn flatten_pads(&mut self) {
+        for _ in 0..ROUNDS {
+            let mut has_changed = false;
+            for i in 0..self.points.len() {
+                let around = &self.around[self.points[i].around.clone()];
+                let most = around.iter().map(|(j, _)| {
+                    let j = *j as usize;
+                    self.points[j].padded + UPHILL * self.spots[i].distance(self.spots[j])
+                });
+                let most = most.fold(f32::INFINITY, f32::min);
+                if self.points[i].padded > most + 1e-3 * self.gap {
+                    self.points[i].padded = most;
+                    has_changed = true;
+                }
+            }
+            if !has_changed {
+                break;
+            }
+        }
     }
 
     /// Something about each point together with the same about those around it.
@@ -393,7 +498,7 @@ impl Net {
                 let span = amount * SPAN * point.radius;
                 // Even skin that is not tight lies over an edge in a curve.
                 let least = if is_held { DRAPE * point.radius } else { 0.0 };
-                let drape = span.max(least);
+                let drape = span.max(least).max(point.shoulder);
                 // The mean of those around stands for how the skin bends between them.
                 let pull = 4.0 * drape * drape / (point.away * self.gap * self.gap);
                 let wanted = (span * span * point.bend - point.padded + pull * mean) / (1.0 + pull);
@@ -417,6 +522,9 @@ impl Net {
                 point.depth = depth;
             }
         }
+        for point in &mut net.points {
+            point.depth -= point.lumpy;
+        }
         let points = net.points.iter().zip(&net.spots);
         let points: Vec<_> = points
             .map(|(point, at)| Place {
@@ -434,6 +542,20 @@ impl Net {
             .into_par_iter()
             .map(|i| net.faces(i, &gone))
             .collect();
+        // On a steep slope a few points say little about which way the skin faces.
+        let mut ways: Vec<Vec3> = faces.iter().map(|(way, _)| *way).collect();
+        for _ in 0..FACED {
+            ways = (0..ways.len())
+                .map(|i| {
+                    let around = &net.around[net.points[i].around.clone()];
+                    let mean: Vec3 = around.iter().map(|(j, s)| ways[*j as usize] * *s).sum();
+                    (0.25 * ways[i] + 0.75 * mean).normalize_or(ways[i])
+                })
+                .collect();
+        }
+        let faces = ways
+            .into_iter()
+            .zip(faces.into_iter().map(|(_, apart)| apart));
         let mut points = points;
         for (place, (way, apart)) in points.iter_mut().zip(faces) {
             (place.way, place.apart) = (way, apart);

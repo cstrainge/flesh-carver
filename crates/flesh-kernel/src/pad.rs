@@ -16,15 +16,15 @@ use crate::{
 };
 
 /// How thick the thickest is, relative to the limb.
-const THICKEST: f32 = 0.9;
+const THICKEST: f32 = 1.1;
 /// How much thicker hanging fat is at the bottom of its patch than it would be, and how much
 /// is left at the top.
-const BOTTOM: f32 = 1.6;
+const BOTTOM: f32 = 2.2;
 const TOP: f32 = 0.1;
 /// How broad lumps are and how much of the thickness they take or add, relative to the limb
 /// and to how thick the fat is.
-const LUMP: f32 = 0.45;
-const UNEVEN: f32 = 0.45;
+const LUMP: f32 = 0.42;
+const UNEVEN: f32 = 0.35;
 /// Less paint than this is none.
 const FAINT: f32 = 0.02;
 
@@ -200,7 +200,7 @@ impl Smear {
 }
 
 /// Stands for a body at rest, without what is on it.
-fn stamp(rest: &Field) -> Key {
+pub(crate) fn stamp(rest: &Field) -> Key {
     let mut digest = Digest::new();
     for key in rest.rest_keys() {
         digest.put(key);
@@ -228,14 +228,20 @@ impl Pad {
         if paint <= 0.0 {
             return 0.0;
         }
-        let FatKind {
-            thick, hang, lumps, ..
-        } = self.kind;
+        let FatKind { thick, hang, .. } = self.kind;
         let low = 1.0 - high;
         let sunk = TOP + (BOTTOM - TOP) * low * low * (3.0 - 2.0 * low);
         let sunk = 1.0 + (sunk - 1.0) * hang;
-        let uneven = 1.0 + UNEVEN * lumps * noise::perlin((p / (LUMP * limb)).to_array(), 7);
-        THICKEST * thick * limb * paint * sunk * uneven
+        THICKEST * thick * limb * paint * sunk
+    }
+
+    /// How much lumps add to that or take away.
+    pub(crate) fn lump(&self, p: Vec3, out: Vec3, limb: f32) -> f32 {
+        if self.kind.lumps <= 0.0 {
+            return 0.0;
+        }
+        let uneven = noise::perlin((p / (LUMP * limb)).to_array(), 7);
+        UNEVEN * self.kind.lumps * uneven * self.height(p, out, limb)
     }
 
     /// How much of the flesh there is of this kind, from 0 to 1.

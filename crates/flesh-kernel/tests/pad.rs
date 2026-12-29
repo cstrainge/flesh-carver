@@ -12,7 +12,11 @@ const FIRM: FatKind = FatKind {
 };
 
 fn trunk() -> Armature {
-    let joint = |y: f32| Joint::new(Vec3::Y * y, 0.12, 0.02);
+    trunk_of(0.12)
+}
+
+fn trunk_of(thick: f32) -> Armature {
+    let joint = |y: f32| Joint::new(Vec3::Y * y, thick, 0.02);
     let mut body = Armature::new("pelvis", joint(0.0));
     let belly = body.grow(Armature::ROOT, "belly", joint(0.25), Bone::default());
     body.grow(belly, "chest", joint(0.5), Bone::default());
@@ -21,7 +25,10 @@ fn trunk() -> Armature {
 
 /// A trunk with fat on its front, from a little below the middle to a little above it.
 fn painted(kind: FatKind) -> Armature {
-    let mut body = trunk();
+    painted_on(trunk(), kind)
+}
+
+fn painted_on(mut body: Armature, kind: FatKind) -> Armature {
     let rest = body.compile().unwrap();
     let clay = Clay::new(rest.clone());
     let mut dabs = Scar::painting("fat".into(), 0.1, 1.0);
@@ -130,4 +137,37 @@ fn firm_paint_keeps_still_on_a_loose_creature() {
     };
     let [bare, firm] = [&trunk(), &painted(FIRM)].map(swing);
     assert!(firm < 0.3 * bare, "{bare} {firm}");
+}
+
+#[test]
+fn steep_fat_has_no_steps() {
+    let flesh = dressed(&painted(FatKind { thick: 0.9, ..FIRM }));
+    for x in [0.0, 0.01, 0.02] {
+        let depth = |y: f32| {
+            let from = Vec3::new(x, y, 1.0);
+            flesh.raycast(from, -Vec3::Z).expect("skin").z
+        };
+        // From the top of it to where it starts to level out.
+        let line: Vec<f32> = (0..40).map(|i| depth(0.25 + 0.002 * i as f32)).collect();
+        let bends = line.windows(5).map(|w| (w[0] + w[4] - 2.0 * w[2]).abs());
+        let most = bends.fold(0.0, f32::max);
+        assert!(most < 0.8e-3, "{most} at {x}");
+    }
+}
+
+#[test]
+fn fat_goes_along_when_the_body_gets_a_little_thicker() {
+    let [slim, stout] = [0.12, 0.135].map(|thick| painted_on(trunk_of(thick), FIRM));
+    let fresh = dressed(&stout);
+    let mut rest = stout.compile().unwrap();
+    let before = slim.compile().unwrap();
+    let mut clay = Clay::new(before.clone());
+    clay.follow(&before, &[]);
+    clay.follow(&rest, &[]);
+    rest.set_clay(Some(Arc::new(clay)));
+    for i in 0..20 {
+        let y = 0.15 + 0.01 * i as f32;
+        let [there, wanted] = [&rest, &fresh].map(|flesh| out(flesh, y, Vec3::Z));
+        assert!((there - wanted).abs() < 2e-3, "{there} instead of {wanted}");
+    }
 }
