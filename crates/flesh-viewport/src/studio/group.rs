@@ -538,7 +538,7 @@ mod tests {
             let (sin, cos) = (i as f32 * 0.063).sin_cos();
             camera.locate(middle + Vec3::new(0.04 * cos, 0.04 * sin, 0.0))
         };
-        assert!(studio.plate_press(camera, at(0)));
+        assert!(studio.plate_draw(camera, at(0)));
         (1..100).for_each(|i| studio.plate_drag(camera, at(i)));
         studio.plate_release();
     }

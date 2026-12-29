@@ -115,10 +115,38 @@ const MIN_RADIUS: f64 = 0.0005;
 /// How much a muscle bunches up as its limb closes. See [`Armature::add_muscle`].
 const BULGE: f32 = 2.0;
 
-/// The joint in the middle of the muscle on a `bone`'s `span`th bone. It goes by the
-/// same names as places on a curve, so that it is halfway for [`place`] too.
+/// How close to the ends of its bone the thickest place of a muscle gets.
+pub const BULGE_AT: [f32; 2] = [0.2, 0.8];
+
+/// The joint where the muscle on a `bone`'s `span`th bone is thickest. It goes by the
+/// same names as places on a curve, so that it is halfway for [`place`], wherever on the bone
+/// it really is.
 fn belly_name(limb: &str, span: usize) -> String {
     format!("{limb}.{span}.{}", STEPS / 2)
+}
+
+/// Where along its limb a place on a joint's bone is, in points from the start. `end` is what
+/// [`place`] says of that joint, which is not the first of its limb.
+pub(crate) fn place_on_limb(
+    points: &[Handle],
+    limb: &str,
+    kind: &str,
+    end: f64,
+    along: f32,
+) -> f64 {
+    let point = format!("{limb}.{}", end.ceil());
+    let muscle = points.iter().find(|handle| handle.joint == point);
+    let along = f64::from(along);
+    let Some(split) = muscle.and_then(|handle| handle.bulge_at) else {
+        return end - (1.0 - along) / steps(kind) as f64;
+    };
+    // A muscle divides its bone in two.
+    let (first, split) = (end.ceil() - 1.0, f64::from(split));
+    if end.fract() == 0.0 {
+        first + split + (1.0 - split) * along
+    } else {
+        first + split * along
+    }
 }
 
 /// The creature as the kernel sees it.
@@ -147,6 +175,8 @@ pub struct Handle {
     /// The muscle on the bone that ends here, relative to the thickness of the limb. 0
     /// is none. `None` if there cannot be one.
     pub muscle: Option<f32>,
+    /// Where along that bone the muscle is thickest, from 0 to 1. `None` without a muscle.
+    pub bulge_at: Option<f32>,
     /// How firm the flesh is that folds here. See [`Joint::tone`].
     pub tone: f32,
     /// How deep the skin creases here. See [`Joint::crease`].
@@ -209,6 +239,8 @@ struct Spline<'a> {
     points: Vec<Point>,
     /// How big the muscle on each bone is. Bones past the end have none.
     muscle: Vec<f64>,
+    /// Where along its bone each is thickest. Those past the end are in the middle.
+    bulge_at: Vec<f64>,
     softness: f64,
     elasticity: f64,
     /// How far it glides over what it grows from.
@@ -617,10 +649,27 @@ fn web(
     })
 }
 
+/// How far along its bone the thickest place of a muscle is. `None` if the joint is not one.
+fn split(belly: &str, armature: &Armature) -> Option<f32> {
+    let joint = armature
+        .find(belly)
+        .filter(|joint| armature.is_belly(*joint))?;
+    let start = armature.parent_of(joint)?;
+    let (limb, at) = place(belly)?;
+    let end = armature.find(&format!("{limb}.{}", at.ceil()))?;
+    let [start, joint, end] = [start, joint, end].map(|j| armature.joint_at_rest(j).position);
+    let whole = start.distance(end);
+    Some(if whole > 0.0 {
+        start.distance(joint) / whole
+    } else {
+        0.5
+    })
+}
+
 /// The bone that a place such as `arm.points[0.3]` is on, and how far along it that is.
 fn spot(place: &str, armature: &Armature, lengths: &Lengths<'_>) -> Option<(String, f32)> {
     let is_there = |joint: &str| armature.find(joint).is_some();
-    let seat = Seat::find(place, lengths)?.beside_muscle(is_there);
+    let seat = Seat::find(place, lengths)?.beside_muscle(|belly| split(belly, armature));
     let bone = seat.next.unwrap_or((seat.joint, 1.0));
     Some(bone).filter(|(home, _)| is_there(home))
 }
@@ -1571,6 +1620,15 @@ impl<'a> Spline<'a> {
         let Some(muscle) = muscle else {
             return fail("needs numbers for `muscle`");
         };
+        let bulge_at = match properties.get("bulge_at") {
+            None => Some(Vec::new()),
+            Some(Value::Number(n)) => Some(vec![*n; bones]),
+            Some(Value::List(items)) => items.iter().take(bones).map(Value::number).collect(),
+            Some(_) => None,
+        };
+        let Some(bulge_at) = bulge_at else {
+            return fail("needs numbers for `bulge_at`");
+        };
         let parent = match properties.get("parent") {
             None => None,
             Some(Value::Path(path)) => Some(path.clone()),
@@ -1606,6 +1664,7 @@ impl<'a> Spline<'a> {
             parent,
             points: points.collect(),
             muscle,
+            bulge_at,
             softness: softness.max(0.0),
             elasticity: elasticity.max(0.0),
             glide: glide.max(0.0),
@@ -1629,6 +1688,10 @@ impl<'a> Spline<'a> {
                 aspect: point.aspect as f32,
                 muscle: (self.kind == "bone" && index > 0)
                     .then(|| self.muscle_on(index - 1).unwrap_or(0.0) as f32),
+                bulge_at: (index > 0)
+                    .then(|| self.muscle_on(index - 1))
+                    .flatten()
+                    .map(|_| self.bulge_on(index - 1)),
                 tone: point.tone as f32,
                 crease: point.crease as f32,
                 wring: point.wring as f32,
@@ -1657,6 +1720,13 @@ impl<'a> Spline<'a> {
         (size > 0.0 && !is_solid).then_some(size)
     }
 
+    /// How far along a bone its muscle is thickest.
+    fn bulge_on(&self, span: usize) -> f32 {
+        let [low, high] = BULGE_AT;
+        let at = self.bulge_at.get(span).map_or(0.5, |at| *at as f32);
+        at.clamp(low, high)
+    }
+
     /// Joints along the curve, each with its name.
     fn joints(&self) -> Vec<(String, Point)> {
         let name = self.name;
@@ -1665,10 +1735,12 @@ impl<'a> Spline<'a> {
         for span in 0..self.points.len() - 1 {
             if let Some(size) = self.muscle_on(span) {
                 let [a, b] = [self.points[span], self.points[span + 1]];
-                let middle = |of: fn(&Point) -> f64| (of(&a) + of(&b)) / 2.0;
+                let t = self.bulge_on(span);
+                let there = f64::from(t);
+                let middle = |of: fn(&Point) -> f64| of(&a) * (1.0 - there) + of(&b) * there;
                 let belly = Point {
-                    position: a.position.lerp(b.position, 0.5),
-                    along: 0.5 * (a.along + b.along),
+                    position: a.position.lerp(b.position, t),
+                    along: a.along + (b.along - a.along) * t,
                     radius: (middle(|p| p.radius) * size).max(MIN_RADIUS),
                     aspect: middle(|p| p.aspect),
                     pinch: middle(|p| p.pinch),
@@ -1988,7 +2060,7 @@ fn grow<'a>(
     loop {
         let ready = waiting.iter().enumerate().find_map(|(i, spline)| {
             let seat = Seat::find(spline.parent.as_deref()?, &lengths)?;
-            let seat = seat.beside_muscle(|joint| placed.contains_key(joint));
+            let seat = seat.beside_muscle(|belly| split(belly, &armature));
             let from = *placed.get(&seat.joint)?;
             let next = match seat.next {
                 Some((next, t)) => Some((*placed.get(&next)?, t)),
@@ -2170,8 +2242,9 @@ impl Seat {
 }
 
 impl Seat {
-    /// The same place on a bone that a muscle divides in two.
-    fn beside_muscle(self, is_there: impl Fn(&str) -> bool) -> Self {
+    /// The same place on a bone that a muscle divides in two. `split` tells how far along the
+    /// bone a joint does that, if it does.
+    fn beside_muscle(self, split: impl Fn(&str) -> Option<f32>) -> Self {
         let Some((end, t)) = &self.next else {
             return self;
         };
@@ -2179,24 +2252,24 @@ impl Seat {
             .filter(|(_, at)| at.fract() == 0.0)
             .map(|(limb, at)| belly_name(limb, at as usize));
         // A curve has a joint of that name too, but not right before the next point.
-        let Some(belly) = belly.filter(|b| is_there(b) && end.matches('.').count() == 1) else {
+        let belly = belly.filter(|_| end.matches('.').count() == 1);
+        let Some((belly, split)) = belly.and_then(|b| split(&b).map(|at| (b, at))) else {
             return self;
         };
-        let half = 2.0 * t;
-        if (half - 1.0).abs() < 1e-3 {
+        if (t - split).abs() < 5e-4 {
             Self {
                 joint: belly,
                 next: None,
             }
-        } else if half < 1.0 {
+        } else if *t < split {
             Self {
                 joint: self.joint,
-                next: Some((belly, half)),
+                next: Some((belly, t / split)),
             }
         } else {
             Self {
                 joint: belly,
-                next: Some((end.clone(), half - 1.0)),
+                next: Some((end.clone(), (t - split) / (1.0 - split))),
             }
         }
     }
