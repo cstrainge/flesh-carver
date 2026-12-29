@@ -236,11 +236,16 @@ impl Studio {
         };
         let plate = self.sculpted_plate(hit);
         let brush = blank.brush().map(|(brush, _)| brush);
+        let in_bone = self.is_in_bones() && plate.is_none();
+        // These need skin.
+        let needs_skin = matches!(brush, Some(Brush::Folds | Brush::Bone | Brush::Scar));
+        if in_bone && (needs_skin || blank.mask().is_some()) {
+            return false;
+        }
+        let blank = blank.put_in_bone(in_bone);
         let is_hard = self.flesh.is_hard_at(hit);
         // An eye or a tooth, or a plate that is too hard to fold and gets gouges for scars.
-        if is_hard
-            && (plate.is_none() || matches!(brush, Some(Brush::Folds | Brush::Bone | Brush::Scar)))
-        {
+        if is_hard && (plate.is_none() || needs_skin) {
             return false;
         }
         self.finish_plates();
@@ -662,7 +667,7 @@ impl Studio {
         if self.sculpting.is_none() && !self.wear_in_one() {
             let is_creased = self.clay.is_creased_like(&self.flesh);
             if !self.clay.holds(&self.strokes) || !is_creased {
-                let rest = self.armature.compile().expect("the armature is valid");
+                let rest = self.resting_shape();
                 let behind = self.clay.is_behind(&rest, &self.strokes);
                 // Creases take long enough to hold up a slider.
                 let is_quick = is_creased && behind.is_some_and(|behind| behind <= AT_ONCE);
@@ -705,7 +710,7 @@ impl Studio {
         if self.clay.holds(&strokes) {
             return true;
         }
-        let rest = self.armature.compile().expect("the armature is valid");
+        let rest = self.resting_shape();
         let behind = self.clay.is_behind(&rest, &strokes);
         let is_quick = behind.is_some_and(|behind| behind <= AT_ONCE);
         if is_quick {
@@ -760,7 +765,7 @@ impl Studio {
             return clay.is_some_and(|clay| self.put_on(clay));
         }
         self.is_clay_due = false;
-        let rest = self.armature.compile().expect("the armature is valid");
+        let rest = self.resting_shape();
         let is_current = |clay: &Clay| {
             let behind = clay.is_behind(&rest, &self.strokes);
             behind.is_some_and(|behind| behind <= AT_ONCE)
@@ -810,7 +815,7 @@ impl Studio {
         if !self.in_background || self.remake.is_some() {
             return;
         }
-        let rest = self.armature.compile().expect("the armature is valid");
+        let rest = self.resting_shape();
         let strokes = self.strokes.clone();
         let mut remake = Remake::start(rest, strokes, None, None, false);
         remake.recalls = true;
@@ -831,7 +836,7 @@ impl Studio {
         self.dose_strokes();
         self.remake = None;
         self.in_one.clear();
-        let rest = self.armature.compile().expect("the armature is valid");
+        let rest = self.resting_shape();
         if self.clay.is_bare() && self.clay.is_wanted(&rest, &self.strokes) {
             let shelf = self.shelf();
             let kept = shelf.and_then(|shelf| shelf.take(&rest, &self.strokes));
@@ -849,7 +854,9 @@ impl Studio {
 
     /// Where the clay of this creature is kept, if it has a file.
     fn shelf(&self) -> Option<Shelf> {
-        let document = self.document.as_ref().filter(|_| self.in_background)?;
+        // Only that on the skin is kept. The bones have little.
+        let is_kept = self.in_background && !self.is_in_bones();
+        let document = self.document.as_ref().filter(|_| is_kept)?;
         Some(Shelf::new(self.shelves.as_deref()?, document.path()))
     }
 
@@ -861,7 +868,7 @@ impl Studio {
         let Some(shelf) = self.shelf().filter(|_| is_sculpted) else {
             return;
         };
-        let rest = self.armature.compile().expect("the armature is valid");
+        let rest = self.resting_shape();
         let (clay, strokes) = (self.clay.clone(), self.strokes.clone());
         let is_off = Arc::new(AtomicBool::new(false));
         self.shelving = Some(Shelving {

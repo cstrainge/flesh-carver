@@ -206,6 +206,8 @@ impl Keys {
             Key::Space => "Space".to_owned(),
             Key::Delete => "Delete".to_owned(),
             Key::Backspace => "Backspace".to_owned(),
+            Key::PageUp => "Page Up".to_owned(),
+            Key::PageDown => "Page Down".to_owned(),
         };
         let held = [(self.has_command, command()), (self.has_shift, "Shift")];
         let held = held.iter().filter(|(is_held, _)| *is_held);
@@ -507,6 +509,8 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .words("hide skeleton joints armature")
         .keys([plain("b")])
         .on(desk.show_bones),
+        depth(desk, true),
+        depth(desk, false),
         Command::new(
             "Show ground",
             "Or hide it",
@@ -705,6 +709,26 @@ fn add(list: &mut Vec<Command>, title: &str, first: &[Action], settings: Vec<Set
             Setting::Hint(_) | Setting::Heading(..) | Setting::Own(_) => {}
         }
     }
+}
+
+/// Goes one layer of the body further in, or further out.
+fn depth(desk: &Desk<'_>, inward: bool) -> Command {
+    let (label, key, why_not) = if inward {
+        (
+            "One layer in",
+            Key::PageDown,
+            "The rig is as deep as it goes",
+        )
+    } else {
+        ("One layer out", Key::PageUp, "All of the creature shows")
+    };
+    let next = desk.depth.next(inward);
+    let to = next.unwrap_or(desk.depth);
+    Command::new(label, to.hint(), Action::Depth(to))
+        .under(Menu::View, 2)
+        .words("anatomy depth inside x-ray xray skeleton bones muscles skin rig")
+        .keys([bare(key)])
+        .unless(next.is_none(), why_not)
 }
 
 fn press(press: Press) -> Command {

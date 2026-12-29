@@ -1,7 +1,7 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
 use flesh_viewport::{
-    Frame, Gpu, Ground, Light, Lock, Studio, Tool, app, bench, export, many_knees,
+    Anatomy, Frame, Gpu, Ground, Light, Lock, Studio, Tool, app, bench, export, many_knees,
     shelf::{self, Creature},
     snapshot,
 };
@@ -48,6 +48,7 @@ exist yet starts out as a bare torso.
   --mask NAME      Show one of its masks. Only for an image
   --trial-hair N   Hang this many strands of hair on it. Only for an image
   --no-bones       Hide the armature lines
+  --depth LAYER    Start this deep in the body, such as bones or skin
   --ground         Show the grid under the creature in an image
   --follow-light   Light an image from beside the camera, as in the window. Otherwise the
                    light always comes from above the creature's front
@@ -71,6 +72,7 @@ struct Options {
     mask: Option<String>,
     trial_hair: u32,
     show_bones: bool,
+    depth: Anatomy,
     shows_ground: bool,
     light_follows: bool,
 }
@@ -102,6 +104,7 @@ impl Options {
             mask: None,
             trial_hair: 0,
             show_bones: true,
+            depth: Anatomy::default(),
             shows_ground: false,
             light_follows: false,
         };
@@ -152,6 +155,12 @@ impl Options {
                     let strands = text.parse();
                     options.trial_hair = strands
                         .map_err(|_| format!("--trial-hair needs a whole number, not {text:?}"))?;
+                }
+                "--depth" => {
+                    let text = value()?;
+                    let is_it = |what: &Anatomy| what.label().eq_ignore_ascii_case(&text);
+                    let depth = Anatomy::ALL.into_iter().find(is_it);
+                    options.depth = depth.ok_or(format!("there is no layer {text:?}"))?;
                 }
                 "--no-bones" => options.show_bones = false,
                 "--follow-light" => options.light_follows = true,
@@ -268,6 +277,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
         creature.studio.set_jiggle(jiggle);
         creature.studio.release_fat();
     }
+    creature.studio.set_depth(options.depth);
     if options.bench {
         let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
         let size = options.size.unwrap_or([2560, 1600]);

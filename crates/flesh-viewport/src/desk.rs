@@ -10,8 +10,8 @@ use flesh_kernel::{Floor, Pupil, Vec3};
 use flesh_mesh::Print;
 
 use crate::{
-    Axis, Brushes, Dial, Face, Feature, Grip, HideLook, HideZone, Kind, Light, MaskBrush,
-    MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes,
+    Anatomy, Axis, BoneDial, Brushes, Dial, Face, Feature, Grip, HideLook, HideZone, Kind, Light,
+    MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes,
     colors::Color, export::Parcel, hand::CursorIcon,
 };
 
@@ -120,6 +120,10 @@ pub struct Desk<'a> {
     /// The light that is being moved.
     pub sun: Option<Sun>,
     pub tool: Tool,
+    /// How deep down in the body the work is. What is further out does not show.
+    pub depth: Anatomy,
+    /// What the creature has any of, from the inside out.
+    pub has: [bool; Anatomy::ALL.len()],
     pub name: &'a str,
     pub saved: Saved<'a>,
     /// Whether to ask what to do with unsaved work.
@@ -146,6 +150,8 @@ pub struct Desk<'a> {
     pub thickness: Option<f32>,
     /// What that is colored with, if it is solid.
     pub solid_colors: Option<[[f32; 3]; 2]>,
+    /// The hard bone at the selected joint, while the work is on those.
+    pub bone: Option<[BoneDial; 3]>,
     /// How firm the flesh is at the selected joint.
     pub tone: Option<f32>,
     /// How deep the skin creases at the selected joint, or on the whole limb in hand.
@@ -342,6 +348,8 @@ pub enum Action {
     /// Whether to change old strokes instead of making new ones.
     PickStrokes(bool),
     Pick(Tool),
+    /// Goes down into the body, or back out.
+    Depth(Anatomy),
     /// Lists the creatures to choose from.
     Choose,
     GoBack,
@@ -432,6 +440,8 @@ pub enum Action {
     Relax,
     Thickness(f32),
     Tone(f32),
+    /// Changes the hard bone at the selected joint.
+    Bone(BoneDial),
     Crease(f32),
     Wring(f32),
     /// Keeps the limb out of the exported skeleton, or puts it back.

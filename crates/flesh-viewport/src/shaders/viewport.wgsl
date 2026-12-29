@@ -12,6 +12,8 @@ struct View {
     samples: u32,
     // Toward the lamp, and toward the brighter side of the sky.
     lamp: vec3f,
+    // 1 if the creature is only its bones.
+    is_bone: u32,
     sky: vec3f,
     bounds_center: vec3f,
     show_bones: u32,
@@ -55,6 +57,8 @@ struct View {
 
 // Palette from the design specification, converted from sRGB to linear.
 const OXBLOOD = vec3f(0.0685, 0.0075, 0.0110); // #4A151B
+// Bones with no flesh on them.
+const BARE_BONE = vec3f(0.30, 0.245, 0.17);
 const SLATE = vec3f(0.0130, 0.0160, 0.0222); // #1E2229
 const BONE = vec3f(0.9301, 0.9131, 0.8714); // #F7F5F0
 const HELPER = vec3f(0.1590, 0.4735, 0.8070); // #6FB7E8
@@ -262,7 +266,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     // Wet and dark, down into the throat.
     let mouth = in_mouth(p);
     let inside = mouth.w;
-    var outside = OXBLOOD;
+    var outside = select(OXBLOOD, BARE_BONE, view.is_bone != 0u);
     if sizes.hide != 0u {
         let worn = worn_at(skin_source(p).at);
         outside = mix(outside, worn.color, worn.cover);

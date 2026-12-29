@@ -10,8 +10,8 @@ use std::sync::Arc;
 use glam::{Quat, Vec3};
 
 use crate::{
-    Armature, Bulge, JointId, Lesson, Plate, Root, Scar, Strap, Tie, Web, scar::Anchor,
-    scar::bind_to_plate,
+    Armature, Bulge, JointId, Lesson, Plate, Root, Scar, Strap, Tie, Web, bones::limb_of,
+    scar::Anchor, scar::bind_to_plate,
 };
 
 /// How far off the middle a joint or a plate can be and still count as there, relative
@@ -105,6 +105,13 @@ impl Armature {
     /// The name of the joint, plate, strap or beat on the other side that belongs with this
     /// one. That is the thing itself if it is in the middle. `None` if there is none.
     pub fn twin(&self, name: &str) -> Option<Arc<str>> {
+        if let Some((limb, number)) = name.split_once('/') {
+            // A segment of a limb.
+            let twin = self.twin(self.name(self.first_of(limb)?))?;
+            let twin = limb_of(&twin);
+            let is_there = !self.segments(twin).is_empty();
+            return is_there.then(|| format!("{twin}/{number}").into());
+        }
         let plate = |name: &str| self.plates().iter().find(|plate| *plate.name == *name);
         if let Some(twin) = twin_name(name) {
             let is_there = self.find(&twin).is_some()

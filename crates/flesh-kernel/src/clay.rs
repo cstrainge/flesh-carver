@@ -556,6 +556,12 @@ impl Clay {
         )
     }
 
+    /// Whether it is on the bones inside of a creature, and not on its skin. Then it takes the
+    /// strokes that are [in the bone](Scar::is_in_bone), and no others.
+    pub fn is_on_bones(&self) -> bool {
+        self.mold.body().is_some_and(Field::is_bones)
+    }
+
     /// Paint for a mask of this name instead of clay, on the same places.
     pub(crate) fn for_mask(self, mask: Arc<str>) -> Self {
         Self::with_voxel(Some(mask), self.mold, self.voxel)
@@ -657,7 +663,7 @@ impl Clay {
             let anchors = scar.points().iter().flatten();
             let is_kind = match &self.mask {
                 Some(_) => scar.mask() == self.mask.as_ref(),
-                None => scar.is_clay(),
+                None => scar.is_shaping() && scar.is_in_bone() == self.is_on_bones(),
             };
             is_kind && anchors.into_iter().any(|a| self.mold.has(&a.bone))
         };

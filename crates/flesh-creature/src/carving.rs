@@ -52,6 +52,7 @@
 //!   the width, and how much paint, which is negative if it wiped paint off.
 //!   At the end of the line of any stroke, `slider` and the name of a slider of the creature
 //!   say that the stroke comes and goes with it: `crease 0.004 0.5 slider wrinkled`.
+//!   Before that, `bones` says that it is on the bones inside of the flesh and not on the skin.
 //! - `hair` is a lock of hair: how thick it is from its middle, how much hair is in it from 0
 //!   to 1, the point where it is rooted, and then `along` with where it goes from there. That
 //!   is measured the way the bone lies: to its side, along it, and to its front.
@@ -87,6 +88,9 @@ use section::{Entry, Kind, Layout, Section, Written};
 
 /// What comes before the name of the slider that a stroke belongs to.
 const ON_SLIDER: &str = "slider";
+
+/// What comes after the numbers of a stroke that is on the bones and not on the skin.
+const IN_BONE: &str = "bones";
 
 /// What was done to a creature on top of shaping it.
 #[derive(Clone, Debug, Default)]
@@ -561,6 +565,9 @@ fn stroke_text(stroke: &[Scar]) -> String {
                 let _ = write!(text, " {}", number(girth, 1e5));
             }
         }
+        if i == 0 && scar.is_in_bone() {
+            let _ = write!(text, " {IN_BONE}");
+        }
         if let (0, Some(slider)) = (i, scar.slider()) {
             let _ = write!(text, " {ON_SLIDER} {slider}");
         }
@@ -590,7 +597,8 @@ fn limbs_of(body: &Body) -> Limbs {
 }
 
 fn limb_of(joint: &str) -> &str {
-    joint.split('.').next().unwrap_or_default()
+    // Segments of a bone have a number after a slash.
+    joint.split(['.', '/']).next().unwrap_or_default()
 }
 
 /// Every limb that has a scar or a turned joint, as often as it is mentioned.
@@ -914,6 +922,16 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         *scar = scar.on_slider(Some(slider.into()));
         return Some(());
     }
+    let on_bones = line.strip_suffix(IN_BONE).filter(|_| is_brush);
+    if let Some(line) = on_bones.and_then(|line| line.strip_suffix(' ')) {
+        let count = strokes.len();
+        read_line(line, contents, strokes)?;
+        let [(scar, _)] = strokes.get_mut(count)?.as_mut_slice() else {
+            return None;
+        };
+        *scar = scar.put_in_bone(true);
+        return Some(());
+    }
     let (word, rest) = line.split_once(' ')?;
     match word {
         "scar" | "lift" => {
@@ -937,7 +955,9 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                     (None, None) => Scar::new(width),
                     _ => return None,
                 };
-                scar.with_girth(girth).on_slider(first.slider().cloned())
+                scar.with_girth(girth)
+                    .on_slider(first.slider().cloned())
+                    .put_in_bone(first.is_in_bone())
             };
             strokes.last_mut()?.push((scar, Vec::new()));
         }
@@ -1209,6 +1229,10 @@ impl<'a> Renumbering<'a> {
     }
 
     fn bone(&self, bone: &str, t: f32) -> Option<(String, f32)> {
+        // Segments divide the limb evenly, wherever its points are.
+        if bone.contains('/') {
+            return Some((bone.to_owned(), t));
+        }
         let (_, end) = place(bone)?;
         // The bone that joins the limb to the body has no points of its own.
         if end == 0.0 {

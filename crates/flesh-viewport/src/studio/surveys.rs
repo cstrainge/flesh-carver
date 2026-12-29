@@ -82,7 +82,7 @@ impl Studio {
         if self.surveys.is_clay_ready {
             return true;
         }
-        let rest = self.armature.compile().expect("the armature is valid");
+        let rest = self.resting_shape();
         if self.clay.is_bare() {
             if self.remake.is_some() {
                 return false;
