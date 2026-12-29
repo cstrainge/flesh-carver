@@ -18,6 +18,13 @@ fn main() {
     }
     let mut resource = winresource::WindowsResource::new();
     resource.set_icon_with_id(ICON, "1");
+    // What the task manager, "Open with" and the file's properties say.
+    resource.set("ProductName", "Flesh Carver");
+    resource.set("FileDescription", "Flesh Carver");
+    resource.set(
+        "LegalCopyright",
+        "Copyright © 2026 The FleshCarver contributors. MIT or Apache 2.0.",
+    );
     // Needs the Windows SDK. The program runs without it, so that is no reason to stop.
     if let Err(error) = resource.compile() {
         println!("cargo::warning=the program file gets no icon: {error}");

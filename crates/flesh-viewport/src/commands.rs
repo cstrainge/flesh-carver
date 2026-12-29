@@ -13,6 +13,7 @@ use flesh_kernel::CAPTURED;
 use crate::{
     Face, Kind, Tab, Tool,
     desk::{Action, Desk, Saved, Timeline},
+    engines::EngineKind,
     expressions,
     hand::{Key, Modifiers},
     keymap::{self, Keymap, Role},
@@ -716,21 +717,27 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         )
         .under(Menu::File, 2),
         Command::new(
-            "Send to Unreal",
-            "Straight into the level that is open there, and again to update it",
-            Action::SendToUnreal,
+            "Send to game engine",
+            "Straight into your Unreal or Godot project, and again to update it",
+            Action::SendToGame,
         )
         .under(Menu::File, 2),
         Command::new(
-            "Send to another Unreal project",
-            "Asks which one, and remembers it",
+            "Send to another game",
+            "Asks which Unreal or Godot project, and remembers it",
             Action::SendElsewhere,
         )
         .under(Menu::File, 2),
         Command::new(
             "Send to new Unreal project",
             "Makes the project and opens it, with the creature in it",
-            Action::SendToNew,
+            Action::SendToNew(EngineKind::Unreal),
+        )
+        .under(Menu::File, 2),
+        Command::new(
+            "Send to new Godot project",
+            "Makes the project and opens it, with the creature in it",
+            Action::SendToNew(EngineKind::Godot),
         )
         .under(Menu::File, 2),
         Command::new(
@@ -950,6 +957,26 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .under(Menu::Pose, 0)
         .unless(!desk.has_gaze, "Give it an eye first"),
     ];
+    let parts = [
+        (true, "jaw", "Give it a mouth first"),
+        (false, "eyelids", "Give it an eye with lids first"),
+    ];
+    for (jaws, part, why_not) in parts {
+        let is_there = desk.face_dials.iter().any(|dial| dial.is_jaw == jaws);
+        for (open, does) in [(true, "Open"), (false, "Shut")] {
+            let more = match jaws {
+                true => "With Pose you can also drag the lower jaw",
+                false => "With Pose you can also drag a lid",
+            };
+            let mut command = Command::new(
+                format!("{does} the {part}"),
+                more,
+                Action::OpenFaces { jaws, open },
+            );
+            command.run.insert(0, Action::Pick(Tool::Pose));
+            list.push(command.under(Menu::Pose, 0).unless(!is_there, why_not));
+        }
+    }
     if desk.can_animate {
         list.push(animate(desk));
     }
@@ -1126,7 +1153,12 @@ fn add(list: &mut Vec<Command>, title: &str, first: &[Action], settings: Vec<Set
                 for option in options {
                     // What is picked for a tool that is not in hand does nothing yet.
                     let is_on = option.is_on && first.is_empty();
-                    list.push(with(press(option).words(label).on(is_on)));
+                    let mut command = with(press(option).words(label).on(is_on));
+                    // Such as a stamp and the brush that is made for it.
+                    if list.iter().any(|known| known.label == command.label) {
+                        command.label += &format!(" ({})", label.to_lowercase());
+                    }
+                    list.push(command);
                 }
             }
             Setting::Pairs { label, rows } => {

@@ -31,6 +31,28 @@ pub(crate) struct FaceGrab {
     before: Pose,
 }
 
+/// What Pose would take hold of in a face.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FacePart {
+    Jaw(Arc<str>),
+    Lids(Arc<str>),
+    Ball(Arc<str>),
+}
+
+/// A slider for something in a face.
+pub struct FaceDial {
+    pub label: String,
+    pub more: &'static str,
+    pub value: f32,
+    pub range: [f32; 2],
+    /// Whether it opens by an angle.
+    pub is_jaw: bool,
+    names: Vec<Arc<str>>,
+}
+
+/// So many jaws get a slider each at most.
+const MOST_JAWS: usize = 6;
+
 /// How the pointer opens something.
 pub(crate) struct Pull {
     /// Where it took hold, and the way the camera faced.
@@ -103,6 +125,109 @@ impl Studio {
     /// The lower jaw or the eye under a ray that Pose would take hold of.
     pub fn face_under(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Arc<str>> {
         Some(self.face_at(camera, ray)?.swap_remove(0).0)
+    }
+
+    /// The same, and what that is.
+    pub fn face_kind(&self, camera: &OrbitCamera, ray: Vec3) -> Option<FacePart> {
+        let name = self.face_under(camera, ray)?;
+        if self.flesh().heads().iter().any(|head| head.name == name) {
+            return Some(FacePart::Jaw(name));
+        }
+        Some(match name.strip_suffix(".look_front") {
+            Some(eye) => FacePart::Ball(eye.into()),
+            None => FacePart::Lids(name),
+        })
+    }
+
+    /// The edge of what can be opened, and the way that a pull opens it.
+    pub fn face_lines(&self, face: &FacePart) -> [Vec<Vec3>; 2] {
+        match face {
+            FacePart::Jaw(name) => {
+                let head = self.flesh().heads().iter().find(|head| head.name == *name);
+                head.map_or_else(Default::default, |head| [head.lower_lip(), head.jaw_way()])
+            }
+            FacePart::Lids(name) | FacePart::Ball(name) => {
+                let eye = self.flesh().eyes().iter().find(|eye| eye.name == *name);
+                let rim = eye.map_or_else(Vec::new, |eye| {
+                    const STEPS: usize = 40;
+                    let edge = (0..=STEPS).map(|i| {
+                        let turn = i as f32 / STEPS as f32 * std::f32::consts::TAU;
+                        eye.lid(Vec2::from_angle(turn), 2.0)
+                    });
+                    edge.collect()
+                });
+                [rim, Vec::new()]
+            }
+        }
+    }
+
+    /// The jaws and eyelids of the creature, to open and shut.
+    pub fn face_dials(&self) -> Vec<FaceDial> {
+        let mouths = self.armature.heads().iter().filter(|head| {
+            let is_first = twin_name(&head.name).is_none_or(|twin| {
+                let mut before = self.armature.heads().iter();
+                let mut before = before.by_ref().take_while(|own| own.name != head.name);
+                !before.any(|own| *own.name == *twin)
+            });
+            head.mouth.is_some() && (is_first || !self.mirror)
+        });
+        let mouths: Vec<_> = mouths.map(|head| head.name.clone()).collect();
+        let is_alone = mouths.len() == 1;
+        let jaws = mouths.into_iter().take(MOST_JAWS).map(|name| FaceDial {
+            label: match is_alone {
+                true => "Jaw".to_owned(),
+                false => format!("Jaw of {}", name.replace('_', " ")),
+            },
+            more: "You can also drag the lower jaw itself",
+            value: self.opening(&name),
+            range: [0.0, Mouth::WIDEST],
+            is_jaw: true,
+            names: vec![name],
+        });
+        let mut dials: Vec<_> = jaws.collect();
+        let eyes = self.armature.eyes().iter().filter(|eye| eye.lids > 0);
+        let names: Vec<Arc<str>> = eyes.map(|eye| eye.name.clone()).collect();
+        if let Some(first) = names.first() {
+            dials.push(FaceDial {
+                label: "Eyelids".to_owned(),
+                more: "Of all eyes together. Drag a lid to move only that one",
+                value: self.opening(first),
+                range: [0.0, 1.0],
+                is_jaw: false,
+                names,
+            });
+        }
+        dials
+    }
+
+    /// Opens what one of these is for, until [`face_release`](Self::face_release).
+    pub fn set_face_dial(&mut self, index: usize, to: f32) {
+        let Some(dial) = self.face_dials().into_iter().nth(index) else {
+            return;
+        };
+        for name in &dial.names {
+            self.hold_to_turn(name);
+            self.set_opening(name, to);
+        }
+        self.repose();
+    }
+
+    /// Opens or shuts all jaws, or all eyelids, in one step to undo.
+    pub fn open_faces(&mut self, jaws: bool, open: bool) {
+        /// How much of the widest a mouth opens at once.
+        const OPEN: f32 = 0.6;
+        for (index, dial) in self.face_dials().into_iter().enumerate() {
+            if dial.is_jaw != jaws {
+                continue;
+            }
+            let to = match (open, jaws) {
+                (false, _) => dial.range[0],
+                (true, false) => dial.range[1],
+                (true, true) => dial.value.max(OPEN * dial.range[1]),
+            };
+            self.set_face_dial(index, to);
+        }
+        self.face_release();
     }
 
     fn face_at(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Vec<(Arc<str>, Pull)>> {
@@ -185,6 +310,13 @@ impl Studio {
 
     /// Poses a jaw or an eye with a dial.
     pub(super) fn turn_face(&mut self, name: &Arc<str>, to: f32) {
+        self.hold_to_turn(name);
+        self.set_opening(name, to);
+        self.repose();
+    }
+
+    /// So that all that a dial does until it is let go is one step to undo.
+    fn hold_to_turn(&mut self, name: &Arc<str>) {
         if !self.in_hand.has::<FaceGrab>() {
             let pull = Pull {
                 hit: Vec3::ZERO,
@@ -193,8 +325,6 @@ impl Studio {
             };
             self.hold_face(vec![(name.clone(), pull)]);
         }
-        self.set_opening(name, to);
-        self.repose();
     }
 
     /// How far a jaw or an eye is open now.

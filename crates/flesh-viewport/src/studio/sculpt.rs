@@ -1011,7 +1011,7 @@ impl Studio {
     }
 
     /// Where the clay of this creature is kept, if it has a file.
-    fn shelf(&self) -> Option<Shelf> {
+    pub(super) fn shelf(&self) -> Option<Shelf> {
         // Only that on the skin is kept. The bones have little.
         let is_kept = self.in_background && !self.is_in_bones();
         let document = self.document.as_ref().filter(|_| is_kept)?;

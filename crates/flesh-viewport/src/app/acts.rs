@@ -60,9 +60,9 @@ impl App {
                     self.ask_where_to_export();
                 }
             }
-            Action::SendToUnreal => self.send_to_unreal(),
+            Action::SendToGame => self.send_to_game(),
             Action::SendElsewhere => self.ask_where_to_send(),
-            Action::SendToNew => self.ask_for_new_project(),
+            Action::SendToNew(kind) => self.ask_for_new_project(kind),
             Action::AskToPrint => self.asks_to_print = !self.is_kept_by_slider(),
             Action::SetPrint(print) => self.print = print,
             Action::Print(does) => {
@@ -492,6 +492,16 @@ impl App {
                     self.studio.set_mask_strength(mask, strength);
                 }
             }
+            Action::MaskBlend(blend) => {
+                if let Some(mask) = self.studio.picked_mask() {
+                    self.studio.set_mask_blend(mask, blend);
+                }
+            }
+            Action::MaskClings(clings) => {
+                if let Some(mask) = self.studio.picked_mask() {
+                    self.studio.cling_mask(mask, clings);
+                }
+            }
             Action::HideMask(is_hidden) => {
                 if let Some(mask) = self.studio.picked_mask() {
                     self.studio.hide_mask(mask, is_hidden);
@@ -683,6 +693,16 @@ impl App {
                 self.stop_playing();
                 self.studio.set_slider(&name, value);
                 self.tuning = Some(Tuning::Joint);
+            }
+            Action::OpenFace(index, to) => {
+                self.pause();
+                self.studio.set_face_dial(index, to);
+                self.tuning = Some(Tuning::Expression);
+            }
+            Action::OpenFaces { jaws, open } => {
+                self.pause();
+                self.studio.open_faces(jaws, open);
+                self.changed = true;
             }
             Action::Express(name, share) => {
                 self.pause();

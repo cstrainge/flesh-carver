@@ -1,10 +1,13 @@
 # Pose
 Bends the limbs at their joints. The bones keep their length.
 
+![A drag on the lower arm bends it at the elbow.](pose)
+
 1. Drag the flesh of a limb. It swings from the joint where it starts.
 2. Drag the **ring** of a joint to bring the whole limb. If you pull the wrist, the elbow and shoulder follow.
 3. Point at a joint for its colored dots. **Orange** bends it forward and back, **teal** bends it to the side, **purple** twists it.
-4. Press **Relax** on the right to put every limb at rest again.
+4. Drag the **lower jaw** to open the mouth, and a **lid** to shut an eye. What you point at lights up. There are sliders for both on the right.
+5. Press **Relax** on the right to put every limb at rest again.
 
 ## Good to know
 - **Pinned** keeps a joint where it is. Pin the feet, pull the hips down, and the creature crouches.

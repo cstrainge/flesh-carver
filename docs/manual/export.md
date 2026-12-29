@@ -40,7 +40,7 @@ color and the normals by itself. For the skin these are:
 | `skin_color` | the same skin as in the window, a little redder in folds, with its scars. To tint it over muscle or bone, use `skin_muscle` and `skin_bone` |
 | `skin_normal` | everything finer than the quads, scars included; green points up (OpenGL) |
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it. Shade is only in here and not in the color |
-| `skin_height` | how far scales and the like stand out, to push the surface out with |
+| `skin_height` | how far scales, and looks with a **Height**, stand out, to push the surface out with. If a look sinks in, plain skin is gray and not black |
 | `skin_id` | a color for each limb |
 | `skin_subsurface` | how much light goes into the skin and comes out again nearby, white the most. Bone and muscle close below take some away, thin skin adds some. In Unreal it goes into Opacity of a material with the shading model Subsurface Profile, and in Substance Painter into the Scattering channel. Turn sRGB off for it |
 | `skin_translucency` | the color of light that shines through from behind, worked out through flesh, muscle and bone: red in ears, fingers and webs, black where a body is thick |
