@@ -25,6 +25,8 @@ impl App {
             | Action::GoToKey { .. }
             | Action::SetKey
             | Action::Blink
+            | Action::ShowWeight(_)
+            | Action::TakeWeight
             | Action::DeleteKey(_)
             | Action::SlideKey { .. } => self.act_on_move(action),
             Action::Pick(tool) => self.pick(tool),

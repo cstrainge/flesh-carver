@@ -11,6 +11,8 @@ use crate::{
 
 /// How tall the line with the keys is.
 const TALL: f32 = 44.0;
+/// How wide it has to be for all buttons to fit in one row.
+const WIDE: f32 = 680.0;
 /// How far its ends stay from the edges, so that a key fits there.
 const EDGE: f32 = 12.0;
 /// How big a key is, from its middle.
@@ -19,11 +21,21 @@ const KEY: f32 = 7.0;
 const REACH: f32 = 10.0;
 
 pub fn show(ui: &mut Ui, desk: &Desk<'_>, timeline: &Timeline, actions: &mut Vec<Action>) {
-    ui.horizontal(|ui| buttons(ui, desk, timeline, actions));
+    let is_narrow = ui.available_width() < WIDE;
+    ui.horizontal(|ui| buttons(ui, desk, timeline, is_narrow, actions));
+    if is_narrow {
+        ui.horizontal(|ui| weight(ui, timeline, actions));
+    }
     line(ui, desk, timeline, actions);
 }
 
-fn buttons(ui: &mut Ui, desk: &Desk<'_>, timeline: &Timeline, actions: &mut Vec<Action>) {
+fn buttons(
+    ui: &mut Ui,
+    desk: &Desk<'_>,
+    timeline: &Timeline,
+    is_narrow: bool,
+    actions: &mut Vec<Action>,
+) {
     let label = if desk.is_playing { "Stop" } else { "Play" };
     let play = egui::Button::new(label).min_size(vec2(58.0, 0.0));
     if ui.add(play).on_hover_text("P").clicked() {
@@ -54,6 +66,9 @@ fn buttons(ui: &mut Ui, desk: &Desk<'_>, timeline: &Timeline, actions: &mut Vec<
         if ui.button("Blink").on_hover_text(more).clicked() {
             actions.push(Action::Blink);
         }
+    }
+    if !is_narrow {
+        weight(ui, timeline, actions);
     }
     let id = Id::unique("move length");
     let kept = ui.data(|data| data.get_temp::<u32>(id));
@@ -113,6 +128,21 @@ fn buttons(ui: &mut Ui, desk: &Desk<'_>, timeline: &Timeline, actions: &mut Vec<
             }
         });
     });
+}
+
+fn weight(ui: &mut Ui, timeline: &Timeline, actions: &mut Vec<Action>) {
+    let mut shows = timeline.shows_weight;
+    let more = "Show where its weight is, and a ghost where that wants the body to go";
+    let toggle = ui.toggle_value(&mut shows, "Weight").on_hover_text(more);
+    if toggle.clicked() {
+        actions.push(Action::ShowWeight(shows));
+    }
+    if timeline.shows_weight && timeline.wants_elsewhere {
+        let more = "Put the keys where the ghost is. Undo brings them back";
+        if ui.button("Take it").on_hover_text(more).clicked() {
+            actions.push(Action::TakeWeight);
+        }
+    }
 }
 
 /// A key that is being dragged, and where it is now.

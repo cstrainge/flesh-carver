@@ -181,6 +181,16 @@ impl Armature {
             rooting: Rooting::GoesOn,
         };
 
+        // What only ties a limb to the middle of its host has no bone. It would cross the inside
+        // of a chest from each rib.
+        let is_tie = |part: &&Part| part.rooting == Rooting::Hidden;
+        let ties: Vec<&str> = flesh
+            .parts()
+            .iter()
+            .filter(is_tie)
+            .map(|part| &*part.name)
+            .collect();
+
         let mut parts = Vec::new();
         if self.is_ball() {
             let ball = TaperedCapsule::sphere(rest[0], radius(0));
@@ -195,7 +205,7 @@ impl Armature {
             let is_divided = !self.segments(limb).is_empty()
                 && !is_sprout
                 && limb_of(self.name(JointId(before))) == limb;
-            if self.is_solid(joint) || is_divided {
+            if self.is_solid(joint) || is_divided || ties.contains(&self.name(joint)) {
                 continue;
             }
             let start = self.anchor(index);
