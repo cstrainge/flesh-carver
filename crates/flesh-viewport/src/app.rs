@@ -203,7 +203,9 @@ pub enum Errand {
 /// shows its [`Desk`], and draws its [`Frame`].
 ///
 /// Without a file for the creature, it first asks which one to work on.
-pub fn start(creature: Creature, camera: OrbitCamera) -> App {
+pub fn start(mut creature: Creature, camera: OrbitCamera) -> App {
+    // There is nothing wrong with the sample itself. It is there in place of another file.
+    let problem = creature.notices.pop_if(|_| creature.is_sample);
     // It shows once it is whole. The window opens without waiting for that.
     let stand_in = Creature {
         studio: opening::stand_in(),
@@ -215,6 +217,10 @@ pub fn start(creature: Creature, camera: OrbitCamera) -> App {
     let mut app = start_in(recovery::folder(), stand_in, camera, false);
     app.is_bare = true;
     app.finish_first(creature);
+    if let Some(problem) = problem {
+        // For as long as it takes to be read. It goes once something is picked.
+        app.message = Some((problem, app.now() + Duration::from_secs(600)));
+    }
     app
 }
 

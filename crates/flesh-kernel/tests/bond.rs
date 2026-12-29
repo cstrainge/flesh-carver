@@ -1,6 +1,6 @@
 //! Limbs whose ends are tied together, like arms with hands that have grown into a lump.
 
-use flesh_kernel::{Armature, Bone, Joint, JointId, Pose, Quat, Turning, Vec3};
+use flesh_kernel::{Armature, Bone, Joint, JointId, Pose, Quat, Sway, Turning, Vec3};
 
 /// A spine with two arms that meet in front of the chest.
 fn hugger() -> Armature {
@@ -134,4 +134,27 @@ fn only_ends_that_can_move_apart_are_tied() {
     assert!(!body.can_bond("arm_left", "leg"));
     body.remove(find(&body, "arm_right.0"));
     assert!(body.bonds().is_empty());
+}
+
+#[test]
+fn loose_arms_swing_together() {
+    let mut body = hugger();
+    let mut worst = 0.0f32;
+    let mut far = 0.0f32;
+    for name in ["arm_left.3", "arm_right.3"] {
+        body.set_loose(find(&body, name), 1.0);
+    }
+    let flesh = body.compile().unwrap();
+    let mut sway = Sway::default();
+    for i in 0..90 {
+        let mut pose = Pose::default();
+        let turn = (i as f32 / 12.0).min(1.0);
+        pose.bend(Armature::ROOT, Quat::from_rotation_y(turn));
+        sway.advance(&body, &pose, &flesh, None, 1.0 / 60.0);
+        let swung = sway.pose(&body, &pose);
+        worst = worst.max(body.bonds_apart(&swung));
+        far = far.max(at(&body, &swung, "arm_left.3").distance(at(&body, &pose, "arm_left.3")));
+    }
+    assert!(worst < 2e-3, "{worst} apart");
+    assert!(far > 0.01, "they moved by {far}");
 }
