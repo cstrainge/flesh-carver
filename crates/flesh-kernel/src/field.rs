@@ -1514,19 +1514,21 @@ impl Field {
     /// Moves `p` onto what shows, with all that lies on the body. Where that is too rough to get
     /// there, it ends as close as it came.
     pub(crate) fn settle_on_top(&self, p: Vec3) -> Vec3 {
-        let away = |p: Vec3| self.distance(p).value.abs();
-        let mut best = (away(p), p);
-        let mut at = p;
-        for _ in 0..24 {
-            let gap = self.distance(at).value;
-            let out = gradient(at, |p| self.distance(p).value).normalize_or(Vec3::Y);
-            at -= out * (0.7 * gap);
-            let now = away(at);
-            if now < best.0 {
-                best = (now, at);
-            }
-            if best.0 < 1e-5 {
+        let gap = |p: Vec3| self.distance(p).value;
+        let mut at = (gap(p), p);
+        let mut best = at;
+        for _ in 0..48 {
+            if best.0.abs() < 1e-5 {
                 break;
+            }
+            // From far away, small bumps must not lead it aside.
+            let h = (0.25 * at.0.abs()).clamp(1e-4, 0.05);
+            let along = |e: Vec3| gap(at.1 + e * h) - gap(at.1 - e * h);
+            let out = Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z));
+            let there = at.1 - out.normalize_or(Vec3::Y) * (0.7 * at.0);
+            at = (gap(there), there);
+            if at.0.abs() < best.0.abs() {
+                best = at;
             }
         }
         best.1
