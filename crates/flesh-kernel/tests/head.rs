@@ -1213,7 +1213,7 @@ fn an_expression_keeps_its_hold_when_the_head_changes_shape() {
         *armature.head_mut(&head.name).unwrap() = to.clone();
         let field = armature.compile().unwrap();
         let now = field.heads()[0].posed;
-        let moved = head.carried(to, &tug).settled(&field, &tug, &before);
+        let moved = head.carried(to, 1.0, &tug).settled(&field, &tug, &before);
         let moved = moved.unwrap();
         let center = moved.center(&field).unwrap();
         let off = field.distance(center).value.abs();

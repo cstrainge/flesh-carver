@@ -1318,7 +1318,8 @@ impl Armature {
     /// rest to stay on it, now that it has another shape than in `before`. Only those that
     /// have to move are listed.
     ///
-    /// `before` must have the same joints in the same places.
+    /// `before` must have the same joints, all of them in the same places except for the end of
+    /// the bone inside the head and what goes along with that.
     pub fn reseated_on(&self, head: &str, before: &Self) -> Vec<(JointId, Vec3)> {
         let find = |body: &Self| body.heads.iter().find(|own| *own.name == *head).cloned();
         let (Some(was), Some(now)) = (find(before), find(self)) else {
@@ -1347,9 +1348,15 @@ impl Armature {
         let (Some(there), Some(here)) = (place(before), place(self)) else {
             return Vec::new();
         };
+        let long = |body: &Self| {
+            body.start_of_bone(home)
+                .distance(body.joint(home.0).1.position)
+        };
+        let bone = long(self) / long(before).max(1e-6);
         let seats = on_it().filter_map(|(index, limb)| {
+            let place = before.limbs.get(index - 1)?.joint.position;
+            let to = here.outside(was.carried_place(&now, bone, there.inside(place))?);
             let at = limb.joint.position;
-            let to = here.outside(was.carried_place(&now, there.inside(at))?);
             (to.distance(at) > 1e-5).then_some((JointId(index), to))
         });
         seats.collect()

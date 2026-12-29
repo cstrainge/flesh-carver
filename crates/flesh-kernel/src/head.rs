@@ -33,6 +33,8 @@ const LEAST_CELLS: f32 = 1.1;
 const STEEPEST: f32 = 6.0;
 /// Skin can't be pushed any closer to the bone than this, relative to the length.
 const THINNEST: f32 = 0.04;
+/// The most of its length that a head loses at once.
+const MOST_SHORTER: f32 = 0.3;
 /// A limb that starts this near the skin of a head sits on it, relative to the length.
 const NEAR_SKIN: f32 = 0.12;
 /// How much steeper than that, or than it was, a pull makes a skin that has a nose or lips on it
@@ -424,7 +426,29 @@ impl Head {
         let over = (self.overhang[end] - THINNEST) / (1.0 - THINNEST);
         let least = (-over.clamp(0.0, 0.25)).max(fits.min(0.0));
         let most = (Self::MOST_OVERHANG - self.overhang[end]) / (1.0 - Self::MOST_OVERHANG);
-        let by = by.clamp(least, most.max(least));
+        self.resized(end, by.clamp(least, most.max(least)))
+    }
+
+    /// The same head with its nose pushed in by a part of its length, further than its bone
+    /// goes. That has to get shorter, to as much of its length as this returns too, while its
+    /// start stays where it is. `None` if [`stretched`](Self::stretched) can do that.
+    pub fn shortened(&self, by: f32) -> Option<(Self, f32)> {
+        let fits = self.overhang[0] / Self::MOST_OVERHANG - 1.0;
+        let by = by.min(MOST_SHORTER).max(fits.min(0.0));
+        let long = 1.0 - by;
+        let cover = self.overhang[1].min(THINNEST);
+        if by <= 0.0 || self.overhang[1] - by >= cover * long {
+            return None;
+        }
+        let mut head = self.resized(1, -by)?;
+        head.overhang[1] = cover;
+        let bare = |head: &Self| 1.0 - head.overhang[0] - head.overhang[1];
+        let bone = long * bare(&head) / bare(self);
+        Some((head, bone))
+    }
+
+    /// See [`stretched`](Self::stretched), without a limit to `by`.
+    fn resized(&self, end: usize, by: f32) -> Option<Self> {
         let long = 1.0 + by;
         // Where something is that was a part of the way along.
         let to = |at: f32| went(end, by, at);
@@ -492,7 +516,7 @@ impl Head {
 
     /// Takes a place at the skin of this head, at rest and in its frame, along to `to`, as
     /// [`carried`](Self::carried) does. `None` if it is not near the skin.
-    pub(crate) fn carried_place(&self, to: &Self, at: Vec3) -> Option<Vec3> {
+    pub(crate) fn carried_place(&self, to: &Self, bone: f32, at: Vec3) -> Option<Vec3> {
         let around = at.x.abs().atan2(at.y) / std::f32::consts::PI;
         let above = at.truncate().length() - self.map.skin(at.z, around);
         (above.abs() < NEAR_SKIN).then(|| {
@@ -505,19 +529,21 @@ impl Head {
                 reach: 1.0,
                 pull: Vec3::ZERO,
             };
-            self.carried(to, &tug).at
+            self.carried(to, bone, &tug).at
         })
     }
 
     /// Takes a pull at the resting skin of this head along to `to`, which is what became of
     /// the head as its skin was pulled and its ends were [`stretched`](Self::stretched). It
     /// holds the same skin, as much of it, and takes it as far.
-    pub fn carried(&self, to: &Self, tug: &Tug) -> Tug {
-        // The bone is as long as it was, and that says how much longer the head is.
+    ///
+    /// `bone` is how much of its length the bone still has, usually 1.
+    pub fn carried(&self, to: &Self, bone: f32, tug: &Tug) -> Tug {
+        // That says how much longer the head is.
         let bare = |head: &Self| 1.0 - head.overhang[0] - head.overhang[1];
-        let long = bare(self) / bare(to);
+        let long = bone * bare(self) / bare(to);
         let grown = [0, 1].map(|end| (to.overhang[end] * long - self.overhang[end]).abs());
-        let end = usize::from(grown[1] > grown[0]);
+        let end = usize::from((bone - 1.0).abs() > 1e-4 || grown[1] > grown[0]);
         let shut = self.mouth.map_or(tug.at, |mouth| mouth.shut(tug.at));
         let around = shut.x.abs().atan2(shut.y) / std::f32::consts::PI;
         let along = went(end, long - 1.0, shut.z);

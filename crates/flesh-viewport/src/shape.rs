@@ -4,8 +4,8 @@ use std::{f32::consts::TAU, sync::Arc};
 
 use flesh_creature::{Document, Shape};
 use flesh_kernel::{
-    Armature, Contour, Follow, Head, HeadSpot, JointId, Pose, PosedHead, Quat, TaperedCapsule, Tug,
-    Vec3, twin_name,
+    Armature, Contour, Eye, Follow, Head, HeadSpot, JointId, Pose, PosedHead, Quat, TaperedCapsule,
+    Tug, Vec3, twin_name,
 };
 
 use crate::{Dial, OrbitCamera, Studio};
@@ -223,6 +223,30 @@ pub(crate) fn reach(bone: &TaperedCapsule, from: Vec3, way: Vec3) -> f32 {
         }
     }
     high
+}
+
+/// Makes the bone inside a head shorter, to a part of its length in `body`. Eyes on it stay
+/// where they are.
+fn shorten(document: &mut Document, body: &Armature, head: &str, part: f32) {
+    let Some(head) = body.heads().iter().find(|own| *own.name == *head) else {
+        return;
+    };
+    let Some(joint) = body.find(&head.home) else {
+        return;
+    };
+    let ends = [
+        body.start_of_bone(joint),
+        body.joint_at_rest(joint).position,
+    ];
+    let end = ends[0].lerp(ends[1], part);
+    document.also(|document| document.drag(&head.home, end, true));
+    for eye in body.eyes().iter().filter(|eye| eye.home == head.home) {
+        let eye = Eye {
+            along: (eye.along / part).min(1.0),
+            ..eye.clone()
+        };
+        document.also(|document| document.set_eye(&eye));
+    }
 }
 
 impl Studio {
@@ -499,7 +523,15 @@ impl Studio {
         let by = pull.dot(pinch.seen) / pinch.seen.length_squared();
         let away = pinch.spot.away.max(1e-4);
         let HeadSpot { along, around, .. } = pinch.spot;
+        // The nose, or the crown of a skull, can go in further than the bone inside if that gets
+        // shorter too.
+        let shorter = match pinch.end {
+            Some(1) if self.document.is_some() => pinch.head.shortened(-by / pinch.length),
+            _ => None,
+        };
+        let bone = shorter.as_ref().map_or(1.0, |(_, bone)| *bone);
         let head = match pinch.end {
+            Some(_) if shorter.is_some() => shorter.map(|(head, _)| head),
             Some(end) => pinch.head.stretched(end, by / pinch.length),
             None => {
                 let by = (1.0 + by / away) * pinch.covered;
@@ -524,7 +556,7 @@ impl Studio {
             let home = body.heads().iter().find(|own| *own.name == *name);
             let tugs = body.tugs().iter();
             let own = tugs.filter(|tug| home.is_some_and(|own| own.home == tug.home));
-            own.map(|tug| was.carried(&head, tug)).collect()
+            own.map(|tug| was.carried(&head, bone, tug)).collect()
         };
         let mut tugs = carried(&name);
         tugs.extend(twin.iter().flat_map(|twin| carried(twin)));
@@ -547,6 +579,12 @@ impl Studio {
         let other = twin.clone();
         if let Some(twin) = twin {
             document.also(|document| set(document, &twin));
+        }
+        if bone != 1.0 {
+            let heads = [Some(&*name), other.as_deref()];
+            for name in heads.into_iter().flatten() {
+                shorten(document, &body, name, bone);
+            }
         }
         let Some(mut armature) = document.build().armature else {
             return false;
@@ -1033,6 +1071,65 @@ mod tests {
         for _ in 0..3 {
             studio.undo();
         }
+        assert_eq!(text(&studio), before);
+    }
+
+    #[test]
+    fn the_end_of_a_head_goes_in_as_far_as_it_is_pushed() {
+        let (_, path) = torso("crown");
+        let beast = "
+            creature Beast { anatomy {
+              spline neck {
+                points = [(0, 0, 0), (0, 0.3, 0)]
+                radius = [0.05, 0.04]
+              }
+              bone snout {
+                parent = neck.points[1]
+                points = [(0, 0, 0), (0, 0, 0.4)]
+                radius = 0.01
+              }
+              head face { parent = snout.points[1] }
+              eye eye_left {
+                parent = snout.points[0.2]
+                toward = (1, 0, 0.3)
+                size   = 0.012
+              }
+              bone horn_left {
+                parent = snout.points[0.2]
+                points = [(0.03, 0.07, 0), (0.03, 0.15, 0)]
+                radius = 0.01
+              }
+            } }";
+        std::fs::write(&path, beast).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        studio.set_mirror(true);
+        let horn = |studio: &Studio| {
+            studio.handles()[studio.handle_named("horn_left.0").unwrap()].position
+        };
+        let nose = |studio: &Studio| {
+            let head = &studio.flesh().heads()[0];
+            head.posed.outside(Vec3::Z).z
+        };
+        let before = text(&studio);
+        let (eye, from) = (studio.flesh().eyes()[0].center, nose(&studio));
+        let bare = |studio: &Studio| studio.bared(&studio.flesh().heads()[0], None).unwrap();
+        let (root, least) = (horn(&studio), bare(&studio));
+        let side = look(&studio, std::f32::consts::FRAC_PI_2);
+        studio.shape_spot(true);
+        let tip = Vec3::new(0.0, 0.3, from - 0.002);
+        drag(&mut studio, &side, tip, tip - Vec3::Z * 0.1);
+        let gone = from - nose(&studio);
+        assert!((gone - 0.1).abs() < 0.01, "{gone}");
+        let now = studio.flesh().eyes()[0].center;
+        assert!(now.distance(eye) < 0.004, "{eye} {now}");
+        assert!(
+            horn(&studio).distance(root) < 0.004,
+            "{root} {}",
+            horn(&studio)
+        );
+        // The bone does not come out any further.
+        assert!(bare(&studio) < least + 1e-3, "{least} {}", bare(&studio));
+        studio.undo();
         assert_eq!(text(&studio), before);
     }
 
