@@ -408,6 +408,13 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         .under(Menu::File, 2)
         .words("export game engine ue5 epic change uproject"),
         Command::new(
+            "Send to new Unreal project",
+            "Makes the project and opens it, with the creature in it",
+            Action::SendToNew,
+        )
+        .under(Menu::File, 2)
+        .words("export game engine ue5 epic create start uproject"),
+        Command::new(
             "Export for Unreal",
             "One file to drop into Unreal, with nothing to set",
             Action::AskToExport {

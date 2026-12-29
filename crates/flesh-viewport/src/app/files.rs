@@ -5,7 +5,7 @@ use std::error::Error;
 use super::*;
 use crate::{
     export::Exported,
-    unreal::{self, Project},
+    unreal::{self, Engine, Project},
 };
 
 impl App {
@@ -350,7 +350,7 @@ impl App {
     pub(super) fn send_to_unreal(&mut self) {
         let last = prefs::unreal_project().and_then(|last| Project::open(&last).ok());
         match last {
-            Some(project) => self.send(project),
+            Some(project) => self.send(project, None),
             // The first time, or the project is gone.
             None => self.ask_where_to_send(),
         }
@@ -375,9 +375,45 @@ impl App {
         match Project::open(path) {
             Ok(project) => {
                 prefs::set_unreal_project(project.folder());
-                self.send(project);
+                self.send(project, None);
             }
             Err(error) => self.say(format!("Nothing was sent: {error}")),
+        }
+    }
+
+    pub(super) fn ask_for_new_project(&mut self) {
+        if !self.can_send() {
+            return;
+        }
+        if Engine::newest().is_none() {
+            return self.say(NO_ENGINE);
+        }
+        // Where Unreal puts them.
+        let usual = shelf::documents().join("Unreal Projects");
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title("Name the new Unreal project")
+            .add_filter("Unreal project", &["uproject"])
+            .set_file_name(format!("{}.uproject", unreal::name(self.name())));
+        if std::fs::create_dir_all(&usual).is_ok() {
+            dialog = dialog.set_directory(usual);
+        }
+        self.ask_for_file(dialog, true, Picked::NewProject);
+    }
+
+    /// Makes an Unreal project, and opens it once the creature is in there.
+    pub(super) fn make_project(&mut self, path: &Path) {
+        if !self.can_send() {
+            return;
+        }
+        let Some(engine) = Engine::newest() else {
+            return self.say(NO_ENGINE);
+        };
+        match Project::create(path, &engine) {
+            Ok(project) => {
+                prefs::set_unreal_project(project.folder());
+                self.send(project, Some(engine));
+            }
+            Err(error) => self.say(format!("No project was made: {error}")),
         }
     }
 
@@ -397,7 +433,8 @@ impl App {
         true
     }
 
-    fn send(&mut self, project: Project) {
+    /// An `engine` opens the project afterwards.
+    fn send(&mut self, project: Project, engine: Option<Engine>) {
         if !self.can_send() {
             return;
         }
@@ -416,15 +453,19 @@ impl App {
         let write = self.exporter(name.clone(), path, settings);
         let sending = self.sending.clone();
         self.errands.push(Errand::Work(Box::new(move || {
-            let send = || -> Result<bool, Box<dyn Error>> {
+            let send = || -> Result<(bool, bool), Box<dyn Error>> {
                 let is_changed = project.prepare()?;
                 project.hold(&name)?;
                 project.release(&name, &write()?.moves)?;
-                Ok(is_changed)
+                let opens = engine.is_some_and(|engine| engine.edit(&project).is_ok());
+                Ok((is_changed, opens))
             };
             let told = match send() {
-                Ok(false) => format!("{name} is in {to}. Unreal takes it in when it is open."),
-                Ok(true) => format!(
+                Ok((_, true)) => format!(
+                    "{name} is in {to}, and Unreal is opening it. The first start takes a while."
+                ),
+                Ok((false, _)) => format!("{name} is in {to}. Unreal takes it in when it is open."),
+                Ok((true, _)) => format!(
                     "{name} is in {to}, with a plugin that takes it in. If Unreal is open, \
                      restart it once."
                 ),
@@ -528,6 +569,8 @@ impl App {
     }
 }
 
+const NO_ENGINE: &str = "No Unreal Engine is installed here. Epic's launcher installs one.";
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -554,12 +597,14 @@ mod tests {
         app.errands();
 
         app.is_new = true;
-        app.send(project.clone());
+        app.make_project(&folder.join("Other.uproject"));
+        assert!(!folder.join("Other").exists(), "it has no name yet");
+        app.send(project.clone(), None);
         assert!(app.errands().is_empty(), "it has no name yet");
         app.is_new = false;
-        app.send(project.clone());
+        app.send(project.clone(), None);
         let work = app.errands();
-        app.send(project.clone());
+        app.send(project.clone(), None);
         assert!(app.errands().is_empty(), "one is still on its way");
 
         let ready = project.file("my_worm").with_file_name("ready");
@@ -574,7 +619,7 @@ mod tests {
             assert!(told.contains("restart"), "{told}");
         }
         assert!(ready.exists() && project.file("my_worm").exists());
-        app.send(project);
+        app.send(project, None);
         assert_eq!(app.errands().len(), 1, "the next one can go");
         fs::remove_dir_all(folder).unwrap();
     }

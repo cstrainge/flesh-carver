@@ -116,6 +116,8 @@ pub enum Picked {
     },
     /// The Unreal project to send the creature to, from now on.
     Project(PathBuf),
+    /// Where to make a new one for it.
+    NewProject(PathBuf),
     /// Where a limb is kept as a piece.
     Piece(PathBuf),
     /// Where the creature is kept to start others from.

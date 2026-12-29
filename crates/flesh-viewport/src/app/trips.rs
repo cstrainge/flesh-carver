@@ -150,7 +150,9 @@ impl App {
             Picked::Export { path, .. } | Picked::Print { path, .. } => {
                 Step::Picked(Outcome::Exported(name(path)))
             }
-            Picked::Project(path) => Step::Picked(Outcome::Project(name(path))),
+            Picked::Project(path) | Picked::NewProject(path) => {
+                Step::Picked(Outcome::Project(name(path)))
+            }
             Picked::Piece(path) => Step::Picked(Outcome::Piece(name(path))),
             Picked::Body(path) => Step::Picked(Outcome::Body(name(path))),
             Picked::Exported(told) => Step::Picked(Outcome::Told(told.clone())),

@@ -5,9 +5,11 @@
 //! time, brings it into the editor from then on. See `unreal/FleshCarver` in the repository.
 
 use std::{
+    env,
     error::Error,
     fs, io,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use flesh_mesh::{plain, unreal_file};
@@ -30,6 +32,24 @@ const PLUGIN: [(&str, &str); 3] = [
 /// How to tell our plugin from one of the same name.
 const OURS: &str = "\"CreatedBy\": \"Flesh Carver\"";
 const READY: &str = "ready";
+/// Tells the plugin that a project has no level of its own yet.
+const NEW: &str = "Saved/FleshCarver/new";
+/// What Unreal writes into a new project, so that light and shadow look as they do in one that it
+/// made itself.
+const LOOK: &str = "\
+[/Script/Engine.RendererSettings]
+r.AllowStaticLighting=False
+r.GenerateMeshDistanceFields=True
+r.DynamicGlobalIlluminationMethod=1
+r.ReflectionMethod=1
+r.SkinCache.CompileShaders=True
+r.Shadow.Virtual.Enable=1
+
+[/Script/WindowsTargetPlatform.WindowsTargetSettings]
+DefaultGraphicsRHI=DefaultGraphicsRHI_DX12
+-D3D12TargetedShaderFormats=PCD3D_SM5
++D3D12TargetedShaderFormats=PCD3D_SM6
+";
 
 /// An Unreal project on this computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +57,114 @@ pub struct Project {
     folder: PathBuf,
 }
 
+/// An Unreal Engine on this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Engine {
+    /// Like 5.9.
+    version: (u32, u32),
+    folder: PathBuf,
+}
+
+impl Engine {
+    /// The newest one that Epic's launcher installed.
+    pub fn newest() -> Option<Self> {
+        let folder = |name: &str| env::var_os(name).map(PathBuf::from);
+        let (list, usual) = if cfg!(windows) {
+            let list = folder("ProgramData")?.join("Epic");
+            (list, folder("ProgramFiles")?.join("Epic Games"))
+        } else {
+            let list = folder("HOME")?.join("Library/Application Support/Epic");
+            (list, "/Users/Shared/Epic Games".into())
+        };
+        let list = list.join("UnrealEngineLauncher/LauncherInstalled.dat");
+        let listed = listed(&fs::read_to_string(list).unwrap_or_default());
+        let there = fs::read_dir(usual).into_iter().flatten().flatten();
+        let there = there.filter_map(|entry| Self::at(entry.path()));
+        let all = listed.into_iter().chain(there);
+        all.filter(|engine| engine.editor().exists())
+            .max_by_key(|engine| engine.version)
+    }
+
+    /// One in a folder that is called like the launcher calls them, such as `UE_5.9`.
+    fn at(folder: PathBuf) -> Option<Self> {
+        let version = version(folder.file_name()?.to_str()?)?;
+        Some(Self { version, folder })
+    }
+
+    fn editor(&self) -> PathBuf {
+        self.folder.join(if cfg!(windows) {
+            "Engine/Binaries/Win64/UnrealEditor.exe"
+        } else {
+            "Engine/Binaries/Mac/UnrealEditor.app"
+        })
+    }
+
+    /// Opens a project and does not wait for it.
+    pub fn edit(&self, project: &Project) -> Result<(), Box<dyn Error>> {
+        let file = project.file_of_project()?;
+        let mut open = if cfg!(target_os = "macos") {
+            let mut open = Command::new("open");
+            open.arg("-n").arg("-a").arg(self.editor()).arg("--args");
+            open
+        } else {
+            Command::new(self.editor())
+        };
+        open.arg(file).spawn()?;
+        Ok(())
+    }
+}
+
+/// The engines in the launcher's list of all that it installed.
+fn listed(list: &str) -> Vec<Engine> {
+    let list: serde_json::Value = serde_json::from_str(list).unwrap_or_default();
+    let all = list["InstallationList"].as_array().into_iter().flatten();
+    let engines = all.filter_map(|entry| {
+        Some(Engine {
+            version: version(entry["AppName"].as_str()?)?,
+            folder: entry["InstallLocation"].as_str()?.into(),
+        })
+    });
+    engines.collect()
+}
+
+fn version(name: &str) -> Option<(u32, u32)> {
+    let (major, minor) = name.strip_prefix("UE_")?.split_once('.')?;
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
 impl Project {
+    /// Makes an empty one in a new folder called like the file that was picked.
+    pub fn create(picked: &Path, engine: &Engine) -> Result<Self, Box<dyn Error>> {
+        let name = project_name(&picked.file_stem().unwrap_or_default().to_string_lossy());
+        let folder = picked.with_file_name(&name);
+        if folder.exists() {
+            return Err(format!("there already is a {name}. Pick another name").into());
+        }
+        let (major, minor) = engine.version;
+        let project = serde_json::json!({
+            "FileVersion": 3,
+            "EngineAssociation": format!("{major}.{minor}"),
+            "Category": "",
+            "Description": "",
+        });
+        fs::create_dir_all(folder.join("Config"))?;
+        fs::create_dir_all(folder.join("Content"))?;
+        fs::write(folder.join("Config/DefaultEngine.ini"), LOOK)?;
+        fs::create_dir_all(folder.join("Saved/FleshCarver"))?;
+        fs::write(folder.join(NEW), "")?;
+        let text = serde_json::to_string_pretty(&project)?;
+        fs::write(folder.join(format!("{name}.uproject")), text)?;
+        Ok(Self { folder })
+    }
+
+    fn file_of_project(&self) -> Result<PathBuf, Box<dyn Error>> {
+        let files = fs::read_dir(&self.folder)?
+            .flatten()
+            .map(|file| file.path());
+        let mut files = files.filter(|file| file.extension().is_some_and(|e| e == "uproject"));
+        Ok(files.next().ok_or("it has no .uproject file")?)
+    }
+
     /// Takes the project's file or its folder.
     pub fn open(path: &Path) -> Result<Self, Box<dyn Error>> {
         let is_project = |path: &Path| path.extension().is_some_and(|e| e == "uproject");
@@ -132,6 +259,16 @@ pub fn name(called: &str) -> String {
     }
 }
 
+/// What a project is called, which Unreal wants to begin with a letter and to have no other
+/// signs than `_`.
+fn project_name(called: &str) -> String {
+    let name = name(called).replace('-', "_");
+    match name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        true => name,
+        false => format!("Game_{name}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,7 +313,43 @@ mod tests {
     }
 
     #[test]
+    fn a_new_project_is_one_that_can_be_sent_to() {
+        let folder = folder("new");
+        let engine = Engine {
+            version: (5, 9),
+            folder: folder.clone(),
+        };
+        let picked = folder.join("Monster mash-2.uproject");
+        let project = Project::create(&picked, &engine).unwrap();
+        assert_eq!(project.name(), "Monster_mash_2");
+        assert_eq!(project, Project::open(project.folder()).unwrap());
+        let text = fs::read_to_string(project.file_of_project().unwrap()).unwrap();
+        assert!(text.contains(r#""EngineAssociation": "5.9""#), "{text}");
+        assert!(project.prepare().unwrap());
+        fs::write(project.folder().join("mine"), "").unwrap();
+        assert!(Project::create(&picked, &engine).is_err());
+        assert!(project.folder().join("mine").exists());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_launcher_tells_where_engines_are() {
+        let list = r#"{"InstallationList": [
+            {"InstallLocation": "D:\\Epic Games\\UE_5.9", "AppName": "UE_5.9"},
+            {"InstallLocation": "D:\\Epic Games\\Bridge", "AppName": "Bridge"},
+            {"InstallLocation": "/x/UE_5.10", "AppName": "UE_5.10"}
+        ]}"#;
+        let engines = listed(list);
+        assert_eq!(engines.len(), 2);
+        assert_eq!(engines[0].folder, Path::new(r"D:\Epic Games\UE_5.9"));
+        let newest = engines.iter().max_by_key(|engine| engine.version);
+        assert_eq!(newest.unwrap().version, (5, 10));
+        assert!(listed("").is_empty());
+    }
+
+    #[test]
     fn names_fit_unreal() {
+        assert_eq!(project_name("3 worms"), "Game_3_worms");
         assert_eq!(name("Nasty hound (2).b"), "Nasty_hound__2__b");
         assert_eq!(name("..."), "creature");
     }
