@@ -1121,6 +1121,10 @@ impl App {
             let hot = self.limb_to_duplicate().into_iter();
             others.extend(hot.flat_map(|limb| self.studio.tree_lines(limb)));
         }
+        if is_working && self.drag.is_none() {
+            let segment = self.segment_under_cursor();
+            others.extend(segment.map(|name| self.studio.segment_line(&name)));
+        }
         let marks = marks.iter().map(|mark| mark.iter().map(pixels).collect());
         let faint = self
             .stroke_under
@@ -2957,8 +2961,21 @@ impl App {
         })
     }
 
+    /// The segment of a divided bone that a drag here would make longer or shorter.
+    fn segment_under_cursor(&self) -> Option<Arc<str>> {
+        if self.tool != Tool::Stretch || self.marker_under_cursor().is_some() {
+            return None;
+        }
+        self.studio
+            .segment_under(self.camera.eye(), self.ray(self.cursor))
+    }
+
     /// The joint that the tool would take hold of here. Any flesh will do.
     fn joint_under_cursor(&self) -> Option<usize> {
+        // A segment of a bone is what it looks like, and not a joint next to it.
+        if self.segment_under_cursor().is_some() {
+            return None;
+        }
         match self.tool {
             Tool::Shape
             | Tool::Fan
@@ -3609,6 +3626,13 @@ impl App {
                     self.limit = Some(limit);
                     self.grabbed_at = self.cursor;
                     return Some(Drag::Limit);
+                }
+                if self.segment_under_cursor().is_some()
+                    && let Some((at, _)) = self.touch()
+                    && self.studio.segment_press(&self.camera, ray, at)
+                {
+                    self.grabbed_at = self.cursor;
+                    return Some(Drag::Part);
                 }
                 let handle = self.joint_under_cursor();
                 if handle.is_none()
@@ -4339,7 +4363,8 @@ impl App {
             return;
         }
         if let Some((at, _)) = self.touch() {
-            if !self.studio.joint_grip_drag(at, self.follow())
+            if !self.studio.segment_drag(at)
+                && !self.studio.joint_grip_drag(at, self.follow())
                 && !self.studio.limb_drag(&self.camera, at)
             {
                 self.studio.select_drag(&self.camera, at);
@@ -4952,7 +4977,10 @@ impl App {
             }
             Some((_, Drag::Part)) => {
                 self.pull_part();
-                if !self.studio.joint_grip_release() && !self.studio.limb_release() {
+                if !self.studio.segment_release()
+                    && !self.studio.joint_grip_release()
+                    && !self.studio.limb_release()
+                {
                     self.studio.select_release();
                 }
             }

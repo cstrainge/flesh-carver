@@ -503,6 +503,11 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             if desk.thickness.is_none() {
                 list.push(hint("Click a joint to set how thick it is."));
             }
+            if desk.depth.is_bare() {
+                list.push(hint(
+                    "Drag a segment of a divided bone along it. The ones around it give way.",
+                ));
+            }
         }
         Tool::Grow => {
             if desk.thickness.is_none() {
