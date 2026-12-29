@@ -364,9 +364,12 @@ impl Shell {
                     row(dot.flex_none(), text).into_any_element()
                 }
                 Block::Picture(name, _) => match self.help_picture(name) {
-                    Some(picture) => gpui::img(picture)
+                    // An image by itself is as high as its file says, however narrow the card.
+                    Some(picture) => div()
                         .w_full()
-                        .rounded(px(6.0))
+                        .flex_none()
+                        .aspect_ratio(page::PICTURE_RATIO)
+                        .child(gpui::img(picture).size_full().rounded(px(6.0)))
                         .into_any_element(),
                     None => div().into_any_element(),
                 },
@@ -434,7 +437,7 @@ impl Shell {
 
     fn help_picture(&self, name: &str) -> Option<std::sync::Arc<gpui::Image>> {
         let bytes = page::picture(name)?;
-        let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.to_vec());
+        let picture = gpui::Image::from_bytes(gpui::ImageFormat::Webp, bytes.to_vec());
         Some(std::sync::Arc::new(picture))
     }
 }

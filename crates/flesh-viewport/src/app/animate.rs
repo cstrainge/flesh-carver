@@ -61,6 +61,8 @@ pub(super) fn keeps_stage(action: &Action) -> bool {
             | Action::Relax
             | Action::LookAtMe
             | Action::Express(..)
+            | Action::OpenFace(..)
+            | Action::OpenFaces { .. }
             | Action::Delete
             | Action::Deselect
             | Action::Save
