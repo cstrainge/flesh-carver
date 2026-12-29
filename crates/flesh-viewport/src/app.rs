@@ -692,6 +692,7 @@ impl App {
         }
         self.back_on_stage();
         self.tend_take();
+        self.changed |= self.studio.tend_weight();
         self.glide(now);
         self.swing(now);
         self.changed |= self.studio.change_hide();
@@ -1014,7 +1015,11 @@ impl App {
         // A turn starts from where the camera was, and would undo it.
         if self.turn.is_none() {
             self.gliding = None;
-            self.camera.zoom(amount);
+            // Toward what is under the pointer, or it would leave the window.
+            let ray = self.ray(self.cursor);
+            let under = self.studio.seen().raycast(self.camera.eye(), ray);
+            let point = under.unwrap_or_else(|| self.camera.beside_target(ray));
+            self.camera.zoom_to(amount, point);
         }
     }
 

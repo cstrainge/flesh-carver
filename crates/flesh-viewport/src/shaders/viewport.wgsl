@@ -467,14 +467,16 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let cut = smoothstep(0.25, 0.75, scar.wound);
     // Wet and dark, down into the throat.
     let mouth = in_mouth(p);
-    let inside = mouth.w;
+    let socket = in_socket(p);
+    let inside = max(mouth.w, socket);
     var outside = select(OXBLOOD, BARE_BONE, view.is_bone != 0u);
     if sizes.hide != 0u {
         let worn = worn_at(skin_source(p).at);
         outside = mix(outside, worn.color, worn.cover);
     }
     outside = mix(outside, HOLLOW, in_hollow(p));
-    let bare_tissue = mix(mix(outside, RAW, layers.raw), mouth.xyz, inside);
+    let lined = mix(mix(outside, RAW, layers.raw), mouth.xyz, mouth.w);
+    let bare_tissue = mix(lined, vec3f(0.115, 0.010, 0.017), socket);
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, 1e6);

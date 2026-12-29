@@ -233,6 +233,8 @@ pub struct Desk<'a> {
     pub mouth_colors: Option<[Vec3; 2]>,
     /// Whether that eye has a ball, and the colors of its iris and the rest.
     pub ball: Option<(bool, [[f32; 3]; 2])>,
+    /// Whether it is round behind that eye where it has none.
+    pub is_socket: bool,
     pub brushes: Brushes,
     /// Whether a click picks a stroke that was sculpted before, and whether one is in hand,
     /// which the brushes then are for.
@@ -268,6 +270,8 @@ pub struct Desk<'a> {
     pub shaped: Option<Arc<str>>,
     /// Whether a drag for that takes hold of skin wherever it starts.
     pub pulls_skin: bool,
+    /// Whether all eyes are posed together, if there are more than two.
+    pub eyes_together: Option<bool>,
     /// Whether a pull at the skin was in hand last.
     pub has_tug: bool,
     pub sliders: Vec<OwnSlider>,
@@ -296,6 +300,8 @@ pub struct Desk<'a> {
     pub message: Option<&'a str>,
     pub strings: Vec<Line>,
     pub hearts: Vec<Heart>,
+    /// Where the weight is while a move is being made.
+    pub ghost: Option<Ghost>,
     pub dots: Vec<Dot>,
     pub gizmo: Option<Handles>,
     /// How far the selected joint turns, to drag.
@@ -417,12 +423,25 @@ pub struct Timeline {
     /// How much is worked out of how loose things swing in it, from 0 to 1, while that is
     /// under way.
     pub worked_out: Option<f32>,
+    /// Whether it shows where the weight is and wants to go.
+    pub shows_weight: bool,
+    /// Whether that is somewhere else than the keys have it, at any frame.
+    pub wants_elsewhere: bool,
 }
 
 impl Timeline {
     pub fn has_key(&self) -> bool {
         self.keys.contains(&(self.frame.round() as u32))
     }
+}
+
+/// Where the weight of the creature is and where it wants the bones, in pixels of the window.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ghost {
+    /// None where they are fine.
+    pub bones: Vec<[[f32; 2]; 2]>,
+    /// From the weight straight down to the floor.
+    pub weight: [[f32; 2]; 2],
 }
 
 /// What the artist asked for. Recordings have these in them, so whatever is in one has to be
@@ -451,6 +470,10 @@ pub enum Action {
     LookAtMe,
     /// Shuts all eyes at this frame and opens them again.
     Blink,
+    /// Whether to show where the weight is in a move, and where it wants the body.
+    ShowWeight(bool),
+    /// Puts the keys of the move where the weight wants them.
+    TakeWeight,
     DeleteKey(u32),
     /// Puts a key at another frame, or a copy of it.
     SlideKey {
@@ -662,6 +685,8 @@ pub enum Action {
     HideColors([Vec3; 2]),
     Undress,
     Ball(bool),
+    /// Whether it is round behind an eye without a ball, instead of straight.
+    Socket(bool),
     MouthColors([[f32; 3]; 2]),
     EyeColors([[f32; 3]; 2]),
     Dial(usize, f32),
@@ -690,6 +715,8 @@ pub enum Action {
     FinishExpression,
     CancelExpression,
     PullSkin(bool),
+    /// Whether all eyes do what one of them is posed to do.
+    PoseEyes(bool),
     ResetSliders,
     ShuffleSliders,
     /// From now on, all that is reshaped goes into a new slider.
