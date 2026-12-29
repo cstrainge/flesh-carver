@@ -17,7 +17,7 @@ use crate::{Deed, OrbitCamera, larder::Shelf};
 pub(super) const WOUND: f32 = 5.0;
 
 /// The brushes, and how wide and how strong each of them is.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Brushes {
     pub picked: Brush,
     /// Relative to the size of the whole creature.

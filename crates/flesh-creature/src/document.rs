@@ -118,7 +118,7 @@ pub struct Shoot<'a> {
 }
 
 /// What a new creature starts as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Clay {
     /// A round ball.
     Ball,
@@ -362,6 +362,14 @@ impl Document {
     /// The texts of the other files that it is made of, which are those that it inherits.
     pub fn inherited(&self) -> impl Iterator<Item = String> {
         self.library.files[1..].iter().map(|(_, tree)| tree.text())
+    }
+
+    /// The same with the name of the creature that each is read for.
+    pub fn inherited_files(&self) -> impl Iterator<Item = (String, String)> {
+        self.library.files[1..].iter().map(|(file, tree)| {
+            let name = Path::new(file).file_stem().unwrap_or_default();
+            (name.to_string_lossy().into_owned(), tree.text())
+        })
     }
 
     /// What the file held when it was last read or written, and what an older `.carve`

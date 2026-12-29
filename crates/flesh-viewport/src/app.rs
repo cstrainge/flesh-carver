@@ -22,6 +22,7 @@ use crate::{
     prefs,
     recovery::{self, Answer, Keeper, Leftover, Work},
     shelf::{self, Creature},
+    trip::Step,
     watch::Watch,
 };
 use flesh_creature::pieces;
@@ -29,8 +30,10 @@ use flesh_creature::{Clay, SaveError, Unit};
 use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Vec3};
 
 mod reload;
+mod trips;
 
 use reload::Reload;
+use trips::Travel;
 
 /// How close to a joint counts as on it, in pixels of a window 900 high. The
 /// markers are drawn at the same scale.
@@ -156,6 +159,7 @@ pub fn start_in(
         forms: 0,
         sheet: Sheet::default(),
         keeping: None,
+        travel: Travel::default(),
         crashed: folder.as_deref().map_or(Vec::new(), recovery::leftovers),
         keeper: Keeper::start(folder),
         choices: is_asking.then(shelf::creatures),
@@ -426,6 +430,8 @@ pub struct App {
     sheet: Sheet,
     /// The joint whose limb is about to become a piece.
     keeping: Option<String>,
+    /// Records what the hand does, while someone wants that.
+    travel: Travel,
     /// What crashes left behind, until the artist has decided about it.
     crashed: Vec<Leftover>,
     /// Has a copy of unsaved work, in case of the next one.
@@ -559,7 +565,7 @@ impl App {
     }
 
     fn say(&mut self, message: impl Into<String>) {
-        let until = Instant::now() + Duration::from_secs(MESSAGE_SECONDS);
+        let until = self.now() + Duration::from_secs(MESSAGE_SECONDS);
         self.message = Some((message.into(), until));
         self.redraw();
     }
@@ -581,6 +587,7 @@ impl App {
         }
         self.is_unchecked = false;
         let draft = self.studio.unsaved();
+        self.hear_edit(draft.as_ref());
         self.is_unsaved = draft.is_some();
         let path = self.path.as_ref();
         self.keeper.keep(draft.zip(path).map(|(draft, path)| Work {
@@ -592,6 +599,7 @@ impl App {
 
     /// Goes on to this moment. Call it before drawing.
     pub fn go_on_to(&mut self, now: Instant) {
+        let now = self.hear_image(now);
         self.follow_trail();
         if self
             .message
@@ -601,7 +609,7 @@ impl App {
             self.message = None;
         }
         if let Some(start) = self.playing {
-            let seconds = start.elapsed().as_secs_f32();
+            let seconds = now.saturating_duration_since(start).as_secs_f32();
             let phase = seconds / PLAY_SECONDS * TAU;
             self.studio.play(0.5 - 0.5 * phase.cos(), seconds);
             self.changed = true;
@@ -657,6 +665,7 @@ impl App {
     /// Does what the artist asked for with the panels. `is_pressing` is whether a button of the
     /// mouse is still down.
     pub fn answer(&mut self, actions: Vec<Action>, answer: Option<Answer>, is_pressing: bool) {
+        self.hear_answer(&actions, is_pressing);
         if let Some(answer) = answer {
             self.recover(answer);
         }
@@ -679,6 +688,7 @@ impl App {
 
     /// What to draw, and whether nothing moves.
     pub fn frame(&mut self) -> (Frame, bool) {
+        self.hear_thought();
         let selected = self.selected();
         let is_still = self.drag.is_none()
             && self.playing.is_none()
@@ -759,6 +769,9 @@ impl App {
     }
 
     pub fn set_sheet(&mut self, sheet: Sheet) {
+        if sheet != self.sheet {
+            self.hear(|| Step::Sheet(sheet));
+        }
         self.sheet = sheet;
     }
 
@@ -784,6 +797,12 @@ impl App {
     /// Whether a panel covers the creature where the cursor is, and whether a field in the
     /// panels has the keyboard. Say so before anything else that may have changed it.
     pub fn set_panels(&mut self, is_covered: bool, is_typing: bool) {
+        if (self.is_covered, self.is_typing) != (is_covered, is_typing) {
+            self.hear(|| Step::Panels {
+                is_covered,
+                is_typing,
+            });
+        }
         (self.is_covered, self.is_typing) = (is_covered, is_typing);
     }
 
@@ -1345,6 +1364,8 @@ impl App {
                 .is_shaping()
                 .then(|| self.studio.shaped_slider()),
             naming: self.naming.as_deref(),
+            records: self.travel.marks(),
+            asks_why: self.travel.why(),
             form: self.forms,
             notices: &self.notices,
             message: match &self.message {
@@ -1642,7 +1663,8 @@ impl App {
                 }
                 // To see what that does.
                 self.studio.slap();
-                self.wobbled.get_or_insert_with(Instant::now);
+                let now = self.now();
+                self.wobbled.get_or_insert(now);
                 self.tuning = Some(Tuning::Joint);
             }
             Action::LimbFollows(follows) => self.limb_follows = follows,
@@ -1894,6 +1916,10 @@ impl App {
                 }
             }
             Action::KeepName => self.naming = None,
+            Action::Record(true) => self.record(),
+            Action::Record(false) => self.stop_recording(),
+            Action::Mark => self.mark(),
+            Action::SayWhy(text) => self.say_why(&text),
         }
         self.changed = true;
     }
@@ -1979,6 +2005,7 @@ impl App {
             Some(Tuning::Stroke) => self.studio.stroke_release(),
             Some(Tuning::Expression) => self.studio.face_release(),
             Some(Tuning::Floor) => self.studio.release_floor(),
+            Some(Tuning::Bones) if self.travel.is_replay => {}
             Some(Tuning::Bones) => prefs::set_bone_strength(self.bone_strength),
             Some(Tuning::Dial) => match self.tunes() {
                 Tunes::Row => self.studio.finish_row_dial(),
@@ -2042,10 +2069,13 @@ impl App {
     /// Does what was waiting, whether the creature is saved or not.
     fn go_on(&mut self) {
         match self.next.take() {
+            // The creature comes in the next step.
+            Some(next) if self.waits_for_trip(&next) => {}
             Some(Next::New(clay)) => self.show(Creature::start(clay)),
             Some(Next::Demo) => self.show(Ok(Creature::demo())),
             Some(Next::Open(path)) => self.show(Creature::open(&path, &[])),
             Some(Next::Quit) => {
+                self.end_trip();
                 self.keeper.finish();
                 self.is_done = true;
             }
@@ -2119,6 +2149,7 @@ impl App {
         self.message = None;
         self.changed = true;
         self.redraw();
+        self.hear_shown();
     }
 
     fn dialog(&self) -> rfd::AsyncFileDialog {
@@ -3073,7 +3104,7 @@ impl App {
 
     /// Makes a corner a point, or smooth again, if this is the second click on it.
     fn double_click(&mut self) -> bool {
-        let now = Instant::now();
+        let now = self.now();
         let before = self.clicked.take();
         let Some((at, reach)) = self.touch() else {
             return false;
@@ -4089,6 +4120,7 @@ impl App {
     }
 
     pub fn moved(&mut self, to: Point) {
+        self.hear_move(to);
         let mut from = std::mem::replace(&mut self.cursor, to);
         if self.aim.is_some() {
             return self.pull_light();
@@ -4225,6 +4257,7 @@ impl App {
     }
 
     pub fn button(&mut self, button: MouseButton, is_down: bool) {
+        self.hear(|| Step::Button(button, is_down));
         self.rested = None;
         self.follow_trail();
         if let Some(aim) = &self.aim {
@@ -4495,7 +4528,7 @@ impl App {
         } else if self.studio.can_play() {
             self.message = None;
             self.studio.finish_expression();
-            self.playing = Some(Instant::now());
+            self.playing = Some(self.now());
         } else {
             self.say("Move a limb with Pose first, then watch it go.");
         }
@@ -4555,7 +4588,7 @@ impl App {
     /// Whether the key that shortcuts go with is down. On a Mac, Ctrl with the wheel zooms the
     /// whole screen.
     fn has_command(&self) -> bool {
-        if cfg!(target_os = "macos") {
+        if self.travel.has_cmd {
             self.modifiers.super_key()
         } else {
             self.modifiers.control_key()
@@ -4753,21 +4786,21 @@ impl App {
     fn look_back(&mut self) {
         self.gliding = None;
         if let Some(to) = self.looks.back(&self.camera) {
-            self.gliding = Some((Glide::new(self.camera, to, None), Instant::now()));
+            self.gliding = Some((Glide::new(self.camera, to, None), self.now()));
         }
     }
 
     fn glide_to(&mut self, to: OrbitCamera, around: Option<Vec3>) {
         if to != self.camera {
             self.looks.mark(self.camera);
-            self.gliding = Some((Glide::new(self.camera, to, around), Instant::now()));
+            self.gliding = Some((Glide::new(self.camera, to, around), self.now()));
         }
     }
 
     /// Follows the view to where it is going by itself.
     fn glide(&mut self, now: Instant) {
         if let Some((glide, since)) = &self.gliding {
-            let time = (now - *since).as_secs_f32() / GLIDE_SECONDS;
+            let time = now.saturating_duration_since(*since).as_secs_f32() / GLIDE_SECONDS;
             self.camera = glide.at(time);
             if time >= 1.0 {
                 self.gliding = None;
@@ -4777,7 +4810,9 @@ impl App {
 
     fn show_ground(&mut self, shows: bool) {
         self.shows_ground = shows;
-        prefs::show_ground(shows);
+        if !self.travel.is_replay {
+            prefs::show_ground(shows);
+        }
     }
 
     fn light(&self) -> Light {
@@ -4885,9 +4920,14 @@ impl App {
     }
 
     pub fn key(&mut self, key: Key) {
+        self.hear(|| Step::Key(key.clone()));
         self.follow_trail();
         if self.is_typing {
             return self.key_while_typing(&key);
+        }
+        // Whatever is going on may be what sucks.
+        if commands::marks(&key, self.modifiers) {
+            return self.mark();
         }
         if let Some(aim) = &self.aim {
             if key == Key::Escape {
@@ -4985,6 +5025,7 @@ impl App {
 
     /// A key that is no longer down.
     pub fn key_up(&mut self, key: &Key) {
+        self.hear(|| Step::KeyUp(key.clone()));
         if is_for_light(key) {
             self.let_light_go();
         }
@@ -4992,6 +5033,7 @@ impl App {
 
     /// The window no longer hears of keys that are let go.
     pub fn look_away(&mut self) {
+        self.hear(|| Step::LookAway);
         self.let_light_go();
     }
 
@@ -5026,11 +5068,15 @@ impl App {
     /// What the pen does as of now, or `None` for a mouse and for a pen in the air. Say so
     /// before the press or the move that came with it.
     pub fn set_pen(&mut self, pen: Option<Pen>) {
+        if pen != self.pen {
+            self.hear(|| Step::Pen(pen));
+        }
         self.pen = pen;
     }
 
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
         if modifiers != self.modifiers {
+            self.hear(|| Step::Held(modifiers));
             self.modifiers = modifiers;
             // The pointer tells what a drag would do now.
             self.redraw();
@@ -5042,6 +5088,7 @@ impl App {
 
     /// The wheel, sideways and up.
     pub fn wheel(&mut self, [x, y]: [f32; 2]) {
+        self.hear(|| Step::Wheel([x, y]));
         self.follow_trail();
         if self.is_over_panel() {
             return;
@@ -5061,6 +5108,7 @@ impl App {
 
     /// Two fingers that move apart.
     pub fn pinch(&mut self, amount: f32) {
+        self.hear(|| Step::Pinch(amount));
         self.follow_trail();
         if !self.is_over_panel() {
             self.zoom(amount);
@@ -5069,6 +5117,10 @@ impl App {
 
     /// A file that was dropped on the window.
     pub fn drop_file(&mut self, path: PathBuf) {
+        self.hear(|| {
+            let name = path.file_name().unwrap_or_default();
+            Step::Dropped(name.to_string_lossy().into_owned())
+        });
         if self.drag.is_none() {
             self.put_away(Next::Open(path));
         }
@@ -5076,11 +5128,13 @@ impl App {
 
     /// Closes the window, or asks about unsaved work first.
     pub fn quit(&mut self) {
+        self.hear(|| Step::Closing);
         self.put_away(Next::Quit);
     }
 
     /// Goes on with what came back from outside the window.
     pub fn pick_up(&mut self, picked: Picked) {
+        self.hear_picked(&picked);
         match picked {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
@@ -5090,7 +5144,7 @@ impl App {
             Picked::Exported(told) => self.say(told),
             Picked::Touched => self.check_file(),
             #[cfg(target_os = "macos")]
-            Picked::Quit => self.quit(),
+            Picked::Quit => self.put_away(Next::Quit),
         }
     }
 }

@@ -96,7 +96,7 @@ const SWELLING: f32 = 0.1;
 const HOPS: usize = 2;
 
 /// What a stroke of sculpting does.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Brush {
     /// Lays down a flat strip, and fills what is lower first.
     #[default]
