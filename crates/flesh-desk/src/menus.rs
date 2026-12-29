@@ -51,12 +51,17 @@ impl Shell {
         }
     }
 
-    fn rows(&self, menu: Option<Menu>) -> Vec<Command> {
-        let desk = self.app.desk();
+    pub fn rows(&self, menu: Option<Menu>) -> Vec<Command> {
         let menus = Menu::ALL.into_iter();
         let shown = menus.filter(|one| menu.is_none_or(|menu| menu == *one));
-        let rows = shown.flat_map(|one| one.parts(&desk)).flatten();
-        rows.map(|command| self.marked(command)).collect()
+        shown.flat_map(|one| self.parts(one)).flatten().collect()
+    }
+
+    /// What is in a menu, between its lines.
+    fn parts(&self, menu: Menu) -> Vec<Vec<Command>> {
+        let parts = menu.parts(&self.app.desk()).into_iter();
+        let marked = |part: Vec<_>| part.into_iter().map(|one| self.marked(one)).collect();
+        parts.map(marked).collect()
     }
 
     /// Says what only the window knows: whether the panel on the right is open.
@@ -192,12 +197,11 @@ impl Shell {
     }
 
     fn list(&self, open: &Open, rooms: &Rooms, cx: &mut Context<Self>) -> AnyElement {
-        let desk = self.app.desk();
         let mut rows = Vec::new();
         let menus = Menu::ALL.into_iter();
         for menu in menus.filter(|menu| open.menu.is_none_or(|own| own == *menu)) {
             let mut title = open.menu.is_none().then(|| menu.label());
-            for (i, part) in menu.parts(&desk).into_iter().enumerate() {
+            for (i, part) in self.parts(menu).into_iter().enumerate() {
                 let mut has_line = i > 0;
                 for command in part {
                     let at = rows.len();
