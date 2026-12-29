@@ -333,7 +333,7 @@ impl Studio {
 
     /// The part of the gizmo that is being dragged, as it is called now.
     pub fn grip_in_hand(&self) -> Option<Grip> {
-        self.select_grab.as_ref()?.grip
+        self.in_hand.get::<SelectGrab>()?.grip
     }
 
     fn picked_pattern(&self) -> Option<(&Plate, &PosedPlate, Pattern)> {
@@ -404,7 +404,10 @@ impl Studio {
             let hit = self.seen().raycast(eye, (p - eye).normalize());
             hit.is_none_or(|hit| eye.distance(hit) + FEEL * posed.thickness > eye.distance(p))
         };
-        let in_hand = self.select_grab.as_ref().map(|grab| (&grab.work, grab));
+        let in_hand = self
+            .in_hand
+            .get::<SelectGrab>()
+            .map(|grab| (&grab.work, grab));
         if let Some((work, grab)) = in_hand
             && !matches!(work, Work::Corner { .. } | Work::Hole { .. })
             && grab.has_moved
@@ -417,7 +420,7 @@ impl Studio {
             let [_, next] = beside(plate, i);
             let next = ends[next];
             // With no room it would only be in the way.
-            if self.select_grab.is_none()
+            if !self.in_hand.has::<SelectGrab>()
                 && length(minus(next, ends[i])) > 3.0 * reach
                 && is_seen(*p)
             {
@@ -602,7 +605,7 @@ impl Studio {
                 from: on_plane(posed, camera, at),
             },
         };
-        self.select_grab = Some(SelectGrab {
+        self.take_hold(SelectGrab {
             name: plate.name.clone(),
             work,
             skin: self.flesh.bare(),
@@ -624,7 +627,7 @@ impl Studio {
 
     /// Moves what [`select_press`](Self::select_press) took hold of.
     pub fn select_drag(&mut self, camera: &OrbitCamera, at: [f32; 2]) {
-        let Some(mut grab) = self.select_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<SelectGrab>() else {
             return;
         };
         grab.has_moved |= length(minus(at, grab.from)) > SHAKE;
@@ -633,7 +636,7 @@ impl Studio {
         {
             self.set_plate(&plate);
         }
-        self.select_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// What the plate in hand becomes with the pointer at a point of the image. `None` if
@@ -749,13 +752,13 @@ impl Studio {
 
     /// Where letting go cuts the plate in hand in two.
     pub fn cut_in_hand(&self) -> Option<[Vec3; 2]> {
-        let (_, ends) = self.select_grab.as_ref()?.halves.as_ref()?;
+        let (_, ends) = self.in_hand.get::<SelectGrab>()?.halves.as_ref()?;
         Some(*ends)
     }
 
     /// Lets go. The whole drag is one step to undo.
     pub fn select_release(&mut self) {
-        if let Some(mut grab) = self.select_grab.take() {
+        if let Some(mut grab) = self.in_hand.take::<SelectGrab>() {
             if let Some((halves, _)) = grab.halves.take() {
                 self.split_plate(grab.before, halves);
                 return;

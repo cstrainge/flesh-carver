@@ -6,7 +6,7 @@ use std::{cell::Cell, rc::Rc};
 use flesh_viewport::{
     Tool,
     ball::{self, BallPart},
-    colors::{BONE, DIM, EDGE, OXBLOOD, PANEL},
+    colors::{ALARM, BONE, DIM, EDGE, OXBLOOD, PANEL},
     desk::{Action, Desk, Spin},
     settings::Setting,
 };
@@ -53,6 +53,18 @@ pub fn brush_width(desk: &Desk<'_>) -> f32 {
     }
 }
 
+/// What the sign for the edit layer in hand says.
+fn sign_text(desk: &Desk<'_>) -> Option<String> {
+    let layer = desk.layer.as_ref()?;
+    let why = desk.why_not_on_layer.clone();
+    Some(why.unwrap_or_else(|| format!("Working on {}", layer.label)))
+}
+
+/// About how wide it is. It covers no more of the creature than it has to.
+pub fn sign_width(desk: &Desk<'_>) -> f32 {
+    sign_text(desk).map_or(0.0, |text| 26.0 + 8.0 * text.chars().count() as f32)
+}
+
 fn from_corner(at: Point<Pixels>, area: Bounds<Pixels>) -> [f32; 2] {
     let at = at - area.origin;
     [at.x, at.y].map(f32::from)
@@ -91,7 +103,11 @@ impl Shell {
                 .child(self.outline(&desk, cx))
                 .into_any_element()
         });
-        [brush, ball, outline].into_iter().flatten().collect()
+        let sign = rooms.sign().and_then(|room| {
+            let inside = self.sign(&desk, cx)?;
+            Some(place(room).child(inside).into_any_element())
+        });
+        [brush, sign, ball, outline].into_iter().flatten().collect()
     }
 
     /// The size and the strength of what is in hand, and whether it works on both sides.
@@ -142,6 +158,25 @@ impl Shell {
             .children(slides)
             .children(mirror);
         Some(bar.into_any_element())
+    }
+
+    /// Which edit layer everything goes on, or why nothing can.
+    fn sign(&self, desk: &Desk<'_>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = sign_text(desk)?;
+        let is_stuck = desk.why_not_on_layer.is_some();
+        let color = if is_stuck { ALARM } else { BONE };
+        let sign = look::button("edit layer in hand", false)
+            .max_w_full()
+            .justify_start()
+            .text_color(tint(color))
+            .child(div().min_w_0().truncate().child(text))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_side();
+                this.point_at("Edit layers: ");
+                cx.notify();
+            }));
+        let more = "The edit layer that everything you do goes on. Click for all of them";
+        Some(with_tip(sign, more).into_any_element())
     }
 
     fn ball(&self, desk: &Desk<'_>, cx: &mut Context<Self>) -> AnyElement {

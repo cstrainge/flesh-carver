@@ -146,7 +146,7 @@ impl Studio {
             self.hold_face(vec![(grab.head, grab.pull)]);
             return true;
         }
-        self.jaw_grab = Some(grab);
+        self.take_hold(grab);
         true
     }
 
@@ -169,7 +169,7 @@ impl Studio {
     /// Opens or shuts the jaw in hand, to follow the pointer.
     pub fn jaw_drag(&mut self, origin: Vec3, ray: Vec3) {
         self.face_drag(origin, ray);
-        let Some(grab) = &self.jaw_grab else {
+        let Some(grab) = self.in_hand.get::<JawGrab>() else {
             return;
         };
         let Some(by) = grab.pull.by(origin, ray) else {
@@ -187,7 +187,7 @@ impl Studio {
 
     /// Lets go of a jaw or its dials, as one step to undo.
     pub fn jaw_release(&mut self) {
-        self.jaw_grab = None;
+        self.in_hand.take::<JawGrab>();
         self.face_release();
         self.drop_joint();
     }

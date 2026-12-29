@@ -9,9 +9,6 @@ use crate::{Dial, OrbitCamera, settings::FLOPPY};
 /// The share of a joint's turn that a new plate over it takes: as a kneecap does.
 const RIDE: f32 = 0.5;
 
-/// The share of a joint's turn that a new plate over it takes: as a kneecap does.
-const RIDE: f32 = 0.5;
-
 /// How far a plate goes for a drag as long as the window is high, in thicknesses.
 pub(super) const PUSH: f32 = 14.0;
 /// How far under the skin a plate can still be grabbed, in thicknesses.
@@ -69,7 +66,7 @@ impl Studio {
             Work::Push { name, .. } => Some(name.clone()),
             _ => None,
         };
-        self.plate_grab = Some(PlateGrab {
+        self.take_hold(PlateGrab {
             before: self.body(),
             work,
         });
@@ -90,7 +87,7 @@ impl Studio {
     /// The edge that the plate being drawn would get if it was let go now. Empty if it
     /// would be a rib.
     pub fn plate_edge(&self) -> &[Vec3] {
-        match self.plate_grab.as_ref().map(|grab| &grab.work) {
+        match self.in_hand.get::<PlateGrab>().map(|grab| &grab.work) {
             Some(Work::Draw { stroke, .. }) if !self.draws_ribs => {
                 Plate::edge(&self.flesh, stroke).unwrap_or_default()
             }
@@ -100,14 +97,14 @@ impl Studio {
 
     /// Whether a new plate is being drawn. Its line needs every point of the way.
     pub fn is_drawing_plate(&self) -> bool {
-        let grab = self.plate_grab.as_ref();
+        let grab = self.in_hand.get::<PlateGrab>();
         grab.is_some_and(|grab| matches!(grab.work, Work::Draw { .. }))
     }
 
     /// Goes on drawing, or pushes the plate in hand: up is out of the body and down is
     /// under the skin.
     pub fn plate_drag(&mut self, camera: &OrbitCamera, at: [f32; 2]) {
-        let Some(mut grab) = self.plate_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<PlateGrab>() else {
             return;
         };
         match &mut grab.work {
@@ -134,12 +131,12 @@ impl Studio {
             }
             Work::Tune => {}
         }
-        self.plate_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Lets go of a plate, or makes one of what was drawn. A line makes a rib.
     pub fn plate_release(&mut self) {
-        let Some(grab) = self.plate_grab.take() else {
+        let Some(grab) = self.in_hand.take::<PlateGrab>() else {
             return;
         };
         if let Work::Draw { stroke, .. } = &grab.work {
@@ -377,8 +374,8 @@ impl Studio {
         let Some(mut plate) = self.picked_plate().cloned() else {
             return;
         };
-        if self.plate_grab.is_none() {
-            self.plate_grab = Some(PlateGrab {
+        if !self.in_hand.has::<PlateGrab>() {
+            self.take_hold(PlateGrab {
                 before: self.body(),
                 work: Work::Tune,
             });

@@ -1982,6 +1982,7 @@ dependencies = [
  "async-channel",
  "block2 0.6.2",
  "flesh-creature",
+ "flesh-kernel",
  "flesh-viewport",
  "gpui",
  "gpui-component",

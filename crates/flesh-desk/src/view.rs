@@ -6,7 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flesh_viewport::{Frame, Gpu, Light, OrbitCamera, Pace, Renderer, Studio, clawed_arm};
+use flesh_viewport::{
+    Frame, Gpu, Light, OrbitCamera, Pace, Renderer, Small, Studio, clawed_arm, trip::Shutter,
+};
 use gpui::{Bounds, NativeView, Pixels, RenderImage, Window};
 
 #[cfg(target_os = "macos")]
@@ -106,6 +108,18 @@ impl Engine {
         self.start_over();
         self.creature
             .draw_at(&self.gpu, target, frame, &mut self.pace, share);
+    }
+
+    /// Takes a small picture of the creature for a mark in a recording.
+    fn take(&mut self, frame: Frame, shutter: Shutter) {
+        let share = (Shutter::WIDTH as f32 / frame.size[0].max(1) as f32).min(1.0);
+        let frame = part(frame, share);
+        let small = Small::new(&self.gpu, frame.size, self.format);
+        self.draw(&small.view(), &frame, share);
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        small.copy(&mut encoder);
+        self.gpu.queue.submit([encoder.finish()]);
+        small.develop(&self.gpu, shutter);
     }
 
     /// Goes on with the sharp image for a moment, and returns it once it is done. It can be
@@ -211,6 +225,11 @@ impl View {
             Self::Live(live) => &mut live.engine,
             Self::Copied(copied) => &mut copied.engine,
         }
+    }
+
+    /// See [`Engine::take`].
+    pub fn take(&mut self, frame: Frame, shutter: Shutter) {
+        self.engine_mut().take(frame, shutter);
     }
 
     /// See [`Engine::draw_outline`].

@@ -221,6 +221,25 @@ pub fn marks(key: &Key, held: Modifiers) -> bool {
     plain(MARK).are(key, held)
 }
 
+/// What a drag does while a key is down. For pens, which have no wheel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// Slides the view. Together with [`Zoom`](Self::Zoom) it turns.
+    Slide,
+    Zoom,
+    /// Sizes the brush sideways, and makes it stronger or weaker up and down.
+    Tune,
+}
+
+/// The keys for those.
+const HOLDS: [(&str, Hold); 3] = [("v", Hold::Slide), ("z", Hold::Zoom), ("c", Hold::Tune)];
+
+/// What this key does for as long as it is down.
+pub fn hold(key: &Key, held: Modifiers) -> Option<Hold> {
+    let own = HOLDS.iter().find(|(own, _)| plain(*own).are(key, held));
+    own.map(|(_, hold)| *hold)
+}
+
 /// What opens the search, and closes it again.
 pub fn search_keys() -> [Keys; 2] {
     [with_both("p"), with_command("k")]
@@ -400,6 +419,7 @@ fn pick(tool: Tool, is_in_hand: bool) -> Command {
         Tool::Hair => "fur mane beard whisker lash tendril strand lock comb brush",
         Tool::Cut => "remove delete chop erase",
         Tool::Fuse => "melt merge blend weld join",
+        Tool::Duplicate => "copy clone repeat same again other limb leg finger",
     };
     let card = tool.card();
     let label = format!("Tool: {}", card.label);
@@ -965,6 +985,8 @@ mod tests {
             .collect();
         let search = search_keys();
         keys.extend(search.iter().map(|keys| (keys, "the search")));
+        let held = HOLDS.map(|(key, _)| plain(key));
+        keys.extend(held.iter().map(|keys| (keys, "a key to hold")));
         for (i, (own, label)) in keys.iter().enumerate() {
             for (other, other_label) in &keys[..i] {
                 let own = own.label();

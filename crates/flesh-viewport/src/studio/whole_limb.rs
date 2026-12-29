@@ -13,6 +13,7 @@ use super::{
     Studio,
     limbs::{Lay, LimbGrab, seat},
     select::{ARROW, FLATTEST, Gizmo, Grip, dot, height_at, length, minus, plus, pull_around},
+    solid_gizmo::SolidGrab,
 };
 use crate::{Dial, OrbitCamera, Tool};
 
@@ -238,7 +239,7 @@ impl Studio {
             .unwrap_or(corners[0]);
         Some(Gizmo {
             middle,
-            arrows: arrows.into(),
+            arrows,
             ring: Some(RING),
             knob: plus(middle, knob),
             aim: Some(aim),
@@ -347,14 +348,14 @@ impl Studio {
             _ => LimbWork::Size { middle },
         };
         self.limb_grip = Some(grip);
-        self.limb_grab = Some(grab);
+        self.take_hold(grab);
         true
     }
 
     /// The part of a limb's gizmo that is in hand.
     pub fn limb_grip_in_hand(&self) -> Option<Grip> {
         self.limb_grip
-            .filter(|_| self.limb_grab.is_some() || self.solid_grab.is_some())
+            .filter(|_| self.in_hand.has::<LimbGrab>() || self.in_hand.has::<SolidGrab>())
     }
 
     /// Does what a limb's gizmo is held for.
@@ -517,15 +518,15 @@ impl Studio {
     pub fn set_whole_limb_dial(&mut self, first: JointId, index: usize, value: f32) -> bool {
         let value = value / 100.0;
         if index == 0 {
-            if self.limb_grab.is_none() {
+            if !self.in_hand.has::<LimbGrab>() {
                 self.limb_length = self.measure(first).length;
                 let Some(mut grab) = self.hold_limb(first, [0.0; 2]) else {
                     return false;
                 };
                 grab.work = LimbWork::Tune;
-                self.limb_grab = Some(grab);
+                self.take_hold(grab);
             }
-            let Some(mut grab) = self.limb_grab.take() else {
+            let Some(mut grab) = self.in_hand.take::<LimbGrab>() else {
                 return false;
             };
             let lay = Lay {
@@ -537,7 +538,7 @@ impl Studio {
                 shift: Vec3::ZERO,
             };
             self.lay_limb(&mut grab, lay);
-            self.limb_grab = Some(grab);
+            self.take_hold(grab);
             return true;
         }
         let joints: Vec<_> = self.limb_line(first).iter().map(|(i, _)| *i).collect();
@@ -659,7 +660,7 @@ mod tests {
             tune(&mut studio, ray, 1, 1.25);
             keep(&mut studio, &format!("hand-{ray}"));
             // From above, where the palm is below.
-            let mut above = camera.clone();
+            let mut above = camera;
             above.pitch = 1.5;
             pull(&mut studio, &above, ray, Grip::Aim, [0.0, -0.08]);
             pull(&mut studio, &camera, ray, Grip::Turn, [0.085, 0.085 * up]);
@@ -672,7 +673,7 @@ mod tests {
         let fingers = 0.5 * (tip(&studio, rays[1]) + tip(&studio, rays[2]));
         let palm = at(&studio, "limb_left.2").lerp(fingers, 0.55) + Vec3::Z * 0.055;
         let open = [rays[0], rays[3]].map(|ray| tip(&studio, ray).distance(palm));
-        let mut side = camera.clone();
+        let mut side = camera;
         side.yaw = 0.5;
         for ray in [rays[0], rays[3]] {
             let handle = studio.handle_named(&format!("{ray}.3")).unwrap();

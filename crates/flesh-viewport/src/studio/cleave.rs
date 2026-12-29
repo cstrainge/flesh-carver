@@ -251,17 +251,22 @@ fn shared_out(scar: &Scar, old: &Field, cleft: &Cleft) -> Vec<Scar> {
     if !sides.contains(&true) {
         return vec![scar.clone()];
     }
-    let mut points = scar.points().iter().cloned();
+    let mut end = 0;
     let runs = sides.chunk_by(|a, b| a == b).map(|run| {
-        let mut points: Vec<_> = points.by_ref().take(run.len()).collect();
-        if run[0] {
-            for anchor in points.iter_mut().flatten() {
-                if let Some(copy) = cleft.copy_of(&anchor.bone) {
-                    anchor.bone = copy.into();
+        let start = end;
+        end += run.len();
+        let points = scar.points().iter().enumerate().map(|(i, anchors)| {
+            let mut anchors = (start..end).contains(&i).then(|| anchors.clone())?;
+            if run[0] {
+                for anchor in &mut anchors {
+                    if let Some(copy) = cleft.copy_of(&anchor.bone) {
+                        anchor.bone = copy.into();
+                    }
                 }
             }
-        }
-        scar.with_points(points)
+            Some(anchors)
+        });
+        scar.with_each_point(points)
     });
     runs.filter(Scar::is_visible).collect()
 }

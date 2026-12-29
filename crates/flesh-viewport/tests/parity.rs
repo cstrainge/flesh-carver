@@ -68,8 +68,10 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
         [true, false].map(|is_mapped| probe(gpu, field, scars, points, is_mapped));
     let has_clay = field.coat().is_some() || field.shells().iter().any(Option::is_some);
     for ((point, a), b) in points.iter().zip(&mapped).zip(&plain) {
-        // Out where clay does not get to, the map leaves it out, and dents too.
-        let is_clear = has_clay && a.min(*b) > 0.002;
+        // Out where clay does not get to, the map leaves it out. Over a hollow the bare skin is
+        // a little nearer, which makes a ray slower and nothing else.
+        let is_near_enough = *a > 0.002 && b - a < 0.003;
+        let is_clear = has_clay && *b > 0.002 && (a > b || is_near_enough);
         assert!(
             is_clear || (a - b).abs() < 1e-5,
             "at {point:?}: {a} with a map, {b} without"

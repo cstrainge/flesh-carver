@@ -50,11 +50,11 @@ impl Armature {
 
     /// The last joint of a limb.
     pub fn end_of_limb(&self, limb: &str) -> Option<JointId> {
-        let joints = (0..=self.count_limbs()).map(JointId);
+        let mut joints = (0..=self.count_limbs()).map(JointId);
         let is_on_it = |joint: &JointId| {
             !self.is_belly(*joint) && self.name(*joint).split('.').next() == Some(limb)
         };
-        joints.filter(is_on_it).last()
+        joints.rfind(is_on_it)
     }
 
     /// The limbs at both ends of a tie that a joint is on the way to, if it moves only the

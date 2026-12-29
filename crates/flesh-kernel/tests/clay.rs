@@ -737,3 +737,134 @@ fn fill_brings_a_groove_up_to_what_is_around_it() {
     let left = groove(&clay);
     assert!(left < 0.35 * deep, "{left} {deep}");
 }
+
+#[test]
+fn pinch_makes_a_ridge_narrower_and_spread_makes_it_wider() {
+    let bare = Clay::new(fingers());
+    let mut clay = bare.clone();
+    clay.add(&[along_top(&bare, Brush::Crease, 0.06, -1.0)]);
+    // How far it is around the ridge where it is half as high, and how high it is.
+    let ridge = |clay: &Clay| {
+        let mut body = fingers();
+        body.set_clay(Some(Arc::new(clay.clone())));
+        let height = |i: i32| {
+            let ray = Vec3::new(0.0, 0.5, 0.001 * i as f32);
+            let [body, bare] = [&body, &fingers()].map(|body| body.raycast(ray, -Vec3::Y));
+            body.unwrap().y - bare.unwrap().y
+        };
+        let heights: Vec<f32> = (-40..=40).map(height).collect();
+        let top = heights[40];
+        let wide = heights.iter().filter(|h| **h > 0.5 * top).count();
+        (wide, top)
+    };
+    let (wide, top) = ridge(&clay);
+    assert!(wide > 6 && top > 0.004, "{wide} {top}");
+    for (strength, is_narrower) in [(1.0, true), (-1.0, false)] {
+        let mut clay = clay.clone();
+        clay.add(&[along_top(&bare, Brush::Pinch, 0.06, strength)]);
+        let (now, high) = ridge(&clay);
+        assert_eq!(now < wide, is_narrower, "{strength}: {wide} {now}");
+        assert_ne!(now, wide);
+        // It moves what is there, and neither adds nor takes much.
+        assert!(
+            (0.6..1.3).contains(&(high / top)),
+            "{strength}: {top} {high}"
+        );
+        println!("{strength}: {wide} mm to {now}, {top} to {high}");
+    }
+}
+
+#[test]
+fn a_pen_that_presses_harder_leaves_more() {
+    let limb = TaperedCapsule::new(
+        -Vec3::X * 0.2,
+        Vec3::X * 0.2,
+        0.06,
+        0.06,
+        Vec3::Z,
+        [CrossSection::ROUND; 2],
+    );
+    let body = Field::new(vec![Part {
+        name: "limb".into(),
+        rest: limb.clone(),
+        posed: limb,
+        softness: 0.0,
+        detail: None,
+        is_muscle: false,
+        continues: false,
+        is_secondary: false,
+    }]);
+    // It hardly touches where it starts and presses fully where it ends.
+    let stroke = |clay: &Clay, brush, press: &dyn Fn(f32) -> f32| {
+        let mut stroke = Scar::sculpting(brush, 0.02, 0.8);
+        for i in 0..=40 {
+            let t = i as f32 / 40.0;
+            let from = Vec3::new(-0.1 + 0.2 * t, 0.0, 1.0);
+            let p = body.raycast(from, -Vec3::Z).expect("it is in the way");
+            stroke.extend_pressed(clay.bind(p), press(t));
+        }
+        stroke
+    };
+    let height = |clay: &Clay, x: f32| {
+        let mut body = body.clone();
+        body.set_clay(Some(Arc::new(clay.clone())));
+        let hit = body.raycast(Vec3::new(x, 0.0, 1.0), -Vec3::Z).unwrap();
+        (hit.z - 0.06).abs()
+    };
+    for brush in [Brush::Clay, Brush::Inflate, Brush::Crease] {
+        let sculpted = |press: &dyn Fn(f32) -> f32| {
+            let mut clay = Clay::new(body.clone());
+            let stroke = stroke(&clay, brush, press);
+            clay.begin();
+            clay.redo(std::slice::from_ref(&stroke));
+            clay.finish(std::slice::from_ref(&stroke));
+            [-0.08, -0.04, 0.0, 0.04, 0.08].map(|x| height(&clay, x))
+        };
+        let (full, harder) = (sculpted(&|_| 1.0), sculpted(&|t| t));
+        println!("{brush:?} {full:?} {harder:?}");
+        assert!(harder.is_sorted(), "{brush:?} {harder:?}");
+        assert!(harder[0] < 0.35 * full[0], "{brush:?} {harder:?} {full:?}");
+        assert!(harder[4] > 0.6 * full[4], "{brush:?} {harder:?} {full:?}");
+        assert!(sculpted(&|_| 0.0)[2] < 0.05 * full[2], "{brush:?}");
+    }
+
+    // One that tapers is narrower at its light end too, also after it was made wider.
+    let clay = Clay::new(body.clone());
+    let tapered = stroke(&clay, Brush::Inflate, &|t| t).with_taper(true);
+    let wider = clay.resized(&tapered, 0.03);
+    assert!(wider.tapers() && wider.press(0) < 0.05);
+    let count = wider.points().len();
+    assert!(wider.press(count - 1) > 0.9, "{}", wider.press(count - 1));
+    let sides = |scar: &Scar| {
+        let mut clay = Clay::new(body.clone());
+        clay.begin();
+        clay.redo(std::slice::from_ref(scar));
+        clay.finish(std::slice::from_ref(scar));
+        let mut sculpted = body.clone();
+        sculpted.set_clay(Some(Arc::new(clay)));
+        // How far to the side of the stroke it reaches.
+        [-0.06, 0.08].map(|x| {
+            let is_changed = |y: &f32| {
+                let ray = |body: &Field| body.raycast(Vec3::new(x, *y, 1.0), -Vec3::Z);
+                (ray(&sculpted).unwrap().z - ray(&body).unwrap().z).abs() > 1e-4
+            };
+            let steps = (0..50).map(|i| 0.001 * i as f32);
+            steps.filter(is_changed).fold(0.0, f32::max)
+        })
+    };
+    for scar in [&tapered, &wider] {
+        let [light, hard] = sides(scar);
+        println!("{light} {hard}");
+        assert!(light < 0.7 * hard && light > 0.0, "{light} {hard}");
+    }
+
+    // Whoever loses points keeps the others as they were pressed.
+    let clay = Clay::new(body.clone());
+    let stroke = stroke(&clay, Brush::Clay, &|t| t);
+    let points = stroke.points().iter().cloned().enumerate();
+    let half = stroke.with_each_point(points.map(|(i, p)| (i >= 20).then_some(p)));
+    assert_eq!((half.press(0), half.press(20)), (0.5, 1.0));
+    // One with fewer points along all of its way presses as hard on the way.
+    let few = stroke.with_points(stroke.points()[..21].to_vec());
+    assert!((few.press(10) - 0.5).abs() < 0.03 && few.press(20) == 1.0);
+}
