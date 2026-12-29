@@ -54,7 +54,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   They get one gizmo together: an arrow moves all of them one way, up, sideways or to the
   front. The ring turns, the dot swings and the square sizes each limb and plate on its own
   place, so fingers stay on the hand. Picked joints turn around their middle.
-  A click on bare flesh with `Shift` picks a whole limb.
+  A click on bare flesh with `Shift` picks a whole limb. *Hide the rest*, or `O`, shows only
+  what is picked, close up, so that nothing is in the way. *Show everything* or `O` brings it
+  all back.
   With two plates picked, *Join* makes them one.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
   overlapping armor, ribs, spines, teeth. Go back to make the row shorter. Its dials then
@@ -141,8 +143,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   any limb, or push it in: the ball of a thumb, a calf, a brow or a snout. *Reach* sets how
   much comes along. Where limbs run into each other, select one first and the pull goes to
   that one. Heads always work this way. Skin that faces you comes out with a pull up.
-- **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
-  on the way to leave a joint there and keep pulling.
+- **Grow** pulls out new limbs. Hold `Ctrl` (`Cmd` on a Mac) and drag out of the body, or
+  from the end of a limb to add to it. Press `Space` on the way to leave a joint there and
+  keep pulling. Without the key, a drag moves the joint it starts on.
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
   `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
   piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, sculpting
@@ -169,16 +172,22 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
   teeth hang over the lip, the tongue, and all the teeth at once. Pose moves the jaw and the eyelids
   too, and clay on the jaw comes along.
+- **Prefabs.** *Keep as prefab* in the search (`Ctrl+Shift+P`) keeps a whole creature in
+  `Documents/FleshCarver/Bodies`, to start others from. A folder called `bodies` next to the
+  program works the same way.
 - **Muscle** strings muscles between any two places. Hold Ctrl (Cmd on a Mac) and drag from one
   place to the other to make one. Without the key a drag never makes anything: it selects and
   changes what is there. Drag its flesh or its arrows to move all of it. Drag its dots to
   move the ends, and the one in its middle to slide the bulge along it. That never bends it:
   drag its diamond to steer it around things, and back to make it straight again. Drag the
-  square beside the bulge to make it thicker there. They all stay on the skin that
+  square beside the bulge to make it thicker there, and the bar past it to make all of
+  it wider and no thicker. They all stay on the skin that
   they are on, and never jump to what is behind it or next to it. Press Ctrl (Cmd on a Mac)
   during a drag to put them on whatever is under the pointer. With the key held, small dots
   show where a drag makes another bulge, and small diamonds where one makes another bend. A
   bulge that is dragged into the next melts into it. *Swell* makes the whole flesh of a limb thicker or thinner instead.
+  The dot on such a limb slides its fat part along the bone, and a drag on its flesh sets how
+  fat it is.
   *Fan*, *Sheet* and *Row* make several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
@@ -204,20 +213,21 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   to brush it on in patches: scales get smaller, flatter and rarer toward the edge of a
   patch until only skin is left. `Alt` takes them off again. *Missing* leaves single ones
   out anywhere.
-- **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
-  the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
-  it down and it goes under the skin, which closes over it. Drag it up
+- **Plate** puts something hard in the body. Hold `Ctrl` or `Cmd`, draw a shape and it
+  fills in with bone; the end joins the start by itself. Pick *Rib* to draw along a line instead. Then let
+  go of the key and drag it down, and it goes under the skin, which closes over it. Drag it up
   again and the skin stretches over it like a tent, or pick *Tears* and it breaks out. *Swollen skin* sets how much the skin
   inflates around it. The dots on its edge reshape it here too. A plate drawn on
   a joint rides it like a kneecap: it stays in front of the joint however far that bends.
   *Goes with the joint* sets which bone it follows more, *Sinks in the bend* lets it
   settle in or push out, and *Rides the joint* switches it off.
-- **String** makes a plate move when something else does. Drag from a joint to a plate, or
+- **String** makes a plate move when something else does. Hold `Ctrl` or `Cmd` and drag
+  from a joint to a plate, or
   from one plate to another that it should go along with. Slide the bead for how much;
   past the middle the plate does the opposite. To show it what you want, pose the
   creature and drag the plate to where it belongs, or turn it by its rim. It works out
   the way there and beyond. A plate can hang on as many strings as you like.
-  Drag from a heart at the top and across a row of ribs, and they all breathe, one after
+  With the key, drag from a heart at the top and across a row of ribs, and they all breathe, one after
   the other. A click on the heart holds the breath, to show a rib where it belongs when
   full; the rest copy it, mirrored on the other side. *Play* sets everything going.
   *Nerves* makes it twitch.
@@ -226,9 +236,26 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Scar** leaves an old scar where you drag. It knows which way the limb runs: a cut
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
+- **Anatomy**, at the top of the panel, says how deep you work. *Bones* takes the flesh off, so
+  that you can sculpt the hard bones inside like anything else, and Pose, Select and Stretch
+  go on working. Every bone is a plain pole until you do something to it. Select a joint for
+  *Bone thickness*, *Bone width* (wide and flat like a shoulder blade) and *Segments*, which
+  divides a bone evenly, like a spine. With *Stretch* you drag
+  one segment longer or shorter, and the ones around it give way. Turn on *All segments at
+  once* in Sculpt and what you do to one vertebra lands on every other, as big as each of
+  them is. Turn it off to rough up a single one. The flesh comes back with *All*. What you sculpt
+  on a bone lifts the thin flesh over it a little, and a bone that gets to the skin pushes it
+  out. Pull the skin tight (*Skin* in the Fat tool) and knuckles and ribs stand out clearly. That
+  shows a moment after you come back up. Changing the number of segments hides what was
+  sculpted on them until you set it back.
 - **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Inflate*
-  swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold, *Pinch* draws the skin together to sharpen folds and rims, *Trim* slices off what is past a line you draw across it (*Alt* takes the other side), *Smooth* irons out lumps and
-  creases, in the body too, and *Move* pulls a whole lump along. *Folds* wrinkles the skin
+  swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold,
+  *Pinch* draws the skin together to sharpen folds and rims, *Trim* slices off what is past a
+  line you draw across it (*Alt* takes the other side), and *Smooth* irons out lumps and
+  creases, in the body too. Four brushes take hold of a lump, and then you drag: *Move*
+  pulls it along. *Tug* does too, but the flesh keeps its volume, so it gets thin or bulges,
+  and it slides over the bones. *Twist* turns it like a knob. *Swell* blows all of it up, and
+  *Shrink* does the opposite. *Folds* wrinkles the skin
   and knows the body: the wrinkles run across the limb, crowd at the joints and part
   around a plate under the skin, like a kneecap. *Bone* brings out the skeleton where you
   rub: joints knob out of a hollow, shafts show as a ridge, and so does a plate under the
@@ -302,9 +329,11 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   Shift-click the others, or press *Do all others like it*. They get its claws, plates, muscles and
   sculpting, each at its own size, and keep their own length, thickness and pose. With the mirror
   on, the limbs across get it too. One undo takes all of it back. Then change each one as you like.
-  Do it again later and they get what is new on the first one. What you added to the others stays,
-  but their settings for muscles, creases and the like are set to those of the first again.
-  With an edit layer in hand, the sculpting goes on that layer and hides with it.
+  Do it again later and they get what is new on the first one, while your changes to each limb
+  stay. For that there are two edit layers: *Copied limbs* has what came across, and *Own touches*
+  above it has what you did to those limbs since. Hide either one to see what it does. Turn on
+  *Start over from the first* before a click to throw the own touches of that limb away.
+  With an edit layer of your own in hand, the sculpting goes on that one instead.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
   thighs press flat against each other, with a crease between them. With this tool in hand
   there is a mark wherever two parts touch. Click it and they run into one, click again and
@@ -405,9 +434,10 @@ Everything has a button. These are quicker:
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
+| `Page Down`, `Page Up` | Go one deeper into the body, or one out: hair, skin, flesh, bones, rig |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string, scar or lock of hair under the pointer, with any tool. A limb closes up around a joint that goes |
-| Ctrl or Cmd and drag, with Muscle | Make a new one. Without the key a drag only changes what is there |
+| Ctrl or Cmd and drag, with Muscle, Plate, Grow, String or Web | Make a new one. Without the key a drag only changes what is there |
 | Ctrl or Cmd during a drag of a muscle | Put it on whatever is under the pointer, also on another limb |
 | Ctrl or Cmd while stretching | Move only this one point, or the rest of the limb too if you turned that off |
 | `M` | Turn mirroring on or off |
@@ -416,6 +446,7 @@ Everything has a button. These are quicker:
 | `I` | Set a key at this frame |
 | `.` | Next key |
 | `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |
+| `O` | Show only the picked limbs, or everything again |
 | Click beside the creature | Let go of everything that is selected |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
 | Ctrl+S or Cmd+S | Save, or with Shift, save under another name |
@@ -605,7 +636,7 @@ color and the normals by itself. For the skin these are:
 
 | File | What it shows |
 | --- | --- |
-| `skin_color` | flesh, redder over muscle and in folds, and paler over buried bone, or what the Skin tool put on it, with its scars |
+| `skin_color` | the same skin as in the window, a little redder in folds, with its scars. To tint it over muscle or bone, use `skin_muscle` and `skin_bone` |
 | `skin_normal` | everything finer than the quads, scars included; green points up (OpenGL) |
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it. Shade is only in here and not in the color |
 | `skin_height` | how far scales and the like stand out, to push the surface out with |
@@ -722,6 +753,9 @@ the same skeleton, for flesh that an engine draws in its own way, like mist or s
 
 `export = NAME` on a limb, plate or head in the `.flesh` file puts that in a file of its own
 instead, on the same skeleton.
+
+Hard parts can leave in files of their own too, on the same skeleton. Select them, type a name
+under *Export groups* in the panel, and they go together, such as `weapons`.
 
 A **secondary** bone is not in the exported skeleton, in layers or not. Its flesh follows the
 nearest bone further in that is. If it glides, like a shoulder blade, there are shapes such as

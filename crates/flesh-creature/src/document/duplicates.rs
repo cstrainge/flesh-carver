@@ -18,7 +18,7 @@ use super::{Document, NO_PARTS, parts_in, tuple, turns_text};
 use crate::body::{Body, Properties, is_limb, parent_place, position, properties};
 use crate::graft::{Fit, Meaning, Names, all_on, fitted, meaning, mentions, written};
 use crate::layers::Part;
-use crate::reshape::spread;
+use crate::reshape::{on_each_bone, spread};
 use crate::value::Value;
 use flesh_syntax::ast::AssignOp;
 
@@ -36,8 +36,19 @@ const ITS_OWN: [&str; 10] = [
     "material",
 ];
 /// Lists with a number for each point of the limb.
-const FOR_POINTS: [&str; 10] = [
-    "aspect", "pinch", "flatten", "tone", "crease", "wring", "loose", "fat", "solid", "softness",
+const FOR_POINTS: [&str; 12] = [
+    "core",
+    "core_aspect",
+    "aspect",
+    "pinch",
+    "flatten",
+    "tone",
+    "crease",
+    "wring",
+    "loose",
+    "fat",
+    "solid",
+    "softness",
 ];
 
 /// What one limb gets from another.
@@ -66,13 +77,30 @@ pub struct NewPart {
 impl Work {
     /// What was carved into a copied part, such as a plate or a claw, on the copy. `flesh` is
     /// the body with the copy, at rest. `None` if it was not on a part that was copied.
+    ///
+    /// For a stroke on the bones inside, `flesh` is those bones, and it goes to the limbs too.
     pub fn carry(&self, scar: &Scar, flesh: &Field) -> Option<Scar> {
         let holder = &scar.points().first()?.first()?.bone;
-        let part = place_in(holder).0;
-        let (_, size) = self.copies.iter().find(|([own, _], _)| own == part)?;
-        let names = self.copies.iter().map(|(both, _)| both);
+        let part = &holder[..holder.find(['.', '/']).unwrap_or(holder.len())];
+        let copies = self.copies.iter().map(|(both, _)| both);
+        let mut size = self.copies.iter().find(|([own, _], _)| own == part);
+        let own_size;
+        let limbs = self.limbs.iter().filter(|_| scar.is_in_bone());
+        if let Some(both) = limbs.clone().find(|[own, _]| own == part) {
+            let there = format!("{}{}", both[1], &holder[part.len()..]);
+            let thick = |bone: &str| Some(flesh.part(bone)?.rest.radii().iter().sum::<f32>());
+            own_size = (both.clone(), thick(&there)? / thick(holder)?.max(1e-6));
+            size = Some(&own_size);
+        }
+        let names = copies.chain(limbs);
         let names = names.map(|[own, there]| (own.clone(), there.clone()));
-        let scar = carried(scar, &names.collect(), *size, flesh)?;
+        let scar = carried(scar, &names.collect(), size?.1, flesh)?;
+        // The other limb may have fewer bones.
+        let is_there = |bone: &str| flesh.part(bone).is_some() || flesh.plate(bone).is_some();
+        let mut anchors = scar.points().iter().flatten();
+        if scar.is_in_bone() && !anchors.all(|anchor| is_there(&anchor.bone)) {
+            return None;
+        }
         if !self.is_flipped {
             return Some(scar);
         }
@@ -513,7 +541,7 @@ impl Document {
             let values = properties(own, &sliders, &mut Vec::new());
             for line in &own.properties {
                 let property = line.name;
-                let is_other_kind = property == "muscle" && own.kind != other.kind;
+                let is_other_kind = on_each_bone(property).is_some() && own.kind != other.kind;
                 if ITS_OWN.contains(&property) || is_other_kind {
                     continue;
                 }
@@ -532,14 +560,17 @@ impl Document {
                         {
                             spread(value, count_there)?
                         }
-                        Value::List(sizes) if count != count_there && property == "muscle" => {
+                        Value::List(sizes)
+                            if count != count_there && on_each_bone(property).is_some() =>
+                        {
+                            let usual = on_each_bone(property)?;
                             let bones = count_there.checked_sub(1)?;
                             let size = |bone: usize| {
                                 let at = table.across((there, bone as f64 + 0.5), own.name);
                                 sizes
                                     .get(at as usize)
                                     .cloned()
-                                    .unwrap_or(Value::Number(0.0))
+                                    .unwrap_or(Value::Number(usual))
                             };
                             Value::List((0..bones).map(size).collect())
                         }
@@ -672,7 +703,7 @@ impl Document {
     }
 
     /// Writes down what a limb got.
-    fn take_work(&mut self, work: &Work) -> Option<()> {
+    pub(super) fn take_work(&mut self, work: &Work) -> Option<()> {
         for part in &work.parts {
             let lines = part.lines.iter();
             let lines: Vec<_> = lines.map(|[name, text]| (&**name, text.clone())).collect();

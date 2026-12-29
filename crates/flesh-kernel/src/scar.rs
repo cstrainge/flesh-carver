@@ -32,6 +32,8 @@ pub struct Scar {
     brush: Option<(Brush, f32)>,
     /// The [`Mask`](crate::Mask) that it is painted on, instead of changing the shape.
     mask: Option<Arc<str>>,
+    /// Whether it is on the bones inside of the flesh, and not on the skin.
+    in_bone: bool,
     /// How thick the limb was where it was made, if it grows and shrinks with that.
     girth: Option<f32>,
     /// How a lock of hair runs: how far each place along it is from its root, in the frame of
@@ -214,7 +216,26 @@ impl Scar {
     /// Whether it changes the shape of the skin or of a plate, as a brush does. Scars, paint,
     /// hair and feathers do not.
     pub fn is_clay(&self) -> bool {
+        !self.in_bone && self.is_shaping()
+    }
+
+    /// Whether it changes a shape, wherever that is.
+    pub fn is_shaping(&self) -> bool {
         self.mask.is_none() && self.brush.is_some_and(|(brush, _)| !brush.grows())
+    }
+
+    /// Whether it is on the bones [inside](crate::Armature::compile_bones) of the flesh. The
+    /// skin knows nothing of it then.
+    pub fn is_in_bone(&self) -> bool {
+        self.in_bone
+    }
+
+    /// The same stroke on the bones, or on the skin.
+    pub fn put_in_bone(&self, in_bone: bool) -> Self {
+        Self {
+            in_bone,
+            ..self.clone()
+        }
     }
 
     /// The mask that it is painted on, or `None` if it changes the shape.
@@ -267,6 +288,7 @@ impl Scar {
             && self.brush == other.brush
             && self.dose() == other.dose()
             && self.mask == other.mask
+            && self.in_bone == other.in_bone
             && self.hair == other.hair
             && self.look == other.look
             && self.row == other.row
@@ -348,9 +370,23 @@ impl Scar {
         (scar.is_visible() && !is_torn).then_some(scar)
     }
 
+    /// Whether it took hold of a lump and [dragged](Brush::grabs) it.
+    pub fn grabs(&self) -> bool {
+        self.brush.is_some_and(|(brush, _)| brush.grabs())
+    }
+
+    /// The same stroke for a body that is the other way around, where a twist to the left is
+    /// one to the right.
+    pub(crate) fn turned_over(mut self) -> Self {
+        if let Some((Brush::Twist, strength)) = &mut self.brush {
+            *strength = -*strength;
+        }
+        self
+    }
+
     /// Whether each of its points means something else, so that none can be left out or added.
     pub fn is_whole_only(&self) -> bool {
-        matches!(self.brush, Some((Brush::Move | Brush::Trim, _)))
+        self.grabs() || matches!(self.brush, Some((Brush::Trim, _)))
     }
 
     /// The same stroke with another brush.
@@ -380,6 +416,7 @@ impl Scar {
             width: self.width,
             brush: self.brush,
             mask: self.mask.clone(),
+            in_bone: self.in_bone,
             girth: self.girth,
             hair: self.hair.clone(),
             look: self.look,
@@ -412,7 +449,7 @@ impl Scar {
     }
 
     /// Continues some sculpting to a point that [`Clay::bind`](crate::Clay::bind) gave.
-    /// All that [`Brush::Move`] needs is where it took hold and where it let go.
+    /// All that a brush that [grabs](Brush::grabs) needs is where it took hold and where it let go.
     pub fn extend(&mut self, anchors: Vec<Anchor>) {
         self.extend_pressed(anchors, 1.0);
     }
@@ -441,6 +478,7 @@ impl Scar {
             width,
             brush: None,
             mask: None,
+            in_bone: false,
             girth: None,
             hair: None,
             look: HairLook::default(),
@@ -519,7 +557,8 @@ impl Scar {
     /// moved.
     pub fn is_visible(&self) -> bool {
         match self.brush {
-            Some((Brush::Move, _)) | None => self.points.len() > 1,
+            None => self.points.len() > 1,
+            Some((brush, _)) if brush.grabs() => self.points.len() > 1,
             Some((Brush::Trim, _)) => self.points.len() == 4,
             Some((Brush::Hair, _)) => {
                 let is_long = |hair: &Arc<[Vec3]>| hair.iter().any(|p| *p != Vec3::ZERO);
@@ -573,7 +612,7 @@ impl Scar {
             let cut = self.with_points(points.collect());
             return cut.is_visible().then_some(cut).into_iter().collect();
         }
-        let is_pull = matches!(self.brush, Some((Brush::Move, _)));
+        let is_pull = self.grabs();
         let mut pieces: Vec<Self> = Vec::new();
         let mut last: Option<Arc<str>> = None;
         let mut shift = Vec3::ZERO;

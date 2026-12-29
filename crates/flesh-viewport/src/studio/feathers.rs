@@ -255,10 +255,11 @@ impl Studio {
     ) -> Option<Which> {
         let ([right, _, forward], eye) = (camera.axes(), camera.eye());
         let away = |p: Vec3| (p - eye).dot(forward);
-        let skin = self.flesh().raycast(eye, camera.ray(at[0], at[1]));
+        let skin = self.seen().raycast(eye, camera.ray(at[0], at[1]));
         let skin = skin.map_or(f32::INFINITY, away);
         let all = self.hair.plume_of.iter().zip(&self.hair.plumes);
-        let hits = all.filter_map(|(which, feather)| {
+        let seen = all.filter(|(which, _)| self.shows_lock(**which));
+        let hits = seen.filter_map(|(which, feather)| {
             let links = feather.points().windows(2).filter_map(|link| {
                 let [a, b] = [link[0].0, link[1].0].map(|p| Vec2::from(camera.locate(p)));
                 let (from, way) = (Vec2::from(at) - a, b - a);
@@ -410,6 +411,26 @@ mod tests {
         let from = arm * 0.8;
         drag(&mut studio, &camera, from, from - Vec3::Y * 0.3);
         (studio, camera, path, arm)
+    }
+
+    #[test]
+    fn feathers_hide_with_the_limb_they_grow_on() {
+        let (mut studio, camera, _, _) = winged("hidden-feathers");
+        let row = feathers(&studio);
+        let half = row.len() / 2;
+        let middle = camera.locate(row[half / 2][0].lerp(row[half / 2][1], 0.7));
+        let limb = |name: &str| studio.armature.find(name).unwrap();
+        let [left, right] = ["limb_left.1", "limb_right.1"].map(limb);
+        assert!(studio.feather_under(&camera, middle, REACH));
+        let is_left = row[half / 2][0].x > 0.0;
+        assert!(studio.isolate(&[if is_left { left } else { right }]));
+        assert_eq!(studio.seen_hair().len(), half);
+        assert!(studio.feather_under(&camera, middle, REACH));
+        assert!(studio.isolate(&[if is_left { right } else { left }]));
+        assert_eq!(studio.seen_hair().len(), half);
+        assert!(!studio.feather_under(&camera, middle, REACH));
+        studio.show_all();
+        assert_eq!(studio.seen_hair().len(), row.len());
     }
 
     #[test]

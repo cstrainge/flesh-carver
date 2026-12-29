@@ -49,7 +49,8 @@ fn parts_of(body: &Armature) -> HashSet<String> {
 }
 
 fn part_of(joint: &str) -> &str {
-    joint.split('.').next().unwrap_or_default()
+    // The segments of a bone have a slash.
+    joint.split(['.', '/']).next().unwrap_or_default()
 }
 
 /// A stroke on a piece as it is on a body that calls its parts something else.

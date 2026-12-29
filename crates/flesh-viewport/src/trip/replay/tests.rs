@@ -150,7 +150,7 @@ fn another_creature_comes_along_and_nothing_is_written() {
     app.pick_up(Picked::SaveAs(own.clone()));
     app.act(Action::Record(true));
     ask(&mut app, Action::New(flesh_creature::Clay::Ball));
-    ask(&mut app, Action::Pick(Tool::Grow));
+    ask(&mut app, Action::Pick(Tool::Stretch));
     pull(&mut app, 0, [100.0, -150.0]);
     ask(&mut app, Action::New(flesh_creature::Clay::Torso));
     assert!(app.asks_to_save());

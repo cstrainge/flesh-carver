@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 
-use crate::{Armature, CrossSection, Field, JointId, Part, Pose, TaperedCapsule};
+use crate::{Armature, CrossSection, Field, JointId, Part, Pose, Rooting, TaperedCapsule};
 
 /// How thick a bone is next to its flesh, if nobody says.
 const CORE: f32 = 0.4;
@@ -100,6 +100,61 @@ impl Armature {
             .map_or(&[], |(_, lengths)| lengths)
     }
 
+    /// Where the joints of the hard bones are.
+    fn bone_places(&self, frames: &[(Vec3, Quat)]) -> Vec<Vec3> {
+        // The bone goes straight on where a muscle is, whatever that does.
+        let place = |joint: usize| match self.after_belly(JointId(joint)) {
+            Some(next) => {
+                let before = self.parent(joint).unwrap_or(0);
+                let [from, at, to] =
+                    [before, joint, next.0].map(|i| self.joint_at_rest(JointId(i)).position);
+                let t = from.distance(at) / (from.distance(at) + at.distance(to)).max(1e-9);
+                frames[before].0.lerp(frames[next.0].0, t)
+            }
+            None => frames[joint].0,
+        };
+        (0..self.joints_count()).map(place).collect()
+    }
+
+    /// Where each segment of a limb starts and ends along it, in a pose. The shape of one can
+    /// lie across that.
+    pub fn segment_ends(&self, limb: &str, pose: &Pose) -> Vec<[Vec3; 2]> {
+        let rest = self.bone_places(&self.frames(&Pose::default()));
+        let frames = self.frames(pose);
+        let posed = self.bone_places(&frames);
+        let Some(row) = self.row_of(limb, [&rest, &posed], &frames) else {
+            return Vec::new();
+        };
+        let spans = spans(self.segments(limb)).into_iter();
+        let whole = row.length();
+        spans
+            .map(|span| span.map(|at| row.at(at * whole).posed))
+            .collect()
+    }
+
+    /// How big each segment of a limb is at rest, and which way it lies.
+    pub fn segment_boxes(&self, limb: &str) -> Vec<SegmentBox> {
+        let frames = self.frames(&Pose::default());
+        let rest = self.bone_places(&frames);
+        let Some(row) = self.row_of(limb, [&rest, &rest], &frames) else {
+            return Vec::new();
+        };
+        let front = self.front_of(limb);
+        let whole = row.length();
+        let boxes = spans(self.segments(limb)).into_iter().map(|[from, to]| {
+            let spot = row.at(0.5 * (from + to) * whole);
+            let front = crate::capsule::square_front(front, spot.way);
+            let w = spot.aspect.max(0.01).sqrt();
+            SegmentBox {
+                middle: spot.rest,
+                axes: [spot.way.cross(front), front, spot.way],
+                half: [spot.radius * w, spot.radius / w, 0.5 * (to - from) * whole]
+                    .map(|half| half.max(1e-6)),
+            }
+        });
+        boxes.collect()
+    }
+
     /// Only the hard bones, in a pose. `flesh` is the same creature in the same pose, whose
     /// plates and solid limbs are in it too.
     ///
@@ -109,21 +164,7 @@ impl Armature {
         let rest = self.frames(&Pose::default());
         let frames = self.frames(pose);
         let wrings = self.wrings(pose);
-        let places = |frames: &[(Vec3, Quat)]| -> Vec<Vec3> {
-            // The bone goes straight on where a muscle is, whatever that does.
-            let place = |joint: usize| match self.after_belly(JointId(joint)) {
-                Some(next) => {
-                    let before = self.parent(joint).unwrap_or(0);
-                    let [from, at, to] =
-                        [before, joint, next.0].map(|i| self.joint_at_rest(JointId(i)).position);
-                    let t = from.distance(at) / (from.distance(at) + at.distance(to)).max(1e-9);
-                    frames[before].0.lerp(frames[next.0].0, t)
-                }
-                None => frames[joint].0,
-            };
-            (0..self.joints_count()).map(place).collect()
-        };
-        let (rest, posed) = (places(&rest), places(&frames));
+        let (rest, posed) = (self.bone_places(&rest), self.bone_places(&frames));
         let radius = |joint: usize| self.bone_radius(joint);
         let section = |joint: usize| {
             CrossSection::new(self.joint_at_rest(JointId(joint)).core_aspect, 0.0, 0.0)
@@ -137,6 +178,7 @@ impl Armature {
             is_muscle: false,
             continues: false,
             is_secondary,
+            rooting: Rooting::GoesOn,
         };
 
         let mut parts = Vec::new();
@@ -208,13 +250,20 @@ impl Armature {
             parts.push(part(self.name(JointId(0)).into(), speck, moved, false));
         }
         let mut field = Field::new(parts);
+        field.set_is_bones();
         if !flesh.plates().is_empty() {
             field.set_plates(flesh.plates().to_vec());
         }
         field
     }
 
-    fn joint_ids(&self) -> impl Iterator<Item = JointId> {
+    /// The first joint of a limb with this name.
+    pub(crate) fn first_of(&self, limb: &str) -> Option<JointId> {
+        let mut joints = self.joint_ids();
+        joints.find(|joint| limb_of(self.name(*joint)) == limb)
+    }
+
+    pub(crate) fn joint_ids(&self) -> impl Iterator<Item = JointId> {
         (0..self.joints_count()).map(JointId)
     }
 
@@ -263,6 +312,32 @@ impl Armature {
         }
         let row = Row { places };
         (row.places.len() > 1 && row.length() > 1e-6).then_some(row)
+    }
+}
+
+/// The room that a segment of a bone takes: across, from front to back, and along the limb.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SegmentBox {
+    pub middle: Vec3,
+    pub axes: [Vec3; 3],
+    /// Half as long as it is along each of those.
+    pub half: [f32; 3],
+}
+
+impl SegmentBox {
+    /// The same place in another one.
+    pub fn across(&self, other: &Self, p: Vec3) -> Vec3 {
+        let way = p - self.middle;
+        let parts = (0..3).map(|i| {
+            let share = way.dot(self.axes[i]) / self.half[i];
+            other.axes[i] * (share * other.half[i])
+        });
+        other.middle + parts.sum::<Vec3>()
+    }
+
+    /// How big it is, whatever its shape.
+    pub fn size(&self) -> f32 {
+        self.half.iter().product::<f32>().cbrt()
     }
 }
 
@@ -374,7 +449,7 @@ pub fn resized(lengths: &[f32], which: usize, to: f32, least: f32) -> Vec<f32> {
 }
 
 /// The limb that a joint is on, by its name.
-fn limb_of(joint: &str) -> &str {
+pub(crate) fn limb_of(joint: &str) -> &str {
     joint.split_once('.').map_or(joint, |(limb, _)| limb)
 }
 

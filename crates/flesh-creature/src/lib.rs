@@ -45,12 +45,12 @@ pub mod pieces;
 mod reshape;
 mod value;
 
-pub use body::{Body, Handle};
+pub use body::{BULGE_AT, Body, Handle};
 pub use carving::{Carving, MaskLabel};
 pub use document::{
-    Called, Clay, Cleave, Cleft, Document, Draft, Fan, FanNames, FanSide, FanSkin, Given, Graft,
-    Grafted, LimbCopy, New, NewPart, Ray, Renumbered, SaveError, Shape, Shaped, Shoot, Slide, Twin,
-    Work, alike, alike_with, lone,
+    COPIED, Called, Clay, Cleave, Cleft, Copied, Document, Draft, Fan, FanNames, FanSide, FanSkin,
+    Given, Graft, Grafted, LimbCopy, New, NewPart, Ray, Refill, Renumbered, SaveError, Shape,
+    Shaped, Shoot, Slide, TOUCHES, Twin, Work, alike, alike_with, lone,
 };
 pub use flesh_syntax::Unit;
 pub use graft::{Fit, Piece, arc};

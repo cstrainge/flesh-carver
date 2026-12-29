@@ -440,7 +440,7 @@ impl Studio {
 
     /// Brings the paint of the mask in hand up to date with the strokes.
     pub(super) fn follow_mask(&mut self) {
-        if self.sculpting.is_some() {
+        if self.sculpting.is_some() || self.is_in_bones() {
             return;
         }
         let picked = self.picked_mask().filter(|_| self.masks.is_open);
@@ -785,7 +785,7 @@ mod tests {
             let (sin, cos) = (i as f32 * 0.105).sin_cos();
             camera.locate(Vec3::new(0.07 + 0.035 * cos, 0.02 + 0.035 * sin, 0.12))
         };
-        assert!(studio.plate_press(&camera, place(0)));
+        assert!(studio.plate_draw(&camera, place(0)));
         (1..60).for_each(|i| studio.plate_drag(&camera, place(i)));
         studio.plate_release();
         let [from, to] = [0.05, 0.09].map(|x| Vec3::new(x, 0.02, 0.12));

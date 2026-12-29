@@ -9,8 +9,8 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     Beat, CrossSection, Expression, Eye, Field, Fold, Form, Head, Hide, Miter, Part, Plate,
-    PosedPlate, PosedTug, Root, Shaped, Side, Strap, Sway, TaperedCapsule, Tie, Tug, Turning, Web,
-    WebPanel,
+    PosedPlate, PosedTug, Root, Rooting, Shaped, Side, Strap, Sway, TaperedCapsule, Tie, Tug,
+    Turning, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -138,6 +138,8 @@ impl Default for Bone {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JointId(pub(crate) usize);
 
+/// How thick a bone is next to the flesh around it from where on it can show through that.
+const THICK: f32 = 0.85;
 /// The bulk of a muscled limb is a muscle on each side of a thinner core. All of
 /// these are relative to the limb's radius.
 /// How far a knee bends, in radians. A plate that sinks into it has sunk all the way then.
@@ -1321,6 +1323,45 @@ impl Armature {
         self.parent(joint.0).map(JointId)
     }
 
+    /// Lets limbs that root inside of the flesh melt into it, and hides what connects them
+    /// to the bone they sit on. `parts` are the bones, each with how deep in the tree it is
+    /// and which joint it ends at.
+    fn root_limbs(&self, parts: &mut [(usize, usize, Part)]) {
+        let find = |parts: &[(usize, usize, Part)], index: usize| {
+            parts.iter().position(|(_, owner, _)| *owner == index)
+        };
+        for (hip, limb) in (1..).zip(&self.limbs) {
+            if limb.sprout.is_none() {
+                continue;
+            }
+            let Some(stub) = find(parts, hip) else {
+                continue;
+            };
+            // The bones before and after the joint it is tied to.
+            let is_host = |index: usize| {
+                let goes_on = |other: &Limb| other.parent == limb.parent && other.sprout.is_none();
+                index == limb.parent || index > 0 && goes_on(&self.limbs[index - 1])
+            };
+            let is_buried = |parts: &[(usize, usize, Part)], root: Vec3| {
+                let mut hosts = parts.iter().filter(|(_, index, _)| is_host(*index));
+                hosts.any(|(.., part)| part.rest.distance(root).value < 0.0)
+            };
+            let root = parts[stub].2.rest.end();
+            // Only one, or the others would melt into it once more where they start.
+            let first = (1..).zip(&self.limbs).find_map(|(index, next)| {
+                let is_first = next.parent == hip && next.sprout.is_none();
+                is_first.then(|| find(parts, index)).flatten()
+            });
+            let Some(first) = first else {
+                continue;
+            };
+            if is_buried(parts, root) {
+                parts[stub].2.rooting = Rooting::Hidden;
+                parts[first].2.rooting = Rooting::Melts;
+            }
+        }
+    }
+
     /// Whether a limb ends here. Limbs that sprout from the joint's side do not
     /// count.
     pub fn is_tip(&self, joint: JointId) -> bool {
@@ -2478,6 +2519,7 @@ impl Armature {
                 is_muscle: false,
                 continues: false,
                 is_secondary: false,
+                rooting: Rooting::GoesOn,
             };
             parts.push((0, 0, part));
         }
@@ -2593,9 +2635,11 @@ impl Armature {
                 is_muscle: false,
                 continues: false,
                 is_secondary: limb.bone.is_secondary,
+                rooting: Rooting::GoesOn,
             };
             parts.push((limb.depth, index, part));
         }
+        self.root_limbs(&mut parts);
         let at_rest = self.frames(&Pose::default());
         let (relaxed, flexed) = (self.flex(&at_rest), self.flex(&frames));
         for (index, limb) in (1..).zip(&self.limbs) {
@@ -2617,6 +2661,7 @@ impl Armature {
                     is_muscle: true,
                     continues: half.ends_with("/end"),
                     is_secondary: false,
+                    rooting: Rooting::GoesOn,
                 };
                 // After the limb it lies on, and before whatever comes next.
                 parts.push((limb.depth + 1, index, part));
@@ -2718,13 +2763,22 @@ impl Armature {
         let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
         field.set_creases(self.creases(&fleshed));
         field.set_tight(self.tight);
-        if self.tight > 0.0 {
+        {
             // What the skin stops at.
             let joints = (0..self.joints_count()).map(JointId);
             let solid = joints.filter(|joint| self.is_solid(*joint));
             let solid = solid.map(|joint| self.name(joint).into()).collect();
             let bones = self.compile_bones(&Pose::default(), &field);
-            field.set_skeleton(Some(Arc::new(Skeleton { bones, solid })));
+            let is_thick = self.joint_ids().any(|joint| {
+                let aspect = self.joint_at_rest(joint).core_aspect;
+                let wide = aspect.max(1.0 / aspect.max(1e-3)).sqrt();
+                !self.is_solid(joint) && self.core(joint) * wide > THICK
+            });
+            field.set_skeleton(Some(Arc::new(Skeleton {
+                bones,
+                solid,
+                is_thick,
+            })));
         }
         Ok(BodyInPose {
             field,
@@ -3232,6 +3286,7 @@ impl Armature {
                 is_muscle: true,
                 continues: i > 0,
                 is_secondary: false,
+                rooting: Rooting::GoesOn,
             };
             (depth, owner.unwrap_or(0), part)
         });

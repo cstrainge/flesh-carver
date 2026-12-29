@@ -251,6 +251,15 @@ impl Run {
             // One piece leads up to the root, and the rest are all as long.
             let s = match i {
                 0 => 0.0,
+                // With many bones each gets its share, so points set close together make a
+                // finer curve there.
+                _ if root > 0 && end > FEW_BONES => {
+                    let bones = end - root;
+                    let at = (i - 1) as f32 * bones as f32 / (pieces - 1) as f32;
+                    let on = (at as usize).min(bones - 1);
+                    let [from, to] = [on, on + 1].map(|n| joints[root + n]);
+                    from + (to - from) * (at - on as f32)
+                }
                 _ if root > 0 => joints[root] + long * (i - 1) as f32 / (pieces - 1) as f32,
                 _ => whole * i as f32 / pieces as f32,
             };

@@ -113,6 +113,29 @@ impl Creature {
         })
     }
 
+    /// Starts a new creature that is like the one in a file. That file stays as it is.
+    pub fn start_from(path: &Path) -> Result<Self, Box<dyn Error>> {
+        let model = Document::open(path)?;
+        let notices = check(&model)?;
+        let draft = Draft {
+            texts: [fs::read_to_string(path)?, String::new()],
+            saved: [const { String::new() }; 2],
+        };
+        let place = free_place(&name(path));
+        let studio = Studio::restore(&place, draft)?;
+        let mut studio = studio.ok_or("it has nothing to draw")?;
+        studio.set_clean();
+        studio.hurry();
+        Ok(Self {
+            studio,
+            path: Some(place),
+            is_new: true,
+            notices,
+            // It has a shape already, so the view and the tool are the ones for that.
+            is_sample: true,
+        })
+    }
+
     /// Starts a new creature, with a name that is still free on the shelf.
     pub fn start(clay: Clay) -> Result<Self, Box<dyn Error>> {
         Self::open_or_start(&free_place("creature"), &[], clay)
@@ -135,6 +158,11 @@ fn check(document: &Document) -> Result<Vec<String>, Box<dyn Error>> {
     }
     let notices = body.notices.iter().chain(document.carving_notices());
     Ok(notices.map(ToString::to_string).collect())
+}
+
+/// Why a file cannot be worked on, if it cannot. This does not look at the whole creature.
+pub(crate) fn problem(path: &Path) -> Option<String> {
+    Document::open(path).err().map(|error| error.to_string())
 }
 
 /// A file on the shelf that is not there yet, called `name` or `name2` and so on.

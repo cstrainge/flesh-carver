@@ -3,11 +3,12 @@
 //! The rest of the creature is still there: poses, sculpting and files go by all of it. It is
 //! only not drawn, and the pointer goes through it.
 
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use flesh_kernel::{Field, JointId};
 
-use super::{Part, Studio};
+use super::{Part, Studio, locks::Which};
+use crate::Lock;
 
 /// The limbs that show while the rest is hidden.
 #[derive(Clone, Default)]
@@ -26,6 +27,15 @@ impl Studio {
         }
         let only = self.seen.get_or_init(|| {
             self.flesh().only(|name| {
+                // A segment of a bone is no joint. It goes with its limb.
+                if let Some((limb, _)) = name.split_once('/') {
+                    let mut joints = self.points.iter();
+                    return joints.any(|joint| {
+                        let own = self.armature.name(*joint);
+                        own.split_once('.').map_or(own, |(own, _)| own) == limb
+                            && self.shows_bone(*joint)
+                    });
+                }
                 // A plate goes with the bone that it lies on.
                 let plate = self.plate_named(name);
                 let joint = self.armature.find(plate.map_or(name, |plate| &plate.home));
@@ -93,6 +103,39 @@ impl Studio {
                 !is_stub && self.leads_to(*start, joint)
             })
         })
+    }
+
+    /// The hair and feathers to draw, where they are now.
+    pub fn seen_hair(&self) -> Cow<'_, [Lock]> {
+        if self.isolated.is_none() {
+            return self.all_hair();
+        }
+        // Those that are being pulled out come last, and are always in sight.
+        let seen = |shown: &[Lock], which: &[Which]| -> Vec<Lock> {
+            let which = which.iter().map(Some).chain(std::iter::repeat(None));
+            let seen = shown.iter().zip(which);
+            let seen = seen.filter(|(_, which)| which.is_none_or(|which| self.shows_lock(*which)));
+            seen.map(|(lock, _)| lock.clone()).collect()
+        };
+        let hair = &self.hair;
+        let mut all = seen(&hair.shown, &hair.which);
+        all.extend(seen(&hair.plumes, &hair.plume_of));
+        all.into()
+    }
+
+    /// Whether the skin that a lock of hair grows from shows. A row of feathers goes by the middle
+    /// one, because the first ones of a wing are on the body.
+    pub(super) fn shows_lock(&self, (stroke, side): Which) -> bool {
+        self.isolated.is_none() || {
+            let roots = self.strokes[stroke][side].points();
+            let root = roots.get(roots.len() / 2);
+            let bone = root
+                .into_iter()
+                .flatten()
+                .max_by(|a, b| a.weight.total_cmp(&b.weight));
+            let joint = bone.and_then(|anchor| self.armature.find(&anchor.bone));
+            joint.is_some_and(|joint| self.shows_bone(joint))
+        }
     }
 
     /// Finds the limbs again after the creature has changed.
@@ -210,5 +253,29 @@ mod tests {
             }
             studio.show_all();
         }
+    }
+
+    #[test]
+    fn a_divided_bone_shows_with_its_limb() {
+        let hand = HAND.replacen(
+            "radius = 0.03",
+            "radius = 0.03\n            segments = [1, 1, 1]",
+            1,
+        );
+        let mut studio = open("segments", &hand);
+        studio.set_depth(crate::Anatomy::Bones);
+        let count = |studio: &Studio, limb: &str| {
+            let parts = studio.seen().parts().iter();
+            parts.filter(|part| part.name.starts_with(limb)).count()
+        };
+        assert!(count(&studio, "thumb/") == 3 && count(&studio, "finger") > 0);
+        let thumb = studio
+            .armature
+            .find("thumb.0")
+            .or(studio.armature.find("thumb"));
+        assert!(studio.isolate(&[thumb.unwrap()]));
+        assert_eq!(count(&studio, "thumb/"), 3);
+        assert_eq!(count(&studio, "finger"), 0);
+        assert!(studio.seen().is_bones());
     }
 }

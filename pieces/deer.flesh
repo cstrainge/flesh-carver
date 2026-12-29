@@ -3,7 +3,7 @@
 // dedicated it to the public domain (CC0): "White-tailed Deer: Skull and Mandible",
 // record nmnheducation_15006160,
 // https://smithsonian-open-access.s3-us-west-2.amazonaws.com/3d/fcc69841-d8be-4103-be0f-143e374c9ce6/scene.svx.json
-creature deer {
+creature deer_head {
   anatomy {
     // Stands for the body that the head grows out of.
     bone neck {

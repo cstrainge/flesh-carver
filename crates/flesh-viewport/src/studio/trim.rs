@@ -72,6 +72,7 @@ impl Studio {
             self.ready_sheet(name, true);
         }
         let mut cut = Scar::sculpting(Brush::Trim, qa.distance(qb), 1.0).on_slider(in_hand);
+        cut = cut.put_in_bone(self.is_in_bones());
         for q in [qa, qb, qd, gone] {
             cut.extend(self.clay.bind(q));
         }
@@ -198,5 +199,21 @@ mod tests {
         assert!(!is_flesh(&studio, others[0]));
         assert!(!plates(&studio).iter().any(|name| name.contains("thumb")));
         assert!(plates(&studio).iter().any(|name| name.contains("index")));
+    }
+
+    #[test]
+    fn a_bone_is_sliced_and_not_the_flesh_on_it() {
+        let mut studio = Creature::demo().studio;
+        let before = studio.contents();
+        studio.set_depth(crate::Anatomy::Bones);
+        studio.finish_clay();
+        let [gone, kept] = cut(&mut studio, false);
+        assert!(studio.strokes().last().unwrap()[0].is_in_bone());
+        assert!(!is_flesh(&studio, gone) && is_flesh(&studio, kept));
+        studio.set_depth(crate::Anatomy::Clothes);
+        studio.finish_clay();
+        assert!(is_flesh(&studio, gone) && is_flesh(&studio, kept));
+        studio.undo();
+        assert_eq!(studio.contents(), before);
     }
 }

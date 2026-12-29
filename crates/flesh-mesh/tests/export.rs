@@ -332,8 +332,7 @@ fn muscles_bulge_when_a_joint_bends() {
     }
 }
 
-#[test]
-fn a_shut_mouth_opens_on_its_jaw() {
+fn with_a_mouth(mouth: Mouth) -> Armature {
     let joint = |y, z, radius| Joint::new(Vec3::new(0.0, y, z), radius, 0.03);
     let mut armature = Armature::new("chest", joint(0.0, 0.0, 0.07));
     let neck = joint(0.3, 0.1, 0.045);
@@ -346,8 +345,24 @@ fn a_shut_mouth_opens_on_its_jaw() {
         overhang: Head::OVERHANG,
         up: Vec3::Y,
         softness: 0.12,
-        mouth: Some(Mouth::default()),
+        mouth: Some(mouth),
     });
+    armature
+}
+
+#[test]
+fn a_shut_mouth_opens_on_its_jaw() {
+    let straight = Mouth::default();
+    let mut wavy = straight;
+    for (k, lip) in wavy.lips.iter_mut().enumerate() {
+        *lip = [0.0, -0.02, -0.035, -0.02][k % 4];
+    }
+    wavy.bends = 9;
+    [straight, wavy].into_iter().for_each(opens_on_its_jaw);
+}
+
+fn opens_on_its_jaw(mouth: Mouth) {
+    let armature = with_a_mouth(mouth);
     let field = armature.compile().unwrap();
     let model = Model::new("creature", &armature, &field).unwrap();
     let jaw = model
@@ -372,8 +387,28 @@ fn a_shut_mouth_opens_on_its_jaw() {
         assert_eq!(points - sides.len() / 2, 2);
     }
 
-    // Opened with the bone, no quad of the skin spans the mouth.
+    // Shut lips meet all along their line, also where that bends.
     let shape = &model.pieces[0].versions[0];
+    let full = field.without_openings();
+    let head = &field.heads()[0];
+    let mut nearest = [[f32::INFINITY; 8]; 2];
+    for (p, shares) in shape.mesh.points.iter().zip(&shape.weights) {
+        let [ahead, above] = mouth.from_lips(head.inside(*p));
+        // The lower lip is tucked in a little.
+        let is_outside = full.distance(*p).value > -0.007;
+        if !is_outside || !(0.15..0.95).contains(&ahead) {
+            continue;
+        }
+        let share = shares.iter().find(|(joint, _)| *joint == jaw);
+        let lip = usize::from(share.is_some_and(|share| share.1 > 0.5));
+        let place = &mut nearest[lip][((ahead - 0.15) * 10.0) as usize];
+        *place = place.min(above.abs() * head.posed.length);
+    }
+    for away in nearest.as_flattened() {
+        assert!(*away < 0.004, "{nearest:?}");
+    }
+
+    // Opened with the bone, no quad of the skin spans the mouth.
     let axis = model.joints[jaw].turn * Vec3::X;
     let turn = flesh_kernel::Quat::from_axis_angle(axis, 0.5);
     let pivot = model.joints[jaw].position;
@@ -390,6 +425,37 @@ fn a_shut_mouth_opens_on_its_jaw() {
     });
     let longest = sides.fold(0.0, f32::max);
     assert!(longest < 0.04, "{longest}");
+}
+
+/// The jaw of a head without a neck was opened into the chest for its mesh, and shutting it
+/// tore the skin there.
+#[test]
+fn a_jaw_right_above_the_chest_leaves_the_throat_smooth() {
+    let joint = |y, z, radius| Joint::new(Vec3::new(0.0, y, z), radius, 0.02);
+    let mut armature = Armature::new("chest", joint(0.0, 0.0, 0.17));
+    let skull = joint(0.215, -0.02, 0.05);
+    let skull = armature.grow(Armature::ROOT, "skull", skull, Bone::default());
+    armature.grow(skull, "nose", joint(0.215, 0.23, 0.03), Bone::default());
+    armature.add_head(Head {
+        name: "head".into(),
+        home: "nose".into(),
+        map: deer_map(),
+        overhang: Head::OVERHANG,
+        up: Vec3::Y,
+        softness: 0.1,
+        mouth: Some(Mouth::default()),
+    });
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    let shape = &model.pieces[0].versions[0];
+    let is_torn = |quad: &&[u32; 4]| {
+        let [a, b, c, d] = quad.map(|i| shape.mesh.points[i as usize]);
+        let faces = (c - a).cross(d - b).normalize_or_zero();
+        let normal: Vec3 = quad.iter().map(|i| shape.normals[*i as usize]).sum();
+        faces.dot(normal.normalize_or_zero()) < 0.5
+    };
+    let torn = shape.mesh.quads.iter().filter(is_torn).count();
+    assert!(torn < 25, "{torn} quads are torn");
 }
 
 #[test]
@@ -1102,6 +1168,7 @@ fn a_cut_lays_bare_the_muscle_that_is_there() {
         is_muscle: true,
         continues: false,
         is_secondary: false,
+        rooting: flesh_kernel::Rooting::GoesOn,
     });
     let mut body = Field::new(parts);
     let clay = Clay::new(body.clone());
@@ -1573,6 +1640,24 @@ fn thin_wings_keep_their_outline() {
     });
     let mean = off.sum::<f32>() / mesh.quads.len() as f32;
     assert!(mean < 4e-4, "{mean} off on average");
+
+    // It gets about as much texture across as along.
+    let shape = &wing.unwrap().versions[0];
+    let mut seen = [[0.0; 2]; 2];
+    for (quad, uvs) in shape.mesh.quads.iter().zip(&shape.uvs) {
+        for i in 0..4 {
+            let [from, to] = [i, (i + 1) % 4].map(|i| shape.mesh.points[quad[i] as usize]);
+            let way = to - from;
+            let is_across = usize::from(way.y.abs() < 0.5 * way.length());
+            seen[is_across][0] += way.length();
+            seen[is_across][1] += uvs[i].distance(uvs[(i + 1) % 4]);
+        }
+    }
+    let [along, across] = seen.map(|[long, shown]| shown / long);
+    assert!(
+        across > 0.8 * along,
+        "{across} of texture across and {along} along"
+    );
 }
 
 #[test]

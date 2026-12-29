@@ -80,7 +80,7 @@ mod wrinkle;
 pub use alike::{Alike, Echo};
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use beat::Beat;
-pub use bones::{resized, segment_name};
+pub use bones::{SegmentBox, resized, segment_name};
 pub use capsule::{Bow, Coords, TaperedCapsule};
 pub use capture::CAPTURED;
 pub use clay::{
@@ -93,7 +93,7 @@ pub use crease::Crease;
 pub use distance::{Blend, Distance, smooth_min};
 pub use eye::{Eye, Lid, PosedEye, Pupil, SPOKES as EYE_SPOKES};
 pub use feathers::{Feather, FeatherRow, MOST_FEATHERS, Quill};
-pub use field::{Detail, Field, Part};
+pub use field::{Detail, Field, Part, Rooting};
 pub use floor::Floor;
 pub use fold::Fold;
 pub use glam::{Mat3, Quat, Vec2, Vec3};
