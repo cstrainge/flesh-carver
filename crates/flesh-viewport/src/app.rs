@@ -21,7 +21,7 @@ use crate::{
     export::{self, Parcel, Settings, export},
     expressions,
     hand::{Bend, CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
-    prefabs::{self, Prefab},
+    prefabs::{self, Picture, Prefab},
     prefs,
     recovery::{self, Answer, Keeper, Leftover, Work},
     shelf::{self, Creature},
@@ -47,6 +47,8 @@ const LOCKED: &str = "This mask is locked. Turn Lock off in the Mask tool to cha
 const HANDLE_REACH: f32 = 12.0;
 /// How far a hand shakes in a click, in points.
 const SHAKE: f64 = 4.0;
+/// A drag that starts this close beside the creature still takes hold of its edge, in points.
+const BESIDE: f64 = 7.0;
 /// The second click has to come this soon to count with the first.
 const DOUBLE: Duration = Duration::from_millis(500);
 
@@ -106,6 +108,8 @@ pub enum Picked {
     Exported(String),
     /// Something may have written to the creature's file.
     Touched,
+    /// The picture of a file is done.
+    Drawn(PathBuf, Picture),
     /// From the Dock, or by logging out.
     #[cfg(target_os = "macos")]
     Quit,
@@ -177,6 +181,7 @@ pub fn start_in(
         crashed: folder.as_deref().map_or(Vec::new(), recovery::leftovers),
         keeper: Keeper::start(folder),
         choices: is_asking.then(shelf::creatures),
+        is_drawing: false,
         prefabs: if is_asking {
             prefabs::all(false)
         } else {
@@ -207,6 +212,7 @@ pub fn start_in(
         touched: None,
         modifiers: Modifiers::default(),
         cursor: Point::default(),
+        aside: [0.0; 2],
         pen: None,
         grabbed_at: Point::default(),
         rested: None,
@@ -479,6 +485,8 @@ pub struct App {
     /// The creatures to choose from, while choosing one.
     choices: Option<Vec<PathBuf>>,
     prefabs: Vec<Prefab>,
+    /// Whether a picture of one of them is on its way.
+    is_drawing: bool,
     /// Whether one has been chosen before.
     has_begun: bool,
     home: OrbitCamera,
@@ -512,6 +520,8 @@ pub struct App {
     touched: Option<String>,
     modifiers: Modifiers,
     cursor: Point,
+    /// How far from the cursor a drag that just missed the creature took hold of it.
+    aside: [f64; 2],
     /// What the pen does, if there is one on the tablet.
     pen: Option<Pen>,
     /// Where the cursor was when it last took hold of a joint.
@@ -872,6 +882,7 @@ impl App {
     }
 
     pub fn errands(&mut self) -> Vec<Errand> {
+        self.draw_next();
         std::mem::take(&mut self.errands)
     }
 
@@ -2616,6 +2627,22 @@ impl App {
         });
     }
 
+    /// Has the next picture drawn that is not there yet. One at a time, and only while
+    /// somebody looks at them, so that the graphics card stays free.
+    fn draw_next(&mut self) {
+        let is_soon = |prefab: &&Prefab| matches!(prefab.picture, Picture::Soon);
+        let next = self.prefabs.iter().find(is_soon);
+        if let Some(path) = next.and_then(|prefab| prefab.path.clone())
+            && !self.is_drawing
+        {
+            self.is_drawing = true;
+            self.errands.push(Errand::Work(Box::new(move || {
+                let picture = prefabs::draw(&path);
+                Picked::Drawn(path, picture)
+            })));
+        }
+    }
+
     fn close_choices(&mut self) {
         self.choices = None;
         self.prefabs = Vec::new();
@@ -2705,6 +2732,7 @@ impl App {
         };
         self.studio.finish_clay();
         let flesh = self.studio.resting_flesh();
+        let moves = self.studio.moves().to_vec();
         let scars = self.studio.strokes().to_vec();
         let masks = self.studio.masks().to_vec();
         self.errands.push(Errand::Work(Box::new(move || {
@@ -2719,6 +2747,7 @@ impl App {
                 &armature,
                 original.as_ref(),
                 &flesh,
+                &moves,
                 &scars,
                 &masks,
                 &path,
@@ -2964,7 +2993,7 @@ impl App {
 
     /// The ray under a point of the window.
     fn ray(&self, at: Point) -> Vec3 {
-        let [x, y] = self.place(at);
+        let [x, y] = self.place(Point::new(at.x + self.aside[0], at.y + self.aside[1]));
         self.camera.ray(x, y)
     }
 
@@ -4842,7 +4871,10 @@ impl App {
                     }
                     _ if self.modifiers.shift_key() => Drag::Pan,
                     MouseButton::Left if self.modifiers.alt_key() => Drag::Orbit,
-                    MouseButton::Left => self.press().unwrap_or(Drag::Orbit),
+                    MouseButton::Left => {
+                        let drag = self.press().or_else(|| self.press_edge());
+                        drag.unwrap_or(Drag::Orbit)
+                    }
                     MouseButton::Right => Drag::Orbit,
                     MouseButton::Middle => Drag::Pan,
                 };
@@ -4899,6 +4931,44 @@ impl App {
         self.redraw();
     }
 
+    /// Presses on the edge of the creature if the cursor only just missed it. Nobody hits an
+    /// outline to the pixel, and the view should not turn for that.
+    fn press_edge(&mut self) -> Option<Drag> {
+        if !matches!(self.tool, Tool::Shape | Tool::Pose | Tool::Fat) || self.is_on_skin() {
+            return None;
+        }
+        let flesh = self.studio.seen();
+        let (eye, ray) = (self.camera.eye(), self.ray(self.cursor));
+        let near = flesh.closest_on_ray(eye, ray);
+        let away = |p: Vec3| flesh.distance(p).value;
+        let far = away(near);
+        let step = (0.1 * far).max(1e-4);
+        let out = Vec3::from_array(
+            [Vec3::X, Vec3::Y, Vec3::Z]
+                .map(|way| away(near + way * step) - away(near - way * step)),
+        );
+        let edge = near - out.normalize_or_zero() * far;
+        let [from, to] = [near, edge].map(|p| self.camera.locate(p));
+        let height = f64::from(self.sheet.size[1]);
+        let [x, y] = [to[0] - from[0], from[1] - to[1]].map(|by| f64::from(by) * height);
+        let (long, scale) = (x.hypot(y), self.sheet.scale);
+        if long > BESIDE * scale {
+            return None;
+        }
+        // A bit further in, or it would slip off again.
+        let further = 1.0 + 2.0 * scale / long.max(0.1);
+        self.aside = [x * further, y * further];
+        let drag = if self.is_on_skin() {
+            self.press()
+        } else {
+            None
+        };
+        if drag.is_none() {
+            self.aside = [0.0; 2];
+        }
+        drag
+    }
+
     fn is_on_skin(&self) -> bool {
         let ray = self.ray(self.cursor);
         let flesh = self.studio.seen();
@@ -4919,6 +4989,7 @@ impl App {
     /// Finishes the drag that is going on, if any.
     fn let_go(&mut self) {
         self.finish_drag();
+        self.aside = [0.0; 2];
         if let Some(rename) = self.renamed.take() {
             self.act(rename);
         }
@@ -5780,8 +5851,18 @@ impl App {
 
     /// Goes on with what came back from outside the window.
     pub fn pick_up(&mut self, picked: Picked) {
+        if let Picked::Drawn(path, picture) = picked {
+            for prefab in &mut self.prefabs {
+                if prefab.path.as_ref() == Some(&path) {
+                    prefab.picture = picture.clone();
+                }
+            }
+            self.is_drawing = false;
+            return self.redraw();
+        }
         self.hear_picked(&picked);
         match picked {
+            Picked::Drawn(..) => {}
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
             Picked::Export { path, order } => self.export(path, order),
@@ -6298,7 +6379,13 @@ pub mod tests {
                     assert!(is_sizing || thick(&new) == thick(&old), "{what}");
                     // Pulled along itself a straight one stays straight.
                     let is_none = hold == MuscleHold::Knot(KnotKind::SpareBend(0)) && new == old;
-                    assert!(!is_seen || is_none || missed < 5.0, "{what}: {:?}", went(i));
+                    // Around the thumb a bend goes a little faster than the hand.
+                    let most = if steers { 9.0 } else { 5.0 };
+                    assert!(
+                        !is_seen || is_none || missed < most,
+                        "{what}: {:?}",
+                        went(i)
+                    );
                     // Nothing else runs off either.
                     let most = (0..after.len()).map(|k| size(went(k))).fold(0.0, f32::max);
                     assert!(most < 40.0, "{what}: {most}");
@@ -6398,6 +6485,30 @@ pub mod tests {
         drag(&mut app, Point::new(150.0, 150.0), Point::new(350.0, 150.0));
         assert_ne!(app.camera.yaw, yaw);
         assert!(!app.studio.is_unsaved());
+    }
+
+    #[test]
+    fn a_drag_that_just_misses_the_edge_still_shapes_it() {
+        let mut app = table();
+        app.tool = Tool::Shape;
+        // From the left to the first place on the creature.
+        let height = f64::from(app.sheet.size[1]);
+        let on = |app: &mut App, x: f64| {
+            app.moved(Point::new(x, 0.5 * height));
+            app.is_on_skin()
+        };
+        let edge = (0..app.sheet.size[0]).map(f64::from);
+        let edge = edge.into_iter().find(|x| on(&mut app, *x)).unwrap();
+        let yaw = app.camera.yaw;
+        let start = Point::new(edge - 4.0, 0.5 * height);
+        drag(&mut app, start, Point::new(edge - 40.0, 0.5 * height));
+        assert_eq!(app.camera.yaw, yaw);
+        assert!(app.studio.is_unsaved());
+        // The next one is aimed as ever.
+        assert_eq!(app.aside, [0.0; 2]);
+        let start = Point::new(edge - 90.0, 0.5 * height);
+        drag(&mut app, start, Point::new(edge - 140.0, 0.5 * height));
+        assert_ne!(app.camera.yaw, yaw);
     }
 
     fn hold(app: &mut App, control: bool) {

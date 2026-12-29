@@ -153,7 +153,7 @@ impl App {
             Picked::Piece(path) => Step::Picked(Outcome::Piece(name(path))),
             Picked::Body(path) => Step::Picked(Outcome::Body(name(path))),
             Picked::Exported(told) => Step::Picked(Outcome::Told(told.clone())),
-            Picked::Touched => Step::Picked(Outcome::Touched),
+            Picked::Touched | Picked::Drawn(..) => Step::Picked(Outcome::Touched),
             #[cfg(target_os = "macos")]
             Picked::Quit => Step::Closing,
         });
