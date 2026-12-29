@@ -865,7 +865,7 @@ type Stretch = (Scar, Vec<Pressed>);
 /// What holds a point, and how hard the pen pressed there.
 type Pressed = (Vec<Anchor>, f32);
 
-const BRUSHES: [Brush; 13] = [
+const BRUSHES: [Brush; 16] = [
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
@@ -879,6 +879,9 @@ const BRUSHES: [Brush; 13] = [
     Brush::Pinch,
     Brush::Trim,
     Brush::Hair,
+    Brush::Tug,
+    Brush::Twist,
+    Brush::Grow,
 ];
 
 fn word_for(brush: Brush) -> &'static str {
@@ -895,6 +898,9 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Flat => "flat",
         Brush::Pinch => "pinch",
         Brush::Trim => "trim",
+        Brush::Tug => "tug",
+        Brush::Twist => "twist",
+        Brush::Grow => "grow",
         Brush::Paint => "paint",
         Brush::Hair => "hair",
     }

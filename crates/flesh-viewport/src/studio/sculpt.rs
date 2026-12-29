@@ -29,10 +29,17 @@ pub struct Brushes {
     pub cuts: bool,
     #[serde(default)]
     pub gash: Gash,
+    /// The widths of those that came later, or older recordings could not be read.
+    #[serde(default = "grips")]
+    grips: [f32; 3],
+}
+
+fn grips() -> [f32; 3] {
+    [0.12; 3]
 }
 
 impl Brushes {
-    pub const ALL: [Brush; 11] = [
+    pub const ALL: [Brush; 14] = [
         Brush::Clay,
         Brush::Inflate,
         Brush::Flat,
@@ -44,6 +51,9 @@ impl Brushes {
         Brush::Folds,
         Brush::Edge,
         Brush::Trim,
+        Brush::Tug,
+        Brush::Twist,
+        Brush::Grow,
     ];
     /// The narrowest and the widest, relative to the size of the creature.
     pub const WIDTHS: [f32; 2] = [0.0015, 0.2];
@@ -56,37 +66,49 @@ impl Brushes {
     /// The same with this brush in hand.
     pub fn with(mut self, brush: Brush, width: f32, strength: f32) -> Self {
         self.picked = brush;
-        self.widths[Self::slot(brush)] = width;
+        *self.width_mut() = width;
         self.strengths[Self::slot(brush)] = strength;
         self
     }
 
     /// Where its width and strength are kept. A cut has neither, and shares the place of the
-    /// scar tool, which keeps its own elsewhere.
+    /// scar tool, which keeps its own elsewhere. What grabs has no strength.
     fn slot(brush: Brush) -> usize {
         match brush {
             Brush::Trim => Brush::Scar as usize,
+            brush if brush.grabs() => Brush::Move as usize,
             _ => brush as usize,
         }
     }
 
-    pub fn width(&self) -> f32 {
-        self.widths[Self::slot(self.picked)]
+    fn width_mut(&mut self) -> &mut f32 {
+        match self.picked {
+            Brush::Tug => &mut self.grips[0],
+            Brush::Twist => &mut self.grips[1],
+            Brush::Grow => &mut self.grips[2],
+            picked => &mut self.widths[Self::slot(picked)],
+        }
+    }
+
+    pub fn width(mut self) -> f32 {
+        *self.width_mut()
     }
 
     pub fn set_width(&mut self, width: f32) {
         let [narrow, wide] = Self::WIDTHS;
-        self.widths[Self::slot(self.picked)] = width.clamp(narrow, wide);
+        *self.width_mut() = width.clamp(narrow, wide);
     }
 
     pub fn strength(&self) -> f32 {
         self.strengths[Self::slot(self.picked)]
     }
 
-    /// How strong a brush looks, from 0 to 1. Moving has no strength.
+    /// How strong a brush looks, from 0 to 1. What [grabs](Brush::grabs) goes as far as the
+    /// hand does.
     pub fn shown(&self, brush: Brush) -> f32 {
         match brush {
-            Brush::Move | Brush::Trim => 0.0,
+            Brush::Trim => 0.0,
+            brush if brush.grabs() => 0.0,
             _ => self.strengths[Self::slot(brush)].abs(),
         }
     }
@@ -108,6 +130,7 @@ impl Default for Brushes {
             tapers: false,
             cuts: false,
             gash: Gash::default(),
+            grips: grips(),
         }
     }
 }
@@ -204,9 +227,9 @@ pub(super) struct Sculpting {
     done: usize,
     /// Whether all of it was done on the other side too.
     is_mirrored: bool,
-    /// For [`Brush::Move`]: where it took hold, there and on the mold, and the way the
+    /// For brushes that [grab](Brush::grabs): where it took hold, there and on the mold, and the way the
     /// camera faced.
-    hold: Option<[Vec3; 3]>,
+    hold: Option<[Vec3; 4]>,
     /// The same on each limb that is linked with this one.
     echoes: Vec<Follower>,
 }
@@ -332,8 +355,8 @@ impl Studio {
         } else {
             Vec::new()
         };
-        let is_move = brush == Some(Brush::Move);
-        let [_, _, facing] = camera.axes();
+        let is_move = brush.is_some_and(Brush::grabs);
+        let [right, _, facing] = camera.axes();
         self.strokes.push(Vec::new());
         self.strands.push(Vec::new());
         self.shape_stroke(mask.as_ref(), &plate, &twin, |clay, _| clay.begin());
@@ -345,7 +368,7 @@ impl Studio {
             press: self.press,
             done: 0,
             is_mirrored: self.mirror,
-            hold: is_move.then_some([hit, q, facing]),
+            hold: is_move.then_some([hit, q, facing, right]),
             echoes,
         });
         if !is_move {
@@ -399,10 +422,14 @@ impl Studio {
         let Some(sculpting) = &self.sculpting else {
             return;
         };
-        if let Some([from, q, facing]) = sculpting.hold {
+        if let Some([from, q, facing, right]) = sculpting.hold {
+            let twists = matches!(sculpting.blank.brush(), Some((Brush::Twist, _)));
             let t = (from - origin).dot(facing) / ray.dot(facing);
             if t.is_finite() && t > 0.0 {
-                self.move_lump(q, origin + ray * t - from);
+                let way = origin + ray * t - from;
+                // It turns like a knob that is seen from the front.
+                let way = if twists { facing * way.dot(right) } else { way };
+                self.move_lump(q, way);
             }
             return;
         }

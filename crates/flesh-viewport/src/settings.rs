@@ -776,7 +776,7 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let keys = format!("{}+wheel, or [ and ]", command());
     list.push(Setting::Slide(size.logarithmic().more(keys)));
     // What moves goes where the hand goes.
-    if brushes.picked != Brush::Move {
+    if !brushes.picked.grabs() {
         let strength = brushes.strength().abs();
         let slide = Slide::new("Strength", strength, [0.0, 1.0], move |to| {
             let mut brushes = brushes;

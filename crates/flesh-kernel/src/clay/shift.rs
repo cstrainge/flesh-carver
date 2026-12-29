@@ -7,7 +7,7 @@ use std::{
 
 use rayon::prelude::*;
 
-use super::{Bone, Brush, Clay, Deed, Field, Marks, Mold, RESOLUTION, SIDE, bones, node_distance};
+use super::{Bone, Clay, Deed, Field, Marks, Mold, RESOLUTION, SIDE, bones, node_distance};
 
 /// How much bigger or smaller the body may be before the size of the voxels does not go with
 /// it anymore.
@@ -40,7 +40,7 @@ impl Shift {
                 let mut bones = anchors.map(|anchor| &*anchor.bone);
                 let widths = stroke.iter().map(|scar| match scar.brush() {
                     // A lump can be pulled from further off than the brush is wide.
-                    Some((Brush::Move, _)) => 2.0 * scar.width(),
+                    Some((brush, _)) if brush.grabs() => 2.0 * scar.width(),
                     _ => scar.width(),
                 });
                 let is_on_it = bones.any(|bone| self.bones.contains(bone));
@@ -154,7 +154,7 @@ impl Clay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CrossSection, Part, Scar, TaperedCapsule, Vec3};
+    use crate::{Brush, CrossSection, Part, Scar, TaperedCapsule, Vec3};
 
     /// A bar with fingers on it, the second of which has this long and thick a tip.
     fn hand(long: f32, thick: f32) -> Field {

@@ -308,9 +308,23 @@ impl Scar {
         (scar.is_visible() && !is_torn).then_some(scar)
     }
 
+    /// Whether it took hold of a lump and [dragged](Brush::grabs) it.
+    pub fn grabs(&self) -> bool {
+        self.brush.is_some_and(|(brush, _)| brush.grabs())
+    }
+
+    /// The same stroke for a body that is the other way around, where a twist to the left is
+    /// one to the right.
+    pub(crate) fn turned_over(mut self) -> Self {
+        if let Some((Brush::Twist, strength)) = &mut self.brush {
+            *strength = -*strength;
+        }
+        self
+    }
+
     /// Whether each of its points means something else, so that none can be left out or added.
     pub fn is_whole_only(&self) -> bool {
-        matches!(self.brush, Some((Brush::Move | Brush::Trim, _)))
+        self.grabs() || matches!(self.brush, Some((Brush::Trim, _)))
     }
 
     /// The same stroke with another brush.
@@ -364,7 +378,7 @@ impl Scar {
     }
 
     /// Continues some sculpting to a point that [`Clay::bind`](crate::Clay::bind) gave.
-    /// All that [`Brush::Move`] needs is where it took hold and where it let go.
+    /// All that a brush that [grabs](Brush::grabs) needs is where it took hold and where it let go.
     pub fn extend(&mut self, anchors: Vec<Anchor>) {
         self.extend_pressed(anchors, 1.0);
     }
@@ -469,7 +483,8 @@ impl Scar {
     /// moved.
     pub fn is_visible(&self) -> bool {
         match self.brush {
-            Some((Brush::Move, _)) | None => self.points.len() > 1,
+            None => self.points.len() > 1,
+            Some((brush, _)) if brush.grabs() => self.points.len() > 1,
             Some((Brush::Trim, _)) => self.points.len() == 4,
             Some((Brush::Hair, _)) => {
                 let is_long = |hair: &Arc<[Vec3]>| hair.iter().any(|p| *p != Vec3::ZERO);
@@ -515,7 +530,7 @@ impl Scar {
             let cut = self.with_points(points.collect());
             return cut.is_visible().then_some(cut).into_iter().collect();
         }
-        let is_pull = matches!(self.brush, Some((Brush::Move, _)));
+        let is_pull = self.grabs();
         let mut pieces: Vec<Self> = Vec::new();
         let mut last: Option<Arc<str>> = None;
         let mut shift = Vec3::ZERO;
