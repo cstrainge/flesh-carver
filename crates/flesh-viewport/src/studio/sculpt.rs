@@ -845,6 +845,8 @@ impl Studio {
         // It may be on another body now.
         self.follow_solid();
         self.flesh.set_clay(Some(self.clay.clone()));
+        // The skin under the hair may have moved.
+        self.comb();
     }
 
     /// Where the clay of this creature is kept, if it has a file.

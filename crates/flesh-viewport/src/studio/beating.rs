@@ -1411,6 +1411,8 @@ fn beating(seed: u64) -> Result<(), String> {
                 return Err("redo does not do it again".to_owned());
             }
         }
+        // Clay may still lie as it did before the last edits. The file has it as it will be.
+        studio.finish_clay();
         check(&studio, &path, true)?;
         while steps(&studio) > PREPARED {
             studio.undo();
