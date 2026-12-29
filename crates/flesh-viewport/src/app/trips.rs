@@ -238,6 +238,7 @@ impl App {
             light: self.parked,
             has_own_place: self.has_own_place,
             is_choosing: self.choices.is_some(),
+            starts_over: studio.starts_over() == Some(true),
             finished: studio
                 .finished()
                 .map(|limb| studio.armature().name(limb).to_owned()),
@@ -411,6 +412,7 @@ impl App {
         let finished = table.finished.as_deref();
         let finished = finished.and_then(|name| self.studio.armature().find(name));
         self.studio.set_finished(finished);
+        self.studio.set_starts_over(table.starts_over);
         self.camera = table.camera;
         self.home = table.home;
         self.parked = table.light;

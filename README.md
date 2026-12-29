@@ -329,9 +329,11 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   Shift-click the others, or press *Do all others like it*. They get its claws, plates, muscles and
   sculpting, each at its own size, and keep their own length, thickness and pose. With the mirror
   on, the limbs across get it too. One undo takes all of it back. Then change each one as you like.
-  Do it again later and they get what is new on the first one. What you added to the others stays,
-  but their settings for muscles, creases and the like are set to those of the first again.
-  With an edit layer in hand, the sculpting goes on that layer and hides with it.
+  Do it again later and they get what is new on the first one, while your changes to each limb
+  stay. For that there are two edit layers: *Copied limbs* has what came across, and *Own touches*
+  above it has what you did to those limbs since. Hide either one to see what it does. Turn on
+  *Start over from the first* before a click to throw the own touches of that limb away.
+  With an edit layer of your own in hand, the sculpting goes on that one instead.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
   thighs press flat against each other, with a crease between them. With this tool in hand
   there is a mark wherever two parts touch. Click it and they run into one, click again and
@@ -634,7 +636,7 @@ color and the normals by itself. For the skin these are:
 
 | File | What it shows |
 | --- | --- |
-| `skin_color` | flesh, redder over muscle and in folds, and paler over buried bone, or what the Skin tool put on it, with its scars |
+| `skin_color` | the same skin as in the window, a little redder in folds, with its scars. To tint it over muscle or bone, use `skin_muscle` and `skin_bone` |
 | `skin_normal` | everything finer than the quads, scars included; green points up (OpenGL) |
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it. Shade is only in here and not in the color |
 | `skin_height` | how far scales and the like stand out, to push the surface out with |
