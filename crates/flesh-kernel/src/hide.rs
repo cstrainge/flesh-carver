@@ -255,10 +255,14 @@ const APART: f32 = 1.8;
 const FILLED: f32 = 1.2;
 
 /// How far a spare piece may be under the skin to come out, relative to how thick its limb is.
-const BLENDS: f32 = 0.4;
+const BLENDS: f32 = 1.2;
 
 /// How much nearer another limb has to be, in meters, for a piece to have gone over to it.
 const STRAYED: f32 = 5e-3;
+/// The same for a spare piece, which lay in the other limb, relative to how thick its own is.
+const EMERGED: f32 = 0.27;
+/// How much of its way up a spare piece has to have come for that.
+const RISEN: f32 = 0.05;
 
 /// Further than any piece gets lost, in meters, so that spare ones go last.
 const SPARE: f32 = 1e3;
@@ -268,6 +272,8 @@ const LANDING: usize = 40;
 
 /// How well a piece has to face the way that the skin under it does.
 const UPRIGHT: f32 = 0.6;
+/// The same for a spare piece, which turns to lie flat.
+const TIPPED: f32 = -0.3;
 
 /// How much longer or wider a piece can get when the skin under it stretches.
 const MOST_GROWN: f32 = 3.0;
@@ -284,6 +290,8 @@ struct Piece {
     beside: Vec<Beside>,
     /// Whether another limb hides it at rest. It shows when that swings away.
     is_spare: bool,
+    /// How far below the skin a spare one is at rest.
+    sunk: f32,
     /// Whether it only keeps its place free, so that bare skin shows there.
     is_missing: bool,
     /// Which of the painted hides it is from, counted from 1. 0 for those worn everywhere.
@@ -1030,11 +1038,18 @@ impl Pelt {
             let lost = deep.abs() + if piece.is_spare { SPARE } else { 0.0 };
             settle(body, &mut at, &mut out, &mut along, &piece.look);
             // Where a crease opens, some of what lay in it has no skin left to lie on.
-            if body_normal(body, at).dot(upright) < UPRIGHT {
-                return None;
+            let normal = body_normal(body, at);
+            if normal.dot(upright) < UPRIGHT {
+                if !piece.is_spare || normal.dot(upright) < TIPPED {
+                    return None;
+                }
+                // What lay deep in another limb comes out where the two blend, and the skin
+                // there faces neither way.
+                out = normal;
+                along = (along - out * along.dot(out)).try_normalize()?;
             }
             // Nor does it go over to a limb that swung up to it.
-            if strays(piece, body, at) {
+            if strays(piece, body, at, deep) {
                 return None;
             }
             let (to, turn) = open.opened(at);
@@ -1126,7 +1141,7 @@ impl Pelt {
 
 /// Whether a place in a pose clearly belongs to another limb than the bones that hold a piece
 /// there, which it did not at rest. Spare ones lay in another limb from the start.
-fn strays(piece: &Piece, body: &Field, at: Vec3) -> bool {
+fn strays(piece: &Piece, body: &Field, at: Vec3, deep: f32) -> bool {
     let anchors = &piece.anchors;
     let holds = |part: &Part| {
         let mut own = anchors.iter().map(|anchor| limb_of(&anchor.bone));
@@ -1151,7 +1166,20 @@ fn strays(piece: &Piece, body: &Field, at: Vec3) -> bool {
         let nearest = if holds(part) { &mut own } else { &mut other };
         *nearest = [nearest[0].min(away[0]), nearest[1].min(away[1])];
     }
-    (piece.is_spare || own[0] <= other[0]) && own[1] > other[1] + STRAYED
+    if piece.is_spare {
+        let own_parts = body
+            .parts()
+            .iter()
+            .filter(|part| !part.is_muscle && holds(part));
+        let thick = own_parts.map(|part| part.rest.radii()[0].max(part.rest.radii()[1]));
+        // Only what comes up out of the other limb, or it fills gaps in what that one wears.
+        let room = match deep + piece.sunk > RISEN * piece.sunk {
+            true => EMERGED * thick.fold(0.0, f32::max),
+            false => STRAYED,
+        };
+        return own[1] > other[1] + room;
+    }
+    own[0] <= other[0] && own[1] > other[1] + STRAYED
 }
 
 /// Pieces for the skin that each limb has where another one hides it at rest, up to `most`.
@@ -1173,10 +1201,12 @@ fn spares<'a>(
         let covering = Covering::new(&alone, chain, hide);
         let rows = covering.rows();
         let hidden = spread(&rows, |piece| {
-            let is_hidden = body.bare_skin(piece.at) < -0.1 * piece.look.half[0];
+            let sunk = -body.bare_skin(piece.at);
+            let is_hidden = sunk > 0.1 * piece.look.half[0];
             (is_hidden && !piece.is_missing).then(|| Piece {
                 anchors: bind(&alone, piece.at),
                 is_spare: true,
+                sunk,
                 ..piece.clone()
             })
         });
@@ -1489,6 +1519,7 @@ impl<'a> Covering<'a> {
             anchors: Vec::new(),
             beside: Vec::new(),
             is_spare: false,
+            sunk: 0.0,
             is_missing: dice(seed, 5) < grain.missing,
             coat: 0,
         })

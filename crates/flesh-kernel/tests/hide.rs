@@ -519,5 +519,6 @@ fn ridges_are_sharp_and_no_steeper_than_rays_can_take() {
         .windows(2)
         .map(|pair| (pair[0] - pair[1]).abs() / 0.0005);
     let steep = slopes.fold(0.0, f32::max);
-    assert!(steep < 1.2, "{steep} is too steep");
+    let most = body.hide().unwrap().slope();
+    assert!(steep < most + 0.1, "{steep} is steeper than {most}");
 }
