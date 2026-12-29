@@ -3,10 +3,12 @@
 Flesh Carver writes a creature into Saved/FleshCarver/NAME, and a file called `ready` last. This
 looks for those, imports the creature into Content/FleshCarver/NAME, sets up its materials, and
 puts it in the open level, in front of the camera, if it isn't in there yet. Sending it again
-updates it where it is. Nothing outside of Content/FleshCarver is changed but that level, which
+updates it where it is, with its moves. Nothing outside of Content/FleshCarver is changed but that level, which
 is not saved.
 """
 
+import json
+import math
 import os
 import time
 import traceback
@@ -62,10 +64,12 @@ def receive():
         flag = os.path.join(folder, name, "ready")
         if not os.path.isfile(flag):
             continue
-        # First, or something that fails would be tried again every second.
+        with open(flag, encoding="utf-8") as file:
+            told = file.read()
+        # Before anything else, or what fails would be tried again every second.
         os.remove(flag)
         try:
-            bring(name, os.path.join(folder, name))
+            bring(name, os.path.join(folder, name), json.loads(told or "{}").get("moves", []))
             done.append(name)
             unreal.log("Flesh Carver: %s is here" % name)
         except Exception:
@@ -73,13 +77,15 @@ def receive():
     return done
 
 
-def bring(name, folder):
+def bring(name, folder, moves):
+    """`moves` is what its moves are called."""
     place = "%s/%s" % (HOME, name)
-    with unreal.ScopedSlowTask(4, "Bringing in %s" % name) as task:
+    with unreal.ScopedSlowTask(5, "Bringing in %s" % name) as task:
         task.make_dialog(False)
         task.enter_progress_frame(1, "Reading textures")
         textures = import_textures(name, folder, place + "/Textures")
         task.enter_progress_frame(1, "Building the creature")
+        is_new = not of_class(place, unreal.SkeletalMesh)
         run_imports([import_task(os.path.join(folder, name + ".fbx"), place)])
         task.enter_progress_frame(1, "Setting up materials")
         meshes = of_class(place, unreal.SkeletalMesh)
@@ -87,8 +93,18 @@ def bring(name, folder):
             raise RuntimeError("Unreal made no skeletal mesh from it")
         mesh = meshes[0]
         dress(name, mesh, textures, place + "/Materials")
+        task.enter_progress_frame(1, "Bringing its moves")
+        try:
+            if is_new:
+                name_moves(name, place, moves)
+            else:
+                bring_moves(folder, moves)
+        except Exception:
+            unreal.log_warning("Flesh Carver: %s has its old moves\n%s" % (name, traceback.format_exc()))
         task.enter_progress_frame(1, "Putting it in the level")
         clips = of_class(place, unreal.AnimSequence)
+        # The first one that it has.
+        clips.sort(key=lambda clip: (moves + [clip.get_name()]).index(clip.get_name()))
         try:
             put_in_level(name, mesh, clips[0] if clips else None)
         except Exception:
@@ -142,6 +158,109 @@ def import_textures(name, folder, place):
     return found
 
 
+def name_moves(name, place, moves):
+    """Unreal calls a move after the file if it is the only one, and not what the artist did."""
+    if len(moves) != 1:
+        return
+    library = unreal.EditorAssetLibrary
+    given, wanted = "%s/%s_Anim" % (place, name), "%s/%s" % (place, moves[0])
+    if library.does_asset_exist(given) and not library.does_asset_exist(wanted):
+        library.rename_asset(given, wanted)
+
+
+def bring_moves(folder, names):
+    """Brings the moves of a creature up to date, each as a clip with its final name. `folder`
+    holds NAME.fbx.
+
+    A second import only refreshes the mesh, and Unreal ignores new or changed moves. So they are
+    imported by themselves here, next to the creature, and go from there into its clips. A clip
+    that is there already gets new keys and stays the same asset, with the notifies and curves
+    that an artist added, and with everything that uses it. A clip whose move is gone stays."""
+    name = os.path.basename(folder)
+    place = "%s/%s" % (HOME, name)
+    incoming = place + "/Incoming"
+    library = unreal.EditorAssetLibrary
+    skeleton = of_class(place, unreal.SkeletalMesh)[0].get_editor_property("skeleton")
+    if library.does_directory_exist(incoming):
+        library.delete_directory(incoming)
+    clips = {clip.get_name(): clip for clip in of_class(place, unreal.AnimSequence)}
+    if not names:
+        return []
+
+    pipeline = unreal.InterchangeGenericAssetsPipeline()
+    both = pipeline.get_editor_property("common_skeletal_meshes_and_animations_properties")
+    both.set_editor_property("import_only_animations", True)
+    both.set_editor_property("skeleton", skeleton)
+    stack = unreal.InterchangePipelineStackOverride()
+    stack.add_pipeline(pipeline)
+    task = import_task(os.path.join(folder, name + ".fbx"), incoming)
+    task.set_editor_property("options", stack)
+    run_imports([task])
+
+    # Unreal puts the file's name in front of a move's, or calls the only one NAME_Anim.
+    came = {clip.get_name(): clip for clip in of_class(incoming, unreal.AnimSequence)}
+    if len(names) == 1 and len(came) == 1:
+        came = {names[0]: next(iter(came.values()))}
+    done = []
+    for called in names:
+        new = came.get(called) or came.get(name + called)
+        if not new:
+            unreal.log_warning("Flesh Carver: the move %s did not come along" % called)
+            continue
+        # The first import of a creature has made clips of its own, with Unreal's names.
+        raw = clips.get(name + called) or (clips.get(name + "_Anim") if len(names) == 1 else None)
+        if called not in clips and raw:
+            library.rename_loaded_asset(raw, "%s/%s" % (place, called))
+            clips[called] = raw
+        if called in clips:
+            copy_move(new, clips[called])
+        else:
+            library.rename_loaded_asset(new, "%s/%s" % (place, called))
+        done.append(called)
+    library.delete_directory(incoming)
+    return done
+
+
+def copy_move(new, clip):
+    """Gives a clip the bones and shapes of another, and leaves all else in it alone."""
+    library = unreal.AnimationLibrary
+    kind = unreal.RawCurveTrackTypes.RCT_FLOAT
+    model = new.get_editor_property("data_model_interface")
+    control = clip.get_editor_property("controller")
+    bones = library.get_animation_track_names(new)
+    frames = model.get_number_of_frames()
+    raw = unreal.AnimPoseEvaluationOptions()
+    raw.set_editor_property("evaluation_type", unreal.AnimDataEvalType.RAW)
+    poses = unreal.AnimPoseExtensions
+    shown = [poses.get_anim_pose_at_frame(new, frame, raw) for frame in range(frames + 1)]
+    folder = clip.get_path_name().rsplit("/", 1)[0]
+    shapes = {str(shape) for mesh in of_class(folder, unreal.SkeletalMesh)
+              for shape in mesh.get_all_morph_target_names()}
+    control.open_bracket("Update %s" % clip.get_name())
+    try:
+        control.set_frame_rate(model.get_frame_rate())
+        control.set_number_of_frames(unreal.FrameNumber(frames))
+        control.remove_all_bone_tracks()
+        for bone in bones:
+            at = [poses.get_bone_pose(pose, bone, unreal.AnimPoseSpaces.LOCAL) for pose in shown]
+            control.add_bone_curve(bone)
+            control.set_bone_track_keys(
+                bone,
+                [one.translation for one in at],
+                [one.rotation for one in at],
+                [one.scale3d for one in at],
+            )
+        for curve in library.get_animation_curve_names(clip, kind):
+            if str(curve) in shapes:
+                library.remove_curve(clip, curve)
+        for curve in library.get_animation_curve_names(new, kind):
+            times, values = library.get_float_keys(new, curve)
+            library.add_curve(clip, curve, kind)
+            library.add_float_curve_keys(clip, curve, times, values)
+    finally:
+        control.close_bracket()
+
+
 def dress(name, mesh, textures, place):
     """Gives the creature materials that show all of its textures."""
     slots = list(mesh.get_editor_property("materials"))
@@ -155,6 +274,15 @@ def dress(name, mesh, textures, place):
         }
         slot.set_editor_property("material_interface", instance(called, kind, shows, place))
     mesh.set_editor_property("materials", slots)
+    # The .fbx brings plain ones of its own, which nothing shows any longer.
+    library = unreal.EditorAssetLibrary
+    for slot in slots:
+        path = "%s/%s" % (place.rsplit("/", 1)[0], slot.get_editor_property("material_slot_name"))
+        plain = library.load_asset(path) if library.does_asset_exist(path) else None
+        if isinstance(plain, unreal.MaterialInstanceConstant):
+            parent = plain.get_editor_property("parent")
+            if parent and parent.get_name().startswith("FBXLegacy"):
+                library.delete_asset(path)
 
 
 def instance(called, kind, shows, place):
@@ -226,7 +354,7 @@ def put_in_level(name, mesh, clip):
             if part.get_skeletal_mesh_asset() == mesh:
                 return
     with unreal.ScopedEditorTransaction("Add %s" % name):
-        actor = actors.spawn_actor_from_object(mesh, in_front())
+        actor = actors.spawn_actor_from_object(mesh, *place_for(mesh))
         if not actor:
             unreal.log_warning("Flesh Carver: %s could not go in this level" % name)
             return
@@ -240,13 +368,52 @@ def put_in_level(name, mesh, clip):
         actors.set_selected_level_actors([actor])
 
 
-def in_front():
+def place_for(mesh):
+    """Where something new goes: on the ground that the camera looks at, facing the camera."""
     editor = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
     eye, turn = editor.get_level_viewport_camera_info() or (unreal.Vector(), unreal.Rotator())
-    ahead = eye + unreal.MathLibrary.get_forward_vector(turn) * 400.0
-    down = ahead - unreal.Vector(0.0, 0.0, 10000.0)
+    ahead = unreal.MathLibrary.get_forward_vector(turn)
+    size = 2.0 * mesh.get_bounds().sphere_radius
+    # Far enough to see all of it.
+    far = max(1.5 * size, 200.0)
+    spot = _ground(eye, ahead, far, size, lambda a, b: _trace(editor.get_editor_world(), a, b))
+    back = eye - spot
+    # Creatures look along y.
+    return spot, unreal.Rotator(roll=0.0, pitch=0.0, yaw=math.degrees(math.atan2(back.y, back.x)) - 90.0)
+
+
+def _ground(eye, ahead, far, size, trace):
+    """`trace` gives the first place on a line that something is at, and which way its surface
+    faces, or None."""
+    down = unreal.Vector(0.0, 0.0, -1.0)
+    level = unreal.Vector(ahead.x, ahead.y, 0.0)
+    long = math.hypot(ahead.x, ahead.y)
+    # Straight down or up, any way will do.
+    level = level * (1.0 / long) if long > 0.01 else unreal.Vector(1.0, 0.0, 0.0)
+    seen = trace(eye, eye + ahead * (20.0 * far))
+    if seen:
+        place, facing = seen
+        if facing.z > 0.7:
+            return place
+        # A wall. It goes on the floor before it.
+        under = trace(place - level * (0.6 * size), place - level * (0.6 * size) + down * 100000.0)
+        if under:
+            return under[0]
+    # The camera looks over the ground. The higher it is, the farther away the ground is in view.
+    under = trace(eye, eye + down * 100000.0)
+    if under:
+        far = max(far, 2.5 * (eye.z - under[0].z))
+        there = trace(eye + level * far, eye + level * far + down * 100000.0)
+        return there[0] if there else eye + level * far + down * (eye.z - under[0].z)
+    # No ground at all. Then it hangs in the middle of the view.
+    return eye + ahead * far + down * (0.25 * size)
+
+
+def _trace(world, start, end):
     hit = unreal.SystemLibrary.line_trace_single(
-        editor.get_editor_world(), ahead, down, unreal.TraceTypeQuery.TRACE_TYPE_QUERY1,
-        False, [], unreal.DrawDebugTrace.NONE, True,
+        world, start, end, unreal.TraceTypeQuery.TRACE_TYPE_QUERY1,
+        True, [], unreal.DrawDebugTrace.NONE, True,
     )
-    return hit.to_tuple()[4] if hit and hit.to_tuple()[0] else ahead
+    values = hit.to_tuple() if hit else None
+    # In the order of the struct: whether it hit is first, the place sixth and the normal eighth.
+    return (values[5], values[7]) if values and values[0] else None

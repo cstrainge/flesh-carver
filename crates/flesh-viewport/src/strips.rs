@@ -8,8 +8,10 @@ use std::{cell::Cell, time::Duration};
 /// is, so there has to be room for that.
 const FAST: f32 = 100.0;
 const SLOW: f32 = 200.0;
-/// A piece that takes less than this has next to nothing in it.
+/// A large piece that takes less than this has next to nothing in it, and one of the first ones
+/// if it takes less than that: fast cards need less than one for those, full of creature.
 const EMPTY: f32 = 2.0;
+const EMPTY_FIRST: f32 = 0.4;
 /// How many samples to start with when it is not known how long they take, and the fewest.
 const FIRST: f32 = 32768.0;
 const FEWEST: f32 = 4096.0;
@@ -151,7 +153,7 @@ impl Strips {
                 self.roof
                     .set(self.roof.get().min(0.7 * samples).max(FEWEST));
             }
-        } else if self.is_new() && (EMPTY..FAST).contains(&took) && samples > 0.5 * most {
+        } else if self.is_new() && (EMPTY_FIRST..FAST).contains(&took) && samples > 0.5 * most {
             // There is something in it, so the next ones will not take much longer.
             self.most.set((2.0 * most).min(MOST_FIRST.max(most)));
         }
@@ -182,6 +184,12 @@ impl Strips {
         if can_grow {
             self.most.set((2.0 * most).min(self.roof.get()));
         }
+    }
+
+    /// The same creature has changed all over, which may take somewhat longer.
+    pub fn doubt_a_little(&self) {
+        self.most.set(self.most.get().min(MOST_FIRST));
+        self.is_new.set(true);
     }
 
     /// There is something else to see now, which may take much longer.
@@ -252,6 +260,29 @@ mod tests {
             image(&strips, 1, 0.0, |_, _| 5e-6);
         }
         assert!(image(&strips, 1, 0.0, |_, _| 5e-6).len() <= 2);
+    }
+
+    #[test]
+    fn a_fast_card_soon_takes_few_pieces_and_keeps_to_them() {
+        // About what an RTX 3060 needs for the sample arm.
+        let cost = |column: u32, _| {
+            if (900..1700).contains(&column) {
+                2e-5
+            } else {
+                1e-7
+            }
+        };
+        let strips = Strips::new();
+        for _ in 0..5 {
+            image(&strips, 1, 0.2, cost);
+        }
+        for _ in 0..4 {
+            image(&strips, 1, 0.2, cost);
+            // As when a stroke makes the clay thicker than it was.
+            strips.doubt_a_little();
+            let pieces = image(&strips, 1, 0.2, cost).len();
+            assert!(pieces <= 20, "{pieces} pieces");
+        }
     }
 
     #[test]
