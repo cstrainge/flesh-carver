@@ -871,7 +871,7 @@ impl App {
             return self.say("The demo arm has only one side. Start a new creature to mirror.");
         }
         self.stop_playing();
-        self.studio.set_mirror(on);
+        self.studio.turn_mirror(on);
         self.say(if on {
             "Mirror is on. New parts and changes go on both sides."
         } else {

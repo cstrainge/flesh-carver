@@ -913,7 +913,7 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
 /// The brush in hand, or the one that the stroke in hand was made with.
 fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let brushes = desk.brushes;
-    let in_hand = Deed::new(brushes.picked, brushes.strength() < 0.0);
+    let in_hand = Deed::in_hand(brushes);
     let press = |deed: Deed| {
         let mut next = brushes;
         next.picked = deed.brush;

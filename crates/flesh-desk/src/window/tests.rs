@@ -753,6 +753,41 @@ fn a_drag_along_the_stack_goes_down_to_the_bones_and_back(cx: &mut TestAppContex
     assert!(Tool::Hair.works_at(depth(cx)));
 }
 
+#[test]
+fn a_long_hint_ends_with_a_whole_sentence() {
+    let text = "One two. Three four. Five.";
+    assert_eq!(
+        super::sentences(text, |text| text.len() < 22),
+        "One two. Three four."
+    );
+    assert_eq!(super::sentences(text, |_| false), "One two.");
+    assert_eq!(super::sentences("Only one", |_| false), "Only one");
+}
+
+#[gpui::test]
+fn the_menu_knows_whether_the_settings_show(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    for was_open in [true, false, true] {
+        shell.update_in(cx, |shell, window, cx| {
+            let all = shell.rows(Some(flesh_viewport::commands::Menu::View));
+            let shows = |command: &flesh_viewport::commands::Command| {
+                matches!(
+                    command.shows,
+                    Some(flesh_viewport::commands::Sight::Settings)
+                )
+            };
+            let command = all.into_iter().find(shows).unwrap();
+            assert_eq!(command.is_on, was_open);
+            shell.run(command, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _| shell.shows_side()),
+            !was_open
+        );
+    }
+}
+
 #[gpui::test]
 fn the_timeline_has_all_its_buttons_in_any_window(cx: &mut TestAppContext) {
     let (shell, cx) = open_arm(cx);
