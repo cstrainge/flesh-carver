@@ -659,6 +659,67 @@ fn a_sculpted_point_on_a_joint_keeps_its_shape_when_it_bends() {
     }
 }
 
+#[test]
+fn clay_on_the_bone_that_makes_the_point_does_not_split_off() {
+    let joint = |x: f32, z: f32, radius: f32| Joint::new(Vec3::new(x, 0.0, z), radius, 0.03);
+    let mut arm = Armature::new("shoulder", joint(-0.3, 0.0, 0.05));
+    let elbow = arm.grow(
+        Armature::ROOT,
+        "elbow",
+        joint(0.0, 0.0, 0.05),
+        Bone::default(),
+    );
+    let wrist = arm.grow(elbow, "wrist", joint(0.3, 0.0, 0.05), Bone::default());
+    // A small bone that starts a little way down the forearm.
+    let root = arm.sprout(
+        elbow,
+        Some((wrist, 0.06)),
+        "point.0",
+        joint(0.03, 0.02, 0.017),
+    );
+    arm.grow(root, "point.1", joint(-0.01, 0.07, 0.017), Bone::default());
+    let body = arm.compile().unwrap();
+    let mut clay = Clay::new(body.clone());
+    for _ in 0..2 {
+        let stroke = from_front(&clay, &body, Brush::Inflate, 0.05, 0.6);
+        clay.add(&[stroke]);
+    }
+    clay.fill_in(&|| false);
+    // How steeply it rises from one place to the next.
+    let step = 0.002;
+    let steps = |angle: f32| -> Vec<f32> {
+        let mut pose = Pose::default();
+        pose.bend(elbow, Quat::from_rotation_y(angle));
+        let bent = arm.compile_posed(&pose).unwrap();
+        let sculpted = wearing(&bent, &clay);
+        let height = |p: Vec3| bent.distance(p).value - sculpted.distance(p).value;
+        let half = Quat::from_rotation_y(0.5 * angle);
+        let places = (-60..=60).flat_map(|a| (-40..=40).map(move |b| [a, b]));
+        let steps = places.filter_map(|[a, b]| {
+            let turn =
+                Quat::from_rotation_y(a as f32 * 0.03) * Quat::from_rotation_x(b as f32 * 0.03);
+            let way = half * turn * Vec3::Z;
+            let p = bent.raycast(way, -way)?;
+            let there = height(p);
+            let beside = [Vec3::X, Vec3::Y, Vec3::Z].map(|to| height(p + to * step));
+            Some(
+                beside
+                    .map(|h| (h - there).abs() / step)
+                    .into_iter()
+                    .fold(0.0, f32::max),
+            )
+        });
+        steps.collect()
+    };
+    let still = steps(0.0).into_iter().fold(0.0, f32::max);
+    assert!(still > 0.05, "{still}");
+    for angle in [0.4, 0.9, 1.5, 2.0, 2.4] {
+        let torn = steps(angle);
+        let torn = torn.iter().filter(|step| **step > 2.0 * still).count();
+        assert!(torn <= 3, "{torn} at {angle}");
+    }
+}
+
 /// Two round fingers along x, side by side.
 fn fingers() -> Field {
     let finger = |name: &str, z: f32| {

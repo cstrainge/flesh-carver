@@ -3274,6 +3274,9 @@ const BALL: f32 = 1.3;
 const HOLD: f32 = 6.0;
 /// How far a joint is bent when its ball starts to hold, and when it holds fully, in radians.
 const HOLDS: [f32; 2] = [0.1, 0.5];
+/// How well the way to the skin has to agree with the way out from the bones to count at all,
+/// and to count alone, as the cosine between them. The same as in the shader.
+const TURNS: [f32; 2] = [0.6, 0.9];
 
 impl Coat {
     /// `field` is the creature without this clay.
@@ -3526,14 +3529,17 @@ impl Coat {
         let there = there.filter(|(_, bone)| !bone.around.is_empty());
         let (number, owner) = there.min_by(|a, b| near(a.1).total_cmp(&near(b.1)))?;
         let mut q = carry(&owner.now, &owner.mold, p);
+        let mut out = Vec3::ZERO;
         for _ in 0..TRIES {
             let (mut at, mut back, mut total) = (Vec3::ZERO, Vec3::ZERO, 0.0);
+            out = Vec3::ZERO;
             for i in &owner.around {
                 let bone = &self.bones[*i];
                 let weight = bone.hold * pull(&bone.mold, q);
                 let place = carry(&bone.mold, &bone.now, q);
                 at += place * weight;
                 back += turned_back(bone, q, p - place) * weight;
+                out += outward(&bone.mold, q) * weight;
                 total += weight;
             }
             // Every bone says how far off it is, seen from its side.
@@ -3558,12 +3564,19 @@ impl Coat {
             }
             q += off / total.max(1.0);
         }
-        // The flesh may be fuller here than it was there.
+        // The flesh may be fuller here than it was there. The way to the skin turns at every
+        // crease, which would tear apart what is sculpted next to one. The way out from the
+        // bones hardly does, so that takes over there.
+        let out = out.normalize_or_zero();
         for _ in 0..2 {
             let Some((base, slope)) = self.clay.base(q) else {
                 break;
             };
-            q -= slope * ((base - skin) / slope.length_squared().max(0.25));
+            let steep = slope.length();
+            let agrees = slope.dot(out) / steep.max(1e-6);
+            let share = ((agrees - TURNS[0]) / (TURNS[1] - TURNS[0])).clamp(0.0, 1.0);
+            let way = out.lerp(slope / (steep * steep).max(0.25), share);
+            q -= way * (base - skin);
         }
         Some(q)
     }
@@ -3631,14 +3644,29 @@ fn hold_joints(bones: &mut Vec<CoatBone>) {
         if holds == 0.0 {
             continue;
         }
-        let turn = turns[0].slerp(turns[1], 0.5);
         let radius = |bone: &TaperedCapsule| BALL * bone.radii()[1];
         let mold = TaperedCapsule::sphere(end, radius(&bones[before].mold));
+        let limbs = [before, after].map(|i| &bones[i].mold);
+        let sticks_out = |bone: &&CoatBone| {
+            is_there(bone) && sticks_out(&bone.mold, limbs, radius(&bones[before].mold))
+        };
+        let points = bones[..count].iter().filter(sticks_out);
+        let point = points.max_by(|a, b| {
+            let [a, b] = [a, b].map(|bone| bone.mold.end().distance(end));
+            a.total_cmp(&b)
+        });
+        let turn = match point {
+            // Held any other way, it would come off what is sculpted on it.
+            Some(point) => facing(&point.now, 0.0) * facing(&point.mold, 0.0).inverse(),
+            None => turns[0].slerp(turns[1], 0.5),
+        };
         let now = TaperedCapsule::sphere(bones[before].now.end(), radius(&bones[before].now));
         let ball = bones.len();
-        let there = [before, after].map(|i| bones[i].mold.clone());
+        // Further off, it would hardly pull at all.
+        let far = 3.0 * mold.radii()[0];
         let is_near = |bone: &CoatBone| {
-            is_there(bone) && there.iter().any(|there| scar::touches(&bone.mold, there))
+            let knows = [before, after].iter().all(|i| bone.around.contains(i));
+            knows && axis(&bone.mold, end).1 < far
         };
         for bone in bones.iter_mut().take(count).filter(|bone| is_near(bone)) {
             bone.around.push(ball);
@@ -3650,6 +3678,20 @@ fn hold_joints(bones: &mut Vec<CoatBone>) {
             hold: HOLD * holds * holds * (3.0 - 2.0 * holds),
         });
     }
+}
+
+/// Whether a bone is the point of a joint, like that of an elbow: it starts there and leaves it
+/// where neither of the two limbs of the joint does.
+fn sticks_out(bone: &TaperedCapsule, [before, after]: [&TaperedCapsule; 2], near: f32) -> bool {
+    let way = |bone: &TaperedCapsule| (bone.end() - bone.start()).normalize_or_zero();
+    let [from, to] = [bone.start(), bone.end()].map(|p| p.distance(before.end()));
+    let is_beside = |limb: Vec3| limb.dot(way(bone)) > 0.7;
+    from < near && to > from && !is_beside(-way(before)) && !is_beside(way(after))
+}
+
+/// Whether a bone starts partway along another.
+fn rides(bone: &TaperedCapsule, other: &TaperedCapsule) -> bool {
+    axis(other, bone.start()).1 < 1e-4 && !scar::touches(bone, other)
 }
 
 /// How strongly a bone of the mold holds on to a point.
@@ -3682,6 +3724,13 @@ fn axis(bone: &TaperedCapsule, p: Vec3) -> (f32, f32) {
     (t, (from - along * (t * bone.length())).length())
 }
 
+/// Which way it is from the line of a bone to a point.
+fn outward(bone: &TaperedCapsule, p: Vec3) -> Vec3 {
+    let (t, _) = axis(bone, p);
+    let [_, along, _] = bone.frame();
+    (p - bone.start() - along * (t * bone.length())).normalize_or_zero()
+}
+
 fn radius(bone: &TaperedCapsule, t: f32) -> f32 {
     let [r0, r1] = bone.radii();
     r0 + (r1 - r0) * t
@@ -3708,21 +3757,50 @@ fn bones(mold: &Field) -> Vec<Bone> {
         .iter()
         .map(|a| {
             let touching = parts.iter().enumerate();
-            let touching = touching.filter(|(_, b)| scar::touches(&a.rest, &b.rest));
+            let touching = touching.filter(|(_, b)| {
+                let [a, b] = [&a.rest, &b.rest];
+                scar::touches(a, b) || rides(a, b) || rides(b, a)
+            });
             touching.map(|(i, _)| i).collect()
+        })
+        .collect();
+    // These only lead from inside one bone to the next, so they do not count as a step.
+    let is_link: Vec<bool> = parts
+        .iter()
+        .zip(&touching)
+        .map(|(part, touching)| {
+            let mut others = touching.iter().map(|i| &parts[*i].rest);
+            others.any(|other| rides(&part.rest, other))
         })
         .collect();
     let around = |i: usize| {
         let mut around = vec![i];
+        let mut edge = vec![i];
         for _ in 0..HOPS {
-            for j in around.clone() {
+            let mut next = Vec::new();
+            while let Some(j) = edge.pop() {
                 for k in &touching[j] {
                     if !around.contains(k) {
                         around.push(*k);
+                        let edge = if is_link[*k] { &mut edge } else { &mut next };
+                        edge.push(*k);
                     }
                 }
             }
+            edge = next;
         }
+        // Those that are far from all of it would only cost time.
+        let own = &parts[i].rest;
+        let gap = own.length() / 16.0;
+        around.retain(|j| {
+            let other = &parts[*j].rest;
+            let reach = |bone: &TaperedCapsule| bone.radii().into_iter().fold(0.0, f32::max);
+            let places = (0..=8).map(|k| own.start().lerp(own.end(), k as f32 / 8.0));
+            let away = places
+                .map(|p| axis(other, p).1)
+                .fold(f32::INFINITY, f32::min);
+            away - gap < 2.0 * reach(own) + 3.0 * reach(other)
+        });
         around
     };
     parts

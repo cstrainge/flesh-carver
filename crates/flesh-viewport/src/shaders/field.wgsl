@@ -1077,8 +1077,10 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
     var q = clay_carry(clay_bone_now(owner), clay_bone(owner + 16u), p);
     let first = clay_at + clay_data[owner + 31u];
     let count = clay_data[owner + 15u];
+    var out = vec3f(0.0);
     for (var step = 0; step < CLAY_TRIES; step++) {
         var back = vec4f(0.0);
+        out = vec3f(0.0);
         for (var i = 0u; i < count && spend(); i++) {
             let word = clay_at + CLAY_HEAD + clay_data[first + i] * BONE_WORDS;
             let now = clay_bone_now(word);
@@ -1095,6 +1097,8 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
             }
             let turned = mold.side.xyz * seen.x + mold.axis.xyz * seen.y + mold.front.xyz * seen.z;
             back += vec4f(turned, 1.0) * weight;
+            let line = mold.start.xyz + mold.axis.xyz * (from_axis.x * mold.axis.w);
+            out += (q - line) * (weight / max(from_axis.y, 1e-9));
         }
         let back_step = back.xyz / back.w;
         q += back_step;
@@ -1104,7 +1108,9 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
         }
     }
     q = clay_held(p, q, (owner - clay_at - CLAY_HEAD) / BONE_WORDS);
-    // The flesh may be fuller here than it was there.
+    // The flesh may be fuller here than it was there. At a crease the way to the skin turns, and
+    // the way out from the bones takes over.
+    out /= max(length(out), 1e-9);
     for (var step = 0; step < 2; step++) {
         let at = clay_bricks(q);
         let cell = clay_cell(at);
@@ -1113,7 +1119,9 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
         }
         let base = clay_page(clay_data[cell], fract(at) * 8.0);
         let slope = base.yzw / clay_number(clay_at + CLAY_VOXEL);
-        q -= slope * ((base.x - skin) / max(dot(slope, slope), 0.25));
+        let steep = length(slope);
+        let share = clamp((dot(slope, out) / max(steep, 1e-6) - 0.6) / 0.3, 0.0, 1.0);
+        q -= mix(out, slope / max(steep * steep, 0.25), share) * (base.x - skin);
     }
     return vec4f(q, 1.0);
 }
