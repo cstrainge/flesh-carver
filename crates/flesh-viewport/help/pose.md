@@ -1,6 +1,8 @@
 # Pose
 Bends the limbs at their joints. The bones keep their length.
 
+![A drag on the lower arm bends it at the elbow.](pose)
+
 1. Drag the flesh of a limb. It swings from the joint where it starts.
 2. Drag the **ring** of a joint to bring the whole limb. If you pull the wrist, the elbow and shoulder follow.
 3. Point at a joint for its colored dots. **Orange** bends it forward and back, **teal** bends it to the side, **purple** twists it.
