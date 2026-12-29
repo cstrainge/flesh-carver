@@ -9,7 +9,7 @@ use flesh_viewport::{
     colors::{ALARM, BONE, DIM, EDGE, OXBLOOD, PANEL},
     desk::{Action, Desk, Spin},
     plain,
-    settings::{About, Group, Setting, Slide},
+    settings::{About, BONE_STRENGTH, Group, Setting, Slide},
 };
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, FontWeight, MouseButton, MouseDownEvent,
@@ -125,7 +125,8 @@ impl Shell {
             Some(place(room).child(inside).into_any_element())
         });
         let stack = Some(self.stack(rooms, &desk, cx));
-        [brush, sign, ball, outline, stack]
+        let title = self.stack_title(rooms).map(IntoElement::into_any_element);
+        [brush, sign, ball, outline, title, stack]
             .into_iter()
             .flatten()
             .collect()
@@ -328,15 +329,42 @@ impl Shell {
                 .text_size(px(12.5))
                 .child(name)
         };
-        div()
-            .flex()
-            .gap(px(4.0))
+        let shows = desk.show_bones;
+        let bones =
+            look::button("bones", shows).on_click(cx.listener(move |this, _, window, cx| {
+                this.act(Action::ShowBones(!shows), window, cx)
+            }));
+        let row = || div().flex().items_center().gap(px(4.0));
+        let first = row()
             .child(small(back, "Back", "The view before this one (comma)"))
             .child(small(
                 ground,
                 "Ground",
                 "A grid under the creature that shows level (G)",
+            ));
+        let groups = plain::groups(desk);
+        let strength = groups.iter().find_map(|group| {
+            let slide = group.settings.iter().find_map(|setting| match setting {
+                Setting::Slide(slide) if slide.label == BONE_STRENGTH => Some(slide),
+                _ => None,
+            })?;
+            let track = self.track("over bones", group, slide, cx);
+            let tip = "How strongly the bones cover the flesh";
+            Some(with_tip(track, tip).flex_1())
+        });
+        let second = row()
+            .child(small(
+                bones,
+                "Bones",
+                "Shows the bones and joints, or hides them to see the creature as it is (B)",
             ))
+            .children(strength);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(first)
+            .child(second)
             .into_any_element()
     }
 

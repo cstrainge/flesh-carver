@@ -579,7 +579,7 @@ mod tests {
         assert!(on_scar(roots(&studio)) > 0);
     }
 
-    const ARM: &str = include_str!("../../../../samples/arm.flesh");
+    const ARM: &str = include_str!("../../samples/arm.flesh");
 
     fn arm() -> Studio {
         let path = std::path::Path::new("arm.flesh");

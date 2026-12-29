@@ -80,6 +80,11 @@ const BLOOD: Vec3 = Vec3::new(1.0, 0.72, 0.74);
 /// What is left of anything that burnt.
 const CHAR: Vec3 = Vec3::new(0.012, 0.009, 0.008);
 
+/// How near skin lies to other skin in a cleft that the mesh goes straight over, for the size of
+/// the creature. That is about as wide as the finest quads.
+const CLEFT: f32 = 0.012;
+/// From where to where a mouth fades out around itself, in lips.
+const ON_LIPS: [f32; 2] = [0.4, 1.2];
 /// How much of a texture the pixels around each island cover that take the color of its edge.
 /// Seen from afar, engines blend many pixels into one, and that must not mix in what is
 /// between the islands.
@@ -113,7 +118,11 @@ pub fn bake<'a, E>(
     let field = &model.open.without_balls();
     // What was sculpted is in the clay already.
     let scars = scars.into_iter().filter(|scar| scar.brush().is_none());
-    let strands: Vec<_> = scars.map(|scar| scar.strand(field)).collect();
+    let scars: Vec<_> = scars.collect();
+    let relief = |field| {
+        let strands: Vec<_> = scars.iter().map(|scar| scar.strand(field)).collect();
+        ScarRelief::new(&strands)
+    };
     let on = |mask: &Mask| mask.on(field);
     let ground = Ground {
         field,
@@ -130,7 +139,8 @@ pub fn bake<'a, E>(
         sculpted: coats.sculpted.each_ref().map(|mask| mask.as_ref().map(on)),
         inside: &coats.inside.layers,
         cuts: coats.inside.cuts.as_ref().map(|cuts| cuts.on(field)),
-        relief: ScarRelief::new(&strands),
+        relief: relief(field),
+        shut: (!field.heads().is_empty()).then(|| (&model.shut, relief(&model.shut))),
         size: field.bounding_sphere().1,
         muscles: {
             let muscles = field.parts().iter().filter(|part| part.is_muscle);
@@ -155,9 +165,11 @@ pub fn bake<'a, E>(
     ];
     for (kind, side) in kinds {
         let pieces = model.pieces.iter().filter(|piece| piece.kind == kind);
-        let pieces: Vec<Piece> = pieces.map(opened).collect();
+        let pieces: Vec<(&Piece, Piece)> = pieces.map(|piece| (piece, opened(piece))).collect();
         let pieces = pieces.iter();
-        let pieces: Vec<Patch> = pieces.map(|piece| Patch::new(&ground, piece)).collect();
+        let pieces: Vec<Patch> = pieces
+            .map(|(shut, piece)| Patch::new(&ground, piece, &shut.versions[0]))
+            .collect();
         if pieces.is_empty() {
             continue;
         }
@@ -268,6 +280,8 @@ type Light = [f32; 6];
 struct Ground<'a> {
     field: &'a Field,
     relief: ScarRelief,
+    /// The same with shut mouths, if there are any.
+    shut: Option<(&'a Field, ScarRelief)>,
     coats: Vec<PosedLayer<'a>>,
     /// Sculpted scars that healed, and open cuts.
     sculpted: [Option<PosedMask<'a>>; 2],
@@ -296,11 +310,12 @@ struct Coated {
 struct Patch<'a> {
     kind: Kind,
     shape: &'a Shape,
-    points: &'a [Vec3],
     /// Which plate it is.
     plate: Option<usize>,
     eye: Option<&'a PosedEye>,
     tangents: Tangents<'a>,
+    /// The skin with its mouths shut, if they were opened for this.
+    shut: Option<Tangents<'a>>,
     /// For every point, see [`Ground::light`].
     light: Vec<Light>,
 }
@@ -314,7 +329,10 @@ struct Spot {
     hand: f32,
     light: Light,
     quad: usize,
-    /// How large a pixel is there.
+    /// Which half of it.
+    half: usize,
+    /// How large a pixel is in the texture, and on the creature.
+    step: f32,
     pixel: f32,
     /// The point of the real surface next to it and which way is out there, if that is known.
     real: Option<(Vec3, Vec3)>,
@@ -333,7 +351,7 @@ fn opened(piece: &Piece) -> Piece {
 }
 
 impl<'a> Patch<'a> {
-    fn new(ground: &Ground<'a>, piece: &'a Piece) -> Self {
+    fn new(ground: &Ground<'a>, piece: &'a Piece, shut: &'a Shape) -> Self {
         let (kind, name, shape) = (piece.kind, &piece.name, &piece.versions[0]);
         let points = &shape.mesh.points;
         // Light changes slowly, so that at the points of the next lighter version is enough.
@@ -357,31 +375,36 @@ impl<'a> Patch<'a> {
             }
             light[shape.mesh.quads[4 * i][2] as usize] = mean(&[0, 1, 2, 3]);
         }
-        let mut tangents = Tangents {
-            shape,
-            corners: vec![[(Vec3::X, 1.0); 4]; shape.mesh.quads.len()],
-        };
-        // It only fails if there is nothing.
-        let _ = generate_tangents(&mut tangents);
         let mut plates = ground.field.plates().iter();
         let mut eyes = ground.field.eyes().iter();
         Self {
             kind,
-            points,
             plate: plates
                 .position(|plate| *plate.name == *name)
                 .filter(|_| kind == Kind::Plate),
             eye: eyes.find(|eye| *eye.name == *name),
             light,
-            tangents,
+            tangents: Tangents::new(shape),
+            shut: (!shut.open.is_empty()).then(|| Tangents::new(shut)),
             shape,
         }
     }
 
     /// What is at a place in the texture, which is in this half of a quad or next to it.
     fn spot(&self, quad: usize, half: usize, uv: Vec2, pixel: f32) -> Spot {
+        self.spot_on(&self.tangents, quad, half, uv, pixel)
+    }
+
+    /// The same on the skin with its mouths shut, if it is another one.
+    fn shut_spot(&self, spot: &Spot, uv: Vec2) -> Option<Spot> {
+        let shut = self.shut.as_ref()?;
+        Some(self.spot_on(shut, spot.quad, spot.half, uv, spot.step))
+    }
+
+    fn spot_on(&self, tangents: &Tangents, quad: usize, half: usize, uv: Vec2, pixel: f32) -> Spot {
+        let shape = tangents.shape;
         let corners = [[0, 1, 2], [0, 2, 3]][half];
-        let [a, b, c] = corners.map(|k| self.shape.uvs[quad][k]);
+        let [a, b, c] = corners.map(|k| shape.uvs[quad][k]);
         let whole = (b - a).perp_dot(c - a);
         let whole = if whole.abs() < 1e-14 { 1e-14 } else { whole };
         let parts = [
@@ -392,11 +415,11 @@ impl<'a> Patch<'a> {
         let parts = parts.map(|part| (part / whole).clamp(0.0, 1.0));
         let sum: f32 = parts.iter().sum();
         let parts = parts.map(|part| part / sum.max(1e-6));
-        let points = corners.map(|k| self.shape.mesh.quads[quad][k] as usize);
+        let points = corners.map(|k| shape.mesh.quads[quad][k] as usize);
         let mix = |values: [Vec3; 3]| -> Vec3 {
             values.iter().zip(parts).map(|(v, part)| *v * part).sum()
         };
-        let places = points.map(|i| self.points[i]);
+        let places = points.map(|i| shape.mesh.points[i]);
         let area = (places[1] - places[0])
             .cross(places[2] - places[0])
             .length();
@@ -404,14 +427,16 @@ impl<'a> Patch<'a> {
             let all = points.iter().zip(parts);
             all.map(|(i, part)| self.light[*i][which] * part).sum()
         };
-        let tangents = corners.map(|k| self.tangents.corners[quad][k]);
+        let tangents = corners.map(|k| tangents.corners[quad][k]);
         Spot {
             p: mix(places),
-            normal: mix(corners.map(|k| self.shape.normal(quad, k))),
+            normal: mix(corners.map(|k| shape.normal(quad, k))),
             tangent: mix(tangents.map(|(way, _)| way)),
             hand: tangents[0].1,
             light: std::array::from_fn(light),
             quad,
+            half,
+            step: pixel,
             pixel: pixel * (area / whole.abs()).sqrt(),
             real: None,
         }
@@ -423,6 +448,18 @@ impl<'a> Patch<'a> {
 struct Tangents<'a> {
     shape: &'a Shape,
     corners: Vec<[(Vec3, f32); 4]>,
+}
+
+impl<'a> Tangents<'a> {
+    fn new(shape: &'a Shape) -> Self {
+        let mut tangents = Self {
+            shape,
+            corners: vec![[(Vec3::X, 1.0); 4]; shape.mesh.quads.len()],
+        };
+        // It only fails if there is nothing.
+        let _ = generate_tangents(&mut tangents);
+        tangents
+    }
 }
 
 impl Geometry for Tangents<'_> {
@@ -676,16 +713,58 @@ fn empty(piece: &Patch) -> Look {
     }
 }
 
+/// How far a point is from skin with all that is on it.
+fn skin_at(field: &Field, relief: &ScarRelief, p: Vec3) -> f32 {
+    let worn = field.worn(p).map_or(0.0, |worn| worn.height);
+    field.whole_skin(p) - relief.relief(p) - worn
+}
+
 impl Ground<'_> {
     /// How far a point is from the surface that a piece stands for.
     fn surface(&self, piece: &Patch, p: Vec3) -> f32 {
         match piece.plate {
             Some(plate) => self.field.plate_distance(plate, p) - self.relief.plate_relief(p),
-            None => {
-                let worn = self.field.worn(p).map_or(0.0, |worn| worn.height);
-                self.field.whole_skin(p) - self.relief.relief(p) - worn
-            }
+            None => skin_at(self.field, &self.relief, p),
         }
+    }
+
+    /// Which way is out where skin lies against skin. The mesh goes straight over such a cleft, and
+    /// it opens when the creature moves, so the walls down there must not show on it.
+    fn opened_up(&self, field: &Field, spot: &Spot, p: Vec3, normal: Vec3) -> Vec3 {
+        let out = spot.normal.normalize_or(Vec3::Y);
+        let steep = 1.0 - smoothstep(0.8, 0.98, normal.dot(out));
+        if steep <= 0.0 {
+            return normal;
+        }
+        let far = CLEFT * self.size;
+        // Without what is sculpted, or wrinkles would be taken for clefts.
+        let skin = |p| field.bare_skin(p);
+        let start = skin(p);
+        let away = uphill(p, (0.75 * spot.pixel).max(5e-5), skin).normalize_or(out);
+        let room = (skin(p + away * far) - start) / far;
+        normal
+            .lerp(out, steep * (1.0 - smoothstep(0.4, 0.95, room)))
+            .normalize_or(out)
+    }
+
+    /// Which way is out on the shut mouth, as the mesh sees it, and how much that counts. The
+    /// open jaw folds the cheeks, and that must not show on a shut one. Only what is on the lips
+    /// and between them has to be looked at while they are open.
+    fn shut_normal(&self, piece: &Patch, spot: &Spot, uv: Vec2) -> Option<(Vec3, f32)> {
+        let (field, relief) = self.shut.as_ref()?;
+        let heads = self.field.heads().iter().filter(|head| {
+            let (middle, reach) = head.bounding_sphere();
+            spot.p.distance(middle) < reach
+        });
+        let part = heads.map(|head| {
+            let away = head.from_mouth(spot.p) * head.posed.length / head.lip().max(1e-6);
+            smoothstep(ON_LIPS[0], ON_LIPS[1], away)
+        });
+        let part = part.reduce(f32::min).filter(|part| *part > 0.0)?;
+        let spot = piece.shut_spot(spot, uv)?;
+        let (p, normal) = settled(&spot, |p| skin_at(field, relief, p));
+        let normal = self.opened_up(field, &spot, p, normal);
+        Some((seen(&spot, normal), part))
     }
 
     fn light(&self, p: Vec3, out: Vec3, is_skin: bool) -> Light {
@@ -737,7 +816,7 @@ impl Ground<'_> {
 
     fn look(&self, piece: &Patch, spot: &Spot, uv: Vec2) -> Look {
         match (piece.kind, piece.eye, piece.plate) {
-            (Kind::Skin, ..) => self.skin(piece, spot),
+            (Kind::Skin, ..) => self.skin(piece, spot, uv),
             (Kind::Plate, _, Some(plate)) => self.plate(plate, spot),
             (Kind::Eye, Some(eye), _) => Look {
                 color: shades(iris(eye, spot.p)),
@@ -1001,9 +1080,16 @@ impl Ground<'_> {
         look
     }
 
-    fn skin(&self, piece: &Patch, spot: &Spot) -> Look {
+    fn skin(&self, piece: &Patch, spot: &Spot, uv: Vec2) -> Look {
         let field = self.field;
         let (p, normal) = settled(spot, |p| self.surface(piece, p));
+        let normal = self.opened_up(field, spot, p, normal);
+        let normal = seen(spot, normal);
+        let normal = self
+            .shut_normal(piece, spot, uv)
+            .map_or(normal, |(shut, part)| {
+                normal.lerp(shut, part).normalize_or(normal)
+            });
         let worn = field.worn(p);
         let [healed, open] = self.relief.marks(p);
         let healed = smoothstep(0.05, 1.0, healed);
@@ -1081,7 +1167,7 @@ impl Ground<'_> {
             // Blood gathers where skin folds. The shade there is for the light to make, and
             // for `surface`.
             color: shades(color.lerp(color * BLOOD, bare * (1.0 - open))),
-            normal: turned(spot, normal),
+            normal: coded(normal),
             surface: [bits(open), bits(rough + (0.2 - rough) * wet), bits(metal)],
             limb: self.limbs[limb[0]],
             muscle: bits(muscle * (1.0 - inside)),
@@ -1120,7 +1206,7 @@ impl Ground<'_> {
         let coated = self.coated(p, normal, Some(plate), Site::default(), hard, old);
         Look {
             color: shades(coated.color),
-            normal: turned(spot, normal),
+            normal: coded(seen(spot, normal)),
             surface: [bits(open), bits(coated.rough), bits(coated.metal)],
             ..Look::default()
         }
@@ -1145,17 +1231,7 @@ fn settled(spot: &Spot, distance: impl Fn(Vec3) -> f32) -> (Vec3, Vec3) {
     }
     let p = spot.p + out * away;
     let h = (0.75 * spot.pixel).max(5e-5);
-    // Four corners of a cube say as much as six points along the axes.
-    let corners = [
-        Vec3::new(1.0, -1.0, -1.0),
-        Vec3::new(-1.0, -1.0, 1.0),
-        Vec3::new(-1.0, 1.0, -1.0),
-        Vec3::ONE,
-    ];
-    let slope: Vec3 = corners
-        .iter()
-        .map(|way| *way * distance(p + *way * h))
-        .sum();
+    let slope = uphill(p, h, distance);
     let normal = slope.normalize_or(out);
     // In a narrow crease it may have ended up on the other side.
     if normal.dot(out) < 0.2 {
@@ -1164,16 +1240,33 @@ fn settled(spot: &Spot, distance: impl Fn(Vec3) -> f32) -> (Vec3, Vec3) {
     (p, normal)
 }
 
+/// Which way a distance grows most.
+fn uphill(p: Vec3, h: f32, distance: impl Fn(Vec3) -> f32) -> Vec3 {
+    // Four corners of a cube say as much as six points along the axes.
+    let corners = [
+        Vec3::new(1.0, -1.0, -1.0),
+        Vec3::new(-1.0, -1.0, 1.0),
+        Vec3::new(-1.0, 1.0, -1.0),
+        Vec3::ONE,
+    ];
+    let slope = corners.iter().map(|way| *way * distance(p + *way * h));
+    slope.sum()
+}
+
 /// A way out as it is seen from the mesh, for a normal map whose green points up.
-fn turned(spot: &Spot, normal: Vec3) -> [u8; 3] {
+fn seen(spot: &Spot, normal: Vec3) -> Vec3 {
     let up = spot.normal.cross(spot.tangent) * spot.hand;
     let frame = glam::Mat3::from_cols(spot.tangent, up, spot.normal);
-    let own = if frame.determinant().abs() > 1e-4 {
+    if frame.determinant().abs() > 1e-4 {
         (frame.inverse() * normal).normalize_or(Vec3::Z)
     } else {
         Vec3::Z
-    };
-    own.to_array().map(|v| bits(0.5 + 0.5 * v))
+    }
+}
+
+/// The same as a color.
+fn coded(normal: Vec3) -> [u8; 3] {
+    normal.to_array().map(|v| bits(0.5 + 0.5 * v))
 }
 
 /// What is painted on an eyeball, as in the window.

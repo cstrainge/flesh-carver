@@ -1599,19 +1599,21 @@ impl Field {
     /// Moves `p` onto what shows, with all that lies on the body. Where that is too rough to get
     /// there, it ends as close as it came.
     pub(crate) fn settle_on_top(&self, p: Vec3) -> Vec3 {
-        let away = |p: Vec3| self.distance(p).value.abs();
-        let mut best = (away(p), p);
-        let mut at = p;
-        for _ in 0..24 {
-            let gap = self.distance(at).value;
-            let out = gradient(at, |p| self.distance(p).value).normalize_or(Vec3::Y);
-            at -= out * (0.7 * gap);
-            let now = away(at);
-            if now < best.0 {
-                best = (now, at);
-            }
-            if best.0 < 1e-5 {
+        let gap = |p: Vec3| self.distance(p).value;
+        let mut at = (gap(p), p);
+        let mut best = at;
+        for _ in 0..48 {
+            if best.0.abs() < 1e-5 {
                 break;
+            }
+            // From far away, small bumps must not lead it aside.
+            let h = (0.25 * at.0.abs()).clamp(1e-4, 0.05);
+            let along = |e: Vec3| gap(at.1 + e * h) - gap(at.1 - e * h);
+            let out = Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z));
+            let there = at.1 - out.normalize_or(Vec3::Y) * (0.7 * at.0);
+            at = (gap(there), there);
+            if at.0.abs() < best.0.abs() {
+                best = at;
             }
         }
         best.1
@@ -1851,6 +1853,44 @@ impl Field {
         let near = parts.filter(|((center, radius), _)| p.distance(*center) < radius + reach);
         self.steepness
             .with(near.map(|(_, slope)| *slope).fold(1.0, f32::max))
+    }
+
+    /// Where a ray that misses comes closest, if that is within `spread` times as far away as
+    /// the place itself, so within so many pixels of an image. Much faster than
+    /// [`Flesh::closest_on_ray`] for a ray that is nowhere near.
+    pub fn beside_ray(&self, origin: Vec3, ray: Vec3, spread: f32) -> Option<Vec3> {
+        let from_center = origin - self.center;
+        let middle = -from_center.dot(ray);
+        let radius = self.radius + spread * from_center.length();
+        let half = middle * middle - from_center.length_squared() + radius * radius;
+        if half <= 0.0 {
+            return None;
+        }
+        let end = middle + half.sqrt();
+        let mut t = (middle - half.sqrt()).max(1e-3);
+        let mut best: Option<(f32, f32)> = None;
+        for _ in 0..256 {
+            if t >= end {
+                break;
+            }
+            let p = origin + ray * t;
+            let away = self.distance(p).value;
+            let ratio = away / t;
+            let sure = away / self.slope_within(p, away);
+            if ratio <= spread {
+                if best.is_none_or(|(least, _)| ratio < least) {
+                    best = Some((ratio, t));
+                }
+                // Past the first edge that is this close.
+                t += (0.5 * sure).max(1e-4);
+            } else if best.is_some() {
+                break;
+            } else {
+                // Nothing in between can be close enough.
+                t += ((sure - spread * t) / (1.0 + spread)).max(0.1 * sure);
+            }
+        }
+        best.map(|(_, t)| origin + ray * t)
     }
 
     /// The point of a ray that comes closest to the surface, or where it meets it.

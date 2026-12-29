@@ -12,6 +12,7 @@ use crate::{
     Bend, Clip, Density, Face, Mesh, MeshError, Surface,
     bends::{Bending, Moves, bends, plate_shares},
     bits::{ball, is_stub, limb, teeth},
+    cage::missing,
     clips::JIGGLE,
     expressions::faces,
     iron::soften,
@@ -78,6 +79,8 @@ pub struct Model {
     pub size: Size,
     /// The creature with its mouths open, for looking at its lips.
     pub(crate) open: Field,
+    /// The same with flesh in its mouths, for the skin around them. An open jaw folds that.
+    pub(crate) shut: Field,
 }
 
 /// How large a model gets in a file.
@@ -318,6 +321,14 @@ impl Model {
             Layer::Bones => Vec::new(),
             _ => versions([&full, &empty].map(Surface::skin), density, weigh)?,
         };
+        let mut notices = Vec::new();
+        if let Some(finest) = skin.first() {
+            let lost = missing(Surface::skin(&full), &finest.mesh);
+            notices.extend(
+                lost.iter()
+                    .map(|bone| format!("the end of {bone} is missing")),
+            );
+        }
         let shut = field.without_openings();
         for shape in &mut skin {
             let closed = shape.mesh.points.iter().map(|p| ajar.closed(*p));
@@ -341,7 +352,6 @@ impl Model {
                 versions: skin,
             });
         }
-        let mut notices = Vec::new();
         let stiff = armature.without_strings();
         let is_hard = layer != Layer::Flesh;
         let plates = field.plates().par_iter().enumerate();
@@ -451,6 +461,7 @@ impl Model {
             notices,
             size: Size::default(),
             open: ajar,
+            shut: field.with_full_mouths().without_balls(),
         })
     }
 
@@ -705,10 +716,16 @@ fn spread_cheeks(shape: &mut Shape, open: &[Vec3], ajar: &Field, shut: Surface) 
 fn unfold_cheeks(shape: &mut Shape, open: &[Vec3], ajar: &Field, shut: Surface) {
     let mesh = &mut shape.mesh;
     let is_outside = outside_mouths(mesh, open, ajar);
+    // Only there, since eyes and the throat have folds of their own.
     let is_cheek = |i: usize| {
         let p = mesh.points[i];
         let mut heads = ajar.heads().iter();
-        p != open[i] && (is_outside[i] || heads.any(|head| head.behind_corners(p) >= 1.0))
+        heads.any(|head| {
+            let (middle, reach) = head.bounding_sphere();
+            let is_near = open[i].distance(middle) < reach && head.from_mouth(open[i]) < CHEEK_FAR;
+            let is_behind = head.behind_corners(p) * head.flat() >= 1.0;
+            is_near && (is_behind || is_outside[i] && head.flat() > 0.0)
+        })
     };
     let is_cheek: Vec<bool> = (0..open.len()).map(is_cheek).collect();
     let near = mesh.neighbors();

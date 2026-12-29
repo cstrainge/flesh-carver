@@ -87,7 +87,8 @@ impl Abilities {
 
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
 
-/// A graphics device and its queue.
+/// A graphics device and its queue. A clone is the same device.
+#[derive(Clone)]
 pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
@@ -1135,7 +1136,7 @@ impl Renderer {
             ..Abilities::default()
         };
         let device = &gpu.device;
-        let body = if studio.locks_of_hair().is_empty() {
+        let body = if studio.all_hair().is_empty() {
             Body::Bare
         } else {
             Body::Hairy
@@ -1712,7 +1713,9 @@ impl Renderer {
                 draw_body,
             );
             if is_last {
-                self.hair.draw(encoder, target, size, is_soft, clock[1]);
+                let eye = frame.camera.eye();
+                self.hair
+                    .draw(encoder, target, size, eye, is_soft, clock[1]);
             }
             return;
         }

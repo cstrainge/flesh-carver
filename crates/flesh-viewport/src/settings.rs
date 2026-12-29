@@ -250,6 +250,11 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     let dials = desk.dials.iter().enumerate();
     let dials = dials.map(|(i, dial)| {
         let slide = Slide::dial(dial, move |value| Action::Dial(i, value));
+        let slide = match (desk.tunes, &*dial.label) {
+            (Tunes::Lock, "Thickness") => slide.more("How wide the lock is at its root."),
+            (Tunes::Lock, "Fill") => slide.more("How much hair is in it. None makes one hair."),
+            _ => slide,
+        };
         Setting::Slide(match dial.label.strip_suffix(CENTIMETERS) {
             Some(label) => Slide {
                 label: label.to_owned(),
@@ -274,7 +279,14 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         (About::Selected, "Solid shape", shape),
         (About::Selected, "Solid surface", surface),
     ];
+    let linked = release(desk).filter(|_| desk.tool == Tool::Select && desk.marks.is_empty());
+    let linked = linked.map(|release| Setting::Buttons(vec![release]));
     let on_creature = [
+        (
+            About::Creature,
+            "Linked limbs",
+            linked.into_iter().collect(),
+        ),
         (About::Creature, "Bones", bones(desk)),
         (About::Creature, "Ground", ground(desk)),
     ];
@@ -451,10 +463,13 @@ fn solid(desk: &Desk<'_>, selected: &mut Vec<Setting>) -> [Vec<Setting>; 2] {
     parts
 }
 
+/// How strongly the bones show.
+pub const BONE_STRENGTH: &str = "Bone strength";
+
 /// Only while they show.
 fn bones(desk: &Desk<'_>) -> Vec<Setting> {
     let slide = Slide::new(
-        "Strength",
+        BONE_STRENGTH,
         desk.bone_strength,
         [0.05, 1.0],
         Action::BoneStrength,
@@ -574,6 +589,10 @@ fn selected_title(desk: &Desk<'_>) -> &'static str {
         Tunes::Lock if desk.hair_way == HairWay::Comb => "The comb",
         Tunes::Lock if desk.hair_way == HairWay::Paint => "The brush",
         Tunes::Lock if desk.hair_way == HairWay::Style => "The look",
+        Tunes::Lock if desk.hair_way == HairWay::Feathers => match desk.has_lock {
+            true => "This row",
+            false => "The next row",
+        },
         Tunes::Lock if desk.has_lock => "This lock",
         Tunes::Lock => "The next lock",
         Tunes::Web => "This skin",
@@ -778,13 +797,15 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             } else if desk.fattens_spot {
                 list.push(hint("Try a big belly, or skinny legs."));
             } else {
-                let fat = Slide::new("Build", desk.fat, [-1.0, 1.0], Action::Fat);
+                let fat = Slide::new("Build", desk.fat, [-1.0, 1.0], Action::Fat)
+                    .more("How much fat is on the whole creature.");
                 list.push(Setting::Slide(fat.between("bony", "plump")));
             }
             let tight = Slide::new("Skin", desk.tight, [0.0, 1.0], Action::Tight)
                 .more("Pulls the skin in until bones and muscles stop it.");
             list.push(Setting::Slide(tight.between("as shaped", "tight")));
-            let jiggle = Slide::new("Jiggle", desk.jiggle, [0.0, 1.0], Action::Jiggle);
+            let jiggle = Slide::new("Jiggle", desk.jiggle, [0.0, 1.0], Action::Jiggle)
+                .more("How far fat swings on after a movement.");
             list.push(Setting::Slide(jiggle.between("firm", "waterbed")));
             let squish = Slide::new("Squish", desk.squish, [0.0, 1.0], Action::Squish)
                 .more("How much it gives way where it meets the ground. Bone stops it.");
@@ -920,6 +941,7 @@ fn hair(desk: &Desk<'_>, list: &mut Vec<Setting>) {
                 "Style",
                 "Waves, clumps and color for what is there.",
             ),
+            does(HairWay::Feathers, "Feathers", "A whole row out of a limb."),
         ],
     });
     list.push(hint(if desk.hair_way == HairWay::Comb {
@@ -929,12 +951,19 @@ fn hair(desk: &Desk<'_>, list: &mut Vec<Setting>) {
          start on one. Alt takes hair off, and Shift combs it."
     } else if desk.hair_way == HairWay::Style {
         "Set the look below and drag over hair to give it that. New hair gets it too."
+    } else if desk.hair_way == HairWay::Feathers && desk.has_lock {
+        "Drag the dots on the first and the last feather. The others fan out between them, and \
+         open and shut with the limb."
+    } else if desk.hair_way == HairWay::Feathers {
+        "Pull a row out of a limb, as far as the feathers should be long."
     } else if desk.has_lock {
         "The next lock you pull comes out just like it."
     } else {
         "No fill at all makes a single hair, for a whisker or a lash."
     }));
-    if desk.hair_way == HairWay::Style || desk.hair_way == HairWay::Pull && desk.has_lock {
+    if desk.hair_way == HairWay::Style
+        || matches!(desk.hair_way, HairWay::Pull | HairWay::Feathers) && desk.has_lock
+    {
         let [root, tip] = desk.hair_colors.map(|color| color.to_array());
         list.push(Setting::Colors {
             colors: vec![("Roots", root), ("Tips", tip)],
@@ -1824,7 +1853,10 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                     "{count} parts. Drag one and they all go. Delete takes them out."
                 )));
             }
-            list.extend(link_group(desk));
+            // With nothing selected it is with what belongs to the whole creature.
+            if !desk.marks.is_empty() {
+                list.extend(link_group(desk));
+            }
             list.extend(isolate(desk));
             if desk.is_group_locked.is_some() {
                 list.push(Setting::Own(Own::GroupLock));

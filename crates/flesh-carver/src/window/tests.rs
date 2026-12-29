@@ -2,7 +2,7 @@ use gpui::{Entity, FileDropEvent, TestAppContext, TouchPhase, VisualTestContext,
 use gpui_component::input::InputState;
 
 use flesh_creature::Clay;
-use flesh_viewport::{Anatomy, Tool, settings::About};
+use flesh_viewport::{Anatomy, HairWay, Tool, settings::About};
 
 use super::*;
 
@@ -59,6 +59,19 @@ fn open_arm(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) 
 fn act(shell: &Entity<Shell>, action: Action, cx: &mut VisualTestContext) {
     shell.update_in(cx, |shell, window, cx| shell.act(action, window, cx));
     cx.run_until_parked();
+    wait_for_card(shell, cx);
+}
+
+/// Waits until nothing is in front of a creature that was opened. The clock of the tests stands
+/// still, but the card goes by the real one.
+fn wait_for_card(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    let start = Instant::now();
+    while shell.read_with(cx, |shell, _| shell.app.is_opening()) {
+        assert!(start.elapsed() < Duration::from_secs(60), "it never opens");
+        std::thread::sleep(Duration::from_millis(20));
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
 }
 
 fn tool(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Tool {
@@ -107,6 +120,7 @@ fn bone(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> [gpui::Point<Pixel
 
 /// Something to lose.
 fn sculpt(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    wait_for_card(shell, cx);
     act(shell, Action::Pick(Tool::Sculpt), cx);
     let [from, to] = bone(shell, cx);
     drag(from + (to - from) * 0.3, from + (to - from) * 0.7, cx);
@@ -386,6 +400,46 @@ fn a_file_that_left_the_window_is_forgotten(cx: &mut TestAppContext) {
     cx.simulate_click(position, Default::default());
     let name = shell.read_with(cx, |shell, _| shell.app.desk().name.to_owned());
     assert_eq!(name, "arm");
+}
+
+/// All ways to open a creature go through this, so none of them may hold up the window.
+#[gpui::test]
+fn the_window_goes_on_while_a_creature_opens(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kept.flesh");
+    let (shell, cx) = open(cx);
+    Creature::demo().studio.save_as(&path).unwrap();
+    let ask = |cx: &mut VisualTestContext| {
+        let start = Instant::now();
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(Action::Open(path.clone()), window, cx);
+        });
+        let took = start.elapsed();
+        // Its sculpting takes seconds, even on a fast computer.
+        assert!(took < Duration::from_millis(500), "{took:?}");
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.app.is_opening());
+            assert!(shell.app.desk().choices.is_none());
+        });
+    };
+    ask(cx);
+    // It can be called off, and leads back to the first card.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.act(Action::StopOpening, window, cx);
+    });
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        assert!(!shell.app.is_opening());
+        assert!(shell.app.desk().choices.is_some());
+        assert_ne!(shell.app.desk().name, "kept");
+    });
+    ask(cx);
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.app.desk().name, "kept");
+        assert!(!shell.app.studio().is_remaking());
+        assert!(!shell.app.desk().show_bones);
+    });
 }
 
 /// The middle of a tab on the left, and of a row beside the tabs.
@@ -771,17 +825,6 @@ fn a_drag_along_the_stack_goes_down_to_the_bones_and_back(cx: &mut TestAppContex
     assert!(Tool::Hair.works_at(depth(cx)));
 }
 
-#[test]
-fn a_long_hint_ends_with_a_whole_sentence() {
-    let text = "One two. Three four. Five.";
-    assert_eq!(
-        super::sentences(text, |text| text.len() < 22),
-        "One two. Three four."
-    );
-    assert_eq!(super::sentences(text, |_| false), "One two.");
-    assert_eq!(super::sentences("Only one", |_| false), "Only one");
-}
-
 #[gpui::test]
 fn the_menu_knows_whether_the_settings_show(cx: &mut TestAppContext) {
     let (shell, cx) = open_arm(cx);
@@ -847,5 +890,111 @@ fn the_timeline_has_all_its_buttons_in_any_window(cx: &mut TestAppContext) {
                 "{width}: {at:?}"
             );
         }
+    }
+}
+
+#[gpui::test]
+fn hair_and_feathers_grow_and_comb_with_the_mouse(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    let none = gpui::Modifiers::default();
+    let hair = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.app.studio().all_hair().into_owned())
+    };
+    let pull = |held: gpui::Modifiers, cx: &mut VisualTestContext| {
+        let [from, to] = bone(&shell, cx);
+        let along = to - from;
+        let from = from + along * 0.5;
+        // Off to the side of the limb.
+        let to = from + point(-along.y, along.x) * 0.6;
+        cx.simulate_mouse_move(from, None, held);
+        cx.simulate_mouse_down(from, MouseButton::Left, held);
+        for step in 1..=10 {
+            let at = from + (to - from) * (step as f32 / 10.0);
+            cx.simulate_mouse_move(at, MouseButton::Left, held);
+        }
+        cx.simulate_mouse_up(to, MouseButton::Left, held);
+        cx.run_until_parked();
+    };
+    let key = gpui::Modifiers {
+        control: !cfg!(target_os = "macos"),
+        platform: cfg!(target_os = "macos"),
+        ..none
+    };
+    act(&shell, Action::Pick(Tool::Hair), cx);
+    for way in [HairWay::Pull, HairWay::Feathers] {
+        act(&shell, Action::Hair(way), cx);
+        let before = hair(cx).len();
+        pull(none, cx);
+        assert_eq!(hair(cx).len(), before, "{way:?} without the key");
+        pull(key, cx);
+        assert!(hair(cx).len() > before, "{way:?} with the key");
+    }
+    // The brush and the comb need no key.
+    act(&shell, Action::Hair(HairWay::Paint), cx);
+    let before = hair(cx).len();
+    pull(none, cx);
+    let grown = hair(cx);
+    assert!(grown.len() > before + 3, "{} painted", grown.len() - before);
+    act(&shell, Action::Hair(HairWay::Comb), cx);
+    pull(none, cx);
+    let combed = hair(cx);
+    assert_eq!(combed.len(), grown.len());
+    assert!(combed != grown, "the comb moved nothing");
+}
+
+#[gpui::test]
+fn the_keys_at_the_bottom_can_be_clicked(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    cx.simulate_keystrokes("5");
+    let held = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            shell.app.desk().latched != Default::default()
+        })
+    };
+    let command = shell.read_with(cx, |shell, _| {
+        let ways = flesh_viewport::help::help(&shell.app.desk()).ways;
+        ways[0].clone()
+    });
+    // The first key is at the left end of the second row.
+    let at = point(px(30.0), px(785.0));
+    cx.simulate_click(at, gpui::Modifiers::default());
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.app.desk().latched),
+        command.held
+    );
+    cx.simulate_click(at, gpui::Modifiers::default());
+    assert!(!held(cx));
+    cx.simulate_click(at, gpui::Modifiers::default());
+    cx.simulate_keystrokes("2");
+    assert!(!held(cx), "another tool starts afresh");
+}
+
+#[gpui::test]
+fn the_help_card_never_covers_the_creature_where_there_is_room(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    for [width, height] in [[1920.0, 1080.0], [1280.0, 800.0], [640.0, 420.0]] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        let before = shell.read_with(cx, |shell, _| shell.rooms.view());
+        cx.simulate_keystrokes("f1");
+        let (rooms, is_open) =
+            shell.read_with(cx, |shell, _| (shell.rooms, shell.app.desk().has_help_open));
+        assert!(is_open);
+        let [left, top, wide, high] = rooms.help().unwrap();
+        assert!(
+            left >= 0.0 && left + wide <= width,
+            "{width}: {left} {wide}"
+        );
+        assert!(top + high <= height, "{width}: {top} {high}");
+        if width >= 1280.0 {
+            let view = rooms.view();
+            assert!(
+                view[0] >= left + wide && view[2] >= 300.0,
+                "{width}: {view:?}"
+            );
+        }
+        cx.simulate_keystrokes("escape");
+        let after = shell.read_with(cx, |shell, _| shell.rooms.view());
+        assert_eq!(before, after);
     }
 }

@@ -16,9 +16,10 @@ mod colors;
 mod copied;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod forms;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod help;
 #[cfg(target_os = "macos")]
 mod live;
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod look;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -45,6 +46,8 @@ mod start;
 mod timeline;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod view;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod wheel;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod window;
 

@@ -246,6 +246,17 @@ impl Mouth {
         Vec3::new(0.0, rise, -back)
     }
 
+    /// The same mouth open this far, with a throat that lets it.
+    pub fn opened(self, to: f32) -> Self {
+        let throat = self.throat.max(to.min(Self::WIDEST) / GAPE);
+        Self {
+            open: to,
+            throat,
+            ..self
+        }
+        .limited()
+    }
+
     /// The furthest that this one opens.
     pub fn widest(&self) -> f32 {
         Self::WIDEST.min(GAPE * self.throat.clamp(0.5, THROAT))

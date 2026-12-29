@@ -16,7 +16,7 @@ use wgpu::util::DeviceExt;
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
-    let file = include_str!("../../../pieces/deer.flesh");
+    let file = include_str!("../../flesh-creature/pieces/deer.flesh");
     let list = |name: &str| {
         let from = file.find(&format!("{name} = [")).unwrap();
         file[from..].split_once('[').unwrap().1
@@ -1147,13 +1147,12 @@ fn compare(card: &Card, mut field: Field, scars: ScarRelief) {
                 near.fold((kernel, kernel), |(low, high), d| (low.min(d), high.max(d)));
             is_solid && kernel < -0.005 && (low - slack..high + slack).contains(&shader)
         };
-        // Where a limb folds shut, clay belongs to whichever side is nearer on the mold. Within
-        // a fraction of a millimeter of the crease rounding picks one of them.
+        // Where a limb folds shut, clay belongs to whichever side is nearer on the mold. Right
+        // on the crease rounding picks one of them.
         let is_on_crease = || {
             let ways = [Vec3::X, Vec3::Y, Vec3::Z].map(|way| [way, -way]);
-            let ways = ways.as_flattened().iter().copied();
-            let near = ways.flat_map(|way| [1e-4 * way, 3e-4 * way]).map(|away| {
-                let p = Vec3::new(point[0], point[1], point[2]) + away;
+            let near = ways.as_flattened().iter().map(|way| {
+                let p = Vec3::new(point[0], point[1], point[2]) + 1e-4 * way;
                 field.distance(p).value
             });
             let (low, high) =

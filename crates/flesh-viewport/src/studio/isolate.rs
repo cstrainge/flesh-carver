@@ -181,23 +181,30 @@ impl Studio {
         })
     }
 
-    /// The hair to draw, where it is now.
+    /// The hair and feathers to draw, where they are now.
     pub fn seen_hair(&self) -> Cow<'_, [Lock]> {
         if self.shows_all() {
-            return Cow::Borrowed(&self.hair.shown);
+            return self.all_hair();
         }
-        let which = self.hair.which.iter().map(Some);
         // Those that are being pulled out come last, and are always in sight.
-        let which = which.chain(std::iter::repeat(None));
-        let locks = self.hair.shown.iter().zip(which);
-        let seen = locks.filter(|(_, which)| which.is_none_or(|which| self.shows_lock(*which)));
-        Cow::Owned(seen.map(|(lock, _)| lock.clone()).collect())
+        let seen = |shown: &[Lock], which: &[Which]| -> Vec<Lock> {
+            let which = which.iter().map(Some).chain(std::iter::repeat(None));
+            let seen = shown.iter().zip(which);
+            let seen = seen.filter(|(_, which)| which.is_none_or(|which| self.shows_lock(*which)));
+            seen.map(|(lock, _)| lock.clone()).collect()
+        };
+        let hair = &self.hair;
+        let mut all = seen(&hair.shown, &hair.which);
+        all.extend(seen(&hair.plumes, &hair.plume_of));
+        all.into()
     }
 
-    /// Whether the skin that a lock of hair grows from shows.
+    /// Whether the skin that a lock of hair grows from shows. A row of feathers goes by the middle
+    /// one, because the first ones of a wing are on the body.
     pub(super) fn shows_lock(&self, (stroke, side): Which) -> bool {
         self.shows_all() || {
-            let root = self.strokes[stroke][side].points().first();
+            let roots = self.strokes[stroke][side].points();
+            let root = roots.get(roots.len() / 2);
             let bone = root
                 .into_iter()
                 .flatten()
@@ -320,7 +327,7 @@ mod tests {
 
     #[test]
     fn a_limb_alone_looks_as_it_does_on_the_body() {
-        let text = include_str!("../../../../samples/arm.flesh");
+        let text = include_str!("../../samples/arm.flesh");
         let mut studio = open("arm", text);
         let limbs = studio.handles.iter().enumerate();
         let limbs = limbs.filter_map(|(i, _)| studio.whole_limb(i));
