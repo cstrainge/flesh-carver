@@ -524,8 +524,8 @@ impl Shell {
         let now = Instant::now();
         let Some(view) = &mut self.view else {
             // Nothing will ever show then, and the card must not hide why.
-            if self.problem.is_some() {
-                self.app.picture_is_there(now);
+            if self.problem.is_some() && self.app.picture_is_there(now) {
+                return cx.on_next_frame(window, |_, _, cx| cx.notify());
             }
             let next = self.app.next_change(now);
             return self.wake_at(next, window, cx);
@@ -572,8 +572,8 @@ impl Shell {
                 return cx.on_next_frame(window, |_, _, cx| cx.notify());
             }
         };
-        if !is_behind {
-            self.app.picture_is_there(now);
+        if !is_behind && self.app.picture_is_there(now) {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         if let Some(shutter) = self.app.shutter() {
             view.take(frame, shutter);

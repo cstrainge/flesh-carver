@@ -59,6 +59,19 @@ fn open_arm(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) 
 fn act(shell: &Entity<Shell>, action: Action, cx: &mut VisualTestContext) {
     shell.update_in(cx, |shell, window, cx| shell.act(action, window, cx));
     cx.run_until_parked();
+    wait_for_card(shell, cx);
+}
+
+/// Waits until nothing is in front of a creature that was opened. The clock of the tests stands
+/// still, but the card goes by the real one.
+fn wait_for_card(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    let start = Instant::now();
+    while shell.read_with(cx, |shell, _| shell.app.is_opening()) {
+        assert!(start.elapsed() < Duration::from_secs(60), "it never opens");
+        std::thread::sleep(Duration::from_millis(20));
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
 }
 
 fn tool(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Tool {
@@ -107,6 +120,7 @@ fn bone(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> [gpui::Point<Pixel
 
 /// Something to lose.
 fn sculpt(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    wait_for_card(shell, cx);
     act(shell, Action::Pick(Tool::Sculpt), cx);
     let [from, to] = bone(shell, cx);
     drag(from + (to - from) * 0.3, from + (to - from) * 0.7, cx);

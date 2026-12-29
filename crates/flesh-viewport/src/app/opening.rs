@@ -242,8 +242,9 @@ impl App {
         }
     }
 
-    /// Say so when the window shows the creature that is on the table.
-    pub fn picture_is_there(&mut self, now: Instant) {
+    /// Say so when the window shows the creature that is on the table. Returns whether the
+    /// window has to be drawn again, because nothing is in front of the creature anymore.
+    pub fn picture_is_there(&mut self, now: Instant) -> bool {
         self.is_unseen &= self.is_bare;
         let is_done = self.opening.as_ref().is_some_and(|opening| {
             opening.is_on_table && opening.shown.is_none_or(|shown| now >= shown + LEAST)
@@ -252,6 +253,7 @@ impl App {
             self.opening = None;
             self.redraw();
         }
+        is_done
     }
 
     /// Says that somebody will call [`picture_is_there`](Self::picture_is_there).
@@ -394,7 +396,8 @@ mod tests {
         later(&mut app, 5000);
         assert!(app.is_opening());
         assert!(!app.desk().opening.unwrap().can_stop);
-        app.picture_is_there(Instant::now() + Duration::from_secs(9));
+        // Otherwise the card would stay until the hand moves.
+        assert!(app.picture_is_there(Instant::now() + Duration::from_secs(9)));
         assert!(!app.is_opening());
     }
 
