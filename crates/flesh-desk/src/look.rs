@@ -192,6 +192,8 @@ fn relief(name: &str) -> Option<fn(f32, f32) -> f32> {
         },
         "Flatten" => |x, y| 0.16 * bell((x.abs().max(y.abs()) / 0.5).powi(4)),
         "Fill" => |x, y| -0.3 * bell(x.hypot(y) / 0.5).min(0.4),
+        "Pinch" => |x, y| 0.34 * bell(y / (0.05 + 0.25 * x.abs())) * bell(x / 0.7),
+        "Spread" => |x, y| 0.16 * bell(y / (0.35 - 0.2 * x.abs()).max(0.1)) * bell(x / 0.7),
         "Mask" => |_, _| 0.0,
         "Dig" => |x, y| -0.3 * bell((y + 0.25 * (3.0 * x).sin()) / 0.24) * bell(x / 0.75),
         "Deflate" => |x, y| -0.45 * bell(x.hypot(y) / 0.4),

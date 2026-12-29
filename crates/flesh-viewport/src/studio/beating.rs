@@ -577,7 +577,22 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let low = if index == 0 { 0.05 } else { low };
             studio.set_hide_dial(index, dice.between(low, high));
             studio.hide_release();
-            return format!("{:?} {}", studio.dressed_limb(), dials[index].label);
+            let is_painted = dice.below(2) == 0;
+            studio.paint_hide(is_painted);
+            let mut wipes = false;
+            while studio.hide_press(&camera, ray(at), wipes) {
+                for at in on_way(at, to, 6) {
+                    studio.sculpt_drag(camera.eye(), ray(at));
+                }
+                studio.sculpt_release();
+                wipes = true;
+                if dice.below(3) > 0 {
+                    break;
+                }
+            }
+            studio.show_masks(false);
+            let label = &dials[index].label;
+            return format!("{:?} {label}, painted {is_painted}", studio.dressed_limb());
         }
         Edit::StringMuscle => {
             if studio.strap_press(&camera, at, REACH, true) {

@@ -102,6 +102,14 @@ pub struct Plate {
     pub swell: f32,
     /// How much it lags behind and swings when it is moved, from 0 for fixed to 1.
     pub loose: f32,
+    /// How it rides over the joint at the end of its bone that is nearest, like a kneecap:
+    /// 0 stays with the bone before the joint, 1 goes with the one after it, and in between
+    /// it takes that share of the turn. Without this, it only turns as far as it reaches
+    /// over the joint.
+    pub ride: Option<f32>,
+    /// How much deeper it sinks when that joint is bent as far as a knee goes, in
+    /// thicknesses. Below 0 it comes out.
+    pub sink: f32,
 }
 
 /// The end of a stroke meets its start when it comes this close, relative to its length.
@@ -115,6 +123,8 @@ impl Plate {
     pub const DEPTHS: [f32; 2] = [-3.5, 1.5];
     /// As far out as it goes under skin that stretches.
     pub const HIGHEST: f32 = 6.0;
+    /// How far it can come out and sink in when the joint that it rides on bends.
+    pub const SINKS: [f32; 2] = [-3.0, 3.0];
     /// The most that a plate inflates the skin, in thicknesses.
     pub const FULLEST: f32 = 4.0;
 
@@ -234,6 +244,8 @@ impl Plate {
             // Ribs fill out the skin that they are under.
             swell: if is_rod { 1.0 } else { 0.0 },
             loose: 0.0,
+            ride: None,
+            sink: 0.0,
         })
     }
 
@@ -265,9 +277,13 @@ impl Plate {
             raw,
             swell,
             loose,
+            ride,
+            sink,
         } = self;
         digest.put((name, home, sharp, holes, is_rod, stretches));
         digest.numbers([*along, *dome, *thickness, *depth, *raw, *swell, *loose]);
+        digest.put(ride.is_some());
+        digest.numbers([ride.unwrap_or_default(), *sink]);
         digest.point(*lift).put(outline.len());
         for corner in outline {
             digest.point(*corner);
@@ -313,7 +329,7 @@ impl Plate {
             part.posed.digest(&mut digest);
         }
         digest.point(posed.at).turn(posed.turn);
-        digest.numbers([cover.fat.0, cover.limb]);
+        digest.numbers([cover.fat.0, cover.limb, cover.sunk]);
         for Shift {
             slide,
             turn,
@@ -341,12 +357,19 @@ impl Plate {
         let shift = calm.plus(swing, 1.0);
         let r = self.thickness;
         let [deepest, _] = Self::DEPTHS;
-        let depth = cover
-            .fat
-            .plate_depth(self.depth + shift.rise, cover.limb / r, BARE)
-            .max(deepest);
-        let lifted = (depth / BARE).clamp(0.0, 1.0);
-        let shown = if self.stretches { 0.0 } else { lifted };
+        let deep = |depth| {
+            let fat = &cover.fat;
+            fat.plate_depth(depth, cover.limb / r, BARE).max(deepest)
+        };
+        let lifted_at = |depth: f32| (depth / BARE).clamp(0.0, 1.0);
+        // What sinks in a bend still goes by the skin there, as it did before it sank.
+        let lifted = lifted_at(deep(self.depth + shift.rise));
+        let depth = deep(self.depth + shift.rise - cover.sunk);
+        let shown = if self.stretches {
+            0.0
+        } else {
+            lifted_at(depth)
+        };
         let tent = if self.stretches { depth.max(0.0) } else { 0.0 };
         // Where flesh swells or thins in this pose, what lies on it comes along.
         let height = |p: Vec3, place: fn(&Part) -> &TaperedCapsule| {
@@ -659,6 +682,8 @@ static PLACED: Memo<PosedPlate, 2048> = Memo::new();
 /// What is between a plate and the skin besides what the artist put there.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Cover {
+    /// How much deeper it is than at rest, in thicknesses. See [`Plate::sink`].
+    pub sunk: f32,
     pub fat: Fat,
     /// How thick the limb is, without the fat.
     pub limb: f32,
@@ -723,6 +748,14 @@ impl Seat {
         Self {
             at: bone.start().lerp(bone.end(), along),
             turn: Quat::from_mat3(&Mat3::from_cols(side, axis, front)).normalize(),
+        }
+    }
+
+    /// The same after turning about a point.
+    pub(crate) fn turned(self, turn: Quat, about: Vec3) -> Self {
+        Self {
+            at: about + turn * (self.at - about),
+            turn: (turn * self.turn).normalize(),
         }
     }
 
