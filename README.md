@@ -631,7 +631,7 @@ alias flesh-carver='"/Applications/Flesh Carver.app/Contents/MacOS/flesh-carver"
 
 ## Take it to Blender or a game engine
 
-**Export** writes the creature at rest as an `.fbx`: quads that loop around every limb, the
+**File > Export whole creature** writes the creature at rest as an `.fbx`: quads that loop around every limb, the
 skeleton with its weights, and two lighter versions for when it is far away. All versions
 share their loops. Faces, hands and other fine shape get smaller quads than the rest, up to a
 hundred thousand or so on a whole person, which takes a few minutes. The lighter ones are hidden when you open the file in Blender. An `.obj`
@@ -689,7 +689,7 @@ How it works is in [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ### Into Unreal
 
-Pick **Export**, then **Send to Unreal**. The first time it asks for your project's `.uproject` file, and
+Pick **File > Send to Unreal**. The first time it asks for your project's `.uproject` file, and
 after that it's one click. **Send to another Unreal project** changes which one it is. Without the window:
 
 ```sh
@@ -709,7 +709,7 @@ Windows.
   own shapes are replaced the next time you send it.
 - Give the materials another parent if you like, and that stays too.
 
-To import by hand instead, there is **Export**, then **For Unreal** (`export --unreal`). It writes an
+To import by hand instead, there is **File > Export for Unreal** (`export --unreal`). It writes an
 `.fbx` that you drop into the Content Browser with nothing to set. Color and normals are hooked up,
 but an `.fbx` can't tell Unreal about roughness and light through the skin: put `skin_orm` and
 `skin_subsurface` into the material yourself, or send the creature.
@@ -814,7 +814,7 @@ Blender only. A resin print is as long as you ask for, whatever the real size is
 
 ### Bones and flesh apart
 
-**Export**, then **Bones and flesh apart** (`export --layers` without the window), writes two files on
+**File > Export bones and flesh apart** (`export --layers` without the window), writes two files on
 the same skeleton, for flesh that an engine draws in its own way, like mist or slime:
 
 - `creature_bones.fbx` has everything hard: solid limbs, plates, rods, eyeballs and teeth. They
@@ -848,7 +848,7 @@ Heterogeneous Volumes play back frames and do not follow a skeleton.
 
 ## Print it in resin
 
-Export > For resin printing... saves one closed solid as an `.stl`, in the pose the creature is
+**File > Export for resin printing** saves one closed solid as an `.stl`, in the pose the creature is
 in. Eyes, teeth, plates, sculpted detail and scars are all part of its real surface.
 
 - Pick how long its longest side should be, solid or hollow, and how thick the walls are.
