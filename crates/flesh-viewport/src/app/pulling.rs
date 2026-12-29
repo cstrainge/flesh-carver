@@ -568,6 +568,22 @@ impl App {
         }
     }
 
+    /// Ends the drag that is going on as if it had never been.
+    pub(super) fn put_back(&mut self) {
+        match self.drag {
+            Some((_, Drag::Box)) => self.drag = None,
+            Some((MouseButton::Left, _)) if self.is_dragged => {
+                let before = self.studio.edits();
+                self.let_go();
+                if self.studio.edits() != before {
+                    self.studio.undo();
+                }
+                self.changed = true;
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn finish_drag(&mut self) {
         // Turning the view keeps what is selected. A click on nothing does not.
         if matches!(self.drag, Some((MouseButton::Left, Drag::Orbit))) && !self.is_dragged {

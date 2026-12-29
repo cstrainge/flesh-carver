@@ -430,7 +430,15 @@ mod tests {
         let way = minus(gizmo.aim.unwrap(), gizmo.middle);
         let along = |by: f32| way.map(|side| side * by / length(way));
 
-        pull(&mut studio, &camera, Grip::Turn, [0.0, FRAC_PI_2 * 0.085]);
+        let from = gizmo.place(Grip::Turn).unwrap();
+        let out = minus(from, gizmo.middle);
+        assert!(studio.limb_grip_take(first, Grip::Turn, &camera, from));
+        for i in 1..=4 {
+            let (sin, cos) = (FRAC_PI_2 * i as f32 / 4.0).sin_cos();
+            let out = [out[0] * cos - out[1] * sin, out[1] * cos + out[0] * sin];
+            studio.limb_drag(&camera, plus(gizmo.middle, out));
+        }
+        assert!(studio.limb_release());
         let new = seen(&studio);
         assert!(new.0.distance(old.0) < 1e-4 && new.1.distance(old.1) < 1e-4);
         assert!((new.2.angle_between(old.2).to_degrees() - 90.0).abs() < 8.0);

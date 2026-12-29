@@ -1529,6 +1529,73 @@ pub mod tests {
         app
     }
 
+    /// Clicks on the flesh of a finger, which picks all of it. Returns where that was.
+    fn pick_index(app: &mut App) -> Point {
+        app.act(Action::Pick(Tool::Select));
+        let bone = &app.studio.flesh().part("index.1").unwrap().posed;
+        let (start, end) = (bone.start(), bone.end());
+        app.camera.target = start;
+        app.camera.distance = 0.6;
+        let on = spot(app, start.midpoint(end));
+        drag(app, on, on);
+        assert!(app.is_whole && app.limb_in_hand().is_some());
+        on
+    }
+
+    #[test]
+    fn a_picked_limb_goes_along_by_its_flesh_and_escape_puts_it_back() {
+        let mut app = palm();
+        let root = |app: &App| app.studio.flesh().part("index.1").unwrap().posed.start();
+        let on = pick_index(&mut app);
+        let (before, edits, view) = (root(&app), app.studio.edits(), app.camera.yaw);
+        assert!(app.held_limb_under_cursor().is_some());
+        // Another click changes nothing.
+        drag(&mut app, on, on);
+        assert_eq!(app.studio.edits(), edits);
+        assert!(app.limb_in_hand().is_some());
+        let to = Point::new(on.x + 25.0, on.y + 15.0);
+        drag(&mut app, on, to);
+        assert_ne!(app.studio.edits(), edits);
+        assert_eq!(app.camera.yaw, view);
+        assert!(root(&app).distance(before) > 1e-3);
+        app.act(Action::Undo);
+        assert!(root(&app).distance(before) < 1e-5);
+
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.button(MouseButton::Left, true);
+        app.moved(to);
+        app.go_on_to(Instant::now());
+        assert!(root(&app).distance(before) > 1e-3);
+        app.key(Key::Escape);
+        assert!(app.drag.is_none());
+        assert!(root(&app).distance(before) < 1e-5);
+        assert_eq!(app.studio.edits(), edits);
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.button(MouseButton::Left, false);
+        assert!(root(&app).distance(before) < 1e-5);
+        assert_eq!(app.studio.edits(), edits);
+    }
+
+    #[test]
+    fn a_muscle_beside_the_picked_parts_is_taken_at_once() {
+        let mut app = padded_thumb();
+        let name = app.studio.muscles()[0].clone();
+        let line = app.studio.strap_line(&name);
+        let on = spot(&app, line[line.len() / 2]);
+        app.act(Action::Pick(Tool::Select));
+        app.pick_part(None);
+        let [pinky, ring] = ["pinky.0", "ring.0"].map(|limb| Part::Limb(limb.into()));
+        app.studio.toggle_part(pinky, Some(ring));
+        assert_eq!(app.studio.group().len(), 2);
+        let view = app.camera.yaw;
+        drag(&mut app, on, Point::new(on.x + 12.0, on.y));
+        assert!(app.studio.group().is_empty());
+        assert_eq!(app.studio.muscles(), [name]);
+        assert_eq!(app.camera.yaw, view);
+    }
+
     #[test]
     fn limbs_that_are_picked_together_can_be_linked() {
         let mut app = palm();

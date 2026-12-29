@@ -111,7 +111,8 @@ enum Work {
         pull: [f32; 2],
     },
     Turn {
-        pull: [f32; 2],
+        wheel: Wheel,
+        side: f32,
     },
     Size,
     Corner {
@@ -146,11 +147,49 @@ pub(super) fn length(a: [f32; 2]) -> f32 {
     a[0].hypot(a[1])
 }
 
-/// Multiplies a drag to get how far it turns a ring that faces the camera, counterclockwise. It runs straight on the way that the ring goes where it was grabbed.
-pub(super) fn pull_around(middle: [f32; 2], at: [f32; 2]) -> [f32; 2] {
-    let out = minus(at, middle);
-    let square = dot(out, out).max(1e-6);
-    [-out[1] / square, out[0] / square]
+/// A ring that faces the camera, in the hand.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Wheel {
+    middle: [f32; 2],
+    last: [f32; 2],
+    turned: f32,
+}
+
+impl Wheel {
+    /// So close to the middle, the smallest move would spin it.
+    const HUB: f32 = 0.015;
+
+    pub fn new(middle: [f32; 2], at: [f32; 2]) -> Self {
+        Self {
+            middle,
+            last: at,
+            turned: 0.0,
+        }
+    }
+
+    /// Follows the pointer around the middle, as often as it goes around. Returns how far it
+    /// has gone since the ring was grabbed, counterclockwise.
+    pub fn follow(&mut self, at: [f32; 2]) -> f32 {
+        let [from, to] = [self.last, at].map(|p| minus(p, self.middle));
+        if length(to) > Self::HUB {
+            self.turned += (from[0] * to[1] - from[1] * to[0]).atan2(dot(from, to));
+            self.last = at;
+        }
+        self.turned
+    }
+}
+
+/// Which way something on the skin turns so that it follows the pointer: 1 if its outside
+/// faces the camera, and -1 if it is seen from behind.
+pub(super) fn side_seen(skin: &Field, pattern: &Pattern, camera: &OrbitCamera) -> f32 {
+    let middle = pattern.middle();
+    let at = skin.in_pose(middle);
+    let out = skin.in_pose(middle + 1e-3 * skin.normal_at_rest(middle)) - at;
+    if out.dot(camera.eye() - at) < 0.0 {
+        -1.0
+    } else {
+        1.0
+    }
 }
 
 /// How far a point is from a line through points.
@@ -347,10 +386,6 @@ impl Studio {
     pub fn gizmo(&self, camera: &OrbitCamera) -> Option<Gizmo> {
         let (_, posed, pattern) = self.picked_pattern()?;
         let origin = posed.origin;
-        let to_eye = (camera.eye() - origin).normalize_or_zero();
-        if posed.out().dot(to_eye) < 0.0 {
-            return None;
-        }
         let middle = camera.locate(origin);
         let long = ARROW * height_at(camera, origin);
         // It starts on the plate, wherever that is above or under the skin.
@@ -571,7 +606,8 @@ impl Studio {
                 pull: pull(Grip::Out),
             },
             Some(Grip::Turn) => Work::Turn {
-                pull: pull_around(middle, at),
+                wheel: Wheel::new(middle, at),
+                side: side_seen(self.flesh(), &pattern, camera),
             },
             Some(Grip::Size) => Work::Size,
             Some(Grip::Corner(index) | Grip::Between(index)) => {
@@ -669,7 +705,7 @@ impl Studio {
                     ..old.clone()
                 });
             }
-            Work::Turn { pull } => pattern.turn(dot(by, *pull)),
+            Work::Turn { wheel, side } => pattern.turn(*side * wheel.follow(at)),
             Work::Size => {
                 let middle = middle()?;
                 let [now, first] = [at, grab.from].map(|at| length(minus(at, middle)));
@@ -840,6 +876,24 @@ mod tests {
 
     fn corners(studio: &Studio) -> usize {
         studio.armature.plates()[0].outline.len()
+    }
+
+    #[test]
+    fn a_ring_follows_the_pointer_all_the_way_around() {
+        let middle = [0.1, -0.2];
+        let at = |angle: f32| {
+            let (sin, cos) = angle.sin_cos();
+            [middle[0] + 0.1 * cos, middle[1] + 0.1 * sin]
+        };
+        for way in [-1.0, 1.0] {
+            let mut wheel = Wheel::new(middle, at(2.0));
+            for i in 0..=60 {
+                let turned = way * 0.2 * i as f32;
+                assert!((wheel.follow(at(2.0 + turned)) - turned).abs() < 1e-3);
+            }
+            // Right on the middle, no way is the way.
+            assert!((wheel.follow(middle) - way * 12.0).abs() < 1e-3);
+        }
     }
 
     #[test]

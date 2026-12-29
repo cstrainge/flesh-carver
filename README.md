@@ -31,7 +31,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 
 - **Select** picks up anything: a plate, rib, muscle, joint, eye, mouth, or the skin of a fin.
   A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone. The
-  gizmo then has the whole limb, be it a leg or a finger: drag its middle or its arrows to
+  gizmo then has the whole limb, be it a leg or a finger: drag its flesh or its arrows to
   slide the limb over the body, the round dot to swing it, the ring to turn which way it
   faces, and the square to size it. *Length* and *Thickness* do only that. So any finger
   makes a thumb, and a hand has as many of them as you like. A click on a joint has only that joint.
@@ -55,6 +55,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   They get one gizmo together: an arrow moves all of them one way, up, sideways or to the
   front. The ring turns, the dot swings and the square sizes each limb and plate on its own
   place, so fingers stay on the hand. Picked joints turn around their middle.
+  `Esc` during any drag puts everything back as it was.
   A click on bare flesh with `Shift` picks a whole limb. *Hide the rest*, or `O`, shows only
   what is picked, close up, so that nothing is in the way. *Show everything* or `O` brings it
   all back.

@@ -2114,6 +2114,11 @@ impl Studio {
         self.changes.len() > changes || self.strokes.len() > strokes
     }
 
+    /// How many changes and strokes there are to take back.
+    pub fn edits(&self) -> [usize; 2] {
+        [self.changes.len(), self.strokes.len()]
+    }
+
     /// Whether [`redo`](Self::redo) would do anything.
     pub fn can_redo(&self) -> bool {
         !self.undone.is_empty()
