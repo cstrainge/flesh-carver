@@ -86,6 +86,7 @@ impl Abilities {
             presses: self.presses && most.presses,
             bends: self.bends && most.bends,
             shares_steps: self.shares_steps && most.shares_steps,
+            asks_flesh: self.asks_flesh && most.asks_flesh,
         }
     }
 }
@@ -1223,6 +1224,16 @@ impl Renderer {
             shares_steps,
             ..Abilities::default()
         };
+        Self::able(gpu, format, studio, abilities, is_patient)
+    }
+
+    fn able(
+        gpu: &Gpu,
+        format: wgpu::TextureFormat,
+        studio: &Studio,
+        abilities: Abilities,
+        is_patient: bool,
+    ) -> Self {
         let device = &gpu.device;
         let body = if studio.all_hair().is_empty() {
             Body::Bare
@@ -1234,7 +1245,7 @@ impl Renderer {
             let pipeline = body_pipeline(device, format, body, abilities);
             (map.join().expect("the map"), pipeline)
         });
-        let how = [is_patient, shares_steps];
+        let how = [is_patient, abilities.shares_steps];
         Self::with(gpu, format, studio, map, (body, pipeline), how)
     }
 
@@ -2231,7 +2242,7 @@ mod tests {
                 asks_flesh,
                 ..Abilities::default()
             };
-            Renderer::able(&gpu, SNAPSHOT, &studio, abilities)
+            Renderer::able(&gpu, SNAPSHOT, &studio, abilities, true)
         });
         for turn in [0.0, 0.3] {
             camera.yaw += turn;
