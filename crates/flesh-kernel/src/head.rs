@@ -966,7 +966,8 @@ impl PosedHead {
             let lips = lips.map(|p| place.inside(p));
             let hollow = mouth.hollow_between(lips, skin);
             let flesh = melted / place.length + mouth.sunk(lips);
-            mouth.carve(flesh, hollow) * place.length
+            let (flesh, room) = mouth.socketed(flesh, q, &self.teeth);
+            mouth.dented(mouth.carve(flesh, hollow), room) * place.length
         })
     }
 

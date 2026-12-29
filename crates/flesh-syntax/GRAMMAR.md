@@ -580,6 +580,9 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
 17. `teeth_blunt` is how blunt the teeth are, from 0 for points to 1 for pegs with round
     ends, and `teeth_flat` is how flat they are, from 0 for round to 1 for chisels. The
     front ones get the flattest. Both are 0 unless it says so.
+18. `teeth_sockets` is how far flesh rises around the roots of the teeth, from 0 for not at
+    all, which it is by default, to 1. Flesh then also makes way for teeth of the other jaw
+    that run into it, as long as they do.
 
 ## Eyes
 

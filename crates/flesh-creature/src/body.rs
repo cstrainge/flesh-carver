@@ -904,6 +904,7 @@ fn head(
         ("mouth_smile", |m, x| m.smile = x),
         ("mouth_overbite", |m, x| m.overbite = x),
         ("teeth_cross", |m, x| m.cross = x),
+        ("teeth_sockets", |m, x| m.sockets = x),
         ("teeth_thickness", |m, x| m.thick = x),
         ("teeth_blunt", |m, x| m.blunt = x),
         ("teeth_flat", |m, x| m.flat = x),

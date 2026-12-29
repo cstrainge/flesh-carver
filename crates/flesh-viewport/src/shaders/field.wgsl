@@ -1382,7 +1382,7 @@ const EYE_CORNEA = 0.62;
 const EYE_REACH = 1.6;
 const EYE_DARK = 0.7;
 const HEAD_START = 7u;
-const HEAD_SIZE = 75u;
+const HEAD_SIZE = 76u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
 // Closer to its line than this, relative to the skin, distances are smooth. See `Head::height`.
@@ -1716,6 +1716,12 @@ const TOOTH_SIZE = 12u;
 const TOOTH_BLUNT = 0.88;
 const TOOTH_HOOK = 0.1;
 const TOOTH_STEP = 0.7;
+const SOCKET = 1.4;
+const SOCKET_HIGH = 0.16;
+const SOCKET_ROUND = 0.012;
+const ROOM = 0.0025;
+const ROOM_FROM = 0.35;
+const ROOM_ROUND = 0.004;
 const MOUTH_AHEAD = 0.055;
 // How flat a gullet is, how much skin is left around it, and how dark it gets.
 const GULLET_FLAT = 0.65;
@@ -1765,6 +1771,8 @@ struct Mouth {
     folds: f32,
     // How far from the hinge the edge of that skin is.
     fold_edge: f32,
+    // How far flesh rises around teeth, and makes way for those of the other jaw.
+    sockets: f32,
 }
 
 fn turned(v: vec2f, angle: f32) -> vec2f {
@@ -2090,6 +2098,7 @@ fn mouth_of(at: u32) -> Mouth {
         vec4f(head_vector(at + 69u), head_data[at + 72u]),
         head_data[at + 73u],
         head_data[at + 74u],
+        head_data[at + 75u],
     );
 }
 
@@ -2150,15 +2159,16 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
     return p;
 }
 
-// Distance to the nearest tooth of the head at `at`, relative to its length.
-fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
+// Distance to the nearest tooth of the head at `at`, to the flesh around the roots, and to what
+// flesh makes way for, relative to its length. See `Tooth` in the kernel.
+fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> vec3f {
     let upper = vec3f(abs(q.x), q.yz);
     let shut = turned(q.zy - mouth.hinge, mouth.open) + mouth.hinge;
     let lower = vec3f(upper.x, shut.y, shut.x);
     let throat = -vec3f(0.0, -sin(mouth.line), cos(mouth.line));
     let start = u32(head_data[at + 24u]);
     let count = u32(head_data[at + 25u]);
-    var nearest = 1e6;
+    var nearest = vec3f(1e6);
     for (var i = 0u; i < count && spend(); i++) {
         let tooth = start + i * TOOTH_SIZE;
         let here = select(upper, lower, head_data[tooth + 7u] > 0.0);
@@ -2182,9 +2192,16 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
         let axis = long / size;
         let corners = vec3f(dot(off, axis), dot(off, front), dot(off, cross(axis, front)));
         let far = mix(around, sqrt(length(corners * corners)), blunt);
-        nearest = min(nearest, (far - wide) * min(around / max(steep, 1e-9), 1.0));
+        let away = (far - wide) * min(around / max(steep, 1e-9), 1.0);
+        nearest.x = min(nearest.x, away);
+        if mouth.sockets > 0.0 {
+            let low = root + long * clamp(dot(here - root, long) / square, 0.0, SOCKET_HIGH);
+            let gum = distance(here, low) - SOCKET * head_data[tooth + 3u] * mouth.sockets;
+            nearest.y = min(nearest.y, gum);
+            nearest.z = min(nearest.z, away + max(ROOM_FROM - t, 0.0) * size);
+        }
     }
-    return nearest * TOOTH_STEP;
+    return vec3f(nearest.x * TOOTH_STEP, nearest.yz);
 }
 
 // The color of the tooth nearest to a point.
@@ -2203,7 +2220,7 @@ fn ivory_at(p: vec3f) -> vec3f {
             dot(offset, head_vector(at + 7u)),
             dot(offset, head_vector(at + 10u)),
         ) / head_data[at + 3u];
-        let away = head_teeth(at, mouth_of(at), q) * head_data[at + 3u];
+        let away = head_teeth(at, mouth_of(at), q).x * head_data[at + 3u];
         if away < nearest {
             nearest = away;
             ivory = head_vector(at + 57u);
@@ -2294,6 +2311,7 @@ fn with_heads(posed: vec3f, pulled: Pulled, flesh: f32, slope: f32) -> Melted {
             // Teeth stay this close to the skin.
             let overbite = head_data[at + 26u];
             var bitten = q / size;
+            var sockets = vec2f(1e6);
             var clear = max(skin - 1.5 * overbite, mouth_gap(mouth, bitten) - 1.2 * overbite);
             if pulled.stretch != 1.0 {
                 bitten = in_head(at, posed);
@@ -2302,11 +2320,19 @@ fn with_heads(posed: vec3f, pulled: Pulled, flesh: f32, slope: f32) -> Melted {
                 bitten = in_head(at, posed);
                 clear -= head_data[at + 14u] * distance(posed, p) / size;
             }
+            // Sockets are wider than the teeth in them.
+            clear -= 0.02 * mouth.sockets;
             // Not right at the edge, or a ray along it would never get anywhere.
             if clear > 0.03 {
                 melted.horizon = min(melted.horizon, clear * size / head_data[at + 14u] + 1e-4);
             } else {
-                melted.hard = min(melted.hard, head_teeth(at, mouth, bitten) * size);
+                let teeth = head_teeth(at, mouth, bitten);
+                melted.hard = min(melted.hard, teeth.x * size);
+                sockets = teeth.yz;
+                if mouth.sockets > 0.0 && (pulled.stretch != 1.0 || has_drift()) {
+                    // They are in the skin, and that comes from somewhere else.
+                    sockets = head_teeth(at, mouth, q / size).yz;
+                }
             }
             var upper = q / size;
             var lower = upper;
@@ -2316,7 +2342,15 @@ fn with_heads(posed: vec3f, pulled: Pulled, flesh: f32, slope: f32) -> Melted {
             }
             let sunk = mouth_sunk(mouth, upper, lower);
             let hollow = mouth_hollow(mouth, upper, lower, skin + sunk);
-            melted.distance = mouth_carve(mouth, melted.distance / size + sunk, hollow) * size;
+            var flesh = melted.distance / size + sunk;
+            if mouth.sockets > 0.0 {
+                flesh = -round_max(-flesh, -sockets.x, SOCKET_ROUND);
+            }
+            flesh = mouth_carve(mouth, flesh, hollow);
+            if mouth.sockets > 0.0 {
+                flesh = round_max(flesh, ROOM * mouth.sockets - sockets.y, ROOM_ROUND);
+            }
+            melted.distance = flesh * size;
         }
         melted.slope = max(melted.slope, head_data[at + 14u] * steep);
     }

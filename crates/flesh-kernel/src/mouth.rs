@@ -103,6 +103,18 @@ const LEAST_STOP: f32 = 0.02;
 /// upper lip to where it does so in full.
 const CROSSING: [f32; 2] = [0.65, 0.85];
 const GUM_STEPS: usize = 48;
+/// The flesh around the root of a tooth: how much wider than the tooth, how far along it, and
+/// how softly that comes out of the lip.
+const SOCKET: f32 = 1.4;
+const SOCKET_HIGH: f32 = 0.16;
+pub(crate) const SOCKET_ROUND: f32 = 0.012;
+/// How much room flesh leaves around a tooth of the other jaw that runs through it, from how
+/// far along that tooth on, and how round the rim is. Less than [`HIDDEN`], or teeth behind a
+/// lip would make holes in it.
+const ROOM: f32 = 0.0025;
+const ROOM_FROM: f32 = 0.35;
+const ROOM_ROUND: f32 = 0.004;
+
 /// How far a tooth curves back, relative to how long it is.
 const HOOK: f32 = 0.1;
 /// Keeps the distance to a curved cone from changing faster than one goes.
@@ -166,6 +178,9 @@ pub struct Mouth {
     /// How far the lower teeth stand outside the upper lip, between the upper ones, from 0
     /// for not at all to 1.
     pub cross: f32,
+    /// How far flesh rises around the roots of the teeth, and makes way for teeth of the other
+    /// jaw that run into it, from 0 for not at all to 1.
+    pub sockets: f32,
     /// How much longer the fangs are than the rest, from 0 for not at all to 1.
     pub fangs: f32,
     /// How far they lean out of the mouth, in radians. Below zero they lean in.
@@ -224,6 +239,7 @@ impl Default for Mouth {
             flat: 0.0,
             overbite: 0.0,
             cross: 0.0,
+            sockets: 0.0,
             fangs: 0.5,
             lean: 0.0,
             uneven: 0.0,
@@ -294,6 +310,7 @@ impl Mouth {
             flat: self.flat.clamp(0.0, 1.0),
             overbite: self.overbite.clamp(0.0, 1.0),
             cross: self.cross.clamp(0.0, 1.0),
+            sockets: self.sockets.clamp(0.0, 1.0),
             teeth: self.teeth.min(Self::MOST_TEETH),
             long: self.long.clamp(0.005, 0.15),
             fangs: self.fangs.clamp(0.0, 1.0),
@@ -344,6 +361,7 @@ impl Mouth {
             self.flat,
             self.overbite,
             self.cross,
+            self.sockets,
             self.line,
             self.corner,
             self.open,
@@ -897,6 +915,33 @@ impl Mouth {
         round_max(flesh, -hollow, self.round())
     }
 
+    /// Flesh that is `flesh` away with sockets around the `teeth`, before the hollow is taken
+    /// out of it, and how far the room for those teeth is.
+    pub(crate) fn socketed(&self, flesh: f32, q: Vec3, teeth: &[Tooth]) -> (f32, f32) {
+        if self.sockets <= 0.0 {
+            return (flesh, f32::INFINITY);
+        }
+        let on_jaw = self.on_jaw(q);
+        let nearest = teeth.iter().fold([f32::INFINITY; 2], |[gum, room], tooth| {
+            let q = if tooth.is_lower { on_jaw } else { q };
+            let q = Vec3::new(q.x.abs(), q.y, q.z);
+            [
+                gum.min(tooth.socket(q, self.sockets)),
+                room.min(tooth.room(q)),
+            ]
+        });
+        let gum = -round_max(-flesh, -nearest[0], SOCKET_ROUND);
+        (gum, nearest[1])
+    }
+
+    /// Takes the room for teeth out of flesh.
+    pub(crate) fn dented(&self, flesh: f32, room: f32) -> f32 {
+        if self.sockets <= 0.0 {
+            return flesh;
+        }
+        round_max(flesh, ROOM * self.sockets - room, ROOM_ROUND)
+    }
+
     /// `q` as it is seen from the lower jaw when that is shut.
     pub(crate) fn on_jaw(&self, q: Vec3) -> Vec3 {
         self.turned(q, self.open)
@@ -1183,6 +1228,21 @@ impl Tooth {
     /// Distance to it, and to the same tooth on the other side.
     pub(crate) fn distance(&self, q: Vec3) -> f32 {
         self.away(Vec3::new(q.x.abs(), q.y, q.z)) * TOOTH_STEP
+    }
+
+    /// Distance to the flesh around its root.
+    fn socket(&self, q: Vec3, sockets: f32) -> f32 {
+        let long = self.tip - self.root;
+        let t = (q - self.root).dot(long) / long.length_squared();
+        let on = self.root + long * t.clamp(0.0, SOCKET_HIGH);
+        q.distance(on) - SOCKET * self.radius * sockets
+    }
+
+    /// Distance to its outer part, which other flesh makes way for.
+    fn room(&self, q: Vec3) -> f32 {
+        let long = self.tip - self.root;
+        let t = ((q - self.root).dot(long) / long.length_squared()).clamp(0.0, 1.0);
+        self.away(q) + (ROOM_FROM - t).max(0.0) * long.length()
     }
 
     /// About how far it is from its surface.

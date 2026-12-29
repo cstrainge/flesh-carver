@@ -312,6 +312,7 @@ impl Studio {
             dial("Hinge", mouth.hinge.x, [-0.1, 0.5]),
             dial("Gullet", mouth.gullet, [0.0, 1.0]),
             dial("Stretched corners", mouth.folds, [0.0, 1.0]),
+            dial("Sockets", mouth.sockets, [0.0, 1.0]),
         ]
     }
 
@@ -365,7 +366,8 @@ impl Studio {
             21 => mouth.round_corners = value,
             22 => mouth.hinge.x = value,
             23 => mouth.gullet = value,
-            _ => mouth.folds = value,
+            24 => mouth.folds = value,
+            _ => mouth.sockets = value,
         }
         self.set_mouth(&head, mouth.limited());
     }

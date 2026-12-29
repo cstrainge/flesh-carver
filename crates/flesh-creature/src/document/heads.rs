@@ -169,6 +169,7 @@ fn mouth_lines(mouth: &Mouth) -> Vec<(&'static str, String)> {
         ("mouth_lips", list(&mouth.lips[..bends], 1e4)),
         ("mouth_overbite", to_nearest(mouth.overbite, 1e2)),
         ("teeth_cross", to_nearest(mouth.cross, 1e2)),
+        ("teeth_sockets", to_nearest(mouth.sockets, 1e2)),
         ("mouth_tongue", to_nearest(mouth.tongue, 1e2)),
         ("mouth_ridges", to_nearest(mouth.ridges, 1e2)),
         ("mouth_gullet", to_nearest(mouth.gullet, 1e2)),
