@@ -1399,6 +1399,7 @@ impl Clay {
         }
         let spots = which.filter_map(|i| {
             let p = near(i)?;
+            let width = scar.width_for(scar.press(i));
             // The surface as it was before the stroke, or the clay would climb up on
             // itself.
             let span = if brush == Brush::Flat { 0.7 } else { 0.4 };
@@ -1415,6 +1416,7 @@ impl Clay {
         let body = self.mold.body().filter(|_| brush == Brush::Bone);
         let bones = body.map(Bones::new);
         for (i, p, spot, gape) in dabs {
+            let width = scar.width_for(scar.press(i));
             // Smoothing evens out with what is around it.
             self.look(p, spot.at, 1.3 * width);
             self.spare(&spared[i].0);
@@ -1521,18 +1523,18 @@ impl Clay {
         strength: f32,
         spared: &[(Vec<usize>, bool)],
     ) {
-        let width = scar.width();
         let near = |i: usize| points.get(i).copied().flatten();
         let along = |i: usize| {
             let p = near(i)?;
             let before = i.checked_sub(1).and_then(near).unwrap_or(p);
-            Some((p, near(i + 1).unwrap_or(p) - before))
+            let width = scar.width_for(scar.press(i));
+            Some((p, near(i + 1).unwrap_or(p) - before, width))
         };
         // The dabs before this one count too, which keeps a shaky line straight.
         let first = which.start.saturating_sub(STEADY - 1);
         let known: Vec<_> = (first..which.end).filter_map(along).collect();
-        let rims = spread(&known, |(p, along)| self.rim(*p, *along, width));
-        for ((p, _), [top, ..]) in known.iter().zip(&rims) {
+        let rims = spread(&known, |(p, along, width)| self.rim(*p, *along, *width));
+        for ((p, _, width), [top, ..]) in known.iter().zip(&rims) {
             self.look(*p, *top, 2.1 * width);
         }
         let mut rims = rims.into_iter();
@@ -1541,7 +1543,7 @@ impl Clay {
             .collect();
         for i in which {
             let strength = strength * scar.press(i);
-            let (Some([top, ..]), Some((_, along))) = (rims[i - first], along(i)) else {
+            let (Some([top, ..]), Some((_, along, width))) = (rims[i - first], along(i)) else {
                 continue;
             };
             let steady = &rims[(i + 1 - first).saturating_sub(STEADY)..=i - first];
