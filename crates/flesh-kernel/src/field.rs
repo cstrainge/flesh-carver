@@ -14,6 +14,7 @@ use crate::{
     eye,
     memo::{Digest, Key},
     one_skin,
+    snug::{Skeleton, Tight},
     tug::{self, Pulled},
 };
 
@@ -274,6 +275,9 @@ pub struct Field {
     /// The flesh of the bones while it bends as one piece.
     one_skin: Option<Arc<OneSkin>>,
     creases: Vec<Crease>,
+    tight: f32,
+    /// The hard things inside of it at rest, if its skin is tight.
+    skeleton: Option<Arc<Skeleton>>,
     heads: Vec<PosedHead>,
     eyes: Vec<PosedEye>,
     /// What pulls at the skin.
@@ -326,6 +330,8 @@ impl Field {
             webs: Vec::new(),
             one_skin: None,
             creases: Vec::new(),
+            tight: 0.0,
+            skeleton: None,
             heads: Vec::new(),
             eyes: Vec::new(),
             tugs: Vec::new(),
@@ -357,6 +363,24 @@ impl Field {
 
     pub(crate) fn set_creases(&mut self, creases: Vec<Crease>) {
         self.creases = creases;
+    }
+
+    pub(crate) fn set_tight(&mut self, tight: f32) {
+        self.tight = tight;
+    }
+
+    pub(crate) fn set_skeleton(&mut self, skeleton: Option<Arc<Skeleton>>) {
+        self.skeleton = skeleton;
+    }
+
+    /// The bones inside of it at rest, if anyone needed them.
+    pub(crate) fn skeleton(&self) -> Option<&Skeleton> {
+        self.skeleton.as_deref()
+    }
+
+    /// How tight the skin is over what is inside, unless it stays as it was shaped.
+    pub(crate) fn tight(&self) -> Option<Tight> {
+        Tight::new(self.tight, self)
     }
 
     /// Where the skin creases as joints bend it. They only show with [clay](Clay) that

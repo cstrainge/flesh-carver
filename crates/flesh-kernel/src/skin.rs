@@ -11,9 +11,13 @@
 //! The body itself does not change. The skin is measured where it came from, see
 //! [`Drift`].
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use glam::{Mat3, Vec3};
+use rayon::prelude::*;
 
 use crate::{
     Armature, ArmatureError, Coords, Field, Joint,
@@ -503,13 +507,12 @@ fn shares_bone(a: &Point, b: &Point) -> bool {
 }
 
 /// Points all over the resting skin, about `gap` from each other.
-fn spread(body: &Field, gap: f32) -> Vec<Vec3> {
+pub(crate) fn spread(body: &Field, gap: f32) -> Vec<Vec3> {
     let (center, radius) = body.bounding_sphere();
     let side = 0.8 * gap;
     let count = (radius / side).ceil() as i32;
-    let mut spots: Vec<Vec3> = Vec::new();
-    let mut taken: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
-    let cell = |p: Vec3| (p / gap).floor().to_array().map(|v| v as i32);
+    let mut seen = HashSet::new();
+    let mut nodes = Vec::new();
     for part in body.parts() {
         // Only around the flesh there is. Most of the box is empty.
         let (middle, reach) = part.rest.bounding_sphere();
@@ -520,38 +523,48 @@ fn spread(body: &Field, gap: f32) -> Vec<Vec3> {
             for y in range(1) {
                 for x in range(0) {
                     let from = center + Vec3::new(x as f32, y as f32, z as f32) * side;
-                    if part.rest.distance(from).value.abs() > side {
-                        continue;
+                    // Where limbs overlap, once is enough.
+                    if part.rest.distance(from).value.abs() <= side && seen.insert([x, y, z]) {
+                        nodes.push(from);
                     }
-                    let p = body.settle_at_rest(from);
-                    if p.distance(from) > 2.0 * side || body.body_at_rest(p).abs() > 0.05 * gap {
-                        continue;
-                    }
-                    let [i, j, k] = cell(p);
-                    let near = (-1..=1).flat_map(|a| {
-                        (-1..=1).flat_map(move |b| (-1..=1).map(move |c| [i + a, j + b, k + c]))
-                    });
-                    let mut near = near.filter_map(|at| taken.get(&at)).flatten();
-                    if near.any(|other| spots[*other].distance(p) < 0.8 * gap) {
-                        continue;
-                    }
-                    taken.entry([i, j, k]).or_default().push(spots.len());
-                    spots.push(p);
                 }
             }
         }
+    }
+    let settled: Vec<_> = nodes
+        .par_iter()
+        .map(|from| {
+            let p = body.settle_at_rest(*from);
+            let is_there =
+                p.distance(*from) <= 2.0 * side && body.body_at_rest(p).abs() <= 0.05 * gap;
+            is_there.then_some(p)
+        })
+        .collect();
+    let mut spots: Vec<Vec3> = Vec::new();
+    let mut taken: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
+    let cell = |p: Vec3| (p / gap).floor().to_array().map(|v| v as i32);
+    for p in settled.into_iter().flatten() {
+        let [i, j, k] = cell(p);
+        let near = (-1..=1)
+            .flat_map(|a| (-1..=1).flat_map(move |b| (-1..=1).map(move |c| [i + a, j + b, k + c])));
+        let mut near = near.filter_map(|at| taken.get(&at)).flatten();
+        if near.any(|other| spots[*other].distance(p) < 0.8 * gap) {
+            continue;
+        }
+        taken.entry([i, j, k]).or_default().push(spots.len());
+        spots.push(p);
     }
     spots
 }
 
 /// Points sorted into cells, to find those around a place.
-struct Buckets {
+pub(crate) struct Buckets {
     side: f32,
     cells: HashMap<[i32; 3], Vec<usize>>,
 }
 
 impl Buckets {
-    fn new(spots: &[Vec3], side: f32) -> Self {
+    pub fn new(spots: &[Vec3], side: f32) -> Self {
         let mut cells: HashMap<_, Vec<usize>> = HashMap::new();
         for (i, p) in spots.iter().enumerate() {
             cells.entry(Self::cell(*p, side)).or_default().push(i);
@@ -563,7 +576,7 @@ impl Buckets {
         (p / side).floor().to_array().map(|v| v as i32)
     }
 
-    fn around(&self, p: Vec3, mut see: impl FnMut(usize)) {
+    pub fn around(&self, p: Vec3, mut see: impl FnMut(usize)) {
         let [x, y, z] = Self::cell(p, self.side);
         for a in -1..=1 {
             for b in -1..=1 {

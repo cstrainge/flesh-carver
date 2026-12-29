@@ -4,7 +4,7 @@ use crate::carving::{Carved, older_file};
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
 use flesh_kernel::{
-    Armature, Beat, Bulge, Field, Form, Plate, Quat, Root, Side, Strap, Tie, Turning, Vec3,
+    Armature, Beat, Bend, Bulge, Field, Form, Plate, Quat, Root, Side, Strap, Tie, Turning, Vec3,
     twin_name,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
@@ -1106,6 +1106,12 @@ impl Document {
         self.set_flesh("jiggle", jiggle, Armature::jiggle)
     }
 
+    /// Pulls its skin tight over what is inside, from 0 to 1. Works like
+    /// [`set_fat`](Self::set_fat).
+    pub fn set_tight(&mut self, tight: f32) -> bool {
+        self.set_flesh("tight", tight, Armature::tight)
+    }
+
     fn set_flesh(&mut self, property: &str, to: f32, read: impl Fn(&Armature) -> f32) -> bool {
         let value = Num::from((f64::from(to) * 1e3).round() / 1e3).to_string();
         let written = self.set_lines("layer", "fat", Some(vec![(property, value)]));
@@ -1826,6 +1832,7 @@ impl Document {
                 ("soft", "0"),
                 ("taut", "0"),
                 ("wide", "[1, 1]"),
+                ("bends", "[]"),
                 ("blocks", "1"),
                 ("layer", "1"),
             ] {
@@ -1850,10 +1857,7 @@ impl Document {
         let ((from, from_offset), (to, to_offset)) = (end(from)?, end(to)?);
         let bulge = |bulge: &Bulge| {
             let [at, radius] = [to_nearest(bulge.at, 1e3), to_nearest(bulge.radius, 1e5)];
-            match to_nearest(bulge.aside, 1e3).as_str() {
-                "0" | "-0" => format!("({at}, {radius})"),
-                aside => format!("({at}, {radius}, {aside})"),
-            }
+            format!("({at}, {radius})")
         };
         let bulges: Vec<_> = strap.bulges.iter().map(bulge).collect();
         let mut lines = vec![
@@ -1872,6 +1876,14 @@ impl Document {
         }
         if strap.taut > 0.0 {
             lines.push(("taut", to_nearest(strap.taut, 1e2)));
+        }
+        if !strap.bends.is_empty() {
+            let bend = |bend: &Bend| {
+                let [at, aside] = [bend.at, bend.aside].map(|number| to_nearest(number, 1e3));
+                format!("({at}, {aside})")
+            };
+            let bends: Vec<_> = strap.bends.iter().map(bend).collect();
+            lines.push(("bends", format!("[{}]", bends.join(", "))));
         }
         if strap.wide != [1.0; 2] {
             let [start, end] = strap.wide.map(|wide| to_nearest(wide, 1e2));

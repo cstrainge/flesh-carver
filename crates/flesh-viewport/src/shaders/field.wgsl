@@ -1152,12 +1152,12 @@ fn clay_height(p: vec3f, skin: f32) -> vec3f {
 }
 
 // Gets ready to measure a normal at `p` from points this far from it. Until
-// `clay_measured`, distances are only good for comparing them with each other.
-fn clay_measure(p: vec3f, reach: f32) {
+// `clay_measured`, distances are only good for comparing them with each other. `skin` is what
+// `flesh_near` says at `p`.
+fn clay_measure(p: vec3f, reach: f32, skin: f32) {
     if sizes.clay == 0u {
         return;
     }
-    let skin = flesh_near(p, 1.0).skin;
     clay_spot = p;
     clay_step = reach;
     if (sizes.clay & 3u) != 0u {
@@ -2372,7 +2372,7 @@ fn hold_carry(hold: u32, q: vec3f) -> vec3f {
     let first = u32(head_data[own + 24u]);
     let count = min(u32(head_data[own + 25u]), MOST_HOLDS);
     var tightest = 1e12;
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         tightest = min(tightest, hold_loose(u32(head_data[first + i]), q));
     }
     var turn = vec4f(0.0);
@@ -2381,7 +2381,7 @@ fn hold_carry(hold: u32, q: vec3f) -> vec3f {
     var total = 0.0;
     var kin = -1.0;
     is_stiff = true;
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let bone = u32(head_data[first + i]);
         let loose = hold_loose(bone, q) - tightest;
         if loose > HOLD_WEAK {
@@ -2407,7 +2407,7 @@ fn hold_carry(hold: u32, q: vec3f) -> vec3f {
     shift /= long;
     // The first three of `shift` times the opposite of `turn`.
     let away = 2.0 * (shift.xyz * turn.w - turn.xyz * shift.w - cross(shift.xyz, turn.xyz));
-    return rotated(turn, q) + away + longer / total;
+    return rotated(turn, q) + away + longer / max(total, 1e-6);
 }
 
 fn within(v: vec3f, most: f32) -> vec3f {
@@ -2425,7 +2425,7 @@ fn is_around(hold: u32, other: u32) -> bool {
     let first = u32(head_data[at + 24u]);
     let count = min(u32(head_data[at + 25u]), MOST_HOLDS);
     var is_there = false;
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         is_there = is_there || u32(head_data[first + i]) == other;
     }
     return is_there;
@@ -2473,7 +2473,7 @@ fn skin_back(p: vec3f, places_only: bool) -> vec4f {
         near[k] = 1e12;
         before[k] = vec3f(1e6);
     }
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let away = hold_away_now(i, p) / hold_thick(i);
         if away >= near[HOLD_STARTS - 1u] {
             continue;
@@ -2531,7 +2531,7 @@ fn skin_back(p: vec3f, places_only: bool) -> vec4f {
     var first_off = 0.0;
     var first_room = 0.0;
     var flat_way = vec3f(0.0);
-    for (var round = 0; round < BACK_MOST; round++) {
+    for (var round = 0; round < BACK_MOST && spend(); round++) {
         if phase == BACK_NEXT {
             if k >= HOLD_STARTS {
                 break;
@@ -2684,7 +2684,7 @@ fn skin_back(p: vec3f, places_only: bool) -> vec4f {
             if holders < HOLDERS {
                 var holder = 0u;
                 var least = 1e12;
-                for (var i = 0u; i < count; i++) {
+                for (var i = 0u; i < count && spend(); i++) {
                     let loose = hold_loose(i, q);
                     if loose < least {
                         least = loose;
@@ -2816,7 +2816,7 @@ fn skin_near(posed: vec3f, p: vec3f, page: u32) -> vec4f {
     let count = select(1u, 2u, most > 0.5 * spacing);
 
     var nearest = vec4f(places[0], 1e6);
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let hold = holds[i];
         let thick = hold_thick(hold);
         let own = head_four(hold_at(hold) + 16u);
@@ -2893,7 +2893,7 @@ fn one_skin(posed: vec3f, p: vec3f, cell: u32) -> f32 {
     } else if FINDS_ALL {
         let at = u32(head_data[7]);
         let count = min(u32(head_data[at]), MOST_HOLDS);
-        for (var i = 0u; i < count; i++) {
+        for (var i = 0u; i < count && spend(); i++) {
             least = min(least, hold_away_now(i, p) - head_data[hold_at(i) + 15u]);
         }
         let is_far = least > head_data[at + 2u];

@@ -1155,7 +1155,7 @@ fn muscled_arm() -> Field {
     let [elbow, wrist] = ["elbow", "wrist"].map(|name| arm.find(name).unwrap());
     arm.add_muscle(elbow, wrist, 1.4);
     for y in [-0.025, 0.025] {
-        let root = Joint::new(Vec3::new(0.45, y, 0.0), 0.02, 0.02);
+        let root = Joint::new(Vec3::new(0.55, y, 0.0), 0.02, 0.02);
         let root = arm.grow(wrist, format!("root{y}"), root, Bone::default());
         let tip = Joint::new(Vec3::new(0.8, y, 0.0), 0.02, 0.0);
         arm.grow(root, format!("tip{y}"), tip, Bone::default());
