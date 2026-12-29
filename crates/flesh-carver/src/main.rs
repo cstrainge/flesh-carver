@@ -43,6 +43,7 @@ exist yet starts out as a bare torso.
   --pitch DEGREES  Camera angle above it
   --zoom FACTOR    2 is twice as close
   --bend DEGREES   Close the sample arm's elbow, or open it if negative
+  --veins PATTERN  Grows veins by the pattern of this number. Only for an image
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
   --jiggle AMOUNT  How loose its flesh is, from 0 to 1. Only for --bench
   --mask NAME      Show one of its masks. Only for an image
@@ -67,6 +68,7 @@ struct Options {
     view: View,
     bend: f32,
     fat: Option<f32>,
+    veins: Option<u32>,
     jiggle: Option<f32>,
     mask: Option<String>,
     trial_hair: u32,
@@ -98,6 +100,7 @@ impl Options {
             view: View::default(),
             bend: 0.0,
             fat: None,
+            veins: None,
             jiggle: None,
             mask: None,
             trial_hair: 0,
@@ -144,6 +147,7 @@ impl Options {
                     options.view.zoom += factor.ln();
                 }
                 "--bend" => options.bend = number(value()?)?.to_radians(),
+                "--veins" => options.veins = Some(number(value()?)? as u32),
                 "--fat" => options.fat = Some(number(value()?)?),
                 "--jiggle" => options.jiggle = Some(number(value()?)?),
                 "--mask" => options.mask = Some(value()?),
@@ -279,6 +283,12 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
     };
     if let Some(fat) = options.fat {
         creature.studio.set_fat(fat);
+    }
+    if let Some(seed) = options.veins {
+        let look = creature.studio.vein_look();
+        creature.studio.tune_veins(flesh_viewport::Veins { seed, ..look });
+        creature.studio.grow_veins();
+        creature.studio.finish_clay();
     }
     creature.studio.finish_hide();
     if let Some(name) = &options.mask {

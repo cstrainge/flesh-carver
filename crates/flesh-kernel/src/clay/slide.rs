@@ -74,7 +74,8 @@ impl Clay {
         let Some(first) = course.first() else {
             return resized;
         };
-        let spacing = Self::spacing(width);
+        let brush = scar.brush().map_or(Brush::Clay, |(brush, _)| brush);
+        let spacing = Self::spacing_of(brush, width);
         let mut points = vec![*first];
         let mut end = *first;
         for next in &course[1..] {

@@ -20,8 +20,8 @@ pub(super) const WOUND: f32 = 5.0;
 pub struct Brushes {
     pub picked: Brush,
     /// Relative to the size of the whole creature.
-    widths: [f32; 9],
-    strengths: [f32; 9],
+    widths: [f32; 10],
+    strengths: [f32; 10],
 }
 
 impl Brushes {
@@ -77,8 +77,8 @@ impl Default for Brushes {
         Self {
             picked: Brush::Clay,
             // Clay has to show at the first stroke.
-            widths: [0.07, 0.03, 0.06, 0.08, 0.07, 0.05, 0.12, 0.08, 0.05],
-            strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.7, 1.0],
+            widths: [0.07, 0.03, 0.06, 0.08, 0.07, 0.05, 0.12, 0.08, 0.05, 0.005],
+            strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.7, 1.0, 0.6],
         }
     }
 }
@@ -483,7 +483,9 @@ impl Studio {
         let Some(sculpting) = &self.sculpting else {
             return;
         };
-        let spacing = Clay::spacing(sculpting.blank.width());
+        let blank = &sculpting.blank;
+        let brush = blank.brush().map_or(Brush::Clay, |(brush, _)| brush);
+        let spacing = Clay::spacing_of(brush, blank.width());
         while end.distance(tip) >= spacing {
             end += (tip - end).normalize() * spacing;
             self.sculpt_point(end);

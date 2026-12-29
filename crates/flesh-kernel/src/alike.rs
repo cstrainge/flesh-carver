@@ -238,7 +238,8 @@ impl Echo {
                 let same = scar.with_width(scar.width() * spot.bigger);
                 same.with_points(Vec::new())
             });
-            let spacing = Clay::spacing(echo.width());
+            let brush = echo.brush().map_or(crate::Brush::Clay, |(brush, _)| brush);
+            let spacing = Clay::spacing_of(brush, echo.width());
             let mut add = |q: Vec3| echo.extend(clay.bind(q));
             let Some(mut end) = self.end else {
                 add(spot.at);

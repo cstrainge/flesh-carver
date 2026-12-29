@@ -452,7 +452,7 @@ impl Studio {
 }
 
 /// The limb that a part belongs to: `leg` for `leg.2`.
-fn limb_of(part: &str) -> &str {
+pub(super) fn limb_of(part: &str) -> &str {
     part.split_once(['.', '/']).map_or(part, |(limb, _)| limb)
 }
 

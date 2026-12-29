@@ -6,7 +6,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, MaskLabel, Unit};
-use flesh_kernel::{Floor, Pupil, Vec3};
+use flesh_kernel::{Floor, Pupil, Vec3, Veins};
 use flesh_mesh::Print;
 
 use crate::{
@@ -210,6 +210,10 @@ pub struct Desk<'a> {
     pub has_lock: bool,
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,
+    /// What veins are like, whether there are some, and the only limb that they grow on.
+    pub veins: Veins,
+    pub has_veins: bool,
+    pub veined: Option<&'a str>,
     pub masks: &'a [MaskLabel],
     pub picked_mask: Option<usize>,
     pub mask_brush: MaskBrush,
@@ -463,6 +467,13 @@ pub enum Action {
     ClearMask(usize),
     RemoveMask(usize),
     MaskBrush(MaskBrush),
+    /// Grows veins in the place of those that are there, or others.
+    GrowVeins,
+    OtherVeins,
+    Veins(Veins),
+    ClearVeins,
+    /// Lets veins grow on the whole creature again.
+    VeinsAllOver,
     DrawRibs(bool),
     StretchSkin(bool),
     Piece(String),

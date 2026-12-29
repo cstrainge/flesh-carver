@@ -308,6 +308,15 @@ impl Studio {
         }
     }
 
+    /// The scars of a stroke on each side, or all of them if it is only on one.
+    pub(super) fn halves(&self, stroke: &[Scar]) -> Vec<Range<usize>> {
+        let half = stroke.len() / 2;
+        match are_twins(stroke) {
+            true => vec![0..half, half..stroke.len()],
+            false => std::iter::once(0..stroke.len()).collect(),
+        }
+    }
+
     /// Where a new string goes, with the one for the other side.
     pub(super) fn tie_and_twin(&self, mut tie: Tie) -> (Tie, Called<'static>, Option<Tie>) {
         if !self.mirror {
