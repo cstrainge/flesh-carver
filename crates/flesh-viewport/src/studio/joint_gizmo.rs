@@ -98,7 +98,7 @@ impl Studio {
         let (way, pull) = way.map_or((Vec3::ZERO, [0.0; 2]), |((_, way), (_, line))| {
             (way, pull_along(camera, start, line))
         });
-        self.joint_grab = Some(JointGrab {
+        self.take_hold(JointGrab {
             grip,
             from: at,
             start,
@@ -114,7 +114,7 @@ impl Studio {
 
     /// Moves or sizes the joint. Returns false if no gizmo of a joint is in hand.
     pub fn joint_grip_drag(&mut self, at: [f32; 2], follow: Follow) -> bool {
-        let Some(held) = &mut self.joint_grab else {
+        let Some(held) = self.in_hand.get_mut::<JointGrab>() else {
             return false;
         };
         held.has_moved |= length(minus(at, held.from)) > SHAKE;
@@ -136,7 +136,7 @@ impl Studio {
 
     /// Lets go. Returns false if no gizmo of a joint was in hand.
     pub fn joint_grip_release(&mut self) -> bool {
-        let was_held = self.joint_grab.take().is_some();
+        let was_held = self.in_hand.take::<JointGrab>().is_some();
         if was_held {
             self.drop_joint();
         }
@@ -144,7 +144,7 @@ impl Studio {
     }
 
     pub fn joint_grip_in_hand(&self) -> Option<Grip> {
-        self.joint_grab.as_ref().map(|grab| grab.grip)
+        self.in_hand.get::<JointGrab>().map(|grab| grab.grip)
     }
 }
 

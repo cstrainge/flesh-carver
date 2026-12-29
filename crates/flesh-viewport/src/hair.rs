@@ -143,7 +143,7 @@ impl Lock {
 }
 
 /// How thick a lock is at a place from 0 at its root to 1 at its tip, relative to the most.
-fn thickness(t: f32) -> f32 {
+pub(crate) fn thickness(t: f32) -> f32 {
     (0.55 + 1.6 * t).min(1.0) * (1.0 - 0.9 * t.powi(3))
 }
 
@@ -362,6 +362,7 @@ impl HairLayer {
 
     /// Draws a body and then the hair on it. `body` draws into a pass with its color and how
     /// far away it is.
+    #[expect(clippy::too_many_arguments)]
     pub fn draw_body(
         &self,
         gpu: &Gpu,

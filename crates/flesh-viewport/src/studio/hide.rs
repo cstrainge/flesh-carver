@@ -8,10 +8,11 @@ use std::{
     thread,
 };
 
-use flesh_kernel::{Field, Grain, Hide, Pelt, Vec3};
+use flesh_creature::MaskLabel;
+use flesh_kernel::{Field, Grain, Hide, Mask, Pelt, Scar, Vec3};
 
 use super::{Body, Change, Studio};
-use crate::Dial;
+use crate::{Dial, OrbitCamera};
 
 /// The pelt that the creature wears, and the next one. Laying one can take seconds, so
 /// that goes on beside everything else, and until it is done the old one stays on.
@@ -26,14 +27,48 @@ struct Worn {
     pelt: Option<Arc<Pelt>>,
     hides: Vec<Hide>,
     rest: Field,
+    /// The masks that parts of it are only worn under.
+    masks: Vec<Mask>,
+    /// What these leave of it.
+    painted: Option<Arc<Pelt>>,
 }
 
 impl Worn {
     fn new(rest: Field, hides: Vec<Hide>) -> Self {
-        Self {
-            pelt: Pelt::lay(&rest, &hides).map(Arc::new),
+        let pelt = Pelt::lay(&rest, &hides).map(Arc::new);
+        let names = pelt.iter().flat_map(|pelt| pelt.masks());
+        let mut masks: Vec<Mask> = Vec::new();
+        for name in names {
+            if masks.iter().all(|mask| mask.name() != name) {
+                masks.push(Mask::new(name.clone(), &rest));
+            }
+        }
+        let mut worn = Self {
+            painted: pelt.clone(),
+            pelt,
             hides,
             rest,
+            masks,
+        };
+        worn.paint();
+        worn
+    }
+
+    /// Goes by the paint in these strokes from now on.
+    fn follow(&mut self, strokes: &[Vec<Scar>]) {
+        let holds = |mask: &Mask| mask.clay(None).is_some_and(|clay| clay.holds(strokes));
+        if self.masks.iter().all(holds) {
+            return;
+        }
+        for mask in &mut self.masks {
+            mask.follow(&self.rest, strokes);
+        }
+        self.paint();
+    }
+
+    fn paint(&mut self) {
+        if let Some(pelt) = self.pelt.as_ref().filter(|_| !self.masks.is_empty()) {
+            self.painted = Some(Arc::new(pelt.painted(&self.masks)));
         }
     }
 
@@ -52,9 +87,14 @@ impl Studio {
             self.wardrobe = Wardrobe::default();
             return;
         }
+        if let Some(worn) = &mut self.wardrobe.worn
+            && self.sculpting.is_none()
+        {
+            worn.follow(&self.strokes);
+        }
         let worn = self.wardrobe.worn.as_ref();
         self.flesh
-            .set_hide(worn.and_then(|worn| worn.pelt.as_deref()));
+            .set_hide(worn.and_then(|worn| worn.painted.as_deref()));
         if self.wardrobe.next.is_some() {
             return;
         }
@@ -64,9 +104,12 @@ impl Studio {
         }
         let hides = hides.to_vec();
         let (done, next) = channel();
+        let strokes = self.strokes.clone();
         thread::spawn(move || {
+            let mut worn = Worn::new(rest, hides);
+            worn.follow(&strokes);
             // Nobody listens anymore if the creature was put away.
-            let _ = done.send(Worn::new(rest, hides));
+            let _ = done.send(worn);
         });
         self.wardrobe.next = Some(next);
     }
@@ -107,15 +150,18 @@ impl Studio {
     /// The pelt for the creature as it is now.
     pub(super) fn right_pelt(&self, rest: &Field) -> Option<Arc<Pelt>> {
         let hides = self.armature.hides();
-        match &self.wardrobe.worn {
-            Some(worn) if worn.is_for(rest, hides) => worn.pelt.clone(),
-            _ => Pelt::lay(rest, hides).map(Arc::new),
+        let worn = self.wardrobe.worn.as_ref();
+        if let Some(worn) = worn.filter(|worn| worn.is_for(rest, hides)) {
+            return worn.painted.clone();
         }
+        let mut worn = Worn::new(rest.clone(), hides.to_vec());
+        worn.follow(&self.strokes);
+        worn.painted
     }
 }
 
 /// Shapes to start from. They leave the size and the colors alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HideLook {
     Pebbles,
     Tiles,
@@ -183,7 +229,7 @@ impl HideLook {
 }
 
 /// Which part of the skin the dials and colors are for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HideZone {
     #[default]
     All,
@@ -236,7 +282,7 @@ pub(crate) struct Dressing {
 
 /// What can be dialed, how far, and where it is.
 type GrainDial = (&'static str, [f32; 2], fn(&mut Grain) -> &mut f32);
-const DIALS: [GrainDial; 13] = [
+const DIALS: [GrainDial; 14] = [
     ("Size", [0.004, 0.15], |grain| &mut grain.size),
     ("Long", [0.4, 4.0], |grain| &mut grain.long),
     ("Height", [0.0, 0.4], |grain| &mut grain.relief),
@@ -250,6 +296,7 @@ const DIALS: [GrainDial; 13] = [
     ("Dirt", [0.0, 1.0], |grain| &mut grain.dirt),
     ("Spots", [0.0, 1.0], |grain| &mut grain.marks),
     ("Speckle", [0.0, 1.0], |grain| &mut grain.speckle),
+    ("Missing", [0.0, 0.9], |grain| &mut grain.missing),
 ];
 
 impl Studio {
@@ -322,6 +369,53 @@ impl Studio {
                 *field(grain) = value;
             }
         });
+    }
+
+    /// Whether what is in hand is only worn where it is painted.
+    pub fn is_hide_painted(&self) -> bool {
+        self.hide_in_hand()
+            .is_some_and(|hide| !hide.painted.is_empty())
+    }
+
+    /// Wears what is in hand everywhere or only where it is painted, as one step to undo.
+    pub fn paint_hide(&mut self, is_painted: bool) {
+        self.hide_release();
+        if is_painted == self.is_hide_painted() {
+            return;
+        }
+        let name = is_painted.then(|| self.free_name("scales", None));
+        self.tailor(|hide| hide.painted = name.into_iter().collect());
+        self.hide_release();
+    }
+
+    /// Starts to paint what is in hand on the skin, or to wipe it off. Go on as with
+    /// [sculpting](Self::sculpt_drag). Returns false if there is nothing to paint on.
+    pub fn hide_press(&mut self, camera: &OrbitCamera, ray: Vec3, wipes: bool) -> bool {
+        let painted = self.hide_in_hand().and_then(|hide| hide.painted.first());
+        let Some(name) = painted.cloned() else {
+            return false;
+        };
+        // Pieces lie on skin only.
+        let hit = self.seen().raycast(camera.eye(), ray);
+        if hit.is_none_or(|hit| self.flesh.is_hard_at(hit)) {
+            return false;
+        }
+        let known = self.masks().iter().position(|label| label.name == name);
+        match known {
+            Some(mask) => self.pick_mask(mask),
+            None => self.add_label(MaskLabel {
+                exports: false,
+                ..MaskLabel::new(name)
+            }),
+        }
+        self.mask_press(camera, ray, wipes)
+    }
+
+    /// Whether a mask says where scales or the like are.
+    pub fn is_hide_mask(&self, mask: usize) -> bool {
+        let label = self.masks().get(mask);
+        let mut hides = self.armature.hides().iter();
+        label.is_some_and(|label| hides.any(|hide| hide.painted.contains(&label.name)))
     }
 
     /// The color of the skin in hand and that of its spots.
@@ -519,6 +613,83 @@ mod tests {
             studio.undo();
         }
         assert_eq!(text(&studio), naked);
+        assert!(studio.flesh().hide().is_none());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn scales_are_only_where_they_are_painted() {
+        let folder = std::env::temp_dir().join(format!("flesh-patches-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("beast.flesh");
+        let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
+        studio.set_mirror(true);
+        let naked = studio.document.as_ref().unwrap().text();
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+
+        studio.wear_look(HideLook::Shingles);
+        studio.set_hide_dial(0, 0.01);
+        studio.hide_release();
+        studio.finish_hide();
+        let count = |studio: &Studio| studio.flesh().hide().map_or(0, |hide| hide.tiles().len());
+        let all = count(&studio);
+        studio.paint_hide(true);
+        studio.finish_hide();
+        assert!(studio.is_hide_painted());
+        assert_eq!(count(&studio), 0);
+
+        let brush = studio.mask_brush();
+        studio.set_mask_brush(crate::MaskBrush {
+            width: 0.15,
+            ..brush
+        });
+        let at = |x: f32| camera.locate(Vec3::X * x);
+        let ray = |x: f32| camera.ray(at(x)[0], at(x)[1]);
+        let stroke = |studio: &mut Studio, wipes: bool| {
+            assert!(studio.hide_press(&camera, ray(0.04), wipes));
+            for i in 1..=10 {
+                studio.sculpt_drag(camera.eye(), ray(0.04 + 0.002 * i as f32));
+            }
+            studio.sculpt_release();
+            studio.show_masks(false);
+        };
+        stroke(&mut studio, false);
+        let patch = count(&studio);
+        assert!(patch > 5 && 2 * patch < all, "{patch} of {all}");
+        let tiles = studio.flesh().hide().unwrap().tiles();
+        let left = tiles.iter().filter(|tile| tile.at.x < 0.0).count();
+        assert!(3 * left > patch, "{left} of {patch} are in the mirror");
+        let label = studio.masks()[0].clone();
+        assert_eq!((&*label.name, label.exports), ("scales", false));
+        assert!(!studio.rename_mask(0, "mist"));
+
+        // The file and what gets exported say the same.
+        studio.save().unwrap();
+        let mut again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        again.finish_hide();
+        assert_eq!(count(&again), patch);
+        let rest = again.resting_flesh();
+        assert_eq!(rest.hide().unwrap().tiles().len(), patch);
+
+        stroke(&mut studio, true);
+        assert!(count(&studio) < patch);
+        studio.undo();
+        assert_eq!(count(&studio), patch);
+        studio.undo();
+        assert_eq!(count(&studio), 0);
+        studio.redo();
+        assert_eq!(count(&studio), patch);
+
+        // Everywhere again, and then all the way back.
+        studio.paint_hide(false);
+        studio.finish_hide();
+        assert_eq!(count(&studio), all);
+        for _ in 0..8 {
+            studio.undo();
+        }
+        studio.finish_hide();
+        assert_eq!(studio.document.as_ref().unwrap().text(), naked);
         assert!(studio.flesh().hide().is_none());
         std::fs::remove_dir_all(folder).unwrap();
     }

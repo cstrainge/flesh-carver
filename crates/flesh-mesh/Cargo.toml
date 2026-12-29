@@ -13,3 +13,4 @@ fbxcel = { version = "0.9.0", features = ["writer"] }
 flesh-kernel = { path = "../flesh-kernel" }
 glam = "0.34"
 rayon = "1"
+serde = { version = "1", features = ["derive"] }

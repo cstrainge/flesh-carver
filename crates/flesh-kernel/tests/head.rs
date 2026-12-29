@@ -254,7 +254,6 @@ fn an_end_goes_out_and_the_rest_stays() {
         }
     }
     // However far it is pulled, it can still be built.
-    let mut head = head;
     for by in [5.0, -5.0, 5.0, 0.3] {
         for end in [0, 1] {
             head = head.stretched(end, by).unwrap();

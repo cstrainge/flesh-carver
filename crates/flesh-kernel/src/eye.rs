@@ -49,7 +49,7 @@ const NEAR: f32 = 0.05;
 pub const SPOKES: usize = 48;
 
 /// What the dark in the middle of an eye looks like.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Pupil {
     #[default]
     Round,

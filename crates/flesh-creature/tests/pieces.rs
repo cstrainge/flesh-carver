@@ -183,9 +183,9 @@ fn a_piece_on_one_side_gets_a_twin() {
 fn a_limb_can_be_kept_as_a_piece_and_put_back() {
     let (mut document, _) = open("kept.flesh", LIMB);
     document.set_slider("size", 3.0);
-    let text = document.piece("stalk.1", "my limb").unwrap();
+    let text = document.piece("stalk.1", "my limb", &[]).unwrap();
     assert!(text.starts_with("creature my_limb {"), "{text}");
-    assert!(document.piece("body.1", "all").is_none());
+    assert!(document.piece("body.1", "all", &[]).is_none());
     let piece = parts(&text);
     assert!(piece.arm.distance(Vec3::Z * 1.5) < 1e-3, "{}", piece.arm);
     let (mut other, _) = open("onto.flesh", BODY);
@@ -267,7 +267,8 @@ fn a_claw_goes_on_every_finger_and_follows_when_it_changes() {
     assert!(alike(&body, "claw1_left").is_empty());
 
     for size in [0.11f32, 0.2] {
-        assert_eq!(document.give_to_alike("claw1_left.1", true), Some(3));
+        let given = document.give_to_alike("claw1_left.1", true, &[]);
+        assert_eq!(given.unwrap().count, 3);
         document.release();
         let built = document.build();
         assert!(built.notices.is_empty(), "{:?}", built.notices);
@@ -285,5 +286,6 @@ fn a_claw_goes_on_every_finger_and_follows_when_it_changes() {
     }
     // With the mirror off nothing is a pair.
     document.undo();
-    assert_eq!(document.give_to_alike("claw1_left.1", false), Some(3));
+    let given = document.give_to_alike("claw1_left.1", false, &[]);
+    assert_eq!(given.unwrap().count, 3);
 }

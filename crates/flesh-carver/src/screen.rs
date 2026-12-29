@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flesh_viewport::{Frame, Gpu, Pace, Renderer, Studio, Tool};
+use flesh_viewport::{Coming, Frame, Gpu, Pace, Renderer, Small, Studio, Tool, trip::Shutter};
 use wgpu::CurrentSurfaceTexture;
 use winit::{
     dpi::LogicalSize,
@@ -36,7 +36,10 @@ pub struct Screen {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     gpu: Gpu,
-    creature: Renderer,
+    /// None until the card is ready for it.
+    creature: Option<Renderer>,
+    /// None once that draws as well as it can.
+    coming: Option<Coming>,
     scene: Scene,
     input: egui_winit::State,
     panels: egui_wgpu::Renderer,
@@ -63,11 +66,7 @@ struct Image {
 }
 
 impl Screen {
-    pub fn open(
-        events: &ActiveEventLoop,
-        studio: &Studio,
-        context: &egui::Context,
-    ) -> Result<Self, Box<dyn Error>> {
+    pub fn open(events: &ActiveEventLoop, context: &egui::Context) -> Result<Self, Box<dyn Error>> {
         // Scaled up, as laptops and Windows do, even a big screen has few points. A window
         // taller than the screen would have its lower tools below the edge.
         let room = events
@@ -81,13 +80,13 @@ impl Screen {
         let is_tight = room[0] < 1280.0 || room[1] < 800.0;
         let size = LogicalSize::new(1280.0_f64.min(room[0]), 800.0_f64.min(room[1]));
         let attributes = WindowAttributes::default()
-            .with_title("FleshCarver")
+            .with_title("Flesh Carver")
             .with_min_inner_size(LogicalSize::new(820, 560))
             .with_inner_size(size)
             .with_maximized(is_tight);
         let attributes = icon::on(attributes);
         let window = Arc::new(events.create_window(attributes)?);
-        Self::on(window, events, studio, context)
+        Self::on(window, events, context)
     }
 
     /// Whether the graphics card has given up. Nothing shows any more then, and only another
@@ -105,7 +104,6 @@ impl Screen {
     pub fn on(
         window: Arc<Window>,
         events: &ActiveEventLoop,
-        studio: &Studio,
         context: &egui::Context,
     ) -> Result<Self, Box<dyn Error>> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
@@ -125,7 +123,8 @@ impl Screen {
         // Every image that waits for the screen is one more that the hand is ahead of it.
         config.desired_maximum_frame_latency = 1;
         surface.configure(&gpu.device, &config);
-        let creature = Renderer::new(&gpu, SCENE, studio);
+        let waker = window.clone();
+        let coming = Coming::new(&gpu, SCENE, move || waker.request_redraw());
         let mut panels = egui_wgpu::Renderer::new(&gpu.device, format, Default::default());
         let [soft, sharp] = [wgpu::FilterMode::Linear, wgpu::FilterMode::Nearest].map(|filter| {
             let view = scene_view(&gpu, &config);
@@ -147,7 +146,8 @@ impl Screen {
             surface,
             config,
             gpu,
-            creature,
+            creature: None,
+            coming: Some(coming),
             scene: Scene {
                 soft,
                 sharp,
@@ -191,15 +191,38 @@ impl Screen {
         }
     }
 
+    /// Takes over what the card has got ready since. Call it before each [`draw`](Self::draw).
+    pub fn get_ready(&mut self, studio: &Studio) -> Result<(), Box<dyn Error>> {
+        let Some(coming) = &self.coming else {
+            return Ok(());
+        };
+        if self.creature.is_none() {
+            self.creature = coming.start(&self.gpu, studio)?;
+            self.scene.shown = None;
+        }
+        if let Some(creature) = &mut self.creature
+            && coming.improve(creature)?
+        {
+            self.coming = None;
+            // What it learned from the rough ones would be too much to ask for.
+            self.scene.pace = Pace::new(&self.gpu.device, &self.gpu.queue);
+            self.scene.shown = None;
+        }
+        Ok(())
+    }
+
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, studio: &Studio) {
-        self.creature.load(&self.gpu, studio);
+        if let Some(creature) = &mut self.creature {
+            creature.load(&self.gpu, studio);
+        }
         self.scene.shown = None;
     }
 
     /// Whether hair can be drawn now that could not before, once the creature is loaded again.
     pub fn has_hair_come(&self) -> bool {
-        self.creature.has_hair_come()
+        let creature = self.creature.as_ref();
+        creature.is_some_and(Renderer::has_hair_come)
     }
 
     /// Lets the panels know what happened.
@@ -208,19 +231,30 @@ impl Screen {
     }
 
     /// Lays out the panels. Draw what comes out with [`draw`](Self::draw).
-    pub fn lay_out(&mut self, show: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
+    pub fn lay_out(&mut self, mut show: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
         let input = self.input.take_egui_input(&self.window);
-        self.input.egui_ctx().clone().run_ui(input, show)
+        let news = match (&self.coming, &self.creature) {
+            (None, _) => None,
+            (_, None) => Some("Getting ready to draw. The first time takes a few seconds."),
+            (_, Some(_)) => Some("Still rough. The details are on their way."),
+        };
+        self.input.egui_ctx().clone().run_ui(input, |ui| {
+            show(ui);
+            if let Some(news) = news {
+                tell(ui.ctx(), news);
+            }
+        })
     }
 
     /// Draws the creature with the panels over it. Returns when to draw again, if the
     /// panels are in the middle of something or the creature is not sharp yet. `is_still` is
-    /// false while something moves for sure.
+    /// false while something moves for sure. `shutter` gets a small picture of all of it.
     pub fn draw(
         &mut self,
         mut frame: Frame,
         output: egui::FullOutput,
         is_still: bool,
+        shutter: Option<Shutter>,
     ) -> Result<Option<Instant>, Box<dyn Error>> {
         self.input
             .handle_platform_output(&self.window, output.platform_output);
@@ -264,38 +298,45 @@ impl Screen {
             }
         };
 
-        if frame.tool == Tool::Hair {
-            self.creature.expect_hair(gpu);
-        }
-        if self.creature.waits_for_hair() {
-            let soon = Instant::now() + HAIR_CHECK;
-            again = Some(again.map_or(soon, |again| again.min(soon)));
+        if let Some(creature) = &mut self.creature {
+            if frame.tool == Tool::Hair {
+                creature.expect_hair(gpu);
+            }
+            if creature.waits_for_hair() {
+                let soon = Instant::now() + HAIR_CHECK;
+                again = Some(again.map_or(soon, |again| again.min(soon)));
+            }
         }
         frame.size = self.size();
         let scene = &mut self.scene;
         let now = Instant::now();
         let mut sharpen_at = scene.changed_at.map_or(now, |at| at + REST);
-        if scene.shown != Some(frame) {
+        if let Some(creature) = &self.creature
+            && scene.shown != Some(frame)
+        {
             let is_moving = !is_still || now < sharpen_at;
             let share = scene.pace.share();
             let part = Frame {
                 size: frame.size.map(|side| soft_side(side, share)),
                 ..frame
             };
-            self.creature
-                .draw_at(gpu, &scene.soft.view, &part, &mut scene.pace, share);
+            creature.draw_at(gpu, &scene.soft.view, &part, &mut scene.pace, share);
             scene.shown = Some(frame);
             scene.share = share;
             scene.rows = 0;
             scene.is_sharp = false;
             scene.changed_at = Some(now);
             sharpen_at = if is_moving { now + REST } else { now };
-        } else if scene.share < 1.0 && !scene.is_sharp && now >= sharpen_at {
+        } else if let Some(creature) = &self.creature
+            && scene.share < 1.0
+            && !scene.is_sharp
+            && now >= sharpen_at
+        {
             let until = Some(now + SPELL);
             let (view, rows) = (&scene.sharp.view, &mut scene.rows);
-            scene.is_sharp = self.creature.draw_until(gpu, view, &frame, rows, until);
+            scene.is_sharp = creature.draw_until(gpu, view, &frame, rows, until);
         }
-        if scene.share < 1.0 && !scene.is_sharp {
+        if self.creature.is_some() && scene.share < 1.0 && !scene.is_sharp {
             again = Some(again.map_or(sharpen_at, |at| at.min(sharpen_at)));
         }
 
@@ -332,8 +373,9 @@ impl Screen {
             size_in_pixels: frame.size,
             pixels_per_point: scale,
         };
+        let view_format = self.config.format.remove_srgb_suffix();
         let view = image.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.config.format.remove_srgb_suffix()),
+            format: Some(view_format),
             ..Default::default()
         });
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -357,8 +399,30 @@ impl Screen {
             self.panels
                 .render(&mut pass.forget_lifetime(), &pieces, &area);
         }
+        let small = shutter.map(|shutter| {
+            let scale = (Shutter::WIDTH as f32 / frame.size[0] as f32).min(1.0);
+            let small = Small::new(
+                gpu,
+                frame.size.map(|side| soft_side(side, scale)),
+                view_format,
+            );
+            // The panels are laid out in points, so fewer pixels for each make them smaller.
+            let area = egui_wgpu::ScreenDescriptor {
+                size_in_pixels: small.size,
+                pixels_per_point: area.pixels_per_point * small.size[0] as f32
+                    / frame.size[0] as f32,
+            };
+            let pass = small.pass(&mut encoder);
+            self.panels
+                .render(&mut pass.forget_lifetime(), &pieces, &area);
+            small.copy(&mut encoder);
+            (small, shutter)
+        });
         gpu.queue
             .submit(extra.into_iter().chain([encoder.finish()]));
+        if let Some((small, shutter)) = small {
+            small.develop(gpu, shutter);
+        }
         for id in &output.textures_delta.free {
             self.panels.free_texture(id);
         }
@@ -366,6 +430,21 @@ impl Screen {
         gpu.queue.present(image);
         Ok(again)
     }
+}
+
+/// Says over the creature what is going on.
+fn tell(context: &egui::Context, news: &str) {
+    egui::Area::new(egui::Id::unique("news"))
+        .anchor(egui::Align2::CENTER_TOP, [0.0, 72.0])
+        .interactable(false)
+        .show(context, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(news);
+                });
+            });
+        });
 }
 
 /// How many pixels to draw for a side of the image that is this long.

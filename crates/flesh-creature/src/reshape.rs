@@ -16,8 +16,19 @@ use std::collections::BTreeMap;
 type Triple = [f64; 3];
 
 /// Properties of a limb that are spread evenly along it if they are a list.
-const SPREAD: [&str; 10] = [
-    "radius", "aspect", "pinch", "flatten", "tone", "crease", "wring", "loose", "fat", "solid",
+const SPREAD: [&str; 12] = [
+    "radius",
+    "aspect",
+    "pinch",
+    "flatten",
+    "tone",
+    "crease",
+    "wring",
+    "loose",
+    "fat",
+    "solid",
+    "core",
+    "core_aspect",
 ];
 /// Sizes. A slider multiplies them, so that it does as much to a part that has been made
 /// bigger since.
@@ -37,11 +48,12 @@ const SIZES: [&str; 11] = [
 /// Directions. What is left of one must not be nothing.
 const WAYS: [&str; 3] = ["front", "up", "toward"];
 /// Lists of points and pairs.
-const LISTS_OF_TUPLES: [&str; 7] = [
+const LISTS_OF_TUPLES: [&str; 8] = [
     "points",
     "outline",
     "rim",
     "shape",
+    "bends",
     "from_offsets",
     "to_offsets",
     "edge",
@@ -85,7 +97,7 @@ impl<'a> Creature<'a> {
         let mut changes = Changes::new();
         let positions = self.reshaper_values(notices);
         for (slider, (at, _)) in self.reshapers.iter().zip(positions) {
-            if at == 0.0 {
+            if at == 0.0 || (slider.is_layer && slider.state.is_hidden) {
                 continue;
             }
             for &(source, line) in &slider.lines {
@@ -381,7 +393,7 @@ fn length_of(value: &Value) -> usize {
 }
 
 /// So many numbers, evenly along the limb.
-fn spread(value: &Value, count: usize) -> Option<Value> {
+pub(crate) fn spread(value: &Value, count: usize) -> Option<Value> {
     let numbers = match value {
         Value::Number(n) => vec![*n],
         Value::List(items) => items.iter().map(Value::number).collect::<Option<_>>()?,
@@ -427,6 +439,8 @@ fn usual(kind: &str, property: &str) -> Option<(Option<&'static str>, Value)> {
         ("spline" | "bone", "tone") => number("tone", 0.5),
         ("spline" | "bone", "crease") => number("crease", 0.0),
         ("spline" | "bone", "wring") => number("wring", 1.0),
+        ("spline" | "bone", "core") => number("core", f64::from(flesh_kernel::Armature::CORE)),
+        ("spline" | "bone", "core_aspect") => number("core_aspect", 1.0),
         ("spline" | "bone", "loose") => number("loose", 0.0),
         ("spline" | "bone", "fat") => number("fat", 0.0),
         ("spline" | "bone", "solid") => number("solid", 0.0),
@@ -729,6 +743,19 @@ pub(crate) fn difference(
     before: &Worked<'_, '_>,
     after: &Worked<'_, '_>,
 ) -> Result<Difference, Mismatch> {
+    let all = difference_at(before, after, 1.0)?;
+    if all.lines.is_empty() {
+        return Err(Mismatch::Same);
+    }
+    Ok(all)
+}
+
+/// The same for a slider that is not at 1 but `at` somewhere else. It can be nothing at all.
+pub(crate) fn difference_at(
+    before: &Worked<'_, '_>,
+    after: &Worked<'_, '_>,
+    at: f64,
+) -> Result<Difference, Mismatch> {
     let find = |parts: &Worked<'_, '_>, name: &str| parts.iter().any(|(p, _)| p.name == name);
     if let Some((part, _)) = before.iter().find(|(part, _)| !find(after, part.name)) {
         return Err(Mismatch::Gone(part.name.to_owned()));
@@ -752,7 +779,7 @@ pub(crate) fn difference(
                 (Some(a), Some(b)) => {
                     let bends = bends_between(a, b, is_rooted);
                     let bends = bends.ok_or_else(|| Mismatch::Joints(name.to_owned()))?;
-                    lines.extend(bends.lines(name));
+                    lines.extend(bends.whole(at).lines(name));
                 }
                 _ => return Err(Mismatch::Joints(name.to_owned())),
             }
@@ -767,7 +794,7 @@ pub(crate) fn difference(
                 property,
                 old.get(property),
                 new.get(property),
-                count,
+                (count, at),
             ) {
                 Some(None) => {}
                 Some(Some(line)) => lines.push(format!("{name}.{property} {line}")),
@@ -775,20 +802,17 @@ pub(crate) fn difference(
             }
         }
     }
-    if lines.is_empty() {
-        return Err(Mismatch::Same);
-    }
     Ok(Difference { lines, left_out })
 }
 
 /// How to get from one value to another, such as `*= 1.2`. `Some(None)` if they are the
-/// same, and `None` if there is no way.
+/// same, and `None` if there is no way. That is what is done to a slider that is `at` this.
 fn compare(
     kind: &str,
     property: &str,
     old: Option<&Value>,
     new: Option<&Value>,
-    count: usize,
+    (count, at): (usize, f64),
 ) -> Option<Option<String>> {
     if old == new {
         return Some(None);
@@ -802,7 +826,7 @@ fn compare(
             return None;
         }
         let by = b - a;
-        return Some((by.abs() > HAIR).then(|| format!("+= {}", Num::from(by))));
+        return Some((by.abs() > HAIR).then(|| format!("+= {}", Num::from(by / at))));
     }
     let is_list = matches!((old, new), (Value::List(_), _) | (_, Value::List(_)));
     // Some limbs have more numbers than joints, for a finer shape.
@@ -822,14 +846,17 @@ fn compare(
     let by = join(&old, &new, None, &|a, b| {
         is_same.set(is_same.get() && (a - b).abs() < HAIR);
         is_above.set(is_above.get() && a > 1e-6 && b > 1e-6);
-        b - a
+        (b - a) / at
     })?;
     if is_same.get() {
         return Some(None);
     }
     let is_scaled = SIZES.contains(&property) && is_above.get();
     let (op, by) = match is_scaled {
-        true => ("*=", join(&old, &new, None, &|a, b| b / a)?),
+        true => (
+            "*=",
+            join(&old, &new, None, &|a, b| (b / a).powf(1.0 / at))?,
+        ),
         false => ("+=", by),
     };
     Some(Some(format!("{op} {}", written(property, &by, &short))))
@@ -872,6 +899,18 @@ fn bends_between(old: &Value, new: &Value, is_rooted: bool) -> Option<Bends> {
 }
 
 impl Bends {
+    /// All of it, if this is what it does `at` some place.
+    fn whole(mut self, at: f64) -> Self {
+        self.all /= at;
+        for long in &mut self.stretch {
+            *long /= at;
+        }
+        for turn in self.turn.iter_mut().chain([&mut self.start]) {
+            *turn = times(*turn, 1.0 / at);
+        }
+        self
+    }
+
     fn lines(&self, limb: &str) -> Vec<String> {
         let mut lines = Vec::new();
         if self.stretch.iter().any(|long| long.abs() > 1e-5) {

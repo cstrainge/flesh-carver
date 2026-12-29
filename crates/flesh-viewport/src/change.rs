@@ -224,8 +224,10 @@ impl Shape {
         }
         let first_tug = first_eye + eyes * EYE_NUMBERS;
         for (a, b) in a[first_tug..shapes]
-            .chunks_exact(TUG_NUMBERS)
-            .zip(b[first_tug..shapes].chunks_exact(TUG_NUMBERS))
+            .as_chunks::<TUG_NUMBERS>()
+            .0
+            .iter()
+            .zip(b[first_tug..shapes].as_chunks::<TUG_NUMBERS>().0)
         {
             if a != b {
                 for tug in [a, b] {

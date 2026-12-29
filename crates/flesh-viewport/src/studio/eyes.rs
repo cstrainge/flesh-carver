@@ -166,13 +166,15 @@ impl Studio {
             self.eye_in_hand = Some(name.clone());
             let corner = self.corner_under(camera.eye(), ray, &name);
             let out = corner.and_then(|_| self.pulls_out(camera.eye(), ray, &name));
-            let grab = self.hold_eye(&name);
-            self.eye_grab = grab.map(|grab| EyeGrab {
+            let Some(grab) = self.hold_eye(&name) else {
+                return false;
+            };
+            self.take_hold(EyeGrab {
                 corner,
                 out,
                 ..grab
             });
-            return self.eye_grab.is_some();
+            return true;
         }
         let hit = self.seen().raycast(camera.eye(), ray);
         let hit = hit.filter(|hit| !self.flesh.is_hard_at(*hit));
@@ -188,7 +190,7 @@ impl Studio {
             out: None,
         };
         self.show_eye(&grab);
-        self.eye_grab = Some(grab);
+        self.take_hold(grab);
         true
     }
 
@@ -328,20 +330,20 @@ impl Studio {
 
     /// Moves the eye in hand over the skin, to where a ray meets it.
     pub fn eye_drag(&mut self, origin: Vec3, ray: Vec3) {
-        let Some(mut grab) = self.eye_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<EyeGrab>() else {
             return;
         };
         if let (Some(corner), true) = (grab.corner, grab.out.is_some()) {
             self.pull_out(&mut grab, corner, origin, ray);
             self.show_eye(&grab);
-            self.eye_grab = Some(grab);
+            self.take_hold(grab);
             return;
         }
         if let Some(corner) = grab.corner {
             if self.pull_corner(&mut grab, corner, origin, ray) {
                 self.show_eye(&grab);
             }
-            self.eye_grab = Some(grab);
+            self.take_hold(grab);
             return;
         }
         let hit = grab.bare.raycast(origin, ray);
@@ -355,7 +357,7 @@ impl Studio {
             };
             self.show_eye(&grab);
         }
-        self.eye_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Makes the eye in hand bigger or smaller.
@@ -366,7 +368,7 @@ impl Studio {
     /// Lets go of an eye, as one step to undo.
     pub fn eye_release(&mut self) {
         self.face_release();
-        let Some(grab) = self.eye_grab.take() else {
+        let Some(grab) = self.in_hand.take::<EyeGrab>() else {
             return;
         };
         if self.armature.eyes() == grab.before.armature.eyes() {
@@ -552,16 +554,18 @@ impl Studio {
     }
 
     fn tune_eye(&mut self, change: impl FnOnce(&mut Eye)) {
-        if self.eye_grab.is_none() {
+        if !self.in_hand.has::<EyeGrab>() {
             let name = self.eye_in_hand.clone();
-            self.eye_grab = name.and_then(|name| self.hold_eye(&name));
+            if let Some(grab) = name.and_then(|name| self.hold_eye(&name)) {
+                self.take_hold(grab);
+            }
         }
-        let Some(mut grab) = self.eye_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<EyeGrab>() else {
             return;
         };
         change(&mut grab.eye);
         self.show_eye(&grab);
-        self.eye_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Takes an eye out of the creature. Returns false if there is none by that name, or if

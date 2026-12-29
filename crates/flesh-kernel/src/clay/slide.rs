@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use super::{Brush, Clay, Quat, SPACING, Scar, Vec3};
+use super::{Brush, Clay, Mold, Quat, SPACING, Scar, Vec3};
 use crate::alike::thickness;
 
 /// A limb that is thicker or thinner by less than this part is still as thick.
@@ -74,26 +74,50 @@ impl Clay {
         let Some(first) = course.first() else {
             return resized;
         };
-        let spacing = Self::spacing(width);
-        let mut points = vec![*first];
-        let mut end = *first;
-        for next in &course[1..] {
-            while end.distance(*next) >= spacing {
+        // How hard the pen pressed, unless the points are no longer the same ones.
+        let press = |i: usize| match course.len() == scar.points().len() {
+            true => scar.press(i),
+            false => 1.0,
+        };
+        let (mut end, mut now) = (*first, press(0));
+        let mut points = vec![end];
+        let mut dense = resized.with_points(Vec::new());
+        dense.extend_pressed(self.bind(end), now);
+        for (i, next) in course.iter().enumerate().skip(1) {
+            loop {
+                let spacing = Self::spacing(resized.width_for(now));
+                let far = end.distance(*next);
+                if far < spacing {
+                    break;
+                }
+                now += (press(i) - now) * (spacing / far);
                 end += (*next - end).normalize() * spacing;
                 points.push(end);
+                dense.extend_pressed(self.bind(end), now);
             }
         }
         // What is shorter than the brush is wide stays as strong as it was.
         let least = course.len().min((2.0 / SPACING).ceil() as usize);
-        if points.len() < least {
-            points = evenly(&course, least);
+        if points.len() >= least {
+            return dense;
         }
+        points = evenly(&course, least);
         resized.with_points(points.into_iter().map(|q| self.bind(q)).collect())
     }
 
-    /// How thick the bones are that hold a stroke, on the whole. `None` on a plate.
+    /// How thick the bones are that hold a stroke, on the whole, or the solid limb that it is on.
+    /// `None` on a plate that was drawn.
     fn girth(&self, scar: &Scar) -> Option<f32> {
-        let body = self.mold.body()?;
+        let body = match &*self.mold {
+            Mold::Body(body) => body,
+            Mold::Plate(plate) => {
+                let on_it = scar.points().iter().flatten();
+                let on_it: Vec<_> = on_it.filter(|a| a.bone == plate.name).collect();
+                let thick = on_it.iter().map(|a| plate.thickness_at(a.coords.t));
+                let count = on_it.len() as f32;
+                return (plate.is_limb && count > 0.0).then(|| thick.sum::<f32>() / count);
+            }
+        };
         let anchors = scar.points().iter().flatten();
         let held = anchors.filter_map(|anchor| {
             let part = body.part(&anchor.bone)?;
@@ -117,6 +141,7 @@ impl Clay {
             return Cow::Borrowed(scar);
         };
         let bigger = now / then;
+        let on_plate = self.plate().is_some();
         if (bigger - 1.0).abs() < SAME {
             return Cow::Borrowed(scar);
         }
@@ -125,6 +150,10 @@ impl Clay {
         let ([start, end], Some((Brush::Move, _))) = (scar.points(), scar.brush()) else {
             return Cow::Owned(self.resized(&scar, width));
         };
+        if on_plate {
+            // What holds on to a solid limb goes by how thick that is already.
+            return Cow::Owned(scar.with_width(width));
+        }
         // Everything around the bones is bigger, and so is the way that a lump was pulled.
         let grown = [start, end].map(|anchors| {
             let mut anchors = anchors.clone();

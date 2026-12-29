@@ -12,6 +12,7 @@ use crate::{
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL, melt, seam},
     memo::{Digest, Key},
+    snug::{Skeleton, Tight},
     tug::{self, Pulled},
 };
 
@@ -270,6 +271,9 @@ pub struct Field {
     /// The thin skin between bones.
     webs: Vec<WebPanel>,
     creases: Vec<Crease>,
+    tight: f32,
+    /// The hard things inside of it at rest, if its skin is tight.
+    skeleton: Option<Arc<Skeleton>>,
     heads: Vec<PosedHead>,
     eyes: Vec<PosedEye>,
     /// What pulls at the skin.
@@ -321,6 +325,8 @@ impl Field {
             parts,
             webs: Vec::new(),
             creases: Vec::new(),
+            tight: 0.0,
+            skeleton: None,
             heads: Vec::new(),
             eyes: Vec::new(),
             tugs: Vec::new(),
@@ -352,6 +358,24 @@ impl Field {
 
     pub(crate) fn set_creases(&mut self, creases: Vec<Crease>) {
         self.creases = creases;
+    }
+
+    pub(crate) fn set_tight(&mut self, tight: f32) {
+        self.tight = tight;
+    }
+
+    pub(crate) fn set_skeleton(&mut self, skeleton: Option<Arc<Skeleton>>) {
+        self.skeleton = skeleton;
+    }
+
+    /// The bones inside of it at rest, if anyone needed them.
+    pub(crate) fn skeleton(&self) -> Option<&Skeleton> {
+        self.skeleton.as_deref()
+    }
+
+    /// How tight the skin is over what is inside, unless it stays as it was shaped.
+    pub(crate) fn tight(&self) -> Option<Tight> {
+        Tight::new(self.tight, self)
     }
 
     /// Where the skin creases as joints bend it. They only show with [clay](Clay) that
@@ -1217,17 +1241,20 @@ impl Field {
             let (center, radius) = self.rest_spheres[i];
             p.distance(center) - radius
         };
-        let mut parts: Vec<(usize, f32)> = (0..self.parts.len()).map(|i| (i, away(i))).collect();
-        let known = |(i, _): &&(usize, f32)| is_in(&self.parts[*i]);
-        let first = parts.iter().filter(known);
-        let first = first.min_by(|a, b| a.1.total_cmp(&b.1));
-        let skin = first.map_or(0.0, |(i, _)| self.parts[*i].rest.distance(p).value);
+        let mut first = (None, f32::INFINITY);
+        for (i, part) in self.parts.iter().enumerate() {
+            let away = away(i);
+            if away < first.1 && is_in(part) {
+                first = (Some(i), away);
+            }
+        }
+        let skin = first
+            .0
+            .map_or(0.0, |i| self.parts[i].rest.distance(p).value);
         // The nearest one itself must not get lost to rounding.
         let far = skin + pull + 1e-4;
-        parts.retain(|(i, away)| *away <= far && is_in(&self.parts[*i]));
-        let parts = parts
-            .iter()
-            .map(|(i, _)| (&self.parts[*i], self.strands[*i]));
+        let parts = (0..self.parts.len()).filter(|i| away(*i) <= far && is_in(&self.parts[*i]));
+        let parts = parts.map(|i| (&self.parts[i], self.strands[i]));
         // The first piece of a muscle can be out of reach when the next is not.
         let mut strand = 0;
         let mut total = Distance {

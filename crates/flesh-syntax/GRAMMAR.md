@@ -220,6 +220,10 @@ sliders {
 - Sculpting, scars and paint can go with a slider too. Those are in the `carving` block, where the
   line of such a stroke ends in `slider` and the slider's name.
 - `label`, `group` and `range` can be left out. The range is `[-1, 1]` then.
+- `layer = true` makes it an edit layer: the artist picks it, and whatever they do goes into it.
+  Its `value` is how strong it is, and it comes with `range = [0, 1]`. `hidden = true` makes it
+  do nothing, in exports too. `locked = true` keeps it from changing. The first one in the file
+  is the lowest.
 - A slider cannot add or remove parts or joints, or change colors and other things without a
   number.
 - A name in `sliders` never gets in the way of one in a formula. For a number that formulas
@@ -308,6 +312,22 @@ The specification's example leaves these open:
     this one, like a forearm when the hand turns over. At 0 all of the twist is right at the
     point. One number goes for all, and a list is spread along the limb like `radius`.
 
+### The bones inside
+
+Every limb has a hard bone in it, whether or not the file says so. It only shows when the
+artist looks at the bones.
+
+1. `core` is how thick it is, as a share of the flesh, from 0.02 to 1. Without it that is 0.4.
+   One number goes for all, and a list is spread along the limb like `radius`.
+2. `core_aspect` is how wide it is for its depth, like `aspect`. A shoulder blade is wide and
+   flat.
+3. `segments` divides it, like a backbone into vertebrae: `segments = 12` are equally long, and
+   `segments = [1, 1.4, 0.8]` says how long each is next to the others. Together they are
+   always as long as the limb, so when one grows the others shrink. They bend with the limb and
+   are not joints. Up to 200.
+
+A limb that is `solid` is hard all the way through and ignores these.
+
 ### What is exported
 
 1. `secondary = true` keeps the bones of a limb out of the exported skeleton. In the
@@ -383,8 +403,10 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 2. `thickness` is the radius of its ends, in meters.
 3. `shape` is a list of how thick it is in between: `[(0.3, 0.05), (0.7, 0.02)]` is a
    bulge of 5 cm three tenths of the way along, and 2 cm at seven tenths. It is the
-   radius on the resting body. A third number, as in `(0.3, 0.05, 0.2)`, takes the muscle
-   aside there, by a fifth of the way between its ends. That steers it around things.
+   radius on the resting body.
+   `bends = [(0.3, 0.2)]` takes the muscle aside three tenths of the way along, by a fifth
+   of the way between its ends. That steers it around things. Older files say that with a
+   third number in `shape`, as in `(0.3, 0.05, 0.2)`.
 4. `flat` goes from 0, a round cord, to 1, a broad band.
 5. `tone` is how hard it bunches up, from 0 to 1. Without it that is 0.5.
 6. `wide = [3, 0.8]` makes the two ends three times as wide and four fifths as wide as
@@ -609,9 +631,14 @@ hide hide1 {
      far edge, so that it seems to lie over the next.
    - `color` is that of the skin, `mark` that of its spots, and `marks` how many there are.
      `speckle` turns the spots from whole pieces into fine specks that get denser.
+   - `missing` is how many pieces are left out, with bare skin in their place.
 3. `mark_size` is how large the spots are in meters. `bands` turns them into bands around
    the limb.
-4. `edges = (0.6, -0.6)` says how far up the skin has to face to be the upper side, and
+4. `painted = [scales]` lists masks of the `carving` block, and the hide is only there where
+   one of them has paint. Where the paint is thin, pieces are smaller, flatter and fewer.
+   On top of a hide without it, it takes the place of that. Where two such patches meet,
+   the one with more paint gets the place. `on` counts as well.
+5. `edges = (0.6, -0.6)` says how far up the skin has to face to be the upper side, and
    below which it is the underside, from 1 for straight up to -1.
 
 ## Expressions
@@ -668,6 +695,10 @@ A limb's own `fat` goes on top of that, as one number or a list spread along it 
 a waterbed: `layer fat { jiggle = 0.3 }`. It hangs, ripples and slides over what is under it
 while the creature moves. The file keeps the shape that it has at rest.
 
+`tight` in the same `layer` pulls the skin in, from 0, which leaves it as it was shaped, to 1:
+`layer fat { tight = 0.5 }`. Skin gets as small as it can until a bone or a muscle stops it.
+What is sculpted lies on top of that.
+
 No other kind of `layer` can be drawn yet.
 
 ## Plates and rods
@@ -700,6 +731,11 @@ without an `outline`, cannot be drawn yet.
 12. `lift` raises one edge of a plate off the skin, so that it lies over the next one like
     a shingle. It points at that edge in the bone's own directions, like the corners do,
     and its length is how steep the plate stands. The edge across from it stays down.
+13. `ride` lets it ride over the nearest joint of its bone, like a kneecap. At 0 it stays with
+    the bone before the joint, at 1 it goes with the one after it, and at 0.5 it takes half of
+    the turn. Below 0, or without it, it only turns as far as it reaches over the joint.
+14. `sink` is how much deeper it sinks when that joint bends as far as a knee does, in
+    thicknesses, from -3 to 3. Below 0 it comes out.
 
 ## Strings
 
