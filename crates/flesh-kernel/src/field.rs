@@ -299,6 +299,8 @@ pub struct Field {
     /// What pulls at the skin.
     tugs: Vec<PosedTug>,
     plates: Vec<PosedPlate>,
+    /// Those that came off with the flesh they were on, and their places among the others.
+    severed: Vec<(usize, PosedPlate)>,
     coat: Option<Coat>,
     /// Which of the clay on the skin keeps its shape.
     stiff: Option<Arc<Stiff>>,
@@ -351,6 +353,7 @@ impl Field {
             eyes: Vec::new(),
             tugs: Vec::new(),
             plates: Vec::new(),
+            severed: Vec::new(),
             coat: None,
             stiff: None,
             drift: None,
@@ -738,6 +741,7 @@ impl Field {
 
     /// Replaces the plates in the body, in posed space.
     pub(crate) fn set_plates(&mut self, plates: Vec<PosedPlate>) {
+        self.severed.clear();
         self.plates = plates;
         self.shells = vec![None; self.plates.len()];
         self.measure();
@@ -755,9 +759,24 @@ impl Field {
     /// moved since, so the clay has to be put on again when they do.
     pub fn set_clay(&mut self, clay: Option<Arc<Clay>>) {
         self.coat = None;
+        // The last that came off goes back first, so that all places are right again.
+        for (i, plate) in std::mem::take(&mut self.severed) {
+            self.plates.insert(i, plate);
+            self.shells.insert(i, None);
+        }
+        let severed = clay.as_ref().map_or(Vec::new(), |clay| clay.severed());
         self.coat = clay
             .filter(|clay| !clay.is_bare())
             .map(|clay| Coat::new(clay, self));
+        let mut i = 0;
+        while !severed.is_empty() && i < self.plates.len() {
+            if severed.contains(&self.plates[i].name) {
+                self.shells.remove(i);
+                self.severed.insert(0, (i, self.plates.remove(i)));
+            } else {
+                i += 1;
+            }
+        }
         self.measure();
     }
 

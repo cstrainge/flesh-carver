@@ -104,7 +104,7 @@ pub use moves::{Key, Move, Only, Stance, face_part};
 pub use pattern::Pattern;
 pub use plate::{Plate, PosedPlate, Seat};
 pub use row::{Row, Spacing, Spot};
-pub use scar::{Anchor, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
+pub use scar::{Anchor, Gash, GashNumber, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;
 pub use side::{Side, mirrored, mirrored_turn, twin_name};
 pub use skin::{Drift, Skin};
