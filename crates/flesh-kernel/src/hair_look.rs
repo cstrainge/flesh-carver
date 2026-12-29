@@ -14,6 +14,8 @@ pub struct HairLook {
     pub frizz: f32,
     /// How many hairs stand out from the rest.
     pub stray: f32,
+    /// How much it is fur: thin dull hairs side by side, which don't meet at the tip.
+    pub fur: f32,
     /// Linear colors at the skin and at the tips.
     pub root: Vec3,
     pub tip: Vec3,
@@ -27,6 +29,7 @@ impl Default for HairLook {
             clump: 0.0,
             frizz: 0.0,
             stray: 0.0,
+            fur: 0.0,
             root: Vec3::new(0.036, 0.021, 0.015),
             tip: Vec3::new(0.225, 0.108, 0.054),
         }
@@ -50,6 +53,7 @@ impl HairLook {
             clump: part(self.clump),
             frizz: part(self.frizz),
             stray: part(self.stray),
+            fur: part(self.fur),
             root: color(self.root),
             tip: color(self.tip),
         }
