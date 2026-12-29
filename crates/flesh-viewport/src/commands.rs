@@ -126,6 +126,8 @@ impl Command {
                 (tab as usize, format!("Tools: {}", tab.label()))
             }
             (None, Some("Sculpt")) => (10, "Sculpt".to_owned()),
+            // With the menu of that name.
+            (None, Some("Pose")) => (12, Menu::Pose.label().to_owned()),
             (Some((menu, _)), _) => {
                 let place = match menu {
                     Menu::Edit => 11,
@@ -1215,9 +1217,9 @@ mod tests {
     fn the_whole_list_has_a_title_over_each_part() {
         let app = table();
         let list = all(&app.desk());
-        let found = find(&list, "", &["Relax".to_owned()]);
+        let found = find(&list, "", &["Show ground".to_owned()]);
         let titles: Vec<_> = found.iter().map(|it| it.title.clone().unwrap()).collect();
-        assert_eq!(found[0].command.label, "Relax");
+        assert_eq!(found[0].command.label, "Show ground");
         assert_eq!(titles[0], "Used last");
         let mut starts = titles.clone();
         starts.dedup();
@@ -1231,7 +1233,7 @@ mod tests {
         assert_eq!(
             found
                 .iter()
-                .filter(|it| it.command.label == "Relax")
+                .filter(|it| it.command.label == "Show ground")
                 .count(),
             1
         );

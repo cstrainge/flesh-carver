@@ -330,7 +330,10 @@ impl<'a> Entry<'a> {
         let (tag_score, tag) = by_tag.map_or((0.0, None), |(score, tag)| (score, Some(tag)));
         let told = 0.4 * covered(typed, &self.more);
         let best = by_name.max(tag_score).max(0.7 * spread).max(told);
+        // One that only repeats the name explains nothing.
+        let is_news = |tag: &&Phrase| tag.words.iter().any(|word| !self.label.contains(word));
         let tag = tag.filter(|_| tag_score > by_name && tag_score > 0.2);
+        let tag = tag.filter(is_news);
         (best + 0.15 * spread + 0.1 * told, tag)
     }
 }
