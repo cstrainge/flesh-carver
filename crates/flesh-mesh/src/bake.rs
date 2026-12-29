@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use bevy_mikktspace::{Geometry, TangentSpace, generate_tangents};
 use flesh_kernel::{
-    Cuts, Detail, Field, Finish, Mask, Mouth, PaintBlend, PosedCuts, PosedEye, PosedMask, Pupil,
-    Scar, ScarRelief, Site, Spread, Strand, TaperedCapsule, Vec3, Within,
+    Cuts, Detail, Field, Finish, Mask, PaintBlend, PosedCuts, PosedEye, PosedMask, Pupil, Scar,
+    ScarRelief, Shades, Site, Spread, Strand, Stuff, TaperedCapsule, Vec3, Within,
     noise::{cellular, fbm, perlin},
 };
 use glam::Vec2;
@@ -74,14 +74,9 @@ struct Look {
 /// How far a look stands out of the surface at most, next to the size of the creature.
 const RAISED: f32 = 0.006;
 /// The same colors as in the window.
-const FLESH: Vec3 = Vec3::new(0.0685, 0.0075, 0.0110);
 const WOUND: Vec3 = Vec3::new(0.10, 0.002, 0.004);
-const RAW: Vec3 = Vec3::new(0.27, 0.012, 0.012);
-const PLATE: Vec3 = Vec3::new(0.27, 0.21, 0.135);
-const STAIN: Vec3 = Vec3::new(0.09, 0.018, 0.012);
 /// Far down in an empty opening.
 const HOLLOW: Vec3 = Vec3::new(0.006, 0.003, 0.003);
-const TOOTH: Vec3 = Vec3::new(0.55, 0.47, 0.32);
 const IRIS_EDGE: Vec3 = Vec3::new(0.333, 0.183, 0.229);
 const PUPIL: Vec3 = Vec3::splat(0.003);
 /// What blood does to a color where it gathers.
@@ -124,7 +119,9 @@ pub fn bake<'a, E>(
     mut done: impl FnMut(Texture) -> Result<(), E>,
 ) -> Result<(), E> {
     // Somebody may take the eyeballs out, and then the sockets show.
-    let field = &model.open.without_balls();
+    let mut field = model.open.without_balls();
+    field.set_shades(coats.shades);
+    let field = &field;
     // What was sculpted is in the clay already.
     let scars = scars.into_iter().filter(|scar| scar.brush().is_none());
     let strands: Vec<_> = scars.map(|scar| scar.strand(field)).collect();
@@ -154,7 +151,7 @@ pub fn bake<'a, E>(
         };
         let is_real = matches!(kind, Kind::Skin | Kind::Plate);
         let real = is_real.then_some(&ground);
-        let looks = paint(&sheet, real, empty(&pieces[0]), look);
+        let looks = paint(&sheet, real, empty(&pieces[0], ground.field.shades()), look);
         let mut add = |shows: &str, channels, pick: &dyn Fn(&Look) -> [u8; 3]| {
             let mut pixels = Vec::with_capacity(channels * looks.len());
             for look in &looks {
@@ -214,6 +211,8 @@ pub struct Coats {
     pub sculpted: [Option<Mask>; 2],
     /// What shows in cuts, and where those are.
     pub inside: Inside,
+    /// The clay under all of that.
+    pub shades: Shades,
 }
 
 impl Coats {
@@ -743,15 +742,15 @@ fn paint<T: Copy + Send>(
 }
 
 /// What is between the pieces.
-fn empty(piece: &Patch) -> Look {
+fn empty(piece: &Patch, clay: &Shades) -> Look {
     Look {
         color: shades(match piece.kind {
-            Kind::Skin => FLESH,
-            Kind::Plate => PLATE,
-            Kind::Eye => piece.eye.map_or(PUPIL, |eye| eye.white),
-            Kind::Tooth => TOOTH,
+            Kind::Skin => clay.of_kind(Stuff::Flesh),
+            Kind::Plate => clay.of_kind(Stuff::Plate),
+            Kind::Eye => piece.eye.map_or(PUPIL, |eye| eye.colors(clay).0[1]),
+            Kind::Tooth => clay.of_kind(Stuff::Tooth),
             // Whoever makes it brings its pictures.
-            Kind::Hair => TOOTH,
+            Kind::Hair => clay.of_kind(Stuff::HairTip),
         }),
         normal: [128, 128, 255],
         surface: [255, 128, 0],
@@ -811,6 +810,7 @@ impl<'a> Ground<'a> {
     /// What all looks and sculpted scars come to at a point of the skin, where `out` is the way
     /// out.
     pub(crate) fn skin_tint(&self, p: Vec3, out: Vec3, near: Near) -> Stain {
+        let flesh = self.field.shades().of_kind(Stuff::Flesh);
         let (muscle, bone, _) = self.under(p);
         let needs_light = self.coats.iter().any(|coat| {
             let places = &coat.finish.places;
@@ -836,7 +836,7 @@ impl<'a> Ground<'a> {
                 under: self
                     .field
                     .worn(p)
-                    .map_or(FLESH, |worn| FLESH.lerp(worn.color, worn.cover)),
+                    .map_or(flesh, |worn| flesh.lerp(worn.color, worn.cover)),
                 under_rough: 0.52,
                 ..Coated::NOTHING
             },
@@ -861,11 +861,7 @@ impl<'a> Ground<'a> {
         let site = Site::default();
         let limb = &self.field.plates()[plate];
         let bare = Coated {
-            under: if limb.is_limb {
-                limb.light_at(p)
-            } else {
-                PLATE
-            },
+            under: limb.light_at(p, self.field.shades()),
             under_rough: if limb.is_limb {
                 0.65 - 0.5 * limb.shine
             } else {
@@ -1019,16 +1015,18 @@ impl<'a> Ground<'a> {
         match (piece.kind, piece.eye, piece.plate) {
             (Kind::Skin, ..) => self.skin(piece, spot),
             (Kind::Plate, _, Some(plate)) => self.plate(plate, spot),
-            (Kind::Eye, Some(eye), _) => Look {
-                color: shades(iris(eye, spot.p)),
-                surface: [255, bits(0.08), 0],
-                ..Look::default()
-            },
+            (Kind::Eye, Some(eye), _) => {
+                let (color, rough) = eyeball(eye, spot.p, self.field.shades());
+                Look {
+                    color: shades(color),
+                    surface: [255, bits(rough), 0],
+                    ..Look::default()
+                }
+            }
             _ => {
                 let along = (uv.y * 37.0).sin() * 0.04;
-                let own = self.field.ivory_at(spot.p) / Mouth::IVORY;
                 Look {
-                    color: shades(own * TOOTH * (0.95 + along)),
+                    color: shades(self.field.ivory_at(spot.p) * (0.95 + along)),
                     surface: [bits(spot.light[0]), bits(0.3), 0],
                     ..Look::default()
                 }
@@ -1351,12 +1349,16 @@ impl<'a> Ground<'a> {
         let cut = cut.max(gash);
 
         let (muscle, bone, raw) = self.under(p);
+        let clay = field.shades();
+        let [flesh, gums] = [Stuff::Flesh, Stuff::Mouth].map(|stuff| clay.of_kind(stuff));
         let mouths = field.heads().iter().map(|head| {
-            let color = head.mouth.map_or(Mouth::GUM, |mouth| mouth.color);
+            let color = head
+                .mouth
+                .map_or(gums, |mouth| clay.worn(Stuff::Mouth, mouth.color));
             (head.in_mouth(p), color)
         });
         let deepest = mouths.max_by(|a, b| a.0.total_cmp(&b.0));
-        let (inside, gum) = deepest.unwrap_or((0.0, Mouth::GUM));
+        let (inside, gum) = deepest.unwrap_or((0.0, gums));
         let sockets = field.eyes().iter().map(|eye| eye.in_socket(p));
         let socket = sockets.fold(0.0, f32::max);
 
@@ -1364,7 +1366,7 @@ impl<'a> Ground<'a> {
         let out = spot.normal.normalize_or(Vec3::Y);
         let open = open * self.creased(p, out, spot.pixel, |p| self.surface(piece, p));
         // What lies under it is in masks of its own, and does not show in the window.
-        let color = worn.map_or(FLESH, |worn| FLESH.lerp(worn.color, worn.cover));
+        let color = worn.map_or(flesh, |worn| flesh.lerp(worn.color, worn.cover));
         let rough = 0.52 - 0.08 * muscle - 0.1 * bone + 0.14 * (1.0 - open);
         // Taut skin shines, and dry folds do not.
         let rough = rough + 0.36 * (self.patches(p) - 0.5);
@@ -1376,7 +1378,7 @@ impl<'a> Ground<'a> {
         };
         // Whatever the artist lets settle there lies on the raw rim around a plate.
         let old = Coated {
-            color: color.lerp(RAW, raw),
+            color: color.lerp(clay.of_kind(Stuff::Raw), raw),
             rough: rough + (0.2 - rough) * raw,
             metal: 0.0,
             pores: 1.0 - raw,
@@ -1394,7 +1396,7 @@ impl<'a> Ground<'a> {
         let (color, rough, left) = (coated.color, coated.rough, coated.pores);
         let metal = coated.metal * (1.0 - inside.max(socket).max(cut).max(healed));
         let color = color.lerp(HOLLOW, field.in_hollow(p));
-        let color = color.lerp(gum, inside).lerp(Mouth::GUM, socket);
+        let color = color.lerp(gum, inside).lerp(gums, socket);
         let color = color.lerp(Finish::SCAR.light(), healed).lerp(WOUND, cut) * (1.0 - 0.4 * cut);
         let wet = inside.max(socket).max(cut);
         // Scales and the like have neither pores nor blood.
@@ -1438,11 +1440,12 @@ impl<'a> Ground<'a> {
             .clamp(0.0, 1.0);
         let out = spot.normal.normalize_or(Vec3::Y);
         let open = spot.light[0] * self.creased(p, out, spot.pixel, hard);
+        let clay = field.shades();
         let (bare, rough) = match &field.plates()[plate] {
-            limb if limb.is_limb => (limb.light_at(p), 0.65 - 0.5 * limb.shine),
-            _ => (PLATE, 0.5),
+            limb if limb.is_limb => (limb.light_at(p, clay), 0.65 - 0.5 * limb.shine),
+            plate => (plate.light_at(p, clay), 0.5),
         };
-        let color = bare.lerp(STAIN, 0.85 * stain);
+        let color = bare.lerp(clay.of_kind(Stuff::Stain), 0.85 * stain);
         let rough = rough + 0.2 * (self.patches(p) - 0.5);
         let old = Coated {
             color,
@@ -1530,25 +1533,56 @@ fn turned(spot: &Spot, normal: Vec3) -> [u8; 3] {
     })
 }
 
-/// What is painted on an eyeball, as in the window.
-fn iris(eye: &PosedEye, p: Vec3) -> Vec3 {
+/// What an eyeball looks like, as in the window: its color, and how rough it is.
+fn eyeball(eye: &PosedEye, p: Vec3, clay: &Shades) -> (Vec3, f32) {
+    let ([iris, white], is_clay) = eye.colors(clay);
+    if is_clay {
+        return (carved([iris, white], eye, p), 0.6);
+    }
+    (painted_eye([iris, white], eye, p), 0.08)
+}
+
+/// How far a place is from the middle of the pupil, which ends at 1.
+fn from_pupil(pupil: Pupil, q: Vec3) -> f32 {
+    match pupil {
+        Pupil::Round => q.truncate().length() / 0.3,
+        Pupil::Slit => Vec2::new(q.x / 0.11, q.y / 0.52).length(),
+        Pupil::Bar => ((q.x / 0.42).powi(4) + (q.y / 0.16).powi(4)).powf(0.25),
+    }
+}
+
+/// The iris and the pupil are cut into a ball of clay. Keep it the same as `eye_cuts` in
+/// `viewport.wgsl`.
+fn carved([iris, white]: [Vec3; 2], eye: &PosedEye, p: Vec3) -> Vec3 {
+    let q = eye.gaze.inverse() * (p - eye.center) / eye.size;
+    if q.z <= 0.0 {
+        return white;
+    }
+    let from_middle = q.truncate().length();
+    let side = (from_middle - 0.68) / 0.07;
+    let groove = 0.6 * (-side * side).exp();
+    let hole = 1.0 - smoothstep(0.85, 1.1, from_pupil(eye.pupil, q));
+    let glint = 1.0 - smoothstep(0.07, 0.11, q.truncate().distance(Vec2::new(-0.09, 0.13)));
+    let left = if eye.pupil == Pupil::Round {
+        1.0 - glint
+    } else {
+        1.0
+    };
+    let flat = white.lerp(iris, 1.0 - smoothstep(0.62, 0.7, from_middle));
+    flat.lerp(0.12 * white, groove.max(hole * left))
+}
+
+fn painted_eye([iris, white]: [Vec3; 2], eye: &PosedEye, p: Vec3) -> Vec3 {
     let q = eye.gaze.inverse() * (p - eye.center) / eye.size;
     let from_middle = q.truncate().length();
     if q.z < 0.0 {
-        return eye.white;
+        return white;
     }
-    let dark = match eye.pupil {
-        Pupil::Round => from_middle / 0.3,
-        Pupil::Slit => Vec2::new(q.x / 0.11, q.y / 0.52).length(),
-        Pupil::Bar => ((q.x / 0.42).powi(4) + (q.y / 0.16).powi(4)).powf(0.25),
-    };
+    let dark = from_pupil(eye.pupil, q);
     let around = q.y.atan2(q.x);
     let fibers = 0.75 + 0.25 * (around * 37.0 + 3.0 * (around * 11.0).sin()).sin();
-    let iris = eye
-        .iris
-        .lerp(eye.iris * IRIS_EDGE, smoothstep(0.25, 0.68, from_middle))
-        * fibers;
-    let color = iris.lerp(eye.white, smoothstep(0.66, 0.74, from_middle));
+    let iris = iris.lerp(iris * IRIS_EDGE, smoothstep(0.25, 0.68, from_middle)) * fibers;
+    let color = iris.lerp(white, smoothstep(0.66, 0.74, from_middle));
     PUPIL.lerp(color, smoothstep(0.92, 1.08, dark))
 }
 

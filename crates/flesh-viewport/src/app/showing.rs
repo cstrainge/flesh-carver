@@ -3,6 +3,18 @@
 use super::*;
 
 impl App {
+    /// Colors of the creature as they look now. Those that nobody picked are the clay's.
+    fn in_clay(&self, stuff: [Stuff; 2], colors: [Vec3; 2]) -> [Vec3; 2] {
+        let shades = self.studio.shades();
+        std::array::from_fn(|i| shades.worn(stuff[i], colors[i]))
+    }
+
+    /// The other way around. When one of two is picked, the other one stays clay.
+    pub(super) fn bare(&self, stuff: [Stuff; 2], colors: [Vec3; 2]) -> [Vec3; 2] {
+        let shades = self.studio.shades();
+        std::array::from_fn(|i| shades.bare(stuff[i], colors[i]))
+    }
+
     pub fn desk(&self) -> Desk<'_> {
         let [width, height] = self.sheet.size.map(|side| side as f32);
         let selected = self.selected();
@@ -370,7 +382,7 @@ impl App {
             picks_strokes: self.picks_strokes,
             has_lock: self.studio.has_lock(),
             hair_way: self.studio.hair_way(),
-            hair_colors: self.studio.hair_colors(),
+            hair_colors: self.in_clay([Stuff::HairRoot, Stuff::HairTip], self.studio.hair_colors()),
             has_hair: !self.studio.locks_of_hair().is_empty(),
             has_stroke: self.studio.has_stroke(),
             veins: self.studio.vein_look(),
@@ -525,7 +537,11 @@ impl App {
                 .filter(|_| self.sets_thickness())
                 .and_then(|handle| self.studio.solid(handle))
                 .filter(|(solid, _)| *solid > 0.0)
-                .map(|(_, form)| [form.color, form.tip_color].map(|color| color.to_array())),
+                .map(|(_, form)| {
+                    let colors = [form.color, form.tip_color].map(light);
+                    let colors = self.in_clay([Stuff::Claw, Stuff::ClawTip], colors);
+                    colors.map(|color| flesh_kernel::shown(color).to_array())
+                }),
             bone: selected.and_then(|handle| self.studio.bone_dials(handle)),
             tone: selected
                 .filter(|_| !self.sets_thickness())
@@ -594,12 +610,15 @@ impl App {
             dressed: self.studio.dressed_limb(),
             hide_zone: self.studio.hide_zone(),
             is_hide_painted: self.studio.is_hide_painted(),
-            hide_colors: self.studio.hide_colors(),
-            mouth_colors: self.studio.mouth_colors(),
+            hide_colors: (self.studio.hide_colors())
+                .map(|colors| self.in_clay([Stuff::Scale, Stuff::Mark], colors)),
+            mouth_colors: (self.studio.mouth_colors())
+                .map(|colors| self.in_clay([Stuff::Mouth, Stuff::Tooth], colors)),
             ball: self.studio.tuned_eye().map(|eye| {
                 (
                     eye.has_ball,
-                    [eye.iris, eye.white].map(|color| color.to_array()),
+                    self.in_clay([Stuff::Iris, Stuff::Eye], [eye.iris, eye.white])
+                        .map(|color| color.to_array()),
                 )
             }),
             brushes: self.brushes(),

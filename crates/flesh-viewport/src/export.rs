@@ -211,6 +211,7 @@ pub(crate) fn coats(
                 .collect(),
             cuts: Cuts::following(flesh, scars, before.inside.cuts, clay),
         },
+        shades: *flesh.shades(),
     }
 }
 

@@ -11,7 +11,7 @@ use flesh_creature::pieces::{FanShape, Ready};
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Field, Floor, Follow, Hinge, Joint, JointId, Move,
-    Pose, Quat, Scar, ScarRelief, Side, Stance, Strand, Sway, Vec2, Vec3, mirrored,
+    Pose, Quat, Scar, ScarRelief, Shades, Side, Stance, Strand, Sway, Vec2, Vec3, mirrored,
 };
 
 use crate::{
@@ -278,6 +278,7 @@ pub(crate) struct Grab {
 /// changes them.
 pub struct Studio {
     pub(crate) armature: Armature,
+    pub(crate) shades: Shades,
     /// The creature's file. It takes the same moves as the armature.
     pub(crate) document: Option<Document>,
     /// Whether it bends its first hinge when it is played without a pose.
@@ -500,6 +501,7 @@ impl Studio {
             .collect();
         let mut studio = Self {
             armature,
+            shades: Shades::STANDARD,
             document: None,
             flexes: true,
             points,
@@ -751,6 +753,7 @@ impl Studio {
         let mut flesh = shown.expect("the armature is valid");
         let pelt = self.right_pelt(&flesh);
         let clay = self.clay_on_skin();
+        flesh.set_shades(self.shades);
         flesh.set_stiff(self.stiff());
         flesh.set_clay(Some(clay));
         flesh.set_shells(&self.shells);
@@ -765,6 +768,23 @@ impl Studio {
 
     pub fn armature(&self) -> &Armature {
         &self.armature
+    }
+
+    /// The clay that all of it is made of where nobody painted it.
+    pub fn shades(&self) -> &Shades {
+        &self.shades
+    }
+
+    /// Makes the creature of clay of another color, given as light. Only what nobody painted
+    /// changes. It belongs to the artist's window, and not to the creature, so it is neither saved
+    /// nor undone. Returns whether anything changed.
+    pub fn set_clay(&mut self, base: Vec3) -> bool {
+        if *self.shades.base() == base {
+            return false;
+        }
+        self.shades = Shades::of(base);
+        self.wear_hide();
+        true
     }
 
     /// Whether this creature can be saved. The demo arm has no file to go in.

@@ -1,7 +1,7 @@
 use std::{borrow::Cow, cell::RefCell};
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{Drift, Feather, Field, HairLook, Quill, Vec3};
+use flesh_kernel::{Drift, Feather, Field, HairLook, Quill, Shades, Vec3};
 
 use crate::Gpu;
 
@@ -134,6 +134,11 @@ impl Lock {
                 side: side * LAP.cos() + flat * LAP.sin(),
             }),
         }
+    }
+
+    /// Hair that nobody colored is clay.
+    pub(crate) fn wear_clay(&mut self, clay: &Shades) {
+        self.look = self.look.in_clay(clay);
     }
 
     pub(crate) fn set_look(&mut self, look: HairLook) {

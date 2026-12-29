@@ -33,7 +33,7 @@ use crate::{
 };
 use flesh_creature::pieces;
 use flesh_creature::{Clay, Draft, SaveError, Unit};
-use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Sac, Vec3};
+use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Sac, Stuff, Vec3, light, shown};
 
 mod acts;
 mod animate;

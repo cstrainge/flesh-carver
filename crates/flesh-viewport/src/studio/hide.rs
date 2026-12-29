@@ -82,6 +82,7 @@ impl Studio {
     /// of date.
     pub(super) fn wear_hide(&mut self) {
         self.seen.take();
+        self.flesh.set_shades(self.shades);
         if self.depth < Anatomy::Skin {
             self.flesh.set_hide(None);
             return;
@@ -99,16 +100,15 @@ impl Studio {
         let worn = self.wardrobe.worn.as_ref();
         let painted = worn.and_then(|worn| worn.painted.clone());
         self.put_on_pelt(painted.as_deref());
-        let hides = self.armature.hides();
         let worn = self.wardrobe.worn.as_ref();
         if self.wardrobe.next.is_some() {
             return;
         }
         let rest = self.armature.compile().expect("the armature is valid");
-        if worn.is_some_and(|worn| worn.is_for(&rest, hides)) {
+        let hides = self.hides_in_clay();
+        if worn.is_some_and(|worn| worn.is_for(&rest, &hides)) {
             return;
         }
-        let hides = hides.to_vec();
         let (done, next) = channel();
         let strokes = self.strokes.clone();
         thread::spawn(move || {
@@ -153,14 +153,19 @@ impl Studio {
         self.wear_hide();
     }
 
+    fn hides_in_clay(&self) -> Vec<Hide> {
+        let hides = self.armature.hides().iter();
+        hides.map(|hide| hide.in_clay(&self.shades)).collect()
+    }
+
     /// The pelt for the creature as it is now.
     pub(super) fn right_pelt(&self, rest: &Field) -> Option<Arc<Pelt>> {
-        let hides = self.armature.hides();
+        let hides = self.hides_in_clay();
         let worn = self.wardrobe.worn.as_ref();
-        if let Some(worn) = worn.filter(|worn| worn.is_for(rest, hides)) {
+        if let Some(worn) = worn.filter(|worn| worn.is_for(rest, &hides)) {
             return worn.painted.clone();
         }
-        let mut worn = Worn::new(rest.clone(), hides.to_vec());
+        let mut worn = Worn::new(rest.clone(), hides);
         worn.follow(&self.strokes);
         worn.painted
     }
