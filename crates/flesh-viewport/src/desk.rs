@@ -402,6 +402,9 @@ pub struct Timeline {
     pub can_blink: bool,
     /// Where the creature is right now.
     pub frame: f32,
+    /// How much is worked out of how loose things swing in it, from 0 to 1, while that is
+    /// under way.
+    pub worked_out: Option<f32>,
 }
 
 impl Timeline {
