@@ -3889,6 +3889,14 @@ impl Coat {
             }
             q += off / total.max(1.0);
         }
+        // Deep in the crook of a bent joint, skin comes from further out than any clay is known.
+        if self.clay.base(q).is_none() {
+            let below = under(&owner.mold, q, skin);
+            let is_skin = |(base, _): (f32, Vec3)| (base - skin).abs() < self.clay.voxel * 8.0;
+            if self.clay.base(below).is_none_or(is_skin) {
+                q = below;
+            }
+        }
         // The flesh may be fuller here than it was there.
         for _ in 0..2 {
             let Some((base, slope)) = self.clay.base(q) else {
@@ -4019,6 +4027,13 @@ fn axis(bone: &TaperedCapsule, p: Vec3) -> (f32, f32) {
 fn radius(bone: &TaperedCapsule, t: f32) -> f32 {
     let [r0, r1] = bone.radii();
     r0 + (r1 - r0) * t
+}
+
+/// The place that is `skin` away from a bone, straight below or above a point.
+fn under(bone: &TaperedCapsule, p: Vec3, skin: f32) -> Vec3 {
+    let (t, away) = axis(bone, p);
+    let middle = bone.start().lerp(bone.end(), t);
+    middle + (p - middle) * ((radius(bone, t) + skin) / away.max(1e-6))
 }
 
 /// Takes a point along from one shape of a bone to another.

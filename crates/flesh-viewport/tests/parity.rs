@@ -989,6 +989,40 @@ fn they_agree_on_skin_that_moved() {
     }
 }
 
+/// Looks right into the crook of an arm that was sculpted all along.
+#[test]
+fn they_agree_deep_in_a_bent_joint() {
+    let gpu = match Gpu::open(&wgpu::Instance::default(), None) {
+        Ok(gpu) => gpu,
+        Err(error) => {
+            eprintln!("SKIPPED, no graphics device: {error}");
+            return;
+        }
+    };
+    let turn = Quat::from_rotation_y(1.0);
+    let along = |x: f32| Vec3::new(-0.15, -0.05, 0.0) + turn * Vec3::X * x;
+    let joint = |x: f32| Joint::new(along(x), 0.05, 0.02);
+    let mut arm = Armature::new("shoulder", joint(-0.3));
+    let root = arm.find("shoulder").unwrap();
+    let elbow = arm.grow(root, "elbow", joint(0.0), Bone::default());
+    arm.grow(elbow, "wrist", joint(0.3), Bone::default());
+    let mut clay = Clay::new(arm.compile().unwrap());
+    let strokes = [-4, -3, -2, -1, 0, 1, 2, 3, 4].map(|side| {
+        let around = turn * Quat::from_rotation_x(0.35 * side as f32) * Vec3::Z * 0.05;
+        let mut stroke = Scar::sculpting(Brush::Inflate, 0.03, 0.6);
+        for i in 0..60 {
+            stroke.extend(clay.bind(along(-0.28 + 0.56 * i as f32 / 59.0) + around));
+        }
+        stroke
+    });
+    clay.add(&strokes);
+    let mut pose = Pose::default();
+    pose.bend(elbow, Quat::from_rotation_y(-2.0));
+    let mut bent = arm.compile_posed(&pose).unwrap();
+    bent.set_clay(Some(Arc::new(clay)));
+    compare(&gpu, bent, ScarRelief::default());
+}
+
 /// On a slanted floor that is a bit too high.
 fn pressed(field: &Field) -> Arc<Press> {
     let (low, high) = field.bounding_box();

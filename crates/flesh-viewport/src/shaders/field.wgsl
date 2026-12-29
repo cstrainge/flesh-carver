@@ -1203,6 +1203,24 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
         }
     }
     q = clay_held(p, q, (owner - clay_at - CLAY_HEAD) / BONE_WORDS);
+    // Deep in the crook of a bent joint, skin comes from further out than any clay is known.
+    if clay_cell(clay_bricks(q)) == 0u {
+        let mold = clay_bone(owner + 16u);
+        let from_axis = clay_away(mold, q);
+        let middle = mold.start.xyz + mold.axis.xyz * (from_axis.x * mold.axis.w);
+        let out = (clay_radius(mold, from_axis.x) + skin) / max(from_axis.y, 1e-6);
+        let below = middle + (q - middle) * out;
+        let at = clay_bricks(below);
+        let cell = clay_cell(at);
+        var off = 0.0;
+        if cell != 0u {
+            off = abs(clay_page(clay_data[cell], fract(at) * 8.0).x - skin);
+        }
+        // Elsewhere the bone is no guide to where the skin is.
+        if off < 8.0 * clay_number(clay_at + CLAY_VOXEL) {
+            q = below;
+        }
+    }
     // The flesh may be fuller here than it was there.
     for (var step = 0; step < 2; step++) {
         let at = clay_bricks(q);

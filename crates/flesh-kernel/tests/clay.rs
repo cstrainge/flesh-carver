@@ -1015,3 +1015,48 @@ fn trim_slices_off_what_hangs_past_the_line() {
         assert!(is_there(&back, 0.25, 0.0));
     }
 }
+
+#[test]
+fn what_is_sculpted_in_the_crook_of_a_joint_shows_when_it_bends() {
+    let joint = |x: f32| Joint::new(Vec3::X * x, 0.05, 0.02);
+    let mut arm = Armature::new("shoulder", joint(0.0));
+    let root = arm.find("shoulder").unwrap();
+    let elbow = arm.grow(root, "elbow", joint(0.3), Bone::default());
+    arm.grow(elbow, "wrist", joint(0.6), Bone::default());
+    let mut clay = Clay::new(arm.compile().unwrap());
+    let strokes = [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6].map(|side| {
+        let around = Quat::from_rotation_x(0.25 * side as f32) * Vec3::Y * 0.05;
+        let mut stroke = Scar::sculpting(Brush::Inflate, 0.03, 0.6);
+        for i in 0..120 {
+            stroke.extend(clay.bind(Vec3::X * (0.02 + 0.56 * i as f32 / 119.0) + around));
+        }
+        stroke
+    });
+    clay.add(&strokes);
+    let clay = Arc::new(clay);
+    // The thinnest the clay is anywhere in the crook.
+    let thinnest = |bend: f32| {
+        let mut pose = Pose::default();
+        pose.bend(elbow, Quat::from_rotation_z(bend));
+        let bare = arm.compile_posed(&pose).unwrap();
+        let mut flesh = bare.clone();
+        flesh.set_clay(Some(clay.clone()));
+        let turn = Quat::from_rotation_z(0.5 * bend);
+        let places = (-10..=10).flat_map(|z| (-12..=12).map(move |x| (x, z)));
+        let thick = places.map(|(x, z)| {
+            let from = turn * Vec3::new(0.004 * x as f32, 0.6, 0.0045 * z as f32);
+            let skin = bare.raycast(Vec3::X * 0.3 + from, turn * -Vec3::Y);
+            -flesh.distance(skin.expect("there is skin")).value
+        });
+        thick.fold(f32::INFINITY, f32::min)
+    };
+    let flat = thinnest(0.0);
+    assert!(flat > 0.01, "nothing was sculpted: {flat}");
+    for bend in [1.0, 1.7, 2.0, 2.2] {
+        let left = thinnest(bend);
+        assert!(
+            left > 0.7 * flat,
+            "bent by {bend}, {left} is left of {flat}"
+        );
+    }
+}
