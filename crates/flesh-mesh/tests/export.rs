@@ -849,6 +849,51 @@ fn tiny_solid_limbs_are_light() {
 }
 
 #[test]
+fn spines_are_joined_to_their_limb() {
+    let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.03));
+    let solid = |is_secondary| Bone {
+        solid: 1.0,
+        is_secondary,
+        ..Bone::default()
+    };
+    let mut root = Armature::ROOT;
+    let parts = [
+        ("leg", 0.05, 0.5),
+        ("spine", 0.01, 0.1),
+        ("barb", 0.01, 0.1),
+    ];
+    for (i, (name, radius, long)) in parts.into_iter().enumerate() {
+        let from = Vec3::new(0.05 * i as f32, 0.48 + 0.1 * i as f32, 0.0);
+        let first = body.sprout(root, None, name, Joint::new(from, radius, 0.0));
+        body.set_solid(first, 1.0, Form::default());
+        body.set_secondary(first, i > 0);
+        let tip = Joint::new(from + long * Vec3::Y, 0.5 * radius, 0.0);
+        root = body.grow(first, format!("{name}_tip"), tip, solid(i > 0));
+    }
+    let names = |model: &Model| -> Vec<String> {
+        let pieces = model.pieces.iter();
+        pieces.map(|piece| piece.name.clone()).collect()
+    };
+    let field = body.compile().unwrap();
+    let model = Model::new("spiny", &body, &field).unwrap();
+    let joined = model.joined();
+    assert_eq!(names(&model), ["skin", "leg", "spine", "barb"]);
+    assert_eq!(names(&joined), ["skin", "leg"]);
+    assert_eq!(model.sizes(), joined.sizes());
+    for shape in &joined.pieces[1].versions {
+        let points = shape.mesh.points.len();
+        assert_eq!([shape.normals.len(), shape.weights.len()], [points; 2]);
+        assert_eq!(shape.uvs.len(), shape.mesh.quads.len());
+        let last = shape.mesh.quads.iter().flatten().max();
+        assert_eq!(*last.unwrap() as usize, points - 1);
+    }
+    // One that the artist wants in a layer of its own stays by itself.
+    body.set_export_layer("spine", Some("spines"));
+    let model = Model::new("spiny", &body, &field).unwrap();
+    assert_eq!(names(&model.joined()), ["skin", "leg", "spine"]);
+}
+
+#[test]
 fn thin_wings_keep_their_outline() {
     let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.03));
     let place = |t: f32| Vec3::new(0.0, 0.48 + t, 0.2 * (3.0 * t).sin());

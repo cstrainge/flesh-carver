@@ -7,7 +7,7 @@ use rayon::prelude::*;
 
 use crate::{
     Bend, Density, Face, Mesh, MeshError, Surface,
-    bends::{Bending, bends, plate_shares},
+    bends::{Bending, Moves, bends, plate_shares},
     bits::{ball, limb, teeth},
     expressions::faces,
     mesh,
@@ -152,6 +152,9 @@ pub(crate) enum Layer {
 pub struct Piece {
     pub name: String,
     pub kind: Kind,
+    /// The hard piece that this one only decorates. A file has both as one, see
+    /// [`Model::joined`].
+    pub on: Option<String>,
     /// The same thing from the finest to the lightest.
     pub versions: Vec<Shape>,
 }
@@ -174,6 +177,18 @@ pub struct Shape {
 }
 
 impl Shape {
+    /// Adds another hard one, and tells how many points there were before.
+    fn append(&mut self, other: &Self) -> u32 {
+        let before = self.mesh.points.len() as u32;
+        self.mesh.points.extend(&other.mesh.points);
+        let quads = other.mesh.quads.iter();
+        self.mesh.quads.extend(quads.map(|q| q.map(|i| i + before)));
+        self.normals.extend(&other.normals);
+        self.weights.extend(other.weights.iter().cloned());
+        self.uvs.extend(&other.uvs);
+        before
+    }
+
     /// Which way the skin faces at a corner of a quad. That is the normal of its point, except
     /// at the rim of thin skin, where each side has its own.
     pub(crate) fn normal(&self, quad: usize, corner: usize) -> Vec3 {
@@ -282,6 +297,7 @@ impl Model {
             pieces.push(Piece {
                 name: "skin".into(),
                 kind: Kind::Skin,
+                on: None,
                 versions: skin,
             });
         }
@@ -322,6 +338,7 @@ impl Model {
                         pieces.push(Piece {
                             name: plate.name.to_string(),
                             kind: Kind::Plate,
+                            on: host(armature, &plate.name),
                             versions,
                         });
                     }
@@ -337,6 +354,7 @@ impl Model {
             pieces.push(Piece {
                 name: eye.name.to_string(),
                 kind: Kind::Eye,
+                on: None,
                 versions: (0..=CUTS).map(|cut| ball(eye, CUTS - cut, joint)).collect(),
             });
         }
@@ -349,6 +367,7 @@ impl Model {
             pieces.push(Piece {
                 name: format!("{}_teeth", head.name),
                 kind: Kind::Tooth,
+                on: None,
                 versions: (0..=CUTS)
                     .map(|cut| teeth(head, CUTS + 1 - cut, [skull, *jaw]))
                     .collect(),
@@ -387,6 +406,56 @@ impl Model {
         })
     }
 
+    /// The same model with everything that only decorates a hard piece made a part of that
+    /// piece. Hundreds of spines would otherwise be drawn one by one in a game. Textures are
+    /// painted before, because each part has its own look.
+    pub fn joined(&self) -> Self {
+        let place = |name: &str| self.pieces.iter().position(|piece| piece.name == name);
+        let host = |i: usize| self.pieces[i].on.as_deref().and_then(place).unwrap_or(i);
+        let mut pieces: Vec<Piece> = Vec::new();
+        // Where each piece went, and how many points were there before, in every version.
+        let mut went = vec![(0, Vec::new()); self.pieces.len()];
+        for (i, piece) in self.pieces.iter().enumerate() {
+            if host(i) == i {
+                went[i] = (pieces.len(), vec![0; piece.versions.len()]);
+                pieces.push(piece.clone());
+            }
+        }
+        for (i, piece) in self.pieces.iter().enumerate() {
+            if host(i) != i {
+                let to = went[host(i)].0;
+                let versions = pieces[to].versions.iter_mut().zip(&piece.versions);
+                went[i] = (to, versions.map(|(all, part)| all.append(part)).collect());
+            }
+        }
+        let gather = |moves: &[(usize, Vec<Moves>)]| {
+            let mut all: Vec<(usize, Vec<Moves>)> = Vec::new();
+            for (piece, versions) in moves {
+                let (to, before) = &went[*piece];
+                let moved = versions.iter().zip(before).map(|(moves, before)| {
+                    let moves = moves
+                        .iter()
+                        .map(|(p, by, normal)| (p + before, *by, *normal));
+                    moves.collect::<Moves>()
+                });
+                match all.iter_mut().find(|(other, _)| other == to) {
+                    Some((_, own)) => own.iter_mut().zip(moved).for_each(|(a, b)| a.extend(b)),
+                    None => all.push((*to, moved.collect())),
+                }
+            }
+            all
+        };
+        let mut joined = self.clone();
+        for bend in &mut joined.bends {
+            bend.plates = gather(&bend.plates);
+        }
+        for face in &mut joined.faces {
+            face.moves = gather(&face.moves);
+        }
+        joined.pieces = pieces;
+        joined
+    }
+
     /// How many quads each version has, from the finest to the lightest.
     pub fn sizes(&self) -> Vec<usize> {
         let size = |version: usize| {
@@ -398,6 +467,19 @@ impl Model {
         };
         (0..=CUTS).map(size).collect()
     }
+}
+
+/// The solid limb in the skeleton that a secondary one grows from, unless the artist wants it
+/// in a layer of its own.
+fn host(armature: &Armature, name: &str) -> Option<String> {
+    let first = armature.find(name)?;
+    if !armature.is_secondary(first) || armature.export_layer(name).is_some() {
+        return None;
+    }
+    let below = std::iter::successors(armature.parent_of(first), |j| armature.parent_of(*j));
+    let mut limbs = below.filter_map(|joint| armature.solid_root(joint));
+    let limb = limbs.find(|limb| !armature.is_secondary(*limb))?;
+    Some(armature.name(limb).to_owned())
 }
 
 /// The joints that stay out of the skeleton.
