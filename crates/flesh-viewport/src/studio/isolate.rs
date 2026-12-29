@@ -27,6 +27,15 @@ impl Studio {
         }
         let only = self.seen.get_or_init(|| {
             self.flesh().only(|name| {
+                // A segment of a bone is no joint. It goes with its limb.
+                if let Some((limb, _)) = name.split_once('/') {
+                    let mut joints = self.points.iter();
+                    return joints.any(|joint| {
+                        let own = self.armature.name(*joint);
+                        own.split_once('.').map_or(own, |(own, _)| own) == limb
+                            && self.shows_bone(*joint)
+                    });
+                }
                 // A plate goes with the bone that it lies on.
                 let plate = self.plate_named(name);
                 let joint = self.armature.find(plate.map_or(name, |plate| &plate.home));
@@ -237,5 +246,29 @@ mod tests {
             }
             studio.show_all();
         }
+    }
+
+    #[test]
+    fn a_divided_bone_shows_with_its_limb() {
+        let hand = HAND.replacen(
+            "radius = 0.03",
+            "radius = 0.03\n            segments = [1, 1, 1]",
+            1,
+        );
+        let mut studio = open("segments", &hand);
+        studio.set_depth(crate::Anatomy::Bones);
+        let count = |studio: &Studio, limb: &str| {
+            let parts = studio.seen().parts().iter();
+            parts.filter(|part| part.name.starts_with(limb)).count()
+        };
+        assert!(count(&studio, "thumb/") == 3 && count(&studio, "finger") > 0);
+        let thumb = studio
+            .armature
+            .find("thumb.0")
+            .or(studio.armature.find("thumb"));
+        assert!(studio.isolate(&[thumb.unwrap()]));
+        assert_eq!(count(&studio, "thumb/"), 3);
+        assert_eq!(count(&studio, "finger"), 0);
+        assert!(studio.seen().is_bones());
     }
 }
