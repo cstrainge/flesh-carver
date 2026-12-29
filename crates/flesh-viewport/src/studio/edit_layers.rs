@@ -1,0 +1,365 @@
+//! Edit layers: whatever is done while one is in hand goes into it, and hides with it.
+//!
+//! A layer is a slider of the creature with a few settings more, so its sculpting has a
+//! [sheet](super::sheets) as well, and hiding it does no stroke again.
+
+use std::sync::Arc;
+
+use flesh_creature::{Document, EditLayer};
+use flesh_kernel::Scar;
+
+use super::{Change, OwnSlider, Studio};
+
+impl Studio {
+    /// The edit layers, the lowest first.
+    pub fn edit_layers(&self) -> Vec<OwnSlider> {
+        let mut all = self.sliders();
+        all.retain(|slider| slider.layer.is_some());
+        all
+    }
+
+    /// The layer that everything goes into, if it is not the plain creature.
+    pub fn layer_in_hand(&self) -> Option<OwnSlider> {
+        let name = self.document.as_ref()?.layer_in_hand()?.name;
+        self.edit_layers()
+            .into_iter()
+            .find(|layer| layer.name == name)
+    }
+
+    /// Why nothing can be done to the layer in hand, if so.
+    pub fn why_not_on_layer(&self) -> Option<String> {
+        if self.is_shaping() {
+            return None;
+        }
+        Document::why_not_on(&self.document.as_ref()?.layer_in_hand()?)
+    }
+
+    /// Everything goes into this layer from now on, or into the plain creature.
+    pub fn pick_layer(&mut self, name: Option<&str>) -> bool {
+        self.drop_joint();
+        let document = self.document.as_mut();
+        document.is_some_and(|document| document.pick_layer(name))
+    }
+
+    /// What went on the plain creature instead of the layer in hand, and why. This tells of
+    /// it once.
+    pub fn take_astray(&mut self) -> Option<String> {
+        self.document.as_mut()?.take_astray()
+    }
+
+    /// The name of the layer that strokes go into now.
+    pub(super) fn layer_for_strokes(&self) -> Option<Arc<str>> {
+        let layer = self.document.as_ref()?.layer_in_hand()?;
+        let is_open = Document::why_not_on(&layer).is_none();
+        is_open.then(|| layer.name.into())
+    }
+
+    /// Puts a stroke that was just made on the layer in hand.
+    pub(super) fn onto_layer(&self, stroke: &mut [Scar]) {
+        // Those of a slider that is being made get its name once it has one.
+        let name = self.layer_for_strokes().filter(|_| !self.is_shaping());
+        if let Some(name) = name {
+            for scar in stroke {
+                *scar = scar.on_slider(Some(name.clone()));
+            }
+        }
+    }
+
+    /// Adds an empty layer on top and takes it in hand.
+    pub fn add_layer(&mut self) -> bool {
+        if self.is_shaping() {
+            return false;
+        }
+        self.drop_joint();
+        let taken: Vec<_> = self.edit_layers().into_iter().map(|l| l.label).collect();
+        let mut labels = (1..).map(|i| format!("Edits {i}"));
+        let label = labels.find(|label| !taken.contains(label));
+        let label = label.expect("there are more numbers than layers");
+        let mut name = None;
+        self.edit_sliders(|document| {
+            name = document.add_layer(&label);
+            name.is_some()
+        });
+        self.drop_joint();
+        name.is_some_and(|name| self.pick_layer(Some(&name)))
+    }
+
+    /// Hides or shows a layer, or locks it or not.
+    pub fn set_layer(&mut self, name: &str, state: EditLayer) -> bool {
+        self.drop_joint();
+        let is_done = self.edit_sliders(|document| document.set_layer(name, state));
+        self.drop_joint();
+        is_done
+    }
+
+    /// Makes a layer of a slider, or a slider of a layer.
+    pub fn turn_layer(&mut self, name: &str, is_layer: bool) -> bool {
+        self.drop_joint();
+        let is_done = self.edit_sliders(|document| document.turn_layer(name, is_layer));
+        self.drop_joint();
+        if is_done && is_layer {
+            self.pick_layer(Some(name));
+        }
+        is_done
+    }
+
+    /// Adds a layer that does the same as this one, and takes it in hand.
+    pub fn copy_layer(&mut self, name: &str) -> bool {
+        let new = self.with_strokes(
+            |document| document.copy_layer(name),
+            |strokes, new| {
+                let copies = strokes.iter().filter_map(|stroke| {
+                    let own = stroke.iter().filter(|scar| is_on(scar, name));
+                    let own: Vec<_> = own
+                        .map(|scar| scar.on_slider(Some(new.as_str().into())))
+                        .collect();
+                    (!own.is_empty()).then_some(own)
+                });
+                let copies: Vec<_> = copies.collect();
+                strokes.extend(copies);
+            },
+        );
+        new.is_some_and(|new| self.pick_layer(Some(&new)))
+    }
+
+    /// Puts all that a layer does into the one under it, which is in hand then.
+    ///
+    /// # Errors
+    ///
+    /// With what is in the way.
+    pub fn merge_layer(&mut self, name: &str) -> Result<(), String> {
+        let mut why = "There is nothing to merge.".to_owned();
+        let under = self.with_strokes(
+            |document| match document.merge_layer(name) {
+                Ok(under) => Some(under.name),
+                Err(error) => {
+                    why = error;
+                    None
+                }
+            },
+            |strokes, under| {
+                for scar in strokes.iter_mut().flatten() {
+                    if is_on(scar, name) {
+                        *scar = scar.on_slider(Some(under.as_str().into()));
+                    }
+                }
+            },
+        );
+        match under {
+            Some(under) => {
+                self.pick_layer(Some(&under));
+                Ok(())
+            }
+            None => Err(why),
+        }
+    }
+
+    /// Changes the sliders in the file and then the strokes, in one step to undo.
+    fn with_strokes(
+        &mut self,
+        edit: impl FnOnce(&mut Document) -> Option<String>,
+        change: impl FnOnce(&mut Vec<Vec<Scar>>, &String),
+    ) -> Option<String> {
+        if self.is_shaping() {
+            return None;
+        }
+        self.drop_joint();
+        let before = self.whole();
+        let steps = self.changes.len();
+        let mut name = None;
+        self.edit_sliders(|document| {
+            name = edit(document);
+            name.is_some()
+        });
+        self.drop_joint();
+        let name = name?;
+        self.changes.truncate(steps);
+        change(&mut self.strokes, &name);
+        let change = Change::Slider(Box::new(before));
+        self.changes.push((self.strokes.len(), change));
+        self.repose();
+        Some(name)
+    }
+}
+
+fn is_on(scar: &Scar, slider: &str) -> bool {
+    scar.slider().is_some_and(|name| **name == *slider)
+}
+
+#[cfg(test)]
+mod tests {
+    use flesh_kernel::{Brush, Follow, Vec3};
+
+    use super::*;
+    use crate::{OrbitCamera, Tool};
+
+    const BEAST: &str = "creature beast {
+  anatomy {
+    bone body {
+      points = [(0, 0, 0), (0, 0.4, 0), (0, 0.8, 0)]
+      radius = [0.2, 0.18, 0.1]
+    }
+    bone arm {
+      parent = body.points[1]
+      points = [(0.15, 0, 0), (0.5, 0, 0), (0.8, 0, 0)]
+      radius = [0.07, 0.06, 0.04]
+    }
+  }
+}
+";
+
+    fn beast(name: &str) -> (Studio, OrbitCamera, std::path::PathBuf) {
+        let folder = std::env::temp_dir().join(format!("edit-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("beast.flesh");
+        std::fs::write(&path, BEAST).unwrap();
+        let studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        (studio, camera, path)
+    }
+
+    fn sculpt(studio: &mut Studio, camera: &OrbitCamera, at: Vec3) {
+        let mut brushes = studio.brushes();
+        brushes.picked = Brush::Clay;
+        studio.set_brushes(brushes);
+        let ray = |to: Vec3| (to - camera.eye()).normalize();
+        assert!(studio.sculpt_press(camera, ray(at), false, false));
+        for i in 1..=8 {
+            studio.sculpt_drag(camera.eye(), ray(at - Vec3::Y * 0.01 * i as f32));
+        }
+        studio.sculpt_release();
+    }
+
+    fn scar(studio: &mut Studio, camera: &OrbitCamera, at: Vec3) {
+        let ray = |to: Vec3| (to - camera.eye()).normalize();
+        assert!(studio.press(camera.eye(), ray(at)));
+        for i in 1..=20 {
+            studio.drag(camera.eye(), ray(at + Vec3::Y * 0.01 * i as f32));
+        }
+        studio.release();
+    }
+
+    fn pull(studio: &mut Studio, camera: &OrbitCamera, joint: &str) {
+        let handle = studio.handle_named(joint).unwrap();
+        let [x, y] = camera.locate(studio.handles()[handle].position);
+        studio.grab(handle, camera, camera.ray(x, y), Tool::Stretch);
+        studio.pull(camera.eye(), camera.ray(x + 0.1, y + 0.1), Follow::Limb);
+        studio.drop_joint();
+    }
+
+    /// How far things are all over the creature.
+    fn look(studio: &Studio) -> Vec<f32> {
+        let at = |i: usize, step: f32| (i as f32 * step).fract();
+        let spots = (0..4000).map(|i| {
+            let [x, y, z] = [0.618_034, 0.754_878, 0.569_84].map(|step| at(i, step));
+            Vec3::new(1.2 * x - 0.2, 1.0 * y - 0.1, 0.6 * z - 0.3)
+        });
+        spots.map(|q| studio.flesh().distance(q).value).collect()
+    }
+
+    fn gap(a: &[f32], b: &[f32]) -> f32 {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_layer_takes_all_kinds_of_work_and_hides_it() {
+        let (mut studio, camera, path) = beast("kinds");
+        let plain = look(&studio);
+        assert!(studio.add_layer());
+        let layer = studio.layer_in_hand().unwrap();
+        assert_eq!(layer.label, "Edits 1");
+        assert!(gap(&look(&studio), &plain) == 0.0);
+
+        sculpt(&mut studio, &camera, Vec3::new(0.0, 0.5, 0.0));
+        scar(&mut studio, &camera, Vec3::new(0.02, 0.1, 0.0));
+        pull(&mut studio, &camera, "arm.2");
+        assert!(studio.take_astray().is_none());
+        let done = look(&studio);
+        assert!(gap(&done, &plain) > 0.05);
+        assert!(
+            studio
+                .strokes()
+                .iter()
+                .flatten()
+                .all(|s| is_on(s, &layer.name))
+        );
+
+        let state = |is_hidden| EditLayer {
+            is_hidden,
+            is_locked: false,
+        };
+        assert!(studio.set_layer(&layer.name, state(true)));
+        assert!(gap(&look(&studio), &plain) < 1e-4);
+        assert!(studio.why_not_on_layer().is_some());
+        assert!(studio.set_layer(&layer.name, state(false)));
+        assert!(gap(&look(&studio), &done) < 1e-4);
+
+        // The file says the same.
+        studio.save().unwrap();
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert!(gap(&look(&again), &done) < 1e-4);
+        assert!(again.layer_in_hand().is_none());
+
+        // Everything can be undone, one by one, and comes back.
+        for _ in 0..5 {
+            studio.undo();
+        }
+        assert!(gap(&look(&studio), &plain) < 1e-4);
+        assert!(studio.strokes().is_empty() && studio.edit_layers().len() == 1);
+        for _ in 0..3 {
+            studio.redo();
+        }
+        assert!(gap(&look(&studio), &done) < 1e-4);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_plain_creature_can_be_worked_on_under_a_layer() {
+        let (mut studio, camera, path) = beast("under");
+        assert!(studio.add_layer());
+        let name = studio.layer_in_hand().unwrap().name;
+        sculpt(&mut studio, &camera, Vec3::new(0.0, 0.5, 0.0));
+        assert!(studio.pick_layer(None));
+        sculpt(&mut studio, &camera, Vec3::new(0.0, 0.2, 0.0));
+        pull(&mut studio, &camera, "arm.2");
+        assert!(
+            studio.strokes()[1]
+                .iter()
+                .all(|scar| scar.slider().is_none())
+        );
+        let both = look(&studio);
+
+        // Copied and merged again, it is twice as high.
+        assert!(studio.copy_layer(&name));
+        let copy = studio.layer_in_hand().unwrap().name;
+        assert!(copy != name && gap(&look(&studio), &both) > 1e-3);
+        let twice = look(&studio);
+        assert_eq!(studio.merge_layer(&copy), Ok(()));
+        assert_eq!(studio.edit_layers().len(), 1);
+        assert_eq!(studio.layer_in_hand().unwrap().name, name);
+        assert!(
+            studio
+                .strokes()
+                .iter()
+                .flatten()
+                .all(|scar| !is_on(scar, &copy))
+        );
+        studio.undo();
+        assert!(gap(&look(&studio), &twice) < 1e-4);
+        studio.undo();
+        assert!(gap(&look(&studio), &both) < 1e-4);
+
+        assert!(studio.delete_slider(&name));
+        assert_eq!(
+            studio.strokes().iter().flatten().count(),
+            studio.strokes()[1].len()
+        );
+        assert!(studio.edit_layers().is_empty() && studio.layer_in_hand().is_none());
+        studio.undo();
+        assert!(gap(&look(&studio), &both) < 1e-4);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}

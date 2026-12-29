@@ -69,7 +69,7 @@ mod unwrap;
 mod webs;
 mod weights;
 
-pub use bake::{Coats, Texture, bake};
+pub use bake::{Coats, Layer, Texture, bake};
 pub use bends::{Bend, Moves};
 pub use cage::{Density, Mesh, MeshError, mesh};
 pub use expressions::Face;
