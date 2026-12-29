@@ -30,7 +30,7 @@ use std::{error::Error, path::Path, process::ExitCode};
 pub const USAGE: &str = "\
 Commands, which open no window and need no graphics card:
 
-  export CREATURE...  Make .fbx or .obj files for a game engine
+  export CREATURE...  Make .fbx, .glb or .obj files for a game engine
   print CREATURE      Make an .stl file for a resin printer
   set CREATURE        Move sliders or joints and save the result
   info CREATURE...    List sliders, joints, masks and layers

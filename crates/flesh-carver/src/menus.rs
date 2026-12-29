@@ -1,23 +1,25 @@
 //! The menus along the top. What is in them comes from the list of commands.
 
 use flesh_viewport::{
-    colors::{BONE, DIM, EDGE, OXBLOOD, PANEL},
+    colors::{DIM, EDGE, OXBLOOD, PANEL},
     commands::{Command, Menu, Sight, search_keys},
     desk::Action,
 };
 use gpui::{
-    AnyElement, Context, FontWeight, MouseButton, ScrollHandle, SharedString, Window, deferred,
-    div, prelude::*, px,
+    AnyElement, Context, FontWeight, MouseButton, ScrollHandle, Window, deferred, div, prelude::*,
+    px,
 };
 
 use crate::{
-    look::{self, with_tip},
     paint::color as tint,
     rooms::Rooms,
-    window::Shell,
+    window::{
+        Shell,
+        search::{Hit, told},
+    },
 };
 
-const ROW: f32 = 28.0;
+const ROW: f32 = 42.0;
 
 pub struct Open {
     /// `None` is all of them in one, for a window without room for their names.
@@ -131,14 +133,22 @@ impl Shell {
         let mut actions = vec![Action::Ran(command.label)];
         actions.extend(command.run);
         self.act_all(actions, window, cx);
-        match command.shows {
-            Some(Sight::Setting(name)) => {
+        if let Some(sight) = command.shows {
+            self.see(sight, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Brings something in sight.
+    pub fn see(&mut self, sight: Sight, window: &mut Window, cx: &mut Context<Self>) {
+        match sight {
+            Sight::Setting(name) => {
                 self.show_side();
                 self.point_at(&name);
             }
-            Some(Sight::Settings) => self.turn_side(),
-            Some(Sight::About) => self.shows_about = true,
-            None => {}
+            Sight::Settings => self.turn_side(),
+            Sight::About => self.shows_about = true,
+            Sight::Preferences => self.open_preferences(window, cx),
         }
         cx.notify();
     }
@@ -229,7 +239,7 @@ impl Shell {
             .absolute()
             .top(px(33.0))
             .left_0()
-            .w(px(280.0))
+            .w(px(380.0f32.min(rooms.window[0] - 16.0)))
             .max_h(px((rooms.window[1] - rooms.top - 12.0).max(80.0)))
             .overflow_y_scroll()
             .track_scroll(&open.list)
@@ -262,18 +272,44 @@ impl Shell {
         Some(behind.into_any_element())
     }
 
-    /// Opens the search, and says how to get there without the mouse.
-    pub fn find_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let button = look::button("find", false).child("Find").on_click(
-            cx.listener(|this, _, window, cx| this.act(Action::Search(true), window, cx)),
-        );
-        let keys = search_keys()[0].label();
-        // What it opens is right under it.
-        let tip = match self.is_searching() {
-            false => format!("Search everything the app can do ({keys})"),
-            true => String::new(),
+    /// The way to everything that the app can do. It is always in sight, with its keys, so that
+    /// someone new finds it.
+    pub fn find_box(&self, rooms: &Rooms, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let keys = search_keys(self.app.desk().keymap);
+        let keys = keys.first().map(|keys| keys.label());
+        // Half a question would only puzzle people.
+        let text = match rooms.window[0] >= 1150.0 {
+            true => "What do you want to do?",
+            false => "Find",
         };
-        with_tip(button, tip)
+        div()
+            .id("find")
+            .h(px(30.0))
+            .flex_1()
+            .min_w(px(130.0))
+            .max_w(px(420.0))
+            .flex()
+            .items_center()
+            .gap_2()
+            .px(px(12.0))
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(tint(EDGE))
+            .bg(tint(PANEL))
+            .hover(|style| style.bg(tint(EDGE)))
+            .cursor_pointer()
+            .text_color(tint(DIM))
+            .child(div().flex_1().min_w_0().truncate().child(text))
+            .children(keys.map(|keys| {
+                div()
+                    .flex_none()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(keys)
+            }))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.act(Action::Search(true), window, cx);
+            }))
     }
 }
 
@@ -284,11 +320,8 @@ fn row(
     cx: &mut Context<Shell>,
 ) -> impl IntoElement + use<> {
     let can = command.why_not.is_none();
-    let label = command.label.trim_start_matches("Tool: ").to_owned();
-    let keys = command.keys.first().map(|keys| keys.label());
-    let tip = command.why_not.map_or(command.more.clone(), str::to_owned);
-    let is_on = command.is_on;
-    let row = div()
+    let hit = Hit::from(command.clone());
+    div()
         .id(at)
         .h(px(ROW))
         .flex()
@@ -304,28 +337,5 @@ fn row(
                     this.run(command.clone(), window, cx);
                 }))
         })
-        .text_color(tint(if can { BONE } else { DIM.faded(0.6) }))
-        .child(
-            div()
-                .flex_none()
-                .size(px(6.0))
-                .rounded_full()
-                .when(is_on, |dot| dot.bg(tint(BONE))),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .when(is_on, |label| label.font_weight(FontWeight::SEMIBOLD))
-                .child(SharedString::from(label)),
-        )
-        .children(keys.map(|keys| {
-            div()
-                .flex_none()
-                .text_size(px(12.0))
-                .text_color(tint(DIM))
-                .child(SharedString::from(keys))
-        }));
-    with_tip(row, tip)
+        .child(told(&hit, is_marked))
 }

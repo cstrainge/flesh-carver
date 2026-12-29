@@ -5,14 +5,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+keywords = ["sculpting", "sdf", "raymarching", "wgpu", "creature"]
+categories = ["graphics", "rendering"]
 
 [dependencies]
 base64 = "0.23"
 bytemuck = { version = "1.25", features = ["derive"] }
-flesh-creature = { path = "../flesh-creature" }
-flesh-kernel = { path = "../flesh-kernel" }
-flesh-mesh = { path = "../flesh-mesh" }
+flesh-creature.workspace = true
+flesh-kernel.workspace = true
+flesh-mesh.workspace = true
 flate2 = "1"
 glam = "0.34"
 half = "2"
@@ -21,6 +22,10 @@ png = "0.18"
 rayon = "1"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
+toml = "1"
 pollster = "1"
 wgpu = "30"
 rfd = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"

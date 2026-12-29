@@ -15,7 +15,7 @@ fn open(name: &str) -> (Studio, OrbitCamera, std::path::PathBuf) {
     let folder = std::env::temp_dir().join(format!("flesh-claws-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("arm.flesh");
-    let sample = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/arm.flesh");
+    let sample = concat!(env!("CARGO_MANIFEST_DIR"), "/samples/arm.flesh");
     std::fs::copy(sample, &path).unwrap();
     let studio = Studio::open(Document::open(&path).unwrap()).unwrap();
     let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());

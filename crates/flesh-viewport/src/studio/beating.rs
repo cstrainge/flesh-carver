@@ -11,7 +11,7 @@ use std::{
 };
 
 use flesh_creature::Document;
-use flesh_kernel::{Floor, Follow, Vec3, Veins, twin_name};
+use flesh_kernel::{Floor, Follow, PaintBlend, Tip, Vec3, Veins, twin_name};
 
 use super::*;
 
@@ -32,6 +32,11 @@ impl Dice {
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
+    }
+
+    /// Others, whose rolls leave these as they are.
+    fn aside(&self) -> Self {
+        Self(!self.0 << 5)
     }
 
     fn below(&mut self, count: usize) -> usize {
@@ -117,6 +122,8 @@ enum Edit {
     Comb,
     PaintHair,
     StyleHair,
+    /// A row of feathers is pulled out, or the picked one is changed.
+    Feathers,
     PullWeb,
     MoveWeb,
     TuneWeb,
@@ -142,7 +149,8 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 51] = [
+const ALL: [Edit; 52] = [
+    Edit::Feathers,
     Edit::Layers,
     Edit::Stretch,
     Edit::Pose,
@@ -1147,6 +1155,31 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
             studio.set_hair_way(HairWay::Pull);
         }
+        Edit::Feathers => {
+            studio.set_hair_way(HairWay::Feathers);
+            for dial in 0..2 {
+                studio.set_lock_dial(dial, dice.between(0.0, 1.0));
+            }
+            if studio.lock_press(&camera, place, REACH) {
+                for at in on_way(place, to, 3) {
+                    studio.lock_drag(&camera, at);
+                }
+                studio.lock_release();
+            }
+            if studio.has_lock() && dice.below(2) == 0 {
+                if let Some(dot) = dice.pick(&studio.lock_dots()) {
+                    let from = camera.locate(dot);
+                    if studio.lock_press(&camera, from, REACH) {
+                        studio.lock_drag(&camera, to);
+                        studio.lock_release();
+                    }
+                }
+                let dial = dice.below(4);
+                studio.set_lock_dial(dial, dice.between(0.05, 1.0));
+                studio.lock_release();
+            }
+            studio.set_hair_way(HairWay::Pull);
+        }
         Edit::Comb => {
             studio.set_hair_way(HairWay::Comb);
             studio.set_lock_dial(0, dice.between(0.0, 1.0));
@@ -1245,6 +1278,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let brush = studio.mask_brush();
             studio.set_mask_brush(MaskBrush {
                 width: dice.between(0.006, 0.2),
+                tip: Tip::presets()[dice.aside().below(14)].2,
                 ..brush
             });
             let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
@@ -1269,6 +1303,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                     studio.rename_mask(mask, ["mist", "Glow", "a b"][dice.below(3)]);
                 }
                 5 => {
+                    let own = &mut dice.aside();
                     for _ in 0..dice.below(3) {
                         let shine = dice.below(101) as u8;
                         let look = flesh_kernel::Finish {
@@ -1276,6 +1311,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                             places: flesh_kernel::Places {
                                 folds: shine / 2,
                                 seams: shine,
+                                around: shine / 3,
                                 ..flesh_kernel::Places::default()
                             },
                             spread: flesh_kernel::Spread {
@@ -1284,11 +1320,17 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                                 ..flesh_kernel::Spread::default()
                             },
                             wears: dice.below(101) as u8,
+                            raised: own.below(201) as i8,
+                            keeps_color: own.below(3) == 0,
+                            keeps_shine: own.below(3) == 0,
                             ..flesh_kernel::Finish::SCAR
                         };
                         studio.set_mask_finish((shine > 20).then_some(look));
                     }
                     studio.set_mask_strength(mask, dice.between(0.0, 1.0));
+                    let (blend, ..) = PaintBlend::ALL[own.below(PaintBlend::ALL.len())];
+                    studio.set_mask_blend(mask, blend);
+                    studio.cling_mask(mask, own.below(3) == 0);
                     studio.finish_release();
                 }
                 6 => studio.move_mask(mask, dice.below(2) == 0),
@@ -1524,6 +1566,7 @@ impl Places {
                 | Edit::Comb
                 | Edit::PaintHair
                 | Edit::StyleHair
+                | Edit::Feathers
                 | Edit::PullWeb
                 | Edit::MoveWeb
                 | Edit::TuneWeb
@@ -1647,7 +1690,7 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
     let mut carving = studio.carving();
     if !with_clay {
         for stroke in &mut carving.strokes {
-            stroke.retain(|scar| scar.hair().is_some());
+            stroke.retain(|scar| scar.hair().is_some() || scar.row().is_some());
         }
     }
     let [flesh, carving] = studio.document.as_ref().unwrap().contents(&carving);
@@ -1675,13 +1718,53 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
             there.len()
         ));
     }
+    let feathers = |studio: &Studio| -> Vec<_> {
+        let rows = studio.strokes.iter().flatten();
+        rows.map(|row| row.plumes(&studio.flesh))
+            .filter(|row| !row.is_empty())
+            .collect()
+    };
+    let [there, here_too] = [&again, studio].map(feathers);
+    if there.len() != here_too.len() {
+        return Err(format!(
+            "{} rows of feathers, and {} in the file",
+            here_too.len(),
+            there.len()
+        ));
+    }
+    for (a, b) in there.iter().flatten().zip(here_too.iter().flatten()) {
+        let turned = a.quill.way.distance(b.quill.way);
+        if !is_finite(b.root) || !is_finite(b.quill.way) || turned > 1e-2 {
+            return Err(format!("a feather is {turned} away in the file"));
+        }
+    }
+    let [there, here] = [&again, studio].map(Studio::locks_of_hair);
     let locks = studio.strokes.iter().flatten();
     let locks = locks.filter(|scar| scar.hair().is_some());
-    let is_swallowed = locks.map(|lock| {
+    let is_lost = locks.map(|lock| {
         // One of a limb that was cut off has no places left.
         let root = lock.places(&studio.flesh).first().copied().flatten();
-        root.is_none_or(|root| studio.flesh.distance(root).value < -0.02)
+        let depth = root.map(|root| studio.flesh.distance(root).value);
+        depth.is_none_or(|depth| !(-0.02..0.1).contains(&depth))
     });
+    let hairs = studio.strokes.iter().flatten();
+    for hair in hairs.filter(|scar| with_clay && scar.hair().is_some()) {
+        // However far the skin has gone since, it grows out of that.
+        let places = hair.places(&studio.flesh);
+        let is_over = |p: &Vec3| studio.flesh.distance(*p).value > -0.02;
+        if places
+            .first()
+            .copied()
+            .flatten()
+            .is_some_and(|p| is_over(&p))
+        {
+            let root = hair.run(&studio.flesh)[0];
+            let off = studio.flesh.distance(root).value;
+            if off.abs() > 4e-3 {
+                return Err(format!("hair starts {off} off the skin"));
+            }
+        }
+    }
     // Where they come out of the skin. The end inside of it can point any way in a crease.
     let roots = |studio: &Studio| -> Vec<Option<Vec3>> {
         let locks = studio.strokes.iter().flatten();
@@ -1691,13 +1774,13 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
         runs.map(|run| run.first().copied()).collect()
     };
     let roots: Vec<_> = roots(&again).into_iter().zip(roots(studio)).collect();
-    for (i, ((a, b), is_swallowed)) in there.iter().zip(here).zip(is_swallowed).enumerate() {
+    for (i, ((a, b), is_lost)) in there.iter().zip(here).zip(is_lost).enumerate() {
         let far = b.points().iter().find(|(p, _)| !is_finite(*p));
         if let Some((p, _)) = far {
             return Err(format!("hair is at {p}"));
         }
         // Without its clay the skin is somewhere else. A root that a limb has swallowed can come
-        // out on any side.
+        // out on any side, and one that hangs far over rough skin can land beside where it did.
         let root = roots
             .get(i)
             .and_then(|(a, b)| Some(a.as_ref()?.distance((*b)?)));
@@ -1705,7 +1788,7 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
             root.unwrap_or(0.0),
             a.points()[15].0.distance(b.points()[15].0),
         ];
-        if with_clay && !is_swallowed && ends[0].max(ends[1]) > 1e-2 {
+        if with_clay && !is_lost && ends[0].max(ends[1]) > 1e-2 {
             return Err(format!("a lock is {ends:?} away in the file"));
         }
     }

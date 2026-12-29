@@ -1,0 +1,148 @@
+<!-- The installer's pages. Windows Installer measures them in units of its own, 370 by 270 for a
+     whole page, and stretches packaging/windows/*.jpg over that. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <WixVariable Id="WixUIBannerBmp" Value="packaging/windows/banner.jpg" />
+    <WixVariable Id="WixUIDialogBmp" Value="packaging/windows/first.jpg" />
+    <Binary Id="First" SourceFile="packaging/windows/first.jpg" />
+    <Binary Id="Other" SourceFile="packaging/windows/other.jpg" />
+
+    <UI Id="Pages">
+      <!-- Close to the program's colors. Its exact BONE comes out black here, nobody knows why. -->
+      <TextStyle Id="Plain" FaceName="Segoe UI" Size="9" />
+      <TextStyle Id="Dim" FaceName="Segoe UI" Size="9" Red="169" Green="173" Blue="182" />
+      <TextStyle Id="Lead" FaceName="Segoe UI" Size="11" Red="255" Green="255" Blue="255" />
+      <TextStyle Id="Head" FaceName="Segoe UI Semibold" Size="18" Red="224" Green="222" Blue="216" />
+      <!-- WiX's own pages, for files in use and errors, ask for these. -->
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI Semibold" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI Semibold" Size="10" Red="247" Green="245" Blue="240" />
+      <Property Id="DefaultUIFont" Value="Plain" />
+
+      <UIRef Id="WixUI_Common" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+
+      <!-- The picture comes first in each and has TabSkip="no", or it covers the buttons. -->
+      <Dialog Id="Welcome" Width="370" Height="270" Title="[ProductName]">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
+        <Control Id="Tagline" Type="Text" X="180" Y="146" Width="176" Height="48" Transparent="yes" NoPrefix="yes" Text="{\Lead}An expressive creature design suite, for your dreams as much as your nightmares." />
+        <Control Id="Version" Type="Text" X="180" Y="205" Width="176" Height="14" Transparent="yes" NoPrefix="yes" Text="{\Dim}Version [ProductVersion]" />
+        <Control Id="Install" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Text="&amp;Install">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Where" Type="PushButton" X="10" Y="241" Width="66" Height="18" Text="&amp;Folder...">
+          <Publish Event="NewDialog" Value="Folder" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="222" Y="241" Width="66" Height="18" Cancel="yes" Text="Cancel">
+          <Publish Event="SpawnDialog" Value="Stop" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="Folder" Width="370" Height="270" Title="[ProductName]">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="Other" />
+        <Control Id="Path" Type="PathEdit" X="20" Y="82" Width="330" Height="18" Property="INSTALLFOLDER" />
+        <Control Id="List" Type="DirectoryList" X="20" Y="106" Width="330" Height="98" Property="INSTALLFOLDER" Sunken="yes" />
+        <Control Id="Head" Type="Text" X="20" Y="18" Width="270" Height="28" Transparent="yes" Text="{\Head}Where should it go?" />
+        <Control Id="Text" Type="Text" X="20" Y="54" Width="270" Height="14" Transparent="yes" Text="{\Dim}Your creatures are not kept in this folder." />
+        <Control Id="Up" Type="PushButton" X="20" Y="208" Width="66" Height="18" Text="Folder &amp;up">
+          <Publish Event="DirectoryListUp" Value="0" />
+        </Control>
+        <Control Id="OK" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Text="OK">
+          <Publish Event="SetTargetPath" Value="INSTALLFOLDER" Order="1" />
+          <Publish Event="NewDialog" Value="Welcome" Order="2" />
+        </Control>
+        <Control Id="Back" Type="PushButton" X="222" Y="241" Width="66" Height="18" Cancel="yes" Text="Back">
+          <Publish Event="Reset" Value="0" Order="1" />
+          <Publish Event="NewDialog" Value="Welcome" Order="2" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="Working" Width="370" Height="270" Title="[ProductName]" Modeless="yes">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="Other" />
+        <Control Id="Cancel" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Cancel="yes" Text="Cancel">
+          <Publish Event="SpawnDialog" Value="Stop" />
+        </Control>
+        <Control Id="Installing" Type="Text" X="20" Y="18" Width="270" Height="28" Transparent="yes" Hidden="yes" ShowCondition="NOT REMOVE" Text="{\Head}Unpacking the clay" />
+        <Control Id="Removing" Type="Text" X="20" Y="18" Width="270" Height="28" Transparent="yes" Hidden="yes" ShowCondition="REMOVE" Text="{\Head}Cleaning up" />
+        <Control Id="Bar" Type="ProgressBar" X="20" Y="120" Width="330" Height="10" ProgressBlocks="no" Text="Progress">
+          <Subscribe Event="SetProgress" Attribute="Progress" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="Done" Width="370" Height="270" Title="[ProductName]">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
+        <Control Id="Start" Type="PushButton" X="268" Y="241" Width="92" Height="18" Default="yes" Text="&amp;Start carving" DisableCondition="REMOVE" HideCondition="REMOVE">
+          <Publish Event="DoAction" Value="Start" Order="1" />
+          <Publish Event="EndDialog" Value="Return" Order="2" />
+        </Control>
+        <Control Id="Close" Type="PushButton" X="196" Y="241" Width="66" Height="18" Cancel="yes" Text="Close">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Installed" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Hidden="yes" ShowCondition="NOT REMOVE" Text="{\Lead}It's in. You'll find it in the Start menu, and a double-click on a .flesh file opens it too." />
+        <Control Id="Removed" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Hidden="yes" ShowCondition="REMOVE" Text="{\Lead}It's gone. Your creatures are still where you saved them." />
+      </Dialog>
+
+      <!-- When somebody opens the installer again. -->
+      <Dialog Id="Again" Width="370" Height="270" Title="[ProductName]">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
+        <Control Id="Text" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Text="{\Lead}It's installed already. Repair puts back what is missing. Your creatures stay either way." />
+        <Control Id="Repair" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Text="&amp;Repair">
+          <Publish Event="ReinstallMode" Value="amus" Order="1" />
+          <Publish Event="Reinstall" Value="ALL" Order="2" />
+          <Publish Event="EndDialog" Value="Return" Order="3" />
+        </Control>
+        <Control Id="Uninstall" Type="PushButton" X="10" Y="241" Width="66" Height="18" Text="&amp;Uninstall">
+          <Publish Event="Remove" Value="ALL" Order="1" />
+          <Publish Event="EndDialog" Value="Return" Order="2" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="222" Y="241" Width="66" Height="18" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="Stopped" Width="370" Height="270" Title="[ProductName]">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
+        <Control Id="Close" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Cancel="yes" Text="Close">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+        <Control Id="Text" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Text="{\Lead}Stopped. Nothing on your computer was changed." />
+      </Dialog>
+
+      <Dialog Id="Failed" Width="370" Height="270" Title="[ProductName]">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
+        <Control Id="Close" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Cancel="yes" Text="Close">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+        <Control Id="Text" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Text="{\Lead}That didn't work, and everything was put back as it was. Restart Windows and try once more." />
+      </Dialog>
+
+      <Dialog Id="Stop" Width="370" Height="270" Title="[ProductName]">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="Other" />
+        <Control Id="No" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Cancel="yes" Text="Keep going">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Yes" Type="PushButton" X="222" Y="241" Width="66" Height="18" Text="Stop">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+        <Control Id="Head" Type="Text" X="20" Y="18" Width="270" Height="28" Transparent="yes" Text="{\Head}Stop here?" />
+        <Control Id="Text" Type="Text" X="20" Y="54" Width="270" Height="28" Transparent="yes" Text="{\Dim}Then nothing on your computer is changed." />
+      </Dialog>
+
+      <InstallUISequence>
+        <Show Dialog="Welcome" Before="ExecuteAction" Condition="NOT Installed" />
+        <Show Dialog="Again" After="Welcome" Condition="Installed AND NOT REMOVE" />
+        <Show Dialog="Working" After="Again" />
+        <Show Dialog="Done" OnExit="success" />
+        <Show Dialog="Stopped" OnExit="cancel" />
+        <Show Dialog="Failed" OnExit="error" />
+      </InstallUISequence>
+      <AdminUISequence>
+        <Show Dialog="Done" OnExit="success" />
+        <Show Dialog="Stopped" OnExit="cancel" />
+        <Show Dialog="Failed" OnExit="error" />
+      </AdminUISequence>
+    </UI>
+  </Fragment>
+</Wix>

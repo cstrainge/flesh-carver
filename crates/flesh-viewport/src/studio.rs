@@ -3,6 +3,8 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
+    thread,
+    time::Duration,
 };
 
 use flesh_creature::pieces::{FanShape, Ready};
@@ -14,6 +16,7 @@ use flesh_kernel::{
 
 use crate::{
     Anatomy, Dial, OrbitCamera, Tool,
+    app::Progress,
     fat::Kneading,
     larder,
     muscles::Flexing,
@@ -38,13 +41,16 @@ pub(crate) mod export_groups;
 mod expressions;
 mod eyes;
 mod faces;
+pub use faces::{FaceDial, FacePart};
 mod fan;
+mod feathers;
 mod fuse;
 mod group;
 mod group_gizmo;
 mod growing_hair;
 mod hair_style;
 mod hide;
+mod hung_on;
 mod in_hand;
 mod isolate;
 mod jiggle;
@@ -65,6 +71,8 @@ mod pieces;
 mod plates;
 mod reread;
 mod reshape;
+#[cfg(test)]
+mod riding;
 mod rows;
 mod sacs;
 mod sculpt;
@@ -84,6 +92,7 @@ mod strings;
 mod surveys;
 mod takes;
 mod tight;
+mod tints;
 mod trim;
 mod veins;
 mod webbing;
@@ -346,6 +355,7 @@ pub struct Studio {
     /// How hard the pen presses, up to 1.
     press: f32,
     masks: Masks,
+    tints: tints::Tints,
     solid: Solid,
     pads: pads::Pads,
     veins: VeinHand,
@@ -535,6 +545,7 @@ impl Studio {
             brushes: Brushes::default(),
             press: 1.0,
             masks: Masks::default(),
+            tints: tints::Tints::default(),
             solid: Solid::default(),
             pads: pads::Pads::default(),
             veins: VeinHand::default(),
@@ -625,6 +636,30 @@ impl Studio {
         Self::open_with(document, true)
     }
 
+    /// Waits for all that is made on the side, and tells how far it is. Returns false if it was
+    /// given up. For another thread than the window's.
+    pub fn make_whole(&mut self, progress: &Progress) -> bool {
+        progress.set([0, self.strokes.len()]);
+        loop {
+            if progress.is_off() {
+                return false;
+            }
+            let has_changed = self.tend_clay();
+            if !has_changed && !self.is_remaking() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        // What the first image and the first touch would have to work out.
+        self.seen();
+        true
+    }
+
+    /// Whether slow work happens on the side.
+    pub fn is_hurrying(&self) -> bool {
+        self.in_background
+    }
+
     /// From now on it does not wait for clay that can be made on the side, like a creature
     /// that was [opened quickly](Self::open_quickly).
     pub fn hurry(&mut self) {
@@ -663,8 +698,21 @@ impl Studio {
 
     /// The same for work that was never saved, and still is not.
     pub fn restore(path: &Path, draft: Draft) -> Result<Option<Self>, LoadError> {
+        Self::restore_with(path, draft, false)
+    }
+
+    /// The same as [`open_quickly`](Self::open_quickly), for that.
+    pub fn restore_quickly(path: &Path, draft: Draft) -> Result<Option<Self>, LoadError> {
+        Self::restore_with(path, draft, true)
+    }
+
+    fn restore_with(
+        path: &Path,
+        draft: Draft,
+        in_background: bool,
+    ) -> Result<Option<Self>, LoadError> {
         let saved = draft.saved.clone();
-        let studio = Self::open(Document::restore(path, draft)?);
+        let studio = Self::open_with(Document::restore(path, draft)?, in_background);
         Ok(studio.map(|studio| Self {
             clean: Some(saved),
             ..studio
@@ -673,7 +721,21 @@ impl Studio {
 
     /// What would be lost if the creature were put away now.
     pub fn unsaved(&self) -> Option<Draft> {
-        let texts = self.contents();
+        self.unsaved_in(self.contents())
+    }
+
+    /// Starts to work that out on the side, unless there is no file that it could go in.
+    /// [`Studio::unsaved_in`] takes what arrives.
+    pub fn write_aside(&self) -> Option<mpsc::Receiver<[String; 2]>> {
+        let work = self.document.as_ref()?.contents_aside(self.carving());
+        let (done, texts) = mpsc::channel();
+        // Nobody may be waiting for it any more.
+        thread::spawn(move || done.send(work()));
+        Some(texts)
+    }
+
+    /// What would be lost if the creature were put away while it is like in these texts.
+    pub fn unsaved_in(&self, texts: Option<[String; 2]>) -> Option<Draft> {
         if texts == self.clean {
             return None;
         }
@@ -759,8 +821,14 @@ impl Studio {
             }
             self.set_clean();
             self.shelve_clay();
+            self.shelve_looks();
         }
         Ok(())
+    }
+
+    /// The creature's file, if it has one.
+    pub(crate) fn document(&self) -> Option<&Document> {
+        self.document.as_ref()
     }
 
     /// Writes the creature to other files and carries on in those.
@@ -926,8 +994,31 @@ impl Studio {
 
     /// The handle that a hand on the flesh under a ray would take hold of: the nearest
     /// on that limb, or with `outward`, the next one toward its end.
+    ///
+    /// What is hard on it, such as a spine, only counts if it is what the ray hits. A leg can
+    /// have dozens, and one of them is always closer than the joints of the leg.
     pub fn handle_under(&self, origin: Vec3, ray: Vec3, outward: bool) -> Option<usize> {
         let (_, end) = self.held_bone(origin, ray)?;
+        self.handle_beside(end, origin, ray, outward)
+    }
+
+    /// The same for what Pose takes hold of, which is never something that only sits on a limb.
+    pub fn handle_to_pull(&self, origin: Vec3, ray: Vec3) -> Option<usize> {
+        let (hit, end) = self.held_bone(origin, ray)?;
+        let end = self.carrier(end, hit);
+        if self.armature.is_solid(end) {
+            return self.handle_of(end);
+        }
+        self.handle_beside(end, origin, ray, false)
+    }
+
+    fn handle_beside(&self, end: JointId, origin: Vec3, ray: Vec3, outward: bool) -> Option<usize> {
+        let piece = self.armature.solid_root(end);
+        let piece = piece.map(|first| self.armature.solid_piece(first));
+        let is_hit = |handle: &Handle| match &piece {
+            Some(piece) => piece.contains(&handle.joint),
+            None => !self.armature.is_solid(handle.joint),
+        };
         // The nearest in the image, because that is where the artist sees the joints.
         let away = |handle: &Handle| (handle.position - origin).normalize().distance(ray);
         let nearest = |outward: bool| {
@@ -937,11 +1028,14 @@ impl Studio {
             let handles = self.handles.iter().enumerate();
             handles
                 .filter(|(_, handle)| along(handle) && self.shows_joint(handle.joint))
+                .filter(|(_, handle)| is_hit(handle))
                 .map(|(i, handle)| (i, away(handle)))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(i, _)| i)
         };
-        nearest(outward).or_else(|| nearest(false))
+        nearest(outward)
+            .or_else(|| nearest(false))
+            .or_else(|| self.handle_of(end))
     }
 
     /// Where a ray meets the flesh, and the joint at the end of the bone there.
@@ -986,6 +1080,21 @@ impl Studio {
         nearest.map(|(joint, _)| joint)
     }
 
+    /// How far a joint is turned.
+    #[cfg(test)]
+    pub(crate) fn turn_of(&self, name: &str) -> glam::Quat {
+        self.pose.rotation(self.armature.find(name).unwrap())
+    }
+
+    /// What swings when a handle is pulled in Pose.
+    #[cfg(test)]
+    pub(crate) fn pivot_name(&self, handle: usize) -> Option<String> {
+        let pivot = self
+            .armature
+            .swings_from(&self.pose, self.handles[handle].joint)?;
+        Some(self.armature.name(pivot).to_owned())
+    }
+
     /// The handle to pull at so that what is under a ray swings from where it starts: a hand
     /// from its wrist, a forearm from its elbow. Right on a joint, it is that joint.
     pub fn handle_to_swing(&self, origin: Vec3, ray: Vec3) -> Option<usize> {
@@ -998,16 +1107,20 @@ impl Studio {
             return None;
         }
         let (hit, end) = self.held_bone(origin, ray)?;
+        let end = self.carrier(end, hit);
         let away = |handle: &Handle| handle.position.distance(hit);
         let is_on = |handle: &Handle| {
             let thick = self.armature.joint_at_rest(handle.joint).radius;
-            self.leads_to(handle.joint, end) && away(handle) < ON_JOINT * thick
+            self.leads_to(handle.joint, end)
+                && away(handle) < ON_JOINT * thick
+                && !self.armature.is_solid(end)
         };
         let handles = || self.handles.iter().enumerate();
         let on = handles().filter(|(_, handle)| is_on(handle));
         let on = on.min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
         let swings = on.is_none();
-        let (found, handle) = on.or_else(|| handles().find(|(_, handle)| handle.joint == end))?;
+        let own = || Some(self.handle_of(end)?).map(|i| (i, &self.handles[i]));
+        let (found, handle) = on.or_else(own)?;
         let can_reach = self.armature.can_reach(handle.joint);
         can_reach.then_some((found, swings))
     }
@@ -1110,7 +1223,7 @@ impl Studio {
     /// How much further a joint goes than the place where the hand is, if both swing around
     /// `pivot`. So the flesh stays under the pointer.
     fn lever(&self, pivot: JointId, at: Vec3, hand: Vec3, facing: Vec3) -> f32 {
-        let Some(pivot) = self.handles.iter().find(|handle| handle.joint == pivot) else {
+        let Some(pivot) = self.handle_of(pivot).map(|handle| self.handles[handle]) else {
             return 1.0;
         };
         let [whole, part] = [at, hand].map(|at| (at - pivot.position).reject_from(facing));
@@ -2471,12 +2584,24 @@ impl Studio {
         joints
             .into_iter()
             .filter(|(joint, _)| self.points.contains(joint) && shows(*joint))
-            // A limb that starts in a joint would put a second marker on it.
+            // A limb that starts in a joint would put a second marker on it. If only one of the
+            // two bends, that is the one to show.
             .filter(|(joint, at)| {
+                let bends = |limb: &JointId| {
+                    self.points.contains(limb)
+                        && shows(*limb)
+                        && joints_at(*limb).distance(*at) < 1e-4
+                        && self.gives_way_to(*joint, *limb)
+                };
+                if self.armature.sprouts_on(*joint).any(|limb| bends(&limb)) {
+                    return false;
+                }
                 let parent = self.armature.parent_of(*joint);
                 let hidden = parent.filter(|_| self.armature.is_sprout(*joint));
                 !hidden.is_some_and(|parent| {
-                    self.points.contains(&parent) && joints_at(parent).distance(*at) < 1e-4
+                    !self.gives_way_to(parent, *joint)
+                        && self.points.contains(&parent)
+                        && joints_at(parent).distance(*at) < 1e-4
                 })
             })
             .map(|(joint, position)| Handle { joint, position })

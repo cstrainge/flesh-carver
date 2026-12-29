@@ -34,8 +34,10 @@ impl App {
             Action::Choose => {
                 self.choices = Some(shelf::creatures());
                 self.prefabs = prefabs::all(self.has_begun);
+                self.has_looked = false;
             }
             Action::GoBack => self.close_choices(),
+            Action::StopOpening => self.leave_opening(),
             Action::StartFrom(name) => self.put_away(Next::From(name)),
             Action::KeepBody => self.ask_where_to_keep_body(),
             Action::New(clay) => self.put_away(Next::New(clay)),
@@ -59,8 +61,9 @@ impl App {
                     self.ask_where_to_export();
                 }
             }
-            Action::SendToUnreal => self.send_to_unreal(),
+            Action::SendToGame => self.send_to_game(),
             Action::SendElsewhere => self.ask_where_to_send(),
+            Action::SendToNew(kind) => self.ask_for_new_project(kind),
             Action::AskToPrint => self.asks_to_print = !self.is_kept_by_slider(),
             Action::SetPrint(print) => self.print = print,
             Action::Print(does) => {
@@ -147,6 +150,13 @@ impl App {
             Action::Step => self.step(),
             Action::GoTo(at) => self.go_to(at),
             Action::ShowGround(shows) => self.show_ground(shows),
+            Action::ShowHelp(shows) => self.show_help(shows),
+            Action::OpenHelp(opens) => self.has_help_open = opens,
+            Action::Prefer(what) => self.prefer(what),
+            Action::Latch(keys) => {
+                let is_done = keys == self.latched;
+                self.latch(if is_done { Modifiers::default() } else { keys });
+            }
             Action::Floor(floor) => {
                 self.studio.set_floor(floor);
                 // Its settings are only there while it is.
@@ -483,6 +493,16 @@ impl App {
                     self.studio.set_mask_strength(mask, strength);
                 }
             }
+            Action::MaskBlend(blend) => {
+                if let Some(mask) = self.studio.picked_mask() {
+                    self.studio.set_mask_blend(mask, blend);
+                }
+            }
+            Action::MaskClings(clings) => {
+                if let Some(mask) = self.studio.picked_mask() {
+                    self.studio.cling_mask(mask, clings);
+                }
+            }
             Action::HideMask(is_hidden) => {
                 if let Some(mask) = self.studio.picked_mask() {
                     self.studio.hide_mask(mask, is_hidden);
@@ -675,6 +695,16 @@ impl App {
                 self.studio.set_slider(&name, value);
                 self.tuning = Some(Tuning::Joint);
             }
+            Action::OpenFace(index, to) => {
+                self.pause();
+                self.studio.set_face_dial(index, to);
+                self.tuning = Some(Tuning::Expression);
+            }
+            Action::OpenFaces { jaws, open } => {
+                self.pause();
+                self.studio.open_faces(jaws, open);
+                self.changed = true;
+            }
             Action::Express(name, share) => {
                 self.pause();
                 self.studio.express(&name, share);
@@ -793,6 +823,7 @@ impl App {
     }
 
     pub(super) fn pick(&mut self, tool: Tool) {
+        self.latch(Modifiers::default());
         self.studio.pull_row(false);
         self.studio.set_sets_limits(false);
         self.studio.drop_stroke();
@@ -900,7 +931,10 @@ impl App {
             Some(Tuning::Expression) => self.studio.face_release(),
             Some(Tuning::Floor) => self.studio.release_floor(),
             Some(Tuning::Bones) if self.travel.is_replay => {}
-            Some(Tuning::Bones) => prefs::set_bone_strength(self.bone_strength),
+            Some(Tuning::Bones) => {
+                let choices = self.choices_now();
+                self.prefs.keep(&choices);
+            }
             Some(Tuning::Dial) => match self.tunes() {
                 Tunes::Row => self.studio.finish_row_dial(),
                 Tunes::Split => self.studio.finish_split_dial(),

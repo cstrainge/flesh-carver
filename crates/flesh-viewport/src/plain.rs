@@ -1,15 +1,13 @@
 //! What [`Own`] stands for, as settings like all others, for windows that have no drawing of
 //! their own for it.
 
-use std::borrow::Cow;
-
 use flesh_creature::MaskLabel;
 use flesh_kernel::{Brush, CAPTURED};
 
 use crate::{
-    Growth, Kind, MASK_COLORS, Print, Pull, Room, Tool, TurnGrip,
+    Kind, MASK_COLORS, Print, Room, Tool, TurnGrip,
     colors::{Color, NOD, SWAY, TWIST},
-    deed::Deed,
+    commands,
     desk::{Action, Desk},
     expressions,
     settings::{About, Group, Own, Press, Setting, Slide},
@@ -33,95 +31,17 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
 }
 
 /// How to look at the creature from elsewhere right now.
-pub fn view_hint(desk: &Desk<'_>) -> &'static str {
+pub fn view_hint(desk: &Desk<'_>) -> String {
     let is_trimming = desk.tool == Tool::Sculpt && desk.brushes.picked == Brush::Trim;
     if is_trimming && !desk.picks_strokes {
         // A line can start beside the creature.
-        return "Right-drag to turn, or hold V and Z and drag. Scroll: zoom.";
+        return match commands::turning_keys(desk.keymap) {
+            Some(keys) => format!("Right-drag to turn, or hold {keys} and drag. Scroll: zoom."),
+            None => "Right-drag to turn. Scroll: zoom.".to_owned(),
+        };
     }
-    "Drag beside the creature to turn it, or right-drag to turn around a spot. Scroll: zoom. \
-     Shift-drag: slide."
-}
-
-/// What the tool in hand does right now.
-pub fn hint(desk: &Desk<'_>) -> Cow<'static, str> {
-    let picked = desk.brushes.picked;
-    let is_plain = desk.tool == Tool::Sculpt && !desk.picks_strokes && !desk.sets_limits;
-    if is_plain && !picked.grabs() && picked != Brush::Trim {
-        return brush_hint(Deed::in_hand(desk.brushes)).into();
-    }
-    tool_hint(desk).into()
-}
-
-fn brush_hint(deed: Deed) -> String {
-    let look = deed.look();
-    let what = look.more;
-    let keys = match deed.other() {
-        _ if deed.brush == Brush::Smooth => String::new(),
-        Some(other) => format!(" Hold Shift to smooth, or Alt for {}.", other.look().label),
-        None => " Hold Shift to smooth.".to_owned(),
-    };
-    format!("{}: drag on the skin. {what}.{keys}", look.label)
-}
-
-fn tool_hint(desk: &Desk<'_>) -> &'static str {
-    match desk.tool {
-        Tool::Pose if desk.shaped.is_some() => {
-            "Drag the face to where this takes it. Press Done when it is there."
-        }
-        _ if desk.sets_limits => "Click a joint, then drag its dots for how far it goes.",
-        Tool::Pose if desk.stop.is_some_and(|stop| stop.is_limit) => {
-            "The joint is at its limit. On the right you can let it go further."
-        }
-        Tool::Pose => pose_hint(desk.pull),
-        Tool::Grow if desk.growth == Growth::Draw => DRAWN_HINT,
-        Tool::Sculpt if desk.picks_strokes => {
-            "Click a stroke and drag it over the skin. Delete takes it out. Esc goes back to \
-             sculpting."
-        }
-        Tool::Sculpt if desk.brushes.picked == Brush::Trim => {
-            "Drag a line across a part. The shaded side comes off, or the other one with Alt."
-        }
-        Tool::Sculpt => match desk.brushes.picked {
-            Brush::Move => "Press on a lump and drag it along.",
-            Brush::Tug => {
-                "Press on flesh and drag it. It gets thin or bulges, and slides over the bones."
-            }
-            Brush::Twist => "Press on flesh, then drag right or left to turn it.",
-            Brush::Swell => {
-                "Press on a lump, then drag any way to blow it up. Hold Alt to shrink it."
-            }
-            _ => Tool::Sculpt.card().hint,
-        },
-        Tool::Fat if desk.stuffs => {
-            "Click the creature to put guts in, or drag the ones it has to where they belong."
-        }
-        Tool::Mask if in_hand(desk).is_some_and(|mask| mask.fat.is_some()) => {
-            "Paint where this fat goes. Hold Alt to take it off again."
-        }
-        tool => tool.card().hint,
-    }
-}
-
-fn in_hand<'a>(desk: &Desk<'a>) -> Option<&'a MaskLabel> {
-    desk.masks.get(desk.picked_mask?)
-}
-
-/// What a drag with the Pose tool does.
-const DRAWN_HINT: &str = crate::tools::hold_hint!(
-    "draw out of the body, and a limb grows along your line. Zigzag across a leg to wind around \
-     it. Without it, a drag moves the joint it starts on."
-);
-
-fn pose_hint(pull: Pull) -> &'static str {
-    match pull {
-        Pull::Reach => {
-            "Drag a part to swing it from its joint. Drag a ring to bring the whole limb."
-        }
-        Pull::Draw => "Press where the bend starts and draw. The limb lies along your line.",
-        Pull::Stretch => "Drag the end of a neck, spine or limb to make it longer or shorter.",
-        Pull::Crack => "Drag what is beyond a joint to bend it past where it should stop.",
-    }
+    "Drag beside the creature to turn it, or right-drag to turn around a spot. Scroll: zoom."
+        .to_owned()
 }
 
 /// How to print the creature, while that is being asked.
@@ -159,6 +79,36 @@ pub fn printing(desk: &Desk<'_>) -> Option<Group> {
         wall.millimeters = Some(1);
         settings.push(Setting::Slide(wall));
     }
+    let one = Action::SetPrint(Print {
+        most: None,
+        ..print
+    });
+    let one = Press::new("One piece", "Your printer has to be large enough", one);
+    let several = Press::new("Pieces with pegs", "For more than fits in your printer", {
+        let most = Some(print.most.unwrap_or(Print::MOST));
+        Action::SetPrint(Print { most, ..print })
+    });
+    settings.push(Setting::Choice {
+        label: "Comes in",
+        options: vec![
+            one.picked(print.most.is_none()),
+            several.picked(print.most.is_some()),
+        ],
+    });
+    if let Some(most) = print.most {
+        let mut most = Slide::new("Longest piece", most, [40.0, 400.0], move |most| {
+            let most = Some(most);
+            Action::SetPrint(Print { most, ..print })
+        });
+        most.is_logarithmic = true;
+        most.millimeters = Some(0);
+        settings.push(Setting::Slide(most));
+        let mut gap = Slide::new("Room around pegs", print.gap, [0.0, 1.0], move |gap| {
+            Action::SetPrint(Print { gap, ..print })
+        });
+        gap.millimeters = Some(2);
+        settings.push(Setting::Slide(gap));
+    }
     Some(Group {
         title: "Print it in resin".to_owned(),
         about: About::Creature,
@@ -171,9 +121,10 @@ fn plain(own: Own, desk: &Desk<'_>) -> Vec<Setting> {
         Own::Limits => limits(desk),
         Own::Lock => vec![Setting::Switch {
             label: "Locked",
-            more: "Both sides of it move as one piece. To move one joint alone, hold Ctrl or Cmd \
-                   as you drag it."
-                .to_owned(),
+            more: desk.keymap.tell(
+                "Both sides of it move as one piece. To move one joint alone, hold Ctrl as \
+                   you drag it.",
+            ),
             is_on: desk.turning == Some(Kind::Locked),
             act: |locks| Action::Turning(if locks { Kind::Locked } else { Kind::Free }),
         }],
@@ -391,7 +342,7 @@ pub fn known_expressions(desk: &Desk<'_>) -> Vec<Press> {
 
 #[cfg(test)]
 mod tests {
-    use flesh_kernel::{FatKind, Floor};
+    use flesh_kernel::Floor;
 
     use super::*;
     use crate::{
@@ -405,43 +356,6 @@ mod tests {
         let mut app = app::start_in(None, creature, camera, true);
         app.act(Action::Demo);
         app
-    }
-
-    #[test]
-    fn every_brush_says_what_it_does() {
-        let mut app = arm();
-        app.act(Action::Pick(Tool::Sculpt));
-        let mut hints = std::collections::HashSet::new();
-        for deed in Deed::ROWS.iter().flatten().chain(&Deed::LAST) {
-            let mut brushes = app.desk().brushes;
-            brushes.picked = deed.brush;
-            brushes.set_strength(deed.signed(brushes.strength()));
-            app.act(Action::Sculpt(brushes));
-            let hint = hint(&app.desk()).into_owned();
-            assert!(hints.insert(hint.clone()) || deed.is_other, "{hint}");
-        }
-        assert!(hints.contains(
-            "Ridge: drag on the skin. Raises a sharp line. Hold Shift to smooth, or Alt for Crease."
-        ));
-    }
-
-    #[test]
-    fn guts_and_painted_fat_say_what_they_do() {
-        let mut app = arm();
-        app.act(Action::Pick(Tool::Fat));
-        let build = hint(&app.desk()).into_owned();
-        app.act(Action::Stuff(true));
-        let guts = hint(&app.desk()).into_owned();
-        assert!(guts != build && guts.contains("guts"), "{guts}");
-        let kind = FatKind {
-            thick: 0.5,
-            loose: 0.5,
-            hang: 0.0,
-            lumps: 0.0,
-        };
-        app.act(Action::AddFat("Soft".to_owned(), kind));
-        let fat = hint(&app.desk()).into_owned();
-        assert!(fat.contains("this fat"), "{fat}");
     }
 
     /// Without its settings the list gets shorter and jumps to the top under the hand.
