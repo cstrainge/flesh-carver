@@ -704,6 +704,11 @@ made to be dropped into the Content Browser with nothing to set:
 Color and normals are hooked up in the file. Roughness and light through the skin are not,
 because an `.fbx` has no place for them that Unreal reads: put `skin_orm` and `skin_subsurface`
 into the material yourself for now. We have checked all this in Blender, but not in Unreal yet.
+
+`flesh-carver export imp.flesh --send-to path/to/MyGame` skips all of that. It adds a small plugin
+to the project the first time (restart Unreal once), which then brings in every creature that you
+send: into `Content/FleshCarver/imp`, with its materials set up, and into the open level in front of
+the camera. Send it again and it changes where it stands. **We have not tried this in Unreal yet.**
 [`tests/unreal`](tests/unreal/check_import.py) has a creature and a script that will.
 
 An export of the whole creature goes into Unreal as well, but then turn on Flip Green Channel for
