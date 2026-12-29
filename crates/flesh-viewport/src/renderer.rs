@@ -1063,6 +1063,9 @@ impl Renderer {
 
     /// One for a window. The first creature with skin that bends as one piece takes a while to
     /// get ready for, and this draws it with stiff limbs until then.
+    pub fn hasty(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
+        Self::build(gpu, format, studio, false)
+    }
 
     fn build(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio, is_patient: bool) -> Self {
         let device = &gpu.device;

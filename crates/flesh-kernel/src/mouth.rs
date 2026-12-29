@@ -27,6 +27,8 @@ const SHALLOW: f32 = 0.1;
 const SPREAD: f32 = 0.35;
 /// The cheeks end at least this far in front of the hinge.
 const LEAST_CHEEK: f32 = 0.05;
+/// How steep the line of the mouth on a snout is at most, up and down, in radians.
+const SNOUT: [f32; 2] = [-0.4, 0.6];
 /// How round the corners are, unless a mouth says so.
 const ROUND: f32 = 0.09;
 /// How far under the skin the middle of a tooth is, and how far the first is from the corner.
@@ -219,6 +221,14 @@ impl Mouth {
             color: self.color.clamp(Vec3::ZERO, Vec3::ONE),
             ivory: self.ivory.clamp(Vec3::ZERO, Vec3::ONE),
         }
+    }
+
+    /// The way that teeth curve. On a snout that is straight back, however its lips slope, and
+    /// on a mouth that is steeper than those it turns with the mouth.
+    fn throatward(&self) -> Vec3 {
+        let [up, down] = SNOUT;
+        let (rise, back) = (self.line - self.line.clamp(up, down)).sin_cos();
+        Vec3::new(0.0, rise, -back)
     }
 
     /// The furthest that this one opens.
@@ -625,9 +635,13 @@ impl Mouth {
                         *apart.get_or_insert_with(|| wide_at(front, lip, inset).unwrap_or(0.0));
                     side = side.min(apart + SPREAD * (front - along));
                 }
-                // Deep inside, the palate is higher than the lips and the floor lower. The
+                // Between cheeks the palate is higher than the lips and the floor lower. The
                 // teeth reach from there to where they meet.
-                let deep = (-skin(place(along, side)) - THICK).max(0.0);
+                let deep = if self.cheeks > 0.0 {
+                    (-skin(place(along, side)) - THICK).max(0.0)
+                } else {
+                    0.0
+                };
                 gum.push(place(along, side));
                 gum_away.push(level(RISE * deep, HOLLOW));
             }
@@ -712,7 +726,7 @@ impl Mouth {
                 teeth.push(Tooth {
                     root: root - way * (0.35 * long.min(0.05) + away),
                     tip: root + way * (long - end),
-                    back: -Vec3::new(0.0, line.y, line.x),
+                    back: self.throatward(),
                     radius: wide,
                     thin: out.reject_from_normalized(way).normalize_or(Vec3::X),
                     flat: 1.0 / (1.0 - FLATTEST * flat),

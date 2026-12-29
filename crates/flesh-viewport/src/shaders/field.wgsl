@@ -1918,7 +1918,8 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
     let upper = vec3f(abs(q.x), q.yz);
     let shut = turned(q.zy - mouth.hinge, mouth.open) + mouth.hinge;
     let lower = vec3f(upper.x, shut.y, shut.x);
-    let throat = -vec3f(0.0, -sin(mouth.line), cos(mouth.line));
+    let steep = mouth.line - clamp(mouth.line, -0.4, 0.6);
+    let throat = vec3f(0.0, sin(steep), -cos(steep));
     let start = u32(head_data[at + 24u]);
     let count = u32(head_data[at + 25u]);
     var nearest = 1e6;
