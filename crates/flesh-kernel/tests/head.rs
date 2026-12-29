@@ -216,6 +216,54 @@ fn a_pull_takes_the_skin_along_and_leaves_the_rest() {
 }
 
 #[test]
+fn an_end_goes_out_and_the_rest_stays() {
+    let mut armature = neck();
+    let mut head = armature.heads()[0].clone();
+    head.mouth = Some(Mouth::default());
+    *armature.head_mut(&head.name.clone()).unwrap() = head.clone();
+    let field = armature.compile().unwrap();
+    let was = field.heads()[0].posed;
+    for (end, by) in [(1, 0.2), (0, 0.2), (1, -0.1)] {
+        let longer = head.stretched(end, by).unwrap();
+        *armature.head_mut(&head.name).unwrap() = longer;
+        let field = armature.compile().unwrap();
+        let now = field.heads()[0].posed;
+        let by = by.max(-head.overhang[end]);
+        assert!(
+            (now.length / was.length - 1.0 - by).abs() < 1e-3,
+            "{end} {by}"
+        );
+        let ends = [was, now].map(|at| {
+            let front = at.turn * Vec3::Z * at.length;
+            [at.origin, at.origin + front]
+        });
+        // Only that end moved, and the skin near the other is where it was.
+        assert!(ends[0][1 - end].distance(ends[1][1 - end]) < 1e-3);
+        for along in [0.1, 0.25] {
+            let along = if end == 0 { 1.0 - along } else { along };
+            for up in [Vec3::Y, Vec3::X, Vec3::NEG_Y] {
+                let from = was.origin + was.turn * (Vec3::Z * along + up) * was.length;
+                let out = |field: &Field| field.heads()[0].distance(from).value;
+                let same = head.mouth.is_none() || up != Vec3::NEG_Y;
+                let off = (out(&field) - out(&neck().compile().unwrap())).abs();
+                assert!(
+                    !same || off < 0.02 * was.length,
+                    "{end} {by} {along} {up} {off}"
+                );
+            }
+        }
+    }
+    // However far it is pulled, it can still be built.
+    for by in [5.0, -5.0, 5.0, 0.3] {
+        for end in [0, 1] {
+            head = head.stretched(end, by).unwrap();
+            *armature.head_mut(&head.name).unwrap() = head.clone();
+            armature.compile().unwrap();
+        }
+    }
+}
+
+#[test]
 fn no_pull_turns_a_head_inside_out() {
     let mut map = deer_map();
     for i in 0..12 {
@@ -313,6 +361,51 @@ fn an_opening_can_be_empty_and_shut_with_any_number_of_lids() {
 }
 
 #[test]
+fn an_empty_socket_is_round_behind_lids_that_stay() {
+    let with = |has_ball: bool, open: f32, lift: f32| {
+        let change = |eye: &mut Eye| {
+            (eye.has_ball, eye.is_socket) = (has_ball, !has_ball);
+            (eye.open, eye.depth) = (open, 1.5);
+            eye.lift = [0.0, 0.0, lift, 0.0, 0.0, 0.0, 0.0, 0.0].into();
+        };
+        with_an_opening(change, &Pose::default())
+    };
+    let hollow = with(false, 1.0, 0.0);
+    let eye = &hollow.eyes()[0];
+    // Taking the ball out leaves the lids as they were.
+    let whole = with(true, 1.0, 0.0);
+    for up in [-1.1, -0.8, 0.95, 1.2] {
+        let out = eye.turn * Vec3::Z;
+        let from = eye.center + eye.turn * Vec3::Y * (up * eye.size) + out * 0.1;
+        let [a, b] = [&hollow, &whole].map(|field| field.raycast(from, -out).unwrap());
+        assert!(a.distance(b) < 0.02 * eye.size, "{up}");
+    }
+    // Behind them it is wider than the opening.
+    let at = |q: Vec3| eye.center + eye.turn * q * eye.size;
+    for q in [
+        Vec3::ZERO,
+        Vec3::new(0.0, 0.85, 0.1),
+        Vec3::new(0.0, -0.85, 0.1),
+    ] {
+        assert!(hollow.distance(at(q)).value > 0.0, "{q}");
+    }
+    assert!(hollow.distance(at(Vec3::new(0.0, 0.9, 0.55))).value < 0.0);
+    assert!(hollow.distance(at(Vec3::NEG_Z * 0.9)).value > 0.0);
+    assert!(deep(&hollow, Vec2::ZERO) > 1.4);
+    // Shut, it cannot be seen.
+    assert!(deep(&with(false, 0.0, 0.0), Vec2::Y * 0.3) < 0.3);
+    // One lid stands out and the other does not.
+    let lifted = with(true, 1.0, 0.4);
+    let far = |field: &Field, up: f32| {
+        let out = eye.turn * Vec3::Z;
+        let from = eye.center + eye.turn * Vec3::Y * (up * eye.size) + out * 0.1;
+        (field.raycast(from, -out).unwrap() - eye.center).dot(out) / eye.size
+    };
+    assert!(far(&lifted, 0.95) > far(&whole, 0.95) + 0.2);
+    assert!((far(&lifted, -0.8) - far(&whole, -0.8)).abs() < 0.03);
+}
+
+#[test]
 fn lids_and_balls_move_on_their_own_in_a_pose() {
     let mut pose = Pose::default();
     pose.open("eye.lid1", Some(0.0));
@@ -342,6 +435,16 @@ fn no_ray_steps_through_an_eye() {
             let change = |eye: &mut Eye| {
                 (eye.has_ball, eye.lids, eye.open, eye.bulge) = (has_ball, lids, 0.4, 1.0);
                 eye.sunk = if has_ball { Eye::SUNK } else { Eye::HOLE };
+            };
+            fields.push(with_an_opening(change, &Pose::default()));
+        }
+    }
+    for (is_socket, lift) in [(true, 0.0), (false, 0.4), (true, 0.4)] {
+        for open in [0.0, 0.7, 1.0] {
+            let change = |eye: &mut Eye| {
+                (eye.has_ball, eye.is_socket, eye.open) = (!is_socket, is_socket, open);
+                eye.lift = [0.0, 0.0, lift, 0.5 * lift, 0.0, 0.0, 0.0, 0.0].into();
+                eye.depth = 1.6;
             };
             fields.push(with_an_opening(change, &Pose::default()));
         }
@@ -808,4 +911,130 @@ fn a_tug_follows_the_hand_on_an_open_jaw_and_on_a_bone() {
         assert_eq!(pose.opening("head"), Some(0.5));
         assert_eq!(there.heads()[0].mouth.unwrap().open, 0.5);
     }
+}
+
+#[test]
+fn an_expression_keeps_its_hold_when_the_head_changes_shape() {
+    let mut armature = neck();
+    let mut head = armature.heads()[0].clone();
+    head.mouth = Some(Mouth::default());
+    *armature.head_mut(&head.name.clone()).unwrap() = head.clone();
+    let before = armature.compile().unwrap();
+    let field = &before;
+    let place = field.heads()[0].posed;
+    // On the cheek, and further out than anything gets.
+    let aim = place.outside(Vec3::new(1.0, 0.25, 0.7));
+    let way = (place.outside(Vec3::new(0.0, 0.0, 0.7)) - aim).normalize();
+    let hit = field.raycast(aim, way).unwrap();
+    let mut tug = Tug::on("tug1", "noseSneer", field, hit).unwrap();
+    tug.pull = Vec3::Y * 0.05;
+    let spot = field.heads()[0].spot(hit);
+
+    let thinner = Head {
+        map: head.map.pull(spot.along, spot.around, 0.6, 0.2),
+        ..head.clone()
+    };
+    let longer = head.stretched(1, 0.3).unwrap();
+    let shorter = head.stretched(0, -0.1).unwrap();
+    let both = thinner.stretched(1, 0.3).unwrap();
+    for to in [&head, &thinner, &longer, &shorter, &both] {
+        *armature.head_mut(&head.name).unwrap() = to.clone();
+        let field = armature.compile().unwrap();
+        let now = field.heads()[0].posed;
+        let moved = head.carried(to, &tug).settled(&field, &tug, &before);
+        let moved = moved.unwrap();
+        let center = moved.center(&field).unwrap();
+        let off = field.distance(center).value.abs();
+        assert!(off < 0.01 * now.length, "{off} of {}", now.length);
+        let [was, is] = [tug.reach * place.length, moved.reach * now.length];
+        assert!((was - is).abs() < 1e-3 * place.length, "{was} {is}");
+        if to.map == head.map {
+            assert!(center.distance(hit) < 1e-3 * now.length);
+        }
+    }
+}
+
+#[test]
+fn no_tooth_comes_out_through_the_other_jaw() {
+    let mut armature = neck();
+    let mut head = armature.heads()[0].clone();
+    // A chin that goes up under the fangs.
+    head.map = head.map.pull(0.85, 0.9, 0.75, 0.15);
+    for (fangs, long) in [(0.0, 0.05), (1.0, 0.05), (1.0, 0.09)] {
+        for full in [0.0, 1.0] {
+            head.mouth = Some(Mouth {
+                fangs,
+                long,
+                full,
+                teeth: 14,
+                ..Mouth::default()
+            });
+            *armature.head_mut(&head.name).unwrap() = head.clone();
+            let field = armature.compile().unwrap();
+            let is_out = |q: Vec3| {
+                let around = q.x.abs().atan2(q.y) / std::f32::consts::PI;
+                q.x.hypot(q.y) > head.map.skin(q.z, around) + 0.002
+            };
+            for tooth in &field.heads()[0].teeth {
+                // It is out from right beside the lips, or not at all.
+                let on = (0..=20).map(|i| tooth.at(i as f32 / 20.0).0);
+                let on: Vec<_> = on.collect();
+                let out = on
+                    .windows(2)
+                    .filter(|two| !is_out(two[0]) && is_out(two[1]));
+                let lips = head.mouth.unwrap();
+                let deep = out.map(|two| lips.from_lips(two[0])[1].abs());
+                let deep = deep.fold(0.0, f32::max);
+                assert!(
+                    deep < 0.032_f32.max(0.5 * tooth.root.distance(tooth.tip)),
+                    "{fangs} {long} {full} {tooth:?} {deep}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tooth_is_a_fang_or_a_peg_or_a_chisel() {
+    let mut armature = neck();
+    let mut head = armature.heads()[0].clone();
+    // How far the front one goes from its axis halfway and near the tip, each time to the
+    // side and to the front.
+    let mut size = |blunt: f32, flat: f32| {
+        head.mouth = Some(Mouth {
+            blunt,
+            flat,
+            fangs: 0.0,
+            ..Mouth::default()
+        });
+        *armature.head_mut(&head.name).unwrap() = head.clone();
+        let field = armature.compile().unwrap();
+        let head = &field.heads()[0];
+        let teeth = head.teeth.iter().filter(|tooth| tooth.is_lower);
+        let tooth = teeth.max_by_key(|tooth| tooth.index).unwrap();
+        let axis = (tooth.tip - tooth.root).normalize();
+        let sizes = [0.5, 0.97].map(|t| {
+            let middle = tooth.at(t).0;
+            [axis.cross(tooth.thin), tooth.thin]
+                .map(|way| (tooth.surface(middle, way) - middle).length() / tooth.radius)
+        });
+        let end = tooth.surface(tooth.tip, axis).distance(tooth.root);
+        (sizes, end)
+    };
+    let ([fang, tip], long) = size(0.0, 0.0);
+    assert!(
+        (fang[0] - fang[1]).abs() < 0.01 && tip[0] < 0.12,
+        "{fang:?} {tip:?}"
+    );
+    let ([peg, tip], same) = size(1.0, 0.0);
+    assert!(
+        (peg[0] - peg[1]).abs() < 0.01 && tip[0] > 0.8,
+        "{peg:?} {tip:?}"
+    );
+    assert!((same / long - 1.0).abs() < 0.1, "{long} {same}");
+    let ([chisel, tip], _) = size(1.0, 1.0);
+    assert!(
+        chisel[0] > 0.85 && chisel[1] < 0.5 && tip[0] > 0.8,
+        "{chisel:?} {tip:?}"
+    );
 }

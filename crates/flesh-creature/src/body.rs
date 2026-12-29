@@ -889,6 +889,8 @@ fn head(
         ("mouth_overbite", |m, x| m.overbite = x),
         ("teeth_cross", |m, x| m.cross = x),
         ("teeth_thickness", |m, x| m.thick = x),
+        ("teeth_blunt", |m, x| m.blunt = x),
+        ("teeth_flat", |m, x| m.flat = x),
         ("teeth_lean", |m, x| m.lean = x),
         ("teeth_uneven", |m, x| m.uneven = x),
         ("teeth_count", |m, x| m.teeth = x.round() as usize),
@@ -1010,6 +1012,22 @@ fn eye(
         Some(Value::Bool(has_ball)) => *has_ball,
         Some(_) => return Err(fail("needs `true` or `false` for `ball`")),
     };
+    let is_socket = match properties.get("socket") {
+        None => false,
+        Some(Value::Bool(is_socket)) => *is_socket,
+        Some(_) => return Err(fail("needs `true` or `false` for `socket`")),
+    };
+    let lift = match properties.get("lift") {
+        None => Some(Arc::default()),
+        Some(Value::List(lift)) => {
+            let lift = lift
+                .iter()
+                .map(|lift| lift.number().map(|lift| lift as f32));
+            lift.collect()
+        }
+        Some(_) => None,
+    };
+    let lift = lift.ok_or_else(|| fail("needs a `lift` written like `[0, 0.1, 0.2, 0.1]`"))?;
     let rim = match properties.get("rim") {
         None => Some(Eye::almond()),
         Some(Value::List(points)) => points.iter().map(position).collect(),
@@ -1025,10 +1043,16 @@ fn eye(
         along,
         toward,
         rim,
+        lift,
         has_ball,
+        is_socket,
         sunk: number(
             "sunk",
-            if has_ball { Eye::SUNK } else { Eye::HOLE },
+            if has_ball || is_socket {
+                Eye::SUNK
+            } else {
+                Eye::HOLE
+            },
             [-0.5, 1.2],
         )?,
         depth: number("depth", 1.0, [0.1, 2.0])?,

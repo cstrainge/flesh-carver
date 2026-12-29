@@ -57,6 +57,25 @@ impl Document {
         self.keep_if(written && changed)
     }
 
+    /// Gives a head the shape of another one, with its mouth, as a move in a drag. Returns
+    /// false if there is no such head, or if the file keeps it from changing.
+    pub fn set_head_shape(&mut self, name: &str, to: &Head) -> bool {
+        if !self.set_skin(name, &to.map) {
+            return false;
+        }
+        let lines = vec![
+            ("overhang", list(&to.overhang, 1e4)),
+            ("softness", to_nearest(to.softness, 1e3)),
+        ];
+        let written = self.set_lines("head", name, Some(lines));
+        let changed = self.head(name).is_some_and(|now| {
+            let mut both = now.overhang.iter().zip(&to.overhang);
+            both.all(|(a, b)| (a - b).abs() < 1e-3)
+        });
+        let mouth = to.mouth.as_ref();
+        self.keep_if(written && changed) && mouth.is_none_or(|mouth| self.set_mouth(name, mouth))
+    }
+
     /// Gives a head this mouth, as a move in a drag. Returns false if there is no such head,
     /// or if the file keeps it from changing.
     pub fn set_mouth(&mut self, head: &str, mouth: &Mouth) -> bool {
@@ -157,6 +176,8 @@ fn mouth_lines(mouth: &Mouth) -> Vec<(&'static str, String)> {
         ("teeth_count", mouth.teeth.to_string()),
         ("teeth_length", to_nearest(mouth.long, 1e4)),
         ("teeth_thickness", to_nearest(mouth.thick, 1e2)),
+        ("teeth_blunt", to_nearest(mouth.blunt, 1e2)),
+        ("teeth_flat", to_nearest(mouth.flat, 1e2)),
         ("teeth_lean", to_nearest(mouth.lean, 1e2)),
         ("teeth_uneven", to_nearest(mouth.uneven, 1e2)),
         ("teeth_fangs", to_nearest(mouth.fangs, 1e2)),
