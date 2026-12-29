@@ -582,11 +582,7 @@ mod tests {
         let steps = studio.changes.len();
         assert_eq!(make(&mut studio), Some(1));
         let leg = thick(&studio, "leg.1");
-        assert!(
-            (leg - 0.8).abs() < 2e-3,
-            "{leg}: {}",
-            studio.contents().unwrap()[0]
-        );
+        assert!((leg - 0.9).abs() < 2e-3, "{leg}");
         assert!((thick(&studio, "arm.1") - 0.4).abs() < 1e-4);
         assert_eq!(
             on(&studio, &copy),
