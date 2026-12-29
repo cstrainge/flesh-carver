@@ -786,9 +786,13 @@ impl Field {
         self.measure();
     }
 
-    /// Moves the skin off the place where the bones have it, or puts it back. Plates, teeth
-    /// and eyes stay.
+    /// Moves the skin off the place where the bones have it, or puts it back. Plates ride on
+    /// it. Teeth, eyes and what grows out of a bone stay.
     pub fn set_drift(&mut self, drift: Option<Arc<Drift>>) {
+        let severed = self.severed.iter_mut().map(|(_, plate)| plate);
+        for plate in self.plates.iter_mut().chain(severed) {
+            plate.ride(drift.as_deref());
+        }
         self.drift = drift;
         self.measure();
     }
