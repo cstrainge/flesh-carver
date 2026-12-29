@@ -764,6 +764,11 @@ impl Studio {
         Ok(())
     }
 
+    /// The creature's file, if it has one.
+    pub(crate) fn document(&self) -> Option<&Document> {
+        self.document.as_ref()
+    }
+
     /// Writes the creature to other files and carries on in those.
     pub fn save_as(&mut self, path: &Path) -> Result<(), SaveError> {
         if let Some(document) = &mut self.document {

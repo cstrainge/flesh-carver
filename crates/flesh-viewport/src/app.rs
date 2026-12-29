@@ -116,6 +116,10 @@ pub enum Picked {
     },
     /// The Unreal project to send the creature to, from now on.
     Project(PathBuf),
+    /// The folder that Unreal itself is in.
+    Engine(PathBuf),
+    /// Where to make a new project for the creature.
+    NewProject(PathBuf),
     /// Where a limb is kept as a piece.
     Piece(PathBuf),
     /// Where the creature is kept to start others from.
@@ -149,13 +153,20 @@ enum Next {
     Quit,
 }
 
+/// What a dialog asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wants {
+    Open,
+    Save,
+    Folder,
+}
+
 /// Something that the app cannot do by itself. What comes of it goes to [`App::pick_up`].
 pub enum Errand {
     /// Asks for a file.
     File {
         dialog: Box<rfd::AsyncFileDialog>,
-        /// Whether it is for writing.
-        saves: bool,
+        wants: Wants,
         picked: Box<dyn FnOnce(PathBuf) -> Picked + Send>,
     },
     /// Takes a while, so it is done on the side.
@@ -182,7 +193,7 @@ pub fn start_in(
 ) -> App {
     let is_asking = creature.is_sample;
     let camera = between_panels(camera);
-    App {
+    let mut app = App {
         has_own_place: false,
         errands: Vec::new(),
         wants_drawing: Cell::new(true),
@@ -218,6 +229,8 @@ pub fn start_in(
         ground: None,
         tall: None,
         shows_ground: prefs::shows_ground(),
+        shows_help: prefs::shows_help(),
+        has_help_open: false,
         parked: None,
         aim: None,
         bone_strength: prefs::bone_strength(),
@@ -227,6 +240,8 @@ pub fn start_in(
         has_pen: false,
         touched: None,
         modifiers: Modifiers::default(),
+        pressed_keys: Modifiers::default(),
+        latched: Modifiers::default(),
         cursor: Point::default(),
         aside: [0.0; 2],
         pen: None,
@@ -285,7 +300,11 @@ pub fn start_in(
         sending: Arc::default(),
         recent: Vec::new(),
         changed: false,
+    };
+    if let Some(missing) = files::missing(&app.notices) {
+        app.say(missing);
     }
+    app
 }
 
 /// Where to look at a creature from at first.
@@ -306,6 +325,12 @@ fn between_panels(mut camera: OrbitCamera) -> OrbitCamera {
     camera.zoom(-0.25);
     camera.pan(-0.12, -0.02);
     camera
+}
+
+/// How much further away the view has to be so that its sides show as much as its height does.
+fn narrowness(sheet: Sheet) -> f32 {
+    let [width, height] = sheet.size.map(|side| side.max(1) as f32);
+    (height / width).max(1.0)
 }
 
 /// Takes that back.
@@ -532,6 +557,8 @@ pub struct App {
     /// How tall it was then, at rest and as it is sculpted.
     tall: Option<f32>,
     shows_ground: bool,
+    shows_help: bool,
+    has_help_open: bool,
     /// Where the light stays, or `None` while it goes along with the view.
     parked: Option<Light>,
     /// The light being moved.
@@ -546,7 +573,10 @@ pub struct App {
     has_pen: bool,
     /// The joint that was taken hold of last, by name.
     touched: Option<String>,
+    /// What a drag goes by: the keys that are down, and those that were clicked.
     modifiers: Modifiers,
+    pressed_keys: Modifiers,
+    latched: Modifiers,
     cursor: Point,
     /// How far from the cursor a drag that just missed the creature took hold of it.
     aside: [f64; 2],
@@ -870,6 +900,12 @@ impl App {
         if sheet != self.sheet {
             self.hear(|| Step::Sheet(sheet));
         }
+        // What was all in sight stays in sight when a panel makes the view narrow, and comes
+        // back as it was. Who works on a detail keeps it at its size.
+        let by = narrowness(sheet) / narrowness(self.sheet);
+        if self.has_own_place && by != 1.0 && !self.is_close() && self.drag.is_none() {
+            self.camera.distance *= by;
+        }
         self.sheet = sheet;
     }
 
@@ -884,8 +920,7 @@ impl App {
     fn framed(&self, camera: OrbitCamera) -> OrbitCamera {
         if self.has_own_place {
             // The view fits the height, and a narrow one must not cut off the sides.
-            let [width, height] = self.sheet.size.map(|side| side as f32);
-            let distance = camera.distance * (height / width).max(1.0);
+            let distance = camera.distance * narrowness(self.sheet);
             OrbitCamera { distance, ..camera }
         } else {
             between_panels(camera)
@@ -2565,6 +2600,143 @@ pub mod tests {
         assert!((is.distance / camera.distance - 1.0).abs() < 1e-4);
         let off = (is.target - camera.target).length();
         assert!(off < 1e-4 * camera.distance, "{off}");
+    }
+
+    /// What the line at the bottom says about a key is so, and it says it of every key that
+    /// changes something.
+    #[test]
+    fn the_hints_tell_the_truth() {
+        use crate::{Growth, HairWay, Pull, help};
+
+        let none = Modifiers::default();
+        let keys = [
+            Modifiers {
+                control: !cfg!(target_os = "macos"),
+                logo: cfg!(target_os = "macos"),
+                ..none
+            },
+            Modifiers {
+                shift: true,
+                ..none
+            },
+            Modifiers { alt: true, ..none },
+        ];
+        let mut states: Vec<Vec<Action>> = Tool::ALL.map(|tool| vec![Action::Pick(tool)]).into();
+        let more = [HairWay::Paint, HairWay::Comb, HairWay::Style].map(Action::Hair);
+        states.extend(more.map(|way| vec![Action::Pick(Tool::Hair), way]));
+        let more = [Pull::Draw, Pull::Stretch, Pull::Crack].map(Action::Pull);
+        states.extend(more.map(|pull| vec![Action::Pick(Tool::Pose), pull]));
+        let draws = Action::Growth(Growth::Draw);
+        states.push(vec![Action::Pick(Tool::Grow), draws]);
+        states.push(vec![Action::Pick(Tool::Sculpt), Action::PickStrokes(true)]);
+        for deed in Deed::ROWS.iter().flatten().chain(&Deed::LAST) {
+            let mut brushes = table().desk().brushes;
+            brushes.picked = deed.brush;
+            brushes.set_strength(deed.signed(brushes.strength()));
+            states.push(vec![Action::Pick(Tool::Sculpt), Action::Sculpt(brushes)]);
+        }
+
+        // What a drag takes hold of, what it leaves of the creature, and where one looks from.
+        let try_out = &|state: &[Action], held: Modifiers, place: usize| {
+            let mut app = table();
+            for action in state {
+                app.act(action.clone());
+            }
+            let count = app.studio.handles().len();
+            let [at, next] = [count / 2, count / 2 - 1].map(|index| joint(&app, index));
+            let from = [
+                Point::new(0.5 * (at.x + next.x) + 25.0, 0.5 * (at.y + next.y)),
+                at,
+                Point::new(150.0, 300.0),
+            ][place];
+            app.set_modifiers(held);
+            app.moved(from);
+            app.go_on_to(Instant::now());
+            app.button(MouseButton::Left, true);
+            let kind = app.drag.map(|(_, drag)| drag);
+            for step in [0.5, 1.0] {
+                app.moved(Point::new(from.x + 60.0 * step, from.y - 50.0 * step));
+                app.go_on_to(Instant::now());
+            }
+            app.button(MouseButton::Left, false);
+            let said = app.desk().message.map(str::to_owned);
+            (kind, app.studio.contents(), app.camera, said)
+        };
+        let mut wrong = Vec::new();
+        for state in &states {
+            let mut app = table();
+            for action in state {
+                app.act(action.clone());
+            }
+            let help = help::help(&app.desk());
+            let places = [0, 1, 2];
+            let plain =
+                places.map(|place| std::cell::LazyCell::new(move || try_out(state, none, place)));
+            for held in keys {
+                let own = |way: &help::Way| {
+                    way.held == help::plain(held) && way.with != help::With::Scroll
+                };
+                let is_listed = help.ways.iter().any(own);
+                // One is enough, and each takes its time.
+                let changes = places
+                    .into_iter()
+                    .any(|place| try_out(state, held, place) != *plain[place]);
+                if is_listed != changes {
+                    wrong.push(format!(
+                        "{}, {held:?}: listed {is_listed}, changes a drag {changes}",
+                        help.name
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_panel_never_pushes_the_creature_out_of_sight() {
+        let mut app = table();
+        app.give_own_place();
+        let sheet = |width| Sheet {
+            size: [width, 900],
+            scale: 1.0,
+        };
+        app.set_sheet(sheet(1200));
+        let before = app.camera;
+        app.set_sheet(sheet(450));
+        assert!((app.camera.distance / before.distance - 2.0).abs() < 1e-4);
+        app.set_sheet(sheet(1200));
+        assert!((app.camera.distance / before.distance - 1.0).abs() < 1e-4);
+        // Up close the size of things counts.
+        app.camera.distance = 0.1 * before.distance;
+        let close = app.camera;
+        app.set_sheet(sheet(450));
+        assert_eq!(app.camera, close);
+    }
+
+    #[test]
+    fn a_key_that_was_clicked_stays_until_the_next_tool() {
+        let mut app = table();
+        let command = crate::help::plain(Modifiers {
+            control: true,
+            ..Modifiers::default()
+        });
+        app.act(Action::Pick(Tool::Select));
+        app.act(Action::Latch(command));
+        let beside = Point::new(150.0, 150.0);
+        let to = Point::new(200.0, 200.0);
+        let look = app.camera;
+        drag(&mut app, beside, to);
+        assert_eq!(app.camera, look, "it draws a box");
+        // It is no part of a shortcut.
+        app.key(Key::Character("5".into()));
+        assert_eq!(app.desk().tool, Tool::Grow);
+        assert_eq!(app.desk().held, Modifiers::default());
+        app.act(Action::Latch(command));
+        app.key(Key::Escape);
+        assert_eq!(app.desk().latched, Modifiers::default());
+        app.act(Action::Latch(command));
+        app.act(Action::Latch(command));
+        assert_eq!(app.desk().held, Modifiers::default());
     }
 
     /// The same moves with every tool, so that a new one works like those that there are.

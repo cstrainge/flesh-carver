@@ -118,7 +118,6 @@ macro_rules! hold_hint {
         }
     };
 }
-pub(crate) use hold_hint;
 
 const MUSCLE_HINT: &str = hold_hint!(
     "drag to make a muscle. Without it, dots move its ends and slide its bulge, the diamond \
