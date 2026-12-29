@@ -859,7 +859,10 @@ impl Studio {
         let is_new = matches!(grab.work, Work::Draw { .. });
         if let Work::Path { strap, bend, .. } = &grab.work {
             // Back where it runs straight anyway it steers nothing.
-            let straight = self.strap_named(&strap.name).and_then(|now| {
+            // A click on a spare handle has made none yet.
+            let now = self.strap_named(&strap.name);
+            let now = now.filter(|now| now.bends.len() == strap.bends.len());
+            let straight = now.and_then(|now| {
                 let mut without = now.clone();
                 let bend = without.bends.remove(*bend);
                 let off = bend.aside - without.aside(bend.at);
@@ -1166,12 +1169,16 @@ impl Slide {
         camera: &OrbitCamera,
         pointer: [f32; 2],
     ) -> Option<Self> {
+        let on = (along * Self::PLACES as f32).round() as usize;
         let places = (0..=Self::PLACES).map(|i| {
-            let along = i as f32 / Self::PLACES as f32;
+            // Where it is now is one of them, so that a hand that stays there changes nothing.
+            let along = match i == on {
+                true => along,
+                false => i as f32 / Self::PLACES as f32,
+            };
             Some((along, camera.locate(place_on(line, along)?)))
         });
         let line: Vec<_> = places.collect::<Option<_>>()?;
-        let on = (along * Self::PLACES as f32).round() as usize;
         let hold = minus(line.get(on)?.1, pointer);
         Some(Self { line, on, hold })
     }
