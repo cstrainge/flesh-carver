@@ -72,5 +72,6 @@ pub fn ready(document: Document, changes: &Changes) -> Result<Studio, Failure> {
     }
     studio.finish_clay();
     studio.finish_hide();
+    studio.finish_hair();
     Ok(studio)
 }

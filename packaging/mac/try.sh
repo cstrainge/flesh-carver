@@ -25,6 +25,7 @@ lipo "$program" -verify_arch arm64 x86_64
 # Nothing that only a Mac with developer tools has.
 ! otool -L "$program" | grep -v ':$' | grep -v '^	/usr/lib/\|^	/System/'
 "$program" check "$creature"
+"$program" plugins
 
 # The way Finder does it, so this also tells whether macOS knows whose file it is.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"

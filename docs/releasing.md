@@ -65,6 +65,10 @@ icon of a `.flesh` file: `creature.ico`, `creature.icns` and `creature-*.png`.
   more fixes.
 - **Windows** also gets a tiny `flesh-carver.com`, so that commands work in a terminal while the
   program itself opens no black window.
+- **Mac**: the app has two small extensions in it, for Quick Look with the file dialogs and for the
+  icons in Finder. They show the picture that Flesh Carver keeps of a creature in its cache, on
+  butcher paper, or the steak if there is none. They work without a signature. The Mac App Store
+  would probably want them to read the cache in another way, through an app group.
 - **Linux** has everything in `/opt/flesh-carver`.
-- The tools' `extensions` folder, once there is one, goes beside the program: into `target/staged`
-  on Windows, `/opt/flesh-carver` on Linux and `Contents/Resources` on a Mac.
+- The tools' `extensions` folder goes beside the program: into `target/staged` on Windows,
+  `/opt/flesh-carver` on Linux and `Contents/Resources` on a Mac.

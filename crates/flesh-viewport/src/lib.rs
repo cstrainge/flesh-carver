@@ -27,6 +27,8 @@ pub mod find;
 pub mod godot;
 mod ground;
 mod hair;
+mod hair_picture;
+pub mod hair_strips;
 pub mod hand;
 pub mod help;
 mod hide;
@@ -43,7 +45,10 @@ mod one_side;
 mod overlay;
 mod pace;
 pub mod page;
+mod paper;
+pub mod place;
 pub mod plain;
+pub mod plugged;
 pub mod portrait;
 pub mod prefabs;
 pub mod prefs;
@@ -91,4 +96,4 @@ pub use studio::{
     MuscleKind, OwnSlider, Part, Pull, Pulled, Room, Stop, Strung, Studio, Tied, TurnDial,
     TurnGrip,
 };
-pub use tools::{Card, Dial, Icon, Markers, Tab, Tool};
+pub use tools::{Card, Dial, Icon, Markers, Outside, PlugTool, Tab, Tool};

@@ -781,6 +781,8 @@ without an `outline`, cannot be drawn yet.
     the turn. Below 0, or without it, it only turns as far as it reaches over the joint.
 14. `sink` is how much deeper it sinks when that joint bends as far as a knee does, in
     thicknesses, from -3 to 3. Below 0 it comes out.
+15. `color` is a color such as `#7A2A2A`, and `shine` goes from 0 to 1. Without them it is
+    dull bone.
 
 ## Strings
 

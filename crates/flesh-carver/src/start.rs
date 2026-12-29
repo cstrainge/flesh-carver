@@ -233,14 +233,21 @@ impl Shell {
 
     /// One picture with its name, and what a click on it does.
     fn tile(&self, at: usize, prefab: &Prefab, cx: &mut Context<Self>) -> AnyElement {
-        let height = if self.rooms_now().is_low { 84.0 } else { 112.0 };
+        // A sheet of paper is taller than it is wide, and has to be large enough to see who is
+        // on it.
+        let height = match (self.rooms_now().is_low, prefab.does == Does::Opens) {
+            (true, false) => 84.0,
+            (true, true) => 124.0,
+            (false, false) => 112.0,
+            (false, true) => 180.0,
+        };
         let start = STARTS.iter().find(|start| start.action == prefab.action);
         let picture = match &prefab.picture {
             Picture::Ready(png) => Some(self.grid.picture(png)),
             Picture::Missing if prefab.does == Does::Opens => Some(STEAK.clone()),
             _ => start.map(|start| start.picture.clone()),
         };
-        // Those of creatures are cut out, and all of it has to be in sight.
+        // Those of creatures are on paper, and all of it has to be in sight.
         let is_whole = prefab.does == Does::Opens;
         let picture = match picture {
             Some(picture) => img(picture)
