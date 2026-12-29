@@ -1249,7 +1249,7 @@ fn read_point(text: &str) -> Option<Pressed> {
     };
     let anchors = text.split(',').map(read_anchor);
     let is_press = (0.0..=1.0).contains(&press);
-    Some((anchors.collect::<Option<_>>()?, press)).filter(|_| is_press)
+    is_press.then_some((anchors.collect::<Option<_>>()?, press))
 }
 
 /// Reads what a mask makes the creature look like.
