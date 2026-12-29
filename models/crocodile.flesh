@@ -87,7 +87,7 @@ creature crocodile {
       parent = nape.tip
       points = [(0, 0, 0), (0, 0, 0.085)]
       radius = [0.1504, 0.1456]
-      turns = lock
+      turns = [cone(22deg, 0, 0, 12deg), lock]
       front = (0, 1, 0)
       softness = 0.1
       tone = 0.6
@@ -1557,7 +1557,7 @@ creature crocodile {
       parent = skull.tip
       points = [(0, 0, 0.06), (0, -0.012, 0.608)]
       radius = [0.033, 0.0065]
-      turns = [cone(22deg, 0, 0, 12deg), lock]
+      turns = lock
       front = (0, 1, 0)
       softness = 0.09
     }
@@ -1618,24 +1618,28 @@ creature crocodile {
       softness = 0.07
       mouth_hinge = [0.02, 0.0]
       mouth_line = 0.02
-      mouth_corner = 0.275
+      mouth_corner = 0.33
       mouth_open = 0
+      teeth_sockets = 0.8
+      mouth_folds = 0.4
+      mouth_gullet = 1
+      mouth_cheeks = 0.18
       mouth_lips = [0.0065, -0.0014, -0.0179, -0.028, -0.0296, -0.0276, -0.0201, -0.0065, 0.0033, -0.005, -0.0263, -0.0309, -0.0325, -0.0203, -0.0262, 0.0038, -0.0113, -0.0216, -0.0102, -0.0013]
       mouth_overbite = 1
       mouth_tongue = 0.8
       mouth_stop = 0.8
       mouth_full = 0.5
       mouth_color = #66503f
-      teeth_count = 18
+      teeth_count = 20
       teeth_color = #8c7449
       teeth_cross = 0.9
       teeth_length = 0.046
       teeth_thickness = 1.3
-      teeth_lean = 0.34
+      teeth_lean = 0.36
       teeth_uneven = 0.45
       teeth_fangs = 0
-      teeth_upper = [0.44, 0.61, 0.69, 0.72, 0.75, 0.76, 0.84, 0.82, 1.25, 1.71, 1.05, 0.72, 0.58, 0.7, 1.1, 1.23, 0.78, 0.61]
-      teeth_lower = [0.6, 0.63, 0.64, 0.64, 0.64, 0.64, 0.63, 0.62, 0.64, 0.6, 0.58, 0.6, 1.91, 0.85, 0.6, 0.62, 0.73, 0.5]
+      teeth_upper = [0.42, 0.42, 0.44, 0.61, 0.69, 0.72, 0.75, 0.76, 0.82, 0.84, 1.25, 1.71, 1.05, 0.72, 0.3, 0.6, 1.1, 1.23, 0.78, 0.61]
+      teeth_lower = [0.55, 0.55, 0.5, 0.6, 0.63, 0.64, 0.64, 0.64, 0.64, 0.63, 0.64, 0.62, 0.6, 0.3, 1.3, 0.85, 0.6, 0.62, 0.73, 0.58]
     }
     eye eye1_left {
       parent = snout.points[0.225]
