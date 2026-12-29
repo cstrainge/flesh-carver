@@ -139,6 +139,12 @@ const PLATE_HINT: &str = hold_hint!(
      it under the skin, or up to pull it out. Its dots reshape it."
 );
 
+const HAIR_HINT: &str = hold_hint!(
+    "drag out of the skin to pull a lock of hair from it: a mane, a beard, a whisker. Without it, \
+     click a lock to pick it, then drag its dots to move or bend it. Hold Shift and drag over hair \
+     to comb it, or choose Paint on the right to grow whole patches."
+);
+
 const STRING_HINT: &str = hold_hint!(
     "drag from a joint or a heart across plates, and they move with it. Without it, slide the \
      bead for how much. Past the middle they do the opposite. To show a plate where it belongs, \
@@ -531,10 +537,7 @@ impl Tool {
             },
             Self::Hair => Card {
                 label: "Hair",
-                hint: "Drag out of the skin to pull a lock of hair from it: a mane, a beard, a \
-                       whisker. Click a lock to pick it, then drag its dots to move or bend it. \
-                       Hold Shift and drag over hair to comb it, or \
-                       choose Paint on the right to grow whole patches.",
+                hint: HAIR_HINT,
                 icon: Icon {
                     lines: &[
                         &[[2.0, 6.0], [8.0, 4.0], [16.0, 4.0], [22.0, 6.0]],

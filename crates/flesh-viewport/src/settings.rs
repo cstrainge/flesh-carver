@@ -797,7 +797,7 @@ fn hair(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         "Drag the dots on the first and the last feather. The others fan out between them, and \
          open and shut with the limb."
     } else if desk.hair_way == HairWay::Feathers {
-        "Drag out of a limb, as far as the feathers should be long."
+        "Pull a row out of a limb, as far as the feathers should be long."
     } else if desk.has_lock {
         "The next lock you pull comes out just like it."
     } else {

@@ -1622,10 +1622,11 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
     let [there, here] = [&again, studio].map(Studio::locks_of_hair);
     let locks = studio.strokes.iter().flatten();
     let locks = locks.filter(|scar| scar.hair().is_some());
-    let is_swallowed = locks.map(|lock| {
+    let is_lost = locks.map(|lock| {
         // One of a limb that was cut off has no places left.
         let root = lock.places(&studio.flesh).first().copied().flatten();
-        root.is_none_or(|root| studio.flesh.distance(root).value < -0.02)
+        let depth = root.map(|root| studio.flesh.distance(root).value);
+        depth.is_none_or(|depth| !(-0.02..0.1).contains(&depth))
     });
     let hairs = studio.strokes.iter().flatten();
     for hair in hairs.filter(|scar| with_clay && scar.hair().is_some()) {
@@ -1645,15 +1646,15 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
             }
         }
     }
-    for ((a, b), is_swallowed) in there.iter().zip(here).zip(is_swallowed) {
+    for ((a, b), is_lost) in there.iter().zip(here).zip(is_lost) {
         let far = b.points().iter().find(|(p, _)| !is_finite(*p));
         if let Some((p, _)) = far {
             return Err(format!("hair is at {p}"));
         }
         // Without its clay the skin is somewhere else. A root that a limb has swallowed can come
-        // out on any side.
+        // out on any side, and one that hangs far over rough skin can land beside where it did.
         let ends = [0, 15].map(|i| a.points()[i].0.distance(b.points()[i].0));
-        if with_clay && !is_swallowed && ends[0].max(ends[1]) > 1e-2 {
+        if with_clay && !is_lost && ends[0].max(ends[1]) > 1e-2 {
             return Err(format!("a lock is {ends:?} away in the file"));
         }
     }

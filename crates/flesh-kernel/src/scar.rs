@@ -198,8 +198,7 @@ impl Scar {
             // Where skin is rough, the way to it can lead far aside, or end in the air.
             let away = |p: Vec3| flesh.distance(p).value.abs();
             let (gap, laid) = (away(free), place(flesh, anchors)?);
-            let is_there =
-                laid.distance(free) <= 2.5 * gap + 1e-4 && away(laid) <= 0.1 * gap + 1e-3;
+            let is_there = laid.distance(free) <= 2.5 * gap + 1e-4 && away(laid) <= 1e-3;
             let root = match is_there {
                 true => laid,
                 false => flesh.settle_on_top(free),

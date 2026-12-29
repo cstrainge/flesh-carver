@@ -106,7 +106,14 @@ impl App {
             && let Some((at, reach)) = self.touch()
         {
             self.pointer = CursorIcon::Crosshair;
-            if self.combs() || self.paints_hair() {
+            if self.combs() || self.paints_hair() || self.styles_hair() {
+                return;
+            }
+            self.pointer = match self.makes() && self.is_on_skin() {
+                true => CursorIcon::Copy,
+                false => CursorIcon::Default,
+            };
+            if self.makes() {
                 return;
             }
             if self.studio.lock_dot_near(&self.camera, at, reach).is_some() {

@@ -774,6 +774,10 @@ impl App {
                         format!("Hold {key} and draw to make a rib here.")
                     }
                     Tool::Plate => format!("Hold {key} and draw to make a plate here."),
+                    Tool::Hair if self.studio.pulls_feathers() => {
+                        format!("Hold {key} and drag to pull feathers out here.")
+                    }
+                    Tool::Hair => format!("Hold {key} and drag to pull a lock of hair out here."),
                     _ => format!("Hold {key} and drag to make a muscle here."),
                 });
             }
@@ -783,6 +787,10 @@ impl App {
                 self.select(under);
             }
             Some((_, Drag::Bare)) if self.tool == Tool::Plate => {}
+            Some((_, Drag::Bare)) if self.tool == Tool::Hair => {
+                self.studio.drop_lock();
+                self.changed = true;
+            }
             Some((_, Drag::Bare)) => self.pick_muscle(),
             Some((_, Drag::Plate)) => self.studio.plate_release(),
             Some((_, Drag::String)) => self.tie_string(),

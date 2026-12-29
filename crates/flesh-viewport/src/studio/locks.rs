@@ -337,6 +337,20 @@ impl Studio {
         true
     }
 
+    /// Takes hold of a dot of the picked lock or row, and never makes a new one.
+    pub fn lock_grab(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        self.lock_dot_near(camera, at, reach).is_some() && self.lock_press(camera, at, reach)
+    }
+
+    /// Starts to pull a new lock or row out, also from under a dot of the picked one.
+    pub fn lock_pull(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        self.lock_release();
+        let picked = self.hair.picked.take();
+        let is_there = self.lock_press(camera, at, reach);
+        self.hair.picked = picked;
+        is_there
+    }
+
     /// Whether a new lock is in hand, which goes through all places that the pointer goes.
     pub fn is_pulling_lock(&self) -> bool {
         matches!(self.hair.grab, Some(Grab::New { .. }))

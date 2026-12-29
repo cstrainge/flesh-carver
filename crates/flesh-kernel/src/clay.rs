@@ -2825,11 +2825,7 @@ impl Clay {
                     before + (around / 6.0 - (before - under)) * weight
                 }
                 // See `paint`.
-                Brush::Paint
-                | Brush::Hair
-                | Brush::Feathers
-                | Brush::Trim
-                | Brush::Vein => before,
+                Brush::Paint | Brush::Hair | Brush::Feathers | Brush::Trim | Brush::Vein => before,
                 Brush::Move | Brush::Tug | Brush::Twist | Brush::Swell => {
                     // Back through all steps at once. Taking the clay from where each step
                     // left it would blur it every time.

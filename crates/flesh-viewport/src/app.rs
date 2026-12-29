@@ -2090,7 +2090,16 @@ pub mod tests {
         app.act(Action::Pick(Tool::Hair));
         let middle = on_window(&app, app.studio.handles()[1].position);
         let to = Point::new(middle.x + 80.0, middle.y + 90.0);
+        // Nothing new comes out without the key.
         drag(&mut app, middle, to);
+        assert!(app.studio.locks_of_hair().is_empty());
+        let held = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        app.set_modifiers(held);
+        drag(&mut app, middle, to);
+        app.set_modifiers(Modifiers::default());
         let count = app.studio.locks_of_hair().len();
         assert!(count > 0 && app.studio.has_lock());
 
