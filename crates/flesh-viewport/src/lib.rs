@@ -4,6 +4,7 @@
 //! [`Renderer`] draws the creature. The crate `flesh-carver` puts a window around them.
 
 pub mod app;
+pub mod ball;
 mod bench;
 mod camera;
 mod change;
