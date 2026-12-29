@@ -55,6 +55,8 @@ impl App {
             self.reload.asks = false;
             return self.set_mistake(None);
         }
+        // It may not know yet about the last edit.
+        self.check_unsaved_now();
         if self.is_unsaved {
             // A choice between this creature and none is not worth asking about.
             let read = self.path.as_deref().map(shelf::read_again);
@@ -85,6 +87,7 @@ impl App {
             Ok(read) => read,
             Err(error) => return self.set_mistake(Some(error.to_string())),
         };
+        self.check_unsaved_now();
         let had_unsaved = self.is_unsaved;
         self.stop_playing();
         if !self.studio.reread(document) {
@@ -212,6 +215,7 @@ creature worm {
         fn command(&mut self, action: Action) {
             self.app.answer(vec![action], None, false);
             self.app.go_on_to(Instant::now());
+            self.settle();
         }
 
         /// Something that is not saved.
@@ -219,7 +223,22 @@ creature worm {
             self.app.studio.set_mirror(!self.app.studio.is_mirrored());
             self.app.changed = true;
             self.app.go_on_to(Instant::now());
+            self.settle();
             assert!(self.app.is_unsaved());
+        }
+
+        /// Waits until it knows whether there is something to save.
+        fn settle(&mut self) {
+            for _ in 0..5000 {
+                // Drawing takes note of a change, and nothing draws here.
+                let has_changed = self.app.changed().is_some();
+                if self.app.writing.is_none() && !self.app.is_unchecked && !has_changed {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                self.app.go_on_to(Instant::now());
+            }
+            panic!("it never gets to know whether there is something to save");
         }
     }
 

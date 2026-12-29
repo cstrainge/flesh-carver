@@ -553,7 +553,8 @@ pub struct HeadPlace {
 }
 
 impl HeadPlace {
-    fn inside(&self, p: Vec3) -> Vec3 {
+    /// Where a point of the world is in the head's frame, relative to its length.
+    pub fn inside(&self, p: Vec3) -> Vec3 {
         self.turn.inverse() * (p - self.origin) / self.length
     }
 
@@ -603,6 +604,39 @@ pub struct PosedHead {
 }
 
 impl PosedHead {
+    /// The lower lip as it is now, on the skin from one corner of the mouth around the front to
+    /// the other. Empty without a mouth.
+    pub fn lower_lip(&self) -> Vec<Vec3> {
+        let Some(mouth) = self.mouth else {
+            return Vec::new();
+        };
+        let left = mouth.lips_on(|q| self.map.height(q)).into_iter();
+        let left: Vec<_> = left.map(|q| mouth.dropped(q)).collect();
+        let right = left.iter().rev().map(|q| q.with_x(-q.x));
+        let around = left.iter().copied().chain(right);
+        around.map(|q| self.posed.outside(q)).collect()
+    }
+
+    /// Where the front of the lower lip goes as the jaw opens, from here to as wide as it gets.
+    /// Empty if there is no way left, or no mouth.
+    pub fn jaw_way(&self) -> Vec<Vec3> {
+        const STEPS: usize = 16;
+        let Some(mouth) = self.mouth else {
+            return Vec::new();
+        };
+        let lips = mouth.lips_on(|q| self.map.height(q));
+        let Some(front) = lips.last().map(|q| q.with_x(0.0)) else {
+            return Vec::new();
+        };
+        let left = Mouth::WIDEST - mouth.open;
+        if left < 0.05 {
+            return Vec::new();
+        }
+        let steps = (0..=STEPS).map(|i| mouth.open + left * i as f32 / STEPS as f32);
+        let steps = steps.map(|open| Mouth { open, ..mouth }.dropped(front));
+        steps.map(|q| self.posed.outside(q)).collect()
+    }
+
     pub fn distance(&self, p: Vec3) -> Distance {
         self.distance_at(&self.posed, p)
     }

@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use flesh_viewport::{
     colors::{ALARM, BONE, DIM, EDGE, OXBLOOD, PANEL, RAISED},
+    commands,
     desk::Action,
     hand::Modifiers,
     help::{self, Help, Style, Way, With, spans},
@@ -102,7 +103,7 @@ fn with(way: &Way) -> &'static str {
 }
 
 fn chip_width(way: &Way, window: &Window) -> f32 {
-    let caps = way.caps();
+    let caps = way.caps.clone();
     let names = caps.iter().map(|cap| {
         // The rim and the space inside of it.
         width(cap, FontWeight::BOLD, window) + 14.0 + GAP
@@ -130,7 +131,7 @@ fn cap(name: &str, is_lit: bool) -> impl IntoElement + use<> {
 /// One key and what it does.
 fn chip(way: &Way, held: Modifiers, latched: Modifiers) -> gpui::Stateful<gpui::Div> {
     let is_lit = way.held == held;
-    let caps = way.caps();
+    let caps = way.caps.clone();
     let keys = caps.join(" ");
     let chip = div()
         .id(gpui::SharedString::from(format!(
@@ -215,7 +216,7 @@ impl Shell {
         let room = rooms.window[0] - name_width - 24.0 - 44.0;
         // What the tool does comes first, so this only shows where there is room for both.
         let view = plain::view_hint(&desk);
-        let view = (has_rows && normal(&says) + normal(view) + 40.0 <= room).then_some(view);
+        let view = (has_rows && normal(&says) + normal(&view) + 40.0 <= room).then_some(view);
         let fits = |text: &str| normal(text) <= room;
         let shown = match fits(&says) {
             true => says.as_str(),
@@ -241,7 +242,12 @@ impl Shell {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.act(Action::OpenHelp(!is_open), window, cx);
             }));
-        let more = look::with_tip(more, "Everything about this tool, step by step (F1)");
+        let tip = "Everything about this tool, step by step";
+        let tip = match commands::help_key(desk.keymap) {
+            Some(key) => format!("{tip} ({key})"),
+            None => tip.to_owned(),
+        };
+        let more = look::with_tip(more, tip);
         let color = if has_told { ALARM } else { BONE };
         let line = div()
             .flex()
@@ -306,7 +312,7 @@ impl Shell {
         if self.help.shown.replace(topic) != Some(topic) {
             self.help.list.set_offset(gpui::Point::default());
         }
-        let page = page::page(topic);
+        let page = page::page(topic, desk.keymap);
         let heading = |text: &str| {
             div()
                 .mt_2()
@@ -358,9 +364,12 @@ impl Shell {
                     row(dot.flex_none(), text).into_any_element()
                 }
                 Block::Picture(name, _) => match self.help_picture(name) {
-                    Some(picture) => gpui::img(picture)
+                    // An image by itself is as high as its file says, however narrow the card.
+                    Some(picture) => div()
                         .w_full()
-                        .rounded(px(6.0))
+                        .flex_none()
+                        .aspect_ratio(page::PICTURE_RATIO)
+                        .child(gpui::img(picture).size_full().rounded(px(6.0)))
                         .into_any_element(),
                     None => div().into_any_element(),
                 },
@@ -406,7 +415,7 @@ impl Shell {
                         .py_2()
                         .text_color(tint(DIM))
                         .child("Help")
-                        .child(look::with_tip(close, "Esc or F1")),
+                        .child(look::with_tip(close, "Esc")),
                 )
                 .child(
                     div()
@@ -428,7 +437,7 @@ impl Shell {
 
     fn help_picture(&self, name: &str) -> Option<std::sync::Arc<gpui::Image>> {
         let bytes = page::picture(name)?;
-        let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.to_vec());
+        let picture = gpui::Image::from_bytes(gpui::ImageFormat::Webp, bytes.to_vec());
         Some(std::sync::Arc::new(picture))
     }
 }

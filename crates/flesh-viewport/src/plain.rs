@@ -7,6 +7,7 @@ use flesh_kernel::{Brush, CAPTURED};
 use crate::{
     Kind, MASK_COLORS, Print, Room, Tool, TurnGrip,
     colors::{Color, NOD, SWAY, TWIST},
+    commands,
     desk::{Action, Desk},
     expressions,
     settings::{About, Group, Own, Press, Setting, Slide},
@@ -30,13 +31,17 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
 }
 
 /// How to look at the creature from elsewhere right now.
-pub fn view_hint(desk: &Desk<'_>) -> &'static str {
+pub fn view_hint(desk: &Desk<'_>) -> String {
     let is_trimming = desk.tool == Tool::Sculpt && desk.brushes.picked == Brush::Trim;
     if is_trimming && !desk.picks_strokes {
         // A line can start beside the creature.
-        return "Right-drag to turn, or hold V and Z and drag. Scroll: zoom.";
+        return match commands::turning_keys(desk.keymap) {
+            Some(keys) => format!("Right-drag to turn, or hold {keys} and drag. Scroll: zoom."),
+            None => "Right-drag to turn. Scroll: zoom.".to_owned(),
+        };
     }
     "Drag beside the creature to turn it, or right-drag to turn around a spot. Scroll: zoom."
+        .to_owned()
 }
 
 /// How to print the creature, while that is being asked.
@@ -74,6 +79,36 @@ pub fn printing(desk: &Desk<'_>) -> Option<Group> {
         wall.millimeters = Some(1);
         settings.push(Setting::Slide(wall));
     }
+    let one = Action::SetPrint(Print {
+        most: None,
+        ..print
+    });
+    let one = Press::new("One piece", "Your printer has to be large enough", one);
+    let several = Press::new("Pieces with pegs", "For more than fits in your printer", {
+        let most = Some(print.most.unwrap_or(Print::MOST));
+        Action::SetPrint(Print { most, ..print })
+    });
+    settings.push(Setting::Choice {
+        label: "Comes in",
+        options: vec![
+            one.picked(print.most.is_none()),
+            several.picked(print.most.is_some()),
+        ],
+    });
+    if let Some(most) = print.most {
+        let mut most = Slide::new("Longest piece", most, [40.0, 400.0], move |most| {
+            let most = Some(most);
+            Action::SetPrint(Print { most, ..print })
+        });
+        most.is_logarithmic = true;
+        most.millimeters = Some(0);
+        settings.push(Setting::Slide(most));
+        let mut gap = Slide::new("Room around pegs", print.gap, [0.0, 1.0], move |gap| {
+            Action::SetPrint(Print { gap, ..print })
+        });
+        gap.millimeters = Some(2);
+        settings.push(Setting::Slide(gap));
+    }
     Some(Group {
         title: "Print it in resin".to_owned(),
         about: About::Creature,
@@ -86,9 +121,10 @@ fn plain(own: Own, desk: &Desk<'_>) -> Vec<Setting> {
         Own::Limits => limits(desk),
         Own::Lock => vec![Setting::Switch {
             label: "Locked",
-            more: "Both sides of it move as one piece. To move one joint alone, hold Ctrl or Cmd \
-                   as you drag it."
-                .to_owned(),
+            more: desk.keymap.tell(
+                "Both sides of it move as one piece. To move one joint alone, hold Ctrl as \
+                   you drag it.",
+            ),
             is_on: desk.turning == Some(Kind::Locked),
             act: |locks| Action::Turning(if locks { Kind::Locked } else { Kind::Free }),
         }],

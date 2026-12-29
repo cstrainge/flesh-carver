@@ -4,14 +4,20 @@ use std::ops::Range;
 
 use bevy_mikktspace::{Geometry, TangentSpace, generate_tangents};
 use flesh_kernel::{
-    Cuts, Detail, Field, Finish, Mask, Mouth, PosedCuts, PosedEye, PosedMask, Pupil, Scar,
-    ScarRelief, Site, Spread, TaperedCapsule, Vec3, Within,
+    Cuts, Detail, Field, Finish, Mask, Mouth, PaintBlend, PosedCuts, PosedEye, PosedMask, Pupil,
+    Scar, ScarRelief, Site, Spread, Strand, TaperedCapsule, Vec3, Within,
     noise::{cellular, fbm, perlin},
 };
 use glam::Vec2;
 use rayon::prelude::*;
 
-use crate::{Kind, Model, Piece, Shape, model::limbs, through::Layers, unwrap::cells};
+use crate::{
+    Kind, Model, Piece, Shape,
+    model::limbs,
+    through::Layers,
+    tint::{Relief, Stain},
+    unwrap::cells,
+};
 
 /// A square picture that goes on all pieces of one [`Kind`].
 #[derive(Clone, Debug)]
@@ -40,6 +46,7 @@ pub(crate) fn file(kind: Kind, shows: &str) -> String {
         Kind::Plate => "plate",
         Kind::Eye => "eye",
         Kind::Tooth => "tooth",
+        Kind::Hair => "hair",
     };
     format!("{kind}_{shows}.png")
 }
@@ -64,6 +71,8 @@ struct Look {
     height: u8,
 }
 
+/// How far a look stands out of the surface at most, next to the size of the creature.
+const RAISED: f32 = 0.006;
 /// The same colors as in the window.
 const FLESH: Vec3 = Vec3::new(0.0685, 0.0075, 0.0110);
 const WOUND: Vec3 = Vec3::new(0.10, 0.002, 0.004);
@@ -93,6 +102,8 @@ const BLEED: f32 = 1.0 / 256.0;
 const BAND: usize = 32;
 /// How far around a point other flesh can shade it, relative to the size of the creature.
 const SHADE: f32 = 0.16;
+/// How far out it looks for the other side of a small fold, relative to the same.
+const CREASES: [f32; 2] = [0.0012, 0.004];
 /// How thick flesh has to be to let no light through, relative to the same.
 const OPAQUE: f32 = 0.2;
 /// How far apart pores are, relative to the same. It is 2 to 3 mm on a grown man.
@@ -119,44 +130,14 @@ pub fn bake<'a, E>(
     // What was sculpted is in the clay already.
     let scars = scars.into_iter().filter(|scar| scar.brush().is_none());
     let scars: Vec<_> = scars.collect();
-    let relief = |field| {
-        let strands: Vec<_> = scars.iter().map(|scar| scar.strand(field)).collect();
-        ScarRelief::new(&strands)
-    };
-    let on = |mask: &Mask| mask.on(field);
-    let ground = Ground {
-        field,
-        coats: coats
-            .painted
-            .iter()
-            .map(|layer| PosedLayer {
-                paint: on(&layer.paint),
-                wiped: layer.wiped.as_ref().map(on),
-                finish: layer.finish,
-                strength: layer.strength,
-            })
-            .collect(),
-        sculpted: coats.sculpted.each_ref().map(|mask| mask.as_ref().map(on)),
-        inside: &coats.inside.layers,
-        cuts: coats.inside.cuts.as_ref().map(|cuts| cuts.on(field)),
-        relief: relief(field),
-        shut: (!field.heads().is_empty()).then(|| (&model.shut, relief(&model.shut))),
-        size: field.bounding_sphere().1,
-        muscles: {
-            let muscles = field.parts().iter().filter(|part| part.is_muscle);
-            let muscles = muscles.map(|part| {
-                let (center, radius) = part.posed.bounding_sphere();
-                let [a, b] = part.posed.radii();
-                (center, radius + 0.5 * a.max(b), &part.posed)
-            });
-            muscles.collect()
-        },
-        high: field.hide().map_or(1.0, |hide| hide.high().max(1e-6)),
-        limbs: limbs(&model.joints)
-            .into_iter()
-            .map(|limb| hue(&model.joints[limb].name))
-            .collect(),
-    };
+    let strands = |field| -> Vec<_> { scars.iter().map(|scar| scar.strand(field)).collect() };
+    let limbs = limbs(&model.joints).into_iter();
+    let limbs = limbs.map(|limb| hue(&model.joints[limb].name)).collect();
+    let mut ground = Ground::new(field, &strands(field), coats, limbs);
+    if !field.heads().is_empty() {
+        let shut = &model.shut;
+        ground.shut = Some((shut, ScarRelief::new(&strands(shut))));
+    }
     let kinds = [
         (Kind::Skin, side),
         (Kind::Plate, side),
@@ -209,7 +190,8 @@ pub fn bake<'a, E>(
             add("thickness", 1, &|look| [look.thickness; 3])?;
             add("subsurface", 1, &|look| [look.subsurface; 3])?;
             add("translucency", 3, &|look| look.translucency)?;
-            if field.hide().is_some() {
+            if field.hide().is_some() || coats.painted.iter().any(|layer| layer.finish.raised != 0)
+            {
                 add("height", 1, &|look| [look.height; 3])?;
             }
         }
@@ -243,6 +225,64 @@ pub struct Coats {
     pub inside: Inside,
 }
 
+impl Coats {
+    /// Balls around everything on a plate or on the skin that may look different, see
+    /// [`Mask::spots`]. `None` if that can be anywhere.
+    pub(crate) fn spots(&self, plate: Option<&str>) -> Option<Vec<(Vec3, f32)>> {
+        let mut painted = self.painted.iter();
+        if painted.any(|layer| !layer.finish.places.is_nowhere()) {
+            return None;
+        }
+        let painted = self.painted.iter().map(|layer| &layer.paint);
+        let cuts = self.inside.cuts.iter().flat_map(Cuts::masks);
+        let all = painted.chain(self.sculpted.iter().flatten()).chain(cuts);
+        let all = all.flat_map(|mask| {
+            let (middles, reach) = mask.spots(plate);
+            middles.into_iter().map(move |middle| (middle, reach))
+        });
+        Some(all.collect())
+    }
+
+    /// Whether nothing looks any different with them.
+    pub fn is_blank(&self) -> bool {
+        let is_there = |layer: &Layer| !layer.finish.places.is_nowhere() || !layer.paint.is_blank();
+        let has_paint = self.painted.iter().any(is_there);
+        let has_scars = self.sculpted.iter().any(Option::is_some);
+        !has_paint && !has_scars && self.inside.cuts.is_none()
+    }
+}
+
+/// The relief at the corners of a brick, for each of some sizes, and where a point is between them.
+pub(crate) type Near<'a> = (&'a [u8], Option<&'a [Relief; 8]>, Vec3);
+
+fn near_relief((sizes, corners, part): Near, size: u8) -> [f32; 2] {
+    let which = sizes.iter().position(|known| *known == size);
+    let Some((which, corners)) = which.zip(corners) else {
+        return [0.0; 2];
+    };
+    let mut sum = [0.0; 2];
+    for (i, corner) in corners.iter().enumerate() {
+        let side = |axis: usize| {
+            if i >> axis & 1 == 1 {
+                part[axis]
+            } else {
+                1.0 - part[axis]
+            }
+        };
+        let share = side(0) * side(1) * side(2);
+        for (sum, value) in sum.iter_mut().zip(corner[which]) {
+            *sum += share * value;
+        }
+    }
+    sum
+}
+
+/// How large a creature is for its looks, whose patterns must not grow with every bit of clay.
+pub fn size_of(field: &Field) -> f32 {
+    let clay = field.coat().map_or(0.0, |coat| coat.clay().high());
+    field.bounding_sphere().1 - clay
+}
+
 /// What a creature is made of below its surface.
 #[derive(Clone, Debug, Default)]
 pub struct Inside {
@@ -262,6 +302,10 @@ pub struct Layer {
     pub finish: Finish,
     /// How much of it shows, from 0 to 1.
     pub strength: f32,
+    /// How its color mixes with what is below.
+    pub blend: PaintBlend,
+    /// Whether it only shows where the one below it is.
+    pub clings: bool,
 }
 
 /// The same on a creature in some pose.
@@ -270,6 +314,8 @@ struct PosedLayer<'a> {
     wiped: Option<PosedMask<'a>>,
     finish: Finish,
     strength: f32,
+    blend: PaintBlend,
+    clings: bool,
 }
 
 /// How much light gets to a point and how thick the flesh is there, then how much red, green and
@@ -277,7 +323,7 @@ struct PosedLayer<'a> {
 type Light = [f32; 6];
 
 /// What is looked at.
-struct Ground<'a> {
+pub(crate) struct Ground<'a> {
     field: &'a Field,
     relief: ScarRelief,
     /// The same with shut mouths, if there are any.
@@ -290,8 +336,8 @@ struct Ground<'a> {
     size: f32,
     /// Every muscle, and how far around which point it still shows.
     muscles: Vec<(Vec3, f32, &'a TaperedCapsule)>,
-    /// How far the skin's scales and the like stand out at most.
-    high: f32,
+    /// The lowest and the highest that scales and looks stand out of the skin.
+    heights: [f32; 2],
     /// A color for the limb of every joint.
     limbs: Vec<[u8; 3]>,
 }
@@ -304,6 +350,35 @@ struct Coated {
     metal: f32,
     /// How much of the pores is left.
     pores: f32,
+    /// How much of what was there before still shows.
+    keep: f32,
+    /// About what color that has, as far as it is not in `color` yet.
+    under: Vec3,
+    /// The same for how rough it is.
+    under_rough: f32,
+    /// How far it stands out of the surface.
+    raised: f32,
+    /// From letting no light in at -1 to all of it at 1.
+    light: f32,
+}
+
+impl Coated {
+    /// Where nothing is known yet about what looks go on.
+    const NOTHING: Self = Self {
+        color: Vec3::ZERO,
+        rough: 0.0,
+        metal: 0.0,
+        pores: 1.0,
+        keep: 1.0,
+        under: Vec3::ZERO,
+        under_rough: 0.0,
+        raised: 0.0,
+        light: 0.0,
+    };
+
+    fn stain(self) -> Stain {
+        (self.color, self.keep, self.rough, self.metal)
+    }
 }
 
 /// A piece of the creature that is painted.
@@ -445,13 +520,13 @@ impl<'a> Patch<'a> {
 
 /// The ways right and up in the texture for every corner, worked out in the same way as in
 /// all other tools (MikkTSpace), or light would show the seams.
-struct Tangents<'a> {
+pub(crate) struct Tangents<'a> {
     shape: &'a Shape,
-    corners: Vec<[(Vec3, f32); 4]>,
+    pub(crate) corners: Vec<[(Vec3, f32); 4]>,
 }
 
 impl<'a> Tangents<'a> {
-    fn new(shape: &'a Shape) -> Self {
+    pub(crate) fn new(shape: &'a Shape) -> Self {
         let mut tangents = Self {
             shape,
             corners: vec![[(Vec3::X, 1.0); 4]; shape.mesh.quads.len()],
@@ -461,6 +536,8 @@ impl<'a> Tangents<'a> {
         tangents
     }
 }
+
+impl<'a> Tangents<'a> {}
 
 impl Geometry for Tangents<'_> {
     fn num_faces(&self) -> usize {
@@ -703,6 +780,8 @@ fn empty(piece: &Patch) -> Look {
             Kind::Plate => PLATE,
             Kind::Eye => piece.eye.map_or(PUPIL, |eye| eye.white),
             Kind::Tooth => TOOTH,
+            // Whoever makes it brings its pictures.
+            Kind::Hair => TOOTH,
         }),
         normal: [128, 128, 255],
         surface: [255, 128, 0],
@@ -719,12 +798,180 @@ fn skin_at(field: &Field, relief: &ScarRelief, p: Vec3) -> f32 {
     field.whole_skin(p) - relief.relief(p) - worn
 }
 
-impl Ground<'_> {
+impl<'a> Ground<'a> {
+    pub(crate) fn new(
+        field: &'a Field,
+        strands: &[Strand],
+        coats: &'a Coats,
+        limbs: Vec<[u8; 3]>,
+    ) -> Self {
+        let on = |mask: &Mask| mask.on(field);
+        let painted = coats.painted.iter().map(|layer| PosedLayer {
+            paint: on(&layer.paint),
+            wiped: layer.wiped.as_ref().map(on),
+            finish: layer.finish,
+            strength: layer.strength,
+            blend: layer.blend,
+            clings: layer.clings,
+        });
+        let muscles = field.parts().iter().filter(|part| part.is_muscle);
+        let muscles = muscles.map(|part| {
+            let (center, radius) = part.posed.bounding_sphere();
+            let [a, b] = part.posed.radii();
+            (center, radius + 0.5 * a.max(b), &part.posed)
+        });
+        Self {
+            field,
+            coats: painted.collect(),
+            sculpted: coats.sculpted.each_ref().map(|mask| mask.as_ref().map(on)),
+            inside: &coats.inside.layers,
+            cuts: coats.inside.cuts.as_ref().map(|cuts| cuts.on(field)),
+            relief: ScarRelief::new(strands),
+            shut: None,
+            size: size_of(field),
+            muscles: muscles.collect(),
+            heights: heights(field, coats),
+            limbs,
+        }
+    }
+
+    /// How far a point is from the skin.
+    pub(crate) fn skin_distance(&self, p: Vec3) -> f32 {
+        skin_at(self.field, &self.relief, p)
+    }
+
+    pub(crate) fn plate_distance(&self, plate: usize, p: Vec3) -> f32 {
+        self.field.plate_distance(plate, p) - self.relief.plate_relief(p)
+    }
+
+    /// What all looks and sculpted scars come to at a point of the skin, where `out` is the way
+    /// out.
+    pub(crate) fn skin_tint(&self, p: Vec3, out: Vec3, near: Near) -> Stain {
+        let (muscle, bone, _) = self.under(p);
+        let needs_light = self.coats.iter().any(|coat| {
+            let places = &coat.finish.places;
+            places.thin > 0 || places.bone > 0
+        });
+        let [_, thick, .., below] = match needs_light {
+            true => self.light(p, out, true),
+            false => [1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let site = Site {
+            bone: bone.max(below),
+            thin: 1.0 - smoothstep(0.1, 0.6, thick),
+            muscle,
+            ..Site::default()
+        };
+        let look = self.coated(
+            p,
+            out,
+            None,
+            site,
+            |size| near_relief(near, size),
+            Coated {
+                under: self
+                    .field
+                    .worn(p)
+                    .map_or(FLESH, |worn| FLESH.lerp(worn.color, worn.cover)),
+                under_rough: 0.52,
+                ..Coated::NOTHING
+            },
+        );
+        let paint = |mask: &Option<PosedMask>| mask.as_ref().map_or(0.0, |mask| mask.at(p, None));
+        let [healed, cut] = self.sculpted.each_ref().map(paint);
+        let scar = 1.0 - 0.01 * f32::from(Finish::SCAR.shine);
+        let over = |look: Coated, color: Vec3, rough: f32, there: f32| Coated {
+            color: look.color.lerp(color, there),
+            rough: look.rough + (rough - look.rough) * there,
+            metal: look.metal * (1.0 - there),
+            keep: look.keep * (1.0 - there),
+            ..look
+        };
+        let look = over(look, Finish::SCAR.light(), scar, healed);
+        over(look, WOUND * (1.0 - 0.4 * cut), 0.2, cut).stain()
+    }
+
+    /// The same for a plate.
+    pub(crate) fn plate_tint(&self, plate: usize, p: Vec3, out: Vec3, near: Near) -> Stain {
+        let hard = |size| near_relief(near, size);
+        let site = Site::default();
+        let limb = &self.field.plates()[plate];
+        let bare = Coated {
+            under: if limb.is_limb {
+                limb.light_at(p)
+            } else {
+                PLATE
+            },
+            under_rough: if limb.is_limb {
+                0.65 - 0.5 * limb.shine
+            } else {
+                0.5
+            },
+            ..Coated::NOTHING
+        };
+        self.coated(p, out, Some(plate), site, hard, bare).stain()
+    }
+
+    /// The sizes of folds and edges that looks ask for.
+    pub(crate) fn relief_sizes(&self) -> Vec<u8> {
+        let asks = |coat: &&PosedLayer| {
+            let places = &coat.finish.places;
+            places.folds > 0 || places.edges > 0
+        };
+        let sizes = self.coats.iter().filter(asks);
+        let mut sizes: Vec<u8> = sizes.map(|coat| coat.finish.spread.size).collect();
+        sizes.sort_unstable();
+        sizes.dedup();
+        sizes
+    }
+
+    /// [`relief_at`](Self::relief_at) for each of these sizes, close to a point near the surface.
+    pub(crate) fn reliefs(
+        &self,
+        p: Vec3,
+        out: Vec3,
+        sizes: &[u8],
+        distance: impl Fn(Vec3) -> f32,
+    ) -> Relief {
+        // The smallest folds are not much larger than how far off the surface `p` may be.
+        let p = p - out * distance(p);
+        let off = distance(p);
+        let level = |p: Vec3| distance(p) - off;
+        let at = |size: &u8| self.relief_at(p, out, Spread::scale(*size), level);
+        sizes.iter().map(at).collect()
+    }
+
+    /// How much muscle and how much of a covered plate is close below a point of the skin, and how
+    /// raw a plate that came through made it.
+    fn under(&self, p: Vec3) -> (f32, f32, f32) {
+        let muscles = self.muscles.iter();
+        let muscles = muscles.filter(|(center, reach, _)| p.distance(*center) < *reach);
+        let muscle = muscles.map(|(.., posed)| {
+            let [a, b] = posed.radii();
+            let near = posed.distance(p).value / a.max(b);
+            1.0 - smoothstep(0.0, 0.5, near)
+        });
+        let muscle = muscle.fold(0.0, f32::max);
+        let (mut bone, mut raw): (f32, f32) = (0.0, 0.0);
+        for plate in self.field.plates() {
+            if p.distance(plate.center) > plate.radius + 4.0 * plate.thickness {
+                continue;
+            }
+            let near = plate.distance(p) / plate.thickness;
+            if plate.peel > 0.0 {
+                raw = raw.max(plate.torn * (1.0 - smoothstep(0.3, 2.6, near)));
+            } else {
+                bone = bone.max(1.0 - smoothstep(0.4, 3.0, near));
+            }
+        }
+        (muscle, bone, raw)
+    }
+
     /// How far a point is from the surface that a piece stands for.
     fn surface(&self, piece: &Patch, p: Vec3) -> f32 {
         match piece.plate {
-            Some(plate) => self.field.plate_distance(plate, p) - self.relief.plate_relief(p),
-            None => skin_at(self.field, &self.relief, p),
+            Some(plate) => self.plate_distance(plate, p),
+            None => self.skin_distance(p),
         }
     }
 
@@ -765,6 +1012,16 @@ impl Ground<'_> {
         let (p, normal) = settled(&spot, |p| skin_at(field, relief, p));
         let normal = self.opened_up(field, &spot, p, normal);
         Some((seen(&spot, normal), part))
+    }
+
+    /// How much light gets into the small folds at a point, which are too small for the
+    /// [light](Self::light) at the points of the mesh.
+    fn creased(&self, p: Vec3, out: Vec3, pixel: f32, distance: impl Fn(Vec3) -> f32) -> f32 {
+        let folds = CREASES.map(|far| {
+            let far = (far * self.size).max(2.0 * pixel);
+            1.0 - distance(p + out * far) / far
+        });
+        1.0 - 0.6 * smoothstep(0.06, 0.9, folds[0].max(folds[1]))
     }
 
     fn light(&self, p: Vec3, out: Vec3, is_skin: bool) -> Light {
@@ -987,7 +1244,8 @@ impl Ground<'_> {
                 color: look.color.lerp(CHAR, much),
                 rough: look.rough + (0.92 - look.rough) * much,
                 metal: look.metal * (1.0 - much),
-                pores: look.pores,
+                keep: look.keep * (1.0 - much),
+                ..look
             }
         };
         // The rim, where the surface ends.
@@ -1007,6 +1265,8 @@ impl Ground<'_> {
             rough: old.rough + (1.0 - part(look.shine) - old.rough) * there,
             metal: old.metal + (part(look.metal) - old.metal) * there,
             pores: old.pores + (part(look.pores) - old.pores) * there,
+            keep: old.keep * (1.0 - there),
+            ..old
         };
         // Blood fills the pits, so it is dark and even there.
         let soaked = wet * there;
@@ -1027,22 +1287,26 @@ impl Ground<'_> {
         out: Vec3,
         plate: Option<usize>,
         mut site: Site,
-        relief: impl Fn(Vec3) -> f32,
+        relief: impl Fn(u8) -> [f32; 2],
         old: Coated,
     ) -> Coated {
         let (mut look, open) = self.opened(p, plate, old);
         site.top = smoothstep(0.1, 0.9, out.y);
         // Most materials look at folds of the same size.
         let mut known = None;
+        // How much there is of the one below, however faint it is.
+        let mut below = 0.0;
         for coat in &self.coats {
             let finish = &coat.finish;
             let (places, spread) = (&finish.places, &finish.spread);
             let mut there = coat.paint.at(p, plate);
+            site.below = below;
+            site.around = 4.0 * below * (1.0 - below);
             if !places.is_nowhere() {
                 let scale = Spread::scale(spread.size);
                 if places.folds > 0 || places.edges > 0 {
                     if known != Some(spread.size) {
-                        [site.folds, site.edges] = self.relief_at(p, out, scale, &relief);
+                        [site.folds, site.edges] = relief(spread.size);
                     }
                     known = Some(spread.size);
                 }
@@ -1057,13 +1321,17 @@ impl Ground<'_> {
                 let settled = spread.contrasted(places.at(&site)) * (1.0 - wiped) * (1.0 - open);
                 there = there.max(settled);
             }
+            if coat.clings {
+                there *= below;
+            }
+            below = there;
             there *= coat.strength;
-            let mut finish = *finish;
+            let (mut finish, mut blend) = (*finish, coat.blend);
             if finish.wears > 0 && there > 0.0 {
                 let depth = there * 0.01 * f32::from(finish.wears) * self.worn_through();
                 // The surface stays where it is, so what shows is what lies that far in.
                 if let Some(layer) = self.layer_at(p - out * depth, depth) {
-                    finish = layer;
+                    (finish, blend) = (layer, PaintBlend::Normal);
                     // What is worn is gone, and does not fade.
                     there = smoothstep(0.02, 0.1, there);
                 }
@@ -1071,25 +1339,64 @@ impl Ground<'_> {
             if there > 0.0 {
                 // Nothing alive has the same color all over.
                 let own = finish.light() * (0.85 + 0.3 * self.patches(p));
-                look.color = look.color.lerp(own, there);
-                look.rough += (1.0 - 0.01 * f32::from(finish.shine) - look.rough) * there;
-                look.metal += (0.01 * f32::from(finish.metal) - look.metal) * there;
-                look.pores *= 1.0 - there * (1.0 - 0.01 * f32::from(finish.pores));
+                let below = look.color + look.under * look.keep;
+                let color = if finish.keeps_color {
+                    below
+                } else {
+                    blend.mix(below, own)
+                };
+                look.color = look.color.lerp(color, there);
+                let shine = 1.0 - 0.01 * f32::from(finish.shine);
+                if finish.keeps_shine {
+                    look.rough += look.under_rough * look.keep * there;
+                } else {
+                    look.rough += (shine - look.rough) * there;
+                    look.metal += (0.01 * f32::from(finish.metal) - look.metal) * there;
+                    look.pores *= 1.0 - there * (1.0 - 0.01 * f32::from(finish.pores));
+                }
+                look.raised += 0.01 * f32::from(finish.raised) * RAISED * self.size * there;
+                if finish.light != 0 {
+                    look.light += (0.01 * f32::from(finish.light) - look.light) * there;
+                }
+                look.keep *= 1.0 - there;
             }
         }
         look
+    }
+
+    /// The way out of the surface where looks stand out of it. `here` is how far they do at `p`,
+    /// and `raised` tells it for places next to that, from which way is out there.
+    fn bumped(
+        &self,
+        (p, pixel): (Vec3, f32),
+        normal: Vec3,
+        here: f32,
+        distance: impl Fn(Vec3) -> f32,
+        raised: impl Fn(Vec3, Vec3) -> f32,
+    ) -> Vec3 {
+        if self.coats.iter().all(|coat| coat.finish.raised == 0) {
+            return normal;
+        }
+        // Paint has no finer details than that.
+        let far = pixel.max(self.size / 1500.0);
+        let (a, b) = normal.any_orthonormal_pair();
+        // Some looks go by which way the surface faces.
+        let turns = self.coats.iter().any(|coat| coat.finish.places.top > 0);
+        let slope = |along: Vec3| {
+            let q = p + along * far;
+            let out = match turns {
+                true => uphill(q, 0.75 * far, &distance).normalize_or(normal),
+                false => normal,
+            };
+            (raised(q, out) - here) / far
+        };
+        (normal - a * slope(a) - b * slope(b)).normalize_or(normal)
     }
 
     fn skin(&self, piece: &Patch, spot: &Spot, uv: Vec2) -> Look {
         let field = self.field;
         let (p, normal) = settled(spot, |p| self.surface(piece, p));
         let normal = self.opened_up(field, spot, p, normal);
-        let normal = seen(spot, normal);
-        let normal = self
-            .shut_normal(piece, spot, uv)
-            .map_or(normal, |(shut, part)| {
-                normal.lerp(shut, part).normalize_or(normal)
-            });
         let worn = field.worn(p);
         let [healed, open] = self.relief.marks(p);
         let healed = smoothstep(0.05, 1.0, healed);
@@ -1099,26 +1406,7 @@ impl Ground<'_> {
         let healed = healed.max(tissue);
         let cut = cut.max(gash);
 
-        let muscles = self.muscles.iter();
-        let muscles = muscles.filter(|(center, reach, _)| p.distance(*center) < *reach);
-        let muscle = muscles.map(|(.., posed)| {
-            let [a, b] = posed.radii();
-            let near = posed.distance(p).value / a.max(b);
-            1.0 - smoothstep(0.0, 0.5, near)
-        });
-        let muscle = muscle.fold(0.0, f32::max);
-        let (mut bone, mut raw): (f32, f32) = (0.0, 0.0);
-        for plate in field.plates() {
-            if p.distance(plate.center) > plate.radius + 4.0 * plate.thickness {
-                continue;
-            }
-            let near = plate.distance(p) / plate.thickness;
-            if plate.peel > 0.0 {
-                raw = raw.max(plate.torn * (1.0 - smoothstep(0.3, 2.6, near)));
-            } else {
-                bone = bone.max(1.0 - smoothstep(0.4, 3.0, near));
-            }
-        }
+        let (muscle, bone, raw) = self.under(p);
         let mouths = field.heads().iter().map(|head| {
             let color = head.mouth.map_or(Mouth::GUM, |mouth| mouth.color);
             (head.in_mouth(p), color)
@@ -1129,6 +1417,8 @@ impl Ground<'_> {
         let socket = sockets.fold(0.0, f32::max);
 
         let [open, thick, red, green, blue, below] = spot.light;
+        let out = spot.normal.normalize_or(Vec3::Y);
+        let open = open * self.creased(p, out, spot.pixel, |p| self.surface(piece, p));
         // What lies under it is in masks of its own, and does not show in the window.
         let color = worn.map_or(FLESH, |worn| FLESH.lerp(worn.color, worn.cover));
         let rough = 0.52 - 0.08 * muscle - 0.1 * bone + 0.14 * (1.0 - open);
@@ -1146,8 +1436,24 @@ impl Ground<'_> {
             rough: rough + (0.2 - rough) * raw,
             metal: 0.0,
             pores: 1.0 - raw,
+            ..Coated::NOTHING
         };
-        let coated = self.coated(p, normal, None, site, |p| self.surface(piece, p), old);
+        let folds =
+            |size| self.relief_at(p, normal, Spread::scale(size), |p| self.surface(piece, p));
+        let coated = self.coated(p, normal, None, site, folds, old);
+        let skin = |p| self.surface(piece, p);
+        let raised = |q, out| {
+            let folds = |size| self.relief_at(q, out, Spread::scale(size), skin);
+            self.coated(q, out, None, site, folds, old).raised
+        };
+        let bumped = self.bumped((p, spot.pixel), normal, coated.raised, skin, raised);
+        let (plain, bumped) = (seen(spot, normal), seen(spot, bumped));
+        let normal = self
+            .shut_normal(piece, spot, uv)
+            .map_or(bumped, |(shut, part)| {
+                let shut = shut + bumped - plain;
+                bumped.lerp(shut, part).normalize_or(bumped)
+            });
         let (color, rough, left) = (coated.color, coated.rough, coated.pores);
         let metal = coated.metal * (1.0 - inside.max(socket).max(cut).max(healed));
         let color = color.lerp(HOLLOW, field.in_hollow(p));
@@ -1163,20 +1469,23 @@ impl Ground<'_> {
             let shares = &piece.shape.weights[i as usize];
             shares.first().map_or(0, |(joint, _)| *joint)
         });
+        let [low, high] = self.heights;
         Look {
             // Blood gathers where skin folds. The shade there is for the light to make, and
             // for `surface`.
             color: shades(color.lerp(color * BLOOD, bare * (1.0 - open))),
-            normal: coded(normal),
+            normal: coded(normal, spot.p),
             surface: [bits(open), bits(rough + (0.2 - rough) * wet), bits(metal)],
             limb: self.limbs[limb[0]],
             muscle: bits(muscle * (1.0 - inside)),
             bone: bits(bone),
             scar: bits(healed.max(cut)),
             thickness: bits(thick),
-            translucency: shades(Vec3::new(red, green, blue)),
-            subsurface: bits(glow(red, below)),
-            height: worn.map_or(0, |worn| bits(worn.height / self.high)),
+            translucency: shades(Vec3::new(red, green, blue).map(|v| lit(v, coated.light))),
+            subsurface: bits(lit(glow(red, below), coated.light)),
+            height: bits(
+                (worn.map_or(0.0, |worn| worn.height) + coated.raised - low) / (high - low),
+            ),
         }
     }
 
@@ -1190,7 +1499,8 @@ impl Ground<'_> {
         let stain = edge
             .max(-180.0 * self.relief.plate_relief(p))
             .clamp(0.0, 1.0);
-        let open = spot.light[0];
+        let out = spot.normal.normalize_or(Vec3::Y);
+        let open = spot.light[0] * self.creased(p, out, spot.pixel, hard);
         let (bare, rough) = match &field.plates()[plate] {
             limb if limb.is_limb => (limb.light_at(p), 0.65 - 0.5 * limb.shine),
             _ => (PLATE, 0.5),
@@ -1202,11 +1512,19 @@ impl Ground<'_> {
             rough: rough + (0.3 - rough) * stain,
             metal: 0.0,
             pores: 1.0,
+            ..Coated::NOTHING
         };
-        let coated = self.coated(p, normal, Some(plate), Site::default(), hard, old);
+        let folds = |size| self.relief_at(p, normal, Spread::scale(size), hard);
+        let coated = self.coated(p, normal, Some(plate), Site::default(), folds, old);
+        let raised = |q, out| {
+            let folds = |size| self.relief_at(q, out, Spread::scale(size), hard);
+            self.coated(q, out, Some(plate), Site::default(), folds, old)
+                .raised
+        };
+        let normal = self.bumped((p, spot.pixel), normal, coated.raised, hard, raised);
         Look {
             color: shades(coated.color),
-            normal: coded(seen(spot, normal)),
+            normal: coded(seen(spot, normal), spot.p),
             surface: [bits(open), bits(coated.rough), bits(coated.metal)],
             ..Look::default()
         }
@@ -1264,9 +1582,19 @@ fn seen(spot: &Spot, normal: Vec3) -> Vec3 {
     }
 }
 
-/// The same as a color.
-fn coded(normal: Vec3) -> [u8; 3] {
-    normal.to_array().map(|v| bits(0.5 + 0.5 * v))
+/// The same as a color, for the point `at`.
+fn coded(normal: Vec3, at: Vec3) -> [u8; 3] {
+    // With 256 steps, broad shiny skin would show bands. Noise of up to one step hides them.
+    let mut seed = at.to_array().iter().fold(0x9e37_79b9_u32, |seed, v| {
+        (seed ^ v.to_bits())
+            .wrapping_mul(0x85eb_ca6b)
+            .rotate_left(13)
+    });
+    normal.to_array().map(|v| {
+        seed = (seed ^ (seed >> 15)).wrapping_mul(0x2c1b_3c6d);
+        let part = (seed >> 8) as f32 / (1 << 24) as f32;
+        ((0.5 + 0.5 * v).clamp(0.0, 1.0) * 255.0 + part) as u8
+    })
 }
 
 /// What is painted on an eyeball, as in the window.
@@ -1303,6 +1631,22 @@ fn hue(name: &str) -> [u8; 3] {
         light * (0.15 + 0.85 * away.clamp(0.0, 1.0))
     });
     color.map(bits)
+}
+
+/// How much light gets through where a look lets in more of it, or less below 0.
+fn lit(through: f32, light: f32) -> f32 {
+    through + light.abs() * (light.max(0.0).ceil() - through)
+}
+
+/// The lowest and the highest that anything on the skin gets.
+fn heights(field: &Field, coats: &Coats) -> [f32; 2] {
+    let mut heights = [0.0, field.hide().map_or(0.0, |hide| hide.high())];
+    for layer in &coats.painted {
+        let raised = 0.01 * f32::from(layer.finish.raised) * RAISED * size_of(field);
+        heights[usize::from(raised > 0.0)] += raised * layer.strength;
+    }
+    heights[1] = heights[1].max(heights[0] + 1e-6);
+    heights
 }
 
 /// How much of the light that falls on skin goes in and comes out again nearby. All flesh lets

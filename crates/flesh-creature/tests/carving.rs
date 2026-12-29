@@ -3,8 +3,8 @@
 
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{
-    Brush, Field, Finish, Gash, Move, Places, Pose, Quat, Quill, Scar, Spread, Stance, Vec2, Vec3,
-    Within,
+    Brush, Field, Finish, Gash, Move, PaintBlend, Places, Pose, Quat, Quill, Scar, Spread, Stance,
+    Tip, Vec2, Vec3, Within,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -284,6 +284,9 @@ fn masks_come_back_with_their_paint() {
     let grimy = Finish {
         metal: 5,
         wears: 40,
+        raised: -30,
+        light: 45,
+        keeps_shine: true,
         spread: Spread {
             contrast: 80,
             ..Spread::default()
@@ -300,6 +303,12 @@ fn masks_come_back_with_their_paint() {
         .map(|(name, exports)| MaskLabel {
             exports,
             strength: if name == "Glow_2" { 35 } else { 100 },
+            blend: if name == "Glow_2" {
+                PaintBlend::SoftLight
+            } else {
+                PaintBlend::Normal
+            },
+            clings: name == "Glow_2",
             is_hidden: name != "mist-leak",
             is_locked: name == "Glow_2",
             finish: match name {
@@ -327,10 +336,12 @@ fn masks_come_back_with_their_paint() {
         .unwrap();
     let text = carve(&path);
     assert!(
-        text.contains("\nmask Glow_2 kept hidden locked strength 0.35 look #955F57 0.64 0\n"),
+        text.contains(
+            "\nmask Glow_2 kept hidden locked strength 0.35 blend softlight clings look #955F57 0.64 0\n"
+        ),
         "{text}"
     );
-    let line = "\nmask mist-leak look #955F57 0.64 0 metal 0.05 wears 0.4 folds 0.8 seams 0.1 patchy 0.25 contrast 0.8\n";
+    let line = "\nmask mist-leak look #955F57 0.64 0 metal 0.05 wears 0.4 folds 0.8 seams 0.1 patchy 0.25 contrast 0.8 raised -0.3 light 0.45 shineless\n";
     assert!(text.contains(line), "{text}");
     assert!(text.contains("\nmask empty hidden\n"), "{text}");
 
@@ -511,6 +522,17 @@ fn cuts_and_what_they_show_are_kept() {
     carving
         .strokes
         .push(vec![slit.on_slider(Some("scabs".into()))]);
+    let splat = Tip {
+        seed: 4711,
+        is_flipped: true,
+        ..Tip::presets()[8].2
+    };
+    let of = |mask: &str| Scar::painting(mask.into(), 0.02, 1.0).with_points(points.clone());
+    // One whose name looks like the start of that.
+    carving.masks.push(MaskLabel::new("tip"));
+    carving
+        .strokes
+        .push(vec![of("tip").with_tip(splat), of("tip")]);
     carving.masks.push(MaskLabel {
         exports: false,
         finish: Some(Finish::SCAR),
@@ -526,6 +548,8 @@ fn cuts_and_what_they_show_are_kept() {
     for line in [
         "clay 0.02 -0.5 tapers cuts",
         "lift 0.02 -0.5 cuts",
+        "paint tip 0.02 1 tip splatter hard 0.9 apart 0.75 turned 1 sized 0.6 strewn 0.9 fading 0.2 seed 4711 flipped",
+        "lift 0.02 1",
         "clay 0.02 -0.5 cuts ragged 0.4 burnt 1",
         "clay 0.02 -0.5 cuts slider scabs",
         "mask fat kept inside 0.0125 look #955F57 0.64 0",
@@ -538,7 +562,9 @@ fn cuts_and_what_they_show_are_kept() {
     assert_eq!(again.carving().masks, carving.masks);
     let read = &again.carving().strokes;
     assert!(read[..count].iter().flatten().all(|scar| !scar.cuts()));
-    let cut = read[count..].iter().flatten();
+    let paint = &read[read.len() - 1];
+    assert_eq!([paint[0].tip(), paint[1].tip()], [splat, Tip::default()]);
+    let cut = read[count..read.len() - 1].iter().flatten();
     assert!(cut.clone().count() == 4 && cut.clone().all(Scar::cuts));
     assert_eq!(cut.clone().filter(|scar| scar.tapers()).count(), 1);
     assert_eq!(cut.filter(|scar| scar.gash() == charred).count(), 1);
@@ -980,4 +1006,28 @@ fn a_file_keeps_how_hard_a_pen_pressed() {
     for i in 0..points.len() {
         assert_eq!(read.press(i), [0.37, 1.0, 0.0][i % 3]);
     }
+}
+
+#[test]
+fn edges_from_before_stay_the_way_they_were() {
+    let path = scarred("edges", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let mut carving = document.carving().clone();
+    let count = carving.strokes.len();
+    let points = carving.strokes[0][0].points().to_vec();
+    let new = Scar::sculpting(Brush::Edge, 0.02, 0.5).with_points(points);
+    let old = new.with_spares(false);
+    carving.strokes.push(vec![new.clone(), new.clone()]);
+    carving.strokes.push(vec![old.clone(), old]);
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    for line in ["edge 0.02 0.5 spares", "lift 0.02 0.5 spares"] {
+        assert!(text.contains(&format!("\n{line}\n")), "{line}: {text}");
+    }
+    assert!(text.contains("\nedge 0.02 0.5\n"), "{text}");
+    let again = Document::open(&path).unwrap();
+    assert!(again.carving_notices().is_empty());
+    let read = again.carving().strokes[count..].iter().flatten();
+    let read: Vec<_> = read.map(Scar::spares).collect();
+    assert_eq!(read, [true, true, false, false]);
 }

@@ -10,13 +10,13 @@ use std::{
 };
 
 use flesh_viewport::{
-    OrbitCamera, Print, Tool,
+    Frame, OrbitCamera, Print, Tool,
     app::{self, App, Errand, Picked, Wants},
     colors::{ALARM, BONE, Color, DIM, EDGE, OUT, OXBLOOD, PANEL, RAISED},
     desk::{Action, Opening, Saved, WHICH},
     export::{HERO, NORMAL, Parcel, SMALLER, TEXTURES},
     hand::{self, CursorIcon, Key, Point, Sheet},
-    launch,
+    keymap, launch,
     marks::marks,
     recovery::Answer,
     shelf::{self, Creature},
@@ -31,7 +31,7 @@ use gpui::{
 
 use gpui_component::{Theme, ThemeMode};
 
-use self::{note::Note, search::Search};
+use self::{note::Note, prefs::Preferences, search::Search};
 #[cfg(target_os = "macos")]
 use crate::live::{self, Live, Place};
 use crate::{
@@ -133,6 +133,8 @@ fn run(
         let options = WindowOptions {
             window_bounds: Some(first_bounds(screen, cx)),
             window_min_size: Some(size(px(640.0), px(420.0))),
+            // Linux finds the icon and the name by it, in packaging/linux/flesh-carver.desktop.
+            app_id: Some("flesh-carver".into()),
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
@@ -194,6 +196,7 @@ fn first_bounds(screen: Option<Bounds<Pixels>>, cx: &gpui::App) -> WindowBounds 
 }
 
 mod note;
+mod prefs;
 #[cfg(all(feature = "check", target_os = "macos"))]
 mod rehearsal;
 pub mod search;
@@ -235,10 +238,15 @@ pub struct Shell {
     /// What the title bar says.
     title: String,
     sharpness: Sharpness,
+    /// What shows, and since when nothing has been different.
+    quiet: Option<(Frame, Instant)>,
+    /// Where the small picture of the creature is taken from, while it is.
+    sitting: Option<OrbitCamera>,
     path: Path,
     pen: Option<Pen>,
     search: Option<Search>,
     note: Option<Note>,
+    preferences: Option<Preferences>,
     pub menu: Option<menus::Open>,
     pub shows_about: bool,
     icon: Arc<gpui::Image>,
@@ -284,10 +292,13 @@ impl Shell {
             losses: Vec::new(),
             title: String::new(),
             sharpness: Sharpness::default(),
+            quiet: None,
+            sitting: None,
             path: Path::default(),
             pen: None,
             search: None,
             note: None,
+            preferences: None,
             menu: None,
             shows_about: false,
             icon: Arc::new(gpui::Image::from_bytes(
@@ -414,6 +425,12 @@ impl Shell {
         }
         self.follow_search(window, cx);
         self.follow_note(window, cx);
+        if self.app.import().is_some() {
+            self.leave_preferences_field(window, cx);
+        }
+        if let Some(sight) = self.app.take_sight() {
+            self.see(sight, window, cx);
+        }
         if self.app.unfolds() {
             self.folds.side = Some(false);
         }
@@ -602,6 +619,32 @@ impl Shell {
         let outline = outline
             .then(|| view.draw_outline(whole, now, window))
             .flatten();
+        let is_settled = is_still && !is_behind && changed.is_none();
+        let is_settled = is_settled && !view.is_rough() && !view.waits_for_more();
+        let since = match self.quiet {
+            Some((last, since)) if last == frame && is_settled => since,
+            _ => {
+                self.quiet = Some((frame, now));
+                self.sitting = None;
+                now
+            }
+        };
+        let portrait = self.app.portrait_after().map(|wait| since + wait);
+        let portrait = match portrait {
+            Some(at) if now >= at && is_settled => {
+                self.sitting = self.sitting.or_else(|| self.app.sit());
+                match self.sitting.map(|camera| view.portray(camera)) {
+                    Some(Some(plate)) => {
+                        self.sitting = None;
+                        self.app.hang(plate);
+                        None
+                    }
+                    Some(None) => Some(now),
+                    None => None,
+                }
+            }
+            portrait => portrait,
+        };
         // The panels were laid out before the creature was measured anew.
         let again = (is_behind || self.is_behind || changed.is_some()).then_some(now);
         let next = again
@@ -610,6 +653,7 @@ impl Shell {
             .chain(more_check)
             .chain(best_check)
             .chain(outline)
+            .chain(portrait)
             .chain(self.app.next_change(now))
             .min();
         self.wake_at(next, window, cx);
@@ -696,11 +740,13 @@ impl Shell {
         let Some(button) = button(event.button) else {
             return;
         };
+        // They can mean something else than what is printed on them.
+        self.app.set_modifiers(modifiers(event.modifiers));
         if self.drop_slider(window, cx)
             || self.drop_color(window, cx)
             || self.drop_ball(window, cx)
             || self.drop_stack(event.position, cx)
-            || self.drop_time(event.modifiers.alt, window, cx)
+            || self.drop_time(self.app.desk().held.alt, window, cx)
         {
             return;
         }
@@ -757,6 +803,7 @@ impl Shell {
         let is_typing = self.search.is_some()
             || self.note.is_some()
             || self.is_typing_time()
+            || self.preferences.is_some()
             || self.side.is_typing(window, cx);
         let is_covered = is_typing || !self.shows_creature_at(event.position);
         self.app.set_panels(is_covered, is_typing);
@@ -776,8 +823,19 @@ impl Shell {
     fn typed(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.app.set_modifiers(modifiers(event.keystroke.modifiers));
         #[cfg(target_os = "macos")]
-        if event.keystroke.modifiers.platform && event.keystroke.key == "h" {
+        if event.keystroke.modifiers.platform
+            && event.keystroke.key == "h"
+            && self.preferences.is_none()
+            && !key(&event.keystroke).is_some_and(|key| {
+                self.app
+                    .has_own_key(&key, modifiers(event.keystroke.modifiers))
+            })
+        {
             return cx.hide();
+        }
+        let down = modifiers(event.keystroke.modifiers);
+        if self.preferences_key(key(&event.keystroke), down, window, cx) {
+            return;
         }
         if self.shows_about {
             if matches!(event.keystroke.key.as_str(), "escape" | "enter") {
@@ -798,7 +856,7 @@ impl Shell {
             self.app.set_panels(true, true);
         }
         if let Some(key) = key(&event.keystroke)
-            && !(event.is_held && App::ignores_repeats(&key))
+            && !(event.is_held && self.app.ignores_repeats(&key))
         {
             let had_note = self.note.is_some();
             self.app.key(key);
@@ -1076,13 +1134,36 @@ impl Shell {
                     cx,
                 )
             });
+            let pieces = [
+                (None, "In one piece".to_owned()),
+                (
+                    Some(print.most.unwrap_or(Print::MOST)),
+                    format!(
+                        "Pieces with pegs, up to {:.0} mm",
+                        print.most.unwrap_or(Print::MOST)
+                    ),
+                ),
+            ];
+            let pieces = pieces.map(|(most, text)| {
+                let color = if most.is_some() == print.most.is_some() {
+                    OXBLOOD
+                } else {
+                    PANEL
+                };
+                self.choice(
+                    text.into(),
+                    color,
+                    Action::SetPrint(Print { most, ..print }),
+                    cx,
+                )
+            });
             return Some(self.asking(
                 "Print it in resin",
                 with_rest(
-                    "One closed solid in the pose it is in now, this long on its longest side. \
+                    "Closed and solid, in the pose it is in now, this long on its longest side. \
                      Supports are up to your slicer.",
                 ),
-                vec![sizes.into(), walls.into()],
+                vec![sizes.into(), walls.into(), pieces.into()],
                 [
                     ("Save .stl", Action::Print(true)),
                     ("Keep working", Action::Print(false)),
@@ -1459,10 +1540,14 @@ impl Render for Shell {
             .text_color(tint(BONE))
             .on_key_down(cx.listener(Self::typed))
             .on_key_up(cx.listener(Self::untyped))
-            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
-                this.app.set_modifiers(modifiers(event.modifiers));
-                cx.notify();
-            }))
+            .on_modifiers_changed(
+                cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
+                    let down = modifiers(event.modifiers);
+                    this.app.set_modifiers(down);
+                    this.preferences_held(down, window, cx);
+                    cx.notify();
+                }),
+            )
             .child(
                 place(div())
                     .children(self.view.as_ref().and_then(View::element))
@@ -1484,6 +1569,7 @@ impl Render for Shell {
             .children(self.question(cx))
             .children(self.show_note(cx))
             .children(self.show_search(window, cx))
+            .children(self.show_preferences(window, cx))
             .children(self.about(cx))
             .child(landing)
     }
@@ -1518,6 +1604,7 @@ fn key(stroke: &Keystroke) -> Option<Key> {
         "pageup" => Key::PageUp,
         "pagedown" => Key::PageDown,
         "f1" => Key::F1,
+        key if keymap::is_known(key) => Key::Other(key.to_owned()),
         key => {
             let held = stroke.modifiers;
             let is_shortcut = held.control || held.platform || held.alt;

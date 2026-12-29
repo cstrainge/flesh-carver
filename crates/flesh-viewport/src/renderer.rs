@@ -4,7 +4,7 @@ use std::{
     error::Error,
     ops::Range,
     sync::Arc,
-    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
@@ -24,6 +24,7 @@ use crate::{
     later::Later,
     overlay::{self, Overlay},
     strips::{Piece, Strips},
+    tint::TintLayer,
 };
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
@@ -96,6 +97,65 @@ pub struct Gpu {
     is_lost: Arc<AtomicBool>,
     /// How many images are under way.
     images: Arc<AtomicUsize>,
+    /// Whether the rest of the screen is drawn by the same chip that has little to spare. macOS
+    /// drops what takes long there, and before long everything after it.
+    is_shared: bool,
+    receipts: Arc<Receipts>,
+}
+
+/// Tells whether the card has really done something. Metal drops work that takes too long, and
+/// wgpu takes that for done.
+struct Receipts {
+    /// The numbers from 1 on.
+    numbers: wgpu::Buffer,
+    /// The number of the last work that was done.
+    last: wgpu::Buffer,
+    next: AtomicU32,
+}
+
+impl Receipts {
+    const COUNT: u32 = 256;
+
+    fn new(device: &wgpu::Device) -> Self {
+        let numbers: Vec<u32> = (1..=Self::COUNT).collect();
+        Self {
+            numbers: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("numbers"),
+                contents: bytemuck::cast_slice(&numbers),
+                usage: wgpu::BufferUsages::COPY_SRC,
+            }),
+            last: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("receipt"),
+                size: 4,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
+            next: AtomicU32::new(0),
+        }
+    }
+
+    /// Asks for a receipt at the end of this work, and returns its number.
+    fn ask(&self, encoder: &mut wgpu::CommandEncoder) -> u32 {
+        let next = self.next.fetch_add(1, Ordering::Relaxed) % Self::COUNT;
+        encoder.copy_buffer_to_buffer(&self.numbers, 4 * u64::from(next), &self.last, 0, 4);
+        next + 1
+    }
+
+    /// Waits for everything that was submitted, and returns the number of the last receipt.
+    fn read(&self, device: &wgpu::Device) -> Option<u32> {
+        let has_come = Arc::new(AtomicBool::new(false));
+        let came = has_come.clone();
+        self.last.map_async(wgpu::MapMode::Read, .., move |result| {
+            came.store(result.is_ok(), Ordering::Release);
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        if !has_come.load(Ordering::Acquire) {
+            return None;
+        }
+        let number = bytemuck::pod_read_unaligned(&self.last.get_mapped_range(..).ok()?);
+        self.last.unmap();
+        Some(number)
+    }
 }
 
 /// What to tell the artist when nothing else helps.
@@ -156,13 +216,34 @@ impl Gpu {
             assert!(is_gone, "wgpu error: {error}");
             lost.store(true, Ordering::Release);
         }));
+        let info = adapter.get_info();
+        let is_shared = info.backend == wgpu::Backend::Metal
+            || info.device_type == wgpu::DeviceType::IntegratedGpu;
+        let receipts = Arc::new(Receipts::new(&device));
         Ok(Self {
             adapter,
             device,
             queue,
             is_lost,
             images: Arc::default(),
+            is_shared,
+            receipts,
         })
+    }
+
+    pub(crate) fn is_shared(&self) -> bool {
+        self.is_shared
+    }
+
+    /// Has the card do this, and waits until it is done. If it was dropped, the card counts as
+    /// lost: whatever this was to draw is missing, and macOS soon drops everything else too.
+    pub(crate) fn run(&self, mut encoder: wgpu::CommandEncoder) {
+        let number = self.receipts.ask(&mut encoder);
+        self.queue.submit([encoder.finish()]);
+        let done = self.receipts.read(&self.device);
+        if done != Some(number) && !self.is_lost.swap(true, Ordering::AcqRel) {
+            eprintln!("flesh-carver: the graphics card dropped a piece of work");
+        }
     }
 
     /// Whether the card is still at the last image that nobody waited for. Until it is done,
@@ -1076,6 +1157,8 @@ pub struct Renderer {
     strips: Strips,
     /// Those of outlines, which are drawn in between.
     outlines: Strips,
+    /// Those of portraits, which must not mix up what is known about the image in the window.
+    portraits: Strips,
     /// How far the camera was from what it looks at.
     distance: Cell<f32>,
     /// How many segments the creature has.
@@ -1096,6 +1179,7 @@ pub struct Renderer {
     overlay: Overlay,
     tiles: wgpu::Buffer,
     clay: ClayBuffer,
+    tint: TintLayer,
     map: SpaceMap,
     shape: Shape,
     flesh_slope: f32,
@@ -1163,6 +1247,7 @@ impl Renderer {
             is_hairy: matches!(body, Body::Hairy),
             abilities: Abilities::default(),
         };
+        let strips = || Strips::new(gpu.is_shared());
         let mut hair = HairLayer::new(gpu, format);
         hair.set(gpu, &studio.seen_hair());
 
@@ -1178,8 +1263,12 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let mut tint = TintLayer::new(device, &gpu.queue);
+        tint.update(device, &gpu.queue, studio.tint(), studio.seen());
         let mut clay = ClayBuffer::new(device);
-        clay.update(device, &gpu.queue, studio.seen(), paint(studio));
+        let bones = studio.bones_for_looks();
+        let paint = paint(studio);
+        clay.update(device, &gpu.queue, studio.seen(), paint, bones.as_ref());
         let shape = Shape::new(studio.seen());
         map.set_limit(Abilities::default());
         let mut kept = Kept::default();
@@ -1188,7 +1277,7 @@ impl Renderer {
                 gpu,
                 &mut kept,
                 [&view_buffer, &tiles],
-                &clay,
+                (&clay, &tint),
                 (&mut map, &shape, &Change::all()),
                 studio,
             ),
@@ -1200,12 +1289,14 @@ impl Renderer {
             kept,
             shape,
             format,
-            strips: Strips::new(),
-            outlines: Strips::new(),
+            strips: strips(),
+            outlines: strips(),
+            portraits: strips(),
             distance: Cell::new(0.0),
             parts: studio.seen().parts().len(),
             hair,
             clay,
+            tint,
             map,
             view_buffer,
             overlay: Overlay::default(),
@@ -1348,8 +1439,7 @@ impl Renderer {
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
         self.follow_hair(gpu, studio);
-        self.clay
-            .update(&gpu.device, &gpu.queue, studio.seen(), paint(studio));
+        self.follow_looks(gpu, studio);
         let change = self.shape.update(studio.seen());
         self.show(gpu, studio, &change);
     }
@@ -1358,10 +1448,18 @@ impl Renderer {
     pub fn load_anew(&mut self, gpu: &Gpu, studio: &Studio) {
         self.follow_hair(gpu, studio);
         self.clay = ClayBuffer::new(&gpu.device);
-        self.clay
-            .update(&gpu.device, &gpu.queue, studio.seen(), paint(studio));
+        self.follow_looks(gpu, studio);
         self.shape = Shape::new(studio.seen());
         self.show(gpu, studio, &Change::all());
+    }
+
+    /// Catches up with the clay and all that colors it.
+    fn follow_looks(&mut self, gpu: &Gpu, studio: &Studio) {
+        let (device, queue, flesh) = (&gpu.device, &gpu.queue, studio.seen());
+        self.tint.update(device, queue, studio.tint(), flesh);
+        let bones = studio.bones_for_looks();
+        self.clay
+            .update(device, queue, flesh, paint(studio), bones.as_ref());
     }
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
@@ -1415,7 +1513,7 @@ impl Renderer {
             gpu,
             &mut self.kept,
             [&self.view_buffer, &self.tiles],
-            &self.clay,
+            (&self.clay, &self.tint),
             (&mut self.map, &self.shape, change),
             studio,
         );
@@ -1499,8 +1597,7 @@ impl Renderer {
             let start = Instant::now();
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             self.draw_piece(gpu, &mut encoder, target, frame, piece, true, [None, None]);
-            gpu.queue.submit([encoder.finish()]);
-            wait(gpu);
+            gpu.run(encoder);
             self.strips.learn(piece.samples(samples), start.elapsed());
             if gpu.is_lost() {
                 // Nothing that it is told now makes a difference.
@@ -1534,6 +1631,15 @@ impl Renderer {
             // Otherwise nobody would know how large the pieces can be.
             let mut done = 0;
             while !self.go_on(gpu, target, (frame, share), &mut done, None) {}
+            return;
+        }
+        if gpu.is_shared() {
+            // Each piece has to be over, and known to be done, before there is another.
+            wait(gpu);
+            let start = Instant::now();
+            let mut done = 0;
+            while !self.go_on(gpu, target, (frame, share), &mut done, None) {}
+            pace.took(share, start.elapsed());
             return;
         }
         let samples = frame.samples.max(1);
@@ -1606,6 +1712,65 @@ impl Renderer {
             );
             gpu.queue.submit([encoder.finish()]);
         }
+    }
+
+    /// Goes on with a small square image of the creature by itself, or with one of where it is,
+    /// until then or until all rows are `done`. Returns whether they are. Both have the same
+    /// pixels covered, because each looks through the middle of a pixel only.
+    pub(crate) fn portray(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        (camera, light, is_outline): (OrbitCamera, Light, bool),
+        side: u32,
+        done: &mut u32,
+        until: Instant,
+    ) -> bool {
+        if *done >= side * side {
+            return true;
+        }
+        let frame = Frame {
+            camera,
+            size: [side; 2],
+            samples: 1,
+            show_bones: false,
+            bone_strength: 0.0,
+            lit_bone: None,
+            hot_handle: None,
+            tool: Tool::Scar,
+            ground: None,
+            light,
+        };
+        if *done == 0 {
+            // Another creature may take much longer than the last one.
+            self.portraits.doubt();
+        }
+        // The distance does not count, because the window goes on from where it was.
+        let distance = self.distance.get();
+        self.look(gpu, &frame, 1.0, is_outline);
+        self.distance.set(distance);
+        wait(gpu);
+        while let Some(piece) = self.portraits.next(done, frame.size, 1) {
+            let start = Instant::now();
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            // Hair with soft edges would let through what is behind it.
+            let clock = [None, None];
+            self.draw_piece(gpu, &mut encoder, target, &frame, piece, false, clock);
+            gpu.queue.submit([encoder.finish()]);
+            wait(gpu);
+            // Larger ones would be done sooner, but nobody waits for this, and a hand that comes
+            // back should not have to either.
+            if start.elapsed() > BITE {
+                self.portraits.learn(piece.samples(1), start.elapsed());
+            }
+            if gpu.is_lost() {
+                return false;
+            }
+            if Instant::now() >= until {
+                break;
+            }
+        }
+        *done >= side * side
     }
 
     /// Lets the shaders know what to look at.
@@ -1771,12 +1936,20 @@ fn body_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         has_dynamic_offset: false,
         min_binding_size: None,
     };
-    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].map(|binding| {
+    let entries = [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+    ]
+    .map(|binding| {
         let ty = match binding {
             1 => buffer(wgpu::BufferBindingType::Uniform),
-            11 | 12 | 15 | 17 => wgpu::BindingType::Texture {
+            18 => wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Uint,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            11 | 12 | 15 | 17 | 19 | 20 => wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float {
-                    filterable: binding < 15,
+                    filterable: !matches!(binding, 15 | 17),
                 },
                 view_dimension: MovedSkin::dimension(binding),
                 multisampled: false,
@@ -1848,11 +2021,17 @@ pub(crate) fn body_pipeline(
 /// The mask that shows, and what it is drawn with.
 fn paint(studio: &Studio) -> Option<(&Mask, Vec3)> {
     let mask = studio.shown_mask()?;
+    if studio.shows_look_of(studio.picked_mask()?) {
+        return None;
+    }
     let color = MASK_COLORS[studio.picked_mask()? % MASK_COLORS.len()];
     // From what screens take to amounts of light.
     let light = color.map(|v| (f32::from(v) / 255.0).powf(2.2));
     Some((mask, light.into()))
 }
+
+/// A piece of a portrait that takes longer than this may have to be smaller.
+const BITE: Duration = Duration::from_millis(100);
 
 /// Where a joint goes that does not show.
 const NOWHERE: [f32; 4] = [1e6, 1e6, 1e6, 0.0];
@@ -1861,7 +2040,7 @@ fn bind(
     gpu: &Gpu,
     kept: &mut Kept,
     [view, tiles]: [&wgpu::Buffer; 2],
-    clay: &ClayBuffer,
+    (clay, tint): (&ClayBuffer, &TintLayer),
     (map, shape, change): (&mut SpaceMap, &Shape, &Change),
     studio: &Studio,
 ) -> wgpu::BindGroup {
@@ -1903,14 +2082,7 @@ fn bind(
         false => map.still().clone(),
     };
     let scar_height = studio.scars().max_relief();
-    map.update(
-        device,
-        &gpu.queue,
-        studio.seen(),
-        scar_height,
-        (&shape, &moved),
-        change,
-    );
+    map.update(gpu, studio.seen(), scar_height, (&shape, &moved), change);
     let rest = [(1, view), (4, &handles), (10, map.buffer()), (14, tiles)];
     let entries = shape.into_iter().chain(rest);
     let entries = entries.map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -1930,6 +2102,12 @@ fn bind(
             resource: wgpu::BindingResource::TextureView(view),
         });
     }
+    for (binding, view) in (18..).zip(tint.views()) {
+        entries.push(wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        });
+    }
     entries.push(wgpu::BindGroupEntry {
         binding: 13,
         resource: wgpu::BindingResource::Sampler(&sampler),
@@ -1943,7 +2121,50 @@ fn bind(
 
 #[cfg(test)]
 mod tests {
-    use super::changed;
+    use super::*;
+    use crate::{clawed_arm, snapshot::pixels};
+
+    fn gpu() -> Gpu {
+        Gpu::open(&wgpu::Instance::default(), None).expect("a graphics device")
+    }
+
+    #[test]
+    fn work_that_the_card_drops_does_not_count_as_done() {
+        let gpu = gpu();
+        for _ in 0..2 * Receipts::COUNT + 3 {
+            gpu.run(gpu.device.create_command_encoder(&Default::default()));
+        }
+        assert!(!gpu.is_lost());
+        // This one never gets there.
+        let mut dropped = gpu.device.create_command_encoder(&Default::default());
+        let number = gpu.receipts.ask(&mut dropped);
+        assert_ne!(gpu.receipts.read(&gpu.device), Some(number));
+    }
+
+    #[test]
+    fn a_shared_card_draws_the_same() {
+        let studio = Studio::new(clawed_arm());
+        let frame = Frame {
+            camera: crate::app::first_view(&studio, false),
+            size: [240, 180],
+            samples: 1,
+            show_bones: true,
+            bone_strength: 1.0,
+            lit_bone: None,
+            hot_handle: None,
+            tool: Tool::Select,
+            ground: None,
+            light: Light::default(),
+        };
+        let mut gpu = gpu();
+        let [own, shared] = [false, true].map(|is_shared| {
+            gpu.is_shared = is_shared;
+            let renderer = Renderer::new(&gpu, crate::snapshot::SNAPSHOT, &studio);
+            pixels(&gpu, &renderer, &frame).expect("a picture")
+        });
+        assert!(own == shared);
+        assert!(!gpu.is_lost());
+    }
 
     #[test]
     fn only_what_differs_is_sent() {

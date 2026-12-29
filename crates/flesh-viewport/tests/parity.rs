@@ -178,7 +178,7 @@ fn run(
     let hide = hide_buffer(device, field);
     let mut clay = ClayBuffer::new(device);
     let mask = mask.map(|mask| (mask, Vec3::X));
-    clay.update(device, &gpu.queue, field, mask);
+    clay.update(device, &gpu.queue, field, mask, None);
     let segments = input(bytemuck::cast_slice(&segments));
     let points_in = input(bytemuck::cast_slice(points));
     let moved = MovedSkin::new(device, &gpu.queue, field);
@@ -217,14 +217,7 @@ fn run(
     let mut map = card.map.borrow_mut();
     let no_map = input(&[0; 64]);
     if is_mapped {
-        map.update(
-            device,
-            &gpu.queue,
-            field,
-            scar_height,
-            (&shape, &moved),
-            &Change::all(),
-        );
+        map.update(gpu, field, scar_height, (&shape, &moved), &Change::all());
         shape.push((10, map.buffer()));
     } else {
         shape.push((10, &no_map));
@@ -975,6 +968,54 @@ fn shader_and_kernel_agree() {
     ];
     for (field, scars) in fields {
         compare(&card, field, scars);
+    }
+}
+
+/// What a normal is measured from, less what is there without measuring one. The last number
+/// of a point is how far around it.
+const MEASURE_SHADER: &str = "
+@group(1) @binding(0) var<storage, read> points: array<vec4f>;
+@group(1) @binding(1) var<storage, read_write> distances: array<f32>;
+
+@compute @workgroup_size(64)
+fn probe(@builtin(global_invocation_id) id: vec3u) {
+    count_all();
+    if id.x < arrayLength(&points) {
+        let p = points[id.x];
+        let there = field_distance(p.xyz);
+        clay_measure(p.xyz, p.w, flesh_near(p.xyz, 1.0).skin);
+        distances[id.x] = field_distance(p.xyz) - there;
+        clay_measured();
+    }
+}
+";
+
+/// To measure a normal, clay is looked at more broadly. It must stay as high as it is, or what
+/// is buried under it, like the root of a claw, counts as the surface.
+#[test]
+fn clay_stays_as_high_while_a_normal_is_measured() {
+    let Some(card) = Card::open() else {
+        return;
+    };
+    let arm = clawed_arm().compile().unwrap();
+    let mut carved = arm.clone();
+    carved.set_clay(Some(sculpted(&arm)));
+    let (plated, _) = plated();
+    for field in [carved, sculpted_plates(&plated)] {
+        let (middle, radius) = field.bounding_sphere();
+        let mut points = Vec::new();
+        for i in 0..4000 {
+            let (x, y) = ((i % 80) as f32 / 40.0 - 1.0, (i / 80) as f32 / 25.0 - 1.0);
+            let from = middle + radius * Vec3::new(x, y, 1.5);
+            if let Some(p) = field.raycast(from, -Vec3::Z) {
+                points.push(p.extend([2e-4, 1e-3][i % 2]).into());
+            }
+        }
+        assert!(points.len() > 200, "{}", points.len());
+        let none = ScarRelief::default();
+        let off = run(&card, &field, &none, None, &points, true, MEASURE_SHADER);
+        let most = off.iter().fold(0.0, |most: f32, off| most.max(off.abs()));
+        assert!(most < 5e-4, "off by {most}");
     }
 }
 

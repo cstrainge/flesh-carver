@@ -5,7 +5,7 @@ use rayon::prelude::*;
 
 use crate::{
     Brush, Coords, Detail, FeatherRow, Field, HairLook, Part, PosedPlate, Seat, TaperedCapsule,
-    mirrored,
+    Tip, mirrored,
 };
 
 /// How far a scar's relief reaches from its center line, in widths.
@@ -51,9 +51,14 @@ pub struct Scar {
     presses: Vec<f32>,
     /// Whether the brush is narrower too where the pen pressed less.
     tapers: bool,
+    /// Whether a [`Brush::Edge`] leaves what bulges beside it alone, see
+    /// [`spares`](Self::spares).
+    spares: bool,
     /// Whether it opens the skin, so that what is inside shows. See [`Cuts`](crate::Cuts).
     cuts: bool,
     gash: Gash,
+    /// How paint touches down. The rest of the brushes do not have one.
+    tip: Tip,
 }
 
 /// What the brush makes of a [cut](Scar::cuts), whatever it goes through. Each is from 0 to 100.
@@ -101,6 +106,7 @@ impl Scar {
     pub fn sculpting(brush: Brush, width: f32, strength: f32) -> Self {
         Self {
             brush: Some((brush, strength)),
+            spares: brush == Brush::Edge,
             ..Self::new(width)
         }
     }
@@ -294,6 +300,8 @@ impl Scar {
             && self.points == other.points
             && self.presses == other.presses
             && self.tapers == other.tapers
+            && self.tip == other.tip
+            && self.spares == other.spares
     }
 
     /// The mask that all [veins](Brush::Vein) are on by themselves, for programs that color them
@@ -323,6 +331,20 @@ impl Scar {
         self.tapers
     }
 
+    /// Whether a stroke of [`Brush::Edge`] hardly cuts into what bulges beside it. New ones do
+    /// that. Those from before planed it all off, and have to stay the way they were.
+    pub fn spares(&self) -> bool {
+        self.spares
+    }
+
+    /// The same stroke with that or without.
+    pub fn with_spares(&self, spares: bool) -> Self {
+        Self {
+            spares: spares && matches!(self.brush, Some((Brush::Edge, _))),
+            ..self.clone()
+        }
+    }
+
     /// The same stroke as a cut that opens the skin, or as one that only dents it.
     pub fn with_cut(&self, cuts: bool) -> Self {
         Self {
@@ -347,6 +369,19 @@ impl Scar {
     /// What its cuts look like, if it [cuts](Self::cuts).
     pub fn gash(&self) -> Gash {
         self.gash
+    }
+
+    /// The same stroke with a brush for paint that touches down like that.
+    pub fn with_tip(&self, tip: Tip) -> Self {
+        Self {
+            tip,
+            ..self.clone()
+        }
+    }
+
+    /// How its paint touches down.
+    pub fn tip(&self) -> Tip {
+        self.tip
     }
 
     /// How wide the brush is where a pen presses this hard.
@@ -384,10 +419,13 @@ impl Scar {
     }
 
     /// The same stroke for a body that is the other way around, where a twist to the left is
-    /// one to the right.
+    /// one to the right, and a stamp is a mirror image.
     pub(crate) fn turned_over(mut self) -> Self {
         if let Some((Brush::Twist, strength)) = &mut self.brush {
             *strength = -*strength;
+        }
+        if !self.tip.is_plain() {
+            self.tip.is_flipped = !self.tip.is_flipped;
         }
         self
     }
@@ -434,8 +472,10 @@ impl Scar {
             points,
             presses,
             tapers: self.tapers,
+            spares: self.spares,
             cuts: self.cuts,
             gash: self.gash,
+            tip: self.tip,
         }
     }
 
@@ -496,8 +536,10 @@ impl Scar {
             points,
             presses: Vec::new(),
             tapers: false,
+            spares: false,
             cuts: false,
             gash: Gash::default(),
+            tip: Tip::default(),
         }
     }
 

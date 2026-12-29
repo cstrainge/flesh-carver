@@ -8,6 +8,7 @@ use std::{
 
 use flesh_viewport::{
     Coming, Frame, Gpu, Light, OrbitCamera, Pace, Renderer, Small, Studio, clawed_arm,
+    portrait::{Easel, Plate},
     trip::Shutter,
 };
 use gpui::{Bounds, NativeView, Pixels, RenderImage, Window};
@@ -22,6 +23,9 @@ const REST: Duration = Duration::from_millis(60);
 /// How long to go on with the sharp image before looking whether the hand has moved again.
 const SPELL: Duration = Duration::from_millis(10);
 
+/// An image that is not on the screen, and how to draw on it.
+pub type Canvas = (wgpu::Texture, wgpu::TextureView);
+
 /// What draws the creature.
 pub struct Engine {
     pub gpu: Gpu,
@@ -32,6 +36,8 @@ pub struct Engine {
     format: wgpu::TextureFormat,
     sharp: Option<Sharp>,
     outline: Outline,
+    /// The small picture for the list of creatures, while it is being drawn.
+    easel: Option<Easel>,
 }
 
 /// The sharp image, which takes too long to draw at once. It is drawn out of sight, a few rows
@@ -108,6 +114,7 @@ impl Engine {
             format,
             sharp: None,
             outline: Outline::default(),
+            easel: None,
         })
     }
 
@@ -196,6 +203,7 @@ impl Engine {
             (sharp.frame, sharp.rows, sharp.is_done) = (Some(*frame), 0, false);
         }
         if !sharp.is_done {
+            self.easel = None;
             let until = Some(Instant::now() + SPELL);
             sharp.is_done =
                 self.creature
@@ -225,7 +233,48 @@ impl Engine {
         Some(now)
     }
 
+    /// Goes on for a moment with a small picture of the creature from there. Returns it once
+    /// all of it is drawn. Anything else that is drawn meanwhile makes it start over.
+    fn portray(&mut self, camera: OrbitCamera) -> Option<Arc<Plate>> {
+        let easel = self.easel.take().filter(|easel| easel.camera() == camera);
+        let mut easel = easel.unwrap_or_else(|| Easel::new(&self.gpu, &self.creature, camera));
+        if !easel.go_on(&self.gpu, &self.creature, Instant::now() + SPELL) {
+            self.easel = Some(easel);
+            return None;
+        }
+        let plate = Arc::new(Plate::default());
+        easel.finish(&self.gpu, plate.clone());
+        Some(plate)
+    }
+
+    /// Something to draw this frame on out of sight, which can be copied from. That is `old`
+    /// if it fits.
+    pub fn canvas(&self, size: [u32; 2], old: Option<Canvas>) -> Canvas {
+        let [width, height] = size;
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        if let Some(old) = old.filter(|(image, _)| image.size() == size) {
+            return old;
+        }
+        let image = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("canvas"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = image.create_view(&Default::default());
+        (image, view)
+    }
+
     fn start_over(&mut self) {
+        self.easel = None;
         if let Some(sharp) = &mut self.sharp {
             sharp.frame = None;
         }
@@ -296,6 +345,11 @@ impl View {
         window: &mut Window,
     ) -> Option<Instant> {
         self.engine_mut().draw_outline(camera, now, window)
+    }
+
+    /// See [`Engine::portray`].
+    pub fn portray(&mut self, camera: OrbitCamera) -> Option<Arc<Plate>> {
+        self.engine_mut().portray(camera)
     }
 
     pub fn outline(&self) -> Option<Arc<RenderImage>> {

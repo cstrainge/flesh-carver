@@ -13,7 +13,7 @@ use crate::{
         ALARM, ALONG, AROUND, BONE, Color, DIM, NOD, OUT, OXBLOOD, PANEL, STUCK, SWAY, TRIM, TWIST,
         WHITE,
     },
-    desk::{Desk, Dot, Ghost, Handles, Heart, Limits, Line, Look, Ring, Spindle, Sun},
+    desk::{Desk, Dot, FaceMark, Ghost, Handles, Heart, Limits, Line, Look, Ring, Spindle, Sun},
     studio::shaft,
 };
 
@@ -101,12 +101,20 @@ pub fn marks(desk: &Desk<'_>, scale: f32, is_on_creature: bool) -> Vec<Mark> {
         sheet.padlock(*lock, OXBLOOD, if *stands_out { 1.0 } else { 0.35 });
     }
     sheet.outlined(&desk.glides, 2.0, OUT);
+    if let Some(face) = &desk.face {
+        sheet.face(face);
+    }
     if let Some(limits) = &desk.limits {
         sheet.limits(limits);
     }
     sheet.outlined(&desk.drawn, 2.0, BONE);
     for pin in &desk.pins {
         sheet.pin(*pin);
+    }
+    for joint in &desk.stopped {
+        let at = sheet.place(*joint);
+        sheet.circle(at, 11.0, (6.0, PANEL));
+        sheet.circle(at, 11.0, (3.0, ALARM));
     }
     for crack in &desk.cracks {
         sheet.crack(*crack);
@@ -169,6 +177,22 @@ impl Sheet {
     }
 
     /// A line with a dark edge, which shows on any skin.
+    /// The edge of a mouth or eye that a drag would open, and an arrow for the way it goes.
+    fn face(&mut self, face: &FaceMark) {
+        self.outlined(&face.edge, 2.5, OUT);
+        self.outlined(&face.way, 2.5, OUT);
+        let way = self.places(&face.way);
+        let [.., before, end] = way[..] else {
+            return;
+        };
+        let along = (end - before).normalize_or_zero();
+        let wing = |side: f32| end - 11.0 * along + side * 7.0 * along.perp();
+        for (width, color) in [(4.5, PANEL), (2.5, OUT)] {
+            self.line(vec![wing(1.0), end, wing(-1.0)], width, color);
+        }
+        self.disc(way[0], 6.0, OUT, Some((2.0, PANEL)));
+    }
+
     fn outlined(&mut self, points: &[[f32; 2]], width: f32, color: Color) {
         let points = self.places(points);
         self.line(points.clone(), width + 2.0, PANEL);
