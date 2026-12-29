@@ -19,6 +19,16 @@ const LAY: usize = 14;
 const FOLDED: f32 = -0.3;
 /// Rounds of stretching what is left.
 const STRETCH: usize = 40;
+/// Skin bends sharply where the ways out at two points next to each other are further apart
+/// than this cosine.
+const SHARP: f32 = 0.8;
+/// How many rings of points beside such a crease are rounded off with it.
+const BESIDE: usize = 1;
+/// Rounds of evening out the skin there, and its normals.
+const ROUND: usize = 8;
+const SOFT: usize = 3;
+/// How far a point goes for that at most, relative to the longest edge there.
+const FILL: f32 = 0.8;
 /// Quads are fine from here on. 0 is folded.
 const FINE: f32 = 0.3;
 
@@ -76,6 +86,99 @@ pub(crate) fn stretch(surface: Surface, mesh: &mut Mesh, pins: &[Vec3]) {
     let better: Vec<_> = better.collect();
     for (i, p) in better.into_iter().flatten() {
         mesh.points[i] = p;
+    }
+}
+
+/// The points along sharp creases, as between two fingers that touch, and those next to them.
+/// `normals` are those of the surface. The way between two points is halved `closer` times to
+/// see whether it is still as sharp.
+fn creased(
+    surface: Surface,
+    mesh: &Mesh,
+    near: &[Vec<u32>],
+    normals: &[Vec3],
+    closer: usize,
+) -> Vec<bool> {
+    let is_sharp = |i: usize, n: u32| {
+        let [mut a, mut b] = [i, n as usize].map(|i| (mesh.points[i], normals[i]));
+        let is_bent = |a: (Vec3, Vec3), b: (Vec3, Vec3)| a.1.dot(b.1) < SHARP;
+        if !is_bent(a, b) || (b.0 - a.0).dot(b.1 - a.1) >= 0.0 {
+            return false;
+        }
+        // Where limbs melt together it is as round as anything from close up.
+        for _ in 0..closer {
+            let p = a.0.midpoint(b.0);
+            let middle = (p, surface.gradient(p).normalize_or_zero());
+            if a.1.dot(middle.1) < b.1.dot(middle.1) {
+                b = middle;
+            } else {
+                a = middle;
+            }
+        }
+        is_bent(a, b)
+    };
+    let mut is_creased: Vec<bool> = (0..near.len())
+        .into_par_iter()
+        .map(|i| near[i].iter().any(|n| is_sharp(i, *n)))
+        .collect();
+    for _ in 0..BESIDE {
+        let next = (0..near.len())
+            .map(|i| is_creased[i] || near[i].iter().any(|n| is_creased[*n as usize]));
+        is_creased = next.collect();
+    }
+    for i in mesh.held() {
+        is_creased[i as usize] = false;
+    }
+    is_creased
+}
+
+/// Evens out the normals of the surface along sharp creases, where they face two ways.
+pub(crate) fn soften(surface: Surface, mesh: &Mesh, normals: &mut [Vec3]) {
+    let near = mesh.neighbors();
+    let is_creased = creased(surface, mesh, &near, normals, 0);
+    let flat = mesh.normals();
+    let points: Vec<usize> = (0..normals.len()).filter(|i| is_creased[*i]).collect();
+    for i in &points {
+        normals[*i] = flat[*i];
+    }
+    for _ in 0..SOFT {
+        let next = points.par_iter().map(|i| {
+            let around: Vec3 = near[*i].iter().map(|n| normals[*n as usize]).sum();
+            (normals[*i] + around / near[*i].len() as f32).normalize_or(normals[*i])
+        });
+        for (i, normal) in points.iter().zip(next.collect::<Vec<_>>()) {
+            normals[*i] = normal;
+        }
+    }
+}
+
+/// Rounds sharp creases off, by about a quad. Quads that cross one at an angle have their
+/// corners on one side or the other in turn, and that would show as a zigzag.
+///
+/// What is round for the finest mesh may be sharp for a coarse one, which has to look `closer`.
+pub(crate) fn round_off(surface: Surface, mesh: &mut Mesh, pins: &[Vec3], closer: usize) {
+    let points = mesh.points.par_iter();
+    let normals = points.map(|p| surface.gradient(*p).normalize_or_zero());
+    let normals: Vec<Vec3> = normals.collect();
+    let iron = Iron::new(surface, mesh, pins);
+    let is_creased = creased(surface, mesh, &iron.near, &normals, closer);
+    let moving = (0..is_creased.len()).filter(|i| is_creased[*i] && iron.free[*i]);
+    let moving = moving.map(|i| {
+        let near = iron.near[i].iter().map(|n| mesh.points[*n as usize]);
+        let longest = near.map(|p| p.distance(mesh.points[i])).fold(0.0, f32::max);
+        (i, mesh.points[i], FILL * longest)
+    });
+    let moving: Vec<(usize, Vec3, f32)> = moving.collect();
+    for _ in 0..ROUND {
+        let next = moving.par_iter().map(|(i, from, far)| {
+            let near = iron.near[*i].iter().map(|n| mesh.points[*n as usize]);
+            let middle = near.sum::<Vec3>() / iron.near[*i].len() as f32;
+            let way = mesh.points[*i].midpoint(middle) - from;
+            *from + way.clamp_length_max(*far)
+        });
+        for ((i, ..), p) in moving.iter().zip(next.collect::<Vec<_>>()) {
+            put(mesh, *i, p);
+        }
     }
 }
 
