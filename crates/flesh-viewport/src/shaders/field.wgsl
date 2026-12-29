@@ -1183,38 +1183,22 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
         // `clay_away` and `clay_carry` in one, because this runs more than anything else here.
         for (var i = 0u; i < count && spend(); i++) {
             let word = clay_at + CLAY_HEAD + clay_data[first + i] * BONE_WORDS;
-            let mold = clay_bone(word + 16u);
-            let offset = q - mold.start.xyz;
-            let y = dot(offset, mold.axis.xyz);
-            let t = clamp(y / max(mold.axis.w, 1e-9), 0.0, 1.0);
-            let on_line = t * mold.axis.w;
-            let beside = offset - mold.axis.xyz * on_line;
-            let thick = max(clay_radius(mold, t), 1e-6);
-            let weight = clay_number(word + 34u)
-                * (exp(-CLAY_PULL * dot(beside, beside) / (thick * thick)) + 1e-12);
-
             let now = clay_bone_now(word);
-            let scale = clay_radius(now, t) / thick;
-            var around = vec2f(dot(offset, mold.side.xyz), dot(offset, mold.front.xyz));
-            let wrung = mix(now.wring.x, now.wring.y, t);
-            var turn = vec2f(1.0, 0.0);
+            let mold = clay_bone(word + 16u);
+            let from_axis = clay_away(mold, q);
+            let away = from_axis.y / max(clay_radius(mold, from_axis.x), 1e-6);
+            let hold = clay_number(word + 34u);
+            let weight = hold * (exp(-CLAY_PULL * away * away) + 1e-12);
+            let off = p - clay_carry(mold, now, q);
+            var seen = vec3f(dot(off, now.side.xyz), dot(off, now.axis.xyz), dot(off, now.front.xyz));
+            let wrung = mix(now.wring.x, now.wring.y, from_axis.x);
             if wrung != 0.0 {
-                turn = vec2f(cos(wrung), sin(wrung));
-                around = around * turn.x + vec2f(around.y, -around.x) * turn.y;
+                seen = spun(seen, -wrung);
             }
-            let place = now.start.xyz
-                + now.side.xyz * (around.x * scale)
-                + now.front.xyz * (around.y * scale)
-                + now.axis.xyz * (t * now.axis.w + (y - on_line) * scale);
-            // Turned back with the flesh there.
-            let off = p - place;
-            var seen = vec2f(dot(off, now.side.xyz), dot(off, now.front.xyz));
-            seen = seen * turn.x - vec2f(seen.y, -seen.x) * turn.y;
-            let turned = mold.side.xyz * seen.x
-                + mold.axis.xyz * dot(off, now.axis.xyz)
-                + mold.front.xyz * seen.y;
+            let turned = mold.side.xyz * seen.x + mold.axis.xyz * seen.y + mold.front.xyz * seen.z;
             back += vec4f(turned, 1.0) * weight;
-            foot += (q - beside) * weight;
+            let t = from_axis.x * mold.axis.w;
+            foot += (mold.start.xyz + mold.axis.xyz * t) * weight;
         }
         foot /= back.w;
         let back_step = back.xyz / back.w;
