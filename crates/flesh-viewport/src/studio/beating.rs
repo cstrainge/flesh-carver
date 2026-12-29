@@ -580,7 +580,22 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let low = if index == 0 { 0.05 } else { low };
             studio.set_hide_dial(index, dice.between(low, high));
             studio.hide_release();
-            return format!("{:?} {}", studio.dressed_limb(), dials[index].label);
+            let is_painted = dice.below(2) == 0;
+            studio.paint_hide(is_painted);
+            let mut wipes = false;
+            while studio.hide_press(&camera, ray(at), wipes) {
+                for at in on_way(at, to, 6) {
+                    studio.sculpt_drag(camera.eye(), ray(at));
+                }
+                studio.sculpt_release();
+                wipes = true;
+                if dice.below(3) > 0 {
+                    break;
+                }
+            }
+            studio.show_masks(false);
+            let label = &dials[index].label;
+            return format!("{:?} {label}, painted {is_painted}", studio.dressed_limb());
         }
         Edit::StringMuscle => {
             if studio.strap_press(&camera, at, REACH, true) {
@@ -906,7 +921,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::Mask => {
             let mask = dice.below(studio.masks().len());
             studio.show_masks(dice.below(2) == 0);
-            match dice.below(6) {
+            match dice.below(7) {
                 _ if studio.masks().is_empty() => studio.add_mask(),
                 0 => studio.add_mask(),
                 1 => studio.remove_mask(mask),
@@ -914,6 +929,17 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 3 => studio.export_mask(mask, dice.below(2) == 0),
                 4 => {
                     studio.rename_mask(mask, ["mist", "Glow", "a b"][dice.below(3)]);
+                }
+                5 => {
+                    for _ in 0..dice.below(3) {
+                        let shine = dice.below(101) as u8;
+                        let look = flesh_kernel::Finish {
+                            shine,
+                            ..flesh_kernel::Finish::SCAR
+                        };
+                        studio.set_mask_finish((shine > 20).then_some(look));
+                    }
+                    studio.finish_release();
                 }
                 _ => studio.pick_mask(mask),
             }
@@ -1396,7 +1422,10 @@ fn beating(seed: u64) -> Result<(), String> {
                 // It is one step, with all the strokes in it. A file can also come back with
                 // fewer strokes, because it has none of limbs that were cut off.
                 Edit::MakeSlider | Edit::Reread | Edit::PaintHair => 1,
-                _ => steps(&studio) - then,
+                _ => match steps(&studio).checked_sub(then) {
+                    Some(done) => done,
+                    None => return Err("an edit took back earlier ones".to_owned()),
+                },
             };
             for _ in 0..done {
                 studio.undo();
@@ -1414,8 +1443,14 @@ fn beating(seed: u64) -> Result<(), String> {
         // Clay may still lie as it did before the last edits. The file has it as it will be.
         studio.finish_clay();
         check(&studio, &path, true)?;
+        // Wiped strokes come back when reading a file again is undone, so this can go up too.
+        let mut left = 10 * steps(&studio);
         while steps(&studio) > PREPARED {
             studio.undo();
+            left -= 1;
+            if left == 0 {
+                return Err("undo is stuck".to_owned());
+            }
         }
         studio.set_mirror(true);
         if !is_same(&all_of(&studio), &first) {

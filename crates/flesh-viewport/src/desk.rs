@@ -6,7 +6,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, MaskLabel, Unit};
-use flesh_kernel::{Floor, Pupil, Vec3};
+use flesh_kernel::{Finish, Floor, Pupil, Vec3};
 use flesh_mesh::Print;
 
 use crate::{
@@ -196,6 +196,8 @@ pub struct Desk<'a> {
     pub linked: usize,
     /// Whether the limb in hand is one of them, and how many there are like it, if a limb is.
     pub is_linked: bool,
+    /// How many whole limbs are selected together, if not all of them are linked yet.
+    pub can_link: usize,
     pub like: usize,
     pub muscles: MuscleKind,
     /// What a click makes, if not a fan.
@@ -205,6 +207,8 @@ pub struct Desk<'a> {
     /// The limb that is dressed alone.
     pub dressed: Option<&'a str>,
     pub hide_zone: HideZone,
+    /// Whether what the creature wears is only where it is painted.
+    pub is_hide_painted: bool,
     /// The colors of the skin and of its spots, if it wears anything.
     pub hide_colors: Option<[Vec3; 2]>,
     /// The colors inside of the mouth that was in hand last, and of its teeth.
@@ -320,6 +324,8 @@ pub struct Desk<'a> {
     pub has_line: bool,
     /// Whether the skin over the plate in hand stretches or tears.
     pub skin_stretches: Option<bool>,
+    /// Whether the plate in hand rides over a joint, if there is one under it.
+    pub rides: Option<bool>,
     /// The edge of the plate that is being drawn, in pixels of the window.
     pub sketch: Vec<[f32; 2]>,
     /// What a click would cut off, in pixels of the window.
@@ -534,11 +540,16 @@ pub enum Action {
     PickMask(usize),
     RenameMask(usize, String),
     ExportMask(bool),
+    /// What the creature looks like where the mask in hand is painted, or no change.
+    MaskFinish(Option<Finish>),
+    MaskColor([f32; 3]),
     ClearMask(usize),
     RemoveMask(usize),
     MaskBrush(MaskBrush),
     DrawRibs(bool),
     StretchSkin(bool),
+    /// Lets the plate in hand ride over the joint under it, or fixes it to its bone.
+    Ride(bool),
     Piece(String),
     /// Makes a piece of the selected limb.
     KeepPiece,
@@ -549,6 +560,8 @@ pub enum Action {
     Pupil(Pupil),
     HideLook(HideLook),
     HideZone(HideZone),
+    /// Wears scales and the like only where they are painted.
+    PaintHide(bool),
     HideColors([Vec3; 2]),
     Undress,
     Ball(bool),
@@ -560,7 +573,8 @@ pub enum Action {
     WholeLimb,
     /// Shows the joints of a solid limb, to work on them one by one.
     ItsPoints,
-    /// Links the limb in hand with those that are linked, or also all that are like it.
+    /// Links the limb in hand with those that are linked, or also all that are like it. With
+    /// several limbs selected, it links those.
     Link {
         all: bool,
     },

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Mask, Scar, Vec3};
+use flesh_kernel::{Finish, Mask, Scar, Vec3};
 
 use super::{Change, Studio};
 use crate::OrbitCamera;
@@ -15,6 +15,8 @@ pub(super) struct Masks {
     brush: MaskBrush,
     /// Whether the one in hand shows.
     is_open: bool,
+    /// How many changes there were when its look began to change, until that is one change.
+    tuned: Option<usize>,
     /// Its paint. It is only worked out while it shows.
     pub shown: Option<Mask>,
 }
@@ -38,6 +40,7 @@ impl Default for Masks {
                 strength: 1.0,
             },
             is_open: false,
+            tuned: None,
             shown: None,
         }
     }
@@ -118,11 +121,16 @@ impl Studio {
 
     /// Makes another mask and takes it in hand.
     pub fn add_mask(&mut self) {
-        let mut labels = self.masks.labels.clone();
-        labels.push(MaskLabel {
+        self.add_label(MaskLabel {
             name: self.free_name("mask", None),
             exports: true,
+            finish: None,
         });
+    }
+
+    pub(super) fn add_label(&mut self, label: MaskLabel) {
+        let mut labels = self.masks.labels.clone();
+        labels.push(label);
         self.masks.picked = labels.len() - 1;
         self.change_masks(labels, |scar| Some(scar.clone()));
     }
@@ -138,6 +146,7 @@ impl Studio {
         labels.push(MaskLabel {
             name: MaskLabel::SOLID.into(),
             exports: false,
+            finish: None,
         });
         self.masks.picked = labels.len() - 1;
         self.change_masks(labels, |scar| Some(scar.clone()));
@@ -155,7 +164,7 @@ impl Studio {
         if *old == *name {
             return true;
         }
-        if self.is_solid_mask(mask) {
+        if self.is_solid_mask(mask) || self.is_hide_mask(mask) {
             return false;
         }
         let name = self.free_name(&name, Some(mask));
@@ -175,6 +184,29 @@ impl Studio {
             label.exports = exports;
             self.change_masks(labels, |scar| Some(scar.clone()));
         }
+    }
+
+    /// Changes what the creature looks like where the mask in hand is painted. All until
+    /// [`finish_release`](Self::finish_release) is one step to undo.
+    pub fn set_mask_finish(&mut self, finish: Option<Finish>) {
+        let Some(picked) = self.picked_mask() else {
+            return;
+        };
+        if self.is_solid_mask(picked) || self.masks.labels[picked].finish == finish {
+            return;
+        }
+        let old = self.masks.labels.clone();
+        self.masks.labels[picked].finish = finish;
+        if self.masks.tuned != Some(self.changes.len()) {
+            let change = Change::Masks(old, self.strokes.clone());
+            self.changes.push((self.strokes.len(), change));
+            self.undone.clear();
+            self.masks.tuned = Some(self.changes.len());
+        }
+    }
+
+    pub fn finish_release(&mut self) {
+        self.masks.tuned = None;
     }
 
     /// Takes all paint off a mask.
@@ -236,9 +268,14 @@ impl Studio {
     }
 
     /// A name that no other mask has, also for those who do not tell capitals apart.
-    fn free_name(&self, wanted: &str, own: Option<usize>) -> Arc<str> {
+    pub(super) fn free_name(&self, wanted: &str, own: Option<usize>) -> Arc<str> {
         let is_free = |name: &str| {
             if name.eq_ignore_ascii_case(MaskLabel::SOLID) {
+                return false;
+            }
+            // Those that scales wait for come with their first stroke.
+            let mut worn = self.armature.hides().iter().flat_map(|hide| &hide.painted);
+            if worn.any(|mask| mask.eq_ignore_ascii_case(name)) {
                 return false;
             }
             let mut others = self.masks.labels.iter().enumerate();
@@ -499,5 +536,37 @@ mod tests {
         assert_eq!(mask.plates().count(), 2);
         assert!(studio.flesh().shells().iter().all(Option::is_none));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_mask_keeps_its_look_and_one_drag_is_one_step_to_undo() {
+        let (mut studio, _, path) = beast("finish");
+        studio.add_mask();
+        let looks = |studio: &Studio| studio.masks()[0].finish;
+        for shine in [10, 40, 70] {
+            let look = Finish {
+                shine,
+                ..Finish::SCAR
+            };
+            studio.set_mask_finish(Some(look));
+        }
+        studio.finish_release();
+        let pale = Finish::SCAR.with_light(Vec3::new(0.5, 0.3, 0.2));
+        studio.set_mask_finish(Some(pale));
+        studio.finish_release();
+        assert_eq!(pale.with_light(pale.light()), pale);
+        studio.save().unwrap();
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert_eq!(looks(&again), Some(pale));
+        studio.undo();
+        assert_eq!(looks(&studio).map(|look| look.shine), Some(70));
+        studio.undo();
+        assert_eq!(looks(&studio), None);
+        studio.redo();
+        assert_eq!(looks(&studio).map(|look| look.shine), Some(70));
+        // What makes clay solid is no color.
+        studio.pick_solid();
+        studio.set_mask_finish(Some(pale));
+        assert!(studio.masks().iter().all(|mask| mask.finish != Some(pale)));
     }
 }
