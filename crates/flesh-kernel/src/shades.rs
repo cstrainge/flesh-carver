@@ -119,7 +119,7 @@ impl Shades {
             Vec3::new(0.1441285, 0.0512695, 0.0466651),
             Vec3::new(0.1070231, 0.0318960, 0.0284260),
             Vec3::new(0.0241576, 0.0065121, 0.0056054),
-            Vec3::new(0.3813260, 0.1620294, 0.1441285),
+            Vec3::new(0.381326, 0.1620294, 0.1441285),
             Vec3::new(0.1144354, 0.0097212, 0.0168074),
             Vec3::new(0.0116122, 0.0027317, 0.0024282),
             Vec3::new(0.1328683, 0.0295568, 0.0231534),
@@ -146,7 +146,7 @@ impl Shades {
         let turn = to.yz().normalize_or(Vec2::X);
         let back = from.yz().normalize() * Vec2::new(1.0, -1.0);
         let turn = back.rotate(turn);
-        let up = ((1.0 - to.x) / (1.0 - from.x)).max(0.35);
+        let up = ((1.0 - to.x) / (1.0 - from.x)).max(0.0).sqrt();
         let down = (to.x / from.x).min(2.0);
         let all = Self::STANDARD.all.map(|shade| {
             let shade = lab(shade);
@@ -158,11 +158,6 @@ impl Shades {
         let mut shades = Self { all };
         shades.all[0] = base;
         shades
-    }
-
-    /// The color that all others go by.
-    pub fn base(&self) -> &Vec3 {
-        &self.all[0]
     }
 
     pub fn of_kind(&self, stuff: Stuff) -> Vec3 {

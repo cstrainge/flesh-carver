@@ -3,7 +3,7 @@
 //! It is what the artist likes to look at, so it is a preference and never part of a creature.
 //! Colors are as on the screen here, and as in the file with the preferences: `#4A151B`.
 
-use glam::Vec3;
+use flesh_kernel::{Vec3, light};
 
 /// Red, as it comes.
 pub const STANDARD: [u8; 3] = [0x4A, 0x15, 0x1B];
@@ -40,19 +40,13 @@ pub fn name(color: [u8; 3]) -> String {
 
 /// The color as the creature keeps its colors, which light can be added to.
 pub fn linear(color: [u8; 3]) -> Vec3 {
-    let [red, green, blue] = color.map(|part| {
-        let part = f32::from(part) / 255.0;
-        if part <= 0.040_45 {
-            part / 12.92
-        } else {
-            ((part + 0.055) / 1.055).powf(2.4)
-        }
-    });
-    Vec3::new(red, green, blue)
+    light(Vec3::from(color.map(|part| f32::from(part) / 255.0)))
 }
 
 #[cfg(test)]
 mod tests {
+    use flesh_kernel::Stuff;
+
     use super::*;
 
     #[test]
@@ -68,7 +62,6 @@ mod tests {
 
     #[test]
     fn the_standard_is_the_red_that_was_always_there() {
-        let off = linear(STANDARD) - Vec3::new(0.0685, 0.0075, 0.0110);
-        assert!(off.abs().max_element() < 1e-3, "{off}");
+        assert!(Stuff::Flesh.is_unpainted(linear(STANDARD)));
     }
 }

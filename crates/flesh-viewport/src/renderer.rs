@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cell::Cell,
     collections::HashMap,
     error::Error,
@@ -708,6 +709,17 @@ pub(crate) fn web_shapes(field: &Field, segment: impl Fn(usize) -> Option<usize>
     webs
 }
 
+/// The hair that shows, in the clay where nobody colored it.
+fn hair_in_clay(studio: &Studio) -> Cow<'_, [Lock]> {
+    let mut locks = studio.seen_hair();
+    let clay = studio.shades();
+    if *clay != Shades::STANDARD {
+        let locks = locks.to_mut();
+        locks.iter_mut().for_each(|lock| lock.wear_clay(clay));
+    }
+    locks
+}
+
 /// How many numbers a skin takes in the shader: its rows, its spokes and the grid.
 fn map_size(map: &HeadMap) -> usize {
     map.radii().len() + 2
@@ -720,7 +732,7 @@ pub(crate) const EYE_NUMBERS: usize = 167;
 /// Those of a head and of an eye that only say what it looks like: colors, and whether an eye is
 /// clay.
 pub(crate) const HEAD_COLORS: [Range<usize>; 2] = [53..56, 57..60];
-pub(crate) const EYE_COLORS: [Range<usize>; 1] = [26..33];
+pub(crate) const EYE_COLORS: Range<usize> = 26..33;
 /// Added to the shape of the pupil of an eye that nobody painted. The same as in viewport.wgsl.
 const EYE_OF_CLAY: f32 = 4.0;
 pub(crate) const TUG_NUMBERS: usize = 9;
@@ -1117,7 +1129,7 @@ impl Renderer {
         let is_hairy = matches!(body, Body::Hairy);
         let strips = || Strips::new(gpu.is_shared());
         let mut hair = HairLayer::new(gpu, format);
-        hair.set(gpu, &studio.seen_hair());
+        hair.set(gpu, &hair_in_clay(studio));
 
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
@@ -1245,12 +1257,7 @@ impl Renderer {
     }
 
     fn follow_hair(&mut self, gpu: &Gpu, studio: &Studio) {
-        let mut locks = studio.seen_hair();
-        let clay = studio.seen().shades();
-        if *clay != Shades::STANDARD {
-            let locks = locks.to_mut();
-            locks.iter_mut().for_each(|lock| lock.wear_clay(clay));
-        }
+        let locks = hair_in_clay(studio);
         match studio.seen().drift() {
             Some(drift) => {
                 let carried = locks.iter().map(|lock| lock.carried(drift));

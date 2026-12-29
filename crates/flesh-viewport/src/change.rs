@@ -227,7 +227,7 @@ impl Shape {
         for eye in 0..eyes {
             let at = first_eye + eye * EYE_NUMBERS;
             let [a, b] = [a, b].map(|numbers| &numbers[at..at + EYE_NUMBERS]);
-            if !has_shape_of(a, b, &EYE_COLORS) {
+            if !has_shape_of(a, b, &[EYE_COLORS]) {
                 for eye in [a, b] {
                     change.sphere(Vec3::from_slice(eye), 3.0 * eye[3]);
                 }

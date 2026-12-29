@@ -780,10 +780,11 @@ impl Studio {
     /// changes. It belongs to the artist's window, and not to the creature, so it is neither saved
     /// nor undone. Returns whether anything changed.
     pub fn set_clay(&mut self, base: Vec3) -> bool {
-        if *self.shades.base() == base {
+        let shades = Shades::of(base);
+        if shades == self.shades {
             return false;
         }
-        self.shades = Shades::of(base);
+        self.shades = shades;
         self.wear_hide();
         true
     }

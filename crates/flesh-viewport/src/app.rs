@@ -970,6 +970,9 @@ impl App {
             self.say(format!("{why}, so this went on the plain creature."));
         }
         let selected = self.selected();
+        if self.studio.set_clay(crate::base_clay::linear(self.clay)) {
+            self.changed = true;
+        }
         let is_still = self.drag.is_none()
             && self.playing.is_none()
             && self.swung.is_none()
