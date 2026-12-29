@@ -285,7 +285,7 @@ impl Studio {
         };
         let plate = self.sculpted_plate(hit);
         let brush = blank.brush().map(|(brush, _)| brush);
-        let is_hard = self.flesh.is_hard_at(hit);
+        let is_hard = self.flesh().is_hard_at(hit);
         // An eye or a tooth, or a plate that is too hard to fold and gets gouges for scars.
         if is_hard
             && (plate.is_none() || matches!(brush, Some(Brush::Folds | Brush::Bone | Brush::Scar)))
@@ -301,7 +301,7 @@ impl Studio {
         } else if plate.is_some() {
             for name in [&plate, &twin].into_iter().flatten() {
                 if !self.shells.iter().any(|clay| clay.plate() == Some(name))
-                    && let Some(plate) = self.flesh.plate(name)
+                    && let Some(plate) = self.flesh().plate(name)
                 {
                     self.shells.push(Arc::new(Clay::on_plate(plate)));
                 }
@@ -411,15 +411,15 @@ impl Studio {
         let plate = sculpting.plate.clone();
         // The clay of this stroke would lift the brush, and that would lift the clay.
         let is_clay = sculpting.blank.mask().is_none();
-        self.flesh.look_back(is_clay);
+        self.look_back(is_clay);
         self.seen.take();
         let hit = self.seen().raycast(origin, ray);
         let is_there = |hit: &Vec3| match &plate {
-            None => !self.flesh.is_hard_at(*hit),
+            None => !self.flesh().is_hard_at(*hit),
             plate => self.sculpted_plate(*hit) == *plate,
         };
         let hit = hit.filter(is_there);
-        self.flesh.look_back(false);
+        self.look_back(false);
         self.seen.take();
         match (hit, touch) {
             (None, _) => self.sculpt_lift(),
@@ -634,8 +634,8 @@ impl Studio {
             return;
         };
         let on = [sculpting.plate.clone(), sculpting.twin.clone()];
-        let way = match on[0].as_ref().map(|plate| self.flesh.plate(plate)) {
-            None => Coat::new(self.clay_on(), &self.flesh).turn_to_mold(q, way),
+        let way = match on[0].as_ref().map(|plate| self.flesh().plate(plate)) {
+            None => Coat::new(self.clay_on(), self.flesh()).turn_to_mold(q, way),
             Some(plate) => plate.map_or(way, |plate| plate.turn.inverse() * way),
         };
         let mut scar = sculpting.blank.clone();
@@ -659,7 +659,7 @@ impl Studio {
 
     /// The plate that shows at a point of the surface.
     pub(super) fn sculpted_plate(&self, p: Vec3) -> Option<Arc<str>> {
-        self.flesh.plate_at(p).map(|plate| plate.name.clone())
+        self.flesh().plate_at(p).map(|plate| plate.name.clone())
     }
 
     /// The clay of a plate, or that on the skin, or the paint of a mask there.
@@ -683,15 +683,15 @@ impl Studio {
         p: Vec3,
     ) -> Option<Vec3> {
         if let Some(plate) = plate {
-            return Some(self.flesh.plate(plate)?.inside(p));
+            return Some(self.flesh().plate(plate)?.inside(p));
         }
         let paint = mask.and(self.shown_mask());
         let clay = paint.and_then(|mask| mask.clay(None));
         let coat = match clay {
-            Some(clay) => Coat::new(clay.clone(), &self.flesh),
-            None => Coat::new(self.clay_on(), &self.flesh),
+            Some(clay) => Coat::new(clay.clone(), self.flesh()),
+            None => Coat::new(self.clay_on(), self.flesh()),
         };
-        coat.to_mold(self.flesh.untugged(p), self.flesh.bare_skin(p))
+        coat.to_mold(self.flesh().untugged(p), self.flesh().bare_skin(p))
     }
 
     /// Changes the clay that a stroke made now goes into: on a plate and on the one on the
@@ -734,19 +734,19 @@ impl Studio {
         // Nobody else may hold it, or all of it would be copied. What shows alone holds it too.
         self.seen.take();
         if plate.is_none() {
-            self.flesh.set_clay(None);
+            self.put_on_clay(None);
             work(Arc::make_mut(&mut self.clay), &self.strokes);
             let worn = self.worn_clay();
-            self.flesh.set_clay(Some(worn));
+            self.put_on_clay(Some(worn));
             return;
         }
-        self.flesh.set_shells(&[]);
+        self.put_on_shells(&[]);
         for clay in &mut self.shells {
             if clay.plate() == plate.as_ref() || clay.plate() == twin.as_ref() {
                 work(Arc::make_mut(clay), &self.strokes);
             }
         }
-        self.flesh.set_shells(&self.shells);
+        self.put_on_shells(&self.shells.clone());
     }
 
     /// Puts the clay on flesh that has just been made, after bringing it up to date with
@@ -780,11 +780,11 @@ impl Studio {
         }
         self.follow_solid();
         // Nobody else may hold it, or all of it would be copied.
-        self.flesh.set_clay(None);
+        self.put_on_clay(None);
         self.seen.take();
         let clay = self.worn_clay();
-        self.flesh.set_clay(Some(clay));
-        self.flesh.set_shells(&self.shells);
+        self.put_on_clay(Some(clay));
+        self.put_on_shells(&self.shells.clone());
         self.wear_hide();
     }
 
@@ -947,10 +947,10 @@ impl Studio {
             self.follow_solid();
         }
         self.follow_sheets(true);
-        self.flesh.set_clay(None);
+        self.put_on_clay(None);
         self.seen.take();
         let worn = self.worn_clay();
-        self.flesh.set_clay(Some(worn));
+        self.put_on_clay(Some(worn));
         // The skin under the hair may have moved.
         self.comb();
     }
@@ -1076,7 +1076,7 @@ impl Studio {
             }
         }
         self.follow_plates();
-        self.flesh.set_shells(&self.shells);
+        self.put_on_shells(&self.shells.clone());
         true
     }
 
@@ -1088,7 +1088,7 @@ impl Studio {
         let in_background = std::mem::take(&mut self.in_background);
         self.follow_plates();
         self.in_background = in_background;
-        self.flesh.set_shells(&self.shells);
+        self.put_on_shells(&self.shells.clone());
     }
 }
 

@@ -54,7 +54,7 @@ impl Studio {
             }
         } else if let Some(hit) = self.seen().raycast(camera.eye(), ray) {
             let mut line = Scar::new(LINE);
-            line.push(&self.flesh, hit);
+            line.push(self.flesh(), hit);
             Work::Draw {
                 stroke: vec![hit],
                 line,
@@ -89,7 +89,7 @@ impl Studio {
     pub fn plate_edge(&self) -> &[Vec3] {
         match self.in_hand.get::<PlateGrab>().map(|grab| &grab.work) {
             Some(Work::Draw { stroke, .. }) if !self.draws_ribs => {
-                Plate::edge(&self.flesh, stroke).unwrap_or_default()
+                Plate::edge(self.flesh(), stroke).unwrap_or_default()
             }
             _ => &[],
         }
@@ -116,8 +116,8 @@ impl Studio {
                     .filter(|hit| stroke.last().is_none_or(|p| p.distance(*hit) > LINE));
                 if let Some(hit) = hit {
                     stroke.push(hit);
-                    line.push(&self.flesh, hit);
-                    self.sketch = Some(line.strand(&self.flesh));
+                    line.push(self.flesh(), hit);
+                    self.sketch = Some(line.strand(self.flesh()));
                     self.reflect(std::slice::from_ref(line));
                     self.settle();
                 }
@@ -143,12 +143,12 @@ impl Studio {
             self.sketch = None;
             self.reflection.clear();
             let plate = if self.draws_ribs {
-                Plate::rod("new", &self.flesh, stroke)
+                Plate::rod("new", self.flesh(), stroke)
             } else {
-                Plate::drawn("new", &self.flesh, stroke)
+                Plate::drawn("new", self.flesh(), stroke)
             };
             let plate = plate.map(|mut plate| {
-                if !plate.is_rod && self.armature.can_ride(&self.flesh, &plate) {
+                if !plate.is_rod && self.armature.can_ride(self.flesh(), &plate) {
                     plate.ride = Some(RIDE);
                 }
                 plate
@@ -270,7 +270,7 @@ impl Studio {
     }
 
     fn edge_of(&self, name: &str) -> Vec<Vec3> {
-        let Some(plate) = self.flesh.plate(name) else {
+        let Some(plate) = self.flesh().plate(name) else {
             return Vec::new();
         };
         let rim = plate.holes.first().copied().unwrap_or(plate.path.len());
@@ -307,7 +307,7 @@ impl Studio {
     /// joint under it.
     pub fn rides(&self) -> Option<bool> {
         let plate = self.picked_plate()?;
-        let can_ride = plate.ride.is_some() || self.armature.can_ride(&self.flesh, plate);
+        let can_ride = plate.ride.is_some() || self.armature.can_ride(self.flesh(), plate);
         can_ride.then_some(plate.ride.is_some())
     }
 

@@ -334,7 +334,7 @@ fn one(job: &Job, run: &Run) -> Result<(Option<String>, Skeleton), Failure> {
     }
     let exported = export(
         &job.name,
-        studio.armature(),
+        studio.shown_armature(),
         original.original().as_ref(),
         &studio.resting_flesh(),
         studio.moves(),

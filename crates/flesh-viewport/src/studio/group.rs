@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use flesh_creature::Document;
 use flesh_kernel::{Field, Follow, JointId, Pattern, Plate, Vec3};
 
 use super::{Body, Change, Studio, group_gizmo::GroupGrip, select::SHAKE, stretch_file};
@@ -165,7 +166,7 @@ impl Studio {
     pub fn group_marks(&self) -> Vec<Vec<Vec3>> {
         let mark = |part: &Part| match part {
             Part::Plate(name) => {
-                let plate = self.flesh.plate(name)?;
+                let plate = self.flesh().plate(name)?;
                 let rim = plate.holes.first().copied().unwrap_or(plate.path.len());
                 let path = plate.path[..rim].iter();
                 let mut edge: Vec<_> = path.map(|p| plate.outside(plate.on_sheet(*p))).collect();
@@ -218,7 +219,7 @@ impl Studio {
         };
         let facing = camera.axes()[2];
         let start = match &held {
-            Part::Plate(name) => self.flesh.plate(name).map(|plate| plate.origin),
+            Part::Plate(name) => self.flesh().plate(name).map(|plate| plate.origin),
             Part::Joint(name) => {
                 let handle = self.handle_named(name);
                 handle.map(|handle| self.handles[handle].position)
@@ -275,8 +276,8 @@ impl Studio {
                 return None;
             };
             let plate = self.plate_named(name).filter(|plate| !is_carried(plate))?;
-            let pattern = Pattern::of(&self.armature, &self.flesh, plate)?;
-            let [x, y] = camera.locate(self.flesh.in_pose(pattern.middle()));
+            let pattern = Pattern::of(&self.armature, self.flesh(), plate)?;
+            let [x, y] = camera.locate(self.flesh().in_pose(pattern.middle()));
             Some((name.clone(), pattern, [x - at[0], y - at[1]]))
         });
         let plates = plates.collect();
@@ -286,7 +287,7 @@ impl Studio {
             held,
             joints,
             plates,
-            skin: self.flesh.bare(),
+            skin: self.flesh().bare(),
             from: at,
             start,
             facing: camera.axes()[2],
@@ -438,9 +439,13 @@ impl Studio {
         None
     }
 
-    /// Takes all selected parts off. Limbs close up around their joints. Returns false if
-    /// some had to stay.
+    /// Takes all selected parts off, in one step to undo. Limbs close up around their
+    /// joints. Returns false if some had to stay.
     pub fn delete_group(&mut self) -> bool {
+        self.drop_joint();
+        let before = self.whole();
+        let changes = self.changes.len();
+        let steps = self.document.as_ref().map_or(0, Document::steps);
         let mut leaders = self.leaders(None);
         // From the ends of the limbs back, or the names of the others would change.
         leaders.sort_by_key(|part| match part {
@@ -464,6 +469,14 @@ impl Studio {
                     None => true,
                 },
             };
+        }
+        if self.changes.len() > changes + 1 {
+            self.changes.truncate(changes);
+            let change = Change::Slider(Box::new(before));
+            self.changes.push((self.strokes.len(), change));
+            if let Some(document) = &mut self.document {
+                document.as_one_step(steps);
+            }
         }
         all
     }
@@ -677,7 +690,14 @@ mod tests {
         assert!(studio.handle_named("thumb.1").is_none());
         assert!(studio.handle_named("finger.1").is_none());
         assert!(studio.handle_named("palm.1").is_some());
+        // One step back for all of them, and one to take them off again.
         studio.undo();
+        for (name, old) in joints.iter().zip(before) {
+            assert!(place(&studio, name).distance(old + by) < 5e-3, "{name}");
+        }
+        studio.redo();
+        assert!(studio.handle_named("thumb.1").is_none());
+        assert!(studio.handle_named("finger.1").is_none());
         studio.undo();
         assert!(studio.handle_named("thumb.1").is_some());
 

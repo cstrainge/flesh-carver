@@ -108,7 +108,7 @@ impl Studio {
 
     fn soil(&self) -> Soil<'_> {
         Soil {
-            flesh: &self.flesh,
+            flesh: self.flesh(),
             armature: &self.armature,
             strands: &self.strands,
             size: self.size,
@@ -249,7 +249,7 @@ impl Studio {
             self.onto_layer(&mut stroke);
             let number = self.strokes.len();
             for (side, lock) in stroke.iter().enumerate() {
-                if let Some(lock) = hung(&self.flesh, lock, seed(number, side)) {
+                if let Some(lock) = hung(self.flesh(), lock, seed(number, side)) {
                     self.hair.which.push((number, side));
                     self.hair.shown.push(lock);
                 }
