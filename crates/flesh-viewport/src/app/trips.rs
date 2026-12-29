@@ -362,6 +362,11 @@ impl App {
         Some(trip.shutter())
     }
 
+    /// Where recordings go from now on.
+    pub fn set_trips(&mut self, folder: &Path) {
+        folder.clone_into(&mut self.travel.folder);
+    }
+
     /// Whether something is in hand right now.
     #[cfg(test)]
     pub(crate) fn is_dragging(&self) -> bool {
@@ -561,10 +566,6 @@ fn creature(table: &Table, folder: &Path) -> Result<Creature, Box<dyn std::error
 
 #[cfg(test)]
 impl App {
-    pub(crate) fn set_trips(&mut self, folder: &Path) {
-        folder.clone_into(&mut self.travel.folder);
-    }
-
     /// Ends the trip and tells where it is.
     pub(crate) fn finish_trip(&mut self) -> PathBuf {
         self.end_trip().expect("it was recorded").unwrap()

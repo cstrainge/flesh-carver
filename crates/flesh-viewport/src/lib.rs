@@ -42,6 +42,7 @@ mod shape;
 pub mod shelf;
 mod size;
 mod sliders;
+mod small;
 mod snapshot;
 mod strips;
 mod studio;
@@ -67,6 +68,7 @@ pub use renderer::{
     FIELD_SHADER, Frame, Gpu, LOST, MASK_COLORS, PlateBuffers, Renderer, ScarBuffers, Segment,
     head_buffer, hide_buffer, web_buffer,
 };
+pub use small::Small;
 pub use snapshot::{SNAPSHOT, pixels, save_image, snapshot};
 pub use studio::{
     Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HideLook, HideZone, HungBeat, HungString,
