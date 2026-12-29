@@ -27,7 +27,7 @@ use crate::{
 };
 use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError, Unit};
-use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Vec3};
+use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Sac, Vec3};
 
 mod animate;
 mod reload;
@@ -285,6 +285,8 @@ enum Drag {
     /// Muscles that are being laid, moved, turned or sized.
     Muscles,
     Fat,
+    /// Guts.
+    Sac,
     Shape,
     Fan,
     Eye,
@@ -349,6 +351,8 @@ enum Target {
     Mouth,
     /// The pull at the skin that was in hand last.
     Tug,
+    /// The guts that were in hand last.
+    Sac,
     /// A strung muscle.
     Strap(Arc<str>),
     /// Skin between limbs.
@@ -636,6 +640,7 @@ impl App {
             Some((_, Drag::Strap)) => self.pull_strap(),
             Some((_, Drag::Muscles)) => self.pull_muscles(),
             Some((_, Drag::Fat)) => self.pull_fat(),
+            Some((_, Drag::Sac)) => self.pull_sac(),
             Some((_, Drag::Shape)) => self.pull_shape(),
             Some((_, Drag::Fan)) => self.pull_fan(),
             Some((_, Drag::Eye)) => self.pull_eye(),
@@ -1067,6 +1072,9 @@ impl App {
         if is_working && self.tunes() == Tunes::Web {
             marks.extend(self.studio.web_marks());
         }
+        if is_working && self.tool == Tool::Fat && self.studio.stuffs() {
+            marks.extend(self.studio.sac_lines());
+        }
         if self.tool == Tool::Web && self.studio.has_line() {
             marks.push(self.studio.web_line());
         }
@@ -1311,6 +1319,8 @@ impl App {
             jiggle: self.studio.jiggle(),
             tight: self.studio.tight(),
             fattens_spot: self.studio.fattens_spot(),
+            stuffs: self.studio.stuffs(),
+            sac: self.studio.picked_sac().cloned(),
             shapes_spot: self.studio.shapes_spot(),
             can_copy: self
                 .to_copy()
@@ -1777,6 +1787,14 @@ impl App {
             Action::RemoveMask(mask) => self.studio.remove_mask(mask),
             Action::ShapeSpot(only) => self.studio.shape_spot(only),
             Action::FattenSpot(only) => self.studio.fatten_spot(only),
+            Action::Stuff(stuffs) => self.studio.stuff(stuffs),
+            Action::SacFull(full) => self.tune_sac(|sac| sac.full = full),
+            Action::SacSize(axis, size) => self.tune_sac(|sac| {
+                if axis < 3 {
+                    sac.size[axis] = size;
+                }
+            }),
+            Action::DeleteSac => self.remove(Target::Sac),
             Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
             Action::StretchSkin(stretches) => {
                 self.studio.stretch_skin(stretches);
@@ -3507,6 +3525,13 @@ impl App {
                 self.changed = true;
                 Some(Drag::Done)
             }
+            Tool::Fat if self.studio.stuffs() => {
+                self.stop_playing();
+                self.changed = true;
+                self.studio
+                    .sac_press(&self.camera, ray)
+                    .then_some(Drag::Sac)
+            }
             Tool::Fat => self
                 .studio
                 .press_fat(&self.camera, ray)
@@ -3634,6 +3659,10 @@ impl App {
                 self.studio.lock_cut(lock, along);
                 (true, "")
             }
+            Target::Sac => (
+                self.studio.delete_sac(),
+                "This comes from another creature.",
+            ),
             Target::Tug => (
                 self.studio.delete_tug(),
                 "This comes from another creature.",
@@ -3686,6 +3715,9 @@ impl App {
     fn target_of_delete(&self) -> Option<Target> {
         if self.tool == Tool::Pose && self.studio.picked_tug().is_some() {
             return Some(Target::Tug);
+        }
+        if self.tool == Tool::Fat && self.studio.stuffs() && self.studio.picked_sac().is_some() {
+            return Some(Target::Sac);
         }
         let shows_joints = self.tool.markers() != Markers::None;
         if !self.is_over_panel() {
@@ -4114,6 +4146,29 @@ impl App {
         }
     }
 
+    fn tune_sac(&mut self, tune: impl FnOnce(&mut Sac)) {
+        self.stop_playing();
+        let Some(mut sac) = self.studio.picked_sac().cloned() else {
+            return;
+        };
+        tune(&mut sac);
+        if !self.studio.set_sac(sac) {
+            self.say("Something else in the creature's file sets this.");
+        }
+        self.tuning = Some(Tuning::Joint);
+    }
+
+    fn pull_sac(&mut self) {
+        if !self.is_dragged {
+            return;
+        }
+        let ray = self.ray(self.cursor);
+        if !self.studio.sac_drag(self.camera.eye(), ray) {
+            self.say("Something else in the creature's file sets where this is.");
+        }
+        self.changed = true;
+    }
+
     fn pull_fat(&mut self) {
         if !self.is_dragged {
             return;
@@ -4246,6 +4301,7 @@ impl App {
             | Drag::Strap
             | Drag::Muscles
             | Drag::Fat
+            | Drag::Sac
             | Drag::Shape
             | Drag::Fan
             | Drag::Eye
@@ -4445,6 +4501,11 @@ impl App {
                     self.select(self.studio.handle_under(self.camera.eye(), ray, false));
                 }
                 self.studio.drop_joint()
+            }
+            Some((_, Drag::Sac)) => {
+                self.pull_sac();
+                self.studio.sac_release();
+                self.changed = true;
             }
             Some((_, Drag::Fat)) => {
                 self.pull_fat();

@@ -1734,7 +1734,7 @@ impl Clay {
                 continue;
             }
             // From above the higher surface to below the lower one, and what is next to that.
-            let around = 0.5 * brick + snug.gap();
+            let around = 0.5 * brick + snug.gap() * place.apart();
             let [low, high] = [place.height.min(0.0), place.height.max(0.0)];
             let steps = ((high - low) / (0.5 * brick)).ceil().max(1.0);
             for step in 0..=steps as usize {
@@ -1830,7 +1830,9 @@ impl Clay {
 
     /// How far out tight skin went, seen from a point near it.
     fn height_of(&self, snug: &Snug, at: Vec3) -> f32 {
-        let (there, known) = snug.height_there(at, self.below(at).1.normalize_or(Vec3::Y));
+        let (away, slope) = self.below(at);
+        let (left, known) = snug.away_from(at, slope.normalize_or(Vec3::Y));
+        let there = away - left;
         if known >= 1.0 {
             return there;
         }

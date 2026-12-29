@@ -188,6 +188,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
   waterbed. It hangs, ripples and slides over the bones while you pose or play.
   *Skin* pulls the skin tight until bones and muscles stop it, for something gaunt.
+  *Guts* puts soft insides in, for a belly, a throat or a hump: click the creature, drag
+  them where they belong and set how full they are. Empty ones let tight skin cave in.
 - **Skin** dresses the creature. Pick *Pebbles*, *Tiles*, *Shingles*, *Studs*, *Cobbles* or
   *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
   a limb first to dress only that one. The back, the sides and the belly can each look

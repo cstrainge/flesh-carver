@@ -127,6 +127,21 @@ pub(crate) struct Place {
     level: f32,
     /// How much of the skin it stands for.
     area: f32,
+    /// The way out of the skin where it went, and how much further apart it got there.
+    way: Vec3,
+    apart: f32,
+}
+
+impl Place {
+    /// Where it went.
+    pub fn gone(&self) -> Vec3 {
+        self.at + self.out * self.height
+    }
+
+    /// How far around it its skin reaches, in gaps.
+    pub fn apart(&self) -> f32 {
+        self.apart
+    }
 }
 
 impl Snug {
@@ -161,17 +176,17 @@ impl Snug {
         if total > 0.0 { sum / total } else { 0.0 }
     }
 
-    /// The same for a place near where the skin went, and how much there is to go by, from 0 to
-    /// 1. Looking for the place it came from would make much of every unevenness on the way.
-    pub fn height_there(&self, at: Vec3, out: Vec3) -> (f32, f32) {
+    /// How far a place is from where the skin went, and how much there is to go by, from 0 to 1.
+    /// Looking for the place it came from would make much of every unevenness on the way.
+    pub fn away_from(&self, at: Vec3, out: Vec3) -> (f32, f32) {
         let (mut sum, mut total) = (0.0, 0.0);
         self.gone.around(at, |i| {
             let point = &self.points[i];
-            let gone = point.at + point.out * point.height;
-            let away = gone.distance_squared(at) / (self.gap * self.gap);
+            let off = at - point.gone();
+            let reach = self.gap * point.apart;
             let faces = point.out.dot(out).max(0.0);
-            let share = near(away) * faces * point.area;
-            sum += share * point.level;
+            let share = near(off.length_squared() / (reach * reach)) * faces * point.area;
+            sum += share * off.dot(point.way);
             total += share;
         });
         if total <= 0.0 {
@@ -185,6 +200,8 @@ impl Snug {
 /// How much has to be around a place where the skin went to go by nothing else.
 const KNOWN: f32 = 0.3;
 
+/// The furthest apart that points can get, relative to before, and still count as far.
+const APART: f32 = 3.0;
 /// How far around a place its height comes from, in gaps.
 const REACH: f32 = 2.5;
 
@@ -380,18 +397,56 @@ impl Net {
                 height: -point.depth,
                 level: -point.depth,
                 area: point.area,
+                way: point.out,
+                apart: 1.0,
             })
             .collect();
-        let gone: Vec<Vec3> = points
-            .iter()
-            .map(|place| place.at + place.out * place.height)
+        let gone: Vec<Vec3> = points.iter().map(Place::gone).collect();
+        let faces: Vec<_> = (0..points.len())
+            .into_par_iter()
+            .map(|i| net.faces(i, &gone))
             .collect();
+        let mut points = points;
+        for (place, (way, apart)) in points.iter_mut().zip(faces) {
+            (place.way, place.apart) = (way, apart);
+        }
         Snug {
             points,
-            gone: Buckets::new(&gone, REACH * net.gap),
+            gone: Buckets::new(&gone, REACH * APART * net.gap),
             near: Buckets::new(&net.spots, REACH * net.gap),
             gap: net.gap,
         }
+    }
+}
+
+impl Net {
+    /// The way out of the skin at a point after all of them went somewhere, and how much further
+    /// from its neighbors it got.
+    fn faces(&self, i: usize, gone: &[Vec3]) -> (Vec3, f32) {
+        let point = &self.points[i];
+        let (side, ahead) = point.out.any_orthonormal_pair();
+        // How the skin rises along the two, as the plane that lies best between the neighbors.
+        let (mut aa, mut ab, mut bb, mut ac, mut bc) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let mut far = 0.0;
+        for (j, share) in &self.around[point.around.clone()] {
+            let to = gone[*j as usize] - gone[i];
+            let (a, b, c) = (to.dot(side), to.dot(ahead), to.dot(point.out));
+            aa += share * a * a;
+            ab += share * a * b;
+            bb += share * b * b;
+            ac += share * a * c;
+            bc += share * b * c;
+            far += share * to.length_squared();
+        }
+        let det = aa * bb - ab * ab;
+        if det <= 1e-3 * (aa + bb) * (aa + bb) {
+            return (point.out, 1.0);
+        }
+        let up = [(ac * bb - bc * ab) / det, (bc * aa - ac * ab) / det];
+        let way = (point.out - side * up[0] - ahead * up[1]).normalize();
+        let apart = (far / (point.away * self.gap * self.gap)).sqrt();
+        // Where skin is stretched, what is uneven about it is stretched too.
+        (way, (1.0 + 1.6 * (apart - 1.0)).clamp(1.0, APART))
     }
 }
 

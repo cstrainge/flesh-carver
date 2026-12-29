@@ -165,6 +165,19 @@ impl Armature {
         &self.sacs
     }
 
+    /// Changes the one by that name. Returns false if there is none.
+    pub fn set_sac(&mut self, sac: Sac) -> bool {
+        let own = self.sacs.iter_mut().find(|own| own.name == sac.name);
+        own.map(|own| *own = sac).is_some()
+    }
+
+    /// Takes out the one by that name. Returns false if there is none.
+    pub fn remove_sac(&mut self, name: &str) -> bool {
+        let count = self.sacs.len();
+        self.sacs.retain(|sac| *sac.name != *name);
+        self.sacs.len() < count
+    }
+
     /// Puts something soft in a limb.
     pub fn add_sac(&mut self, sac: Sac) {
         self.sacs.push(sac);

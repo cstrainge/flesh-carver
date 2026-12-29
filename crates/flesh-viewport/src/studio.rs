@@ -56,6 +56,7 @@ mod plates;
 mod reread;
 mod reshape;
 mod rows;
+mod sacs;
 mod sculpt;
 mod select;
 mod sliders;
@@ -325,6 +326,10 @@ pub struct Studio {
     /// The flesh in the hand, to make the creature bonier or plumper.
     pub(crate) kneading: Option<Kneading>,
     pub(crate) fattens_spot: bool,
+    /// Whether the Fat tool puts guts in, and those in hand.
+    stuffs: bool,
+    sac_grab: Option<sacs::SacGrab>,
+    sac_in_hand: Option<Arc<str>>,
     /// Whether the Shape tool only changes the skin near the pointer, and how much of it.
     pub(crate) shapes_spot: bool,
     pub(crate) pinch_size: f32,
@@ -497,6 +502,9 @@ impl Studio {
             flexing: None,
             kneading: None,
             fattens_spot: false,
+            stuffs: false,
+            sac_grab: None,
+            sac_in_hand: None,
             shapes_spot: false,
             pinch_size: crate::shape::PINCH,
             molding: None,

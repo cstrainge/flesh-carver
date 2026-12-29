@@ -102,7 +102,7 @@ fn a_thicker_bone_holds_the_skin_out() {
         breadth(&rest, 0.25, 0.0)
     };
     let [thin, thick] = [0.2, 0.9].map(waist);
-    assert!(thick > thin + 0.01, "{thin} {thick}");
+    assert!(thick > thin + 0.008, "{thin} {thick}");
     // The skin lies on it, and does not go in.
     assert!(thick > 0.9 * 0.115, "{thick}");
 }

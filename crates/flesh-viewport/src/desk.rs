@@ -6,7 +6,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, MaskLabel, Unit};
-use flesh_kernel::{Floor, Pupil, Vec3};
+use flesh_kernel::{Floor, Pupil, Sac, Vec3};
 use flesh_mesh::Print;
 
 use crate::{
@@ -168,6 +168,9 @@ pub struct Desk<'a> {
     pub tight: f32,
     /// Whether a drag only fattens one place.
     pub fattens_spot: bool,
+    /// Whether a click puts guts in, and those that were in hand last.
+    pub stuffs: bool,
+    pub sac: Option<Sac>,
     pub shapes_spot: bool,
     /// Whether what is selected could be on the other side too, but is not.
     pub can_copy: bool,
@@ -524,6 +527,13 @@ pub enum Action {
     Jiggle(f32),
     Tight(f32),
     FattenSpot(bool),
+    /// Puts guts in with the Fat tool.
+    Stuff(bool),
+    /// How full the guts in hand are.
+    SacFull(f32),
+    /// How far they go one way: side, along or front.
+    SacSize(usize, f32),
+    DeleteSac,
     ShapeSpot(bool),
     LimbFollows(bool),
     Brush(f32),

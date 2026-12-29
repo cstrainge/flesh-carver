@@ -5,7 +5,7 @@
 //! there is.
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Floor, Pupil};
+use flesh_kernel::{Brush, Floor, Pupil, Sac};
 
 use crate::{
     Brushes, Deed, Dial, Feature, HideLook, HideZone, MaskBrush, MuscleKind, Pull, Stop, Studio,
@@ -275,6 +275,34 @@ fn hidden(desk: &Desk<'_>) -> Vec<Setting> {
     ]
 }
 
+/// How big the guts in hand are, and how full.
+fn guts(desk: &Desk<'_>, list: &mut Vec<Setting>) {
+    let Some(sac) = &desk.sac else {
+        list.push(hint(
+            "Click the creature to put guts in. Drag them to where they belong.",
+        ));
+        return;
+    };
+    let full = Slide::new("Full", sac.full, [0.0, Sac::FULLEST], Action::SacFull);
+    list.push(Setting::Slide(full.between("empty", "bursting")));
+    for (axis, label) in ["Wide", "Long", "Deep"].into_iter().enumerate() {
+        let size = Slide::new(label, sac.size[axis], [0.2, 3.0], move |size| {
+            Action::SacSize(axis, size)
+        });
+        list.push(Setting::Slide(size));
+    }
+    list.push(Setting::Buttons(vec![Press::new(
+        "Take them out",
+        "Removes these guts.",
+        Action::DeleteSac,
+    )]));
+    if desk.tight < 0.2 {
+        list.push(hint(
+            "Pull the skin tight below, and it caves in where guts are missing.",
+        ));
+    }
+}
+
 /// Takes out what only solid parts have, because it is too much for one list: what shapes them,
 /// and what they look like.
 fn solid(desk: &Desk<'_>, selected: &mut Vec<Setting>) -> [Vec<Setting>; 2] {
@@ -506,16 +534,25 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
         }
         Tool::Fat => {
             let spot = |spot, label: &str, more: &str| {
-                Press::new(label, more, Action::FattenSpot(spot)).picked(desk.fattens_spot == spot)
+                Press::new(label, more, Action::FattenSpot(spot))
+                    .picked(!desk.stuffs && desk.fattens_spot == spot)
             };
             list.push(Setting::Choice {
                 label: "A drag changes",
                 options: vec![
                     spot(false, "Whole creature", "All of it at once."),
                     spot(true, "Just here", "Only the place you take hold of."),
+                    Press::new(
+                        "Guts",
+                        "Soft insides that hold the skin out: a belly, a throat, a hump.",
+                        Action::Stuff(true),
+                    )
+                    .picked(desk.stuffs),
                 ],
             });
-            if desk.fattens_spot {
+            if desk.stuffs {
+                guts(desk, &mut list);
+            } else if desk.fattens_spot {
                 list.push(hint("Try a big belly, or skinny legs."));
             } else {
                 let fat = Slide::new("Build", desk.fat, [-1.0, 1.0], Action::Fat);
