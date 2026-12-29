@@ -200,7 +200,7 @@ the text off.
   shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
   teeth hang over the lip, the tongue, and all the teeth at once. Pose moves the jaw and the eyelids
   too, and clay on the jaw comes along.
-- **Prefabs.** *Keep as prefab* in the search (`Ctrl+Shift+P`) keeps a whole creature in
+- **Prefabs.** *Keep as prefab* in the search (`Ctrl+K`) keeps a whole creature in
   `Documents/FleshCarver/Bodies`, to start others from. A folder called `bodies` next to the
   program works the same way.
 - **Muscle** strings muscles between any two places. Hold Ctrl (Cmd on a Mac) and drag from one
@@ -456,8 +456,8 @@ skinny one.
 With a pen, give the held keys to its side buttons and to those on the tablet, as *Keystroke* in
 Wacom's settings.
 
-Can't find something? Press Ctrl+Shift+P, or Cmd+Shift+P on a Mac, and type what you want to
-do. *Find* at the top opens the same list. It has every tool, brush, setting and command with
+Can't find something? Click the box at the top, or press Ctrl+K (Cmd+K on a Mac), and type
+what you want to do in your own words. It has every tool, brush, setting and command with
 its shortcut, and knows other words for them, such as "horn" or "symmetry". What cannot be
 done yet says what to click first.
 
@@ -502,7 +502,7 @@ Everything has a button. These are quicker:
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
 | Ctrl+S or Cmd+S | Save, or with Shift, save under another name |
 | Ctrl or Cmd with `N`, `O`, `Q` | New creature, open one, quit |
-| Ctrl+Shift+P or Cmd+Shift+P, or Ctrl or Cmd with `K` | Find any tool or command and run it |
+| Ctrl+K or Cmd+K, or Ctrl or Cmd with Shift and `P` | Find any tool or command and run it |
 
 Nothing goes to disk until you save. The top bar says when there is something to save,
 and you are asked before you close a creature that has unsaved changes. The first time you

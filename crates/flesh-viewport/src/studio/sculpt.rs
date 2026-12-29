@@ -436,7 +436,12 @@ impl Studio {
             if t.is_finite() && t > 0.0 {
                 let way = origin + ray * t - from;
                 // It turns like a knob that is seen from the front.
-                let way = if twists { facing * way.dot(right) } else { way };
+                let way = if twists {
+                    let width = sculpting.blank.width();
+                    facing * Clay::resisted_twist(way.dot(right), width)
+                } else {
+                    way
+                };
                 self.move_lump(q, way);
             }
             return;
@@ -496,7 +501,9 @@ impl Studio {
         stroke.extend(twins);
         // Along the middle only one of the two counts.
         let twins = if sculpting.is_mirrored { count } else { 0 };
-        let is_as_shown = stroke.len() == count + twins;
+        // Flesh that was dragged is only a sketch so far.
+        let is_sketch = stroke.iter().any(Scar::grabs);
+        let is_as_shown = stroke.len() == count + twins && !is_sketch;
         // A copy that did not get to its limb leaves no stroke.
         let mut are_as_shown = are_whole && echoes.len() == all && sculpting.hold.is_none();
         for echo in &mut echoes {
@@ -688,7 +695,7 @@ impl Studio {
         let echoes: Vec<_> = echoes.collect();
         let all = [Some(scar), twin].into_iter().flatten().chain(echoes);
         let both: Vec<_> = all.collect();
-        self.shape_stroke(None, &on[0], &on[1], |clay, _| clay.redo(&both));
+        self.shape_stroke(None, &on[0], &on[1], |clay, _| clay.sketch(&both));
     }
 
     /// The plate that shows at a point of the surface.

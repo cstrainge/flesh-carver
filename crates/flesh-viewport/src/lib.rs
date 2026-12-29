@@ -22,6 +22,7 @@ pub mod expressions;
 pub use flesh_kernel::Veins;
 pub use flesh_mesh::{Print, Size};
 mod fat;
+pub mod find;
 mod ground;
 mod hair;
 pub mod hand;

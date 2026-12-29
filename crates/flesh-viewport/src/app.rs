@@ -4,7 +4,7 @@ use std::{
     cell::Cell,
     f32::consts::TAU,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -38,6 +38,7 @@ mod brushes;
 mod files;
 mod finding;
 mod keys;
+mod opening;
 mod pointing;
 mod pressing;
 mod pulling;
@@ -49,6 +50,7 @@ mod turning;
 mod typed;
 
 use animate::{Animate, keeps_stage};
+pub use opening::{Made, Progress};
 use reload::Reload;
 use trips::Travel;
 
@@ -94,6 +96,10 @@ const SETTLING: u32 = 2;
 const RECENT: usize = 6;
 /// How long a message stays.
 const MESSAGE_SECONDS: u64 = 6;
+/// The same for one that tells what became of something that took a while.
+const RESULT_SECONDS: u64 = 30;
+/// How long to wait before looking again at what is done on the side.
+const WORK_CHECK: Duration = Duration::from_millis(500);
 /// How long to wait before looking again whether new clay is done.
 const CLAY_CHECK: Duration = Duration::from_millis(100);
 /// The same for a move that is being worked out.
@@ -130,6 +136,8 @@ pub enum Picked {
     Touched,
     /// The picture of a file is done.
     Drawn(PathBuf, Picture),
+    /// A creature is ready for the table.
+    Made(Made),
     /// From the Dock, or by logging out.
     #[cfg(target_os = "macos")]
     Quit,
@@ -180,8 +188,19 @@ pub enum Errand {
 /// shows its [`Desk`], and draws its [`Frame`].
 ///
 /// Without a file for the creature, it first asks which one to work on.
-pub fn start(creature: Creature, camera: OrbitCamera, show_bones: bool) -> App {
-    start_in(recovery::folder(), creature, camera, show_bones)
+pub fn start(creature: Creature, camera: OrbitCamera) -> App {
+    // It shows once it is whole. The window opens without waiting for that.
+    let stand_in = Creature {
+        studio: opening::stand_in(),
+        path: creature.path.clone(),
+        is_new: creature.is_new,
+        notices: Vec::new(),
+        is_sample: creature.is_sample,
+    };
+    let mut app = start_in(recovery::folder(), stand_in, camera, false);
+    app.is_bare = true;
+    app.finish_first(creature);
+    app
 }
 
 /// The same, with another folder for the copies that outlive a crash, or none at all.
@@ -209,6 +228,12 @@ pub fn start_in(
         keeper: Keeper::start(folder),
         choices: is_asking.then(shelf::creatures),
         is_drawing: false,
+        opening: None,
+        openings: 0,
+        waits_for_picture: false,
+        is_bare: false,
+        is_unseen: false,
+        is_sample: is_asking,
         prefabs: if is_asking {
             prefabs::all(false)
         } else {
@@ -297,11 +322,13 @@ pub fn start_in(
             side: export::NORMAL,
         },
         asks_to_export: false,
+        works: Vec::new(),
+        working: None,
         sending: Arc::default(),
         recent: Vec::new(),
         changed: false,
     };
-    if let Some(missing) = files::missing(&app.notices) {
+    if let Some(missing) = app.missing() {
         app.say(missing);
     }
     app
@@ -540,6 +567,18 @@ pub struct App {
     prefabs: Vec<Prefab>,
     /// Whether a picture of one of them is on its way.
     is_drawing: bool,
+    /// The creature that is on its way to the table.
+    opening: Option<opening::Opening>,
+    /// How many there were.
+    openings: usize,
+    /// Whether the window says when a new creature shows.
+    waits_for_picture: bool,
+    /// Whether what is on the table only stands in for a creature, and must not show.
+    is_bare: bool,
+    /// Whether the window has not shown it yet.
+    is_unseen: bool,
+    /// Whether it is the sample arm, or another ready body.
+    is_sample: bool,
     /// Whether one has been chosen before.
     has_begun: bool,
     home: OrbitCamera,
@@ -667,6 +706,9 @@ pub struct App {
     /// The same for exports.
     order: Parcel,
     asks_to_export: bool,
+    /// What is being done on the side, and what to show about it.
+    works: Vec<Weak<files::Work>>,
+    working: Option<String>,
     /// Something else holds this too while a creature is on its way to Unreal.
     sending: Arc<()>,
     /// The names of the commands that were picked there, the last one first.
@@ -684,6 +726,13 @@ impl App {
         let until = self.now() + Duration::from_secs(MESSAGE_SECONDS);
         self.message = Some((message.into(), until));
         self.redraw();
+    }
+
+    /// The same for something that nobody was waiting for in front of the screen.
+    fn say_result(&mut self, message: String) {
+        self.say(message);
+        let until = self.now() + Duration::from_secs(RESULT_SECONDS);
+        self.message = self.message.take().map(|(message, _)| (message, until));
     }
 
     /// Whether the creature is in the middle of a movement.
@@ -715,6 +764,8 @@ impl App {
 
     /// Goes on to this moment. Call it before drawing.
     pub fn go_on_to(&mut self, now: Instant) {
+        // This goes by the real clock, because no trip has it.
+        self.tend_opening(now);
         let now = self.hear_image(now);
         self.follow_trail();
         if self
@@ -724,6 +775,9 @@ impl App {
         {
             self.message = None;
         }
+        self.works.retain(|work| work.strong_count() > 0);
+        let work = self.works.last().and_then(Weak::upgrade);
+        self.working = work.map(|work| work.told(now));
         if let Some(start) = self.playing.filter(|_| self.animate.is_on) {
             self.play_on(now.saturating_duration_since(start).as_secs_f32());
         } else if let Some(start) = self.playing {
@@ -789,6 +843,10 @@ impl App {
     /// Does what the artist asked for with the panels. `is_pressing` is whether a button of the
     /// mouse is still down.
     pub fn answer(&mut self, actions: Vec<Action>, answer: Option<Answer>, is_pressing: bool) {
+        let mut actions = actions;
+        if self.is_opening() {
+            actions.retain(Action::goes_elsewhere);
+        }
         self.hear_answer(&actions, is_pressing);
         if let Some(answer) = answer {
             self.recover(answer);
@@ -878,6 +936,7 @@ impl App {
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
         let take_comes = self.studio.take_done().map(|_| now + TAKE_CHECK);
         let laid = self.studio.is_laying().then(|| now + LAYING);
+        let work_goes_on = (!self.works.is_empty()).then(|| now + WORK_CHECK);
         let moves = is_moving.then_some(now);
         moves
             .into_iter()
@@ -886,6 +945,8 @@ impl App {
             .chain(survey_comes)
             .chain(laid)
             .chain(take_comes)
+            .chain(self.next_opening(now))
+            .chain(work_goes_on)
             .min()
     }
 
@@ -1806,6 +1867,12 @@ pub mod tests {
         app.act(Action::Link { all: false });
         assert_eq!(app.studio.linked().len(), 3);
         assert_eq!(offer(&app), ["Release 3 linked"]);
+        // Nothing selected leaves nothing about a selection in the panel.
+        app.act(Action::Deselect);
+        assert_eq!(offer(&app), ["Release 3 linked"]);
+        let groups = crate::settings::groups(&app.desk());
+        let about = crate::settings::About::Selected;
+        assert!(groups.iter().all(|group| group.about != about));
         app.act(Action::ReleaseLink);
         assert!(app.studio.linked().is_empty());
     }

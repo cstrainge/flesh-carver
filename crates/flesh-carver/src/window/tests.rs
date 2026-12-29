@@ -59,6 +59,19 @@ fn open_arm(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) 
 fn act(shell: &Entity<Shell>, action: Action, cx: &mut VisualTestContext) {
     shell.update_in(cx, |shell, window, cx| shell.act(action, window, cx));
     cx.run_until_parked();
+    wait_for_card(shell, cx);
+}
+
+/// Waits until nothing is in front of a creature that was opened. The clock of the tests stands
+/// still, but the card goes by the real one.
+fn wait_for_card(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    let start = Instant::now();
+    while shell.read_with(cx, |shell, _| shell.app.is_opening()) {
+        assert!(start.elapsed() < Duration::from_secs(60), "it never opens");
+        std::thread::sleep(Duration::from_millis(20));
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
 }
 
 fn tool(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Tool {
@@ -107,6 +120,7 @@ fn bone(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> [gpui::Point<Pixel
 
 /// Something to lose.
 fn sculpt(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    wait_for_card(shell, cx);
     act(shell, Action::Pick(Tool::Sculpt), cx);
     let [from, to] = bone(shell, cx);
     drag(from + (to - from) * 0.3, from + (to - from) * 0.7, cx);
@@ -386,6 +400,46 @@ fn a_file_that_left_the_window_is_forgotten(cx: &mut TestAppContext) {
     cx.simulate_click(position, Default::default());
     let name = shell.read_with(cx, |shell, _| shell.app.desk().name.to_owned());
     assert_eq!(name, "arm");
+}
+
+/// All ways to open a creature go through this, so none of them may hold up the window.
+#[gpui::test]
+fn the_window_goes_on_while_a_creature_opens(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kept.flesh");
+    let (shell, cx) = open(cx);
+    Creature::demo().studio.save_as(&path).unwrap();
+    let ask = |cx: &mut VisualTestContext| {
+        let start = Instant::now();
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(Action::Open(path.clone()), window, cx);
+        });
+        let took = start.elapsed();
+        // Its sculpting takes seconds, even on a fast computer.
+        assert!(took < Duration::from_millis(500), "{took:?}");
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.app.is_opening());
+            assert!(shell.app.desk().choices.is_none());
+        });
+    };
+    ask(cx);
+    // It can be called off, and leads back to the first card.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.act(Action::StopOpening, window, cx);
+    });
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        assert!(!shell.app.is_opening());
+        assert!(shell.app.desk().choices.is_some());
+        assert_ne!(shell.app.desk().name, "kept");
+    });
+    ask(cx);
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.app.desk().name, "kept");
+        assert!(!shell.app.studio().is_remaking());
+        assert!(!shell.app.desk().show_bones);
+    });
 }
 
 /// The middle of a tab on the left, and of a row beside the tabs.

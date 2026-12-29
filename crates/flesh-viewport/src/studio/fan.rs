@@ -697,32 +697,20 @@ impl Studio {
             return Vec::new();
         }
         let shape = plan.map_or(self.fan_shape, |plan| plan.shape);
-        let what = if shape.has_heads { "head" } else { "bone" };
+        let what = if shape.has_heads { "Heads" } else { "Bones" };
         let dial = |label: &str, value: f32, range| Dial {
             label: label.to_owned(),
             value,
             range,
         };
-        let count = |what: &str, n: usize| match n {
-            1 => format!("1 {what}"),
-            n => format!("{n} {what}s"),
-        };
         let mut dials = vec![
-            dial(
-                &count(what, shape.rays),
-                shape.rays as f32,
-                [1.0, MOST_RAYS as f32],
-            ),
+            dial(what, shape.rays as f32, [1.0, MOST_RAYS as f32]),
             dial("Spread", shape.spread, [0.0, WIDEST]),
             dial("Skin", shape.skin, [0.0, 1.0]),
             dial("Scalloped", shape.hollow, [0.0, 1.0]),
             dial("Thickness", shape.thick, [0.01, 0.4]),
             dial("Slant", shape.slant, [-1.0, 1.0]),
-            dial(
-                &count("joint", shape.bones),
-                shape.bones as f32,
-                [1.0, MOST_BONES as f32],
-            ),
+            dial("Joints", shape.bones as f32, [1.0, MOST_BONES as f32]),
             dial("Rounded", shape.round, [0.0, 0.8]),
         ];
         if shape.has_heads {

@@ -67,7 +67,8 @@ impl Abilities {
 
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
 
-/// A graphics device and its queue.
+/// A graphics device and its queue. A clone is the same device.
+#[derive(Clone)]
 pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
