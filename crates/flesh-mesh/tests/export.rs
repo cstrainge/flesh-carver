@@ -427,6 +427,37 @@ fn opens_on_its_jaw(mouth: Mouth) {
     assert!(longest < 0.04, "{longest}");
 }
 
+/// The jaw of a head without a neck was opened into the chest for its mesh, and shutting it
+/// tore the skin there.
+#[test]
+fn a_jaw_right_above_the_chest_leaves_the_throat_smooth() {
+    let joint = |y, z, radius| Joint::new(Vec3::new(0.0, y, z), radius, 0.02);
+    let mut armature = Armature::new("chest", joint(0.0, 0.0, 0.17));
+    let skull = joint(0.215, -0.02, 0.05);
+    let skull = armature.grow(Armature::ROOT, "skull", skull, Bone::default());
+    armature.grow(skull, "nose", joint(0.215, 0.23, 0.03), Bone::default());
+    armature.add_head(Head {
+        name: "head".into(),
+        home: "nose".into(),
+        map: deer_map(),
+        overhang: Head::OVERHANG,
+        up: Vec3::Y,
+        softness: 0.1,
+        mouth: Some(Mouth::default()),
+    });
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    let shape = &model.pieces[0].versions[0];
+    let is_torn = |quad: &&[u32; 4]| {
+        let [a, b, c, d] = quad.map(|i| shape.mesh.points[i as usize]);
+        let faces = (c - a).cross(d - b).normalize_or_zero();
+        let normal: Vec3 = quad.iter().map(|i| shape.normals[*i as usize]).sum();
+        faces.dot(normal.normalize_or_zero()) < 0.5
+    };
+    let torn = shape.mesh.quads.iter().filter(is_torn).count();
+    assert!(torn < 25, "{torn} quads are torn");
+}
+
 #[test]
 fn what_is_sculpted_stays_when_a_joint_bends() {
     let armature = creature();
@@ -1609,6 +1640,24 @@ fn thin_wings_keep_their_outline() {
     });
     let mean = off.sum::<f32>() / mesh.quads.len() as f32;
     assert!(mean < 4e-4, "{mean} off on average");
+
+    // It gets about as much texture across as along.
+    let shape = &wing.unwrap().versions[0];
+    let mut seen = [[0.0; 2]; 2];
+    for (quad, uvs) in shape.mesh.quads.iter().zip(&shape.uvs) {
+        for i in 0..4 {
+            let [from, to] = [i, (i + 1) % 4].map(|i| shape.mesh.points[quad[i] as usize]);
+            let way = to - from;
+            let is_across = usize::from(way.y.abs() < 0.5 * way.length());
+            seen[is_across][0] += way.length();
+            seen[is_across][1] += uvs[i].distance(uvs[(i + 1) % 4]);
+        }
+    }
+    let [along, across] = seen.map(|[long, shown]| shown / long);
+    assert!(
+        across > 0.8 * along,
+        "{across} of texture across and {along} along"
+    );
 }
 
 #[test]

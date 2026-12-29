@@ -13,14 +13,15 @@ use flesh_mesh::{Print, Size};
 use crate::settings::FLOPPY;
 use crate::studio::{Trimmed, WHOLE, Webbed};
 use crate::{
-    Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HairWay, HungString,
-    KnotKind, Light, Looks, Markers, MaskBrush, MuscleHold, OrbitCamera, Part, Pulled, Room,
-    Strung, Studio, Tied, Tool, Turn, TurnGrip,
+    Anatomy, Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HairWay,
+    HungString, KnotKind, Light, Looks, Markers, MaskBrush, MuscleHold, OrbitCamera, Part, Pulled,
+    Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
     commands::{self, Hold},
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle, Sun},
     export::{self, Parcel, Settings, export},
     expressions,
     hand::{Bend, CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
+    prefabs::{self, Picture, Prefab},
     prefs,
     recovery::{self, Answer, Keeper, Leftover, Work},
     shelf::{self, Creature},
@@ -103,10 +104,14 @@ pub enum Picked {
     },
     /// Where a limb is kept as a piece.
     Piece(PathBuf),
+    /// Where the creature is kept to start others from.
+    Body(PathBuf),
     /// An export is done, or went wrong.
     Exported(String),
     /// Something may have written to the creature's file.
     Touched,
+    /// The picture of a file is done.
+    Drawn(PathBuf, Picture),
     /// From the Dock, or by logging out.
     #[cfg(target_os = "macos")]
     Quit,
@@ -124,6 +129,7 @@ enum AfterTyping {
 #[derive(Clone, Debug)]
 enum Next {
     New(Clay),
+    From(String),
     Demo,
     Open(PathBuf),
     Quit,
@@ -177,6 +183,12 @@ pub fn start_in(
         crashed: folder.as_deref().map_or(Vec::new(), recovery::leftovers),
         keeper: Keeper::start(folder),
         choices: is_asking.then(shelf::creatures),
+        is_drawing: false,
+        prefabs: if is_asking {
+            prefabs::all(false)
+        } else {
+            Vec::new()
+        },
         has_begun: !is_asking,
         tool: first_tool(creature.is_new && !creature.is_sample),
         studio: creature.studio,
@@ -477,6 +489,9 @@ pub struct App {
     notices: Vec<String>,
     /// The creatures to choose from, while choosing one.
     choices: Option<Vec<PathBuf>>,
+    prefabs: Vec<Prefab>,
+    /// Whether a picture of one of them is on its way.
+    is_drawing: bool,
     /// Whether one has been chosen before.
     has_begun: bool,
     home: OrbitCamera,
@@ -877,6 +892,7 @@ impl App {
     }
 
     pub fn errands(&mut self) -> Vec<Errand> {
+        self.draw_next();
         std::mem::take(&mut self.errands)
     }
 
@@ -1164,6 +1180,10 @@ impl App {
             let hot = self.limb_to_duplicate().into_iter();
             others.extend(hot.flat_map(|limb| self.studio.tree_lines(limb)));
         }
+        if is_working && self.drag.is_none() {
+            let segment = self.segment_under_cursor();
+            others.extend(segment.map(|name| self.studio.segment_line(&name)));
+        }
         let marks = marks.iter().map(|mark| mark.iter().map(pixels).collect());
         let faint = self
             .stroke_under
@@ -1366,6 +1386,8 @@ impl App {
             sketch: self.studio.plate_edge().iter().map(pixels).collect(),
             strings: strings.collect(),
             tool: self.tool,
+            depth: self.studio.depth(),
+            has: Anatomy::ALL.map(|what| self.studio.has(what)),
             name: self.name(),
             saved: match &self.save_error {
                 _ if !self.studio.can_save() => Saved::Never,
@@ -1391,6 +1413,15 @@ impl App {
             thickness: selected
                 .filter(|_| self.sets_thickness() && self.limb_in_hand().is_none())
                 .map(|h| self.studio.thickness(h)),
+            export_group: (self.tool == Tool::Select)
+                .then(|| self.studio.export_group(selected))
+                .flatten(),
+            all_segments: (self.tool == Tool::Sculpt && self.studio.has_segments())
+                .then(|| self.studio.sculpts_all_segments()),
+            export_groups: match self.tool {
+                Tool::Select => self.studio.export_groups(),
+                _ => Vec::new(),
+            },
             is_secondary: selected
                 .filter(|_| self.sets_thickness())
                 .and_then(|handle| self.studio.is_secondary(handle)),
@@ -1399,6 +1430,7 @@ impl App {
                 .and_then(|handle| self.studio.solid(handle))
                 .filter(|(solid, _)| *solid > 0.0)
                 .map(|(_, form)| [form.color, form.tip_color].map(|color| color.to_array())),
+            bone: selected.and_then(|handle| self.studio.bone_dials(handle)),
             tone: selected
                 .filter(|_| !self.sets_thickness())
                 .map(|h| self.studio.tone(h)),
@@ -1430,6 +1462,7 @@ impl App {
             },
             piece: self.studio.piece().map(str::to_owned),
             linked: self.studio.linked().len(),
+            starts_over: self.studio.starts_over(),
             to_match: self
                 .studio
                 .finished()
@@ -1538,6 +1571,7 @@ impl App {
             order: self.asks_to_export.then_some(self.order),
             recent: &self.recent,
             choices: self.choices.as_deref().filter(|_| self.crashed.is_empty()),
+            prefabs: &self.prefabs,
             can_go_back: self.has_begun,
         }
     }
@@ -1588,8 +1622,14 @@ impl App {
             | Action::DeleteKey(_)
             | Action::SlideKey { .. } => self.act_on_move(action),
             Action::Pick(tool) => self.pick(tool),
-            Action::Choose => self.choices = Some(shelf::creatures()),
-            Action::GoBack => self.choices = None,
+            Action::Depth(depth) => self.go_down_to(depth),
+            Action::Choose => {
+                self.choices = Some(shelf::creatures());
+                self.prefabs = prefabs::all(self.has_begun);
+            }
+            Action::GoBack => self.close_choices(),
+            Action::StartFrom(name) => self.put_away(Next::From(name)),
+            Action::KeepBody => self.ask_where_to_keep_body(),
             Action::New(clay) => self.put_away(Next::New(clay)),
             Action::Demo => self.put_away(Next::Demo),
             Action::Open(path) => self.put_away(Next::Open(path)),
@@ -1731,6 +1771,15 @@ impl App {
                     self.tuning = Some(Tuning::Joint);
                 }
             }
+            Action::Bone(dial) => {
+                if let Some(handle) = self.selected() {
+                    self.stop_playing();
+                    if !self.studio.shape_bone(handle, dial) {
+                        self.say("Something else in the creature's file sets this bone.");
+                    }
+                    self.tuning = Some(Tuning::Joint);
+                }
+            }
             Action::Crease(crease) => {
                 if let Some(handle) = self.selected() {
                     self.stop_playing();
@@ -1740,6 +1789,21 @@ impl App {
                     }
                     self.tuning = Some(Tuning::Joint);
                 }
+            }
+            Action::AllSegments(all) => self.studio.sculpt_all_segments(all),
+            Action::ExportGroup(name) => {
+                self.stop_playing();
+                let selected = self.selected();
+                if let Err(why) = self.studio.put_in_export_group(selected, &name) {
+                    self.say(why);
+                }
+                self.changed = true;
+            }
+            Action::PickExportGroup(name) => {
+                self.stop_playing();
+                self.pick(Tool::Select);
+                self.deselect();
+                self.studio.pick_export_group(&name);
             }
             Action::Secondary(is_secondary) => {
                 self.stop_playing();
@@ -1982,6 +2046,11 @@ impl App {
             }
             Action::Muscles(kind) => self.studio.set_muscle_kind(kind),
             Action::Piece(name) => {
+                // It comes from the grid of prefabs, wherever the work was before.
+                if self.choices.is_some() {
+                    self.close_choices();
+                    self.pick(Tool::Fan);
+                }
                 self.studio.set_feature(None);
                 self.studio.set_piece(&name);
             }
@@ -2066,6 +2135,7 @@ impl App {
                 }
             }
             Action::ReleaseLink => self.studio.release_link(),
+            Action::StartOver(starts_over) => self.studio.set_starts_over(starts_over),
             Action::DuplicateToAll => {
                 if let Some(first) = self.studio.finished() {
                     let others = self.studio.others_like(first);
@@ -2248,6 +2318,8 @@ impl App {
         }
         self.animate.is_on &= tool == Tool::Pose;
         self.tool = tool;
+        let depth = tool.nearest(self.studio.depth());
+        self.studio.set_depth(depth);
         self.studio.drop_line();
         self.studio.show_masks(tool == Tool::Mask);
         self.message = None;
@@ -2258,6 +2330,25 @@ impl App {
         }
         self.stop_playing();
         self.studio.rest_beats();
+        self.changed = true;
+    }
+
+    /// Goes down into the body, or back out. A tool that does nothing there is put away.
+    fn go_down_to(&mut self, depth: Anatomy) {
+        if depth == self.studio.depth() {
+            return;
+        }
+        self.stop_playing();
+        if !self.tool.works_at(depth) {
+            let tool = if depth == Anatomy::Rig {
+                Tool::Pose
+            } else {
+                Tool::Sculpt
+            };
+            self.pick(tool);
+        }
+        self.studio.drop_line();
+        self.studio.set_depth(depth);
         self.changed = true;
     }
 
@@ -2387,6 +2478,13 @@ impl App {
             // The creature comes in the next step.
             Some(next) if self.waits_for_trip(&next) => {}
             Some(Next::New(clay)) => self.show(Creature::start(clay)),
+            Some(Next::From(name)) => {
+                let path = prefabs::body(&name).ok_or(format!("there is no body called {name}"));
+                self.show(
+                    path.map_err(Into::into)
+                        .and_then(|path| Creature::start_from(&path)),
+                );
+            }
             Some(Next::Demo) => self.show(Ok(Creature::demo())),
             Some(Next::Open(path)) => self.show(Creature::open(&path, &[])),
             Some(Next::Quit) => {
@@ -2454,7 +2552,7 @@ impl App {
         self.parked = None;
         self.aim = None;
         self.tool = first_tool(starts_empty);
-        self.choices = None;
+        self.close_choices();
         self.has_begun = true;
         self.hovered = None;
         self.selected = None;
@@ -2593,6 +2691,59 @@ impl App {
         });
     }
 
+    /// Has the next picture drawn that is not there yet. One at a time, and only while
+    /// somebody looks at them, so that the graphics card stays free.
+    fn draw_next(&mut self) {
+        let is_soon = |prefab: &&Prefab| matches!(prefab.picture, Picture::Soon);
+        let next = self.prefabs.iter().find(is_soon);
+        if let Some(path) = next.and_then(|prefab| prefab.path.clone())
+            && !self.is_drawing
+        {
+            self.is_drawing = true;
+            self.errands.push(Errand::Work(Box::new(move || {
+                let picture = prefabs::draw(&path);
+                Picked::Drawn(path, picture)
+            })));
+        }
+    }
+
+    fn close_choices(&mut self) {
+        self.choices = None;
+        self.prefabs = Vec::new();
+    }
+
+    fn ask_where_to_keep_body(&mut self) {
+        let dialog = self.bare_dialog().add_filter("Creatures", &["flesh"]);
+        // Where the app looks for them.
+        let folder = prefabs::own_bodies();
+        let dialog = match std::fs::create_dir_all(&folder) {
+            Ok(()) => dialog.set_directory(folder),
+            Err(_) => dialog,
+        };
+        let name = dialog.set_file_name(format!("{}.flesh", self.name()));
+        self.ask_for_file(name, true, Picked::Body);
+    }
+
+    /// Writes the creature as one to start others from. It stays the one that is worked on,
+    /// saved or not.
+    fn keep_body(&mut self, picked: &Path) {
+        let path = shelf::with_ending(picked);
+        let name = shelf::name(&path);
+        if path != picked && path.exists() {
+            return self.say(format!("There already is a {name}. Pick another name."));
+        }
+        let Some([text, _]) = self.studio.contents() else {
+            return self.say("This creature cannot be kept. Nothing was saved.");
+        };
+        if let Err(error) = std::fs::write(&path, text) {
+            return self.say(format!("Nothing was saved: {error}"));
+        }
+        self.say(match path.parent() == Some(&prefabs::own_bodies()) {
+            true => format!("You can start from {name} now, under Prefabs."),
+            false => format!("{name} is saved, but the app only finds prefabs in their folder."),
+        });
+    }
+
     fn ask_where_to_export(&mut self) {
         let order = self.order;
         if self.is_kept_by_slider() {
@@ -2646,6 +2797,7 @@ impl App {
         self.studio.finish_clay();
         let flesh = self.studio.resting_flesh();
         let moves = self.studio.moves().to_vec();
+        let floor = self.studio.standing_on();
         let scars = self.studio.strokes().to_vec();
         let masks = self.studio.masks().to_vec();
         self.errands.push(Errand::Work(Box::new(move || {
@@ -2661,6 +2813,7 @@ impl App {
                 original.as_ref(),
                 &flesh,
                 &moves,
+                Some(&floor),
                 &scars,
                 &masks,
                 &path,
@@ -2990,8 +3143,23 @@ impl App {
         })
     }
 
+    /// The segment of a divided bone that a drag here would make longer or shorter.
+    fn segment_under_cursor(&self) -> Option<Arc<str>> {
+        // Without its key, Grow moves what is there too.
+        let moves = self.tool == Tool::Stretch || self.tool == Tool::Grow && !self.makes();
+        if !moves || self.marker_under_cursor().is_some() {
+            return None;
+        }
+        self.studio
+            .segment_under(self.camera.eye(), self.ray(self.cursor))
+    }
+
     /// The joint that the tool would take hold of here. Any flesh will do.
     fn joint_under_cursor(&self) -> Option<usize> {
+        // A segment of a bone is what it looks like, and not a joint next to it.
+        if self.segment_under_cursor().is_some() {
+            return None;
+        }
         match self.tool {
             Tool::Shape
             | Tool::Fan
@@ -3707,6 +3875,13 @@ impl App {
                     self.limit = Some(limit);
                     self.grabbed_at = self.cursor;
                     return Some(Drag::Limit);
+                }
+                if self.segment_under_cursor().is_some()
+                    && let Some((at, _)) = self.touch()
+                    && self.studio.segment_press(&self.camera, ray, at)
+                {
+                    self.grabbed_at = self.cursor;
+                    return Some(Drag::Part);
                 }
                 self.was_making = self.tool == Tool::Grow && self.makes();
                 // Without the key, Grow moves what is there, like Stretch.
@@ -4470,7 +4645,8 @@ impl App {
             return;
         }
         if let Some((at, _)) = self.touch() {
-            if !self.studio.joint_grip_drag(at, self.follow())
+            if !self.studio.segment_drag(at)
+                && !self.studio.joint_grip_drag(at, self.follow())
                 && !self.studio.limb_drag(&self.camera, at)
             {
                 self.studio.select_drag(&self.camera, at);
@@ -5152,7 +5328,10 @@ impl App {
             }
             Some((_, Drag::Part)) => {
                 self.pull_part();
-                if !self.studio.joint_grip_release() && !self.studio.limb_release() {
+                if !self.studio.segment_release()
+                    && !self.studio.joint_grip_release()
+                    && !self.studio.limb_release()
+                {
                     self.studio.select_release();
                 }
             }
@@ -5902,13 +6081,24 @@ impl App {
 
     /// Goes on with what came back from outside the window.
     pub fn pick_up(&mut self, picked: Picked) {
+        if let Picked::Drawn(path, picture) = picked {
+            for prefab in &mut self.prefabs {
+                if prefab.path.as_ref() == Some(&path) {
+                    prefab.picture = picture.clone();
+                }
+            }
+            self.is_drawing = false;
+            return self.redraw();
+        }
         self.hear_picked(&picked);
         match picked {
+            Picked::Drawn(..) => {}
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
             Picked::Export { path, order } => self.export(path, order),
             Picked::Print { path, print } => self.print(path, print),
             Picked::Piece(path) => self.keep_piece(&path),
+            Picked::Body(path) => self.keep_body(&path),
             Picked::Exported(told) => self.say(told),
             Picked::Touched => self.check_file(),
             #[cfg(target_os = "macos")]
@@ -6754,6 +6944,33 @@ pub mod tests {
         assert!(app.choices.is_some());
         command(&mut app, "n");
         assert!(app.choices.is_none());
+    }
+
+    #[test]
+    fn a_creature_can_be_kept_to_start_others_from() {
+        let folder = std::env::temp_dir().join(format!("flesh_bodies_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("gaunt.flesh");
+        let mut app = table();
+        app.keep_body(&file);
+        let again = Creature::start_from(&file).unwrap();
+        assert!(again.is_new && !again.studio.is_unsaved() && again.studio.can_save());
+        assert_ne!(again.path.as_deref(), Some(&*file));
+        let joints = |studio: &Studio| studio.handles().len();
+        assert_eq!(joints(&again.studio), joints(&app.studio));
+        std::fs::remove_dir_all(folder).unwrap();
+
+        // A part goes on the creature that is there.
+        app.act(Action::Choose);
+        let claw = app
+            .desk()
+            .prefabs
+            .iter()
+            .find(|prefab| prefab.name == "Claw");
+        let action = claw.unwrap().action.clone();
+        app.act(action);
+        assert!(app.choices.is_none() && app.desk().prefabs.is_empty());
+        assert_eq!((app.tool, app.studio.piece()), (Tool::Fan, Some("claw")));
     }
 
     #[test]

@@ -99,6 +99,27 @@ impl Studio {
         self.linked.clear();
     }
 
+    /// Whether what is sculpted on one segment of a bone goes on all of them. Only the bones
+    /// show those.
+    pub fn sculpts_all_segments(&self) -> bool {
+        self.all_segments && self.is_in_bones()
+    }
+
+    /// Changes that. Each segment keeps what it has.
+    pub fn sculpt_all_segments(&mut self, all: bool) {
+        self.all_segments = all;
+    }
+
+    /// Whether any bone has segments that can be sculpted now.
+    pub fn has_segments(&self) -> bool {
+        self.is_in_bones()
+            && self
+                .flesh
+                .parts()
+                .iter()
+                .any(|part| part.name.contains('/'))
+    }
+
     /// The limbs that are linked and still there, by the joints that they start at.
     pub fn linked(&self) -> Vec<JointId> {
         let names = self.linked.iter();
@@ -139,7 +160,8 @@ impl Studio {
 
     /// Where a brush at this place on the skin works too, and how much bigger it is there.
     pub fn linked_places(&self, p: Vec3) -> Vec<(Vec3, f32)> {
-        if self.linked.len() < 2 || self.flesh().is_hard_at(p) {
+        let is_linked = self.linked.len() > 1 || self.sculpts_all_segments();
+        if !is_linked || self.flesh().is_hard_at(p) {
             return Vec::new();
         }
         let Some(q) = self.on_mold(None, None, p) else {
@@ -164,7 +186,8 @@ impl Studio {
     /// What goes along with a stroke that starts at this place on the skin at rest.
     pub(super) fn copies_from(&self, q: Vec3) -> Vec<Follower> {
         let linked = self.linked();
-        if linked.len() < 2 {
+        let all_segments = self.sculpts_all_segments();
+        if linked.len() < 2 && !all_segments {
             return Vec::new();
         }
         let anchors = self.clay.bind(q);
@@ -172,6 +195,18 @@ impl Studio {
         let Some(holder) = holder else {
             return Vec::new();
         };
+        if all_segments
+            && let Some((limb, number)) = holder.bone.split_once('/')
+            && let Ok(number) = number.parse::<usize>()
+        {
+            let boxes = self.armature.segment_boxes(limb);
+            let Some(from) = boxes.get(number) else {
+                return Vec::new();
+            };
+            let others = boxes.iter().enumerate().filter(|(i, _)| *i != number);
+            let alike = others.map(|(_, to)| Alike::segments(&holder.bone, *from, *to));
+            return alike.map(Follower::new).collect();
+        }
         let body = &self.armature;
         let twin = |joint: JointId| {
             body.twin(body.name(joint))
@@ -555,5 +590,106 @@ mod tests {
             }
             studio.undo();
         }
+    }
+
+    /// A starved back that bends.
+    const BACK: &str = "creature back {
+  anatomy {
+    layer fat { tight = 0.9 }
+    bone spine {
+      points = [(0, 0, 0), (0, 0.3, 0.03), (0, 0.6, 0), (0, 0.9, -0.05)]
+      radius = [0.1, 0.07, 0.09, 0.04]
+      core = 0.5
+      segments = [1, 1, 1, 2, 1, 1, 1, 1]
+    }
+  }
+}
+";
+
+    #[test]
+    fn one_vertebra_is_sculpted_and_all_get_it() {
+        let folder = std::env::temp_dir().join(format!("flesh_spine_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("back.flesh");
+        std::fs::write(&path, BACK).unwrap();
+        let mut studio = Studio::open(flesh_creature::Document::open(&path).unwrap()).unwrap();
+        assert!(!studio.has_segments());
+        studio.set_depth(crate::Anatomy::Bones);
+        assert!(studio.has_segments());
+        // From behind.
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        (camera.yaw, camera.pitch) = (std::f32::consts::PI, 0.0);
+        let middles = studio.armature.segment_ends("spine", &studio.pose);
+        let middles: Vec<_> = middles.iter().map(|[a, b]| a.midpoint(*b)).collect();
+        let backs = |studio: &Studio| -> Vec<f32> {
+            let away = |at: &Vec3| {
+                let from = *at - Vec3::Z;
+                let hit = studio.flesh().raycast(from, Vec3::Z);
+                let off = hit.map_or(0.0, |hit| studio.flesh().distance(hit).value);
+                assert!(off.abs() < 1e-4, "it goes on into the clay: {off}");
+                hit.map_or(0.0, |hit| at.z - hit.z)
+            };
+            middles.iter().map(away).collect()
+        };
+        let sculpt = |studio: &mut Studio, on: usize| {
+            studio.brushes.picked = Brush::Inflate;
+            let to = |p: Vec3| {
+                let [x, y] = camera.locate(p);
+                camera.ray(x, y)
+            };
+            let [a, b] = [0.0, 0.012].map(|x| to(middles[on] + Vec3::X * x));
+            assert!(studio.sculpt_press(&camera, a, false, false));
+            for i in 1..=4 {
+                studio.sculpt_drag(camera.eye(), a.lerp(b, i as f32 / 4.0));
+            }
+            studio.sculpt_release();
+            studio.finish_clay();
+        };
+        let bare = backs(&studio);
+        let before = studio.strokes().len();
+        studio.sculpt_all_segments(true);
+        sculpt(&mut studio, 2);
+        let all = backs(&studio);
+        let grown: Vec<f32> = all.iter().zip(&bare).map(|(a, b)| a - b).collect();
+        assert!(grown.iter().all(|by| *by > 0.3 * grown[2]), "{grown:?}");
+        assert_eq!(studio.strokes().len(), before + 8);
+
+        // Each is what the same stroke by hand would be, as big as the segment is.
+        studio.undo();
+        studio.finish_clay();
+        studio.sculpt_all_segments(false);
+        for (on, sizes) in [(0, 1.0..1.6), (7, 0.2..0.8)] {
+            sculpt(&mut studio, on);
+            let by = grown[on] / (backs(&studio)[on] - bare[on]);
+            assert!(sizes.contains(&by), "segment {on}: {by}");
+            studio.undo();
+            studio.finish_clay();
+        }
+        studio.sculpt_all_segments(true);
+        sculpt(&mut studio, 2);
+
+        // Then a single one on its own.
+        studio.sculpt_all_segments(false);
+        sculpt(&mut studio, 5);
+        let rough = backs(&studio);
+        assert!(rough[5] > all[5] + 1e-4);
+        // The clay is sampled anew, which moves it by a few hundredths of a millimeter.
+        assert!((rough[1] - all[1]).abs() < 1e-4);
+        studio.undo();
+        studio.undo();
+        studio.finish_clay();
+        assert_eq!(studio.strokes().len(), before);
+        studio.redo();
+        studio.redo();
+        studio.finish_clay();
+
+        // The skin over it shows where they are.
+        studio.set_depth(crate::Anatomy::Clothes);
+        studio.finish_clay();
+        studio.save().unwrap();
+        if let Some(to) = std::env::var_os("FLESH_KEEP_SPINE") {
+            std::fs::copy(&path, to).unwrap();
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

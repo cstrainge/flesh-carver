@@ -119,7 +119,7 @@ impl Studio {
             scars.map(move |(i, scar)| (stroke, i, scar))
         });
         let courses = scars.filter_map(|(stroke, i, scar)| {
-            if !scar.is_clay() || scar.dose() == 0.0 {
+            if !self.is_worked_on(scar) || scar.dose() == 0.0 {
                 return None;
             }
             let plate = self.plate_of(scar);
@@ -177,7 +177,7 @@ impl Studio {
             let is_known = match self.plate_of(&picked.from[0]) {
                 Some(_) => true,
                 None => {
-                    let rest = self.armature.compile().expect("the armature is valid");
+                    let rest = self.resting_shape();
                     self.clay.is_behind(&rest, &without).is_some()
                 }
             };
@@ -375,7 +375,7 @@ impl Studio {
             0
         };
         let index = picked.index;
-        if count == 0 || !self.strokes[index][0].is_clay() {
+        if count == 0 || !self.is_worked_on(&self.strokes[index][0]) {
             self.picked_stroke = None;
             return;
         }
@@ -432,7 +432,7 @@ impl Studio {
         if !self.in_background || stroke.iter().any(|scar| self.plate_of(scar).is_some()) {
             return false;
         }
-        let rest = self.armature.compile().expect("the armature is valid");
+        let rest = self.resting_shape();
         let old = std::mem::replace(&mut self.strokes[index], stroke.to_vec());
         let behind = self.clay.is_behind(&rest, &self.strokes);
         self.strokes[index] = old;

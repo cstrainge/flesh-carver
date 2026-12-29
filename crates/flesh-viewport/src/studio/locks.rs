@@ -11,7 +11,7 @@ use super::{
     mirror::is_same_run,
 };
 use crate::{
-    Dial, Lock, OrbitCamera,
+    Anatomy, Dial, Lock, OrbitCamera,
     hair::{evenly, out_of, pushed_out},
 };
 
@@ -117,6 +117,11 @@ impl Studio {
 
     /// Brings all hair up to date with the body and the strokes.
     pub(super) fn comb(&mut self) {
+        if self.depth < Anatomy::Hair {
+            self.hair.which.clear();
+            self.hair.shown.clear();
+            return;
+        }
         let strokes = self.strokes.iter().enumerate();
         let all = strokes.flat_map(|(i, stroke)| (0..stroke.len()).map(move |side| (i, side)));
         let which: Vec<Which> = all
