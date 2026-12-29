@@ -119,7 +119,9 @@ const HOOK: f32 = 0.1;
 /// Keeps the distance to a curved cone from changing faster than one goes.
 const TOOTH_STEP: f32 = 0.7;
 /// The mouth ends this far in front of the skin. What melts into the head bulges out a little.
-const AHEAD: f32 = 0.055;
+/// Between open jaws no place counts as further from the skin than half of this, so clay
+/// that is thicker than that would hang between them in strings.
+const AHEAD: f32 = 0.09;
 /// The jaw turns as a whole down to here, in radians below the line of the mouth, unless a
 /// mouth says so. From there on back to the neck, the throat stretches.
 const THROAT: f32 = 1.9;

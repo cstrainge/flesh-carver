@@ -1727,7 +1727,7 @@ const SOCKET_ROUND = 0.012;
 const ROOM = 0.0045;
 const ROOM_FROM = 0.35;
 const ROOM_ROUND = 0.009;
-const MOUTH_AHEAD = 0.055;
+const MOUTH_AHEAD = 0.09;
 // How flat a gullet is, how much skin is left around it, and how dark it gets.
 const GULLET_FLAT = 0.65;
 const GULLET_SKIN = 0.03;

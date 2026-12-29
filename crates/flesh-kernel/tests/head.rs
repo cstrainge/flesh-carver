@@ -1411,3 +1411,32 @@ fn flesh_rises_around_teeth_and_makes_way_for_those_of_the_other_jaw() {
     }
     assert!(looked > 10);
 }
+
+#[test]
+fn thick_clay_on_the_lips_does_not_hang_between_open_jaws() {
+    let mut armature = neck();
+    armature.head_mut("head").unwrap().mouth = Some(Mouth {
+        open: 0.8,
+        ..Mouth::default()
+    });
+    let field = armature.compile().unwrap();
+    let head = &field.heads()[0];
+    let mouth = head.mouth.unwrap();
+    // Halfway between the jaws, from side to side, in front of the corner.
+    let mut nearest = f32::MAX;
+    for i in 0..40 {
+        let along = (mouth.corner - mouth.hinge.x) * (1.6 + 0.02 * i as f32);
+        let way = Vec2::from_angle(mouth.line - 0.5 * mouth.open) * along;
+        for side in -20..=20 {
+            let q = Vec3::new(
+                0.01 * side as f32,
+                mouth.hinge.y + way.y,
+                mouth.hinge.x + way.x,
+            );
+            let p = head.posed.origin + head.posed.turn * (q * head.posed.length);
+            nearest = nearest.min(field.bare_skin(p) / head.posed.length);
+        }
+    }
+    // Clay reaches as far as the skin counts as near.
+    assert!(nearest > 0.035, "{nearest}");
+}
