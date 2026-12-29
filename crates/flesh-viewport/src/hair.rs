@@ -222,7 +222,7 @@ impl Lock {
     }
 
     /// What hair.wgsl reads from the points, one number from each.
-    fn told(&self) -> [f32; POINTS] {
+    pub(crate) fn told(&self) -> [f32; POINTS] {
         let look = &self.look;
         let [root, tip] = [look.root, look.tip];
         [
@@ -243,6 +243,11 @@ impl Lock {
             f32::from(u8::from(self.vane.is_some())),
             self.vane.map_or(look.fur, |vane| vane.zipped),
         ]
+    }
+
+    /// To the side of the shaft, if it is a feather.
+    pub(crate) fn vane_side(&self) -> Option<Vec3> {
+        self.vane.map(|vane| vane.side)
     }
 
     fn packed(&self) -> [LockPoint; POINTS] {

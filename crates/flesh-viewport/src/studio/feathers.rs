@@ -359,7 +359,7 @@ fn beside(camera: &OrbitCamera, at: [f32; 2], p: Vec3) -> Vec3 {
 }
 
 /// Every feather of a row in the pose of `flesh`.
-fn hung_feathers(flesh: &Field, row: &Scar, (stroke, side): Which) -> Vec<Lock> {
+pub(crate) fn hung_feathers(flesh: &Field, row: &Scar, (stroke, side): Which) -> Vec<Lock> {
     let zipped = row.brush().map_or(1.0, |(_, zipped)| zipped);
     let feathers = row.plumes(flesh);
     // From the middle of the first one to that of the last.

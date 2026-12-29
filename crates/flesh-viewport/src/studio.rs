@@ -117,6 +117,7 @@ use reread::Reread;
 use rows::Row;
 pub use sculpt::Brushes;
 use sculpt::{Remake, Sculpting, Shelving};
+pub(crate) use feathers::hung_feathers;
 pub(crate) use select::shaft;
 pub use select::{CornerDot, Gizmo, Grip};
 pub use sliders::OwnSlider;
