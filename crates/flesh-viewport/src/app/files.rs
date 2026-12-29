@@ -401,9 +401,9 @@ impl App {
         }
         let endings = EngineKind::ALL.map(EngineKind::ending);
         let mut dialog = rfd::AsyncFileDialog::new()
-            .set_title("Which game? Pick its .uproject or project.godot")
-            .add_filter("Unreal or Godot project", &endings);
-        // Next to the last one, or where Unreal puts them. Godot has no such place.
+            .set_title("Which game? Pick its .uproject, its project.godot or a Unity scene")
+            .add_filter("Unreal, Godot or Unity project", &endings);
+        // Next to the last one, or where Unreal puts them. The others have no such place.
         let last = self.prefs.folders().project;
         let last = last.and_then(|last| last.parent().map(Path::to_owned));
         let usual = last.unwrap_or(shelf::documents().join("Unreal Projects"));
@@ -427,6 +427,9 @@ impl App {
         if !self.can_send() {
             return;
         }
+        if kind == EngineKind::Unity {
+            return self.say("Make the project in Unity Hub, then send the creature there.");
+        }
         let called = kind.name();
         if Engine::find(kind, self.prefs.folders().engine(kind)).is_none() {
             let dialog = rfd::AsyncFileDialog::new();
@@ -438,7 +441,7 @@ impl App {
                         Wants::Folder,
                     )
                 }
-                EngineKind::Godot => {
+                EngineKind::Godot | EngineKind::Unity => {
                     self.say("Godot can be anywhere. Show me the program, just this once.");
                     (dialog.set_title("Where is the Godot program?"), Wants::Open)
                 }
@@ -448,7 +451,7 @@ impl App {
         let usual = match kind {
             // Where Unreal puts them.
             EngineKind::Unreal => shelf::documents().join("Unreal Projects"),
-            EngineKind::Godot => shelf::documents().join("Godot Projects"),
+            EngineKind::Godot | EngineKind::Unity => shelf::documents().join("Godot Projects"),
         };
         let ending = kind.ending();
         let mut dialog = rfd::AsyncFileDialog::new()
@@ -473,7 +476,9 @@ impl App {
             (None, EngineKind::Unreal) => {
                 self.say("There is no Unreal in that folder. Nothing was made.");
             }
-            (None, EngineKind::Godot) => self.say("That is not Godot. Nothing was made."),
+            (None, EngineKind::Godot | EngineKind::Unity) => {
+                self.say("That is not Godot. Nothing was made.")
+            }
         }
     }
 

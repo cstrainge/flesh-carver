@@ -19,5 +19,6 @@ What doesn't work yet, or hasn't been tried. Take a line out once it's no longer
 - Jiggle and loose plates are not in the clips of an ordinary export.
 - Sending to Godot has worked in Godot 4.8 on Linux, started from the command line. Windows, Mac,
   Godot with C#, older versions and the entries in the File menu haven't been tried.
-- Unity, Substance, slicers and resin printers haven't been tried.
+- Sending to Unity has never run in Unity.
+- Substance, slicers and resin printers haven't been tried.
 - Parts inherited from another creature's file can't be cut off.

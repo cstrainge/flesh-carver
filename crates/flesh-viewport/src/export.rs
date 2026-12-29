@@ -14,7 +14,7 @@ use flesh_creature::MaskLabel;
 use flesh_kernel::{Armature, Cuts, Field, Floor, Mask, Move, Scar};
 use flesh_mesh::{
     Coats, Inside, Layer, Model, Print, Size, Solid, Texture, bake, unreal_file, write_fbx,
-    write_glb, write_obj, write_unreal_fbx,
+    write_glb, write_obj, write_unity_fbx, write_unreal_fbx,
 };
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +60,8 @@ pub struct Settings {
     pub in_layers: bool,
     /// Makes an `.fbx` that can be dropped into Unreal with nothing to set.
     pub for_unreal: bool,
+    /// The same for our plugin in Unity.
+    pub for_unity: bool,
     /// Our plugin in Unreal looks after the textures, so the `.fbx` doesn't name them.
     pub is_sent: bool,
     /// Which level of detail an `.obj` or a `.glb` has, from 0, the finest, to 2. An `.fbx` has them all.
@@ -75,6 +77,7 @@ impl Default for Settings {
         Self {
             in_layers: false,
             for_unreal: false,
+            for_unity: false,
             is_sent: false,
             version: 0,
             size: Size::default(),
@@ -106,9 +109,16 @@ pub struct Exported {
     /// What to tell the artist.
     pub told: String,
     pub files: Vec<PathBuf>,
-    /// What its moves are called.
-    pub moves: Vec<String>,
+    pub moves: Vec<Played>,
     pub skeleton: Skeleton,
+}
+
+/// A move that went along.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Played {
+    pub name: String,
+    /// Whether it goes on and on.
+    pub loops: bool,
 }
 
 /// What an animation has to fit. Creatures can share their animations if this is the same.
@@ -299,9 +309,10 @@ fn write(
             let (ready, next) = mpsc::sync_channel::<Texture>(0);
             let next = Mutex::new(next);
             doing("Painting the textures".into());
-            let called = |texture: &Texture| match settings.for_unreal {
-                true => unreal_file(&model.name, &texture.file()),
-                false => texture.file(),
+            let called = |texture: &Texture| match texture.file() {
+                file if settings.for_unreal => unreal_file(&model.name, &file),
+                file if settings.for_unity => file.replace("_orm.", "_surface."),
+                file => file,
             };
             let pack = || -> io::Result<()> {
                 loop {
@@ -337,6 +348,9 @@ fn write(
                     let folder = (!settings.is_sent).then_some(&*folder);
                     return write_unreal_fbx(&model, folder, to);
                 }
+                if settings.for_unity {
+                    return write_unity_fbx(&model.for_engine(ground), to);
+                }
                 write_fbx(&model.joined(), Some(&folder), to)
             })?;
             told += &format!(". Its textures are in {folder}.");
@@ -349,7 +363,14 @@ fn write(
     Ok(Exported {
         told,
         files,
-        moves: model.clips.iter().map(|clip| clip.name.clone()).collect(),
+        moves: model
+            .clips
+            .iter()
+            .map(|clip| Played {
+                name: clip.name.clone(),
+                loops: clip.loops,
+            })
+            .collect(),
         skeleton: Skeleton::of(model),
     })
 }
@@ -370,11 +391,22 @@ fn whole(path: &Path, write: impl FnOnce(BufWriter<&File>) -> io::Result<()>) ->
     written
 }
 
+/// Unity's order: how much metal, how much light gets into folds, how much of the fine shape
+/// shows, and how smooth it is. All of its ways to draw read this one. Ours has the second, how
+/// rough it is, and the first.
+fn for_unity(surface: &[u8]) -> Vec<u8> {
+    let pixels = surface.as_chunks::<3>().0.iter();
+    let turned = pixels.flat_map(|[light, rough, metal]| [*metal, *light, 255, 255 - rough]);
+    turned.collect()
+}
+
 fn save(texture: &Texture, path: &Path, settings: &Settings) -> io::Result<()> {
     let to = BufWriter::new(File::create(path)?);
     let side = texture.side as u32;
     let mut png = png::Encoder::new(to, side, side);
+    let is_surface = settings.for_unity && texture.shows == "orm";
     png.set_color(match texture.channels {
+        _ if is_surface => png::ColorType::Rgba,
         1 => png::ColorType::Grayscale,
         _ => png::ColorType::Rgb,
     });
@@ -389,6 +421,8 @@ fn save(texture: &Texture, path: &Path, settings: &Settings) -> io::Result<()> {
             *green = 255 - *green;
         }
         png.write_image_data(&pixels)?;
+    } else if is_surface {
+        png.write_image_data(&for_unity(&texture.pixels))?;
     } else {
         png.write_image_data(&texture.pixels)?;
     }

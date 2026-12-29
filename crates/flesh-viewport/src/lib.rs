@@ -58,6 +58,7 @@ mod strips;
 mod studio;
 mod tools;
 pub mod trip;
+pub mod unity;
 pub mod unreal;
 pub mod watch;
 

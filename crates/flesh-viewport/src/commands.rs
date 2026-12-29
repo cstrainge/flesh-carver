@@ -718,13 +718,13 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         .under(Menu::File, 2),
         Command::new(
             "Send to game engine",
-            "Straight into your Unreal or Godot project, and again to update it",
+            "Straight into your Unreal, Godot or Unity project, and again to update it",
             Action::SendToGame,
         )
         .under(Menu::File, 2),
         Command::new(
             "Send to another game",
-            "Asks which Unreal or Godot project, and remembers it",
+            "Asks which project, and remembers it",
             Action::SendElsewhere,
         )
         .under(Menu::File, 2),

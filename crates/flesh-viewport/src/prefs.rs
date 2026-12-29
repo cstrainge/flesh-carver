@@ -78,6 +78,7 @@ impl Folders {
         match kind {
             EngineKind::Unreal => self.unreal.clone(),
             EngineKind::Godot => self.godot.clone(),
+            EngineKind::Unity => None,
         }
     }
 }
@@ -532,6 +533,7 @@ impl Prefs {
         let place = match kind {
             EngineKind::Unreal => &mut folders.unreal,
             EngineKind::Godot => &mut folders.godot,
+            EngineKind::Unity => return,
         };
         *place = Some(engine.to_owned());
         self.keep_folders(&folders);
