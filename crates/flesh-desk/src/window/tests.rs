@@ -561,3 +561,16 @@ fn a_creature_starts_with_a_click_on_its_picture(cx: &mut TestAppContext) {
     cx.run_until_parked();
     shell.read_with(cx, |shell, _| assert!(shell.app.desk().choices.is_none()));
 }
+
+#[gpui::test]
+fn the_graphics_card_is_started_again_twice_a_minute(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    shell.update(cx, |shell, _| {
+        let start = std::time::Instant::now();
+        let after = |seconds| start + std::time::Duration::from_secs(seconds);
+        assert!(shell.may_try_again(after(0)));
+        assert!(shell.may_try_again(after(10)));
+        assert!(!shell.may_try_again(after(20)));
+        assert!(shell.may_try_again(after(90)));
+    });
+}
