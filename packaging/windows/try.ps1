@@ -46,7 +46,7 @@ function Page($name, $keys, $wait = 2) {
 }
 
 function Msi($arguments, $log) {
-    $ended = Start-Process msiexec "$arguments /l*v target/logs/$log.txt" -Wait -PassThru
+    $ended = Start-Process msiexec "$arguments /l*v `"target/logs/$log.txt`"" -Wait -PassThru
     Assert "$log ended with 0, not $($ended.ExitCode)" ($ended.ExitCode -eq 0)
 }
 
@@ -78,6 +78,7 @@ $listed | Format-List DisplayName, DisplayVersion, Publisher, URLInfoAbout, Esti
 # Opened once more, it offers to repair or uninstall.
 $again = Start-Process msiexec "/i `"$msi`"" -PassThru
 Page 'installer-6-installed-already' '{ESC}' 4
+Page 'installer-7-stopped' '{ESC}'
 $again.WaitForExit(30000) | Out-Null
 
 # A terminal gets the text and how it ended.
@@ -101,7 +102,8 @@ foreach ($try in 1..60) {
 }
 Assert 'a double-click on a creature opens a window' ($null -ne $program)
 Write-Output "Window: $($program.MainWindowTitle)"
-Start-Sleep -Seconds 25
+# It gets the graphics card ready first, which is slow without one.
+Start-Sleep -Seconds 75
 Picture 'windows-started' $null
 $program.Refresh()
 Assert 'it stays open' (-not $program.HasExited)
