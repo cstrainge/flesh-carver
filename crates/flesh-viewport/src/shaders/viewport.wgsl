@@ -13,6 +13,7 @@ struct View {
     // Toward the lamp, and toward the brighter side of the sky.
     lamp: vec3f,
     sky: vec3f,
+    sky_pad: u32,
     bounds_center: vec3f,
     show_bones: u32,
     size: vec2f,

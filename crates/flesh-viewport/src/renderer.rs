@@ -830,6 +830,7 @@ pub struct Renderer {
     tiles: wgpu::Buffer,
     clay: ClayBuffer,
     map: SpaceMap,
+    net: crate::net::Net,
     shape: Shape,
     flesh_slope: f32,
     scar_slope: f32,
@@ -901,6 +902,14 @@ impl Renderer {
             hair,
             clay,
             map,
+            net: {
+                let from = VIEWPORT_SHADER.find("struct View").unwrap();
+                let to = from + VIEWPORT_SHADER[from..].find('}').unwrap() + 1;
+                let view = format!("{}\n@group(0) @binding(1) var<uniform> view: View;\n", &VIEWPORT_SHADER[from..to]);
+                let mut net = crate::net::Net::new(device, &view);
+                net.lay(device, studio.flesh());
+                net
+            },
             bald: (!is_hairy).then(|| pipeline.clone()),
             hairy: is_hairy.then_some(pipeline),
             coming: None,
@@ -1014,6 +1023,7 @@ impl Renderer {
     }
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
+        self.net.lay(&gpu.device, studio.flesh());
         let parts = studio.flesh().parts().len();
         if change.is_all || parts > self.parts + self.parts / 4 {
             self.strips.doubt();
@@ -1227,7 +1237,7 @@ impl Renderer {
             lamp: frame.light.lamp.into(),
             lamp_pad: 0,
             sky: frame.light.sky.into(),
-            sky_pad: 0,
+            sky_pad: self.net.cell().to_bits(),
             bounds_center: center.into(),
             show_bones: frame.show_bones.into(),
             size: [width, height],
@@ -1267,6 +1277,9 @@ impl Renderer {
         send(size_of::<View>());
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
+        if !is_outline {
+            self.net.draw(gpu, &self.view_buffer, frame.size);
+        }
     }
 
     /// Draws a piece of the image, and the hair along with the last one. `clock` notes when
@@ -1291,6 +1304,7 @@ impl Renderer {
             pass.set_scissor_rect(x, y, width, height);
             pass.set_pipeline(self.pipeline());
             pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_bind_group(1, &self.net.group(), &[]);
             pass.draw(0..3, 0..1);
         };
         if self.is_hairy {
@@ -1403,7 +1417,7 @@ pub(crate) fn body_pipeline(
     };
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("viewport"),
-        bind_group_layouts: &[Some(&body_layout(device))],
+        bind_group_layouts: &[Some(&body_layout(device)), Some(&crate::net::layout(device))],
         ..Default::default()
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1529,6 +1543,9 @@ fn bind(
 /// The shader, with stages left out as `FLESH_TRY` says. An experiment.
 fn tried() -> String {
     let whole = format!("{FIELD_SHADER}{VIEWPORT_SHADER}");
+    let whole = whole
+        .replacen("fn march(origin: vec3f, ray: vec3f) -> f32 {\n    let span = bounds_span(origin, ray);", NETTED, 1)
+        .replace("    count_all();\n    let samples", "    count_all();\n    net_find(position.xy);\n    let samples");
     let swap = |text: String, old: &str, new: &str| {
         assert!(text.contains(old), "{old}");
         text.replacen(old, new, 1)
@@ -1555,3 +1572,23 @@ fn tried() -> String {
         _ => whole,
     }
 }
+
+const NETTED: &str = "
+@group(1) @binding(0) var net: texture_2d<f32>;
+// Where the net is around this pixel, 0 where nobody knows, -1 where it is not.
+var<private> net_start: f32 = 0.0;
+fn net_find(position: vec2f) {
+    let size = vec2i(textureDimensions(net));
+    if size.x == 1 || view.is_outline != 0u { return; }
+    let at = vec2i(position);
+    var least = 1e30;
+    for (var i = 0; i < 9; i++) {
+        let t = textureLoad(net, clamp(at + vec2i(i % 3, i / 3) - 1, vec2i(0), size - 1), 0).x;
+        if t > 0.0 { least = min(least, t); }
+    }
+    net_start = select(least - 0.5 * bitcast<f32>(view.sky_pad), -1.0, least == 1e30);
+}
+fn march(origin: vec3f, ray: vec3f) -> f32 {
+    if net_start < 0.0 { return -1.0; }
+    var span = bounds_span(origin, ray);
+    span.x = max(span.x, net_start);";

@@ -28,6 +28,7 @@ mod larder;
 mod light;
 mod look;
 mod map;
+mod net;
 pub mod marks;
 mod muscles;
 mod one_side;
