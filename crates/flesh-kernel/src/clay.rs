@@ -91,6 +91,15 @@ const PILED: f32 = 1.3;
 const THIN: f32 = 0.6;
 /// How far around those the brush fades out, in widths.
 const SPARED: f32 = 0.15;
+/// How high a [`Brush::Vein`] stands out at most, in widths.
+const CORD: f32 = 0.7;
+/// Over how many points a [`Brush::Vein`] comes up where it begins.
+const RISE: f32 = 2.5;
+/// The distance between the points of a [`Brush::Vein`], in widths. It is drawn from one to the
+/// next, so they need not be close.
+const VEIN_SPACING: f32 = 0.8;
+/// A [`Brush::Vein`] at least this many coarse voxels wide does without the finest grid.
+const THREAD: f32 = 0.45;
 /// How far from its middle [`Brush::Paint`] is at its full strength, in widths.
 const SOLID: f32 = 0.2;
 /// How many dabs of [`Brush::Edge`] go into where the edge is.
@@ -158,6 +167,9 @@ pub enum Brush {
     /// Swells a lump on all sides, the more the further away its second point is. Below zero it
     /// shrinks it.
     Swell,
+    /// Raises a round cord, as thick as the brush is wide, like a vein under the skin. Below
+    /// zero it sinks one in, like a crack.
+    Vein,
 }
 
 impl Brush {
@@ -517,8 +529,9 @@ struct Dab {
     /// How far along the stroke it is, in widths, and how much a [`Brush::Scar`] gapes.
     run: f32,
     gape: f32,
-    /// The two sides of a [`Brush::Edge`]: a place on each and the way out of it. For
-    /// [`Brush::Flat`] both are the level that it is after.
+    /// The two sides of a [`Brush::Edge`]: a place on each and the way out of it. For a
+    /// [`Brush::Vein`], the points before and after this one. For [`Brush::Flat`] both are the
+    /// level that it is after.
     flanks: [(Vec3, Vec3); 2],
     /// How much the distance to the clay changes there per unit travelled, before the stroke.
     /// It should be 1, and grows where clay is piled up.
@@ -600,6 +613,20 @@ impl Clay {
     /// How far apart the points of a stroke should be.
     pub fn spacing(width: f32) -> f32 {
         width * SPACING
+    }
+
+    /// The same for a stroke, where a pen presses this hard.
+    pub fn spacing_for(scar: &Scar, press: f32) -> f32 {
+        let brush = scar.brush().map_or(Brush::Clay, |(brush, _)| brush);
+        Self::spacing_of(brush, scar.width_for(press))
+    }
+
+    /// The same for one brush.
+    pub fn spacing_of(brush: Brush, width: f32) -> f32 {
+        match brush {
+            Brush::Vein => width * VEIN_SPACING,
+            _ => Self::spacing(width),
+        }
     }
 
     /// Bare skin on this body, which has to be at rest.
@@ -754,7 +781,7 @@ impl Clay {
         let is_here = |scar: &Scar| {
             let anchors = scar.points().iter().flatten();
             let is_kind = match &self.mask {
-                Some(_) => scar.mask() == self.mask.as_ref(),
+                Some(mask) => scar.mask() == Some(mask) || scar.is_vein_on(mask),
                 // Sculpting on the skin that comes and goes with a slider has clay to itself.
                 None => {
                     scar.is_shaping()
@@ -1167,7 +1194,11 @@ impl Clay {
         }
         for scar in stroke {
             let scar = self.fitted(scar);
-            self.sculpt(&scar, 0..scar.points().len());
+            // On the mask of all veins they are paint.
+            let paint = self.mask.as_ref().filter(|mask| scar.is_vein_on(mask));
+            let paint = paint.map(|mask| scar.on_mask(mask.clone()).with_brush(Brush::Paint, 1.0));
+            let scar = paint.as_ref().unwrap_or(&scar);
+            self.sculpt(scar, 0..scar.points().len());
         }
         if dose != 1.0 {
             self.dilute(dose);
@@ -1450,7 +1481,9 @@ impl Clay {
         }
         // Paint does not pull thin limbs out of shape, and knuckles are in a row of them.
         let spared = match brush {
-            Brush::Paint | Brush::Bone | Brush::Hair => vec![(Vec::new(), false); points.len()],
+            Brush::Paint | Brush::Bone | Brush::Hair | Brush::Vein => {
+                vec![(Vec::new(), false); points.len()]
+            }
             _ => self.spared_by(scar, &points),
         };
         for (i, (_, is_on_one)) in spared.iter().enumerate() {
@@ -1480,6 +1513,21 @@ impl Clay {
             Some((i, p, Spot { at, out, along }, gape))
         });
         let dabs: Vec<_> = spots.collect();
+        // Each point of a vein is joined to those next to it.
+        let mut landed: HashMap<usize, (Vec3, Vec3)> = HashMap::new();
+        if brush == Brush::Vein {
+            let known = dabs.iter().map(|(i, _, spot, _)| (*i, (spot.at, spot.out)));
+            landed.extend(known);
+            let ends = [
+                dabs.first().and_then(|dab| dab.0.checked_sub(1)),
+                dabs.last().map(|dab| dab.0 + 1),
+            ];
+            for i in ends.into_iter().flatten() {
+                if let Some(p) = near(i) {
+                    landed.insert(i, self.land(p, 0.4 * width));
+                }
+            }
+        }
         let body = self.mold.body().filter(|_| brush == Brush::Bone);
         let bones = body.map(Bones::new);
         for (i, p, spot, gape) in dabs {
@@ -1495,13 +1543,21 @@ impl Clay {
             self.shown = bones
                 .as_ref()
                 .map(|bones| bones.under(spot.at, spot.out, width));
-            let run = i as f32 * SPACING;
-            let level = if brush == Brush::Flat {
-                self.level(spot, width)
-            } else {
-                spot.at
+            let run = match brush {
+                Brush::Vein => i as f32,
+                _ => i as f32 * SPACING,
             };
-            let flanks = [(level, spot.out); 2];
+            // What has slid far away is not joined to this any more.
+            let next = |i: Option<usize>| {
+                let next = i.and_then(|i| landed.get(&i)).copied();
+                next.filter(|(at, _)| at.distance(spot.at) < 2.0 * width)
+                    .unwrap_or((spot.at, spot.out))
+            };
+            let flanks = match brush {
+                Brush::Vein => [next(i.checked_sub(1)), next(Some(i + 1))],
+                Brush::Flat => [(self.level(spot, width), spot.out); 2],
+                _ => [(spot.at, spot.out); 2],
+            };
             self.dab(Dab {
                 flow: None,
                 brush,
@@ -1828,13 +1884,17 @@ impl Clay {
         }
     }
 
+    /// Whether the finest grid may not grow any more.
+    fn is_full(&self) -> bool {
+        self.pages.len() - self.free.len() > MOST_FINEST
+    }
+
     /// The coarsest grid that shows something this wide, for a brush that takes the coarse one
     /// from `broad` voxels on.
     fn grid_for(&self, width: f32, broad: f32) -> usize {
-        let is_full = self.pages.len() - self.free.len() > MOST_FINEST;
         match width / self.voxel {
             wide if wide >= broad => 0,
-            wide if wide >= NARROW || is_full => 1,
+            wide if wide >= NARROW || self.is_full() => 1,
             _ => 2,
         }
     }
@@ -1854,6 +1914,15 @@ impl Clay {
                 for grid in [2, 1, 0] {
                     self.work(dab, grid);
                 }
+            }
+            Brush::Vein => {
+                let is_thin = width < THREAD * self.voxel && !self.is_full();
+                let grid = match width / self.voxel {
+                    wide if wide >= BROAD => 0,
+                    _ if is_thin => 2,
+                    _ => 1,
+                };
+                self.work(dab, grid);
             }
             Brush::Paint => {
                 // A broad brush covers the fine paint too. Paint never needs the finest grid.
@@ -2241,6 +2310,7 @@ impl Clay {
             let is_new = this.page_at(*at, grid).is_none();
             let new = match dab.brush {
                 Brush::Paint => this.paint(&dab, grid, corner, old, this.start_of(*at, grid)),
+                Brush::Vein => this.cord(&dab, grid, corner, old, this.start_of(*at, grid)),
                 _ => this.shape(&dab, grid, corner, old, base, folds),
             }?;
             let least = if is_new { LEAST * voxel } else { 0.0 };
@@ -2462,6 +2532,75 @@ impl Clay {
         new
     }
 
+    /// One page after a dab of [`Brush::Vein`], or `None` if that changes nothing. `start` is
+    /// the page as it was before the stroke, if there was one.
+    ///
+    /// As with paint, the dab that does the most at a place counts, so a vein is as high where
+    /// its dabs overlap, and where it meets itself, as anywhere else.
+    fn cord(
+        &self,
+        dab: &Dab,
+        grid: usize,
+        corner: Vec3,
+        old: &Page,
+        start: Option<&Page>,
+    ) -> Option<Box<Page>> {
+        let Spot { at, out, .. } = dab.spot;
+        let (width, voxel) = (dab.width, self.step(grid));
+        let mut new: Option<Box<Page>> = None;
+        for (i, &now) in old.iter().enumerate() {
+            let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
+            let q = corner + Vec3::from_array(node.map(|i| i as f32)) * voxel;
+            if q.distance_squared(at) >= width * width {
+                continue;
+            }
+            // The nearest place on the line, going along the surface.
+            let near = dab.flanks.map(|(end, end_out)| {
+                let way = end - at;
+                let t = (q - at).dot(way) / way.length_squared().max(1e-12);
+                let t = t.clamp(0.0, 1.0);
+                let gap = q - (at + way * t);
+                let up = gap.dot(out.lerp(end_out, t).normalize_or(out));
+                let aside = (gap.length_squared() - up * up).max(0.0).sqrt();
+                (aside / width, up / width, t)
+            });
+            let side = usize::from(near[1].0 < near[0].0);
+            let (aside, up, t) = near[side];
+            if aside >= 1.0 {
+                continue;
+            }
+            let run = dab.run + if side == 0 { -t } else { t };
+            let rise = ((run + 0.5) / RISE).clamp(0.0, 1.0);
+            // Round on top, and it runs out softly into the skin.
+            let round = fade(aside);
+            let depth = fade(((up.abs() - 0.6) / 0.4).max(0.0));
+            let height = CORD * width * dab.strength * round * rise * depth;
+            let before = start.map_or(0.0, |start| start[i]);
+            let after = if dab.strength > 0.0 {
+                now.max(before + height)
+            } else {
+                now.min(before + height)
+            };
+            if after == now {
+                continue;
+            }
+            // Not on the other side of something thin.
+            let facing = self
+                .base(q)
+                .map_or(1.0, |(_, slope)| slope.normalize_or(out).dot(out));
+            let height = height * fade(((0.3 - facing) / 0.4).max(0.0));
+            let after = if dab.strength > 0.0 {
+                now.max(before + height)
+            } else {
+                now.min(before + height)
+            };
+            if after != now {
+                new.get_or_insert_with(|| Box::new(*old))[i] = after;
+            }
+        }
+        new
+    }
+
     /// One page after a dab, or `None` if that changes nothing.
     fn shape(
         &self,
@@ -2665,7 +2804,7 @@ impl Clay {
                     before + (around / 6.0 - (before - under)) * weight
                 }
                 // See `paint`.
-                Brush::Paint | Brush::Hair | Brush::Trim => before,
+                Brush::Paint | Brush::Hair | Brush::Trim | Brush::Vein => before,
                 Brush::Move | Brush::Tug | Brush::Twist | Brush::Swell => {
                     // Back through all steps at once. Taking the clay from where each step
                     // left it would blur it every time.
