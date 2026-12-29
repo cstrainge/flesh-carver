@@ -1349,3 +1349,65 @@ fn teeth_in_gums_stand_in_an_arch_and_meet_behind_shut_lips() {
     let sides: Vec<_> = of(false).iter().map(|tooth| tooth.root.x).collect();
     assert!(sides.windows(2).all(|two| two[0] > two[1]), "{sides:?}");
 }
+
+#[test]
+fn flesh_rises_around_teeth_and_makes_way_for_those_of_the_other_jaw() {
+    let body = |sockets: f32, open: f32| {
+        let mut armature = neck();
+        armature.head_mut("head").unwrap().mouth = Some(Mouth {
+            sockets,
+            open,
+            overbite: 1.0,
+            long: 0.07,
+            thick: 1.8,
+            teeth: 8,
+            ..Mouth::default()
+        });
+        armature.compile().unwrap()
+    };
+    // How deep in the flesh the outer half of the teeth that hang outside is anywhere, and how
+    // far out the skin at their roots is.
+    let measure = |field: &Field| {
+        let head = &field.heads()[0];
+        let outside = head.teeth.iter().filter(|tooth| tooth.is_outside);
+        let outside: Vec<_> = outside.collect();
+        assert!(outside.len() > 4 && outside.iter().all(|tooth| !tooth.is_lower));
+        let place = move |q: Vec3| head.posed.origin + head.posed.turn * (q * head.posed.length);
+        let skin = |q: Vec3| field.bare_skin(place(q)) / head.posed.length;
+        let tips = outside.iter().flat_map(|tooth| {
+            (10..20).map(|i| skin(tooth.at(i as f32 / 20.0).0) - tooth.at(i as f32 / 20.0).1)
+        });
+        // How far out the skin next to the roots is.
+        let out = outside.iter().flat_map(|tooth| {
+            let way = head.posed.turn * -Vec3::X;
+            let root = tooth.root;
+            (0..12).map(move |i| {
+                let from = place(root.with_x(1.0) + Vec3::Y * (0.003 * i as f32 - 0.006));
+                1.0 - field.raycast(from, way).unwrap().distance(from) / head.posed.length
+            })
+        });
+        let out: Vec<_> = out.collect();
+        (tips.fold(f32::MAX, f32::min), out)
+    };
+    let [bare, socketed] = [0.0, 1.0].map(|sockets| measure(&body(sockets, 0.0)));
+    assert!(bare.0 < -0.004, "teeth run into the other lip: {bare:?}");
+    assert!(socketed.0 > -1e-3, "{socketed:?}");
+    let rises = socketed.1.iter().zip(&bare.1).map(|(a, b)| a - b);
+    let most = rises.fold(f32::MIN, f32::max);
+    assert!(most > 0.003, "{most}");
+    // In an open mouth nothing is in their way, so the lower jaw only swells a bit.
+    let [bare, socketed] = [0.0, 1.0].map(|sockets| body(sockets, 0.7));
+    let head = &bare.heads()[0];
+    let mut looked = 0;
+    for i in 0..40 {
+        let q = Vec3::new(0.0, -1.0, 0.4 + 0.012 * i as f32);
+        let from = head.posed.origin + head.posed.turn * (q * head.posed.length);
+        let up = head.posed.turn * Vec3::Y;
+        let hits = [&bare, &socketed].map(|field| field.raycast(from, up));
+        if let [Some(a), Some(b)] = hits {
+            looked += 1;
+            assert!(a.distance(b) < 0.01 * head.posed.length, "{a} and {b}");
+        }
+    }
+    assert!(looked > 10);
+}
