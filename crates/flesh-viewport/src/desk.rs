@@ -5,7 +5,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use flesh_creature::{Clay, MaskLabel, Unit};
+use flesh_creature::{Clay, EditLayer, MaskLabel, Unit};
 use flesh_kernel::{Finish, Floor, Pupil, Vec3};
 use flesh_mesh::Print;
 
@@ -251,6 +251,11 @@ pub struct Desk<'a> {
     /// Whether a pull at the skin was in hand last.
     pub has_tug: bool,
     pub sliders: Vec<OwnSlider>,
+    /// The edit layer that everything goes into, which is one of those sliders, or `None` for
+    /// the plain creature.
+    pub layer: Option<OwnSlider>,
+    /// Why nothing can be done to that layer, such as that it is hidden.
+    pub why_not_on_layer: Option<String>,
     /// How tall the real creature is at rest, in meters, if it has a file to keep that in.
     pub height: Option<f64>,
     /// What the artist picked to see sizes in.
@@ -629,6 +634,17 @@ pub enum Action {
     NameSlider(String),
     LabelSlider(String, String),
     KeepName,
+    /// Adds an edit layer and takes it in hand.
+    NewLayer,
+    /// Everything goes into this edit layer from now on, or into the plain creature.
+    PickLayer(Option<String>),
+    /// Hides or shows an edit layer, or locks it or not.
+    SetLayer(String, EditLayer),
+    CopyLayer(String),
+    /// Puts it into the one below.
+    MergeLayer(String),
+    /// Makes an edit layer of a slider, or a slider of an edit layer.
+    TurnLayer(String, bool),
     /// Records what the hand does from now on, or ends that. See [`trip`](crate::trip).
     Record(bool),
     /// This moment sucks. Soon after another one, asks why.

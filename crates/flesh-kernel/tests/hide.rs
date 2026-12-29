@@ -423,3 +423,36 @@ fn where_patches_meet_the_one_with_more_paint_gets_the_place() {
     assert_eq!(count(&bare), 0, "it is still there");
     assert!(count(&hides) > 5);
 }
+
+#[test]
+fn pieces_look_like_the_side_that_they_face() {
+    // A leg along the flank, with folds where they meet.
+    let mut armature = Armature::new("body.0", joint(0.0, 0.5, -0.4, 0.12));
+    let end = joint(0.0, 0.5, 0.4, 0.06);
+    armature.grow(Armature::ROOT, "body.1", end, Bone::default());
+    let hip = joint(0.06, 0.45, 0.0, 0.08);
+    let hip = armature.sprout(Armature::ROOT, None, "leg.0", hip);
+    let knee = joint(0.2, 0.42, 0.24, 0.03);
+    armature.grow(hip, "leg.1", knee, Bone::default());
+    let mut rest = armature.compile().unwrap();
+    let mut hide = hide(0.02);
+    let colors = [Vec3::X, Vec3::Y, Vec3::Z];
+    for (grain, color) in hide.zones.iter_mut().zip(colors) {
+        (grain.color, grain.marks) = (color, 0.0);
+    }
+    let edges = hide.edges;
+    let pelt = Pelt::lay(&rest, &[hide]).unwrap();
+    rest.set_hide(Some(&pelt));
+    let mut seen = [0; 3];
+    for tile in rest.hide().unwrap().tiles() {
+        // Close to where one side goes over into the next, it can be either.
+        if edges.iter().any(|edge| (tile.out.y - edge).abs() < 0.36) {
+            continue;
+        }
+        let zone = edges.iter().filter(|edge| tile.out.y < **edge).count();
+        let of = colors.map(|color| color.dot(tile.look.color));
+        assert!(of[zone] > 0.9 * of.iter().sum::<f32>(), "{zone}: {tile:?}");
+        seen[zone] += 1;
+    }
+    assert!(seen[0] > 5 && seen[1] > 20 && seen[2] > 5, "{seen:?}");
+}

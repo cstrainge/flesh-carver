@@ -106,6 +106,9 @@ enum Edit {
     Mask,
     MakeSlider,
     MoveSlider,
+    /// Edit layers are made, picked, hidden and merged. What is picked stays in hand for the
+    /// edits after it.
+    Layers,
     Mirror,
     MoveFloor,
     /// The file was written and read again.
@@ -114,7 +117,8 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 48] = [
+const ALL: [Edit; 49] = [
+    Edit::Layers,
     Edit::Stretch,
     Edit::Pose,
     Edit::Key,
@@ -184,7 +188,7 @@ const ON_WEBS: [Edit; 5] = [
     Edit::MoveWeb,
     Edit::TuneWeb,
 ];
-const ON_SLIDERS: [Edit; 2] = [Edit::MakeSlider, Edit::MoveSlider];
+const ON_SLIDERS: [Edit; 3] = [Edit::MakeSlider, Edit::MoveSlider, Edit::Layers];
 /// What a slider is made of.
 const RESHAPING: [Edit; 14] = [
     Edit::Stretch,
@@ -1001,6 +1005,40 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
             return format!("{old:?} of {} {result:?}", done.join(" and "));
         }
+        Edit::Layers => {
+            let layers = studio.edit_layers();
+            let what = dice.below(9);
+            let Some(layer) = dice.pick(&layers).filter(|_| dice.below(4) > 0) else {
+                assert!(studio.add_layer());
+                return "new".to_owned();
+            };
+            let name = &layer.name;
+            let mut state = layer.layer.unwrap();
+            match what {
+                0 => assert!(studio.pick_layer(None)),
+                1 | 2 => assert!(studio.pick_layer(Some(name))),
+                3 | 4 => {
+                    state.is_hidden = !state.is_hidden;
+                    assert!(studio.set_layer(name, state));
+                }
+                5 => {
+                    studio.set_slider(name, dice.between(0.0, 1.0));
+                    studio.drop_joint();
+                }
+                6 => assert!(studio.copy_layer(name)),
+                7 => return format!("merge {name} {:?}", studio.merge_layer(name)),
+                _ => {
+                    let sliders = studio.sliders();
+                    let own = dice.pick(&sliders).filter(|slider| slider.is_own);
+                    let Some(slider) = own else {
+                        return "no slider".to_owned();
+                    };
+                    assert!(studio.turn_layer(&slider.name, slider.layer.is_none()));
+                    return format!("turn {}", slider.name);
+                }
+            }
+            return format!("{what} {name} of {}", layers.len());
+        }
         Edit::MoveSlider => {
             let sliders = studio.sliders();
             match dice.below(6) {
@@ -1112,6 +1150,7 @@ impl Places {
                 | Edit::Shape
                 | Edit::MakeSlider
                 | Edit::MoveSlider
+                | Edit::Layers
         ) {
             let joints = moved(&self.joints, &now.joints).into_iter();
             wrong.extend(joints.filter(|joint| {
@@ -1181,7 +1220,10 @@ impl Places {
             );
         }
         // What a slider pushes into the skin at one end comes out of it at the other.
-        if !matches!(edit, Edit::TunePlate | Edit::Pose | Edit::MoveSlider) {
+        if !matches!(
+            edit,
+            Edit::TunePlate | Edit::Pose | Edit::MoveSlider | Edit::Layers
+        ) {
             // The first of a row tilts up to lie over the next one.
             let tilted = [Some(on.to_owned()), twin_name(on)];
             let tilt = |name: &String| match edit {
@@ -1453,7 +1495,7 @@ fn beating(seed: u64) -> Result<(), String> {
             let done = match edit {
                 // It is one step, with all the strokes in it. A file can also come back with
                 // fewer strokes, because it has none of limbs that were cut off.
-                Edit::MakeSlider | Edit::Reread | Edit::PaintHair => 1,
+                Edit::MakeSlider | Edit::Layers | Edit::Reread | Edit::PaintHair => 1,
                 _ => match steps(&studio).checked_sub(then) {
                     Some(done) => done,
                     None => return Err("an edit took back earlier ones".to_owned()),
