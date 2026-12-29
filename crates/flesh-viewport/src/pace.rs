@@ -105,6 +105,12 @@ impl Pace {
         }
     }
 
+    /// An image with this share of the pixels along each side took that long. For one that was
+    /// waited for.
+    pub(crate) fn took(&mut self, share: f32, time: Duration) {
+        self.share = next_share(self.share, share, 1000.0 * time.as_secs_f32());
+    }
+
     /// Learns from the last image that was timed, if the card is done with it. Returns how
     /// many samples it had and how long it took.
     pub(crate) fn learn(&mut self) -> Option<(f32, Duration)> {
