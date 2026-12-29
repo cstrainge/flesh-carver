@@ -129,6 +129,8 @@ pub enum Role {
     Twist,
     /// Shifts the soft flesh around the middle of a bone, for it to jiggle.
     Jiggle,
+    /// Turns some feathers around their root.
+    Strip,
 }
 
 /// How a long limb wrings when what is at its end twists, like a forearm with its hand. The
@@ -150,6 +152,8 @@ pub enum Kind {
     Plate,
     Eye,
     Tooth,
+    /// Hair and feathers, on strips that are seen from both sides.
+    Hair,
 }
 
 /// What of a creature a model has.
@@ -823,8 +827,10 @@ pub(crate) fn limbs(joints: &[Joint]) -> Vec<usize> {
     for (i, joint) in joints.iter().enumerate() {
         let on = joint.parent.filter(|parent| {
             let children = (0..joints.len()).filter(|j| joints[*j].parent == Some(*parent));
-            matches!(joint.role, Role::Eye | Role::Twist | Role::Jiggle)
-                || is_bone(i) && children.filter(|j| is_bone(*j)).count() == 1
+            matches!(
+                joint.role,
+                Role::Eye | Role::Twist | Role::Jiggle | Role::Strip
+            ) || is_bone(i) && children.filter(|j| is_bone(*j)).count() == 1
         });
         limbs.push(on.map_or(i, |parent| limbs[parent]));
     }

@@ -6,20 +6,18 @@ impl App {
     /// The few shortcuts that also work while a name is being typed. All others are for the
     /// text.
     pub(super) fn key_while_typing(&mut self, key: &Key) {
-        if commands::opens_search(key, self.modifiers) {
+        let held = self.pressed_keys;
+        // A key without Ctrl or Cmd is a letter of the text.
+        let is_shortcut = Keys::pressed(key, held).has_command();
+        if is_shortcut && commands::opens_search(&self.keymap, key, held) {
             self.searches = !self.searches;
             return self.redraw();
         }
-        if !self.modifiers.control_key() && !self.modifiers.super_key() {
-            return;
-        }
-        match key.as_ref() {
-            Key::Character("s" | "S") if self.modifiers.shift_key() => {
-                self.finish_typing(AfterTyping::SaveAs);
-            }
-            Key::Character("s") => self.finish_typing(AfterTyping::Save),
-            Key::Character("q") => self.put_away(Next::Quit),
-            _ => return,
+        match commands::always(&self.keymap, key, held) {
+            Some(Always::SaveAs) => self.finish_typing(AfterTyping::SaveAs),
+            Some(Always::Save) => self.finish_typing(AfterTyping::Save),
+            Some(Always::Quit) => self.put_away(Next::Quit),
+            None => return,
         }
         self.searches = false;
     }
@@ -37,17 +35,23 @@ impl App {
         self.hear(|| Step::Key(key.clone()));
         self.follow_trail();
         // A key that was clicked is for the hand, and makes no shortcuts of the others.
-        self.modifiers = self.pressed_keys;
+        self.modifiers = self.hand(self.pressed_keys);
         self.press_key(key);
-        self.modifiers = self.pressed_keys.with(self.latched);
+        self.modifiers = self.hand(self.pressed_keys).with(self.latched);
+    }
+
+    /// What the keys that are down mean to a drag.
+    fn hand(&self, down: Modifiers) -> Modifiers {
+        self.keymap.hand(down, self.travel.has_cmd)
     }
 
     fn press_key(&mut self, key: Key) {
+        let held = self.pressed_keys;
         if self.is_typing {
             return self.key_while_typing(&key);
         }
         // Whatever is going on may be what sucks.
-        if commands::marks(&key, self.modifiers) {
+        if commands::marks(&self.keymap, &key, held) {
             return self.mark();
         }
         if let Some(aim) = &self.aim {
@@ -58,8 +62,7 @@ impl App {
             }
             return;
         }
-        let is_command = self.modifiers.control_key() || self.modifiers.super_key();
-        if let Some(hold) = commands::hold(&key, self.modifiers)
+        if let Some(hold) = commands::hold(&self.keymap, &key, held)
             && self.is_at_work()
         {
             if !self.holds.contains(&hold) {
@@ -95,7 +98,7 @@ impl App {
             }
             return self.redraw();
         }
-        if is_command && key == Key::Character("q".into()) {
+        if commands::always(&self.keymap, &key, held) == Some(Always::Quit) {
             self.put_away(Next::Quit);
             return self.redraw();
         }
@@ -121,7 +124,7 @@ impl App {
             return self.redraw();
         }
         let is_busy = self.drag.is_some() || self.tuning.is_some();
-        if commands::opens_search(&key, self.modifiers) && !is_busy {
+        if commands::opens_search(&self.keymap, &key, held) && !is_busy {
             self.searches = true;
             return self.redraw();
         }
@@ -139,13 +142,13 @@ impl App {
             }
             return self.redraw();
         }
-        if is_growing && key == Key::Space {
+        if is_growing && commands::plants(&self.keymap, &key, held) {
             self.pull();
             self.studio.plant();
             self.grabbed_at = self.cursor;
         } else {
             let mut commands = commands::all(&self.desk()).into_iter();
-            let Some(command) = commands.find(|it| it.answers_to(&key, self.modifiers)) else {
+            let Some(command) = commands.find(|it| it.answers_to(&self.keymap, &key, held)) else {
                 return;
             };
             // The rest would pull the creature out from under the hand.
@@ -153,9 +156,14 @@ impl App {
             if is_busy && !command.works_in_hand() {
                 return;
             }
+            let was_aiming = self.aim.is_some();
             for action in command.run {
                 self.act(action);
             }
+            if let Some(aim) = self.aim.as_mut().filter(|_| !was_aiming) {
+                aim.is_held = true;
+            }
+            self.sight = command.shows;
         }
         self.changed = true;
         self.redraw();
@@ -163,8 +171,24 @@ impl App {
 
     /// Whether a key does nothing more while it stays down. Otherwise the light would go on
     /// and off.
-    pub fn ignores_repeats(key: &Key) -> bool {
-        is_for_light(key) || commands::hold(key, Modifiers::default()).is_some()
+    pub fn ignores_repeats(&self, key: &Key) -> bool {
+        self.is_for_light(key) || commands::hold(&self.keymap, key, Modifiers::default()).is_some()
+    }
+
+    fn is_for_light(&self, key: &Key) -> bool {
+        let key = Keys::pressed(key, Modifiers::default());
+        let mut keys = commands::light_keys(&self.keymap).into_iter();
+        keys.any(|own| own.bare() == key)
+    }
+
+    /// Something that a key brings in sight, which only the window can do.
+    pub fn take_sight(&mut self) -> Option<Sight> {
+        self.sight.take()
+    }
+
+    /// Whether the artist gave this key to anything.
+    pub fn has_own_key(&self, key: &Key, held: Modifiers) -> bool {
+        self.keymap.is_taken("", &Keys::pressed(key, held))
     }
 
     /// Whether nothing on the screen waits for an answer.
@@ -176,10 +200,10 @@ impl App {
     /// A key that is no longer down.
     pub fn key_up(&mut self, key: &Key) {
         self.hear(|| Step::KeyUp(key.clone()));
-        if is_for_light(key) {
+        if self.is_for_light(key) {
             self.let_light_go();
         }
-        if let Some(hold) = commands::hold(key, Modifiers::default()) {
+        if let Some(hold) = commands::hold(&self.keymap, key, Modifiers::default()) {
             self.holds.retain(|held| *held != hold);
             self.redraw();
         }
@@ -267,11 +291,15 @@ impl App {
         if modifiers != self.pressed_keys {
             self.hear(|| Step::Held(modifiers));
             self.pressed_keys = modifiers;
-            self.modifiers = modifiers.with(self.latched);
+            self.modifiers = self.hand(modifiers).with(self.latched);
             // The pointer tells what a drag would do now.
             self.redraw();
         }
-        if !modifiers.control_key() && !modifiers.super_key() {
+        let needs_command = || {
+            let keys = commands::light_keys(&self.keymap);
+            keys.first().is_some_and(Keys::has_command)
+        };
+        if !modifiers.control_key() && !modifiers.super_key() && needs_command() {
             self.let_light_go();
         }
     }
@@ -279,7 +307,7 @@ impl App {
     /// Holds these keys without a finger on them.
     pub(super) fn latch(&mut self, keys: Modifiers) {
         self.latched = keys;
-        self.modifiers = self.pressed_keys.with(keys);
+        self.modifiers = self.hand(self.pressed_keys).with(keys);
         self.redraw();
     }
 
@@ -356,6 +384,8 @@ impl App {
             Picked::Piece(path) => self.keep_piece(&path),
             Picked::Body(path) => self.keep_body(&path),
             Picked::Exported(told) => self.say_result(told),
+            Picked::PrefsTo { path, is_whole } => self.export_prefs(&path, is_whole),
+            Picked::PrefsFrom(path) => self.read_prefs(&path),
             Picked::Touched => self.check_file(),
             #[cfg(target_os = "macos")]
             Picked::Quit => self.put_away(Next::Quit),

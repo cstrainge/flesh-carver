@@ -7,7 +7,7 @@
 //! what they show needs another [`FOLDER`].
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread::JoinHandle,
@@ -281,17 +281,38 @@ fn pictures(folder: &Path) -> impl Iterator<Item = PathBuf> {
     })
 }
 
-/// Throws out all pictures that can be made again.
-pub fn empty() {
-    for folder in [folder(), crate::prefabs::pictures()].into_iter().flatten() {
-        clear(&folder);
+/// Throws out all pictures that can be made again, and returns how many bytes they had.
+pub fn empty() -> io::Result<u64> {
+    let mut freed = 0;
+    for folder in folders() {
+        freed += clear(&folder)?;
     }
+    Ok(freed)
 }
 
-pub(crate) fn clear(folder: &Path) {
+/// How many bytes those have. This asks the disk about each one.
+pub fn size() -> u64 {
+    let all = folders().flat_map(|folder| pictures(&folder).collect::<Vec<_>>());
+    all.filter_map(|picture| Some(picture.metadata().ok()?.len()))
+        .sum()
+}
+
+fn folders() -> impl Iterator<Item = PathBuf> {
+    [folder(), crate::prefabs::pictures()].into_iter().flatten()
+}
+
+pub(crate) fn clear(folder: &Path) -> io::Result<u64> {
+    let mut freed = 0;
     for picture in pictures(folder) {
-        let _ = fs::remove_file(picture);
+        let size = picture.metadata().map_or(0, |about| about.len());
+        match fs::remove_file(picture) {
+            Ok(()) => freed += size,
+            // Somebody else was faster.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
     }
+    Ok(freed)
 }
 
 #[cfg(test)]
@@ -401,6 +422,8 @@ mod tests {
         look_at(&folder.join("b.png")).unwrap();
         tidy(&folder, now, 250);
         assert_eq!(left(), "bd");
+        assert_eq!(clear(&folder).unwrap(), 200);
+        assert_eq!(left(), "");
         assert!(folder.join("notes.txt").exists());
         fs::remove_dir_all(folder).unwrap();
     }

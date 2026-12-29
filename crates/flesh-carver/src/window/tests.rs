@@ -2,7 +2,12 @@ use gpui::{Entity, FileDropEvent, TestAppContext, TouchPhase, VisualTestContext,
 use gpui_component::input::InputState;
 
 use flesh_creature::Clay;
-use flesh_viewport::{Anatomy, HairWay, Tool, settings::About};
+use flesh_viewport::{
+    Anatomy, HairWay, Tool,
+    keymap::{Cap, Keymap, Keys, Role},
+    prefs::{self, Choices, Preference},
+    settings::About,
+};
 
 use super::*;
 
@@ -46,7 +51,11 @@ fn keys_say_what_they_type() {
     assert_eq!(key(&stroke("z", None, command)), character("z"));
     assert_eq!(key(&stroke("z", None, both)), character("Z"));
     assert_eq!(key(&stroke("space", Some(" "), none)), Some(Key::Space));
-    assert_eq!(key(&stroke("f5", None, none)), None);
+    assert_eq!(
+        key(&stroke("f5", None, none)),
+        Some(Key::Other("f5".into()))
+    );
+    assert_eq!(key(&stroke("f23", None, none)), None);
 }
 
 /// The same with the sample arm on the table.
@@ -996,5 +1005,176 @@ fn the_help_card_never_covers_the_creature_where_there_is_room(cx: &mut TestAppC
         cx.simulate_keystrokes("escape");
         let after = shell.read_with(cx, |shell, _| shell.rooms.view());
         assert_eq!(before, after);
+    }
+}
+
+fn preferences(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    let keys = if cfg!(target_os = "macos") {
+        "cmd-,"
+    } else {
+        "ctrl-,"
+    };
+    cx.simulate_keystrokes(keys);
+    assert!(shell.read_with(cx, |shell, _| shell.preferences.is_some()));
+}
+
+/// The key that a command has now.
+fn has_key(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> Option<String> {
+    shell.read_with(cx, |shell, _| {
+        let entries = shell.app.entries();
+        let entry = entries.iter().find(|entry| entry.id == id).unwrap();
+        entry.command.keys.first().map(|keys| keys.label())
+    })
+}
+
+fn wait_for(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| {
+        shell.wait_for(id.to_owned(), window, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_key_is_changed_by_pressing_the_new_one(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    cx.simulate_keystrokes("2");
+    preferences(&shell, cx);
+    // Typing goes to the search, and to no tool.
+    cx.simulate_input("sculpt");
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+    wait_for(&shell, "tool-sculpt", cx);
+    cx.simulate_keystrokes("f9");
+    assert_eq!(has_key(&shell, "tool-sculpt", cx).as_deref(), Some("F9"));
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+    cx.simulate_keystrokes("escape");
+    assert!(shell.read_with(cx, |shell, _| shell.preferences.is_none()));
+    cx.simulate_keystrokes("f9");
+    assert_eq!(tool(&shell, cx), Tool::Sculpt);
+}
+
+#[gpui::test]
+fn a_key_that_is_taken_is_only_taken_after_a_yes(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    preferences(&shell, cx);
+    let sculpt = has_key(&shell, "tool-sculpt", cx).unwrap();
+    let pose = has_key(&shell, "tool-pose", cx);
+    for says_yes in [false, true] {
+        wait_for(&shell, "tool-pose", cx);
+        cx.simulate_keystrokes(&sculpt.to_lowercase());
+        shell.read_with(cx, |shell, _| {
+            let page = shell.preferences.as_ref().unwrap();
+            assert_eq!(page.clash_with(), ["Tool: Sculpt"]);
+        });
+        assert_eq!(has_key(&shell, "tool-pose", cx), pose);
+        shell.update_in(cx, |shell, window, cx| shell.settle(says_yes, window, cx));
+    }
+    assert_eq!(has_key(&shell, "tool-pose", cx), Some(sculpt.clone()));
+    assert_ne!(has_key(&shell, "tool-sculpt", cx), Some(sculpt.clone()));
+    // Back to how it was, which takes it from nothing.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.reset_key("tool-pose", window, cx);
+    });
+    assert_eq!(has_key(&shell, "tool-pose", cx), pose);
+    assert_eq!(has_key(&shell, "tool-sculpt", cx), Some(sculpt));
+}
+
+#[gpui::test]
+fn escape_goes_back_one_step_at_a_time(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    preferences(&shell, cx);
+    let before = has_key(&shell, "undo", cx);
+    wait_for(&shell, "undo", cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(has_key(&shell, "undo", cx), before);
+    assert!(shell.read_with(cx, |shell, _| shell.preferences.is_some()));
+    cx.simulate_keystrokes("escape");
+    assert!(shell.read_with(cx, |shell, _| shell.preferences.is_none()));
+}
+
+#[gpui::test]
+fn escape_goes_back_from_the_export(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    preferences(&shell, cx);
+    shell.update_in(cx, |shell, window, cx| shell.ask_what_to_export(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    assert!(shell.read_with(cx, |shell, _| shell.preferences.is_some()));
+    cx.simulate_keystrokes("escape");
+    assert!(shell.read_with(cx, |shell, _| shell.preferences.is_none()));
+}
+
+/// What a file would change, and it stays that way until a yes.
+#[gpui::test]
+fn an_import_waits_for_a_yes_and_can_be_undone(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    preferences(&shell, cx);
+    let before = has_key(&shell, "tool-sculpt", cx);
+    let mut keymap = Keymap::default();
+    keymap.set("tool-sculpt", vec![Keys::parse("F9").unwrap()]);
+    let choices = Choices {
+        keymap,
+        ..Choices::default()
+    };
+    let name = format!("flesh-import-{}.toml", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, prefs::exported(&choices, None)).unwrap();
+    for says_yes in [false, true] {
+        shell.update_in(cx, |shell, window, cx| {
+            shell.app.read_prefs(&path);
+            shell.follow(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.app.import().is_some()));
+        assert_eq!(has_key(&shell, "tool-sculpt", cx), before);
+        if says_yes {
+            let taken = Preference::Take(Box::new(choices.clone()));
+            act(&shell, Action::Prefer(taken), cx);
+        } else {
+            cx.simulate_keystrokes("escape");
+        }
+        assert!(shell.read_with(cx, |shell, _| shell.app.import().is_none()));
+    }
+    assert_eq!(has_key(&shell, "tool-sculpt", cx).as_deref(), Some("F9"));
+    act(&shell, Action::Prefer(Preference::Undo), cx);
+    assert_eq!(has_key(&shell, "tool-sculpt", cx), before);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[gpui::test]
+fn a_key_to_hold_is_changed_by_holding_the_new_one(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    preferences(&shell, cx);
+    wait_for(&shell, "make", cx);
+    cx.simulate_modifiers_change(gpui::Modifiers {
+        alt: true,
+        ..gpui::Modifiers::default()
+    });
+    cx.simulate_modifiers_change(gpui::Modifiers::default());
+    let caps = shell.read_with(cx, |shell, _| {
+        let keymap = shell.app.desk().keymap;
+        [keymap.cap(Role::Make), keymap.cap(Role::Opposite)]
+    });
+    assert_eq!(caps, [Cap::Alt, Cap::Ctrl]);
+}
+
+/// All of the page can be reached in the smallest window.
+#[gpui::test]
+fn the_preferences_fit_any_window(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    preferences(&shell, cx);
+    for (width, height) in [(1600.0, 1000.0), (640.0, 420.0)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        let places = shell.read_with(cx, |shell, _| shell.preferences.as_ref().unwrap().places());
+        // Export, Import, Undo, Reset all, what is between, and Close.
+        assert_eq!(places.len(), 6);
+        for at in places {
+            let end = at.bottom_right();
+            assert!(
+                at.left() >= px(0.0) && at.top() >= px(0.0),
+                "{width}: {at:?}"
+            );
+            assert!(end.x <= px(width) && end.y <= px(height), "{width}: {at:?}");
+        }
     }
 }

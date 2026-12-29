@@ -245,7 +245,6 @@ impl Shell {
         let picture = match picture {
             Some(picture) => img(picture)
                 .size_full()
-                .when(is_whole, |picture| picture.p(px(6.0)))
                 .object_fit(match is_whole {
                     true => ObjectFit::Contain,
                     false => ObjectFit::Cover,
@@ -294,6 +293,7 @@ impl Shell {
                     .justify_center()
                     .w_full()
                     .h(px(height))
+                    .when(is_whole, |place| place.p(px(8.0)))
                     .bg(tint(DEEP))
                     .when(!works, |picture| picture.opacity(0.4))
                     .child(picture),

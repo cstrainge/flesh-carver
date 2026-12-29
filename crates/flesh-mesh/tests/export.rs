@@ -1,12 +1,15 @@
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
+use glam::Quat;
+
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Cuts, Expression, Eye, Field, Finish, Follow, Form,
     Head, HeadMap, Joint, JointId, Mask, Mouth, Part, Places, Plate, Pose, Root, Scar, Spread,
     Stiff, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web, Within,
 };
 use flesh_mesh::{
-    Coats, Density, Inside, Layer, Model, Role, Surface, Texture, bake, write_fbx, write_obj,
+    Coats, Density, Hold, Inside, Layer, Model, Role, Shape, StripBone, StripMesh, Strips, Surface,
+    Texture, bake, write_fbx, write_obj,
 };
 
 /// The skin of the deer in `pieces`.
@@ -2139,6 +2142,147 @@ fn fins_have_straight_rows_and_palms_are_flesh() {
             let has_twin = points.iter().any(|q| q.distance(across) < 1e-3);
             assert!(has_twin, "nothing opposite {p}");
         }
+    }
+}
+
+/// Hair stands on a creature that bulges, bends and makes faces, and goes along with all of it.
+#[test]
+fn strips_go_with_the_skin_that_they_grow_from() {
+    let joint = |y, radius| Joint::new(Vec3::new(0.0, y, 0.0), radius, 0.02);
+    let mut body = Armature::new("body", joint(0.0, 0.1));
+    let elbow = body.grow(Armature::ROOT, "upper", joint(0.5, 0.08), Bone::default());
+    body.grow(elbow, "lower", joint(1.0, 0.06), Bone::default());
+    let field = body.compile().unwrap();
+    let mut model = Model::new("furry", &body, &field).unwrap();
+    // Something moves all of the skin.
+    let skin = model.pieces[0].versions.iter();
+    let lift = skin.map(|shape| {
+        let points = 0..shape.mesh.points.len() as u32;
+        points.map(|i| (i, Vec3::X, Vec3::ZERO)).collect()
+    });
+    let lift: Vec<_> = lift.collect();
+    model.faces.push(flesh_mesh::Face {
+        name: "lift".into(),
+        moves: vec![(0, lift)],
+    });
+    let strip = |y: f32, hold: Hold| {
+        let at = |far: f32, high: f32| Vec3::new(0.08 + far, y + high, 0.0);
+        StripMesh {
+            points: vec![at(0.0, 0.0), at(0.0, 0.02), at(0.1, 0.02), at(0.1, 0.0)],
+            normals: vec![Vec3::Z; 4],
+            quads: vec![[0, 1, 2, 3]],
+            uvs: vec![[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)].map(Vec2::from)],
+            holds: vec![hold; 4],
+        }
+    };
+    let root = Vec3::new(0.07, 0.8, 0.0);
+    let hair = Strips {
+        name: "hair".into(),
+        bones: Vec::new(),
+        versions: vec![strip(0.8, Hold::Skin(root)); 3],
+    };
+    let feathers = Strips {
+        name: "feathers".into(),
+        bones: vec![StripBone {
+            name: "leaf".into(),
+            root,
+            turn: Quat::IDENTITY,
+        }],
+        versions: vec![strip(0.8, Hold::Bone(0)); 3],
+    };
+    let before = model.pieces.len();
+    model.add_strips(&[hair, feathers, Strips::default()]);
+    assert_eq!(model.pieces.len(), before + 2);
+    let [hair, feathers] = [0, 1].map(|i| &model.pieces[before + i]);
+    let share = |shape: &Shape, name: &str| -> f32 {
+        let own = shape.weights[2].iter();
+        let own = own.filter(|(joint, _)| model.joints[*joint].name == name);
+        own.map(|(_, share)| share).sum()
+    };
+    for shape in &hair.versions {
+        assert!(share(shape, "upper") > 0.9, "{:?}", shape.weights[2]);
+    }
+    let leaf = model.joints.last().unwrap();
+    assert_eq!(model.joints[leaf.parent.unwrap()].name, "upper");
+    assert_eq!(share(&feathers.versions[0], "leaf"), 1.0);
+    for piece in [before, before + 1] {
+        let face = model.faces.last().unwrap();
+        let (_, moves) = face.moves.iter().find(|(own, _)| *own == piece).unwrap();
+        assert_eq!(moves[0][3], (3, Vec3::X, Vec3::ZERO));
+    }
+    if let Some(path) = std::env::var_os("FLESH_STRIPS") {
+        let file = std::fs::File::create(path).unwrap();
+        flesh_mesh::write_fbx(&model, Some("pictures"), file).unwrap();
+    }
+}
+
+/// Many thin ribs that start at one point, like those of a wing that opens like a fan.
+#[test]
+fn ribs_of_a_fan_stay_apart() {
+    const RIBS: usize = 11;
+    let joint = |p, radius| Joint::new(p, radius, 0.002);
+    let mut body = Armature::new("body", joint(Vec3::ZERO, 0.1));
+    for (side, x) in [("left", 1.0), ("right", -1.0)] {
+        for rib in 0..RIBS {
+            let turn = 0.12 * rib as f32;
+            let way = Vec3::new(x * turn.cos(), turn.sin(), 0.0);
+            let place = |far: f32| Vec3::new(x * 0.05, 0.0, 0.0) + way * far;
+            let name = |i: usize| format!("rib{rib}_{side}.{i}");
+            let mut from = body.sprout(Armature::ROOT, None, name(0), joint(place(0.0), 0.003));
+            for (i, far) in [(1, 0.4), (2, 0.8)] {
+                from = body.grow(from, name(i), joint(place(far), 0.003), Bone::default());
+            }
+        }
+        for first in 0..RIBS - 1 {
+            let hook = |rib: usize, i: usize, along| Root {
+                home: format!("rib{rib}_{side}.{i}").into(),
+                along,
+                offset: Vec3::ZERO,
+            };
+            body.add_web(Web {
+                name: format!("skin{first}_{side}").into(),
+                sides: [first, first + 1].map(|rib| vec![hook(rib, 1, 0.2), hook(rib, 2, 0.9)]),
+                thickness: 0.001,
+                hollow: 0.2,
+            });
+        }
+    }
+    let field = body.compile().unwrap();
+    let model = Model::new("fan", &body, &field).unwrap();
+    assert!(model.notices.is_empty(), "{:?}", model.notices);
+    let skin = &model.pieces[0].versions;
+    for shape in skin {
+        let mut sides = HashMap::new();
+        for quad in &shape.mesh.quads {
+            for k in 0..4 {
+                *sides.entry((quad[k], quad[(k + 1) % 4])).or_insert(0) += 1;
+            }
+        }
+        for ((a, b), count) in &sides {
+            assert_eq!((*count, sides.get(&(*b, *a))), (1, Some(&1)));
+        }
+    }
+    let count = skin[0].mesh.quads.len();
+    assert!(count < 100_000, "{count} quads");
+    // They go with their own bone, however close the next rib is.
+    let shape = &skin[0];
+    let tips = shape.mesh.points.iter().zip(&shape.weights);
+    for rib in 0..RIBS {
+        let name = format!("rib{rib}_left.2");
+        let bone = field.parts().iter().find(|part| *part.name == *name);
+        let end = bone.unwrap().posed.end();
+        let near = tips.clone().filter(|(p, _)| p.distance(end) < 0.0035);
+        let mut found = 0;
+        for (p, shares) in near {
+            let own = shares.iter().filter(|(joint, _)| {
+                let limb = model.joints[*joint].name.rsplit_once('.');
+                limb.is_some_and(|(limb, _)| limb == format!("rib{rib}_left"))
+            });
+            let own: f32 = own.map(|(_, share)| share).sum();
+            assert!(own > 0.99, "{name} has {own} of {p}");
+            found += 1;
+        }
+        assert!(found > 8, "{name} is gone");
     }
 }
 

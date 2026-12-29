@@ -14,8 +14,8 @@ const PATIENT: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub(super) struct Portrait {
     plate: Option<Arc<Plate>>,
-    /// Whether there is one in the cache already.
-    is_kept: bool,
+    /// Where it is in the cache.
+    kept_in: Option<PathBuf>,
     /// Writes the last one.
     writing: Option<std::thread::JoinHandle<()>>,
 }
@@ -23,7 +23,7 @@ pub(super) struct Portrait {
 impl Portrait {
     /// The creature looks different now.
     pub fn forget(&mut self) {
-        (self.plate, self.is_kept) = (None, false);
+        (self.plate, self.kept_in) = (None, None);
     }
 
     /// Waits for the last one, which takes no longer than writing a small file.
@@ -39,7 +39,7 @@ impl App {
     /// None if there is no need for one.
     pub fn portrait_after(&self) -> Option<Duration> {
         let studio = &self.studio;
-        let is_done = self.portrait.is_kept || self.portrait.plate.is_some();
+        let is_done = self.portrait.kept_in.is_some() || self.portrait.plate.is_some();
         let is_there = studio.can_save()
             && !self.travel.is_replay
             && !self.is_bare
@@ -60,8 +60,9 @@ impl App {
 
     /// Where to take the picture from. None if there is one of this creature in the cache.
     pub fn sit(&mut self) -> Option<OrbitCamera> {
-        self.portrait.is_kept = self.portrait_file().is_some_and(|file| file.exists());
-        (!self.portrait.is_kept).then(|| portrait::view(&self.studio))
+        self.portrait.kept_in = self.portrait_file().filter(|file| file.exists());
+        let is_kept = self.portrait.kept_in.is_some();
+        (!is_kept).then(|| portrait::view(&self.studio))
     }
 
     /// Takes over the picture, which may still have to be developed.
@@ -79,18 +80,23 @@ impl App {
         let Some(file) = self.portrait_file() else {
             return;
         };
+        if self.portrait.kept_in.as_ref() == Some(&file) {
+            return;
+        }
         if let Some(plate) = &self.portrait.plate {
-            let writing = plate.keep_in(file);
+            let writing = plate.keep_in(file.clone());
+            self.portrait.kept_in = Some(file);
             self.portrait.finish();
             self.portrait.writing = writing;
         } else {
             // One of how the file was before is of no use.
-            self.portrait.is_kept = false;
+            self.portrait.kept_in = None;
         }
     }
 
     fn portrait_file(&self) -> Option<PathBuf> {
-        if self.is_unsaved || self.is_unchecked || self.is_new {
+        let is_unsure = self.is_unchecked || self.writing.is_some();
+        if self.is_unsaved || is_unsure || self.is_new {
             return None;
         }
         let [text, older] = self.studio.document()?.saved();
@@ -126,6 +132,11 @@ mod tests {
         let step = |app: &mut App| {
             app.go_on_to(app.now());
             app.changed();
+            // It looks for unsaved work on the side.
+            while app.writing.is_some() || app.is_unchecked {
+                std::thread::sleep(Duration::from_millis(1));
+                app.go_on_to(app.now());
+            }
         };
         let kept = || portrait::of(&path).map(|png| png.to_vec());
 

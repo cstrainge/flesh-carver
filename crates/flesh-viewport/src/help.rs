@@ -7,8 +7,9 @@ use flesh_kernel::Brush;
 use crate::{
     Feature, Growth, Pull, Tool,
     deed::Deed,
-    desk::{Desk, command},
+    desk::Desk,
     hand::Modifiers,
+    keymap::{Cap, Keymap, Role},
     page::Topic,
     studio::HairWay,
 };
@@ -35,6 +36,8 @@ pub enum With {
 pub struct Way {
     /// With Cmd as Ctrl. See [`plain`].
     pub held: Modifiers,
+    /// Those keys, as they are printed on the keyboard.
+    pub caps: Vec<&'static str>,
     pub with: With,
     /// What comes of it, in a word or three.
     pub short: String,
@@ -43,11 +46,6 @@ pub struct Way {
 }
 
 impl Way {
-    /// The keys to hold, as they are printed on the keyboard.
-    pub fn caps(&self) -> Vec<&'static str> {
-        caps(self.held)
-    }
-
     /// Whether a click can hold the key instead of a finger. The wheel has sliders for that.
     pub fn can_stay(&self) -> bool {
         self.with != With::Scroll
@@ -62,7 +60,7 @@ pub struct Help {
     /// Whether that is about the keys that are down.
     pub is_held: bool,
     /// What else there is to know.
-    pub more: &'static str,
+    pub more: String,
     pub ways: Vec<Way>,
 }
 
@@ -72,7 +70,7 @@ impl Help {
         let mut whole = format!("**{}** {}", self.name, self.now);
         if !self.more.is_empty() {
             whole.push(' ');
-            whole.push_str(self.more);
+            whole.push_str(&self.more);
         }
         for way in &self.ways {
             let with = match way.with {
@@ -80,7 +78,7 @@ impl Help {
                 With::Click => "click",
                 With::Scroll => "scroll",
             };
-            let keys = way.caps().join("` `");
+            let keys = way.caps.join("` `");
             whole.push_str(&format!("\n`{keys}` {with}: {}", way.short));
         }
         whole
@@ -122,24 +120,19 @@ pub fn plain(held: Modifiers) -> Modifiers {
     }
 }
 
-/// What Ctrl and Alt are called on the keyboard at hand.
-pub fn printed() -> [&'static str; 2] {
-    let is_mac = cfg!(target_os = "macos");
-    [command(), if is_mac { "Option" } else { "Alt" }]
-}
-
-fn caps(held: Modifiers) -> Vec<&'static str> {
+/// The keys to hold for these, as they are printed on the keyboard.
+fn caps(keymap: &Keymap, held: Modifiers) -> Vec<&'static str> {
     let held = plain(held);
-    let [control, alt] = printed();
-    let all = [
-        (held.control, control),
-        (held.shift, "Shift"),
-        (held.alt, alt),
-    ];
-    all.into_iter()
-        .filter(|(is, _)| *is)
-        .map(|(_, cap)| cap)
-        .collect()
+    let down = [held.control, held.shift, held.alt];
+    let mut caps: Vec<Cap> = Role::ALL
+        .into_iter()
+        .zip(down)
+        .filter(|(_, is_down)| *is_down)
+        .map(|(role, _)| keymap.cap(role))
+        .collect();
+    // In the order in which everybody writes them.
+    caps.sort_by_key(|cap| *cap as usize);
+    caps.into_iter().map(Cap::label).collect()
 }
 
 const NONE: Modifiers = Modifiers {
@@ -161,6 +154,7 @@ const ALT: Modifiers = Modifiers { alt: true, ..NONE };
 fn way(held: Modifiers, with: With, short: &str, long: &str) -> Way {
     Way {
         held,
+        caps: Vec::new(),
         with,
         short: short.to_owned(),
         long: long.to_owned(),
@@ -169,13 +163,11 @@ fn way(held: Modifiers, with: With, short: &str, long: &str) -> Way {
 
 pub fn help(desk: &Desk<'_>) -> Help {
     let (name, now, more) = words(desk);
-    let [control, _] = printed();
-    let now = now.replace("`Ctrl`", &format!("`{control}`"));
     let mut help = Help {
         name,
-        now,
+        now: desk.keymap.say(&now),
         is_held: false,
-        more,
+        more: desk.keymap.say(more),
         ways: ways(desk),
     };
     let held = plain(desk.held);
@@ -183,10 +175,13 @@ pub fn help(desk: &Desk<'_>) -> Help {
         let way = help.ways.iter().find(|way| way.held == held);
         help.now = match way {
             Some(way) => way.long.clone(),
-            None => format!("`{}` changes nothing here.", caps(held).join("` `")),
+            None => {
+                let caps = caps(desk.keymap, held).join("` `");
+                format!("`{caps}` changes nothing here.")
+            }
         };
         help.is_held = true;
-        help.more = "";
+        help.more.clear();
     }
     help
 }
@@ -541,6 +536,9 @@ pub fn ways(desk: &Desk<'_>) -> Vec<Way> {
     if is_free(ALT, &ways) && !has_no_turn {
         let long = "Drag to turn the view, also from on the creature.";
         ways.push(way(ALT, Drag, "turn the view", long));
+    }
+    for way in &mut ways {
+        way.caps = caps(desk.keymap, way.held);
     }
     ways
 }

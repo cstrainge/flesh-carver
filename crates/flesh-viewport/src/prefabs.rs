@@ -335,7 +335,7 @@ fn draw_with(program: Option<PathBuf>, path: &Path) -> Option<Picture> {
         portrait::tidy(folder, SystemTime::now(), MOST);
         // Where they were before, among things that are worth keeping.
         if let Some(before) = recovery::data() {
-            portrait::clear(&before.join("Pictures"));
+            let _ = portrait::clear(&before.join("Pictures"));
         }
     } else {
         let _ = fs::remove_file(&draft);
