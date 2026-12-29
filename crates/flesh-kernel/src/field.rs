@@ -1808,6 +1808,14 @@ impl Field {
         self.flesh_slope
     }
 
+    /// The most that the distance to each part changes per unit travelled, and how far away
+    /// from its skin one can still pull on others. `None` where that says too little, because
+    /// something else stretches the flesh as well.
+    pub fn slopes_apart(&self) -> Option<(&[f32], f32)> {
+        let is_plain = self.drift.is_none() && self.tugs.is_empty();
+        is_plain.then_some((&self.steepness.parts, PULL * self.softest))
+    }
+
     /// The slope that [`distance`](Self::distance) reports everywhere.
     pub fn slope_bound(&self) -> f32 {
         self.slope_bound

@@ -45,6 +45,8 @@ mod reload;
 mod showing;
 mod trips;
 mod turning;
+#[cfg(test)]
+mod typed;
 
 use animate::{Animate, keeps_stage};
 use reload::Reload;
@@ -112,6 +114,8 @@ pub enum Picked {
         path: PathBuf,
         print: Print,
     },
+    /// The Unreal project to send the creature to, from now on.
+    Project(PathBuf),
     /// Where a limb is kept as a piece.
     Piece(PathBuf),
     /// Where the creature is kept to start others from.
@@ -278,6 +282,7 @@ pub fn start_in(
             side: export::NORMAL,
         },
         asks_to_export: false,
+        sending: Arc::default(),
         recent: Vec::new(),
         changed: false,
     }
@@ -632,6 +637,8 @@ pub struct App {
     /// The same for exports.
     order: Parcel,
     asks_to_export: bool,
+    /// Something else holds this too while a creature is on its way to Unreal.
+    sending: Arc<()>,
     /// The names of the commands that were picked there, the last one first.
     recent: Vec<String>,
     /// Whether the creature differs from what the screen has.

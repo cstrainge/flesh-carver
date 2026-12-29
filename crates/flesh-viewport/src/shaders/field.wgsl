@@ -75,6 +75,8 @@ struct Segment {
     part: u32,
     // How far its flesh is wrung about it at each end.
     wring: vec2f,
+    // How much the distance to it changes at most per unit travelled.
+    steep: f32,
 }
 
 struct ScarChunk {
@@ -185,6 +187,9 @@ var<private> drift_found: vec3f;
 /// Whether this version of the shader can press flesh flat at all. Only having that in it slows
 /// a card down, so there is another version without, see `Abilities`.
 const PRESSES: bool = true;
+
+/// Whether the samples of a pixel share their steps, see `Abilities`.
+const SHARES_STEPS: bool = true;
 
 fn has_press() -> bool {
     if !PRESSES {

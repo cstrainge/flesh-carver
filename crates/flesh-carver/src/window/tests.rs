@@ -437,6 +437,19 @@ fn a_slider_follows_the_hand_until_it_lets_go(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn another_tool_shows_its_settings_from_the_top(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    act(&shell, Action::Pick(Tool::Fat), cx);
+    cx.run_until_parked();
+    let down = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.side.scrolled());
+    shell.update(cx, |shell, _| shell.side.scroll_to(px(-40.0)));
+    assert_eq!(down(cx), px(-40.0));
+    act(&shell, Action::Pick(Tool::Mask), cx);
+    cx.run_until_parked();
+    assert_eq!(down(cx), px(0.0));
+}
+
+#[gpui::test]
 fn a_tab_only_changes_the_list(cx: &mut TestAppContext) {
     let (shell, cx) = open_arm(cx);
     act(&shell, Action::Pick(Tool::Pose), cx);

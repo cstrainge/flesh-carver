@@ -416,6 +416,11 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         }
         Edit::DrawLimb => {
             studio.set_growth(Growth::Draw);
+            studio.set_drawn(Drawn {
+                strands: 1 + dice.below(3) as u32,
+                coil: dice.pick(&[0.0, 0.0, 1.5]).unwrap(),
+                tip: dice.between(0.1, 1.0),
+            });
             studio.grab(handle, &camera, ray(at), Tool::Grow);
             let across = [to[1] - at[1], at[0] - to[0]].map(|by| by * dice.between(0.1, 0.4));
             for (i, p) in on_way(at, to, 8).enumerate() {
@@ -1928,6 +1933,12 @@ fn beating(seed: u64) -> Result<(), String> {
                     if let Some((_, parts)) = deleted.next() {
                         gone.retain(|part| !is_one_of(part, parts));
                     }
+                    // A limb that slides back into the joint it comes from has no marker there.
+                    gone.retain(|part| {
+                        let joint = part.strip_prefix("joint ");
+                        let joint = joint.and_then(|name| studio.armature.find(name));
+                        !joint.is_some_and(|joint| studio.armature.is_sprout(joint))
+                    });
                 }
                 if !gone.is_empty() {
                     let new: Vec<_> = now.difference(&before).collect();
@@ -2006,13 +2017,16 @@ fn beating(seed: u64) -> Result<(), String> {
                     None => return Err("an edit took back earlier ones".to_owned()),
                 },
             };
-            for _ in 0..done {
+            // The first paint of a mask goes together with the mask, in one step.
+            let mut taken = 0;
+            while taken < done && (taken == 0 || steps(&studio) > then) {
                 studio.undo();
+                taken += 1;
             }
             if !is_same(&all_of(&studio), &was) {
                 return Err("undo does not bring back what was there".to_owned());
             }
-            for _ in 0..done {
+            for _ in 0..taken {
                 studio.redo();
             }
             if !is_same(&all_of(&studio), &now) {
