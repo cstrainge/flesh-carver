@@ -252,6 +252,8 @@ pub struct Desk<'a> {
     pub shaped: Option<Arc<str>>,
     /// Whether a drag for that takes hold of skin wherever it starts.
     pub pulls_skin: bool,
+    /// Whether all eyes are posed together, if there are more than two.
+    pub eyes_together: Option<bool>,
     /// Whether a pull at the skin was in hand last.
     pub has_tug: bool,
     pub sliders: Vec<OwnSlider>,
@@ -634,6 +636,8 @@ pub enum Action {
     FinishExpression,
     CancelExpression,
     PullSkin(bool),
+    /// Whether all eyes do what one of them is posed to do.
+    PoseEyes(bool),
     ResetSliders,
     ShuffleSliders,
     /// From now on, all that is reshaped goes into a new slider.

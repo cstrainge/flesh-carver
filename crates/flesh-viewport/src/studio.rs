@@ -364,6 +364,8 @@ pub struct Studio {
     tug_in_hand: Option<Arc<str>>,
     /// Whether a drag for an expression takes hold of skin wherever it starts.
     pulls_skin: bool,
+    /// Whether all eyes do what one of them is posed to do.
+    eyes_together: bool,
     /// The pose to go back to when the expression that is being made is done, and the body
     /// that it was for.
     posed_before: Option<(Armature, Pose)>,
@@ -512,6 +514,7 @@ impl Studio {
             feature: None,
             tug_in_hand: None,
             pulls_skin: false,
+            eyes_together: false,
             posed_before: None,
             expressed_from: 0,
             mouth_in_hand: None,

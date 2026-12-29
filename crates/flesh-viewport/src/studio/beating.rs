@@ -743,6 +743,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 }
             }
             studio.set_pulls_skin(dice.below(2) == 0);
+            studio.set_eyes_together(dice.below(2) == 0);
             if studio.tug_press(&camera, ray(place)) {
                 for at in on_way(place, to, 3) {
                     studio.tug_drag(camera.eye(), ray(at));

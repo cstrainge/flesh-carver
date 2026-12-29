@@ -439,6 +439,7 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 label: "A drag",
                 options: pulls(desk),
             });
+            list.extend(expressions::eyes(desk));
             if !desk.pins.is_empty() {
                 let unpin = Press::new("Unpin all", "Lets every pin go", Action::Unpin);
                 list.push(Setting::Buttons(vec![unpin]));

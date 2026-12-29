@@ -1491,6 +1491,10 @@ impl App {
             can_express: self.studio.can_express(),
             shaped: self.studio.shaped().cloned(),
             pulls_skin: self.studio.pulls_skin(),
+            eyes_together: self
+                .studio
+                .has_many_eyes()
+                .then_some(self.studio.eyes_together()),
             has_tug: self.studio.picked_tug().is_some(),
             height: self
                 .tall
@@ -2136,6 +2140,7 @@ impl App {
             Action::FinishExpression => self.studio.finish_expression(),
             Action::CancelExpression => self.studio.cancel_expression(),
             Action::PullSkin(pulls) => self.studio.set_pulls_skin(pulls),
+            Action::PoseEyes(together) => self.studio.set_eyes_together(together),
             Action::ResetSliders => {
                 self.stop_playing();
                 self.studio.reset_sliders();
