@@ -145,6 +145,9 @@ impl Press {
     }
 }
 
+/// The dial for how much something swings behind the body.
+pub const FLOPPY: &str = "Floppiness";
+
 impl Slide {
     pub fn new(
         label: impl Into<String>,
@@ -195,6 +198,12 @@ impl Slide {
 
     fn dial(dial: &Dial, act: impl Fn(f32) -> Action + 'static) -> Self {
         let [low, high] = dial.range;
+        if dial.label == FLOPPY {
+            let more = "How much it lags behind and swings when the body moves, like a tail or an \
+                 ear. You see it while you pose and in Play.";
+            let slide = Self::new(&dial.label, dial.value, dial.range, act);
+            return slide.between("stiff", "floppy").more(more);
+        }
         Self {
             counts: low >= 1.0 && low.fract() == 0.0 && high.fract() == 0.0,
             ..Self::new(&dial.label, dial.value, dial.range, act)
@@ -590,6 +599,20 @@ fn link(desk: &Desk<'_>) -> Vec<Press> {
     buttons
 }
 
+/// The same for limbs that are selected together.
+fn link_group(desk: &Desk<'_>) -> Option<Setting> {
+    let count = desk.can_link;
+    let more = "Sculpt one of them and all get it, each at its own size, until you release them.";
+    let link = Press::new(
+        format!("Link these {count}"),
+        more,
+        Action::Link { all: false },
+    );
+    let presses = (count > 1).then_some(link).into_iter().chain(release(desk));
+    let presses: Vec<_> = presses.collect();
+    (!presses.is_empty()).then_some(Setting::Buttons(presses))
+}
+
 fn release(desk: &Desk<'_>) -> Option<Press> {
     let more = "Each limb keeps what was sculpted on it, and is on its own from now on.";
     (desk.linked > 0).then(|| {
@@ -722,6 +745,27 @@ fn dress(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let Some([color, spots]) = desk.hide_colors else {
         return;
     };
+    let places = [
+        (false, "Everywhere", "All of the skin wears it"),
+        (
+            true,
+            "Where I paint",
+            "Drag over the skin to put it on in patches",
+        ),
+    ];
+    let places = places.map(|(paints, label, more)| {
+        Press::new(label, more, Action::PaintHide(paints)).picked(desk.is_hide_painted == paints)
+    });
+    list.push(Setting::Choice {
+        label: "Worn",
+        options: places.into(),
+    });
+    if desk.is_hide_painted {
+        list.push(hint("Drag to paint them on. Alt takes them off."));
+        list.push(paint_size(desk.mask_brush));
+        let more = "Below full strength they are smaller, flatter and further apart";
+        list.push(paint_strength(desk.mask_brush, more.to_owned()));
+    }
     let zones = HideZone::ALL.map(|zone| {
         let more = "What the sliders and colors change";
         Press::new(zone.label(), more, Action::HideZone(zone)).picked(desk.hide_zone == zone)
@@ -742,19 +786,29 @@ fn dress(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     )]));
 }
 
-fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
-    list.push(Setting::Own(Own::Masks));
-    let brush = desk.mask_brush;
+/// How broad the brush for masks is.
+fn paint_size(brush: MaskBrush) -> Setting {
     let size = Slide::new("Size", brush.width, Brushes::WIDTHS, move |width| {
         Action::MaskBrush(MaskBrush { width, ..brush })
     });
     let keys = format!("{}+wheel, or [ and ]", command());
-    list.push(Setting::Slide(size.logarithmic().more(keys)));
-    let picked = desk.picked_mask.and_then(|picked| desk.masks.get(picked));
-    let is_solid = picked.is_some_and(MaskLabel::is_solid);
+    Setting::Slide(size.logarithmic().more(keys))
+}
+
+/// How much paint a stroke leaves.
+fn paint_strength(brush: MaskBrush, more: String) -> Setting {
     let strength = Slide::new("Strength", brush.strength, [0.05, 1.0], move |strength| {
         Action::MaskBrush(MaskBrush { strength, ..brush })
     });
+    Setting::Slide(strength.more(more))
+}
+
+fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
+    list.push(Setting::Own(Own::Masks));
+    let brush = desk.mask_brush;
+    list.push(paint_size(brush));
+    let picked = desk.picked_mask.and_then(|picked| desk.masks.get(picked));
+    let is_solid = picked.is_some_and(MaskLabel::is_solid);
     let more = format!(
         "How much one stroke leaves. Go over it again for more. {}+Shift+wheel",
         command()
@@ -765,7 +819,7 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
              soft again.",
         ));
     } else {
-        list.push(Setting::Slide(strength.more(more)));
+        list.push(paint_strength(brush, more));
     }
     let Some(picked) = desk.picked_mask else {
         return;
@@ -942,6 +996,7 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                     "{count} parts. Drag one and they all go. Delete takes them out."
                 )));
             }
+            list.extend(link_group(desk));
             if desk.is_group_locked.is_some() {
                 list.push(Setting::Own(Own::GroupLock));
             }
@@ -1179,6 +1234,14 @@ fn skin(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             choice(false, "Tears", torn),
         ],
     });
+    if let Some(is_on) = desk.rides {
+        list.push(Setting::Switch {
+            label: "Rides the joint",
+            more: "It stays in front of the joint as that bends, like a kneecap".to_owned(),
+            is_on,
+            act: Action::Ride,
+        });
+    }
 }
 
 fn play(desk: &Desk<'_>) -> Press {

@@ -27,7 +27,7 @@ pub(super) struct Travel {
     trip: Option<Trip>,
     /// Where trips go, and what the program was built from.
     folder: PathBuf,
-    build: String,
+    pub(super) build: String,
     /// The moment that it is, if that is not up to the clock.
     clock: Option<Instant>,
     /// Whether this is a trip that somebody else made. Then nothing outside changes.
@@ -504,6 +504,7 @@ impl App {
         match self.drag {
             Some((_, Drag::Orbit)) => "turning the view",
             Some((_, Drag::Pan)) => "sliding the view",
+            Some((_, Drag::Zoom)) => "zooming",
             Some((_, Drag::Box)) => "drawing a box around parts",
             Some((_, Drag::Done)) => "adding to what is selected",
             Some((_, Drag::Bare)) => "nothing, because nothing was picked",
