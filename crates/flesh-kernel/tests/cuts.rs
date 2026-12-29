@@ -1,6 +1,6 @@
 //! What a cut opens, and what other brushes only dent.
 
-use flesh_kernel::{Armature, Bone, Brush, Clay, Cuts, Field, Joint, Scar, Vec3};
+use flesh_kernel::{Armature, Bone, Brush, Clay, Cuts, Field, Gash, Joint, Scar, Vec3};
 use std::sync::Arc;
 
 /// A straight limb along x.
@@ -84,4 +84,37 @@ fn a_cut_goes_away_with_its_slider() {
         scar.set_dose(0.0);
     }
     assert!(Cuts::new(&body, &strokes).is_none());
+}
+
+#[test]
+fn a_cut_looks_like_the_last_brush_that_made_it() {
+    let body = limb();
+    let clay = Clay::new(body.clone());
+    let with = |x: f32, gash: Gash| -> Vec<Vec<Scar>> {
+        let strokes = cut(&groove(&clay, &body, Brush::Clay, -1.0, x));
+        let look = |stroke: Vec<Scar>| stroke.iter().map(|scar| scar.with_gash(gash)).collect();
+        strokes.into_iter().map(look).collect()
+    };
+    let burnt = |burnt| Gash {
+        burnt,
+        ..Gash::default()
+    };
+    let mut strokes = with(-0.2, burnt(60));
+    strokes.extend(with(0.2, burnt(100)));
+    let look = |strokes: &[Vec<Scar>], x: f32| {
+        let top = body.raycast(Vec3::new(x, 1.0, 0.0), -Vec3::Y).unwrap();
+        let cuts = Cuts::new(&body, strokes).unwrap();
+        cuts.on(&body).gash(top, None)
+    };
+    // Many strokes are no more burnt than one.
+    let [ragged, wet, some] = look(&strokes, -0.2);
+    assert!(
+        ragged == 0.0 && wet == 0.0 && (some - 0.6).abs() < 0.05,
+        "{some}"
+    );
+    assert!(look(&strokes, 0.2)[2] > 0.95);
+    assert_eq!(look(&strokes, 0.0), [0.0; 3]);
+    strokes.extend(with(0.2, Gash::default()));
+    let left = look(&strokes, 0.2)[2];
+    assert!(left < 0.05, "{left}");
 }

@@ -325,18 +325,20 @@ impl TaperedCapsule {
         self.shaped.as_ref()
     }
 
-    /// A capsule along a curve between its ends, level at both. Where two of them go the same way at the end that they share, they make
-    /// one smooth shape. If one end swallows the other, the bow does not matter.
+    /// A capsule along a curve between its ends. Its radius has these slopes there, as in
+    /// [`curved`](Self::curved). Where two of them agree on the slope and go the same way at
+    /// the end that they share, they make one smooth shape. If one end swallows the other, the bow does not matter.
     pub fn bowed(
         start: Vec3,
         end: Vec3,
         radii: [f32; 2],
+        slopes: [f32; 2],
         front: Vec3,
         sections: [CrossSection; 2],
         bow: Bow,
     ) -> Self {
         let round = [CrossSection::ROUND; 2];
-        let mut capsule = Self::build(start, end, radii, front, round, Some([0.0; 2]));
+        let mut capsule = Self::build(start, end, radii, front, round, Some(slopes));
         capsule.sections = sections;
         if capsule.inv_length > 0.0 {
             capsule.bow = bow;
@@ -362,12 +364,13 @@ impl TaperedCapsule {
         let turning = (to - from).abs() * radius;
         // An S-curve is half as steep again in its middle as a straight line.
         let widening = self.r0.max(self.r1) * widens;
-        let rising = 1.5 * ((self.r1 - self.r0).abs() * widest + widening);
-        let along = (rising + (a.max(b) + turning) * around) * self.inv_length;
+        let rising = self.steepest_radius() * widest + 1.5 * widening * self.inv_length;
+        let along = rising + (a.max(b) + turning) * around * self.inv_length;
         // On the caps, the way out can lean along it.
         let shear = a.max(b) * self.inv_length;
         let cap = around * 0.5 * (shear + shear.hypot(2.0));
-        around.hypot(along).max(cap)
+        let leans = [0.0, 1.0].map(|t| 1.0 / (1.0 - self.cap_slope(t).powi(2)).sqrt());
+        around.hypot(along).max(cap * leans[0].max(leans[1]))
     }
 
     pub fn sphere(center: Vec3, radius: f32) -> Self {
@@ -948,8 +951,15 @@ mod tests {
             let wider = CrossSection::new(1.8 * aspect, 0.0, 0.0);
             let bow = Bow { slopes, twist };
             let end = Vec3::new(0.05, 0.25, 0.0);
-            let bone =
-                TaperedCapsule::bowed(Vec3::ZERO, end, radii, Vec3::Z, [section, wider], bow);
+            let bone = TaperedCapsule::bowed(
+                Vec3::ZERO,
+                end,
+                radii,
+                [0.05, -0.08],
+                Vec3::Z,
+                [section, wider],
+                bow,
+            );
             let (told, found) = (bone.slope_bound(), bone.sample_slope());
             assert!(told >= found && told < 1.4 * found, "{told} {found}");
             // Every point has its own coordinates.

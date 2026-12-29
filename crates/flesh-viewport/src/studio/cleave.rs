@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use flesh_creature::{Cleave, Cleft};
-use flesh_kernel::{Brush, Field, Pose, Quat, Scar, Vec3, mirrored};
+use flesh_kernel::{Field, Pose, Quat, Scar, Vec3, mirrored};
 
 use super::{Body, Dial, Studio, own_points};
 
@@ -277,7 +277,7 @@ fn shared_out(scar: &Scar, old: &Field, cleft: &Cleft, is_middle: bool) -> Vec<S
     };
     let mut sides: Vec<bool> = (0..places.len()).map(is_new).collect();
     // A pull goes where it took hold.
-    if let (Some((Brush::Move, _)), Some(first)) = (scar.brush(), sides.first().copied()) {
+    if let (true, Some(first)) = (scar.is_whole_only(), sides.first().copied()) {
         sides.fill(first);
     }
     if !sides.contains(&true) {
