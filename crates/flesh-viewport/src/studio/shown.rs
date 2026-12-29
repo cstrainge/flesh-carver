@@ -32,6 +32,7 @@ impl Studio {
     }
 
     fn put_on_both(&mut self, put: impl Fn(&mut Field)) {
+        self.seen.take();
         put(&mut self.flesh);
         if let Some(shown) = &mut self.shown {
             put(shown);

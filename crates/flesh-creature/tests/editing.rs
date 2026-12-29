@@ -1795,3 +1795,77 @@ creature Beast {
     beast.undo();
     assert_eq!(armature(&beast).segments("trunk").len(), 6);
 }
+
+#[test]
+fn a_bulge_slides_along_its_bone_and_nothing_on_it_moves() {
+    let source = "creature one {
+  anatomy {
+    bone arm {
+      points = [(0, 0, 0), (0.3, 0, 0), (0.6, 0, 0)]
+      radius = [0.05, 0.04, 0.03]
+      muscle = 1.3
+    }
+    bone low {
+      parent = arm.points[0.3]
+      points = [(0, 0.04, 0), (0, 0.2, 0)]
+      radius = 0.01
+    }
+    bone high {
+      parent = arm.points[0.7]
+      points = [(0, 0.04, 0), (0, 0.2, 0)]
+      radius = 0.01
+    }
+    plate guard {
+      parent  = arm.points[1.6]
+      outline = [(-0.01, 0, 0.05), (0.02, 0, 0.05), (0.02, 0.05, 0.05)]
+    }
+  }
+}
+";
+    let (mut one, _) = open("bulge", &[("one.flesh", source)]);
+    let origin = |document: &Document| {
+        let flesh = document.build().armature.unwrap().compile().unwrap();
+        flesh.plate("guard").unwrap().origin
+    };
+    let belly = |document: &Document, name: &str| {
+        let armature = document.build().armature.unwrap();
+        let belly = armature.parent_of(armature.find(name).unwrap()).unwrap();
+        assert!(armature.is_belly(belly));
+        armature.joint_at_rest(belly).position.x
+    };
+    let before = one.build();
+    let guard = origin(&one);
+    assert!((belly(&one, "arm.1") - 0.15).abs() < 1e-5);
+    for share in [0.3_f32, 0.5, 0.7, 0.2, 0.0, 1.0] {
+        for (i, joint) in ["arm.1", "arm.2"].into_iter().enumerate() {
+            assert!(one.set_bulge_at(joint, share));
+            one.release();
+            let place = 0.3 * (i as f32 + share.clamp(0.2, 0.8));
+            assert!((belly(&one, joint) - place).abs() < 1e-3, "{joint} {share}");
+        }
+        for (now, then) in one.build().points.iter().zip(&before.points) {
+            assert_near(now.position, then.position);
+        }
+        // It rides on the skin, which is higher on the bulge.
+        let rides = origin(&one);
+        assert!(rides.distance(guard) < 0.01, "{rides} {guard}");
+        // What is written down for a place is the same place again.
+        let armature = one.build().armature.unwrap();
+        let plate = armature.plates()[0].clone();
+        let text = one.text().to_owned();
+        assert!(one.set_plate(&plate));
+        one.release();
+        assert_near(origin(&one), rides);
+        assert!(one.text().contains("arm.points[1."), "{text}");
+    }
+    let bulges = |document: &Document| -> Vec<_> {
+        let points = document.build().points;
+        let arm = points.iter().filter(|p| p.joint.starts_with("arm."));
+        arm.filter_map(|p| p.bulge_at).collect()
+    };
+    assert!(one.set_bulge_at("arm.1", 0.3));
+    one.release();
+    assert_eq!(bulges(&one), [0.3, 0.8]);
+    assert!(!one.set_bulge_at("low.1", 0.3));
+    one.release();
+}

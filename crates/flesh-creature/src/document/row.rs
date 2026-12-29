@@ -177,6 +177,7 @@ impl Document {
             "flatten",
             "elasticity",
             "muscle",
+            "bulge_at",
             "tone",
             "crease",
             "wring",

@@ -110,4 +110,23 @@ mod tests {
         let below = studio.flesh().distance(floor.middle() - Vec3::Y * 0.5);
         assert!(below.value > 0.0);
     }
+
+    #[test]
+    fn it_squishes_and_wobbles_with_the_rest_hidden() {
+        let mut studio = Studio::new(clawed_arm());
+        let mut floor = studio.standing_on();
+        floor.height += 0.02;
+        studio.set_floor(floor);
+        studio.release_floor();
+        let joints: Vec<_> = studio.handles().iter().map(|handle| handle.joint).collect();
+        assert!(studio.isolate(&joints[1..2]));
+        assert!(studio.seen().press().is_none());
+        assert!(studio.press_flat() && studio.seen().press().is_some());
+        assert!(studio.lay_flat() && studio.seen().press().is_none());
+
+        assert!(studio.set_jiggle(1.0));
+        studio.slap();
+        assert!((0..3).any(|_| studio.wobble(1.0 / 60.0)));
+        assert!(studio.seen().drift().is_some());
+    }
 }

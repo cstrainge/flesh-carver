@@ -359,27 +359,42 @@ fn renumber_limb(
         }
         edits.push(Edit::replace(list, format!("[{}]", items.join(", ")))?);
     }
-    // This has one number for each bone.
-    if let Some(line) = last_line(block, "muscle")
-        && let Expr::List(items) = line.value()?.expr()?
-    {
-        let mut sizes: Vec<_> = items.iter().map(|item| item.text()).collect();
+    // These have one number for each bone. The bigger of two muscles stays.
+    let list = |property: &str| {
+        let line = last_line(block, property)?;
+        let Expr::List(items) = line.value()?.expr()? else {
+            return None;
+        };
+        let items: Vec<_> = items.iter().map(|item| item.text()).collect();
+        Some((line.value()?, items))
+    };
+    let sizes = list("muscle").map_or(Vec::new(), |(_, sizes)| sizes);
+    let size = |i: usize| {
+        let size = sizes.get(i).map(|size| size.parse::<f64>().unwrap_or(1.0));
+        size.unwrap_or(0.0)
+    };
+    for property in ["muscle", "bulge_at"] {
+        let Some((value, mut items)) = list(property) else {
+            continue;
+        };
         match renumbered.change {
-            Change::Out(gone) if gone < sizes.len() => {
-                let size = |i: usize| sizes[i].parse::<f64>().unwrap_or(1.0);
-                sizes.remove(if size(gone - 1) > size(gone) {
+            Change::Out(gone) if gone < sizes.len().max(items.len()) => {
+                let out = if size(gone - 1) > size(gone) {
                     gone
                 } else {
                     gone - 1
-                });
+                };
+                if out < items.len() {
+                    items.remove(out);
+                }
+                if items.is_empty() {
+                    items.push("0.5".into());
+                }
             }
-            Change::In(new) if new <= sizes.len() => sizes.insert(new, sizes[new - 1].clone()),
+            Change::In(new) if new <= items.len() => items.insert(new, items[new - 1].clone()),
             _ => {}
         }
-        edits.push(Edit::replace(
-            line.value()?,
-            format!("[{}]", sizes.join(", ")),
-        )?);
+        edits.push(Edit::replace(value, format!("[{}]", items.join(", ")))?);
     }
 
     let long = |a: usize, b: usize| f64::from(own[a].position.distance(own[b].position));

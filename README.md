@@ -54,7 +54,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   They get one gizmo together: an arrow moves all of them one way, up, sideways or to the
   front. The ring turns, the dot swings and the square sizes each limb and plate on its own
   place, so fingers stay on the hand. Picked joints turn around their middle.
-  A click on bare flesh with `Shift` picks a whole limb.
+  A click on bare flesh with `Shift` picks a whole limb. *Hide the rest*, or `O`, shows only
+  what is picked, close up, so that nothing is in the way. *Show everything* or `O` brings it
+  all back.
   With two plates picked, *Join* makes them one.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
   overlapping armor, ribs, spines, teeth. Go back to make the row shorter. Its dials then
@@ -180,6 +182,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   during a drag to put them on whatever is under the pointer. With the key held, small dots
   show where a drag makes another bulge, and small diamonds where one makes another bend. A
   bulge that is dragged into the next melts into it. *Swell* makes the whole flesh of a limb thicker or thinner instead.
+  The dot on such a limb slides its fat part along the bone, and a drag on its flesh sets how
+  fat it is.
   *Fan*, *Sheet* and *Row* make several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
@@ -201,6 +205,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Skin* pulls the skin tight until bones and muscles stop it, for something gaunt.
   *Guts* puts soft insides in, for a belly, a throat or a hump: click the creature, drag
   them where they belong and set how full they are. Empty ones let tight skin cave in.
+  *Paint on* puts fat only where you brush it: *Firm* padding, *Soft* rolls, *Hanging* flesh,
+  *Lumpy* or *Full of air*. Hold Alt to wipe. Set how thick and loose each one is, how far it
+  hangs and how lumpy it gets, and use as many kinds on one creature as you like.
 - **Skin** dresses the creature. Pick *Pebbles*, *Tiles*, *Shingles*, *Studs*, *Cobbles* or
   *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
   a limb first to dress only that one. The back, the sides and the belly can each look
@@ -418,6 +425,7 @@ Everything has a button. These are quicker:
 | `I` | Set a key at this frame |
 | `.` | Next key |
 | `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |
+| `O` | Show only the picked limbs, or everything again |
 | Click beside the creature | Let go of everything that is selected |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
 | Ctrl+S or Cmd+S | Save, or with Shift, save under another name |

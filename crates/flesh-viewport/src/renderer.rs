@@ -880,7 +880,7 @@ impl Renderer {
         let device = &gpu.device;
         let is_hairy = matches!(body, Body::Hairy);
         let mut hair = HairLayer::new(gpu, format);
-        hair.set(gpu, studio.locks_of_hair());
+        hair.set(gpu, &studio.seen_hair());
 
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
@@ -895,9 +895,9 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut clay = ClayBuffer::new(device);
-        clay.update(device, &gpu.queue, studio.flesh(), paint(studio));
-        let shape = Shape::new(studio.flesh());
-        map.ignores_press = studio.flesh().press().is_some();
+        clay.update(device, &gpu.queue, studio.seen(), paint(studio));
+        let shape = Shape::new(studio.seen());
+        map.ignores_press = studio.seen().press().is_some();
         let mut renderer = Self {
             bind_group: bind(
                 gpu,
@@ -911,7 +911,7 @@ impl Renderer {
             strips: Strips::new(),
             outlines: Strips::new(),
             distance: Cell::new(0.0),
-            parts: studio.flesh().parts().len(),
+            parts: studio.seen().parts().len(),
             hair,
             clay,
             map,
@@ -990,13 +990,13 @@ impl Renderer {
     }
 
     fn follow_hair(&mut self, gpu: &Gpu, studio: &Studio) {
-        let locks = studio.locks_of_hair();
-        match studio.flesh().drift() {
+        let locks = studio.seen_hair();
+        match studio.seen().drift() {
             Some(drift) => {
                 let carried = locks.iter().map(|lock| lock.carried(drift));
                 self.hair.set(gpu, &carried.collect::<Vec<_>>());
             }
-            None => self.hair.set(gpu, locks),
+            None => self.hair.set(gpu, &locks),
         }
         if let Some(coming) = self.coming.take_if(|coming| coming.is_finished()) {
             self.hairy = coming.join().ok();
@@ -1010,7 +1010,7 @@ impl Renderer {
     /// Gets ready for flesh that is pressed by the floor, if there is some. Returns whether it
     /// was left out so far or is from now on. Then all has to be drawn anew.
     fn follow_press(&mut self, gpu: &Gpu, studio: &Studio) -> bool {
-        let wants = studio.flesh().press().is_some();
+        let wants = studio.seen().press().is_some();
         let is_hairy = self.is_hairy;
         self.fetch_pressed();
         if wants && self.pressed[usize::from(is_hairy)].is_none() && self.pressing.is_none() {
@@ -1080,8 +1080,8 @@ impl Renderer {
     pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
         self.follow_hair(gpu, studio);
         self.clay
-            .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
-        let change = self.shape.update(studio.flesh());
+            .update(&gpu.device, &gpu.queue, studio.seen(), paint(studio));
+        let change = self.shape.update(studio.seen());
         self.show(gpu, studio, &change);
     }
 
@@ -1090,15 +1090,15 @@ impl Renderer {
         self.follow_hair(gpu, studio);
         self.clay = ClayBuffer::new(&gpu.device);
         self.clay
-            .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
-        self.shape = Shape::new(studio.flesh());
+            .update(&gpu.device, &gpu.queue, studio.seen(), paint(studio));
+        self.shape = Shape::new(studio.seen());
         self.show(gpu, studio, &Change::all());
     }
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
         let all = self.follow_press(gpu, studio).then(Change::all);
         let change = all.as_ref().unwrap_or(change);
-        let parts = studio.flesh().parts().len();
+        let parts = studio.seen().parts().len();
         if change.is_all || parts > self.parts + self.parts / 4 {
             self.strips.doubt();
         }
@@ -1114,7 +1114,7 @@ impl Renderer {
     }
 
     fn measure(&mut self, studio: &Studio) {
-        let (flesh, scars) = (studio.flesh(), studio.scars());
+        let (flesh, scars) = (studio.seen(), studio.scars());
         self.overlay = Overlay::new(studio);
         let steep = drift::steep(flesh);
         self.flesh_slope = flesh.flesh_slope() * steep;
@@ -1544,7 +1544,7 @@ fn bind(
     let plates = PlateBuffers::of(device, &shape.plates, &shape.corners);
     let webs = storage(device, "webs", bytemuck::cast_slice(&shape.webs));
     let heads = storage(device, "heads", bytemuck::cast_slice(&shape.heads));
-    let hide = hide_buffer(device, studio.flesh());
+    let hide = hide_buffer(device, studio.seen());
     let shape = [
         (0, &segments),
         (2, &scars.chunks),
@@ -1556,15 +1556,15 @@ fn bind(
         (9, &heads),
         (16, &hide),
     ];
-    let moved = match MovedSkin::is_needed(studio.flesh()) {
-        true => MovedSkin::new(device, &gpu.queue, studio.flesh()),
+    let moved = match MovedSkin::is_needed(studio.seen()) {
+        true => MovedSkin::new(device, &gpu.queue, studio.seen()),
         false => map.still().clone(),
     };
     let scar_height = studio.scars().max_relief();
     map.update(
         device,
         &gpu.queue,
-        studio.flesh(),
+        studio.seen(),
         scar_height,
         (&shape, &moved),
         change,
