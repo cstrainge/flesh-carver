@@ -140,6 +140,8 @@ pub struct JointId(pub(crate) usize);
 
 /// The bulk of a muscled limb is a muscle on each side of a thinner core. All of
 /// these are relative to the limb's radius.
+/// How far a knee bends, in radians. A plate that sinks into it has sunk all the way then.
+const DEEP_BEND: f32 = 2.4;
 const CORE: f32 = 0.55;
 /// How thick the muscle and the one behind it are, and how far from the bone.
 const FRONT: [f32; 2] = [0.75, 0.42];
@@ -2667,6 +2669,7 @@ impl Armature {
         });
         let heads = heads.collect();
         field.set_heads(heads);
+        let starts = self.limb_starts();
         // Where things lie on the resting skin is the same in every pose.
         let is_plain = self.eyes.is_empty() && self.plates.is_empty();
         let keys = match is_plain {
@@ -2681,7 +2684,15 @@ impl Armature {
             let key = keys.near(&field, rest.at, reach);
             let key = Digest::new().put(key).printed(eye).key();
             let bed = EYE_BEDS.get(key, || {
-                let alone = self.alone(&field, &keys, &owners, &eye.home, rest.at, 2.0 * eye.size);
+                let alone = self.alone(
+                    &field,
+                    &keys,
+                    &owners,
+                    &starts,
+                    &eye.home,
+                    rest.at,
+                    2.0 * eye.size,
+                );
                 eye.bed(alone.as_deref().unwrap_or(&field), rest)
             });
             Some(eye.placed(bed, rest, posed, pose))
@@ -2713,7 +2724,8 @@ impl Armature {
         });
         let tugs = tugs.collect();
         field.set_tugs(tugs);
-        let seat = |plate| self.seat_plate(plate, &field, &keys, &owners, (&frames, &wrings));
+        let seat =
+            |plate| self.seat_plate(plate, &field, &keys, (&owners, &starts), (&frames, &wrings));
         let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
         field.set_creases(self.creases(&fleshed));
         field.set_tight(self.tight);
@@ -2783,7 +2795,7 @@ impl Armature {
         plate: &Plate,
         field: &Field,
         keys: &RestKeys,
-        owners: &[usize],
+        (owners, starts): (&[usize], &[usize]),
         (frames, wrings): (&[(Vec3, Quat)], &[[f32; 2]]),
     ) -> Option<(PlateSeat, Place)> {
         let JointId(bone) = self.find(&plate.home)?;
@@ -2797,19 +2809,25 @@ impl Armature {
         plate.digest(digest.put(keys.near(field, rest.at, size)));
         let bedded = digest.key();
         let (alone, bed) = PLATE_BEDS.get(bedded, || {
-            let alone = self.alone(field, keys, owners, &plate.home, rest.at, size);
+            let alone = self.alone(field, keys, owners, starts, &plate.home, rest.at, size);
             let bed = plate.bed(alone.as_deref().unwrap_or(field), rest);
             (alone, bed)
         });
         let reach = plate.rim().iter().map(|p| rest.outside(*p));
         let reach: Vec<Vec3> = reach.collect();
-        ends[1] = self.over_joints(
-            bone,
-            ends[1],
-            rest.outside(bed.middle),
-            &reach,
-            (frames, wrings),
-        );
+        let middle = rest.outside(bed.middle);
+        let mut sunk = 0.0;
+        match plate.ride.zip(self.nearest_fold(bone, middle)) {
+            Some((share, fold)) => {
+                let bent;
+                (ends[1], bent) =
+                    self.ridden(plate, ends[1], fold, share, middle, (frames, wrings));
+                sunk = plate.sink * bent;
+            }
+            None => {
+                ends[1] = self.over_joints(bone, ends[1], middle, &reach, (frames, wrings));
+            }
+        }
         let away = plate.outline.iter().map(|p| p.distance(bed.middle));
         let place = Place {
             reach: away.fold(0.0, f32::max),
@@ -2828,6 +2846,7 @@ impl Armature {
         let cover = Cover {
             fat: self.fat_between(from, bone),
             limb: 0.5 * (limb[0] + limb[1]),
+            sunk,
         };
         let seat = PlateSeat {
             bedded,
@@ -2858,6 +2877,25 @@ impl Armature {
         }
     }
 
+    /// The limb that a bone is a piece of. The points of a limb are called after it. Others
+    /// are not known to be limbs.
+    fn limb_name(&self, bone: usize) -> Option<&str> {
+        let (limb, _) = self.name(JointId(bone)).split_once('.')?;
+        Some(limb)
+    }
+
+    /// The first bone of the limb that each bone is a piece of.
+    fn limb_starts(&self) -> Vec<usize> {
+        // A parent always comes before the joints grown from it.
+        let mut starts: Vec<usize> = Vec::with_capacity(self.limbs.len() + 1);
+        for bone in 0..=self.limbs.len() {
+            let same = |parent: &usize| self.limb_name(*parent) == self.limb_name(bone);
+            let start = self.parent(bone).filter(same).map(|parent| starts[parent]);
+            starts.push(start.unwrap_or(bone));
+        }
+        starts
+    }
+
     /// The resting flesh around a place on a bone, without limbs that have nothing to do
     /// with it and only lie across it at rest. What sits on the skin there would climb on
     /// top of them. `None` if there are none within `reach` of the skin.
@@ -2866,28 +2904,20 @@ impl Armature {
         field: &Field,
         keys: &RestKeys,
         owners: &[usize],
+        starts: &[usize],
         home: &str,
         at: Vec3,
         reach: f32,
     ) -> Option<Arc<Field>> {
-        // The points of a limb are called after it. Others are not known to be limbs.
-        let limb = |bone: usize| {
-            let (limb, _) = self.name(JointId(bone)).split_once('.')?;
-            Some(limb)
-        };
-        let start = |bone: usize| {
-            let line = std::iter::successors(Some(bone), |at| self.parent(*at));
-            line.take_while(|at| limb(*at) == limb(bone)).last()
-        };
-        let before = |bone: usize| start(self.parent(start(bone)?)?);
+        let before = |bone: usize| self.parent(starts[bone]).map(|bone| starts[bone]);
         let JointId(bone) = self.find(home)?;
-        limb(bone)?;
-        let (own, parent) = (start(bone), before(bone));
+        self.limb_name(bone)?;
+        let (own, parent) = (starts[bone], before(bone));
         let belongs = |owner: usize| {
-            let from = before(owner);
-            start(owner) == own
-                || start(owner) == parent
-                || from == own
+            let (start, from) = (starts[owner], before(owner));
+            start == own
+                || Some(start) == parent
+                || from == Some(own)
                 || parent.is_some() && from == parent
         };
         let parts = || owners.iter().zip(field.parts());
@@ -2927,6 +2957,77 @@ impl Armature {
             alone.set_heads(heads);
             Some(Arc::new(alone))
         })
+    }
+
+    /// Where a plate sits that rides over a joint, and how far that is bent. `middle` is that
+    /// of the plate at rest.
+    fn ridden(
+        &self,
+        plate: &Plate,
+        seat: Seat,
+        [joint, before, after]: [usize; 3],
+        share: f32,
+        middle: Vec3,
+        (frames, wrings): (&[(Vec3, Quat)], &[[f32; 2]]),
+    ) -> (Seat, f32) {
+        let Some(JointId(bone)) = self.find(&plate.home) else {
+            return (seat, 0.0);
+        };
+        // Each side as the flesh there is turned, which may be wrung.
+        let wrung = |bone: usize, t: f32| self.wrung_at(bone, wrings[bone], t);
+        let own = frames[self.parent(bone).unwrap_or(0)].1 * wrung(bone, plate.along);
+        let from = frames[before].1 * wrung(joint, 1.0);
+        let to = match self.parent(bone) == Some(joint) {
+            true => frames[after].1 * wrung(bone, 0.0),
+            false => frames[after].1,
+        };
+        let turn = from.slerp(to, share) * own.inverse();
+        let bent = from.angle_between(to) / DEEP_BEND;
+        // It slides to the middle of the bend, or its end would stick out there.
+        let [here, there, at] = [before, bone, joint].map(|i| self.joint(i).1.position);
+        let axis = (there - at).try_normalize();
+        let axis = axis.unwrap_or((at - here).normalize_or_zero());
+        let slid = (2.0 * bent).min(1.0) * (middle - at).dot(axis) * axis;
+        let mut seat = seat.turned(turn.normalize(), frames[joint].0);
+        seat.at -= turn * own * slid;
+        (seat, bent)
+    }
+
+    /// The joint at the end of a bone that is nearest to a place on it and has a bone on both
+    /// sides, with the joints whose turns those bones follow.
+    fn nearest_fold(&self, bone: usize, place: Vec3) -> Option<[usize; 3]> {
+        let start = self.parent(bone)?;
+        // A muscle's belly lies on a bone and divides it only in the list.
+        let first = match self.is_belly(JointId(start)) {
+            true => self.parent(start).unwrap_or(start),
+            false => start,
+        };
+        let last = self.limbs[bone - 1].muscle.map_or(bone, |belly| belly.next);
+        let is_sprout = self.sprout_at(bone).is_some() || self.sprout_at(start).is_some();
+        let before = self.parent(first).filter(|_| !is_sprout);
+        let sides = [
+            before.map(|before| [first, before, first]),
+            self.folds(JointId(last)).then_some([last, first, last]),
+        ];
+        let away = |[joint, ..]: &[usize; 3]| self.joint(*joint).1.position.distance(place);
+        let sides = sides.into_iter().flatten();
+        sides.min_by(|a, b| away(a).total_cmp(&away(b)))
+    }
+
+    /// Whether there is a joint under a plate that it can [ride](Plate::ride) on. `flesh` is
+    /// this body.
+    pub fn can_ride(&self, flesh: &Field, plate: &Plate) -> bool {
+        let ride = || {
+            let JointId(bone) = self.find(&plate.home)?;
+            let seat = self.seat_at_rest(flesh, &plate.home, plate.along)?;
+            let rim: Vec<_> = plate.rim().iter().map(|p| seat.outside(*p)).collect();
+            let middle = rim.iter().sum::<Vec3>() / rim.len() as f32;
+            let [joint, ..] = self.nearest_fold(bone, middle)?;
+            let (_, joint) = self.joint(joint);
+            let size = rim.iter().map(|p| p.distance(middle)).fold(0.0, f32::max);
+            Some(middle.distance(joint.position) < joint.radius.hypot(size) + 0.5 * size)
+        };
+        ride().unwrap_or(false)
     }
 
     /// Turns the posed seat of a plate that reaches over a joint, so that it does not stick
@@ -2980,10 +3081,7 @@ impl Armature {
             let share = 0.5 * (1.0 - far / reach);
             let turn = Quat::IDENTITY.slerp((turn * (own * wrung).inverse()).normalize(), share);
             let at = frames[joint].0;
-            seat = Seat {
-                at: at + turn * (seat.at - at),
-                turn: (turn * seat.turn).normalize(),
-            };
+            seat = seat.turned(turn, at);
         }
         seat
     }
