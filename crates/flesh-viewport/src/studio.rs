@@ -1954,7 +1954,7 @@ impl Studio {
         };
         let change = Change::Scars(self.strokes.clone());
         self.did(change);
-        // Its place stays, because undo goes by the number of strokes.
+        // Its place stays, because others are known by their number.
         let wiped = self.wiped(stroke, scar);
         self.strokes[stroke].drain(wiped.clone());
         self.strands[stroke].drain(wiped);
