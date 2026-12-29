@@ -25,6 +25,8 @@ use crate::{about, screen::Screen, side, ui};
 
 /// How often the graphics card may give up within a minute.
 const MOST_LOSSES: usize = 2;
+/// How often to look whether the graphics card is done with the last image.
+const BUSY_CHECK: Duration = Duration::from_millis(1);
 
 struct Shell {
     app: App,
@@ -205,6 +207,10 @@ impl Shell {
             return;
         }
         let now = Instant::now();
+        if self.screen.as_ref().is_some_and(Screen::is_busy) {
+            events.set_control_flow(ControlFlow::WaitUntil(now + BUSY_CHECK));
+            return;
+        }
         self.update();
         self.app.go_on_to(now);
         #[cfg(target_os = "macos")]
