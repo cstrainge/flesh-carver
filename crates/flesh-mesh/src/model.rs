@@ -39,6 +39,8 @@ const NEAR: f32 = 3.0;
 /// How many joints spread the twist along it, evenly up to its end.
 pub(crate) const TWISTS: usize = 2;
 /// Skin that shrinks to less than this when a mouth shuts is spread out again, with so many
+/// A normal that is further off its quads than this, as a cosine, gives way to theirs.
+const ASKEW: f32 = 0.2;
 /// rings of quads around it, in so many rounds.
 const SQUASHED: f32 = 0.6;
 const CHEEK: usize = 4;
@@ -585,9 +587,16 @@ fn versions(
     let meshes = mesh(surface, density)?.into_iter().rev();
     let shape = |mesh: Mesh| {
         let points = mesh.points.par_iter();
-        let normals = points
-            .clone()
-            .map(|p| light.gradient(*p).normalize_or(Vec3::Y));
+        // Where skin was stretched over a gap, the surface under it faces another way.
+        let flat = mesh.normals();
+        let normals = points.clone().zip(&flat).map(|(p, flat)| {
+            let normal = light.gradient(*p).normalize_or(Vec3::Y);
+            if normal.dot(*flat) < ASKEW {
+                *flat
+            } else {
+                normal
+            }
+        });
         let weights = weigh(&mesh);
         Shape {
             normals: normals.collect(),

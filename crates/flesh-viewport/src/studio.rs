@@ -84,6 +84,7 @@ mod trim;
 mod veins;
 mod webbing;
 mod webs;
+mod weight;
 mod whole_limb;
 
 pub use drags::Pull;
@@ -116,6 +117,7 @@ use surveys::Surveys;
 pub use trim::Trimmed;
 use veins::VeinHand;
 pub use webbing::Webbed;
+pub use weight::Ghost;
 pub(crate) use whole_limb::WHOLE;
 use whole_limb::{LimbRoot, Measure};
 
@@ -371,6 +373,7 @@ pub struct Studio {
     sway: Sway,
     loose: jiggle::LooseSkin,
     takes: takes::Takes,
+    weight: weight::Weight,
     standing: standing::Standing,
     /// Every fan that was made since the creature was opened, in each shape that it had.
     fans: Vec<Made>,
@@ -533,6 +536,7 @@ impl Studio {
             sway: Sway::default(),
             loose: jiggle::LooseSkin::default(),
             takes: Default::default(),
+            weight: Default::default(),
             standing: Default::default(),
             fans: Vec::new(),
             fan_found: Cell::default(),
@@ -876,7 +880,7 @@ impl Studio {
     /// The ends of the bone in the flesh under a ray.
     pub fn bone_ends_under(&self, origin: Vec3, ray: Vec3) -> Option<[Vec3; 2]> {
         let hit = self.seen().raycast(origin, ray)?;
-        let weights = self.flesh().weights(hit, 0.0);
+        let weights = self.seen().weights(hit, 0.0);
         let bones = weights.iter().filter(|(part, _)| !part.is_muscle);
         let (part, _) = bones.max_by(|a, b| a.1.total_cmp(&b.1))?;
         Some([part.posed.start(), part.posed.end()])
@@ -905,11 +909,11 @@ impl Studio {
     /// Where a ray meets the flesh, and the joint at the end of the bone there.
     fn held_bone(&self, origin: Vec3, ray: Vec3) -> Option<(Vec3, JointId)> {
         let hit = self.seen().raycast(origin, ray)?;
-        let solid = self.flesh().plate_at(hit).filter(|plate| plate.is_limb);
+        let solid = self.seen().plate_at(hit).filter(|plate| plate.is_limb);
         let name = match solid {
             Some(solid) => solid.name.clone(),
             None => {
-                let weights = self.flesh().weights(hit, 0.0);
+                let weights = self.seen().weights(hit, 0.0);
                 let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
                 part.name.clone()
             }
@@ -1104,7 +1108,7 @@ impl Studio {
         };
         // The skin of a head is not that of the bones under it.
         let head = self.skull_under(hit);
-        let weights = self.flesh().weights(hit, 0.0);
+        let weights = self.seen().weights(hit, 0.0);
         let nearest = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1));
         let Some(part) = head
             .map(|(part, _)| part)
@@ -1985,6 +1989,7 @@ impl Studio {
     pub fn stop_playing(&mut self) {
         self.stage = None;
         self.takes.step_down();
+        self.weight.step_down();
         if self.takes.hide() {
             self.sway.stop();
         }

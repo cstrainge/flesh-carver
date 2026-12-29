@@ -137,7 +137,7 @@ impl Shell {
             .bg(tint(PANEL))
             .border_t_1()
             .border_color(tint(EDGE))
-            .child(self.time_buttons(&desk, timeline, width < 520.0, cx))
+            .child(self.time_buttons(&desk, timeline, width, cx))
             .child(self.line(&desk, timeline, cx));
         Some(all.into_any_element())
     }
@@ -146,9 +146,11 @@ impl Shell {
         &self,
         desk: &Desk<'_>,
         timeline: &Timeline,
-        is_narrow: bool,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        // Where there is no room for the weight, the search still has it.
+        let (is_narrow, has_weight) = (width < 640.0, width >= 480.0);
         let press = |button: gpui::Stateful<gpui::Div>,
                      tip: &str,
                      action: Action,
@@ -184,6 +186,14 @@ impl Shell {
                 cx,
             )
         };
+        let weight = button("show the weight", timeline.shows_weight).child("Weight");
+        let more = "Shows where its weight is, and a ghost where that wants the body to go";
+        let weight = press(weight, more, Action::ShowWeight(!timeline.shows_weight), cx);
+        let take = (timeline.shows_weight && timeline.wants_elsewhere).then(|| {
+            let more = "Puts the keys where the ghost is. Undo brings them back";
+            let take = button("take the weight", false).child("Take it");
+            press(take, more, Action::TakeWeight, cx)
+        });
         let done = button("close the timeline", false).child("Done");
         let done = press(done, "Closes the timeline (N)", Action::Animate(false), cx);
 
@@ -242,6 +252,8 @@ impl Shell {
             .child(play)
             .child(loops)
             .child(key)
+            .children(has_weight.then_some(weight))
+            .children(take.filter(|_| has_weight))
             .child(length)
             .child(div().flex_1())
             .child(name)
