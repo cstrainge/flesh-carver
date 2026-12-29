@@ -942,7 +942,7 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     buttons.extend(copy(desk));
     if desk.can_keep {
         let more = "Save this limb and all that is on it, to drag it out of any creature. \
-                    Sculpted clay and scars do not come along yet.";
+                    Sculpting and scars come along.";
         buttons.push(Press::new("Keep as piece", more, Action::KeepPiece));
     }
     if desk.starts_limb {
