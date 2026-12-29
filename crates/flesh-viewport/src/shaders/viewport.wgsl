@@ -145,7 +145,8 @@ fn skin_at(p: vec3f, h: f32, skin: f32) -> Skin {
 // Only creatures with webs have skin that thin. The samples of the solid tell nearly for free
 // that the rest of their flesh is thick.
 fn may_shine_through(p: vec3f, n: vec3f) -> bool {
-    if sizes.webs == 0u || dot(n, view.lamp) > -0.02 {
+    // Without webs there is one that is infinitely far away.
+    if webs[0].radius < 0.0 || dot(n, view.lamp) > -0.02 {
         return false;
     }
     let blur = 1.5 * map_number(MAP_EDGE) / f32(CELL_SAMPLES);
