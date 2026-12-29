@@ -517,7 +517,11 @@ impl<W: Write + Seek> Scene<W> {
         // The group goes into the bind pose as well, or that lacks what the meshes hang from.
         let mut meshes = vec![id];
         for (i, shape) in piece.versions.iter().enumerate() {
-            let name = format!("{group}_LOD{i}");
+            // Unreal wants the number first, and warns about anything else.
+            let name = match self.is_unreal {
+                true => format!("LOD{i}_{group}"),
+                false => format!("{group}_LOD{i}"),
+            };
             // Tools that know nothing of versions would show all of them in one place.
             let mesh = self.model(
                 &name,
