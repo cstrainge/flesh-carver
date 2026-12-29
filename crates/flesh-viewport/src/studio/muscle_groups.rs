@@ -12,7 +12,7 @@ use flesh_kernel::{Armature, Bulge, Field, Pattern, Root, Side, Strap, Vec3, twi
 use super::{
     Body, Change, Strung, Studio,
     carry::Carry,
-    select::{ARROW, Gizmo, Grip, SHAKE, dot, length, minus, plus, pull_around},
+    select::{ARROW, Gizmo, Grip, SHAKE, dot, length, minus, plus, pull_around, side_seen},
     straps::{COUNT, bulging_at, size, thickest_at},
 };
 use crate::{Dial, OrbitCamera};
@@ -20,6 +20,8 @@ use crate::{Dial, OrbitCamera};
 /// The smallest and biggest that the ring gets, in window heights, and how far it stays
 /// off the muscles.
 const RING: [f32; 2] = [0.115, 0.4];
+/// How far the tip of an arrow stays off the end of a muscle.
+const CLEAR: f32 = 0.035;
 const ROOM: f32 = 1.1;
 /// How much bigger, smaller, thicker or thinner one drag makes them.
 const SIZES: [f32; 2] = [0.1, 10.0];
@@ -202,6 +204,7 @@ enum How {
     },
     Turn {
         pull: [f32; 2],
+        side: f32,
     },
     Size,
 }
@@ -430,10 +433,20 @@ impl Studio {
             .map(|p| length(minus(camera.locate(*p), middle)));
         let ring = (ROOM * far.fold(0.0, f32::max)).clamp(RING[0], RING[1]);
         let corner = plus(along, across).map(|side| -side * ring * FRAC_1_SQRT_2);
-        let arrow = |way: [f32; 2]| vec![middle, plus(middle, way.map(|side| side * ARROW))];
+        // The tip must not lie on the dot at the end of the muscle, or a drag of that dot would
+        // move all of it. Close to it the arrow steps aside, little by little, so that it never
+        // jumps.
+        let near = dot(minus(to, middle), along) - ARROW;
+        let aside = (CLEAR * CLEAR - near * near).max(0.0).sqrt();
+        let beside = plus(middle, across.map(|side| -side * aside));
+        let arrow =
+            |from: [f32; 2], way: [f32; 2]| vec![from, plus(from, way.map(|side| side * ARROW))];
         Some(Gizmo {
             middle,
-            arrows: vec![(Grip::Along, arrow(along)), (Grip::Around, arrow(across))],
+            arrows: vec![
+                (Grip::Along, arrow(beside, along)),
+                (Grip::Around, arrow(middle, across)),
+            ],
             ring: Some(ring),
             knob: plus(middle, corner),
             aim: None,
@@ -570,6 +583,7 @@ impl Studio {
             }
             Some(Grip::Turn) => How::Turn {
                 pull: pull_around(camera.locate(middle), at),
+                side: side_seen(&skin, &pattern, camera),
             },
             Some(Grip::Size) => How::Size,
             Some(Grip::End(_)) => How::SlideEnd {
@@ -1278,7 +1292,7 @@ impl Moved {
                 bring_end(&mut self.pattern, skin, to, [*far; 2]);
                 pattern = self.pattern.clone();
             }
-            How::Turn { pull } => pattern.turn(dot(by, *pull)),
+            How::Turn { pull, side } => pattern.turn(*side * dot(by, *pull)),
             How::Size => {
                 let [now, first] = [at, from].map(|at| length(minus(at, middle)));
                 factor = (now / first.max(1e-3)).clamp(SIZES[0], SIZES[1]);
@@ -1493,6 +1507,39 @@ mod tests {
         studio.set_muscle_kind(kind);
         assert!(studio.lay_press(&camera, a));
         drag(studio, &camera, a, b)
+    }
+
+    #[test]
+    fn the_end_of_a_muscle_is_never_under_the_arrow() {
+        let mut studio = crate::shelf::Creature::demo().studio;
+        let names: Vec<_> = studio
+            .armature
+            .straps()
+            .iter()
+            .map(|it| it.name.clone())
+            .collect();
+        assert!(!names.is_empty());
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        let far = camera.distance;
+        for name in names {
+            studio.pick_muscle(&name);
+            let strap = studio.strap_named(&name).unwrap().clone();
+            let ends = studio.strap_ends(&strap).unwrap();
+            camera.target = ends[0].midpoint(ends[1]);
+            for i in 0..40 {
+                camera.distance = far * (0.2 + 0.06 * i as f32);
+                let gizmo = studio.muscle_gizmo(&camera).unwrap();
+                let tip = gizmo.arrows[0].1[1];
+                for end in ends.map(|end| camera.locate(end)) {
+                    assert!(length(minus(tip, end)) > 2.0 * REACH, "{name} from {i}");
+                }
+                let hold = studio.muscle_hold(&camera, camera.locate(ends[1]), REACH, false);
+                assert!(
+                    !matches!(hold, Some(MuscleHold::Grip(_)) | None),
+                    "{name} from {i}"
+                );
+            }
+        }
     }
 
     #[test]

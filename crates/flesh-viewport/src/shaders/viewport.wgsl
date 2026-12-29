@@ -191,7 +191,8 @@ fn solid_distance(p: vec3f, cell: Cell) -> f32 {
 // The samples in the map say where the skin is to within a fraction of the space between them,
 // and cost next to nothing. So a ray follows those until it goes through the skin, and only
 // then a few looks at the flesh itself find the exact place. Where a ray passes so close that
-// the samples cannot tell, it looks at the flesh all along.
+// the samples cannot tell, a few looks around there find out how close, as long as they agree
+// that the flesh is smooth. If they do not, it looks at the flesh all along.
 fn march(origin: vec3f, ray: vec3f) -> f32 {
     let span = bounds_span(origin, ray);
     if span.y < span.x {
@@ -210,32 +211,75 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     var state = SKIMS;
     // Where it got close to the skin, and what the samples said last.
     var close = -1.0;
+    // Where it last was near something thin.
+    var thin = -1.0;
     var before = vec2f(t, 1e30);
     // How far to look at the flesh all along.
     var until = 0.0;
     var tries = 0;
+    // How far from the skin it still has to come than this, after it got past some.
+    var passed = 1e30;
+    // The middle of where it grazes, and how far the skin is there and to either side.
+    var middle = 0.0;
+    var heights = vec3f(0.0);
+    var aside = gap;
+    var rounds = 0;
+    // Looking all along, it goes further than is known to be free, and comes back if that is
+    // too far: how far it went, how much of that was free, and whether it may.
+    var went = 0.0;
+    var free = 0.0;
+    var is_bold = true;
     for (var i = 0; i < MAX_STEPS && t < span.y && steps_left > 0u; i++) {
         let p = origin + ray * t;
         let cell = cell_at(p);
-        if state != SEEKS && cell.room > leap {
+        let goes_on = state == SKIMS || state == WALKS;
+        if goes_on && cell.room > leap {
             t += cell.room;
+            went = 0.0;
             close = -1.0;
+            passed = 1e30;
             before = vec2f(t, 1e30);
             continue;
         }
         let steep = max(map_number(cell.at + CELL_STEEP), 1.0);
-        if state != SEEKS {
+        let is_thin_here = cell.at != 0u && (map[cell.at + CELL_NEAR] & CELL_THIN) != 0u;
+        if goes_on {
             let d = solid_distance(p, cell);
             if state == SKIMS {
+                if is_thin_here {
+                    thin = t;
+                }
+                let is_thin = thin >= 0.0 && thin >= before.x - gap && (close < 0.0 || thin >= close);
                 if d <= 0.0 && before.y < 1e30 && before.y > 0.0 {
                     state = SEEKS;
                     tries = 0;
                     until = t + gap;
+                    // It should go on into the flesh like it came. If not, this is thin.
+                    let fall = (before.y - d) / (t - before.x);
                     t = mix(before.x, t, before.y / (before.y - d));
+                    let behind = origin + ray * (t + gap);
+                    if is_thin || solid_distance(behind, cell_at(behind)) > -0.5 * fall * gap {
+                        state = WALKS;
+                        t = max(select(before.x, close, close >= 0.0) - gap, span.x);
+                        last = vec2f(t, -1.0);
+                        continue;
+                    }
                     if close < 0.0 {
                         close = before.x;
                     }
                     last = vec2f(t, 0.0);
+                    continue;
+                }
+                if close >= 0.0 && d > before.y + 0.02 * gap && view.scar_height == 0.0 && !is_thin {
+                    state = GRAZES;
+                    tries = 0;
+                    until = t + gap;
+                    // It was close for about as long before that place as it will be after.
+                    rounds = 0;
+                    middle = before.x;
+                    aside = clamp(0.5 * (middle - close), 0.5 * gap, 2.0 * gap);
+                    t = max(middle - aside, span.x);
+                    last = vec2f(t, -1.0);
                     continue;
                 }
                 // It got close and goes away again, or began in there.
@@ -246,22 +290,27 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                     last = vec2f(t, -1.0);
                     continue;
                 }
-                if d < band && close < 0.0 {
+                passed = select(max(passed, d), 1e30, d > band);
+                if d < min(band, passed - 0.02 * gap) && close < 0.0 {
                     close = t;
                 }
                 before = vec2f(t, d);
                 t += clamp(d / steep, 0.15 * gap, edge);
                 continue;
             }
-            if t > until && d > band {
+            // A step that was too long shows only at the flesh itself.
+            let around = d / steep - blur - view.scar_height;
+            let is_free = went <= free + max(around, 0.0);
+            if is_free && t > until && d > band {
+                went = 0.0;
                 state = SKIMS;
                 close = -1.0;
                 before = vec2f(t, d);
                 continue;
             }
-            let around = d / steep - blur - view.scar_height;
-            if around > 0.0 {
+            if is_free && around > 0.0 {
                 t += clamp(around, 0.1 * blur, edge);
+                went = 0.0;
                 continue;
             }
         }
@@ -271,16 +320,108 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
         // Until the flesh is close, scars cannot matter. This keeps their steeper
         // slope from slowing down the whole ray.
         let clear = (flesh.distance - view.scar_height) / slope;
-        if state == WALKS && clear > 0.002 {
-            t += min(clear, flesh.horizon);
+        if state == WALKS {
+            let room = min(clear, flesh.horizon);
+            if went > free + max(room, 0.0) {
+                t -= went - free;
+                went = 0.0;
+                is_bold = false;
+                continue;
+            }
+            went = 0.0;
+            if clear > 0.002 {
+                free = room;
+                went = select(1.0, BOLD, is_bold && !is_thin_here) * room;
+                is_bold = true;
+                last = vec2f(t, clear);
+                t += went;
+                continue;
+            }
+        }
+        if state != WALKS && (takes_care || abs(flesh.distance - solid_distance(p, cell)) > AGREE * gap) {
+            // Something here is thinner or sharper than the samples can tell, so there may be
+            // more of it before this.
+            state = WALKS;
+            t = max(close - gap, span.x);
+            last = vec2f(t, -1.0);
             continue;
         }
         let scar = skin_scarring(p);
         let away = min(flesh.skin - scar.raised + scar.carved, flesh.hard + scar.gouged);
         let step = away / (slope + view.scar_slope);
+        if state == GRAZES {
+            tries++;
+            let enough = 0.25 * view.pixel * t * (slope + view.scar_slope);
+            var is_smooth = true;
+            if tries == 1 {
+                heights.x = away;
+                last = vec2f(t, away);
+                is_smooth = away > 0.0;
+                t = middle;
+            } else if tries <= 3 && away <= 0.0 {
+                // In between it goes in.
+                is_smooth = last.y - away < FLAT * abs(t - last.x);
+                let there = mix(last.x, t, last.y / (last.y - away));
+                state = SEEKS;
+                tries = 1;
+                until = there;
+                t = there;
+            } else if tries == 2 {
+                heights.y = away;
+                last = vec2f(t, away);
+                t = middle + aside;
+            } else if tries == 3 {
+                heights.z = away;
+                // The closest place, if this is a parabola.
+                let bend = 0.5 * (heights.x + heights.z) - heights.y;
+                let lean = 0.5 * (heights.z - heights.x);
+                let along = -0.5 * lean / max(bend, 1e-12);
+                is_smooth = bend > 0.0 && bend < FLAT * aside && abs(along) < 2.0;
+                heights = vec3f(bend, heights.y + 0.5 * lean * along, 0.0);
+                t = max(middle + along * aside, span.x);
+            } else if away > enough + 4.0 * abs(away - heights.y) {
+                // Past it.
+                state = SKIMS;
+                t = max(t, middle + aside);
+                close = -1.0;
+                passed = 0.0;
+                before = vec2f(t, 1e30);
+            } else if abs(away) <= enough {
+                // Close enough to count as skin, from where it first gets that close.
+                return max(t - aside * sqrt((enough - away) / heights.x), span.x);
+            } else if away > 0.0 {
+                // Too close to tell, so once more from closer by.
+                rounds++;
+                is_smooth = rounds < 3;
+                tries = 0;
+                middle = t;
+                aside *= 0.3;
+                t = middle - aside;
+            } else {
+                last = vec2f(t, away);
+                state = SEEKS;
+                tries = 1;
+                t -= aside * sqrt(-away / heights.x);
+                until = t;
+            }
+            if !is_smooth {
+                state = WALKS;
+                t = max(close - gap, span.x);
+                last = vec2f(t, -1.0);
+            }
+            continue;
+        }
         if state == SEEKS {
             if abs(step) < 0.25 * view.pixel * t {
-                return t;
+                // It was outside before this or inside behind it, or this is the far side of
+                // something thinner than the samples can tell.
+                if tries == 0 || last.y * (t - last.x) > 0.0 {
+                    return t;
+                }
+                state = WALKS;
+                t = max(close - gap, span.x);
+                last = vec2f(t, -1.0);
+                continue;
             }
             var next = t + 1.2 * away;
             if tries > 0 && away != last.y {
@@ -306,18 +447,32 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
             return t;
         }
         last = vec2f(t, away);
-        t += min(step, flesh.horizon);
+        // Only without scars is it known what is free further on.
+        free = min(max(step, 0.05 * gap), flesh.horizon);
+        went = select(1.0, BOLD, is_bold && !is_thin_here && view.scar_height == 0.0) * free;
+        is_bold = true;
+        t += went;
     }
     return -1.0;
 }
+
+// Whether rays look at the flesh itself wherever they come close to it.
+var<private> takes_care: bool;
 
 // What the last ray that met the creature came upon.
 var<private> found: Flesh;
 
 // What a ray does: follow the samples, look for the exact place, or look at the flesh all along.
+// Where it passes close by, it first looks for how close it gets.
+// How far the samples may be off where a ray relies on them, in gaps between them.
+const AGREE = 0.15;
+const BOLD = 1.6;
+// A ray that only grazes smooth flesh comes and goes no steeper than this. Else it is thin.
+const FLAT = 0.3;
 const SKIMS = 0u;
 const SEEKS = 1u;
 const WALKS = 2u;
+const GRAZES = 3u;
 
 // Shadows and occlusion ignore scars, which are too shallow to cast any.
 fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
@@ -639,11 +794,25 @@ fn shade(uv: vec2f) -> vec4f {
     steps_left = MOST_STEPS;
     let ray = normalize(view.forward + view.right * uv.x + view.up * uv.y);
     var color = background(uv);
-    let t = march(view.eye, ray);
+    var t = -1.0;
+    var normal = vec3f(0.0);
+    // One loop, because drivers copy the whole of `march` to each place that calls it.
+    takes_care = false;
+    for (var i = 0; i < 2; i++) {
+        t = march(view.eye, ray);
+        if t < 0.0 {
+            break;
+        }
+        normal = surface_normal(view.eye + ray * t, max(view.pixel * t, 2e-4), found.skin);
+        if takes_care || dot(normal, ray) <= 0.0 {
+            break;
+        }
+        // This faces away, so the ray went through something thin before it.
+        takes_care = true;
+    }
     if t >= 0.0 {
         let p = view.eye + ray * t;
         let layers = found;
-        let normal = surface_normal(p, max(view.pixel * t, 2e-4), layers.skin);
         color = clay(p, normal, ray, layers);
         if view.show_plates != 0u && layers.skin < layers.hard {
             color = mix(color, BONE, buried_cover(ray, t));
@@ -743,17 +912,34 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
         return vec4f(1.0, 1.0, 1.0, covered(position.xy));
     }
     var color = vec3f(0.0);
-    // A few slow rays in one pixel would keep the card busy for too long, and no smaller piece of
-    // the image helps against that. Such a pixel makes do with fewer samples.
+    var unfinished = vec3f(0.0);
     var spent = 0u;
+    // How many samples the color is from.
     var count = 0u;
-    while count < samples * samples && spent < MOST_STEPS {
-        let i = count;
+    for (var i = 0u; i < samples * samples; i++) {
         let offset = (vec2f(f32(i % samples), f32(i / samples)) + 0.5) / f32(samples) - 0.5;
         let uv = (position.xy + offset) / view.size * 2.0 - 1.0;
-        color += shade(vec2f(uv.x, -uv.y)).xyz;
-        spent += MOST_STEPS - steps_left;
-        count++;
+        let seen = shade(vec2f(uv.x, -uv.y)).xyz;
+        if SHARES_STEPS && steps_left == 0u {
+            // It came out as background, wherever it was.
+            unfinished = seen;
+        } else {
+            color += seen;
+            count++;
+        }
+        if SHARES_STEPS {
+            // No smaller piece of the image helps against slow rays in one pixel, so it makes do
+            // with fewer samples then.
+            spent += MOST_STEPS - steps_left;
+            if spent >= select(MOST_STEPS, 2u * MOST_STEPS, count == 0u) {
+                break;
+            }
+        }
+    }
+    if !SHARES_STEPS {
+        count = samples * samples;
+    } else if count == 0u {
+        return vec4f(unfinished, 1.0);
     }
     return vec4f(color / f32(count), 1.0);
 }
@@ -770,6 +956,8 @@ fn deep_fragment(@builtin(position) position: vec4f) -> Deep {
     let samples = view.samples;
     var color = vec3f(0.0);
     var ahead = 0.0;
+    var spent = 0u;
+    var count = samples * samples;
     for (var i = 0u; i < samples * samples; i++) {
         let offset = (vec2f(f32(i % samples), f32(i / samples)) + 0.5) / f32(samples) - 0.5;
         let uv = (position.xy + offset) / view.size * 2.0 - 1.0;
@@ -778,7 +966,14 @@ fn deep_fragment(@builtin(position) position: vec4f) -> Deep {
         if seen.w > 0.0 {
             ahead = select(min(ahead, seen.w), seen.w, ahead == 0.0);
         }
+        if SHARES_STEPS {
+            spent += MOST_STEPS - steps_left;
+            if spent >= MOST_STEPS {
+                count = i + 1u;
+                break;
+            }
+        }
     }
     let cover = select(1.0, f32(ahead > 0.0), view.is_outline != 0u);
-    return Deep(vec4f(color / f32(samples * samples), cover), ahead);
+    return Deep(vec4f(color / f32(count), cover), ahead);
 }

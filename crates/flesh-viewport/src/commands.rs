@@ -394,6 +394,20 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         .under(Menu::File, 2)
         .words("fbx mesh unity godot game rig topology"),
         Command::new(
+            "Send to Unreal",
+            "Straight into the level that is open there, and again to update it",
+            Action::SendToUnreal,
+        )
+        .under(Menu::File, 2)
+        .words("export game engine ue5 epic project live update"),
+        Command::new(
+            "Send to another Unreal project",
+            "Asks which one, and remembers it",
+            Action::SendElsewhere,
+        )
+        .under(Menu::File, 2)
+        .words("export game engine ue5 epic change uproject"),
+        Command::new(
             "Export for Unreal",
             "One file to drop into Unreal, with nothing to set",
             Action::AskToExport {
@@ -557,13 +571,13 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .on(desk.show_bones),
         depth(desk, true),
         depth(desk, false),
-        match desk.isolated {
-            Some(_) => Command::new(
+        match desk.isolated.is_some() || !desk.hidden_groups.is_empty() && !desk.can_isolate {
+            true => Command::new(
                 "Show everything",
                 "Brings back the parts that are hidden",
                 Action::ShowAll,
             ),
-            None => Command::new(
+            false => Command::new(
                 "Hide the rest",
                 "Leaves only the limbs that are selected, to work on those",
                 Action::Isolate,

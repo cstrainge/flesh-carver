@@ -82,6 +82,42 @@ fn thin_out(to: u32, count: u32, groups: u32) {
     }
 }
 
+// How far a part is at least from where it can pull on any other. A ball around a long limb would
+// be mostly empty, so this goes by a round rod.
+fn clear_of(i: u32, p: vec3f) -> f32 {
+    let from_start = p - segments[i].start;
+    let along = clamp(dot(from_start, segments[i].axis), 0.0, segments[i].length);
+    let thick = segments[i].reach - 0.5 * segments[i].length;
+    return distance(from_start, segments[i].axis * along) - thick - map_number(MAP_PULL);
+}
+
+// How steep the flesh is at most as far as `reach` from `c`. One steep part, such as an ear, says
+// nothing about the rest of a body.
+fn steep_near(c: vec3f, reach: f32) -> f32 {
+    let p = undrifted(c);
+    var steep = map_number(MAP_LEAST_SLOPE);
+    for (var i = 0u; i < sizes.segments && spend(); i++) {
+        if segments[i].steep > steep && segments[i].is_contact == 0u
+            && clear_of(i, p) < reach {
+            steep = segments[i].steep;
+        }
+    }
+    return min(steep, map_number(MAP_SLOPE));
+}
+
+// How big a ball around `c` has nothing in it, where the flesh is `away` from. Each part either
+// is not in there, or comes closer no faster than it is steep and `extra`.
+fn free_around(c: vec3f, away: f32, extra: f32) -> f32 {
+    let p = undrifted(c);
+    var free = away / (map_number(MAP_LEAST_SLOPE) + extra);
+    for (var i = 0u; i < sizes.segments && spend(); i++) {
+        if segments[i].is_contact == 0u {
+            free = min(free, max(away / (segments[i].steep + extra), clear_of(i, p)));
+        }
+    }
+    return free;
+}
+
 // Marks what can matter within `r` of `c` out of what `parent` has marked. The same walk as
 // `flesh_near`, but each part gets the benefit of the doubt. A block also marks what its
 // clay can come from.
@@ -98,6 +134,11 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     var group = 0u;
     var d = 1e6;
     var under = 1e6;
+    // The flesh so far is no further than this from anywhere in the ball: all of it, the groups
+    // before, and the group at hand.
+    var most = 1e6;
+    var most_before = 1e6;
+    var most_here = 1e6;
     var strand = 0u;
     // How far it is at least to the skin of a part with clay on it.
     var clay = 1e6;
@@ -131,7 +172,9 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
             if segments[i].group != group {
                 group = segments[i].group;
                 nearest_group = min(nearest_group, d);
+                most_before = min(most_before, most_here);
                 d = 1e6;
+                most_here = 1e6;
                 strand = 0u;
             }
             if segments[i].strand == 0u || segments[i].strand != strand {
@@ -145,12 +188,13 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
             }
             // The second limit is not exact, so where that leaves a part out has to be the
             // same as without a map.
-            let close = d + reach + doubt;
-            let limit = min(close, nearest_group + softness + reach + doubt);
+            let close = min(d + doubt, most_here) + reach;
+            let before = min(nearest_group + doubt, most_before);
+            let limit = min(close, before + softness + reach);
             rise = max(rise, segments[i].rise);
             let at_least = length(c - segments[i].center) - segments[i].reach;
             if at_least - wide >= limit {
-                clay = min(clay, at_least - segments[i].rise - softness);
+                clay = min(clay, at_least - wide - segments[i].rise - softness);
                 continue;
             }
             var ball = 1e6;
@@ -158,7 +202,8 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
                 ball = start_ball(i, c);
             }
             let away = segment_distance(i, c);
-            if away - doubt < close {
+            let least = away - segments[i].steep * wide;
+            if least < close {
                 marked |= 1u << bit;
                 if groups == 0u || kept_group != group {
                     kept_group = group;
@@ -172,7 +217,8 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
                 }
                 kept_count++;
             }
-            clay = min(clay, away - segments[i].rise - softness);
+            clay = min(clay, least - segments[i].rise - softness);
+            most_here = min(most_here, away + segments[i].steep * wide);
             d = min(d, smooth_min(under, away, softness, ball, segments[i].seam));
         }
         map[to + CELL_MASKS + word] = marked;
@@ -181,6 +227,7 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
         thin_out(to, kept_count, groups);
     }
     d = min(d, nearest_group);
+    most = min(d + doubt, min(most_here, most_before));
 
     // Webs and heads only bring the skin closer, and are always looked at.
     let web_count = sizes.webs;
@@ -192,7 +239,8 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     }
     let melted = with_heads(here, Pulled(c, 1.0, 1e6, 0u, c, c), d, steepest);
     var skin = melted.distance;
-    let soft_doubt = melted.slope * r;
+    // Everything after this only brings the skin closer.
+    let soft_doubt = min(melted.slope * r, max(most - skin, 0.0));
     let plate_count = sizes.plates;
     let plate_words = map[MAP_CELL_WORDS] - CELL_MASKS - words;
     for (var word = 0u; word < plate_words && spend(); word++) {
@@ -230,7 +278,7 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     }
 
     // Clay cannot be closer than the skin that it can be on.
-    let least = min(rise, max(d + 2.0 * doubt - clay, 0.0));
+    let least = min(rise, max(min(most, d + doubt) - clay, 0.0));
     let clay_reach = max(least, clay_number(CLAY_OTHERS)) + clay_number(CLAY_VOXEL);
     map[to + CELL_CLAY] = bitcast<u32>(clay_reach);
 }
@@ -255,6 +303,9 @@ fn blocks_size() -> vec3u {
 // stand for is as well, all of its cells are.
 fn has_changed(old: u32, fresh: u32, c: vec3f, r: f32) -> bool {
     if changes[CHANGE_ALL] != 0u {
+        return true;
+    }
+    if map_number(fresh + CELL_SLOPE) > map_number(old + CELL_SLOPE) {
         return true;
     }
     let end = map[MAP_CELL_WORDS];
@@ -291,8 +342,23 @@ fn map_blocks(@builtin(global_invocation_id) block: vec3u) {
     let to = block_words(block);
     let fresh = to - MAP_HEAD + map[MAP_FRESH];
     mark(fresh, 0u, c, 0.8661 * edge, true);
-    let flesh = flesh_in(c, map_number(MAP_SLOPE) * press_steep(c, 0.0), 0u);
-    map[fresh + CELL_ROOM] = bitcast<u32>(room_of(c, flesh));
+    // For its cells, and as far out as they go by it.
+    let near = (0.8661 + 1.0) * edge;
+    map[fresh + CELL_SLOPE] = bitcast<u32>(steep_near(c, near * press_steep(c, near)));
+    // One time for how far away folds are, and one for what else makes it steeper than its parts.
+    // Both in one place, or graphics cards take longer to get this ready.
+    let pressed = press_steep(c, 0.0);
+    var flesh: Flesh;
+    var horizon = 1e6;
+    for (var i = 0; i < 2; i++) {
+        let slope = select(map_number(MAP_LEAST_SLOPE), map_number(MAP_SLOPE), i == 0);
+        flesh = flesh_in(c, slope * pressed, 0u);
+        horizon = min(horizon, flesh.horizon);
+    }
+    let away = flesh.distance - map_number(MAP_SCARS);
+    let extra = flesh.slope / pressed - map_number(MAP_LEAST_SLOPE);
+    let free = min(free_around(c, away, extra) / pressed, horizon);
+    map[fresh + CELL_ROOM] = bitcast<u32>(room_above_press(c, free));
     map[fresh + CELL_DISTANCE] = bitcast<u32>(flesh.distance);
     map[fresh + BLOCK_CHANGED] = u32(has_changed(to, fresh, c, 0.8661 * edge));
     let end = map[MAP_CELL_WORDS];
@@ -339,7 +405,8 @@ fn map_cells(@builtin(global_invocation_id) id: vec3u, @builtin(workgroup_id) gr
     let to = cell_words(cell);
     let middle = map_low() + (vec3f(block) + 0.5) * 4.0 * edge;
     let around = distance(c, middle) + (4.0 + MAP_CLOSE) * edge;
-    let steepest = map_number(MAP_SLOPE) * press_steep(c, around);
+    let slope = map_number(parent + CELL_SLOPE);
+    let steepest = slope * press_steep(c, around);
     var room = map_number(parent + CELL_ROOM) - distance(c, middle);
     // Out in the open, and deep inside.
     let deep = map_number(parent + CELL_DISTANCE) + steepest * (distance(c, middle) + 4.0 * edge);
@@ -347,9 +414,10 @@ fn map_cells(@builtin(global_invocation_id) id: vec3u, @builtin(workgroup_id) gr
     var d = FAR;
     if is_close {
         is_mapping = true;
-        let flesh = flesh_in(c, map_number(MAP_SLOPE) * press_steep(c, 0.0), parent);
+        let flesh = flesh_in(c, slope * press_steep(c, 0.0), parent);
         d = flesh.distance;
-        room = max(room, room_of(c, flesh));
+        // What the block says about how steep it is holds this far out.
+        room = max(room, min(room_of(c, flesh), 4.0 * edge));
         is_close = room <= MAP_CLOSE * edge && d + steepest * MAP_CLOSE * edge >= 0.0;
     }
     if is_close {
@@ -408,6 +476,57 @@ fn map_near(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) b
     let is_near = abs(map_number(to + CELL_DISTANCE)) < map_number(MAP_EDGE) * around;
     map[to + CELL_STEEP] = bitcast<u32>(around);
     map[to + CELL_NEAR] = u32(is_near);
+    if is_near && has_thin(to, map_low() + (vec3f(cell) + 0.5) * map_number(MAP_EDGE)) {
+        map[to + CELL_NEAR] |= CELL_THIN;
+    }
+}
+
+// Whether anything around a cell is about as thin as the samples are apart. Muscles do not
+// count, since they lie on something.
+fn has_thin(to: u32, c: vec3f) -> bool {
+    let edge = map_number(MAP_EDGE);
+    let thin = 1.25 * edge / f32(CELL_SAMPLES);
+    // To the corners of the cell, and one sample further.
+    let reach = 1.2 * edge;
+    let p = undrifted(c);
+    let words = sizes.map;
+    for (var word = 0u; word < words && spend(); word++) {
+        var bits = map[to + CELL_MASKS + word];
+        while bits != 0u && spend() {
+            let i = word * 32u + firstTrailingBit(bits);
+            bits &= bits - 1u;
+            let s = &segments[i];
+            let flat = max(max((*s).section0.x, (*s).section1.x), 1.0);
+            let half = min((*s).radii.x, (*s).radii.y) / sqrt(flat);
+            if half < thin && (*s).is_muscle == 0u && (*s).is_contact == 0u {
+                if segment_distance(i, p) < reach * (*s).steep {
+                    return true;
+                }
+            }
+        }
+    }
+    for (var i = 0u; i < sizes.webs && spend(); i++) {
+        let away = distance(p, webs[i].center) - webs[i].radius;
+        if away < reach && min(webs[i].thick0, webs[i].thick1) < thin {
+            if web_distance(i, p) < reach * webs[i].steep {
+                return true;
+            }
+        }
+    }
+    let plate_words = map[MAP_CELL_WORDS] - CELL_MASKS - words;
+    for (var word = 0u; word < plate_words && spend(); word++) {
+        var bits = map[to + CELL_MASKS + words + word];
+        while bits != 0u && spend() {
+            let i = word * 32u + firstTrailingBit(bits);
+            bits &= bits - 1u;
+            if plates[i].thickness < thin {
+                if plate_distance(i, in_plate(i, c)) < reach * max(plates[i].slope, 1.0) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 fn is_near(cell: vec3u) -> bool {

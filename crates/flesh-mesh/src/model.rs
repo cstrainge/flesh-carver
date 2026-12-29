@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use crate::{
     Bend, Clip, Density, Face, Mesh, MeshError, Surface,
     bends::{Bending, Moves, bends, plate_shares, stretches},
-    bits::{ball, limb, teeth},
+    bits::{ball, is_stub, limb, teeth},
     clips::JIGGLE,
     expressions::faces,
     iron::soften,
@@ -29,7 +29,8 @@ const CUTS: usize = 2;
 /// How wide a tiny solid limb is at most, from its middle and for the size of the creature.
 const TINY: f32 = 0.012;
 /// A solid limb thicker than this, in radii of the creature, gets four times the quads, or
-/// the edge where it lies over the next one is ragged.
+/// the edge where it lies over the next one is ragged. So does a short one, which is all
+/// outline.
 const STOUT: f32 = 0.04;
 /// How broadly skin stretches over a joint, relative to how thick the limb is.
 const STRETCH: f32 = 1.5;
@@ -354,8 +355,9 @@ impl Model {
                 let widest = plate.thickness * (1.0 / plate.narrow).max(1.0);
                 let size = field.bounding_sphere().1;
                 let most = match () {
+                    () if widest < TINY * size && is_stub(plate) => CUTS,
                     () if widest < TINY * size => CUTS - 1,
-                    () if plate.thickness > STOUT * size => CUTS + 1,
+                    () if plate.thickness > STOUT * size || is_stub(plate) => CUTS + 1,
                     () => CUTS,
                 };
                 let versions = (0..=CUTS).map(|cut| {
@@ -476,7 +478,14 @@ impl Model {
             }
         }
         let mut one = own.gathered(|_| 0);
+        // Unreal takes no dots in the names of shapes, and warns about each.
+        let mut taken: Vec<String> = one.faces.iter().map(|face| face.name.clone()).collect();
         for bend in &mut one.bends {
+            bend.name = bend.name.replace(|c: char| !c.is_alphanumeric(), "_");
+            while taken.contains(&bend.name) {
+                bend.name.push('_');
+            }
+            taken.push(bend.name.clone());
             // What belongs to plates has become a part of the skin.
             if self
                 .pieces

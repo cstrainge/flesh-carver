@@ -6,6 +6,7 @@ use flesh_kernel::{
     twin_name,
 };
 
+use crate::muscles::{GONE, LARGEST};
 use crate::{Dial, OrbitCamera, Studio};
 
 /// How far the pointer has to go before it is clear which way it pulls, relative to the
@@ -36,10 +37,37 @@ pub(crate) struct Molding {
     /// The bone under it, and the place on that bone.
     bone: TaperedCapsule,
     along: Vec3,
+    /// Whether the body grows all around there. A ball has no direction to be wide in, and
+    /// muscles on a bone go by how thick the limb is, and not by how wide it is for its
+    /// depth.
+    is_round: bool,
+    /// The muscle on the bone, which swells with the joints around it.
+    muscle: Option<Swelling>,
     /// The points around it and how much each goes along.
     spot: Vec<(JointId, f32)>,
     /// Known once it has been pulled a little.
     way: Option<Way>,
+}
+
+/// The muscle of a bone, and how much a pull at the skin in hand is up to it.
+#[derive(Clone, Copy)]
+struct Swelling {
+    belly: JointId,
+    /// The far end of the bone.
+    end: JointId,
+    /// How far along the bone it is thickest.
+    at: f32,
+    share: f32,
+}
+
+/// How big a muscle is.
+#[derive(Clone, Copy)]
+pub(crate) struct Muscle {
+    belly: JointId,
+    end: JointId,
+    radius: f32,
+    /// Relative to the limb.
+    size: f32,
 }
 
 /// The skin of a head in the hand.
@@ -98,9 +126,22 @@ impl Molding {
     /// Works out whether a pull makes the body wider or deeper. That is up to how the
     /// skin faces there and where the pointer goes. `None` if it only goes along the body.
     fn way(&self, pull: Vec3) -> Option<Way> {
-        let [side, _, front] = self.bone.frame_at(self.bone.coords(self.hit).t);
         let out = (self.hit - self.along).normalize_or_zero();
         let goes = pull.normalize_or_zero();
+        if self.is_round {
+            let seen = out.reject_from_normalized(self.facing);
+            // In the middle of the body, any way is out of it.
+            let seen = match seen.length() < ANY_SIDE {
+                true => goes,
+                false => seen.normalize(),
+            };
+            return (goes.dot(seen).abs() > LEAST_OUT).then(|| Way {
+                seen,
+                is_width: true,
+                from: self.hit.distance(self.along),
+            });
+        }
+        let [side, _, front] = self.bone.frame_at(self.bone.coords(self.hit).t);
         let ways = [(side, true), (front, false)].map(|(axis, is_width)| {
             let seen = axis.reject_from_normalized(self.facing);
             let faces = out.dot(axis);
@@ -120,13 +161,16 @@ impl Molding {
         });
         let [wide, deep] = ways;
         let (score, axis, is_width) = if wide.0 >= deep.0 { wide } else { deep };
-        (score > 0.03).then(|| Way {
+        (score > LEAST_OUT).then(|| Way {
             seen: axis.reject_from_normalized(self.facing),
             is_width,
             from: reach(&self.bone, self.along, axis),
         })
     }
 }
+
+/// How much of a pull has to go in or out, to count as one.
+const LEAST_OUT: f32 = 0.03;
 
 /// How far the flesh of a bone reaches from a place on it.
 pub(crate) fn reach(bone: &TaperedCapsule, from: Vec3, way: Vec3) -> f32 {
@@ -374,14 +418,52 @@ impl Studio {
         let weights = self.flesh().weights(hit, 0.0);
         let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
         let bone = &part.posed;
-        let along = bone.start().lerp(bone.end(), bone.coords(hit).t);
+        let mut along = bone.start().lerp(bone.end(), bone.coords(hit).t);
         let [_, _, facing] = camera.axes();
+        let spot = self.around(&part.name, hit)?;
+        let mut spot = spot;
+        let mut muscle = None;
+        if let [(before, _), (after, _)] = spot[..] {
+            let up = |joint: &JointId| self.armature.parent_of(*joint);
+            let between = std::iter::successors(Some(after), up);
+            let mut between = between.take_while(|joint| *joint != before);
+            let belly = between.find(|joint| self.armature.is_belly(*joint));
+            let handle = |joint| self.handles().iter().find(|handle| handle.joint == joint);
+            if let (Some(from), Some(to), Some(belly)) = (handle(before), handle(after), belly) {
+                let line = to.position - from.position;
+                let t = (hit - from.position).dot(line) / line.length_squared().max(1e-12);
+                let t = t.clamp(0.0, 1.0);
+                let [a, b, c] = [before, belly, after].map(|j| self.armature.joint_at_rest(j));
+                let [a, b, c] = [a, b, c].map(|joint| joint.position);
+                let at = (a.distance(b) / a.distance(c).max(1e-6)).clamp(0.05, 0.95);
+                // How much each has to do with the place.
+                let (first, middle, last) = match t < at {
+                    true => (1.0 - t / at, t / at, 0.0),
+                    false => (0.0, (1.0 - t) / (1.0 - at), (t - at) / (1.0 - at)),
+                };
+                // The nearer one does most of it, so that a biceps swells and leaves the
+                // shoulder alone. The place itself changes by all of it.
+                let all: f32 = [first, middle, last].map(|near| near.powi(4)).iter().sum();
+                let [first, middle, last] = [first, middle, last].map(|near| near.powi(3));
+                spot = vec![(before, first / all), (after, last / all)];
+                let share = middle / all;
+                muscle = Some(Swelling {
+                    belly,
+                    end: after,
+                    at,
+                    share,
+                });
+                along = from.position + line * t;
+            }
+        }
         Some(Molding {
             hit,
             facing,
             bone: bone.clone(),
             along,
-            spot: self.around(&part.name, hit)?,
+            is_round: muscle.is_some() || bone.inv_length() == 0.0,
+            muscle,
+            spot,
             way: None,
         })
     }
@@ -415,7 +497,7 @@ impl Studio {
         let by = pull.dot(way.seen) / way.seen.length_squared();
         let more = by / way.from.max(1e-4);
         let spot = molding.spot.clone();
-        let is_ball = molding.bone.inv_length() == 0.0;
+        let (is_round, muscle) = (molding.is_round, molding.muscle);
         // Every pull starts over from the body as it was.
         self.hold_all();
         let Some(grab) = &self.grab else {
@@ -428,8 +510,7 @@ impl Studio {
                 aspect: before.aspect(*joint),
             };
             let by = 1.0 + more * share;
-            let shape = if is_ball {
-                // It has no direction to be wide in, so all of it grows.
+            let shape = if is_round {
                 let [thin, thick] = THICKNESS;
                 let radius = (shape.radius * by).clamp(thin, thick);
                 Shape { radius, ..shape }
@@ -439,18 +520,42 @@ impl Studio {
             (*joint, shape)
         });
         let shapes: Vec<_> = shapes.collect();
-        self.set_shapes(&before, &shapes)
+        let muscle = muscle.map(|muscle| {
+            let was = before.joint_at_rest(muscle.belly).radius;
+            let radius = was * (1.0 + more * muscle.share);
+            let limb = |radii: [f32; 2]| radii[0] + (radii[1] - radii[0]) * muscle.at;
+            let [a, b] = [shapes[0], shapes[1]].map(|(joint, shape)| (joint, shape.radius));
+            let now = limb([a.1, b.1]);
+            // Small enough to be gone is up to the Muscle tool.
+            let least = (was / limb([a.0, b.0].map(|j| before.joint_at_rest(j).radius))).min(GONE);
+            let size = (radius / now).clamp(least, LARGEST);
+            Muscle {
+                belly: muscle.belly,
+                end: muscle.end,
+                radius: size * now,
+                size,
+            }
+        });
+        self.set_shapes(&before, &shapes, muscle)
     }
 
     /// Gives points of one limb another shape than they had in `before`, and their twins
     /// if the mirror is on. The limbs on the sides of the body there come along.
-    pub(crate) fn set_shapes(&mut self, before: &Armature, shapes: &[(JointId, Shape)]) -> bool {
+    pub(crate) fn set_shapes(
+        &mut self,
+        before: &Armature,
+        shapes: &[(JointId, Shape)],
+        muscle: Option<Muscle>,
+    ) -> bool {
         let name = |joint: JointId| before.name(joint).to_owned();
         if self.document.is_none() {
             let mut armature = before.clone();
             for (joint, shape) in shapes {
                 armature.set_radius(*joint, shape.radius);
                 armature.set_aspect(*joint, shape.aspect);
+            }
+            if let Some(muscle) = muscle {
+                armature.set_radius(muscle.belly, muscle.radius);
             }
             for (joint, to) in armature.reseated(before) {
                 armature.move_joint(&Pose::default(), joint, to, Follow::Limb);
@@ -468,11 +573,18 @@ impl Studio {
             .iter()
             .map(|(at, shape)| Some((self.other(at)?.to_string(), *shape)));
         let twins: Option<Vec<_>> = twins.collect();
+        let swells = muscle.map(|muscle| (name(muscle.end), muscle.size));
+        let other = swells.as_ref().and_then(|(end, _)| self.other(end));
         let Some(document) = &mut self.document else {
             return false;
         };
         if !document.set_shape(&named) {
             return false;
+        }
+        if let Some((end, size)) = &swells {
+            for end in [Some(end.as_str()), other.as_deref()].into_iter().flatten() {
+                document.also(|document| document.set_muscle(end, *size));
+            }
         }
         if let Some(twins) = twins {
             document.also(|document| document.set_shape(&twins));
@@ -926,6 +1038,37 @@ mod tests {
         assert_ne!(shape("limb_left.1").1, 1.0);
         assert_eq!(shape("limb_left.1"), shape("limb_right.1"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_muscled_limb_swells_as_far_as_it_is_pulled_and_where() {
+        let mut studio = crate::shelf::Creature::demo().studio;
+        let camera = look(&studio, 0.0);
+        let [from, to] = ["arm.0", "arm.1"].map(|name| joint(&studio, name));
+        let across = (to - from).cross(camera.axes()[2]).normalize();
+        let thick = |studio: &Studio| {
+            let shoulder = studio.armature.find("arm.0").unwrap();
+            studio.armature.joint_at_rest(shoulder).radius
+        };
+        let shoulder = thick(&studio);
+        for (along, side) in [(0.3, 1.0), (0.3, -1.0), (0.6, 1.0), (0.6, -1.0)] {
+            let across = across * side;
+            let at = from.lerp(to, along);
+            // The ends are left out, since other limbs and the body lie there.
+            let places = [0.3, 0.45, 0.6].map(|along| from.lerp(to, along));
+            let all = |studio: &Studio| places.map(|at| skin(studio, at, across));
+            let (before, was) = (all(&studio), skin(&studio, at, across));
+            let hold = at + across * was * 0.9;
+            drag(&mut studio, &camera, hold, hold + across * 0.05);
+            let moved = skin(&studio, at, across) - was;
+            assert!((0.035..0.07).contains(&moved), "{along} {side}: {moved}");
+            for (before, after) in before.into_iter().zip(all(&studio)) {
+                assert!(after < before * 2.1, "{along} {side}: {before} {after}");
+            }
+            let grown = thick(&studio) / shoulder;
+            assert!(grown < 1.35, "{along} {side}: the shoulder grew to {grown}");
+            studio.undo();
+        }
     }
 
     #[test]

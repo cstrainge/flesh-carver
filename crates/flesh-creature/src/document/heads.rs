@@ -81,12 +81,18 @@ impl Document {
     pub fn set_mouth(&mut self, head: &str, mouth: &Mouth) -> bool {
         let mut lines = mouth_lines(mouth);
         let usual = mouth_lines(&Mouth::default());
-        // What is as usual needs no line, except for one that is there already.
+        let old = self.head(head).and_then(|head| head.mouth);
+        let old = old.map_or(Vec::new(), |old| mouth_lines(&old));
+        // What is as usual needs no line, except for one that is there already. What stays is
+        // not written again, or it would be rounded.
         if let Some(block) = own_block(self.tree(), &self.name, "head", head) {
             lines.retain(|line| {
-                SHORT.contains(&line.0)
-                    || !usual.contains(line)
-                    || last_line(block, line.0).is_some()
+                let is_there = last_line(block, line.0).is_some();
+                let is_usual = usual.contains(line);
+                match old.contains(line) {
+                    true => !is_there && is_usual && SHORT.contains(&line.0),
+                    false => !is_usual || is_there || SHORT.contains(&line.0),
+                }
             });
         }
         let written = self.set_lines("head", head, Some(lines));

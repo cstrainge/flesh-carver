@@ -10,7 +10,7 @@ use flesh_kernel::{
 };
 
 use crate::{
-    Anatomy, BoneDial, Brushes, Deed, Dial, Feature, Growth, HairWay, HideLook, HideZone,
+    Anatomy, BoneDial, Brushes, Deed, Dial, Drawn, Feature, Growth, HairWay, HideLook, HideZone,
     MaskBrush, MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
     app::Tunes,
     colors::Color,
@@ -315,19 +315,42 @@ fn export_groups(desk: &Desk<'_>) -> Vec<Setting> {
         }
     }
     if !groups.is_empty() {
-        list.push(Setting::Buttons(groups));
+        let label = match desk.export_group {
+            Some(_) => "Put it in",
+            None => "Select all in",
+        };
+        list.push(Setting::Choice {
+            label,
+            options: groups,
+        });
+    }
+    if !desk.export_groups.is_empty() {
+        let eye = |(name, _): &(String, usize)| {
+            let is_hidden = desk.hidden_groups.contains(name);
+            let more = if is_hidden {
+                "Bring it back"
+            } else {
+                "Hide it"
+            };
+            let act = Action::HideExportGroup(name.clone(), !is_hidden);
+            Press::new(label_of(name), more, act).picked(!is_hidden)
+        };
+        list.push(Setting::Choice {
+            label: "Show",
+            options: desk.export_groups.iter().map(eye).collect(),
+        });
     }
     list
 }
 
 /// The way back, with any tool in hand.
 fn hidden(desk: &Desk<'_>) -> Vec<Setting> {
-    let Some(count) = desk.isolated else {
-        return Vec::new();
-    };
-    let what = match count {
-        1 => "Only one part shows.".to_owned(),
-        _ => format!("Only {count} parts show."),
+    let groups: Vec<_> = desk.hidden_groups.iter().map(|g| label_of(g)).collect();
+    let what = match (desk.isolated, groups.is_empty()) {
+        (None, true) => return Vec::new(),
+        (None, false) => format!("Out of sight: {}.", groups.join(", ")),
+        (Some(1), _) => "Only one part shows.".to_owned(),
+        (Some(count), _) => format!("Only {count} parts show."),
     };
     let more = "Brings back the rest of the creature";
     vec![
@@ -458,8 +481,11 @@ fn bone(desk: &Desk<'_>) -> Vec<Setting> {
         }
         BoneDial::Segments(count) => {
             let act = |to: f32| Action::Bone(BoneDial::Segments(to.round() as usize));
-            Slide::new("Segments", count as f32, [1.0, 40.0], act)
-                .more("Divides the bones of this limb evenly, like a spine. They stay one bone.")
+            let more = "Divides the bones of this limb evenly, like a spine. They stay one bone.";
+            Slide {
+                counts: true,
+                ..Slide::new("Segments", count as f32, [1.0, 40.0], act).more(more)
+            }
         }
     });
     slides.map(Setting::Slide).collect()
@@ -619,6 +645,33 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                     ),
                 ],
             });
+            if desk.growth == Growth::Draw {
+                let now = desk.drawn_limb;
+                let mut strands = Slide::new(
+                    "Strands",
+                    now.strands as f32,
+                    Drawn::STRANDS,
+                    move |strands| {
+                        let strands = strands.round() as u32;
+                        Action::Drawn(Drawn { strands, ..now })
+                    },
+                )
+                .more("Several twist around each other like a rope.");
+                strands.counts = true;
+                list.push(Setting::Slide(strands));
+                let mut coil = Slide::new("Coil", now.coil, Drawn::COIL, move |coil| {
+                    Action::Drawn(Drawn { coil, ..now })
+                })
+                .more("How wide it winds around your line, like a spring.");
+                coil.ends = Some(["None", "Wide"]);
+                list.push(Setting::Slide(coil));
+                let mut tip = Slide::new("Tip", now.tip, Drawn::TIP, move |tip| {
+                    Action::Drawn(Drawn { tip, ..now })
+                })
+                .more("How thick it is where it ends.");
+                tip.ends = Some(["Pointed", "Blunt"]);
+                list.push(Setting::Slide(tip));
+            }
             if desk.thickness.is_none() {
                 list.push(hint("Click a joint to set how thick it is."));
             }

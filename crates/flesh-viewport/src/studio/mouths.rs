@@ -50,6 +50,15 @@ fn is_cut(mouth: Mouth) -> bool {
     mouth.corner < Mouth::NONE - 1e-3
 }
 
+/// A mouth that got another number of teeth.
+pub(super) struct Recounted {
+    head: Arc<str>,
+    /// The mouth with the teeth that the artist shaped.
+    from: Mouth,
+    /// What became of it.
+    now: Mouth,
+}
+
 /// A piece of a mouth in the hand.
 pub(crate) struct JawGrab {
     head: Arc<str>,
@@ -60,6 +69,12 @@ pub(crate) struct JawGrab {
 }
 
 impl Studio {
+    /// Takes one in hand by name, or by that of its head.
+    #[cfg(test)]
+    pub(crate) fn tune_this_mouth(&mut self, name: &str) {
+        self.mouth_in_hand = Some(name.into());
+    }
+
     /// What a click with the Pieces tool makes, if that is not to pull out a limb.
     pub fn feature(&self) -> Option<Feature> {
         self.feature
@@ -334,6 +349,28 @@ impl Studio {
         }
     }
 
+    /// Gives a mouth this many teeth. How long they are is worked out from the ones that it had
+    /// before the first change, so that they come back with the number.
+    fn set_teeth(&mut self, head: &Arc<str>, mouth: Mouth, count: usize) {
+        let lengths = |mouth: &Mouth| (mouth.teeth, mouth.longer);
+        let last = self
+            .recounted
+            .take()
+            .filter(|last| last.head == *head && lengths(&last.now) == lengths(&mouth));
+        let from = last.map_or(mouth, |last| last.from);
+        let old = Mouth {
+            teeth: from.teeth,
+            longer: from.longer,
+            ..mouth
+        };
+        self.set_mouth(head, old.with_teeth(count).limited());
+        self.recounted = self.mouth_of(head).map(|now| Recounted {
+            head: head.clone(),
+            from,
+            now,
+        });
+    }
+
     pub fn set_mouth_dial(&mut self, index: usize, value: f32) {
         let Some((head, mut mouth)) = self.tuned_mouth() else {
             return;
@@ -346,7 +383,7 @@ impl Studio {
             1 => mouth = mouth.with_corner(1.0 - value),
             2 => mouth.line = value,
             3 => mouth.smile = value,
-            4 => mouth = mouth.with_teeth(value.round() as usize),
+            4 => return self.set_teeth(&head, mouth, value.round() as usize),
             5 => mouth.long = value,
             6 => mouth.fangs = value,
             7 => mouth.thick = value,
@@ -604,6 +641,44 @@ mod tests {
   }
 }
 ";
+
+    #[test]
+    fn teeth_come_back_with_their_number() {
+        let folder = std::env::temp_dir().join(format!("flesh-teeth-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("beast.flesh");
+        let teeth = "neck_left.points[1]
+      mouth_corner = 0.3
+      teeth_count = 7
+      teeth_upper = [0.6, 1.75, 0.8, 0.66, 1.25, 0.6, 0.74]
+      teeth_lower = [1.5, 0.65, 0.72, 0.6, 0.78, 1.05, 0.5]
+    }";
+        std::fs::write(&path, BEAST.replace("neck_left.points[1] }", teeth)).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        std::fs::remove_dir_all(folder).unwrap();
+        let mouth = |studio: &Studio| studio.tuned_mouth().unwrap().1;
+        let before = mouth(&studio);
+        assert_eq!(before.teeth, 7);
+        // In one drag, and in one after the other.
+        for ends in [false, true] {
+            for count in [6, 3, 0, 12, 7] {
+                studio.set_mouth_dial(4, count as f32);
+                assert_eq!(mouth(&studio).teeth, count);
+                if ends {
+                    studio.jaw_release();
+                }
+            }
+            studio.jaw_release();
+            assert_eq!(mouth(&studio), before);
+        }
+        // A tooth that is shaped in between stays as it is.
+        studio.set_mouth_dial(4, 5.0);
+        let mut shaped = mouth(&studio);
+        shaped.longer[0][2] = 1.9;
+        assert!(studio.set_mouth("head_left", shaped));
+        studio.set_mouth_dial(4, 5.0);
+        assert_eq!(mouth(&studio).longer[0][2], 1.9);
+    }
 
     #[test]
     fn any_limb_can_bite() {
