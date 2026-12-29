@@ -2,7 +2,9 @@
 //! creature's file in the meantime.
 
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
-use flesh_kernel::{Brush, Field, Finish, Move, Places, Pose, Quat, Scar, Stance, Vec2, Vec3};
+use flesh_kernel::{
+    Brush, Field, Finish, Move, Places, Pose, Quat, Scar, Stance, Vec2, Vec3, Within,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -464,8 +466,12 @@ fn cuts_and_what_they_show_are_kept() {
     carving.masks.push(MaskLabel {
         exports: false,
         finish: Some(Finish::SCAR),
-        inside: Some(0.0125),
+        inside: Some(Within::Depth(0.0125)),
         ..MaskLabel::new("fat")
+    });
+    carving.masks.push(MaskLabel {
+        inside: Some(Within::Bones),
+        ..MaskLabel::new("skull")
     });
     document.save_carving(&carving).unwrap();
     let text = carve(&path);
@@ -474,6 +480,7 @@ fn cuts_and_what_they_show_are_kept() {
         "lift 0.02 -0.5 cuts",
         "clay 0.02 -0.5 cuts slider scabs",
         "mask fat kept inside 0.0125 look #955F57 0.64 0",
+        "mask skull inside bones",
     ] {
         assert!(text.contains(&format!("\n{line}\n")), "{line}: {text}");
     }
