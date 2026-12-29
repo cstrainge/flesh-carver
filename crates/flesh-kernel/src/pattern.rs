@@ -76,7 +76,12 @@ impl Pattern {
     /// it all the way around. `None` if there are none.
     pub fn over(flesh: &Field, points: &[Vec3]) -> Option<Self> {
         let sum: Vec3 = points.iter().sum();
-        let middle = flesh.settle_at_rest(sum / points.len().max(1) as f32);
+        Self::around(flesh, sum / points.len().max(1) as f32, points)
+    }
+
+    /// The same, turning and growing around a place near the skin.
+    pub fn around(flesh: &Field, middle: Vec3, points: &[Vec3]) -> Option<Self> {
+        let middle = flesh.settle_at_rest(middle);
         let out = flesh.normal_at_rest(middle);
         // Only its corners matter.
         let plate = Plate {

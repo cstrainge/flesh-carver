@@ -1,6 +1,12 @@
 //! Changing strokes that are in the clay already.
 
-use super::{Brush, Clay, Quat, Scar, Vec3};
+use std::borrow::Cow;
+
+use super::{Brush, Clay, Quat, SPACING, Scar, Vec3};
+use crate::alike::thickness;
+
+/// A limb that is thicker or thinner by less than this part is still as thick.
+const SAME: f32 = 0.005;
 
 impl Clay {
     /// Where a stroke runs, in the frame that the clay is in. Points whose bones are gone
@@ -77,10 +83,81 @@ impl Clay {
                 points.push(end);
             }
         }
-        // A dab stays as strong as it was.
-        while points.len() < course.len() && end == *first {
-            points.push(*first);
+        // What is shorter than the brush is wide stays as strong as it was.
+        let least = course.len().min((2.0 / SPACING).ceil() as usize);
+        if points.len() < least {
+            points = evenly(&course, least);
         }
         resized.with_points(points.into_iter().map(|q| self.bind(q)).collect())
     }
+
+    /// How thick the bones are that hold a stroke, on the whole. `None` on a plate.
+    fn girth(&self, scar: &Scar) -> Option<f32> {
+        let body = self.mold.body()?;
+        let anchors = scar.points().iter().flatten();
+        let held = anchors.filter_map(|anchor| {
+            let part = body.part(&anchor.bone)?;
+            let thick = thickness(&part.rest, anchor.coords.t);
+            Some((thick * anchor.weight, anchor.weight))
+        });
+        let (sum, all) = held.fold((0.0, 0.0), |(a, b), (c, d)| (a + c, b + d));
+        (all > 0.0).then(|| sum / all)
+    }
+
+    /// The same stroke, which from now on goes by how thick the limb is here.
+    pub fn measured(&self, scar: &Scar) -> Scar {
+        scar.with_girth(self.girth(scar).filter(|_| scar.brush().is_some()))
+    }
+
+    /// A stroke as big as it is now, on a limb that may have become thicker or thinner since it
+    /// was made. So details keep their proportions.
+    pub fn fitted<'a>(&self, scar: &'a Scar) -> Cow<'a, Scar> {
+        let now = scar.girth().and_then(|_| self.girth(scar));
+        let (Some(then), Some(now)) = (scar.girth(), now) else {
+            return Cow::Borrowed(scar);
+        };
+        let bigger = now / then;
+        if (bigger - 1.0).abs() < SAME {
+            return Cow::Borrowed(scar);
+        }
+        let scar = scar.with_girth(Some(now));
+        let width = scar.width() * bigger;
+        let ([start, end], Some((Brush::Move, _))) = (scar.points(), scar.brush()) else {
+            return Cow::Owned(self.resized(&scar, width));
+        };
+        // Everything around the bones is bigger, and so is the way that a lump was pulled.
+        let grown = [start, end].map(|anchors| {
+            let mut anchors = anchors.clone();
+            for anchor in &mut anchors {
+                anchor.coords.height *= bigger;
+            }
+            self.mold.place(&anchors)
+        });
+        let [Some(from), Some(to)] = grown else {
+            return Cow::Owned(scar.with_width(width));
+        };
+        let start = self.surface(from, 0.0).0;
+        let points = [start, start + to - from].map(|q| self.bind(q));
+        Cow::Owned(scar.with_width(width).with_points(points.to_vec()))
+    }
+}
+
+/// This many points along a line, all as far apart.
+fn evenly(line: &[Vec3], count: usize) -> Vec<Vec3> {
+    let mut stops = vec![0.0];
+    for ends in line.windows(2) {
+        stops.push(stops[stops.len() - 1] + ends[0].distance(ends[1]));
+    }
+    let long = stops[stops.len() - 1];
+    let points = (0..count).map(|i| {
+        let at = long * i as f32 / (count - 1).max(1) as f32;
+        let next = stops.partition_point(|stop| *stop < at);
+        let next = next.clamp(1, line.len().max(2) - 1);
+        let (Some(a), Some(b)) = (line.get(next - 1), line.get(next)) else {
+            return line[0];
+        };
+        let [from, to] = [stops[next - 1], stops[next]];
+        a.lerp(*b, ((at - from) / (to - from).max(1e-12)).clamp(0.0, 1.0))
+    });
+    points.collect()
 }

@@ -46,6 +46,7 @@ impl Studio {
     /// Puts the pelt on flesh that has just been made, and starts on another if it is out
     /// of date.
     pub(super) fn wear_hide(&mut self) {
+        self.seen.take();
         let hides = self.armature.hides();
         if hides.is_empty() {
             self.wardrobe = Wardrobe::default();
@@ -255,7 +256,7 @@ impl Studio {
     /// Picks the limb under a ray to dress it alone, or all of the creature again if there
     /// is nothing or it was picked before.
     pub fn dress_press(&mut self, origin: Vec3, ray: Vec3) {
-        let limb = self.flesh.raycast(origin, ray).and_then(|hit| {
+        let limb = self.seen().raycast(origin, ray).and_then(|hit| {
             let weights = self.flesh.weights(hit, 0.0);
             let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
             Some(Arc::from(limb_of(&part.name)))

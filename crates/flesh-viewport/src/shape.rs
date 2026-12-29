@@ -136,7 +136,7 @@ impl Studio {
             if self.side_pull.is_some() {
                 return true;
             }
-            let hit = self.flesh.raycast(camera.eye(), ray);
+            let hit = self.seen().raycast(camera.eye(), ray);
             if hit.and_then(|hit| self.cover(hit, None)).is_none() {
                 self.drop_joint();
                 return false;
@@ -176,7 +176,7 @@ impl Studio {
 
     /// Takes hold of the head under a ray, if the skin there is that of one.
     fn pinch(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Pinch> {
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
+        let hit = self.seen().raycast(camera.eye(), ray)?;
         let head = self.flesh.head_at(hit)?;
         let spot = head.spot(hit);
         let [_, up, facing] = camera.axes();
@@ -230,7 +230,7 @@ impl Studio {
     }
 
     fn mold(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Molding> {
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
+        let hit = self.seen().raycast(camera.eye(), ray)?;
         let weights = self.flesh.weights(hit, 0.0);
         let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
         let bone = &part.posed;

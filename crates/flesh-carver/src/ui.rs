@@ -12,16 +12,17 @@ use egui::{
 use flesh_creature::Clay;
 pub use flesh_viewport::desk::{Action, Desk};
 use flesh_viewport::{
-    Icon, Print, Pull, Tool, colors, commands,
+    Icon, Print, Tool, colors, commands,
     desk::{Saved, WHICH, command},
+    export::{HERO, NORMAL, Parcel, SMALLER, TEXTURES},
     hand::CursorIcon,
-    marks,
+    marks, plain,
     recovery::{Answer, Leftover},
     shelf,
 };
 
 use crate::{
-    about, ball, limits,
+    about, ball,
     paint::{self, paint},
     palette, side,
 };
@@ -101,6 +102,9 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     if let Some(choices) = desk.choices {
         chooser(&context, desk, choices, actions);
     }
+    if let Some(order) = desk.order {
+        exporting(&context, order, actions);
+    }
     if let Some(print) = desk.print {
         printing(&context, print, actions);
     }
@@ -137,18 +141,6 @@ pub fn panel() -> Frame {
         .stroke(Stroke::new(1.0, EDGE))
         .corner_radius(10.0)
         .inner_margin(Margin::same(8))
-}
-
-/// What a drag with the Pose tool does.
-fn pose_hint(pull: Pull) -> &'static str {
-    match pull {
-        Pull::Reach => {
-            "Drag a part to swing it from its joint. Drag a ring to bring the whole limb."
-        }
-        Pull::Draw => "Press where the bend starts and draw. The limb lies along your line.",
-        Pull::Stretch => "Drag the end of a neck, spine or limb to make it longer or shorter.",
-        Pull::Crack => "Drag what is beyond a joint to bend it past where it should stop.",
-    }
 }
 
 fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
@@ -192,7 +184,7 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                             ),
                         ] {
                             if ui.button(name).on_hover_text(more).clicked() {
-                                actions.push(Action::Export { in_layers });
+                                actions.push(Action::AskToExport { in_layers });
                                 ui.close();
                             }
                         }
@@ -407,23 +399,7 @@ fn tray(context: &Context, desk: &Desk<'_>) {
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let card = desk.tool.card();
-                let hint = match desk.tool {
-                    Tool::Pose if desk.shaped.is_some() => {
-                        "Drag the face to where this takes it. Press Done when it is there."
-                    }
-                    Tool::Pose if desk.sets_limits => limits::HINT,
-                    Tool::Pose if desk.stop.is_some_and(|stop| stop.is_limit) => {
-                        "The joint is at its limit. On the right you can let it go further."
-                    }
-                    Tool::Pose => pose_hint(desk.pull),
-                    Tool::Sculpt if desk.picks_strokes => {
-                        "Click a stroke and drag it over the skin. Delete takes it out. Esc goes \
-                         back to sculpting."
-                    }
-                    _ => card.hint,
-                };
-                ui.label(hint);
+                ui.label(plain::hint(desk));
                 let hint = "Drag beside the creature to turn it, or right-drag to turn around a \
                             spot. Scroll: zoom. Shift-drag: slide.";
                 ui.label(RichText::new(hint).color(DIM).size(12.0));
@@ -484,6 +460,49 @@ fn which(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             press(Button::new("Decide later"), Action::DecideLater);
         });
     });
+}
+
+/// Asks how fine the textures of an export should be.
+fn exporting(context: &Context, mut order: Parcel, actions: &mut Vec<Action>) {
+    let before = order;
+    let modal = egui::Modal::new(Id::unique("exporting"))
+        .frame(panel().inner_margin(Margin::same(24)))
+        .backdrop_color(Color32::from_black_alpha(140));
+    modal.show(context, |ui| {
+        ui.set_width(380.0);
+        let title = match order.in_layers {
+            true => "Export bones and flesh apart",
+            false => "Export whole creature",
+        };
+        ui.label(RichText::new(title).size(22.0).strong());
+        ui.label(RichText::new(TEXTURES).color(DIM));
+        ui.add_space(10.0);
+        ui.radio_value(&mut order.side, NORMAL, "4K textures, for most creatures");
+        ui.radio_value(&mut order.side, HERO, "8K hero textures, for close-ups");
+        let smaller =
+            egui::CollapsingHeader::new("Smaller").default_open(SMALLER.contains(&before.side));
+        smaller.show(ui, |ui| {
+            for side in SMALLER {
+                let text = format!("{}K textures, for crowds and small devices", side / 1024);
+                ui.radio_value(&mut order.side, side, text);
+            }
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let save = Button::new("Export").fill(OXBLOOD);
+            if ui.add(save.min_size(vec2(0.0, 36.0))).clicked() {
+                actions.push(Action::Export(true));
+            }
+            let stop = Button::new("Keep working");
+            if ui.add(stop.min_size(vec2(0.0, 36.0))).clicked() {
+                actions.push(Action::Export(false));
+            }
+        });
+    });
+    if order != before {
+        // Before anything that was pressed.
+        actions.insert(0, Action::SetExport(order));
+    }
 }
 
 /// Asks how large and how hollow a print should be.
@@ -642,7 +661,9 @@ mod tests {
 
     #[test]
     fn the_tools_stand_in_more_columns_in_a_low_window() {
-        assert_eq!(tools_abreast(860.0), 1);
+        assert_eq!(tools_abreast(900.0), 1);
+        // One column of 18 tools needs 870.
+        assert_eq!(tools_abreast(800.0), 2);
         // Full HD at 150%, less the title and task bars.
         assert_eq!(tools_abreast(640.0), 2);
         assert_eq!(tools_abreast(560.0), 2);

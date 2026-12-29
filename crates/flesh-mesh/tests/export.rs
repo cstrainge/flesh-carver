@@ -2,7 +2,7 @@ use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Expression, Eye, Field, Follow, Form, Head, HeadMap,
-    Hook, Joint, JointId, Mask, Mouth, Plate, Pose, Scar, Stiff, Tug, Turning, Vec2, Vec3, Web,
+    Joint, JointId, Mask, Mouth, Plate, Pose, Root, Scar, Stiff, Tug, Turning, Vec2, Vec3, Web,
 };
 use flesh_mesh::{Density, Model, Role, Surface, Texture, bake, write_fbx, write_obj};
 
@@ -568,6 +568,92 @@ fn every_quad_has_its_own_place_in_the_textures() {
     }
 }
 
+/// Where limbs overlap, as in a palm, the skin must not jump from one bone to another, or it
+/// tears when a joint bends.
+#[test]
+fn overlapping_limbs_share_their_skin_evenly() {
+    let joint = |x, y, z, radius| Joint::new(Vec3::new(x, y, z), radius, 0.01);
+    let mut arm = Armature::new("arm", joint(0.0, 0.0, 0.0, 0.06));
+    let mut at = Armature::ROOT;
+    for (i, x) in [0.2, 0.3, 0.38].into_iter().enumerate() {
+        at = arm.grow(
+            at,
+            format!("arm.{i}"),
+            joint(x, 0.0, 0.0, 0.05),
+            Bone::default(),
+        );
+        if i == 0 {
+            continue;
+        }
+        for (k, z) in [-0.05, -0.015, 0.02, 0.055].into_iter().enumerate() {
+            let name = format!("palm{i}{k}");
+            let from = arm.grow(
+                at,
+                name.clone(),
+                joint(0.42, 0.01, z, 0.022),
+                Bone::default(),
+            );
+            let end = joint(0.56, 0.0, 1.5 * z, 0.018);
+            arm.grow(from, name + ".1", end, Bone::default());
+        }
+    }
+    let model = Model::new("arm", &arm, &arm.compile().unwrap()).unwrap();
+    let skin = &model.pieces[0].versions[0];
+    let mut worst: f32 = 0.0;
+    for quad in &skin.mesh.quads {
+        for k in 0..4 {
+            let ends = [quad[k], quad[(k + 1) % 4]].map(|i| i as usize);
+            let [a, b] = ends.map(|i| skin.mesh.points[i]);
+            // Between two fingers there may be a single edge.
+            if a.x > 0.47 {
+                continue;
+            }
+            let [of_a, of_b] = ends.map(|i| &skin.weights[i]);
+            let share = |of: &[(usize, f32)], joint: usize| {
+                let own = of.iter().find(|(other, _)| *other == joint);
+                own.map_or(0.0, |(_, share)| *share)
+            };
+            let joints = 0..model.joints.len();
+            let jump: f32 = joints
+                .map(|j| (share(of_a, j) - share(of_b, j)).abs())
+                .sum();
+            // A long edge may bridge more. Without evening out, this comes to well over 1.5.
+            worst = worst.max(jump / a.distance(b).max(0.004) * 0.004);
+        }
+    }
+    assert!(worst < 1.0, "neighbors differ by {worst}");
+}
+
+/// One set of textures is for all of them.
+#[test]
+fn lighter_versions_have_the_same_places_in_the_textures() {
+    let body = creature();
+    let model = Model::new("imp", &body, &body.compile().unwrap()).unwrap();
+    let mut seen = 0;
+    for piece in &model.pieces {
+        let corners = |version: usize| {
+            let shape = &piece.versions[version];
+            let quads = shape.mesh.quads.iter().zip(&shape.uvs);
+            quads.flat_map(|(quad, uvs)| {
+                let points = quad.map(|i| shape.mesh.points[i as usize]);
+                points.into_iter().zip(*uvs)
+            })
+        };
+        let key = |uv: Vec2| (uv * 8192.0).round().as_ivec2();
+        let finest: HashMap<_, _> = corners(0).map(|(p, uv)| (key(uv), p)).collect();
+        for version in 1..piece.versions.len() {
+            for (p, uv) in corners(version) {
+                let same = finest.get(&key(uv));
+                let same = same.unwrap_or_else(|| panic!("{}: nothing at {uv}", piece.name));
+                let off = same.distance(p);
+                assert!(off < 0.02, "{} {version}: {off} off", piece.name);
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 1000);
+}
+
 #[test]
 fn textures_show_what_is_in_the_skin() {
     const SIDE: usize = 256;
@@ -580,14 +666,14 @@ fn textures_show_what_is_in_the_skin() {
         let p = Vec3::new(0.0, 0.15 + 0.02 * i as f32, 0.3);
         scar.push(&field, Surface::skin(&field).settle(p));
     }
-    let bare = bake(&model, [], &[], SIDE);
-    let cut = bake(&model, [&scar], &[], SIDE);
+    let bare = baked(&model, [], &[], SIDE);
+    let cut = baked(&model, [&scar], &[], SIDE);
     let find = |all: &[Texture], shows: &str| -> Vec<u8> {
         let texture = all.iter().find(|texture| texture.shows == shows).unwrap();
         assert_eq!(texture.pixels.len(), SIDE * SIDE * texture.channels);
         texture.pixels.clone()
     };
-    assert_eq!(cut.len(), 8);
+    assert_eq!(cut.len(), 9);
     assert!(find(&bare, "scar").iter().all(|v| *v == 0));
     assert!(find(&cut, "scar").iter().filter(|v| **v > 200).count() > 20);
     // The body is smooth, so the bare normals point straight out nearly everywhere, and only
@@ -599,6 +685,78 @@ fn textures_show_what_is_in_the_skin() {
     let (before, after) = (steep(&bare), steep(&cut));
     assert!(before < SIDE * SIDE / 50, "{before}");
     assert!(after > before + 20, "{before} to {after}");
+}
+
+/// Where flesh lies close together the shade goes into its own texture and not into the color,
+/// and the shine is not the same all over.
+#[test]
+fn colors_have_no_shade_in_them() {
+    const SIDE: usize = 512;
+    // Two legs that stand close together, with a thin finger on one.
+    let joint = |x, y, z, radius| Joint::new(Vec3::new(x, y, z), radius, 0.01);
+    let mut armature = Armature::new("hips", joint(0.0, 0.0, 0.0, 0.12));
+    for (name, x) in [("left", 0.09), ("right", -0.09)] {
+        let knee = joint(x, -0.2, 0.0, 0.08);
+        let knee = armature.grow(Armature::ROOT, name, knee, Bone::default());
+        let foot = joint(x, -0.7, 0.0, 0.08);
+        let foot = armature.grow(knee, format!("{name}_foot"), foot, Bone::default());
+        if x > 0.0 {
+            let toe = joint(x, -0.72, 0.25, 0.012);
+            armature.grow(foot, "toe", toe, Bone::default());
+        }
+    }
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    let textures = baked(&model, [], &[], SIDE);
+    let find = |shows: &str| {
+        let mut skin = textures.iter().filter(|t| t.kind == flesh_mesh::Kind::Skin);
+        &skin.find(|texture| texture.shows == shows).unwrap().pixels
+    };
+    let (color, surface) = (find("color"), find("orm"));
+    let (muscle, bone) = (find("muscle"), find("bone"));
+    let (mut reds, mut rough) = ([Vec::new(), Vec::new()], Vec::new());
+    for i in 0..SIDE * SIDE {
+        // Metal, muscle and bone aside, only the shade is left to change the red.
+        if muscle[i] > 0 || bone[i] > 0 || find("id")[3 * i..3 * i + 3] == [0; 3] {
+            continue;
+        }
+        rough.push(surface[3 * i + 1]);
+        match surface[3 * i] {
+            ..150 => reds[0].push(f32::from(color[3 * i])),
+            230.. => reds[1].push(f32::from(color[3 * i])),
+            _ => {}
+        }
+    }
+    let [dark, light] = reds.map(|reds| {
+        assert!(reds.len() > 50, "only {}", reds.len());
+        reds.iter().sum::<f32>() / reds.len() as f32
+    });
+    assert!(
+        (dark - light).abs() < 2.0,
+        "{dark} in the shade, {light} in the open"
+    );
+    rough.sort_unstable();
+    let [low, high] = [rough.len() / 50, rough.len() * 49 / 50].map(|i| rough[i]);
+    assert!(high - low > 30, "{low} to {high}");
+    // Thin flesh glows more than thick flesh.
+    let (glow, thick) = (find("subsurface"), find("thickness"));
+    let mean = |thin: bool| {
+        let all = glow
+            .iter()
+            .zip(thick)
+            .zip(bone)
+            .filter(|((_, thick), bone)| {
+                **bone == 0
+                    && if thin {
+                        (1..100).contains(*thick)
+                    } else {
+                        **thick > 220
+                    }
+            });
+        let all: Vec<f32> = all.map(|((glow, _), _)| f32::from(*glow)).collect();
+        all.iter().sum::<f32>() / all.len() as f32
+    };
+    assert!(mean(true) > mean(false) + 50.0);
 }
 
 /// Every mask is a gray texture of its own, painted where the paint is and black elsewhere.
@@ -619,7 +777,7 @@ fn masks_become_textures() {
         mask.follow(&field, &strokes);
         mask
     });
-    let textures = bake(&model, strokes.iter().flatten(), &masks, SIDE);
+    let textures = baked(&model, strokes.iter().flatten(), &masks, SIDE);
     let find = |shows: &str| {
         let mut skin = textures.iter().filter(|t| t.kind == flesh_mesh::Kind::Skin);
         skin.find(|texture| texture.shows == shows).unwrap()
@@ -1207,13 +1365,14 @@ fn finned(meat: f32) -> Armature {
                 from = body.grow(from, name, joint(way * far, 0.012), Bone::default());
             }
         }
-        let hook = |ray: usize, i: usize, along| Hook {
+        let hook = |ray: usize, i: usize, along| Root {
             home: format!("ray{ray}_{side}.{i}").into(),
             along,
+            offset: Vec3::ZERO,
         };
         let webs = [0, 1].map(|first| Web {
             name: format!("skin{first}_{side}").into(),
-            sides: [first, first + 1].map(|ray| [hook(ray, 1, 0.0), hook(ray, 2, 0.9)]),
+            sides: [first, first + 1].map(|ray| vec![hook(ray, 1, 0.0), hook(ray, 2, 0.9)]),
             thickness: 0.012 * meat,
             hollow: 0.2,
         });
@@ -1255,6 +1414,56 @@ fn fins_have_straight_rows_and_palms_are_flesh() {
     }
 }
 
+/// A thin crest down a back, out in the open, comes out whole and rides on the bones under it.
+#[test]
+fn a_crest_is_skin_on_the_back() {
+    let joint = |y| Joint::new(Vec3::new(0.0, y, 0.0), 0.1, 0.02);
+    let mut body = Armature::new("body", joint(0.0));
+    let chest = body.grow(Armature::ROOT, "chest", joint(0.4), Bone::default());
+    body.grow(chest, "head", joint(0.8), Bone::default());
+    let side = |far: f32| {
+        let places = [("chest", 0.3), ("chest", 0.9), ("head", 0.5)];
+        let places = places.map(|(home, along)| Root {
+            offset: Vec3::new(0.0, 0.0, -far),
+            ..Root::on(home, along)
+        });
+        places.into()
+    };
+    body.add_web(Web {
+        name: "crest".into(),
+        sides: [side(0.09), side(0.3)],
+        thickness: 0.004,
+        hollow: 0.2,
+    });
+    let field = body.compile().unwrap();
+    let tips: Vec<_> = field
+        .webs()
+        .iter()
+        .map(|web| web.panel.point(0.5, 1.0))
+        .collect();
+    assert_eq!(tips.len(), 2);
+    let density = Density {
+        edge: 0.03,
+        cuts: 1,
+    };
+    let meshes = flesh_mesh::mesh(Surface::skin(&field), density).unwrap();
+    let mut sides = HashMap::new();
+    for quad in &meshes[0].quads {
+        for k in 0..4 {
+            *sides.entry((quad[k], quad[(k + 1) % 4])).or_insert(0) += 1;
+        }
+    }
+    for ((a, b), count) in &sides {
+        assert_eq!((*count, sides.get(&(*b, *a))), (1, Some(&1)));
+    }
+    for tip in tips {
+        let near = meshes[0].points.iter().map(|p| p.distance(tip));
+        let near = near.fold(f32::INFINITY, f32::min);
+        assert!(near < 0.03, "{near} from the edge at {tip}");
+    }
+    Model::new("crest", &body, &field).unwrap();
+}
+
 /// Two arms that end in hands with short, thick fingers, side by side.
 #[test]
 fn a_hand_keeps_all_its_fingers() {
@@ -1291,15 +1500,16 @@ fn a_hand_keeps_all_its_fingers() {
             }
             tips.push(to + (to - from).normalize() * 0.0112);
         }
-        let hook = |finger: usize, i: usize, along| Hook {
+        let hook = |finger: usize, i: usize, along| Root {
             home: format!("finger{finger}_{side}.{i}").into(),
             along,
+            offset: Vec3::ZERO,
         };
         for first in 0..4 {
             arm.add_web(Web {
                 name: format!("palm{first}_{side}").into(),
                 sides: [first, first + 1]
-                    .map(|finger| [hook(finger, 1, 0.0), hook(finger, 2, 0.26)]),
+                    .map(|finger| vec![hook(finger, 1, 0.0), hook(finger, 2, 0.26)]),
                 thickness: 0.0128,
                 hollow: 0.15,
             });
@@ -1550,7 +1760,7 @@ fn bones_and_flesh_come_apart_whole() {
     assert_eq!(layers, [("flesh", 1), ("bones", 2), ("weapons", 1)]);
     for model in [bones, flesh] {
         write_fbx(model, None, &mut Cursor::new(Vec::new())).unwrap();
-        assert!(!bake(model, [], &[], 64).is_empty());
+        assert!(!baked(model, [], &[], 64).is_empty());
     }
 }
 
@@ -1711,4 +1921,19 @@ fn solid_clay_keeps_its_shape_when_a_joint_bends() {
     });
     let [soft, solid] = worst;
     assert!(soft > 0.005 && solid < 0.0015, "soft {soft}, solid {solid}");
+}
+
+fn baked<'a>(
+    model: &Model,
+    scars: impl IntoIterator<Item = &'a Scar>,
+    masks: &[Mask],
+    side: usize,
+) -> Vec<Texture> {
+    let mut all = Vec::new();
+    let done = |texture| {
+        all.push(texture);
+        Ok::<_, ()>(())
+    };
+    bake(model, scars, masks, side, done).unwrap();
+    all
 }

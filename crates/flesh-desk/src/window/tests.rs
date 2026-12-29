@@ -1,6 +1,7 @@
 use gpui::{Entity, FileDropEvent, TestAppContext, TouchPhase, VisualTestContext, point};
 use gpui_component::input::InputState;
 
+use flesh_creature::Clay;
 use flesh_viewport::{Tool, settings::About};
 
 use super::*;
@@ -173,7 +174,7 @@ fn the_mouse_turns_and_zooms_the_view(cx: &mut TestAppContext) {
     let camera =
         |cx: &mut VisualTestContext| shell.update(cx, |shell, _| shell.app.frame().0.camera);
     let start = camera(cx);
-    drag(point(px(900.0), px(200.0)), point(px(700.0), px(200.0)), cx);
+    drag(point(px(850.0), px(600.0)), point(px(650.0), px(600.0)), cx);
     let turned = camera(cx);
     assert_ne!(turned.yaw, start.yaw);
     let middle = point(px(640.0), px(400.0));
@@ -519,4 +520,44 @@ fn a_menu_works_with_the_mouse_and_with_the_keys(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("2");
     assert!(!is_open(cx));
     assert_eq!(tool(&shell, cx), Tool::Pose);
+}
+
+#[gpui::test]
+fn the_ball_turns_the_view_and_not_the_creature(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    act(&shell, Action::New(Clay::Torso), cx);
+    let look = |cx: &mut VisualTestContext| shell.read_with(cx, |it, _| it.app.desk().camera);
+    let before = look(cx);
+    let [left, top, ..] = shell.read_with(cx, |it, _| it.rooms_now().ball().expect("room"));
+    // Between the ends, and then to the right.
+    let start = point(px(left + 80.0), px(top + 76.0));
+    drag(start, start + point(px(40.0), px(0.0)), cx);
+    let after = look(cx);
+    assert!((after.yaw - before.yaw).abs() > 0.3, "{after:?}");
+    assert_eq!(after.distance, before.distance);
+    assert!(shell.read_with(cx, |it, _| it.app.desk().turns.is_none()));
+    assert!(!shell.read_with(cx, |it, _| it.app.desk().can_undo));
+}
+
+#[gpui::test]
+fn a_creature_starts_with_a_click_on_its_picture(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    shell.read_with(cx, |shell, _| assert!(shell.app.desk().choices.is_some()));
+    // The three stand side by side in the middle of the window.
+    let ball = point(px(860.0), px(360.0));
+    cx.simulate_click(ball, gpui::Modifiers::default());
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        let desk = shell.app.desk();
+        assert!(desk.choices.is_none());
+        assert_eq!(desk.name, "creature");
+    });
+    // A click beside the card goes back to it, and one on the card does not.
+    act(&shell, Action::Choose, cx);
+    cx.simulate_click(point(px(900.0), px(268.0)), gpui::Modifiers::default());
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| assert!(shell.app.desk().choices.is_some()));
+    cx.simulate_click(point(px(20.0), px(400.0)), gpui::Modifiers::default());
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| assert!(shell.app.desk().choices.is_none()));
 }

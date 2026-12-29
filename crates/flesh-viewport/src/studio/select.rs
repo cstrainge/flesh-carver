@@ -1,7 +1,4 @@
-use std::{
-    f32::consts::{FRAC_1_SQRT_2, PI, TAU},
-    sync::Arc,
-};
+use std::{f32::consts::FRAC_1_SQRT_2, sync::Arc};
 
 use flesh_kernel::{Field, Pattern, Plate, PosedPlate, Vec3};
 
@@ -59,7 +56,7 @@ pub enum Grip {
 #[derive(Clone, Debug)]
 pub struct Gizmo {
     pub middle: [f32; 2],
-    /// Along, around and out. Each starts in the middle.
+    /// Along, around and out, as far as it can go there. Each starts in the middle.
     pub arrows: Vec<(Grip, Vec<[f32; 2]>)>,
     /// How big the ring is that turns it, if it can turn.
     pub ring: Option<f32>,
@@ -114,8 +111,7 @@ enum Work {
         pull: [f32; 2],
     },
     Turn {
-        last: f32,
-        turned: f32,
+        pull: [f32; 2],
     },
     Size,
     Corner {
@@ -150,8 +146,11 @@ pub(super) fn length(a: [f32; 2]) -> f32 {
     a[0].hypot(a[1])
 }
 
-pub(super) fn angle(a: [f32; 2]) -> f32 {
-    a[1].atan2(a[0])
+/// Multiplies a drag to get how far it turns a ring that faces the camera, counterclockwise. It runs straight on the way that the ring goes where it was grabbed.
+pub(super) fn pull_around(middle: [f32; 2], at: [f32; 2]) -> [f32; 2] {
+    let out = minus(at, middle);
+    let square = dot(out, out).max(1e-6);
+    [-out[1] / square, out[0] / square]
 }
 
 /// How far a point is from a line through points.
@@ -242,6 +241,13 @@ impl Gizmo {
         tip.map(|(grip, _)| *grip)
     }
 
+    /// The knob and the tips of the arrows.
+    pub(super) fn ends(&self) -> impl Iterator<Item = (Grip, [f32; 2])> {
+        let tips = self.arrows.iter();
+        let tips = tips.filter_map(|(grip, line)| Some((*grip, *line.last()?)));
+        tips.chain([(Grip::Size, self.knob)])
+    }
+
     /// Whatever is at a point of the image.
     pub(super) fn grip_near(&self, at: [f32; 2], reach: f32) -> Option<Grip> {
         let end = self.end_near(at, reach);
@@ -287,7 +293,7 @@ impl Studio {
     /// Inside of what is in the middle of the image, or as deep as what is closest to it.
     pub fn framed_middle(&self, camera: &OrbitCamera) -> Vec3 {
         let ray = camera.ray(0.0, 0.0);
-        let front = self.flesh.closest_on_ray(camera.eye(), ray);
+        let front = self.seen().closest_on_ray(camera.eye(), ray);
         // On to the far side, or not at all if this is beside the creature.
         let (_, radius) = self.flesh.bounding_sphere();
         let mut deep = 0.0;
@@ -395,7 +401,7 @@ impl Studio {
         let eye = camera.eye();
         let [corners, between] = posed.corners();
         let is_seen = |p: Vec3| {
-            let hit = self.flesh.raycast(eye, (p - eye).normalize());
+            let hit = self.seen().raycast(eye, (p - eye).normalize());
             hit.is_none_or(|hit| eye.distance(hit) + FEEL * posed.thickness > eye.distance(p))
         };
         let in_hand = self.select_grab.as_ref().map(|grab| (&grab.work, grab));
@@ -562,8 +568,7 @@ impl Studio {
                 pull: pull(Grip::Out),
             },
             Some(Grip::Turn) => Work::Turn {
-                last: angle(minus(at, middle)),
-                turned: 0.0,
+                pull: pull_around(middle, at),
             },
             Some(Grip::Size) => Work::Size,
             Some(Grip::Corner(index) | Grip::Between(index)) => {
@@ -661,12 +666,7 @@ impl Studio {
                     ..old.clone()
                 });
             }
-            Work::Turn { last, turned } => {
-                let now = angle(minus(at, middle()?));
-                *turned += (now - *last + PI).rem_euclid(TAU) - PI;
-                *last = now;
-                pattern.turn(*turned);
-            }
+            Work::Turn { pull } => pattern.turn(dot(by, *pull)),
             Work::Size => {
                 let middle = middle()?;
                 let [now, first] = [at, grab.from].map(|at| length(minus(at, middle)));

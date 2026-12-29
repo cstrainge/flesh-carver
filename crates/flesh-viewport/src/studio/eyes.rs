@@ -129,7 +129,7 @@ impl Studio {
 
     /// The eye under a ray, by its ball or its lids.
     pub fn eye_under(&self, origin: Vec3, ray: Vec3) -> Option<Arc<str>> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         let away = |eye: &flesh_kernel::PosedEye| hit.distance(eye.center) / eye.size;
         let eyes = self.flesh.eyes().iter().filter(|eye| away(eye) < LIDS);
         let nearest = eyes.min_by(|a, b| away(a).total_cmp(&away(b)));
@@ -145,7 +145,7 @@ impl Studio {
             self.eye_grab = self.hold_eye(&name).map(|grab| EyeGrab { corner, ..grab });
             return self.eye_grab.is_some();
         }
-        let hit = self.flesh.raycast(camera.eye(), ray);
+        let hit = self.seen().raycast(camera.eye(), ray);
         let hit = hit.filter(|hit| !self.flesh.is_hard_at(*hit));
         let Some(eye) = hit.and_then(|hit| self.new_eye(hit)) else {
             return false;
@@ -206,7 +206,7 @@ impl Studio {
 
     /// The point of the rim of an eye that a press there would pull.
     fn corner_under(&self, origin: Vec3, ray: Vec3, name: &str) -> Option<usize> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         let mut eyes = self.flesh.eyes().iter();
         let (at, share) = eyes.find(|eye| *eye.name == *name)?.on_rim(hit);
         let rim = &self.eye_named(name)?.rim;

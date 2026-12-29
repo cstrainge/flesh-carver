@@ -103,7 +103,7 @@ impl Studio {
 
     /// The plate that a ray meets, if it is one, and where that is on the mold of the clay.
     fn sculpted_at(&self, camera: &OrbitCamera, ray: Vec3) -> Option<(Option<Arc<str>>, Vec3)> {
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
+        let hit = self.seen().raycast(camera.eye(), ray)?;
         let plate = self.sculpted_plate(hit);
         if plate.is_none() && self.flesh.is_hard_at(hit) {
             return None;
@@ -130,7 +130,7 @@ impl Studio {
             Some(Course {
                 stroke,
                 scar: i,
-                width: scar.width(),
+                width: self.ground(None, plate.as_deref()).fitted(scar).width(),
                 middle,
                 reach: away.fold(0.0, f32::max),
                 plate,
@@ -164,7 +164,7 @@ impl Studio {
             PickedStroke {
                 index,
                 is_other: side.start > 0,
-                from: self.strokes[index][side].to_vec(),
+                from: self.as_big_as_now(&self.strokes[index][side]),
                 ahead: None,
                 before: None,
                 grab: None,
@@ -203,7 +203,28 @@ impl Studio {
     pub fn stroke_look(&self) -> Option<(Brush, f32, f32)> {
         let scar = self.stroke_in_hand()?.first()?;
         let (brush, strength) = scar.brush()?;
-        Some((brush, scar.width() / self.size, strength))
+        let plate = self.plate_of(scar);
+        let width = self.ground(None, plate.as_deref()).fitted(scar).width();
+        Some((brush, width / self.size, strength))
+    }
+
+    /// Strokes on limbs that may have become thicker or thinner since.
+    fn as_big_as_now(&self, stroke: &[Scar]) -> Vec<Scar> {
+        let fitted = stroke.iter().map(|scar| {
+            let plate = self.plate_of(scar);
+            let clay = self.ground(None, plate.as_deref());
+            clay.fitted(scar).into_owned()
+        });
+        fitted.collect()
+    }
+
+    /// The same strokes, which go by how thick the limbs are where they are now.
+    fn measured(&self, stroke: &[Scar]) -> Vec<Scar> {
+        let measured = stroke.iter().map(|scar| {
+            let plate = self.plate_of(scar);
+            self.ground(None, plate.as_deref()).measured(scar)
+        });
+        measured.collect()
     }
 
     /// The whole stroke as it will be.
@@ -242,9 +263,10 @@ impl Studio {
         // The side that the hand is on.
         let side = self.half_of(picked.index, scar);
         let clay = self.ground(None, plate.as_deref()).clone();
+        let from = self.as_big_as_now(&self.strokes[picked.index][side.clone()]);
         let picked = self.picked_stroke.as_mut().expect("it is there");
         picked.is_other = side.start > 0;
-        picked.from = self.strokes[picked.index][side].to_vec();
+        picked.from = from;
         picked.grab = Some(Grab { plate, at, clay });
         true
     }
@@ -371,10 +393,10 @@ impl Studio {
         let old = &self.strokes[index];
         let last = if picked.is_other { old.len() - 1 } else { 0 };
         let place = self.half_of(index, last);
-        let mut stroke = side;
+        let mut stroke = self.measured(&side);
         if self.mirror && self.is_even(old) {
             let twins = self.twin_scars(&stroke);
-            stroke.extend(twins);
+            stroke.extend(self.measured(&twins));
             if picked.is_other && stroke.len() == old.len() {
                 stroke.rotate_right(place.start);
             }
