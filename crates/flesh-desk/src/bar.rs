@@ -33,7 +33,7 @@ pub struct Entry {
     /// The color that it has on the creature, if it has one.
     color: Option<Color>,
     /// Those with the same number belong together, such as a brush and its opposite.
-    pair: Option<usize>,
+    pub pair: Option<usize>,
 }
 
 /// All of them, tab by tab.
