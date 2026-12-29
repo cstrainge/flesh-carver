@@ -75,7 +75,7 @@ impl Studio {
                 .map(move |(side, _)| (i, side))
         });
         let rows: Vec<Which> = rows.collect();
-        let (flesh, strokes) = (&self.flesh, &self.strokes);
+        let (flesh, strokes) = (self.flesh(), &self.strokes);
         let shown = rows.par_iter().map(|which| {
             let row = &strokes[which.0][which.1];
             (*which, hung_feathers(flesh, row, *which))
@@ -101,7 +101,7 @@ impl Studio {
         if let Some(end) = self.lock_dot_near(camera, at, reach)
             && let Some(row) = self.picked_lock()
         {
-            let row = row.plumes(&self.flesh);
+            let row = row.plumes(self.flesh());
             let ends = [row.first(), row.last()].map(|feather| feather.copied());
             if let [Some(first), Some(last)] = ends {
                 self.hair.grab = Some(Grab::Feather(end, [first, last]));
@@ -115,8 +115,10 @@ impl Studio {
     }
 
     fn pulling_from(&self, camera: &OrbitCamera, at: [f32; 2]) -> Option<Pulling> {
-        let from = self.flesh.raycast(camera.eye(), camera.ray(at[0], at[1]))?;
-        if self.flesh.is_hard_at(from) {
+        let from = self
+            .flesh()
+            .raycast(camera.eye(), camera.ray(at[0], at[1]))?;
+        if self.flesh().is_hard_at(from) {
             return None;
         }
         // Any chain of bones will do, so that a back can have a crest.
@@ -141,7 +143,7 @@ impl Studio {
             let out = out.normalize_or(along.any_orthonormal_vector());
             let mut p = line[i];
             for _ in 0..48 {
-                let deep = -self.flesh.distance(p).value;
+                let deep = -self.flesh().distance(p).value;
                 if deep < 1e-4 {
                     break;
                 }
@@ -178,7 +180,7 @@ impl Studio {
             let count = (run / (APART * width)).clamp(3.0, MANY) as u32;
             let ends = [way, last].map(|way| Quill { way, flat });
             let zipped = self.hair.plumage.zipped;
-            let row = Scar::feathers(width, zipped, count, &self.flesh, line, ends);
+            let row = Scar::feathers(width, zipped, count, self.flesh(), line, ends);
             let row = row.map(|row| row.with_look(self.hair.look));
             pulling.row.extend(row);
             let twins = self.twin_scars(&pulling.row);
@@ -192,7 +194,7 @@ impl Studio {
         let stroke = self.strokes.len();
         let new = row.iter().enumerate();
         let new: Vec<Lock> = new
-            .flat_map(|(side, row)| hung_feathers(&self.flesh, row, (stroke, side)))
+            .flat_map(|(side, row)| hung_feathers(self.flesh(), row, (stroke, side)))
             .collect();
         self.hair.plumes.truncate(self.hair.plume_of.len());
         self.hair.plumes.extend(new);
@@ -217,7 +219,7 @@ impl Studio {
 
     fn refan(&mut self, ends: [Quill; 2]) {
         let row = self.picked_lock();
-        let row = row.and_then(|row| row.fanned(&self.flesh, ends));
+        let row = row.and_then(|row| row.fanned(self.flesh(), ends));
         if let Some(row) = row {
             self.change_picked(row);
         }
@@ -225,7 +227,7 @@ impl Studio {
 
     /// The tips of the first and the last feather of the picked row.
     pub(super) fn feather_dots(&self) -> Vec<Vec3> {
-        let row = self.picked_lock().map(|row| row.plumes(&self.flesh));
+        let row = self.picked_lock().map(|row| row.plumes(self.flesh()));
         let row = row.unwrap_or_default();
         let ends = [row.first(), row.last()].into_iter().flatten();
         ends.map(|feather| feather.root + feather.quill.way)
@@ -235,7 +237,7 @@ impl Studio {
     /// The outside of a row: along its first feather, its tips and back along the last.
     pub(super) fn feather_lines(&self, which: Which) -> Vec<Vec<Vec3>> {
         let row = self.strokes.get(which.0).and_then(|row| row.get(which.1));
-        let row = row.map(|row| row.plumes(&self.flesh)).unwrap_or_default();
+        let row = row.map(|row| row.plumes(self.flesh())).unwrap_or_default();
         let (Some(first), Some(last)) = (row.first(), row.last()) else {
             return Vec::new();
         };
@@ -253,7 +255,7 @@ impl Studio {
     ) -> Option<Which> {
         let ([right, _, forward], eye) = (camera.axes(), camera.eye());
         let away = |p: Vec3| (p - eye).dot(forward);
-        let skin = self.flesh.raycast(eye, camera.ray(at[0], at[1]));
+        let skin = self.flesh().raycast(eye, camera.ray(at[0], at[1]));
         let skin = skin.map_or(f32::INFINITY, away);
         let all = self.hair.plume_of.iter().zip(&self.hair.plumes);
         let hits = all.filter_map(|(which, feather)| {
@@ -294,7 +296,7 @@ impl Studio {
                 dial("Zipped", plumage.zipped, [0.0, 1.0]),
             ];
         };
-        let ends = scar.plumes(&self.flesh);
+        let ends = scar.plumes(self.flesh());
         let long = ends.first().map_or(0.0, |first| first.quill.way.length());
         let long = long / self.size;
         let wide = (scar.width() / (WIDEST * self.size)).sqrt();
@@ -320,7 +322,7 @@ impl Studio {
             }
             return;
         };
-        let ends = scar.plumes(&self.flesh);
+        let ends = scar.plumes(self.flesh());
         let long = ends.first().map_or(1.0, |first| first.quill.way.length());
         let tuned = match index {
             0 => {
@@ -358,12 +360,19 @@ fn beside(camera: &OrbitCamera, at: [f32; 2], p: Vec3) -> Vec3 {
 /// Every feather of a row in the pose of `flesh`.
 fn hung_feathers(flesh: &Field, row: &Scar, (stroke, side): Which) -> Vec<Lock> {
     let zipped = row.brush().map_or(1.0, |(_, zipped)| zipped);
-    let feathers = row.plumes(flesh).into_iter().enumerate();
+    let feathers = row.plumes(flesh);
+    // From the middle of the first one to that of the last.
+    let middle = |feather: &Feather| feather.root + 0.5 * feather.quill.way;
+    let next = match &feathers[..] {
+        [first, .., last] => middle(last) - middle(first),
+        _ => Vec3::ZERO,
+    };
+    let feathers = feathers.into_iter().enumerate();
     let first = seed(stroke, side).wrapping_mul(MOST_FEATHERS);
     feathers
         .map(|(i, feather)| {
             let seed = first.wrapping_add(i as u32);
-            Lock::feather(&feather, zipped, row.look(), seed)
+            Lock::feather(&feather, next, zipped, row.look(), seed)
         })
         .collect()
 }

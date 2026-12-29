@@ -10,7 +10,8 @@ use glam::{Vec2, vec2};
 use crate::{
     Grip, TurnGrip,
     colors::{
-        ALARM, ALONG, AROUND, BONE, Color, DIM, NOD, OUT, OXBLOOD, PANEL, STUCK, SWAY, TWIST, WHITE,
+        ALARM, ALONG, AROUND, BONE, Color, DIM, NOD, OUT, OXBLOOD, PANEL, STUCK, SWAY, TRIM, TWIST,
+        WHITE,
     },
     desk::{Desk, Dot, Handles, Heart, Limits, Line, Look, Ring, Spindle, Sun},
 };
@@ -134,8 +135,8 @@ fn look(grip: TurnGrip) -> (f32, Color, &'static str) {
         TurnGrip::Sway => (6.0, SWAY, "Lean"),
         TurnGrip::Twist => (6.0, TWIST, "Twist"),
         TurnGrip::Open | TurnGrip::Closed => (7.0, NOD, "How far it bends"),
-        TurnGrip::Aside => (6.5, SWAY, "How far it leans"),
-        TurnGrip::Spin => (6.5, TWIST, "How far it twists"),
+        TurnGrip::Aside | TurnGrip::OtherSide => (6.5, SWAY, "How far it leans"),
+        TurnGrip::Spin | TurnGrip::OtherSpin => (6.5, TWIST, "How far it twists"),
         TurnGrip::Way => (6.5, AROUND, "Which way it bends"),
         TurnGrip::Middle => (6.5, OUT, "Where the middle is"),
         TurnGrip::Edge => (7.0, ALONG, "How far it swings"),
@@ -267,6 +268,21 @@ impl Sheet {
         if let Some(cut) = desk.cut {
             for (width, color) in [(6.0, PANEL), (3.0, ALARM)] {
                 self.line(self.places(&cut), width, color);
+            }
+        }
+        if let Some([a, b, way]) = desk.trim {
+            let [from, to] = [self.place(a), self.place(b)];
+            let way = Vec2::from_array(way);
+            // Paler and paler towards what goes.
+            for far in [16.0, 32.0, 48.0] {
+                self.marks.push(Mark::Shape {
+                    corners: vec![from, to, to + way * far, from + way * far],
+                    fill: TRIM.faded(0.12),
+                    edge: None,
+                });
+            }
+            for (width, color) in [(5.0, PANEL), (2.5, TRIM)] {
+                self.line(vec![from, to], width, color);
             }
         }
         if let Some([from, to]) = desk.frame {

@@ -33,12 +33,14 @@ use crate::{
 };
 
 use shift::Shift;
+use trim::Cut;
 
 mod between;
 mod pack;
 mod shift;
 mod slide;
 mod stack;
+mod trim;
 
 pub use between::Between;
 pub use stack::Stack;
@@ -138,6 +140,9 @@ pub enum Brush {
     Hair,
     /// Pulls a row of feathers out of a limb and leaves the shape alone, like hair.
     Feathers,
+    /// Slices off what hangs past a line. It has four points: the ends of the line on the skin,
+    /// how deep it goes, and one on the side that comes off.
+    Trim,
 }
 
 impl Brush {
@@ -355,6 +360,8 @@ pub struct Clay {
     slope: f32,
     /// The strokes that are in it, each with what it replaced, if that is still known.
     strokes: Vec<Done>,
+    /// Cuts of strokes that it no longer knows, see [`Stack`].
+    cuts: Vec<Cut>,
     patch: Patch,
     /// The marks of others that go along with the stroke in hand and are to be strokes of their
     /// own, see [`along`](Self::along).
@@ -693,6 +700,7 @@ impl Clay {
             deepest: 0.0,
             slope: 0.0,
             strokes: Vec::new(),
+            cuts: Vec::new(),
             patch: Patch::default(),
             others: Vec::new(),
             spared: Vec::new(),
@@ -1390,6 +1398,15 @@ impl Clay {
             }
             return;
         }
+        if brush == Brush::Trim {
+            // Half a cut is none.
+            if let ([Some(a), Some(b), Some(deep), Some(gone)], true) =
+                (&points[..], which.end == 4)
+            {
+                self.trim([*a, *b, *deep, *gone]);
+            }
+            return;
+        }
         // Paint does not pull thin limbs out of shape, and knuckles are in a row of them.
         let spared = match brush {
             Brush::Paint | Brush::Bone | Brush::Hair | Brush::Feathers => {
@@ -1803,7 +1820,7 @@ impl Clay {
                     self.work(dab, 0);
                 }
             }
-            Brush::Hair | Brush::Feathers => {}
+            Brush::Hair | Brush::Feathers | Brush::Trim => {}
             Brush::Move | Brush::Pinch => {
                 // All have to see the clay as it was before another one moved.
                 for outcome in [2, 1, 0].map(|grid| self.outcome(dab, grid)) {
@@ -2527,7 +2544,7 @@ impl Clay {
                     before + (around / 6.0 - (before - under)) * weight
                 }
                 // See `paint`.
-                Brush::Paint | Brush::Hair | Brush::Feathers => before,
+                Brush::Paint | Brush::Hair | Brush::Feathers | Brush::Trim => before,
                 Brush::Move => {
                     // Back through all steps at once. Taking the clay from where each step
                     // left it would blur it every time.
@@ -3250,6 +3267,8 @@ pub struct CoatBone {
     /// The parts that pull on its skin, itself included. None if the mold does not have
     /// this part, or if it is a muscle.
     pub around: Vec<usize>,
+    /// How hard it pulls, compared with a plain bone.
+    pub hold: f32,
 }
 
 /// How often a point is brought closer to where it was on the mold.
@@ -3260,6 +3279,12 @@ const STRETCHED: f32 = 1.3;
 const MOST_STRETCHED: f32 = 2.5;
 /// How quickly a bone's pull fades with the distance from it, in its radii.
 pub const PULL: f32 = 2.0;
+/// How big the ball in a bent joint is, in radii of the bones there, and how hard it holds
+/// on to the skin over it.
+const BALL: f32 = 1.3;
+const HOLD: f32 = 6.0;
+/// How far a joint is bent when its ball starts to hold, and when it holds fully, in radians.
+const HOLDS: [f32; 2] = [0.1, 0.5];
 
 impl Coat {
     /// `field` is the creature without this clay.
@@ -3277,9 +3302,11 @@ impl Coat {
                 now: part.posed.clone(),
                 mold: bone.map_or(&part.rest, |bone| &bone.rest).clone(),
                 around,
+                hold: 1.0,
             }
         });
-        let bones: Vec<_> = bones.collect();
+        let mut bones: Vec<_> = bones.collect();
+        hold_joints(&mut bones);
         let is_still = clay.mold.body().is_some_and(|mold| field.is_still(mold));
         let jaws = field.heads().iter().filter(|head| !head.is_jaw_at_rest());
         let mut coat = Self {
@@ -3514,7 +3541,7 @@ impl Coat {
             let (mut at, mut back, mut total) = (Vec3::ZERO, Vec3::ZERO, 0.0);
             for i in &owner.around {
                 let bone = &self.bones[*i];
-                let weight = pull(&bone.mold, q);
+                let weight = bone.hold * pull(&bone.mold, q);
                 let place = carry(&bone.mold, &bone.now, q);
                 at += place * weight;
                 back += turned_back(bone, q, p - place) * weight;
@@ -3569,7 +3596,7 @@ impl Coat {
             return v;
         };
         let bones = owner.around.iter().map(|i| &self.bones[*i]);
-        let turned = bones.map(|bone| turned_back(bone, q, v) * pull(&bone.mold, q));
+        let turned = bones.map(|bone| turned_back(bone, q, v) * (bone.hold * pull(&bone.mold, q)));
         let mut turned = turned.sum::<Vec3>().normalize_or_zero() * v.length();
         if let Some(stiff) = &self.stiff {
             let (soft, mut total) = (turned, 0.0);
@@ -3582,6 +3609,57 @@ impl Coat {
             turned = (soft + off / total.max(1.0)).normalize_or_zero() * v.length();
         }
         turned
+    }
+}
+
+/// Puts a ball in every joint that is bent, turned halfway. What is sculpted over the joint
+/// stays with it, so that a bony point keeps its shape and the skin beside it stretches.
+/// Without it the point itself would be pulled apart between the two bones.
+fn hold_joints(bones: &mut Vec<CoatBone>) {
+    let count = bones.len();
+    let is_there = |bone: &CoatBone| !bone.around.is_empty();
+    for before in 0..count {
+        let end = bones[before].mold.end();
+        let starts = |i: &usize| {
+            let start = bones[*i].mold.start();
+            *i != before && is_there(&bones[*i]) && start.distance(end) < 1e-5
+        };
+        // All that starts at a joint turns alike.
+        let Some(after) = (0..count).find(starts) else {
+            continue;
+        };
+        if !is_there(&bones[before]) {
+            continue;
+        }
+        // As the flesh right at the joint is turned, which a twist may wring.
+        let turns = [(before, 1.0), (after, 0.0)].map(|(i, t)| {
+            let frame =
+                |bone: &TaperedCapsule| Mat3::from_cols_array_2d(&bone.frame_at(t).map(Into::into));
+            Quat::from_mat3(&(frame(&bones[i].now) * frame(&bones[i].mold).transpose()))
+        });
+        let bent = turns[0].angle_between(turns[1]);
+        let holds = ((bent - HOLDS[0]) / (HOLDS[1] - HOLDS[0])).clamp(0.0, 1.0);
+        if holds == 0.0 {
+            continue;
+        }
+        let turn = turns[0].slerp(turns[1], 0.5);
+        let radius = |bone: &TaperedCapsule| BALL * bone.radii()[1];
+        let mold = TaperedCapsule::sphere(end, radius(&bones[before].mold));
+        let now = TaperedCapsule::sphere(bones[before].now.end(), radius(&bones[before].now));
+        let ball = bones.len();
+        let there = [before, after].map(|i| bones[i].mold.clone());
+        let is_near = |bone: &CoatBone| {
+            is_there(bone) && there.iter().any(|there| scar::touches(&bone.mold, there))
+        };
+        for bone in bones.iter_mut().take(count).filter(|bone| is_near(bone)) {
+            bone.around.push(ball);
+        }
+        bones.push(CoatBone {
+            now: now.carried(now.start(), turn, now.start()),
+            mold,
+            around: Vec::new(),
+            hold: HOLD * holds * holds * (3.0 - 2.0 * holds),
+        });
     }
 }
 

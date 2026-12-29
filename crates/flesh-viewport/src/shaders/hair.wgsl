@@ -176,6 +176,7 @@ fn barb(lock: u32, index: u32, corner: u32) -> Strand {
     var half_width: f32;
     var s = t;
     var own = 1.0;
+    var open = 1.0;
     let is_shaft = index == 0u;
     if is_shaft {
         let shaft = shaft_at(lock, t * 0.97);
@@ -195,7 +196,8 @@ fn barb(lock: u32, index: u32, corner: u32) -> Strand {
         // They lean toward the tip. Loose ones go where they want, and curl.
         let lean = 0.8 + 0.9 * loose * (chance(seed + 1u) - 0.5);
         let curl = loose * 2.4 * (chance(seed + 2u) - 0.5);
-        let cup = 0.1 + 0.02 * chance(seed + 3u);
+        // All alike where it is closed, or feathers that lie on each other would mingle.
+        let cup = 0.04 + 0.1 * loose * chance(seed + 3u);
         p = shaft.at + reach * (shaft.side * hand * t + shaft.ahead * lean * t * (0.6 + 0.4 * t)
             + flat * (curl - cup) * t * t);
         along = normalize(shaft.side * hand + shaft.ahead * lean * (0.6 + 0.8 * t) + flat * (curl - cup) * 2.0 * t);
@@ -206,8 +208,12 @@ fn barb(lock: u32, index: u32, corner: u32) -> Strand {
         }
         // Wide enough to lie over the next one, or thin with gaps.
         half_width = 0.5 * long / f32(pairs) * mix(0.22, 1.0, zipped * (2.0 - zipped)) * (1.0 - 0.7 * loose * t);
-        own = mix(0.5, chance(seed + 5u), 0.3 + 0.7 * loose);
+        own = mix(0.5, chance(seed + 5u), 0.15 + 0.85 * loose);
+        // Darker toward the edge that is under the next feather.
+        open = 1.0 - select(0.15, 0.6, hand < 0.0) * t * zipped;
     }
+    // No two are quite the same color.
+    own += 0.5 * (chance(mixed(u32(told(lock, SEED)))) - 0.5);
     let toward = p - view.eye;
     // Both sides are lit, and the shaft lies on top.
     out = select(out, -out, dot(out, toward) > 0.0);
@@ -224,7 +230,7 @@ fn barb(lock: u32, index: u32, corner: u32) -> Strand {
         along,
         out,
         from_eye,
-        vec3f(s, 1.0, own),
+        vec3f(s, open, own),
         vec3f(told(lock, ROOT), told(lock, ROOT + 1u), told(lock, ROOT + 2u)),
         vec3f(told(lock, TIP), told(lock, TIP + 1u), told(lock, TIP + 2u)),
     );

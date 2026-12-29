@@ -6,7 +6,7 @@ use crate::OrbitCamera;
 impl Studio {
     /// Where limbs run into each other, melted or not.
     pub fn meetings(&self) -> Vec<Meeting> {
-        self.flesh.meetings()
+        self.flesh().meetings()
     }
 
     /// The one whose mark is within `reach` of a place in the view.

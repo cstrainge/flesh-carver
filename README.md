@@ -51,6 +51,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   makes it thicker.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
   held. Then drag one and they all go: a row of plates, or two whole fingers.
+  They get one gizmo together: an arrow moves all of them one way, up, sideways or to the
+  front. The ring turns, the dot swings and the square sizes each limb and plate on its own
+  place, so fingers stay on the hand. Picked joints turn around their middle.
   A click on bare flesh with `Shift` picks a whole limb.
   With two plates picked, *Join* makes them one.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
@@ -58,7 +61,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   set how close they are and how big the last one is.
   *Split in two* cuts the limb of the picked joint in two along its length, from that joint
   on. A hand shares out its fingers, and muscles, plates and clay go with the half that they
-  are on. Its dials then set how far apart the halves are and turn the cut.
+  are on. Its dials then set how far apart the halves are and turn the cut. With *Mirror* on,
+  a tail in the middle becomes a left and a right one.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Drag the flesh, and that part swings from the
@@ -79,11 +83,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   turns until its limit, even past the end of the curve, and dragging back undoes it. Joints
   that are locked show a faint red lock, which stands out when you point at one or pick it.
   To give a joint a limit, turn it as far as it should go and press *Stop bending here*, or
-  the same for leaning and twisting. Then turn it the other way and do that again. At a limit
+  the same for leaning and twisting. Then turn it the other way and do that again, because
+  each side has its own limit: a wrist leans further away from the thumb. At a limit
   a lock shows up beside the dot, and the button lets the joint go further instead.
   *Set limits* shows how far the joint goes, and is the same for every joint. *Forward and
-  back*, *Side to side* and *Twist* each have a *Lock* and a slider, and a dot of the same
-  color to drag on the creature. A bend turns along with the twist, so a hand that is turned
+  back*, *Side to side* and *Twist* each have a *Lock*, a slider for either side, and dots of
+  the same color to drag on the creature. A bend turns along with the twist, so a hand that is turned
   over still bends toward its palm. Switch *The bend turns with it* off for an elbow. The blue dot turns which way a joint bends. *Hinge* and
   *Ball* are good places to start from. Click another joint to go on with that one, and press
   *Done* or Esc to go back to posing. The limits stay on, and their dots are out of the way.
@@ -103,8 +108,11 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   loose limbs and all. Drag a key to change when it happens, or hold Alt to leave a copy
   behind. A creature can have many *Moves*, and *Loop* makes one go round and round. What is
   pinned in two keys in a row stays put on the way, so a foot does not slip. The pose that the
-  creature has outside of the timeline stays as it is. The sample arm comes with one, *fist*.
-  Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around. In Play eyes blink, and a creature
+  creature has outside of the timeline stays as it is. Jaws, eyes and expressions have small
+  keys of their own, so the head goes on turning through a wink. *Blink* shuts all eyes at the
+  frame you are on and opens them again right after. The sample arm comes with one, *fist*.
+  Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around.
+  *Look at me* turns all eyes to you. In Play eyes blink, and a creature
   that has no pose bites.
   *New expression* teaches the creature something to do, such as a snarl. Pick a name, drag the
   face to where the snarl takes it, and press *Done*. From then on a slider plays it. Jaws,
@@ -219,7 +227,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
 - **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Inflate*
-  swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold, *Pinch* draws the skin together to sharpen folds and rims, *Smooth* irons out lumps and
+  swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold, *Pinch* draws the skin together to sharpen folds and rims, *Trim* slices off what is past a line you draw across it (*Alt* takes the other side), *Smooth* irons out lumps and
   creases, in the body too, and *Move* pulls a whole lump along. *Folds* wrinkles the skin
   and knows the body: the wrinkles run across the limb, crowd at the joints and part
   around a plate under the skin, like a kneecap. *Bone* brings out the skeleton where you
@@ -263,14 +271,20 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   from the Scar tool look like scars there by themselves.
   Such a look can also go places by itself. Pick a *Material* such as *Grime* or *Gilded*, and it
   settles in the folds or on the edges, over bone, on thin skin, over muscle or on top, as much as
-  its sliders say. Paint where you want more of it, and wipe it off where you want none.
+  its sliders say. *Seams* are where plates and claws meet the skin. *Fold size*, *Contrast*, *Patch
+  size* and *Shuffle* change how it spreads there. Paint where you want more of it, and wipe it off
+  where you want none.
+  *Wears off* eats into the surface instead, down to the layers inside that are described below.
+  *Scuffed* does that to all edges.
   Masks with a look stack like paint. The one at the top of the list covers those below, and *Move
   up* and *Move down* change that. *How much shows* makes one fainter, *Hide* leaves its look out,
   and *Lock* keeps brushes off it.
   *+ Layer inside* says what the creature is made of below its surface: any number of layers, each
   with a name, a thickness and a look. They show where you dig with *Cut open* on in the Sculpt
   tool, the next one the deeper you go. A layer can also have the shape of the creature's bones or
-  muscles, so that a cut lays bare the very ones that are there. Any other groove or dent keeps the skin it had. For now cuts
+  muscles, so that a cut lays bare the very ones that are there. Any other groove or dent keeps
+  the skin it had. How a cut looks is up to the brush: *Ragged*, *Wet* and *Burnt* below *Cut open*
+  go from a clean slice to shreds, blood and char, and each stroke keeps its own. For now cuts
   show in exported textures only.
   *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
   moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
@@ -440,15 +454,18 @@ The sample arm that the app starts with is a creature like any other. It comes f
 ### Edit layers
 
 Press *+ New edit layer* on the right and do whatever you like, with any tool. All of it goes on
-that edit layer: what you reshape, sculpt, scar and paint. *Hide* takes it all away, *Show* brings it
+that edit layer: what you reshape, sculpt, scar and paint, and new parts such as horns. *Hide* takes it all away, *Show* brings it
 back, and *How much shows* sets its strength. Click another edit layer to work on that, or
 *Plain creature* for what lies under all of them. You can come back to any of them whenever you
 want. *Lock* keeps one from changing. The *...* next to that renames, duplicates or
 deletes it, merges it into the one below, or makes a slider of it.
 
 What is hidden is not exported either. Smooth and Move only work on the clay of the edit layer
-that you are on. New parts, joints and colors can't be on an edit layer yet. They go on
-the plain creature, and the app tells you when that happens. Poses don't belong to any of them.
+that you are on. A new part hides with its edit layer, together with everything that sits on it.
+What you did to that part elsewhere comes back with it. A part is there or not, so *How much
+shows* does nothing to it. More joints in a limb that is already there, new colors and parts that
+you take off can't be on an edit layer yet. They go on the plain creature, and the app tells you
+when that happens. Poses don't belong to any of them.
 
 ### Sliders of its own
 
@@ -577,6 +594,10 @@ Those with a name that face capture knows are called just what it calls them, so
 comes out as `noseSneerLeft` and `noseSneerRight`. Names of your own stay as they are, and what
 a creature has no expression for is left out. Use either the shapes or the bones of a jaw or a
 lid, because the two add up. In Unreal, turn on **Import Morph Targets**. Nanite ignores them.
+
+Every move from the timeline is a clip of its own, under its own name, with bones and shapes
+worked out for each of its 30 frames a second. Nothing has to be wired up to play one. Jiggle
+and loose limbs are not in it yet.
 
 All skin is laid out flat for textures, with seams where they show least, and all versions
 share that layout. Next to the `.fbx` you get a folder of textures, and Blender shows the

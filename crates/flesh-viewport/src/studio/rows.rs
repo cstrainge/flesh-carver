@@ -95,10 +95,10 @@ impl Studio {
             };
             let under = self.plate_near(camera, at);
             is_on_it = under.is_some_and(|name| *name == *plate.name);
-            let Some(pattern) = Pattern::of(&self.armature, &self.flesh, plate) else {
+            let Some(pattern) = Pattern::of(&self.armature, self.flesh(), plate) else {
                 return false;
             };
-            skin = self.flesh.bare();
+            skin = self.flesh().bare();
             start = pattern.middle();
             size = pattern.extent(pattern.ways(&skin)[0]);
             base = Base::Plate(Box::new(plate.clone()), Box::new(pattern));

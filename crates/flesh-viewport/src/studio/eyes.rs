@@ -131,7 +131,7 @@ impl Studio {
     pub fn eye_under(&self, origin: Vec3, ray: Vec3) -> Option<Arc<str>> {
         let hit = self.seen().raycast(origin, ray)?;
         let away = |eye: &flesh_kernel::PosedEye| hit.distance(eye.center) / eye.size;
-        let eyes = self.flesh.eyes().iter().filter(|eye| away(eye) < LIDS);
+        let eyes = self.flesh().eyes().iter().filter(|eye| away(eye) < LIDS);
         let nearest = eyes.min_by(|a, b| away(a).total_cmp(&away(b)));
         nearest.map(|eye| eye.name.clone())
     }
@@ -149,13 +149,13 @@ impl Studio {
             return true;
         }
         let hit = self.seen().raycast(camera.eye(), ray);
-        let hit = hit.filter(|hit| !self.flesh.is_hard_at(*hit));
+        let hit = hit.filter(|hit| !self.flesh().is_hard_at(*hit));
         let Some(eye) = hit.and_then(|hit| self.new_eye(hit)) else {
             return false;
         };
         let grab = EyeGrab {
             before: self.body(),
-            bare: self.flesh.clone(),
+            bare: self.flesh().clone(),
             name: None,
             eye,
             corner: None,
@@ -167,12 +167,12 @@ impl Studio {
 
     /// An eye like the last one.
     fn new_eye(&self, hit: Vec3) -> Option<Eye> {
-        let eye = Eye::on("new", &self.flesh, hit, 1.0)?;
+        let eye = Eye::on("new", self.flesh(), hit, 1.0)?;
         let last = self.eye_in_hand.as_ref();
         let last = last.and_then(|name| self.eye_named(name));
         let last = last.or(self.armature.eyes().last());
         let size = || {
-            let bone = &self.flesh.part(&eye.home)?.posed;
+            let bone = &self.flesh().part(&eye.home)?.posed;
             let seat = bone.start().lerp(bone.end(), eye.along);
             Some((SIZE * hit.distance(seat)).clamp(SIZES[0], SIZES[1]))
         };
@@ -210,7 +210,7 @@ impl Studio {
     /// The point of the rim of an eye that a press there would pull.
     fn corner_under(&self, origin: Vec3, ray: Vec3, name: &str) -> Option<usize> {
         let hit = self.seen().raycast(origin, ray)?;
-        let mut eyes = self.flesh.eyes().iter();
+        let mut eyes = self.flesh().eyes().iter();
         let (at, share) = eyes.find(|eye| *eye.name == *name)?.on_rim(hit);
         let rim = &self.eye_named(name)?.rim;
         let away = |i: &usize| at.angle_to(rim[*i].truncate()).abs();
@@ -226,7 +226,7 @@ impl Studio {
 
     /// Pulls a point of the rim to a ray.
     fn pull_corner(&self, grab: &mut EyeGrab, corner: usize, origin: Vec3, ray: Vec3) -> bool {
-        let mut eyes = self.flesh.eyes().iter();
+        let mut eyes = self.flesh().eyes().iter();
         let Some(eye) = eyes.find(|eye| Some(&eye.name) == grab.name.as_ref()) else {
             return false;
         };

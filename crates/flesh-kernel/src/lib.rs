@@ -68,6 +68,7 @@ mod solid;
 mod stiff;
 mod strap;
 mod sway;
+mod take;
 mod tie;
 mod tug;
 mod turning;
@@ -99,13 +100,16 @@ pub use glam::{Mat3, Quat, Vec2, Vec3};
 pub use hair_look::HairLook;
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
 pub use hide::{Grain, Hide, Look, MOST_NEAR, Pelt, PosedPelt, Tile, Worn};
-pub use mask::{Cuts, Finish, Mask, PlaceNumber, Places, PosedCuts, PosedMask, Site, Within};
+pub use mask::{
+    Cuts, Finish, Mask, PlaceNumber, Places, PosedCuts, PosedMask, Site, Spread, SpreadNumber,
+    Within,
+};
 pub use mouth::{Mouth, Tooth};
-pub use moves::{Key, Move, Stance};
+pub use moves::{Key, Move, Only, Stance, face_part};
 pub use pattern::Pattern;
 pub use plate::{Plate, PosedPlate, Seat};
 pub use row::{Row, Spacing, Spot};
-pub use scar::{Anchor, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
+pub use scar::{Anchor, Gash, GashNumber, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;
 pub use side::{Side, mirrored, mirrored_turn, twin_name};
 pub use skin::{Drift, Skin};
@@ -113,6 +117,7 @@ pub use solid::Form;
 pub use stiff::{Stiff, StiffNow, StiffPatch};
 pub use strap::{Bend, Bulge, Root, Strap};
 pub use sway::Sway;
+pub use take::Take;
 pub use tie::{Lesson, Shift, Tie};
 pub use tug::{Expression, Lip, PosedTug, Tug};
 pub use turning::{Hinge, Turning};

@@ -51,7 +51,8 @@ const BARBS: u32 = 113;
 const FEWEST_BARBS: u32 = 17;
 const BARB_STEPS: u32 = 5;
 /// How much each feather is turned around its shaft, so that it lies over the next.
-const LAP: f32 = 0.12;
+/// That has to be more than twice as much as its sides bend down in hair.wgsl.
+const LAP: f32 = 0.16;
 /// How far its tip bends down, compared with its length.
 const SAG: f32 = 0.06;
 
@@ -99,11 +100,19 @@ impl Lock {
         }
     }
 
-    pub(crate) fn feather(feather: &Feather, zipped: f32, look: HairLook, seed: u32) -> Self {
+    /// A feather that lies over the one that is `next` to it, which is the way there.
+    pub(crate) fn feather(
+        feather: &Feather,
+        next: Vec3,
+        zipped: f32,
+        look: HairLook,
+        seed: u32,
+    ) -> Self {
         let Quill { way, flat } = feather.quill;
         let long = way.length();
         let side = way.normalize_or(Vec3::Y).cross(flat);
         let side = side.normalize_or(way.normalize_or(Vec3::Y).any_orthonormal_vector());
+        let side = if side.dot(next) < 0.0 { -side } else { side };
         let points = std::array::from_fn(|i| {
             let t = i as f32 / (POINTS - 1) as f32;
             let sag = flat * (SAG * long * t * t);
@@ -270,6 +279,15 @@ fn thinned(locks: &[Lock]) -> Cow<'_, [Lock]> {
     fewer.into()
 }
 
+/// In which order locks hide the most of what is drawn after them, so that the card need not
+/// work out its color.
+fn nearest_first(middles: &[Vec3], eye: Vec3) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..middles.len()).collect();
+    let away = |i: &usize| middles[*i].distance_squared(eye);
+    order.sort_by(|a, b| away(a).total_cmp(&away(b)));
+    order
+}
+
 /// How thick a lock is at a place from 0 at its root to 1 at its tip, relative to the most.
 pub(crate) fn thickness(t: f32) -> f32 {
     (0.55 + 1.6 * t).min(1.0) * (1.0 - 0.9 * t.powi(3))
@@ -353,6 +371,8 @@ pub(crate) struct HairLayer {
     locks: wgpu::Buffer,
     /// How many strands are in each lock, and in how many steps each is drawn.
     strands: Vec<[u32; 2]>,
+    /// The middle of each lock.
+    middles: Vec<Vec3>,
     format: wgpu::TextureFormat,
     canvas: RefCell<Option<Canvas>>,
 }
@@ -466,6 +486,7 @@ impl HairLayer {
             layout,
             locks: lock_buffer(device, 64),
             strands: Vec::new(),
+            middles: Vec::new(),
             format,
             canvas: RefCell::default(),
         }
@@ -486,6 +507,8 @@ impl HairLayer {
             .iter()
             .map(|lock| [lock.strands.min(STRIDE), lock.steps()])
             .collect();
+        let middles = locks.iter().map(|lock| lock.points[POINTS / 2].0);
+        self.middles = middles.collect();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -548,6 +571,7 @@ impl HairLayer {
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         [width, height]: [f32; 2],
+        eye: Vec3,
         is_soft: bool,
         clock: Option<&wgpu::QuerySet>,
     ) {
@@ -592,8 +616,9 @@ impl HairLayer {
         pass.set_pipeline(body);
         pass.draw(0..3, 0..1);
         pass.set_pipeline(strands);
-        for (lock, [count, steps]) in (0..).zip(&self.strands) {
-            let first = lock * STRIDE;
+        for lock in nearest_first(&self.middles, eye) {
+            let [count, steps] = self.strands[lock];
+            let first = lock as u32 * STRIDE;
             pass.draw(0..2 * (steps + 1), first..first + count);
         }
     }
@@ -755,6 +780,13 @@ mod tests {
         let left = triangles(&fewer);
         assert!(left <= TRIANGLES && left > TRIANGLES / 2, "{left}");
         assert_eq!(fewer.len(), many.len());
+    }
+
+    #[test]
+    fn near_locks_are_drawn_before_those_behind_them() {
+        let middles = [3.0, 1.0, 2.0].map(|z| Vec3::Z * z);
+        assert_eq!(nearest_first(&middles, Vec3::ZERO), [1, 2, 0]);
+        assert_eq!(nearest_first(&middles, Vec3::Z * 9.0), [0, 2, 1]);
     }
 
     #[test]

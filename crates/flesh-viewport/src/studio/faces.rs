@@ -108,8 +108,12 @@ impl Studio {
     fn face_at(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Vec<(Arc<str>, Pull)>> {
         let hit = self.seen().raycast(camera.eye(), ray)?;
         if let Some(name) = self.eye_under(camera.eye(), ray) {
-            let eye = self.flesh.eyes().iter().find(|eye| eye.name == name)?;
-            if self.flesh.eye_at(hit).is_some_and(|seen| seen.name == name) {
+            let eye = self.flesh().eyes().iter().find(|eye| eye.name == name)?;
+            if self
+                .flesh()
+                .eye_at(hit)
+                .is_some_and(|seen| seen.name == name)
+            {
                 let part = |part: &str| format!("{name}.{part}").into();
                 let turning = |way: Vec3| Pull::along(camera, hit, eye.turn * way * eye.size);
                 return Some(vec![
@@ -119,7 +123,7 @@ impl Studio {
             }
             return (!eye.lids.is_empty()).then(|| vec![(name, Pull::lid(camera, eye, hit))]);
         }
-        let head = self.flesh.head_at(hit)?;
+        let head = self.flesh().head_at(hit)?;
         let pull = Pull::jaw(camera, head, head.mouth?, hit, false)?;
         Some(vec![(head.name.clone(), pull)])
     }
@@ -238,7 +242,7 @@ impl Studio {
         };
         // Two eyes in front look at the same thing, but those on the sides of a head do the
         // same as each other.
-        let mut eyes = self.flesh.eyes().iter();
+        let mut eyes = self.flesh().eyes().iter();
         let crosses = part.as_ref().is_some_and(|(name, part)| {
             let eye = eyes.find(|eye| eye.name == *name);
             *part == ".look_front" && eye.is_some_and(|eye| (eye.turn * Vec3::Z).z > IN_FRONT)
@@ -257,6 +261,34 @@ impl Studio {
     pub(super) fn has_face(&self) -> bool {
         let mut heads = self.armature.heads().iter();
         heads.any(|head| head.mouth.is_some()) || !self.armature.eyes().is_empty()
+    }
+
+    /// Whether there is anything to blink with.
+    pub fn has_lids(&self) -> bool {
+        self.armature.eyes().iter().any(|eye| eye.lids > 0)
+    }
+
+    /// Whether there are eyeballs to turn.
+    pub fn has_gaze(&self) -> bool {
+        self.armature.eyes().iter().any(|eye| eye.has_ball)
+    }
+
+    /// Turns all eyes to a point, as far as they go, as one step to undo.
+    pub fn look_at(&mut self, point: Vec3) {
+        let before = self.pose.clone();
+        for eye in self.flesh.eyes().iter().filter(|eye| eye.has_ball) {
+            let way = eye.turn.inverse() * (point - eye.center).normalize_or(eye.turn * Vec3::Z);
+            let front = eye.front * way.x.atan2(way.z);
+            let up = way.y.clamp(-1.0, 1.0).asin();
+            for (part, to) in [("look_front", front), ("look_up", up)] {
+                let to = to.clamp(-MOST_LOOK, MOST_LOOK);
+                self.pose.open(&format!("{}.{part}", eye.name), Some(to));
+            }
+        }
+        if self.pose.openings() != before.openings() {
+            self.note_pose(before);
+            self.repose();
+        }
     }
 
     /// Puts jaws and eyes in `pose` on their way from rest, at 0, to `goal`, at 1. Eyes

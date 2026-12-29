@@ -11,7 +11,7 @@ use std::{
 };
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Armature, Cuts, Field, Mask, Scar};
+use flesh_kernel::{Armature, Cuts, Field, Mask, Move, Scar};
 use flesh_mesh::{
     Coats, Inside, Layer, Model, Print, Size, Solid, Texture, bake, write_fbx, write_obj,
 };
@@ -116,6 +116,7 @@ pub fn export(
     armature: &Armature,
     original: Option<&Armature>,
     flesh: &Field,
+    moves: &[Move],
     scars: &[Vec<Scar>],
     masks: &[MaskLabel],
     path: &Path,
@@ -157,6 +158,7 @@ pub fn export(
     if !settings.in_layers {
         let mut model = Model::variant(name, armature, original, flesh)?;
         model.size = settings.size;
+        model.add_moves(armature, original, flesh, moves);
         return write(&model, scars, &masks, &coats, path, settings);
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -164,6 +166,7 @@ pub fn export(
     let mut layers = Model::layers(name, armature, original, flesh)?;
     for (_, model) in &mut layers {
         model.size = settings.size;
+        model.add_moves(armature, original, flesh, moves);
     }
     if layers.len() < 2 {
         return Err("it has nothing hard in it that could be a layer of its own".into());

@@ -5,7 +5,7 @@
 //! there is.
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Finish, Floor, Places, Pupil, Within};
+use flesh_kernel::{Brush, Finish, Floor, Gash, Places, Pupil, Spread, Within};
 
 use crate::{
     Brushes, Deed, Dial, Feature, HairWay, HideLook, HideZone, MaskBrush, MuscleKind, Pull, Stop,
@@ -432,6 +432,11 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 play(desk),
                 relax.unless(!desk.is_posed, "It is at rest"),
             ]));
+            if desk.has_gaze {
+                let more = "Turns all eyes to where you are looking from";
+                let look = Press::new("Look at me", more, Action::LookAtMe);
+                list.push(Setting::Buttons(vec![look]));
+            }
             if desk.can_animate {
                 list.push(Setting::Buttons(vec![animate(desk)]));
             }
@@ -727,8 +732,6 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
 fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let brushes = desk.brushes;
     let in_hand = Deed::new(brushes.picked, brushes.strength() < 0.0);
-    // What was pulled has no other brush to be done with.
-    let is_pull = |brush| brush == Brush::Move;
     let press = |deed: Deed| {
         let mut next = brushes;
         next.picked = deed.brush;
@@ -746,14 +749,25 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         }
     };
     let rows = Deed::ROWS.iter().map(|row| &row[..]);
-    let rows = rows.chain([&[Deed::LAST][..]]).map(|row| {
-        let fits = |deed: &&Deed| !desk.has_stroke || is_pull(deed.brush) == is_pull(in_hand.brush);
+    let rows = rows.chain([&Deed::LAST[..]]).map(|row| {
+        // What was pulled or cut has no other brush to be done with.
+        let fits =
+            |deed: &&Deed| !desk.has_stroke || Deed::kind(deed.brush) == Deed::kind(in_hand.brush);
         row.iter().filter(fits).map(|deed| press(*deed)).collect()
     });
     list.push(Setting::Pairs {
         label: "Brush",
         rows: rows.filter(|row: &Vec<_>| !row.is_empty()).collect(),
     });
+    if in_hand.brush == Brush::Trim {
+        if !desk.has_stroke {
+            list.push(hint(
+                "Drag a line across a part, starting beside it. The shaded side comes off. Hold Alt \
+                 to take the other side.",
+            ));
+        }
+        return;
+    }
     if !desk.has_stroke {
         list.push(hint(
             "Hold Shift to smooth with any brush. Hold Alt for the opposite of the one in hand.",
@@ -774,6 +788,16 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             } else {
                 "Only Clay, Inflate, Crease and their opposites cut."
             }));
+            for (label, more, field) in GASH {
+                let mut gash = brushes.gash;
+                let value = f32::from(*field(&mut gash)) / 100.0;
+                let slide = Slide::new(label, value, [0.0, 1.0], move |v| {
+                    let mut brushes = brushes;
+                    *field(&mut brushes.gash) = (100.0 * v).round() as u8;
+                    Action::Sculpt(brushes)
+                });
+                list.push(Setting::Slide(slide.more(more)));
+            }
         }
     }
     let size = Slide::new("Size", brushes.width(), Brushes::WIDTHS, move |width| {
@@ -1043,13 +1067,14 @@ fn layer(picked: usize, mask: &MaskLabel, count: usize, list: &mut Vec<Setting>)
 type Material = (&'static str, &'static str, Finish);
 
 /// Materials to start from. Each finds its own places, and all of it can be changed.
-fn materials() -> [Material; 6] {
+fn materials() -> [Material; 8] {
     let look = |color, [shine, pores, metal]: [u8; 3], places| Finish {
         color,
         shine,
         pores,
         metal,
         places,
+        ..Finish::SCAR
     };
     let nowhere = Places::default();
     let grime = Places {
@@ -1075,6 +1100,42 @@ fn materials() -> [Material; 6] {
         edges: 100,
         patchy: 35,
         ..nowhere
+    };
+    let moss = Finish {
+        spread: Spread {
+            contrast: 75,
+            blotches: 25,
+            ..Spread::default()
+        },
+        ..look(
+            [0x3d, 0x4a, 0x1c],
+            [5, 0, 0],
+            Places {
+                folds: 80,
+                seams: 90,
+                top: 45,
+                patchy: 50,
+                ..nowhere
+            },
+        )
+    };
+    let scuffs = Finish {
+        wears: 35,
+        spread: Spread {
+            size: 20,
+            contrast: 40,
+            blotches: 10,
+            ..Spread::default()
+        },
+        ..look(
+            [0x95, 0x5f, 0x57],
+            [40, 0, 0],
+            Places {
+                edges: 100,
+                patchy: 50,
+                ..nowhere
+            },
+        )
     };
     [
         (
@@ -1107,15 +1168,24 @@ fn materials() -> [Material; 6] {
             "Worn gold on every edge",
             look([0xd4, 0xa0, 0x4a], [75, 0, 100], gilt),
         ),
+        ("Moss", "Green, in seams and folds and on top", moss),
+        (
+            "Scuffed",
+            "Edges worn off, down to the layers inside",
+            scuffs,
+        ),
     ]
 }
 
 /// How much of a mask's look goes to each place by itself: what to call it, what it is, and
 /// which number.
 type Place = (&'static str, &'static str, fn(&mut Places) -> &mut u8);
-const PLACES: [Place; 7] = [
+const PLACES: [Place; 8] = [
     ("Folds", "Down in creases and between scales", |to| {
         &mut to.folds
+    }),
+    ("Seams", "Where plates and claws meet the skin", |to| {
+        &mut to.seams
     }),
     ("Edges", "On ridges, rims and points", |to| &mut to.edges),
     ("Over bone", "Where bone is close below the skin", |to| {
@@ -1133,6 +1203,42 @@ const PLACES: [Place; 7] = [
     ("Patchy", "Breaks all of that up into blotches", |to| {
         &mut to.patchy
     }),
+];
+
+/// What the brush makes of a cut.
+type Cutting = (&'static str, &'static str, fn(&mut Gash) -> &mut u8);
+const GASH: [Cutting; 3] = [
+    ("Ragged", "Sliced clean, or torn to shreds", |to| {
+        &mut to.ragged
+    }),
+    ("Wet", "How much it glistens", |to| &mut to.wet),
+    ("Burnt", "Charred, most of all around the rim", |to| {
+        &mut to.burnt
+    }),
+];
+
+/// How a look spreads over its places.
+type Spreading = (&'static str, &'static str, fn(&mut Finish) -> &mut u8);
+const SPREAD: [Spreading; 5] = [
+    (
+        "Fold size",
+        "Only fine folds and edges, or broad ones",
+        |to| &mut to.spread.size,
+    ),
+    ("Contrast", "Fades out softly, or ends at once", |to| {
+        &mut to.spread.contrast
+    }),
+    ("Patch size", "How large its blotches are", |to| {
+        &mut to.spread.blotches
+    }),
+    ("Shuffle", "Puts the blotches elsewhere", |to| {
+        &mut to.spread.seed
+    }),
+    (
+        "Wears off",
+        "How deep it eats into the surface, to show the layers inside",
+        |to| &mut to.wears,
+    ),
 ];
 
 /// What the creature looks like where a mask is painted.
@@ -1167,6 +1273,16 @@ fn finish(finish: Option<Finish>, list: &mut Vec<Setting>) {
         let slide = Slide::new(label, value, [0.0, 1.0], move |v| {
             let mut look = look;
             *field(&mut look.places) = (100.0 * v).round() as u8;
+            Action::MaskFinish(Some(look))
+        });
+        list.push(Setting::Slide(slide.more(more)));
+    }
+    for (label, more, field) in SPREAD {
+        let mut now = look;
+        let value = f32::from(*field(&mut now)) / 100.0;
+        let slide = Slide::new(label, value, [0.0, 1.0], move |v| {
+            let mut look = look;
+            *field(&mut look) = (100.0 * v).round() as u8;
             Action::MaskFinish(Some(look))
         });
         list.push(Setting::Slide(slide.more(more)));

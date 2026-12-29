@@ -49,6 +49,12 @@ fn buttons(ui: &mut Ui, desk: &Desk<'_>, timeline: &Timeline, actions: &mut Vec<
             actions.push(Action::SetKey);
         }
     }
+    if timeline.can_blink {
+        let more = "Shut all eyes at this frame and open them again right after";
+        if ui.button("Blink").on_hover_text(more).clicked() {
+            actions.push(Action::Blink);
+        }
+    }
     let id = Id::unique("move length");
     let kept = ui.data(|data| data.get_temp::<u32>(id));
     let mut frames = kept.unwrap_or(timeline.frames);
@@ -185,6 +191,11 @@ fn line(ui: &mut Ui, desk: &Desk<'_>, timeline: &Timeline, actions: &mut Vec<Act
         let at = pos2(x, rect.top() + 2.0);
         painter.text(at, Align2::CENTER_TOP, frame, font, DIM);
     }
+    if let Some(part) = timeline.worked_out {
+        // Fills up while loose things are being worked out.
+        let ends = [0.0, long * part].map(|frame| pos2(place(frame), rect.bottom() - 1.0));
+        painter.line_segment(ends, Stroke::new(2.0, OXBLOOD));
+    }
     let x = place(timeline.frame);
     let line = [pos2(x, rect.top()), pos2(x, rect.bottom())];
     painter.line_segment(line, Stroke::new(2.0, SUNNY));
@@ -198,12 +209,15 @@ fn line(ui: &mut Ui, desk: &Desk<'_>, timeline: &Timeline, actions: &mut Vec<Act
             } else {
                 BONE
             };
-            painter.add(diamond(place(*key as f32), middle, fill));
+            // One that leaves the body alone is smaller.
+            let is_small = timeline.face_keys.contains(key);
+            let size = if is_small { 0.6 * KEY } else { KEY };
+            painter.add(diamond(place(*key as f32), middle, size, fill));
         }
     }
     if let Some(held) = held {
         let x = place(held.to as f32);
-        painter.add(diamond(x, middle, OXBLOOD));
+        painter.add(diamond(x, middle, KEY, OXBLOOD));
         let font = FontId::proportional(11.0);
         painter.text(
             pos2(x, rect.top() + 14.0),
@@ -218,8 +232,8 @@ fn line(ui: &mut Ui, desk: &Desk<'_>, timeline: &Timeline, actions: &mut Vec<Act
     }
 }
 
-fn diamond(x: f32, y: f32, fill: Color32) -> Shape {
-    let points = [(0.0, -KEY), (KEY, 0.0), (0.0, KEY), (-KEY, 0.0)];
+fn diamond(x: f32, y: f32, size: f32, fill: Color32) -> Shape {
+    let points = [(0.0, -size), (size, 0.0), (0.0, size), (-size, 0.0)];
     let points = points.map(|(dx, dy)| pos2(x + dx, y + dy));
     Shape::convex_polygon(points.to_vec(), fill, Stroke::new(1.0, Color32::BLACK))
 }
