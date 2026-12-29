@@ -221,7 +221,10 @@ mod tests {
         assert!(sculpted < bone - 1e-4, "{sculpted} {bone}");
 
         assert!(studio.set_depth(Anatomy::Clothes));
-        assert!((furthest(&studio, &camera, x, y) - skin).abs() < 1e-5);
+        // The flesh on it goes along some of the way.
+        let lifted = furthest(&studio, &camera, x, y);
+        assert!(skin - lifted > 1e-5, "{lifted} {skin}");
+        assert!(skin - lifted < bone - sculpted, "{lifted} {skin}");
         studio.set_depth(Anatomy::Bones);
         assert!((furthest(&studio, &camera, x, y) - sculpted).abs() < 1e-5);
 
@@ -230,7 +233,7 @@ mod tests {
         assert!(text.contains(" bones\n"), "{text}");
         let mut again = Studio::open(Document::open(&path).unwrap()).unwrap();
         assert!(!again.is_unsaved());
-        assert!((furthest(&again, &camera, x, y) - skin).abs() < 1e-5);
+        assert!((furthest(&again, &camera, x, y) - lifted).abs() < 1e-4);
         again.set_depth(Anatomy::Bones);
         assert!((furthest(&again, &camera, x, y) - sculpted).abs() < 1e-4);
 

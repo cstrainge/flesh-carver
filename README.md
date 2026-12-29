@@ -222,9 +222,11 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   that you can sculpt the hard bones inside like anything else, and Pose, Select and Stretch
   go on working. Every bone is a plain pole until you do something to it. Select a joint for
   *Bone thickness*, *Bone width* (wide and flat like a shoulder blade) and *Segments*, which
-  divides a bone evenly, like a spine. The flesh comes back with *All*. Sculpted bones do not
-  press through the skin yet, and changing the number of segments hides what was sculpted on
-  them until you set it back.
+  divides a bone evenly, like a spine. The flesh comes back with *All*. What you sculpt
+  on a bone lifts the thin flesh over it a little, and a bone that gets to the skin pushes it
+  out. Pull the skin tight (*Skin* in the Fat tool) and knuckles and ribs stand out clearly. That
+  shows a moment after you come back up. Changing the number of segments hides what was
+  sculpted on them until you set it back.
 - **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Inflate*
   swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold, *Pinch* draws the skin together to sharpen folds and rims, *Smooth* irons out lumps and
   creases, in the body too, and *Move* pulls a whole lump along. *Folds* wrinkles the skin

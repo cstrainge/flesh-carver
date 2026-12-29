@@ -74,7 +74,7 @@ pub(crate) struct Tight {
 
 /// Those of the strokes that change the shape of the bones now.
 fn on_bones(strokes: &[Vec<Scar>]) -> Vec<Vec<Scar>> {
-    let is_on = |scar: &Scar| scar.is_in_bone() && scar.dose() > 0.0;
+    let is_on = |scar: &Scar| scar.is_in_bone() && scar.dose() != 0.0;
     let strokes = strokes.iter().filter(|stroke| stroke.iter().any(is_on));
     strokes.cloned().collect()
 }
