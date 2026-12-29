@@ -256,6 +256,13 @@ struct Kin {
     along: Vec<[f32; 2]>,
 }
 
+impl Layout {
+    /// What the parts belong to, unless they all melt together.
+    pub fn anatomy(&self) -> Option<&Anatomy> {
+        self.kin.as_ref().map(|kin| &kin.anatomy)
+    }
+}
+
 impl Kin {
     /// How two bones are connected.
     fn between(&self, a: usize, b: usize) -> Bond {

@@ -106,7 +106,7 @@ impl Studio {
     }
 
     fn face_at(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Vec<(Arc<str>, Pull)>> {
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
+        let hit = self.seen().raycast(camera.eye(), ray)?;
         if let Some(name) = self.eye_under(camera.eye(), ray) {
             let eye = self.flesh.eyes().iter().find(|eye| eye.name == name)?;
             if self.flesh.eye_at(hit).is_some_and(|seen| seen.name == name) {
