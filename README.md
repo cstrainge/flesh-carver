@@ -98,6 +98,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   the skin and leans with it, and the yellow line shows how far it goes. Pull its first joint
   to slide it, or pull further along and it comes with you. Limits hold in Pose and
   Play, are saved with the creature, and shape the bends in an export.
+  *Animate* opens a timeline, 30 frames to a second. Click a frame and pose the creature
+  there: that makes a key. In between it moves from key to key by itself, muscles, tendons,
+  loose limbs and all. Drag a key to change when it happens, or hold Alt to leave a copy
+  behind. A creature can have many *Moves*, and *Loop* makes one go round and round. What is
+  pinned in two keys in a row stays put on the way, so a foot does not slip. The pose that the
+  creature has outside of the timeline stays as it is. The sample arm comes with one, *fist*.
   Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around. In Play eyes blink, and a creature
   that has no pose bites.
   *New expression* teaches the creature something to do, such as a snarl. Pick a name, drag the
@@ -179,6 +185,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
   big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
   waterbed. It hangs, ripples and slides over the bones while you pose or play.
+  *Skin* pulls the skin tight until bones and muscles stop it, for something gaunt.
 - **Skin** dresses the creature. Pick *Pebbles*, *Tiles*, *Shingles*, *Studs*, *Cobbles* or
   *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
   a limb first to dress only that one. The back, the sides and the belly can each look
@@ -344,6 +351,9 @@ Everything has a button. These are quicker:
 | Ctrl or Cmd while stretching | Move only this one point, or the rest of the limb too if you turned that off |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
+| `N` | Open or close the timeline |
+| `I` | Set a key at this frame |
+| `.` | Next key |
 | `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |
 | Click beside the creature | Let go of everything that is selected |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
@@ -416,6 +426,7 @@ To render an image without a window:
 
 ```sh
 cargo run --release -- --shot arm.png --yaw 200
+cargo run --release -- --shot fist.png --move fist   # one image per frame
 ```
 
 The light in an image stays in front of the creature. With `--follow-light` it goes along with

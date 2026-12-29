@@ -59,6 +59,7 @@ pub fn run(
     let context = egui::Context::default();
     ui::set_look(&context);
     let mut app = app::start(creature, camera, show_bones);
+    app.give_timeline();
     app.set_build(env!("FLESH_BUILD"));
     let mut shell = Shell {
         app,

@@ -13,6 +13,7 @@ use crate::{
     distance::{BLEND_SLOPE, NO_BALL, melt, seam},
     eye,
     memo::{Digest, Key},
+    snug::Tight,
     tug::{self, Pulled},
 };
 
@@ -271,6 +272,7 @@ pub struct Field {
     /// The thin skin between bones.
     webs: Vec<WebPanel>,
     creases: Vec<Crease>,
+    tight: f32,
     heads: Vec<PosedHead>,
     eyes: Vec<PosedEye>,
     /// What pulls at the skin.
@@ -322,6 +324,7 @@ impl Field {
             parts,
             webs: Vec::new(),
             creases: Vec::new(),
+            tight: 0.0,
             heads: Vec::new(),
             eyes: Vec::new(),
             tugs: Vec::new(),
@@ -353,6 +356,15 @@ impl Field {
 
     pub(crate) fn set_creases(&mut self, creases: Vec<Crease>) {
         self.creases = creases;
+    }
+
+    pub(crate) fn set_tight(&mut self, tight: f32) {
+        self.tight = tight;
+    }
+
+    /// How tight the skin is over what is inside, unless it stays as it was shaped.
+    pub(crate) fn tight(&self) -> Option<Tight> {
+        Tight::new(self.tight, self)
     }
 
     /// Where the skin creases as joints bend it. They only show with [clay](Clay) that

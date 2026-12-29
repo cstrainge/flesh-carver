@@ -415,6 +415,9 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 play(desk),
                 relax.unless(!desk.is_posed, "It is at rest"),
             ]));
+            if desk.can_animate {
+                list.push(Setting::Buttons(vec![animate(desk)]));
+            }
             list.push(Setting::Choice {
                 label: "A drag",
                 options: pulls(desk),
@@ -517,6 +520,9 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 let fat = Slide::new("Build", desk.fat, [-1.0, 1.0], Action::Fat);
                 list.push(Setting::Slide(fat.between("bony", "plump")));
             }
+            let tight = Slide::new("Skin", desk.tight, [0.0, 1.0], Action::Tight)
+                .more("Pulls the skin in until bones and muscles stop it.");
+            list.push(Setting::Slide(tight.between("as shaped", "tight")));
             let jiggle = Slide::new("Jiggle", desk.jiggle, [0.0, 1.0], Action::Jiggle);
             list.push(Setting::Slide(jiggle.between("firm", "waterbed")));
         }
@@ -1114,6 +1120,12 @@ fn play(desk: &Desk<'_>) -> Press {
     let more = "Watch it move between rest and this pose (P)";
     Press::new(label, more, Action::Play)
         .unless(!desk.can_play, "Move a limb first, then watch it go")
+}
+
+fn animate(desk: &Desk<'_>) -> Press {
+    let is_open = desk.timeline.is_some();
+    let more = "Make it move from key pose to key pose, on a timeline (N)";
+    Press::new("Animate", more, Action::Animate(!is_open)).picked(is_open)
 }
 
 fn row_press(desk: &Desk<'_>) -> Press {

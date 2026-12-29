@@ -156,6 +156,13 @@ impl Studio {
         if !self.edit_file(|document| document.rename_expression(old, new), &pose) {
             return false;
         }
+        self.fit_moves(|stance| {
+            for (name, _) in &mut stance.expressions {
+                if *name == *old {
+                    *name = new.to_owned();
+                }
+            }
+        });
         pose.express(old, 0.0).express_sides(new, shares);
         if is_shaped {
             pose.shape(Some(new));
@@ -223,6 +230,9 @@ impl Studio {
             // It only shows what the expression keeps, such as no steps to the side.
             self.pose = shaping(&self.armature, &made.name);
             self.repose();
+            return;
+        }
+        if self.key_pose(&before) {
             return;
         }
         self.changes
