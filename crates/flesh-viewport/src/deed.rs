@@ -23,10 +23,11 @@ pub struct Look {
 impl Deed {
     /// All that there are for sculpting, each next to its opposite. Smooth comes first,
     /// because it is needed after every other.
-    pub const ROWS: [[Self; 2]; 6] = [
+    pub const ROWS: [[Self; 2]; 7] = [
         [Self::plain(Brush::Smooth), Self::plain(Brush::Move)],
         Self::pair(Brush::Clay),
         Self::pair(Brush::Inflate),
+        Self::pair(Brush::Flat),
         Self::pair(Brush::Crease),
         Self::pair(Brush::Bone),
         Self::pair(Brush::Edge),
@@ -76,6 +77,10 @@ impl Deed {
             Brush::Inflate => [
                 ("Inflate", "Swells the flesh straight out", colors::INFLATE),
                 ("Deflate", "Sinks the flesh straight in", colors::DEFLATE),
+            ],
+            Brush::Flat => [
+                ("Flatten", "Planes off what stands out", colors::FLAT),
+                ("Fill", "Fills up hollows until they are level", colors::FILL),
             ],
             Brush::Crease => [
                 ("Crease", "Cuts a sharp line", colors::CREASE),
