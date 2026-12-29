@@ -932,6 +932,13 @@ impl App {
             }
             _ => Vec::new(),
         };
+        // What a drag from a spare dot made takes over from it.
+        let made = match self.held_knot {
+            Some(KnotKind::Spare(gap)) => Some(KnotKind::Bulge(gap)),
+            Some(KnotKind::SpareBend(gap)) => Some(KnotKind::Bend(gap)),
+            _ => None,
+        };
+        let made = made.filter(|_| self.studio.has_strap_in_hand());
         let mut dots: Vec<_> = knots
             .iter()
             .map(|knot| desk::Dot {
@@ -940,9 +947,11 @@ impl App {
                     KnotKind::End(_) => Look::End,
                     KnotKind::Bulge(_) => Look::Bulge,
                     KnotKind::Spare(_) => Look::Between,
+                    KnotKind::Bend(_) => Look::Bend,
+                    KnotKind::SpareBend(_) => Look::BendMore,
                     KnotKind::Thick(_) => Look::Thick,
                 },
-                is_hot: self.held_knot == Some(knot.kind),
+                is_hot: [self.held_knot, made].contains(&Some(knot.kind)),
             })
             .collect();
         dots.extend(self.hinted.iter().map(|at| desk::Dot {
@@ -5476,7 +5485,12 @@ pub mod tests {
                     assert_eq!(count(&app), laid, "{kind:?} {dot}");
                     let now = spot(&app, app.studio.dots_of(&name)[dot]);
                     let missed = (now.x - to.x).hypot(now.y - to.y);
-                    assert!(missed < 15.0, "{kind:?} {dot} {is_picked} {missed}");
+                    // The bulge only goes along the muscle.
+                    let slides = kind == MuscleKind::One && dot == 1;
+                    assert!(
+                        slides || missed < 15.0,
+                        "{kind:?} {dot} {is_picked} {missed}"
+                    );
                 }
             }
             // With the key it makes one on top of the others too, dots or not.
@@ -5575,8 +5589,19 @@ pub mod tests {
             // From behind, where the muscle is out of sight.
             (3.1, 0.0),
         ];
-        for (yaw, pitch) in views {
+        let bent = views[..3].iter().map(|view| (view, true));
+        let views = views.iter().map(|view| (view, false)).chain(bent);
+        for (&(yaw, pitch), is_bent) in views {
             look_at_thumb(&mut app, yaw, pitch);
+            let bend = holds(&app).into_iter();
+            let mut bend =
+                bend.filter(|(hold, _)| *hold == MuscleHold::Knot(KnotKind::SpareBend(0)));
+            if is_bent && let Some((_, at)) = bend.next() {
+                let x = 600.0 + f64::from(at[0] * SIDE);
+                let y = 450.0 - f64::from(at[1] * SIDE);
+                drag(&mut app, Point::new(x, y), Point::new(x + 25.0, y + 5.0));
+                assert_eq!(strap(&app).bends.len(), 1);
+            }
             for (i, (hold, at)) in holds(&app).into_iter().enumerate() {
                 for by in ways {
                     let what = format!("{hold:?} by {by:?} from {yaw} {pitch}");
@@ -5601,19 +5626,36 @@ pub mod tests {
                     let is_seen = yaw.abs() < 0.6 && pitch < 0.5;
                     // How far it is from where the hand wants it.
                     let mut missed = 0.0;
+                    let steers = matches!(
+                        hold,
+                        MuscleHold::Knot(KnotKind::Bend(_) | KnotKind::SpareBend(_))
+                    );
+                    assert!(steers || new.bends == old.bends, "{what}");
                     match hold {
                         MuscleHold::Knot(KnotKind::Thick(_)) => {
                             assert_eq!(new.ends, old.ends, "{what}");
                             assert_eq!(new.bulges[0].at, old.bulges[0].at, "{what}");
                         }
+                        MuscleHold::Knot(KnotKind::Bulge(_)) => {
+                            assert_eq!(new.ends, old.ends, "{what}");
+                            // Along the muscle it keeps up with the hand.
+                            let way = minus(before[i + 1].1, before[i - 1].1);
+                            let way = way.map(|side| side / size(way));
+                            let far = |by: [f32; 2]| by[0] * way[0] + by[1] * way[1];
+                            missed = (far(went(i)) - far(by)).abs();
+                        }
                         MuscleHold::Knot(kind) => {
+                            assert_eq!(new.bulges, old.bulges, "{what}");
                             if let KnotKind::End(end) = kind {
                                 assert_eq!(new.ends[1 - end], old.ends[1 - end], "{what}");
                             } else {
                                 assert_eq!(new.ends, old.ends, "{what}");
                             }
                             missed = size(minus(went(i), by));
-                            assert!(size(went(i)) < size(by) + 6.0, "{what}: {:?}", went(i));
+                            // A handle that stands off to the side also goes around the dot that it
+                            // keeps away from.
+                            let more = if steers { 14.0 } else { 6.0 };
+                            assert!(size(went(i)) < size(by) + more, "{what}: {:?}", went(i));
                         }
                         MuscleHold::Grip(grip @ (Grip::Along | Grip::Around)) => {
                             let gizmo = app.studio.muscle_gizmo(&app.camera).unwrap();
@@ -5631,7 +5673,9 @@ pub mod tests {
                         MuscleHold::Knot(KnotKind::Thick(_)) | MuscleHold::Grip(Grip::Size)
                     );
                     assert!(is_sizing || thick(&new) == thick(&old), "{what}");
-                    assert!(!is_seen || missed < 5.0, "{what}: {:?}", went(i));
+                    // Pulled along itself a straight one stays straight.
+                    let is_none = hold == MuscleHold::Knot(KnotKind::SpareBend(0)) && new == old;
+                    assert!(!is_seen || is_none || missed < 5.0, "{what}: {:?}", went(i));
                     // Nothing else runs off either.
                     let most = (0..after.len()).map(|k| size(went(k))).fold(0.0, f32::max);
                     assert!(most < 40.0, "{what}: {most}");

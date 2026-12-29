@@ -86,3 +86,23 @@ fn sculpting_stays_on_top() {
     assert!(loose > 0.002, "there is a bump: {loose}");
     assert!(tight > 0.6 * loose, "{tight} is left of {loose}");
 }
+
+#[test]
+fn a_thicker_bone_holds_the_skin_out() {
+    let waist = |core: f32| {
+        let mut body = trunk(1.0);
+        for name in ["pelvis", "belly", "chest"] {
+            let joint = body.find(name).unwrap();
+            body.set_core(joint, Some(core));
+        }
+        let mut rest = body.compile().unwrap();
+        let mut clay = Clay::new(rest.clone());
+        clay.follow(&rest, &[]);
+        rest.set_clay(Some(Arc::new(clay)));
+        breadth(&rest, 0.25, 0.0)
+    };
+    let [thin, thick] = [0.2, 0.9].map(waist);
+    assert!(thick > thin + 0.01, "{thin} {thick}");
+    // The skin lies on it, and does not go in.
+    assert!(thick > 0.9 * 0.115, "{thick}");
+}
