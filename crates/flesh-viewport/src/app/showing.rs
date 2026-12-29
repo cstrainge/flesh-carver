@@ -203,6 +203,9 @@ impl App {
             Tool::Select if is_working => self.studio.group_marks(),
             _ => Vec::new(),
         };
+        if is_working && let Some(limb) = self.limb_in_hand() {
+            marks.push(self.studio.limb_outline(limb, &self.camera));
+        }
         if shows_muscles {
             marks.extend(self.studio.muscle_marks());
         }
@@ -237,6 +240,13 @@ impl App {
             others.extend(hot.flat_map(|limb| self.studio.tree_lines(limb)));
         }
         if is_working && self.drag.is_none() {
+            // What a click would pick, unless a handle or another part is in front of it.
+            let hot = self.hovered.filter(|_| self.tool == Tool::Select);
+            let hot = hot.filter(|_| self.grip.is_none());
+            let hot = hot.filter(|joint| self.studio.is_tucked(*joint));
+            let hot = hot.and_then(|joint| self.studio.whole_limb(joint));
+            let hot = hot.filter(|limb| self.limb_in_hand() != Some(*limb));
+            others.extend(hot.map(|limb| self.studio.limb_outline(limb, &self.camera)));
             let segment = self.segment_under_cursor();
             others.extend(segment.map(|name| self.studio.segment_line(&name)));
         }
@@ -300,8 +310,7 @@ impl App {
         };
         let ring = (is_working && has_ring && self.aim.is_none() && !self.is_over_panel())
             .then(|| {
-                let [x, y] = self.place(self.cursor);
-                let ray = self.camera.ray(x, y);
+                let ray = self.ray(self.cursor);
                 let hit = self.studio.seen().raycast(self.camera.eye(), ray)?;
                 let [right, _, _] = self.camera.axes();
                 let edge = pixels(&(hit + right * width));
@@ -342,6 +351,7 @@ impl App {
             is_close: self.is_close(),
             can_step_in: self.spot.is_some(),
             shows_ground: self.shows_ground,
+            keymap: &self.keymap,
             shows_help: self.shows_help,
             has_help_open: self.has_help_open,
             held: self.modifiers,
@@ -399,6 +409,7 @@ impl App {
             } else {
                 Vec::new()
             },
+            stopped: self.studio.stopped().iter().map(pixels).collect(),
             drawn: self.studio.drawn_line().iter().map(pixels).collect(),
             pull: self.studio.pull_kind(),
             growth: self.studio.growth(),
@@ -482,6 +493,16 @@ impl App {
             is_playing: self.playing.is_some(),
             is_posed: self.studio.is_posed(),
             has_gaze: self.studio.has_gaze(),
+            face_dials: self.studio.face_dials(),
+            face: self.face.as_ref().map(|part| {
+                let [edge, way] = self.studio.face_lines(part);
+                let line = |line: Vec<Vec3>| line.iter().map(pixels).collect();
+                FaceMark {
+                    part: part.clone(),
+                    edge: line(edge),
+                    way: line(way),
+                }
+            }),
             can_animate: self.animate.has_line,
             timeline: self.timeline(),
             thickness: selected
@@ -523,6 +544,10 @@ impl App {
                 .to_copy()
                 .is_some_and(|name| self.studio.can_copy_across(&name)),
             starts_limb: self.limb_in_hand().is_some(),
+            picked_name: selected
+                .filter(|_| self.tool == Tool::Select)
+                .map(|handle| self.studio.handle_name(handle))
+                .and_then(|name| Some(name.rsplit_once('.')?.0.to_owned())),
             is_one_piece: self.limb_in_hand().is_some()
                 && selected.is_some_and(|handle| self.studio.is_tucked(handle)),
             has_whole_limb: self.tool == Tool::Select

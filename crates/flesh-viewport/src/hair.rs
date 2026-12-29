@@ -8,6 +8,8 @@ use crate::Gpu;
 /// Points along a [`Lock`], and steps along each strand in it. They match hair.wgsl.
 const POINTS: usize = 16;
 const STEPS: u32 = 12;
+/// The same for fur, which is short.
+const FUR_STEPS: u32 = 6;
 /// How many steps one wave takes, and the most waves along a lock.
 const PER_WAVE: f32 = 12.0;
 const WAVES: f32 = 6.0;
@@ -82,7 +84,7 @@ impl Lock {
         let mut points = [(run[0], 0.0); POINTS];
         let mut shift = Vec3::ZERO;
         for (i, point) in points.iter_mut().enumerate() {
-            let thick = width * thickness(i as f32 / (POINTS - 1) as f32);
+            let thick = width * spread(i as f32 / (POINTS - 1) as f32, look.fur);
             let mut at = run[i] + shift;
             if i > 0 {
                 at = pushed_out(flesh, at, 0.8 * thick);
@@ -211,6 +213,8 @@ impl Lock {
         }
         let crooked = if self.look.frizz > 0.0 {
             2 * STEPS
+        } else if self.look.fur >= 0.5 {
+            FUR_STEPS
         } else {
             STEPS
         };
@@ -237,7 +241,7 @@ impl Lock {
             tip.y,
             tip.z,
             f32::from(u8::from(self.vane.is_some())),
-            self.vane.map_or(0.0, |vane| vane.zipped),
+            self.vane.map_or(look.fur, |vane| vane.zipped),
         ]
     }
 
@@ -295,6 +299,12 @@ fn nearest_first(middles: &[Vec3], eye: Vec3) -> Vec<usize> {
 /// How thick a lock is at a place from 0 at its root to 1 at its tip, relative to the most.
 pub(crate) fn thickness(t: f32) -> f32 {
     (0.55 + 1.6 * t).min(1.0) * (1.0 - 0.9 * t.powi(3))
+}
+
+/// The same for a lock that is partly fur, which stays open.
+fn spread(t: f32, fur: f32) -> f32 {
+    let open = (0.8 + 0.8 * t).min(1.0) * (1.0 - 0.2 * t.powi(3));
+    thickness(t) + (open - thickness(t)) * fur
 }
 
 /// The way out of the body.
@@ -704,6 +714,20 @@ mod tests {
             seed: 0,
             vane: None,
         }
+    }
+
+    #[test]
+    fn fur_stays_open_at_the_tip_and_hair_is_as_before() {
+        for i in 0..=10 {
+            let t = i as f32 / 10.0;
+            assert!((spread(t, 0.0) - thickness(t)).abs() < 1e-6);
+        }
+        assert!(spread(1.0, 1.0) > 0.7);
+        let mut lock = upright(Vec3::ZERO, 0.1, 0.01);
+        assert_eq!(lock.told()[15], 0.0);
+        lock.look.fur = 1.0;
+        assert_eq!(lock.told()[15], 1.0);
+        assert!(lock.steps() < STEPS);
     }
 
     #[test]

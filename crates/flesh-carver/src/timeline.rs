@@ -159,18 +159,18 @@ impl Shell {
             let button = button.on_click(cx.listener(move |this, _, window, cx| {
                 this.act(action.clone(), window, cx);
             }));
-            with_tip(button, tip.to_owned())
+            with_tip(button, desk.keymap.tell(tip))
         };
         let label = if desk.is_playing { "Stop" } else { "Play" };
         let play = button("play the move", desk.is_playing)
             .w(px(54.0))
             .child(label);
-        let play = press(play, "Plays the move, or stops it (P)", Action::Play, cx);
+        let play = press(play, "Plays the move, or stops it (`P`)", Action::Play, cx);
         let loops = button("loop the move", timeline.loops).child("Loop");
         let more = "Go back to the start when it is over, and on from there";
         let loops = press(loops, more, Action::LoopMove(!timeline.loops), cx);
         let key = if timeline.has_key() && !desk.is_playing {
-            let more = "Takes out the key at this frame (Delete)";
+            let more = "Takes out the key at this frame (`Delete`)";
             let delete = Action::DeleteKey(timeline.frame.round() as u32);
             press(
                 button("delete the key", false).child("Delete key"),
@@ -179,7 +179,7 @@ impl Shell {
                 cx,
             )
         } else {
-            let more = "Keeps how it stands at this frame (I). Posing it does that too";
+            let more = "Keeps how it stands at this frame (`I`). Posing it does that too";
             press(
                 button("set a key", false).child("Set key"),
                 more,
@@ -196,7 +196,12 @@ impl Shell {
             press(take, more, Action::TakeWeight, cx)
         });
         let done = button("close the timeline", false).child("Done");
-        let done = press(done, "Closes the timeline (N)", Action::Animate(false), cx);
+        let done = press(
+            done,
+            "Closes the timeline (`N`)",
+            Action::Animate(false),
+            cx,
+        );
 
         let length = match self.typing_field(What::Length, cx) {
             Some(field) => field.w(px(92.0)).into_any_element(),

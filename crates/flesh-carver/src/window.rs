@@ -16,7 +16,7 @@ use flesh_viewport::{
     desk::{Action, Opening, Saved, WHICH},
     export::{HERO, NORMAL, Parcel, SMALLER, TEXTURES},
     hand::{self, CursorIcon, Key, Point, Sheet},
-    launch,
+    keymap, launch,
     marks::marks,
     recovery::Answer,
     shelf::{self, Creature},
@@ -31,7 +31,7 @@ use gpui::{
 
 use gpui_component::{Theme, ThemeMode};
 
-use self::{note::Note, search::Search};
+use self::{note::Note, prefs::Preferences, search::Search};
 #[cfg(target_os = "macos")]
 use crate::live::{self, Live, Place};
 use crate::{
@@ -49,7 +49,7 @@ use crate::{
     start::Grid,
     timeline::Time,
     view::{Sharpness, View},
-    wheel::Wheel,
+    wheel,
 };
 
 /// How often to look whether hair can be drawn.
@@ -133,6 +133,8 @@ fn run(
         let options = WindowOptions {
             window_bounds: Some(first_bounds(screen, cx)),
             window_min_size: Some(size(px(640.0), px(420.0))),
+            // Linux finds the icon and the name by it, in packaging/linux/flesh-carver.desktop.
+            app_id: Some("flesh-carver".into()),
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
@@ -194,6 +196,7 @@ fn first_bounds(screen: Option<Bounds<Pixels>>, cx: &gpui::App) -> WindowBounds 
 }
 
 mod note;
+mod prefs;
 #[cfg(all(feature = "check", target_os = "macos"))]
 mod rehearsal;
 pub mod search;
@@ -238,8 +241,8 @@ pub struct Shell {
     path: Path,
     pen: Option<Pen>,
     search: Option<Search>,
-    wheel: Wheel,
     note: Option<Note>,
+    preferences: Option<Preferences>,
     pub menu: Option<menus::Open>,
     pub shows_about: bool,
     icon: Arc<gpui::Image>,
@@ -288,8 +291,8 @@ impl Shell {
             path: Path::default(),
             pen: None,
             search: None,
-            wheel: Wheel::default(),
             note: None,
+            preferences: None,
             menu: None,
             shows_about: false,
             icon: Arc::new(gpui::Image::from_bytes(
@@ -416,6 +419,12 @@ impl Shell {
         }
         self.follow_search(window, cx);
         self.follow_note(window, cx);
+        if self.app.import().is_some() {
+            self.leave_preferences_field(window, cx);
+        }
+        if let Some(sight) = self.app.take_sight() {
+            self.see(sight, window, cx);
+        }
         if self.app.unfolds() {
             self.folds.side = Some(false);
         }
@@ -698,11 +707,13 @@ impl Shell {
         let Some(button) = button(event.button) else {
             return;
         };
+        // They can mean something else than what is printed on them.
+        self.app.set_modifiers(modifiers(event.modifiers));
         if self.drop_slider(window, cx)
             || self.drop_color(window, cx)
             || self.drop_ball(window, cx)
             || self.drop_stack(event.position, cx)
-            || self.drop_time(event.modifiers.alt, window, cx)
+            || self.drop_time(self.app.desk().held.alt, window, cx)
         {
             return;
         }
@@ -759,6 +770,7 @@ impl Shell {
         let is_typing = self.search.is_some()
             || self.note.is_some()
             || self.is_typing_time()
+            || self.preferences.is_some()
             || self.side.is_typing(window, cx);
         let is_covered = is_typing || !self.shows_creature_at(event.position);
         self.app.set_panels(is_covered, is_typing);
@@ -778,8 +790,19 @@ impl Shell {
     fn typed(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.app.set_modifiers(modifiers(event.keystroke.modifiers));
         #[cfg(target_os = "macos")]
-        if event.keystroke.modifiers.platform && event.keystroke.key == "h" {
+        if event.keystroke.modifiers.platform
+            && event.keystroke.key == "h"
+            && self.preferences.is_none()
+            && !key(&event.keystroke).is_some_and(|key| {
+                self.app
+                    .has_own_key(&key, modifiers(event.keystroke.modifiers))
+            })
+        {
             return cx.hide();
+        }
+        let down = modifiers(event.keystroke.modifiers);
+        if self.preferences_key(key(&event.keystroke), down, window, cx) {
+            return;
         }
         if self.shows_about {
             if matches!(event.keystroke.key.as_str(), "escape" | "enter") {
@@ -800,7 +823,7 @@ impl Shell {
             self.app.set_panels(true, true);
         }
         if let Some(key) = key(&event.keystroke)
-            && !(event.is_held && App::ignores_repeats(&key))
+            && !(event.is_held && self.app.ignores_repeats(&key))
         {
             let had_note = self.note.is_some();
             self.app.key(key);
@@ -1359,7 +1382,7 @@ impl Render for Shell {
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 this.app.set_modifiers(modifiers(event.modifiers));
                 this.app.wheel(match event.delta {
-                    ScrollDelta::Lines(by) => this.wheel.turn([by.x, by.y], Instant::now()),
+                    ScrollDelta::Lines(by) => wheel::turned([by.x, by.y]),
                     // GPUI counts points, and the app wants pixels.
                     ScrollDelta::Pixels(by) => {
                         [by.x, by.y].map(|by| f32::from(by) * window.scale_factor() * 0.003)
@@ -1461,10 +1484,14 @@ impl Render for Shell {
             .text_color(tint(BONE))
             .on_key_down(cx.listener(Self::typed))
             .on_key_up(cx.listener(Self::untyped))
-            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
-                this.app.set_modifiers(modifiers(event.modifiers));
-                cx.notify();
-            }))
+            .on_modifiers_changed(
+                cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
+                    let down = modifiers(event.modifiers);
+                    this.app.set_modifiers(down);
+                    this.preferences_held(down, window, cx);
+                    cx.notify();
+                }),
+            )
             .child(
                 place(div())
                     .children(self.view.as_ref().and_then(View::element))
@@ -1486,6 +1513,7 @@ impl Render for Shell {
             .children(self.question(cx))
             .children(self.show_note(cx))
             .children(self.show_search(window, cx))
+            .children(self.show_preferences(window, cx))
             .children(self.about(cx))
             .child(landing)
     }
@@ -1520,6 +1548,7 @@ fn key(stroke: &Keystroke) -> Option<Key> {
         "pageup" => Key::PageUp,
         "pagedown" => Key::PageDown,
         "f1" => Key::F1,
+        key if keymap::is_known(key) => Key::Other(key.to_owned()),
         key => {
             let held = stroke.modifiers;
             let is_shortcut = held.control || held.platform || held.alt;
