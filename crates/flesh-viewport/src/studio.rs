@@ -28,6 +28,7 @@ mod carry;
 mod cleave;
 mod covers;
 mod drags;
+mod duplicates;
 mod expressions;
 mod eyes;
 mod faces;

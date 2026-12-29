@@ -8,11 +8,12 @@
 use std::collections::HashSet;
 
 use flesh_kernel::{
-    Armature, CrossSection, Mat3, Quat, Side, TaperedCapsule, Vec3, mirrored, twin_name,
+    Armature, CrossSection, Field, Mat3, Quat, Scar, Side, TaperedCapsule, Vec3, mirrored,
+    twin_name,
 };
 
 use super::across::{OFFSETS, PLACES};
-use super::grafts::{count, host_of, limbs, stem};
+use super::grafts::{carried, count, host_of, limbs, stem};
 use super::{Document, NO_PARTS, parts_in, tuple, turns_text};
 use crate::body::{Body, is_limb, parent_place, position, properties};
 use crate::graft::{Fit, Meaning, Names, all_on, fitted, meaning, mentions, written};
@@ -47,6 +48,8 @@ pub struct Work {
     /// The limb that the work was put into and the ones that hang on it, each with the one
     /// that gets its work.
     pub limbs: Vec<[String; 2]>,
+    /// The parts that were copied, each with its copy and how much bigger that is.
+    pub copies: Vec<([String; 2], f32)>,
     /// Whether left and right change places.
     pub is_flipped: bool,
 }
@@ -57,6 +60,31 @@ pub struct NewPart {
     pub kind: String,
     pub name: String,
     pub lines: Vec<[String; 2]>,
+}
+
+impl Work {
+    /// What was carved into a copied part, such as a plate or a claw, on the copy. `flesh` is
+    /// the body with the copy, at rest. `None` if it was not on a part that was copied.
+    pub fn carry(&self, scar: &Scar, flesh: &Field) -> Option<Scar> {
+        let holder = &scar.points().first()?.first()?.bone;
+        let part = place_in(holder).0;
+        let (_, size) = self.copies.iter().find(|([own, _], _)| own == part)?;
+        let names = self.copies.iter().map(|(both, _)| both);
+        let names = names.map(|[own, there]| (own.clone(), there.clone()));
+        let scar = carried(scar, &names.collect(), *size, flesh)?;
+        if !self.is_flipped {
+            return Some(scar);
+        }
+        let hair = scar
+            .hair()
+            .map(|hair| hair.iter().copied().map(mirrored).collect());
+        let scar = scar.rehung(|anchor| {
+            let mut anchor = anchor.clone();
+            anchor.coords.direction = mirrored(anchor.coords.direction);
+            Some(anchor)
+        })?;
+        Some(hair.map_or(scar.clone(), |hair| scar.with_hair(hair)))
+    }
 }
 
 /// The body that both limbs are on.
@@ -513,6 +541,8 @@ impl Document {
                 lines.push(["front".to_owned(), tuple(fit.turn * Vec3::Z)]);
             }
             fits.push((part.name, fit));
+            let both = [part.name.to_owned(), names[part.name].clone()];
+            work.copies.push((both, fit.size));
             work.parts.push(NewPart {
                 kind: part.kind.to_owned(),
                 name: names[part.name].clone(),

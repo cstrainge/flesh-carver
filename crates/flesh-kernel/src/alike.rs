@@ -105,6 +105,17 @@ impl Alike {
         (!limbs.is_empty()).then_some(Self { limbs, is_flipped })
     }
 
+    /// The same for limbs that belong together already, each by the joints that they start
+    /// at. `is_flipped` is whether left and right change places. `None` if none of them has a
+    /// bone.
+    pub fn of(body: &Armature, pairs: &[[JointId; 2]], is_flipped: bool) -> Option<Self> {
+        let pairs = pairs.iter();
+        let lines = pairs.map(|pair| pair.map(|first| Line::new(body, first).0));
+        let has_bones = |[a, b]: &[Line; 2]| !a.bones.is_empty() && !b.bones.is_empty();
+        let limbs: Vec<_> = lines.filter(has_bones).collect();
+        (!limbs.is_empty()).then_some(Self { limbs, is_flipped })
+    }
+
     /// Whether a bone is one of the limbs that this goes from.
     pub fn has(&self, bone: &str) -> bool {
         let mut from = self.limbs.iter().map(|[from, _]| from);
