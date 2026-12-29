@@ -402,7 +402,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             studio.set_growth(Growth::Draw);
             studio.grab(handle, &camera, ray(at), Tool::Grow);
             let across = [to[1] - at[1], at[0] - to[0]].map(|by| by * dice.between(0.3, 1.5));
-            for (i, p) in on_way(at, to, 8).into_iter().enumerate() {
+            for (i, p) in on_way(at, to, 8).enumerate() {
                 let side = [0.0, 1.0, 0.0, -1.0][i % 4];
                 studio.pull(
                     camera.eye(),
