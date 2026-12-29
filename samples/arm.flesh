@@ -7,7 +7,7 @@ creature arm {
       muscle = [1.1128, 1.7400]
       softness = 0.035
       front = (-0.19920, -0.00237, 0.97996)
-      turns = [cone(85deg, 0, 0, 60deg), hinge(-85.3deg, -82deg, 55deg), hinge(180deg, -70deg, 80deg, 25deg, 80deg)]
+      turns = [cone(85deg, 0, 0, 60deg), hinge(-85.3deg, -82deg, 55deg), hinge(180deg, -70deg, 80deg, (-30deg, 20deg), (-25deg, 80deg))]
       aspect = [1.0000, 1.0000, 1.4000]
     }
     bone hand {
