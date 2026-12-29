@@ -2,7 +2,7 @@
 //! creature's file in the meantime.
 
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
-use flesh_kernel::{Brush, Field, Pose, Quat, Scar, Vec2, Vec3};
+use flesh_kernel::{Brush, Field, Move, Pose, Quat, Scar, Stance, Vec2, Vec3};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -746,4 +746,82 @@ fn work_on_a_file_that_someone_changed_is_not_saved_over_it() {
     let saved = document.save_carving(&Carving::default());
     assert!(matches!(saved, Err(SaveError::ChangedOnDisk(p)) if p == path));
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn moves_are_kept_key_by_key() {
+    let path = scarred("moves", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let mut wave = Move::new("wave", 45, true);
+    wave.set_key(0, Stance::default());
+    wave.set_key(
+        12,
+        Stance {
+            turns: vec![("arm.1".into(), Quat::from_rotation_z(0.5))],
+            pins: vec!["spine.0".into()],
+            shift: Vec3::Y,
+            ..Stance::default()
+        },
+    );
+    let carving = Carving {
+        moves: vec![wave],
+        ..document.carving().clone()
+    };
+    document.save_carving(&carving).unwrap();
+    let block = carve(&path);
+    for line in [
+        "\naction wave 45 loop\nat wave 0 rest\nat wave 12 turn arm.1 (0, 0, 28.65)\n",
+        "\nat wave 12 pin spine.0\nat wave 12 shift (0, 1, 0)\n",
+    ] {
+        assert!(block.contains(line), "{block}");
+    }
+
+    // Reading and writing it changes nothing, and comments stay.
+    let text = fs::read_to_string(&path).unwrap();
+    let text = text.replace("at wave 0 rest", "at wave 0 rest // starts here");
+    fs::write(&path, &text).unwrap();
+    let mut document = Document::open(&path).unwrap();
+    assert!(document.carving_notices().is_empty());
+    let carving = document.carving().clone();
+    let keys = carving.moves[0].keys();
+    assert_eq!(
+        keys.iter().map(|key| key.frame).collect::<Vec<_>>(),
+        [0, 12]
+    );
+    document.save_carving(&carving).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+
+    // What makes no sense is said, and stays in the file.
+    let broken = text.replace("45 loop", "0 loop").replace("(0, 1, 0)", "up");
+    fs::write(&path, &broken).unwrap();
+    let document = Document::open(&path).unwrap();
+    assert_eq!(document.carving_notices().len(), 2);
+    assert_eq!(document.carving().moves[0].keys().len(), 2);
+}
+
+#[test]
+fn moves_follow_joints_that_were_renumbered_by_hand() {
+    let path = scarred("moves-by-hand", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let mut nod = Move::new("nod", 30, false);
+    let turns = vec![("spine.2".into(), Quat::from_rotation_z(0.6))];
+    nod.set_key(
+        5,
+        Stance {
+            turns,
+            ..Stance::default()
+        },
+    );
+    let carving = Carving {
+        moves: vec![nod],
+        ..document.carving().clone()
+    };
+    document.save_carving(&carving).unwrap();
+    let more = SPINE.replacen("), (", "), (0, 0.1, 0), (", 1);
+    reshape(&path, &beast("bone", &more, ARM));
+    let document = Document::open(&path).unwrap();
+    let carving = document.carving();
+    let still = &carving.turns[0].0;
+    assert_ne!(still, "spine.2");
+    assert_eq!(&carving.moves[0].keys()[0].stance.turns[0].0, still);
 }

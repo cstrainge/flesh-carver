@@ -24,7 +24,6 @@ fn strapped(inner: bool, belly: f32) -> (Armature, JointId) {
         Bulge {
             at: 0.5,
             radius: belly,
-            aside: 0.0,
         },
     );
     arm.add_strap(strap);
@@ -156,7 +155,6 @@ fn bulges_are_made_moved_and_kept_in_order() {
         Bulge {
             at: 0.2,
             radius: 0.01,
-            aside: 0.0,
         },
     );
     assert!(strap.bulges[1].at > strap.bulges[0].at);
@@ -285,14 +283,7 @@ fn a_swelling_strap_lifts_a_plate_straight_up_and_goes_over_a_buried_one() {
         for size in 0..40 {
             let radius = 0.02 + 0.005 * size as f32;
             let strap = arm.strap_mut("muscle1").unwrap();
-            strap.set_bulge(
-                0,
-                Bulge {
-                    at: 0.5,
-                    radius,
-                    aside: 0.0,
-                },
-            );
+            strap.set_bulge(0, Bulge { at: 0.5, radius });
             let now = at(&arm);
             let gone = now - first;
             let aside = gone.reject_from_normalized(way).length();
@@ -393,13 +384,15 @@ fn a_taut_strap_stays_on_the_skin_across_limbs() {
 }
 
 #[test]
-fn a_bulge_steers_a_strap_aside() {
+fn a_bend_steers_a_strap_aside() {
     let (mut arm, elbow) = strapped(true, 0.02);
     let flesh = arm.compile().unwrap();
     let straight = flesh.strap("muscle1").next().unwrap().rest.end();
     let from = flesh.settle_at_rest(straight);
     let to = flesh.settle_at_rest(straight + Vec3::Z * 0.03);
     let strap = arm.strap_mut("muscle1").unwrap();
+    let at = strap.bulges[0].at;
+    assert_eq!(strap.add_bend(at), 0);
     assert!(strap.steer(0, &flesh, from, to) && !strap.steer(9, &flesh, from, to));
     let field = bent(&arm, elbow, 0.0);
     let now = field.strap("muscle1").next().unwrap().rest.end();
@@ -407,4 +400,22 @@ fn a_bulge_steers_a_strap_aside() {
     // It stays aside when the arm closes, and its ends hold on where they did.
     let closed = bent(&arm, elbow, 1.2);
     assert!(closed.strap("muscle1").next().unwrap().posed.end().z > 0.02);
+
+    // Its thick part goes along the same way, wherever that is.
+    let way = |arm: &Armature| arm.compile().unwrap().strap_line("muscle1");
+    let line = way(&arm);
+    let strap = arm.strap_mut("muscle1").unwrap();
+    let bends = strap.bends.clone();
+    let old = strap.bulges[0];
+    strap.set_bulge(0, Bulge { at: 0.75, ..old });
+    assert_eq!(strap.bends, bends);
+    for (_, p) in way(&arm) {
+        let away = line.windows(2).map(|ends| {
+            let way = ends[1].1 - ends[0].1;
+            let t = (p - ends[0].1).dot(way) / way.length_squared().max(1e-9);
+            p.distance(ends[0].1 + way * t.clamp(0.0, 1.0))
+        });
+        let away = away.fold(f32::INFINITY, f32::min);
+        assert!(away < 0.012, "{p} is {away} off");
+    }
 }

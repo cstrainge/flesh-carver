@@ -37,7 +37,14 @@ struct View {
     ground_reach: f32,
     // How strongly the bones cover what is behind them, from 0 to 1.
     bone_strength: f32,
+    // How many pixels a tile has along each side, and how many tiles are in a row.
+    tile_side: u32,
+    tile_columns: u32,
+    // How many pixels along each side this image has for one of the sharp image.
+    share: f32,
     lit_start: vec3f,
+    // How many pixels lines take for one that they are meant to be wide.
+    line: f32,
     lit_end: vec3f,
     // 1 to only tell how much of each pixel the creature covers.
     is_outline: u32,
@@ -52,6 +59,11 @@ struct View {
 @group(0) @binding(11) var solid: texture_3d<f32>;
 @group(0) @binding(12) var rough: texture_3d<f32>;
 @group(0) @binding(13) var solid_sampler: sampler;
+// The bones and joints that can show in each tile of the image, as overlay.rs sorts them: where
+// each tile starts, what is in it, and the bones. A bone is where its words start, and a joint is
+// its number with `TILE_JOINT`.
+@group(0) @binding(14) var<storage, read> tiles: array<u32>;
+const TILE_JOINT = 0x80000000u;
 
 // Palette from the design specification, converted from sRGB to linear.
 const OXBLOOD = vec3f(0.0685, 0.0075, 0.0110); // #4A151B
@@ -83,15 +95,19 @@ fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
     return vec4f(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 
-fn surface_normal(p: vec3f, h: f32) -> vec3f {
-    clay_measure(p, h * sqrt(3.0));
+// Every other corner of a cube, counting from 0 to 3.
+fn cube_corner(i: u32) -> vec3f {
+    let bits = vec3u(i, i >> 1u, i ^ (i >> 1u)) & vec3u(1u);
+    return 1.0 - 2.0 * vec3f(bits);
+}
+
+// `skin` is how far from the skin `p` is. This goes round and round because drivers copy the
+// whole of `field_distance` to each place that calls it, and take a minute over a few of them.
+fn surface_normal(p: vec3f, h: f32, skin: f32) -> vec3f {
+    clay_measure(p, h * sqrt(3.0), skin);
     var slope = vec3f(0.0);
-    // To the four corners of a tetrahedron. Drivers copy the whole field to each place that
-    // asks for it, and then take minutes to compile, so there is only one here.
-    for (var corner = 0u; corner < 4u; corner++) {
-        let bits = vec2u((corner >> 1u) & 1u, corner & 1u);
-        let sides = vec2f(bits) * 2.0 - 1.0;
-        let way = vec3f(sides, sides.x * sides.y);
+    for (var i = 0u; i < 4u; i++) {
+        let way = cube_corner(i);
         slope += way * field_distance(p + way * h);
     }
     clay_measured();
@@ -243,9 +259,7 @@ fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32
     return color + vec3f(0.85) * glint + vec3f(0.16, 0.19, 0.25) * sheen * occlusion;
 }
 
-fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
-    // Before the light looks along other rays.
-    let layers = flesh_near(p, 1.0);
+fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let key = view.lamp;
     let facing = dot(n, key);
     let shadow = soft_shadow(p + n * 0.003, key);
@@ -356,12 +370,11 @@ fn ground_cover(ray: vec3f, behind: f32) -> f32 {
     let over = abs(along * (right - ray * (dot(right, normal) / down)));
     let up_over = abs(along * (up - ray * (dot(up, normal) / down)));
     let pixel = max(sqrt(over * over + up_over * up_over), vec2f(1e-9));
-    let scale = max(view.size.y / 900.0, 1.0);
     let small = p / view.ground_square;
     let big = small / 10.0;
     let square = view.ground_square / pixel;
-    let thin = grid_line(abs(small - round(small)) * square, square, scale);
-    let bold = grid_line(abs(big - round(big)) * square * 10.0, square * 10.0, 1.4 * scale);
+    let thin = grid_line(abs(small - round(small)) * square, square, view.line);
+    let bold = grid_line(abs(big - round(big)) * square * 10.0, square * 10.0, 1.4 * view.line);
     // Going under it, it thins out before it is seen from the edge.
     let height = smoothstep(0.0, 0.02 * view.ground_reach, above);
     return max(0.035 * thin, 0.10 * bold) * (1.0 - smoothstep(0.25, 1.0, away)) * height;
@@ -377,51 +390,62 @@ fn lit_cover(ray: vec3f) -> f32 {
     return 1.0 - smoothstep(1.5, 2.5, pixels_away(start + bone * u, ray));
 }
 
-// How much of the primary bones and of the secondary ones covers what is behind them. Those
-// that stay out of the exported skeleton are dashed.
-fn bone_cover(ray: vec3f) -> vec2f {
+// How much of the primary bones and of the secondary ones covers what is behind them, at a
+// place in the image in pixels. Those that stay out of the exported skeleton are dashed.
+fn bone_cover(ray: vec3f, at: vec2f) -> vec2f {
     var cover = vec2f(0.0);
-    for (var i = 0u; i < sizes.segments && view.show_bones != 0u && spend(); i++) {
-        if segments[i].is_muscle != 0u {
+    let spot = vec2u(clamp(at, vec2f(0.0), view.size - 1.0)) / view.tile_side;
+    let tile = spot.x + spot.y * view.tile_columns;
+    for (var j = tiles[tile]; j < tiles[tile + 1u] && spend(); j++) {
+        let i = tiles[j] & ~TILE_JOINT;
+        if tiles[j] != i {
+            let kind = u32(handles[i].w);
+            cover = max(cover, of_kind(kind, joint_cover(ray, i)));
             continue;
         }
-        let start = segments[i].start - view.eye;
-        let bone = segments[i].axis * segments[i].length;
+        let start = tile_vector(i) - view.eye;
+        let bone = tile_vector(i + 4u);
         // Closest approach of the ray and the bone.
         let along = dot(bone, ray);
         let spread = dot(bone, bone) - along * along;
         let u = clamp((dot(start, ray) * along - dot(start, bone)) / max(spread, 1e-9), 0.0, 1.0);
         var line = 0.7 * (1.0 - smoothstep(0.5, 1.5, pixels_away(start + bone * u, ray)));
-        let kind = min(segments[i].is_secondary, 1u);
+        let kind = tiles[i + 3u];
         if kind == 1u {
             // As long on the screen for a long bone as for a short one.
-            let long = length(bone - ray * along) / (dot(start, ray) * view.pixel * 14.0);
+            let long = length(bone - ray * along) / (dot(start, ray) * view.pixel * 14.0 * view.share);
             line *= step(fract(u * max(round(long), 1.0) + 0.25), 0.6);
         }
-        cover[kind] = max(cover[kind], line);
-    }
-    cover *= view.bone_strength;
-    let handle_count = arrayLength(&handles);
-    for (var i = 0u; i < handle_count && view.handle_shape != 3u && spend(); i++) {
-        if view.show_bones == 0u && i != view.hot_handle {
-            continue;
-        }
-        let away = handle_away(handles[i].xyz - view.eye, ray);
-        let kind = u32(handles[i].w);
-        let strength = select(view.bone_strength, 1.0, i == view.hot_handle);
-        if view.handle_shape == 2u {
-            let edge = select(0.0, 1.5, i == view.hot_handle);
-            cover[kind] = max(cover[kind], strength * (1.0 - smoothstep(edge - 0.5, edge + 0.5, away)));
-        } else if i == view.hot_handle {
-            cover[kind] = max(cover[kind], 1.0 - smoothstep(7.5, 8.5, away));
-        } else {
-            cover[kind] = max(cover[kind], strength * (1.0 - smoothstep(0.6, 1.6, abs(away - 5.0))));
-        }
+        cover = max(cover, of_kind(kind, line * view.bone_strength));
     }
     if view.lights_bone != 0u {
         cover.x = max(cover.x, lit_cover(ray));
     }
     return cover;
+}
+
+// Both numbers at once, because an NVIDIA driver forgot those before when only the one at `kind`
+// was written, round after round.
+fn of_kind(kind: u32, cover: f32) -> vec2f {
+    return select(vec2f(cover, 0.0), vec2f(0.0, cover), kind == 1u);
+}
+
+fn tile_vector(i: u32) -> vec3f {
+    return bitcast<vec3f>(vec3u(tiles[i], tiles[i + 1u], tiles[i + 2u]));
+}
+
+fn joint_cover(ray: vec3f, i: u32) -> f32 {
+    let away = handle_away(handles[i].xyz - view.eye, ray);
+    let is_hot = i == view.hot_handle;
+    let strength = select(view.bone_strength, 1.0, is_hot);
+    if view.handle_shape == 2u {
+        let edge = select(0.0, 1.5, is_hot);
+        return strength * (1.0 - smoothstep(edge - 0.5, edge + 0.5, away));
+    }
+    if is_hot {
+        return 1.0 - smoothstep(7.5, 8.5, away);
+    }
+    return strength * (1.0 - smoothstep(0.6, 1.6, abs(away - 5.0)));
 }
 
 // Like `pixels_away`, but measured so that a ring comes out square if handles are.
@@ -480,9 +504,7 @@ fn pixels_away(point: vec3f, ray: vec3f) -> f32 {
     if depth <= 0.0 {
         return 1e6;
     }
-    // Lines keep their weight when the image is large.
-    let scale = max(view.size.y / 900.0, 1.0);
-    return length(point - ray * depth) / (depth * view.pixel * scale);
+    return length(point - ray * depth) / (depth * view.pixel * view.line);
 }
 
 // The color, and how far straight ahead the body is, or 0 where there is none.
@@ -493,24 +515,90 @@ fn shade(uv: vec2f) -> vec4f {
     let t = march(view.eye, ray);
     if t >= 0.0 {
         let p = view.eye + ray * t;
-        color = clay(p, surface_normal(p, max(view.pixel * t, 2e-4)), ray);
-        if view.show_plates != 0u {
-            let layers = flesh_near(p, 1.0);
-            if layers.skin < layers.hard {
-                color = mix(color, BONE, buried_cover(ray, t));
-            }
+        let layers = flesh_near(p, 1.0);
+        let normal = surface_normal(p, max(view.pixel * t, 2e-4), layers.skin);
+        color = clay(p, normal, ray, layers);
+        if view.show_plates != 0u && layers.skin < layers.hard {
+            color = mix(color, BONE, buried_cover(ray, t));
         }
     }
     // What is below the floor shows through it.
     color = mix(color, BONE, ground_cover(ray, select(t, 1e30, t < 0.0)));
     var ahead = max(t, 0.0) * dot(ray, view.forward);
-    if view.show_bones != 0u || view.lights_bone != 0u || view.hot_handle < arrayLength(&handles) {
-        let cover = bone_cover(ray);
-        color = mix(mix(color, HELPER, cover.y), BONE, cover.x);
+    if shows_bones() {
+        let cover = bone_cover(ray, pixel_at(uv));
+        color = under_bones(color, cover);
         // Bones show through hair as they do through flesh.
         ahead = select(ahead, 0.001, max(cover.x, cover.y) > 0.3);
     }
     return vec4f(min(color, vec3f(1.0)), ahead);
+}
+
+fn shows_bones() -> bool {
+    return view.show_bones != 0u || view.lights_bone != 0u || view.hot_handle < arrayLength(&handles);
+}
+
+fn pixel_at(uv: vec2f) -> vec2f {
+    return (0.5 + vec2f(0.5, -0.5) * uv) * view.size;
+}
+
+fn under_bones(color: vec3f, cover: vec2f) -> vec3f {
+    return mix(mix(color, HELPER, cover.y), BONE, cover.x);
+}
+
+// Like `march`, but only goes by the samples in the map.
+fn quick_march(origin: vec3f, ray: vec3f) -> f32 {
+    let span = bounds_span(origin, ray);
+    var t = span.x;
+    for (var i = 0; i < MAX_STEPS && t < span.y; i++) {
+        let p = origin + ray * t;
+        let cell = cell_at(p);
+        if cell.room > 0.25 * map_number(MAP_EDGE) {
+            t += cell.room;
+            continue;
+        }
+        let away = solid_distance(p, cell) / max(map_number(cell.at + CELL_STEEP), 1.0);
+        if away < view.pixel * t {
+            return t;
+        }
+        t += away;
+    }
+    return -1.0;
+}
+
+// Stands in for `fragment` until a card is done getting that ready. This has to stay without
+// distances from field.wgsl, or it would take as long itself.
+@fragment
+fn quick_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    count_all();
+    let uv = (position.xy / view.size * 2.0 - 1.0) * vec2f(1.0, -1.0);
+    let ray = normalize(view.forward + view.right * uv.x + view.up * uv.y);
+    let t = quick_march(view.eye, ray);
+    if view.is_outline != 0u {
+        return vec4f(1.0, 1.0, 1.0, f32(t >= 0.0));
+    }
+    var color = background(uv);
+    if t >= 0.0 {
+        let p = view.eye + ray * t;
+        let h = map_number(MAP_EDGE) / f32(CELL_SAMPLES);
+        var slope = vec3f(0.0);
+        for (var i = 0u; i < 4u; i++) {
+            let way = cube_corner(i);
+            slope += way * solid_distance(p + way * h, cell_at(p + way * h));
+        }
+        let n = normalize(slope);
+        let key = view.lamp;
+        let wrapped = pow(max((dot(n, key) + 0.35) / 1.35, 0.0), 1.5);
+        let light = wrapped * soft_shadow(p + n * h, key) * 3.0 + 0.4 + 0.4 * dot(n, view.sky);
+        let gloss = pow(max(dot(n, normalize(key - ray)), 0.0), 42.0) * 0.16;
+        color = OXBLOOD * light * ambient_occlusion(p, n) + BONE * gloss;
+    } else {
+        color = mix(color, BONE, ground_cover(ray, 1e30));
+    }
+    if shows_bones() {
+        color = under_bones(color, bone_cover(ray, pixel_at(uv)));
+    }
+    return vec4f(min(color, vec3f(1.0)), 1.0);
 }
 
 // Whether a ray through the middle of the pixel meets the creature.

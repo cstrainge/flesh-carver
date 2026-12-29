@@ -18,8 +18,9 @@ use crate::{
     memo::{Digest, Key, Memo},
     plate::{Bed, Cover, Seat},
     side::twin_name,
+    snug::Skeleton,
     solid::{Run, Stop as Joined},
-    strap::{Bend, RootSeat, StrapBed, bow, bunching},
+    strap::{JointBend, RootSeat, StrapBed, bow, bunching},
     tie::Place,
     tug::{Footing, shared},
     web::Stop,
@@ -2697,6 +2698,14 @@ impl Armature {
         let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
         field.set_creases(self.creases(&fleshed));
         field.set_tight(self.tight);
+        if self.tight > 0.0 {
+            // What the skin stops at.
+            let joints = (0..self.joints_count()).map(JointId);
+            let solid = joints.filter(|joint| self.is_solid(*joint));
+            let solid = solid.map(|joint| self.name(joint).into()).collect();
+            let bones = self.compile_bones(&Pose::default(), &field);
+            field.set_skeleton(Some(Arc::new(Skeleton { bones, solid })));
+        }
         Ok(BodyInPose {
             field,
             seats,
@@ -3034,7 +3043,7 @@ impl Armature {
                 };
                 (at(end) - at(joint)).normalize_or_zero()
             };
-            Bend {
+            JointBend {
                 joint: [0, 1].map(|pose| frames[pose][joint].0),
                 radius: self.joint(joint).1.radius,
                 ways: [way(before), way(after)],
