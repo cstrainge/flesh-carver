@@ -113,6 +113,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     } else if desk.asks_which {
         which(&context, desk, actions);
     }
+    why(&context, desk, actions);
     palette::show(&context, desk, actions);
     about::show(&context);
 }
@@ -232,12 +233,15 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
 }
 
 fn view_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    // In less, it would lie over the file bar with a long name in it.
+    let is_wide = context.content_rect().width() >= 1100.0;
     let command = command();
     Area::new(Id::unique("view"))
         .anchor(Align2::RIGHT_TOP, vec2(-GAP, GAP))
         .show(context, |ui| {
             panel().show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    record_button(ui, desk, is_wide, actions);
                     let mut press = |enabled, text: &str, more: String, action| {
                         let button = ui.add_enabled(enabled, Button::new(text));
                         if button.on_hover_text(more).clicked() {
@@ -252,7 +256,9 @@ fn view_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     press(desk.can_undo, "Undo", undo, Action::Undo);
                     press(desk.can_redo, "Redo", redo, Action::Redo);
                     let whole = "Show the whole creature again (R)".to_owned();
-                    press(true, "Center", whole, Action::ResetView);
+                    if is_wide || desk.records.is_none() {
+                        press(true, "Center", whole, Action::ResetView);
+                    }
                     let bones = ui
                         .selectable_label(desk.show_bones, "Bones")
                         .on_hover_text("Show or hide the bones (B)");
@@ -428,6 +434,69 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     if size() != last_size {
         context.request_discard("the tray changed its size");
     }
+}
+
+/// Records what the hand does. It stays red for as long as that goes on. Where there is little
+/// room, only the search and the key start it.
+fn record_button(ui: &mut Ui, desk: &Desk<'_>, is_wide: bool, actions: &mut Vec<Action>) {
+    if !is_wide && desk.records.is_none() {
+        return;
+    }
+    let (button, more) = match desk.records {
+        None => (
+            Button::new("Record"),
+            "Write down what you do, to show Claude what is wrong. It has a copy of the \
+             creature in it, and stays on this computer until you send it."
+                .to_owned(),
+        ),
+        Some(marks) => {
+            let text = match marks {
+                _ if !is_wide => "Stop".to_owned(),
+                0 => "Stop recording".to_owned(),
+                1 => "Stop recording, 1 mark".to_owned(),
+                n => format!("Stop recording, {n} marks"),
+            };
+            let button = Button::new(RichText::new(text).color(BONE)).fill(OXBLOOD);
+            (button, "Press T when something sucks".to_owned())
+        }
+    };
+    if ui.add(button).on_hover_text(more).clicked() {
+        actions.push(Action::Record(desk.records.is_none()));
+    }
+}
+
+/// One line for why the last mark sucks. Enter or a click elsewhere keeps it, and Escape
+/// leaves the mark without a word.
+fn why(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    let Some(mark) = desk.asks_why else {
+        return;
+    };
+    let id = Id::unique("why").with(mark);
+    let kept = context.data(|data| data.get_temp::<String>(id));
+    let is_new = kept.is_none();
+    let mut text = kept.unwrap_or_default();
+    Area::new(Id::unique("why it sucks"))
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .show(context, |ui| {
+            panel().show(ui, |ui| {
+                let field = egui::TextEdit::singleline(&mut text)
+                    .id(id)
+                    .hint_text("What sucks? Enter to keep it")
+                    .font(FontId::proportional(16.0))
+                    .desired_width(380.0);
+                let field = ui.add(field);
+                if is_new {
+                    field.request_focus();
+                }
+                if field.lost_focus() {
+                    let is_dropped = ui.input(|input| input.key_pressed(egui::Key::Escape));
+                    let text = if is_dropped { "" } else { &*text };
+                    actions.push(Action::SayWhy(text.to_owned()));
+                }
+            });
+        });
+    context.data_mut(|data| data.insert_temp(id, text));
 }
 
 /// Asks before unsaved work is lost.

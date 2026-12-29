@@ -221,7 +221,7 @@ impl App {
         let now = self.animate.frame.round() as u32;
         match action {
             Action::PickMove(name) => {
-                self.animate.name = Some(name);
+                self.animate.name = Some(name.into());
                 self.scrub_to(0);
             }
             Action::NewMove => {

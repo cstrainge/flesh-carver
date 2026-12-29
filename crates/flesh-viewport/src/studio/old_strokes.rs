@@ -141,7 +141,7 @@ impl Studio {
     }
 
     /// The plate that a stroke is on.
-    fn plate_of(&self, scar: &Scar) -> Option<Arc<str>> {
+    pub(super) fn plate_of(&self, scar: &Scar) -> Option<Arc<str>> {
         let anchor = scar.points().first()?.first()?;
         self.flesh
             .plate(&anchor.bone)

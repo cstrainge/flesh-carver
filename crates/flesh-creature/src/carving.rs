@@ -570,6 +570,30 @@ fn pose_lines(carving: &Carving, set: &mut impl FnMut(String)) {
     }
 }
 
+/// Strokes as a `carving` block, to go below a creature that has none.
+pub(crate) fn block_of(strokes: Vec<Vec<Scar>>) -> String {
+    let carving = Carving {
+        strokes,
+        ..Carving::default()
+    };
+    let lines: Vec<_> = entries_of(&carving, &Limbs::new())
+        .iter()
+        .flat_map(|entry| entry.text.lines())
+        .map(|line| format!("  {line}\n"))
+        .collect();
+    match lines.is_empty() {
+        true => String::new(),
+        false => format!("\ncarving {{\n{}}}\n", lines.concat()),
+    }
+}
+
+/// The strokes in the text of a file that was not opened as a creature.
+pub(crate) fn strokes_in(text: &str) -> Vec<Vec<Scar>> {
+    let section = section::split(text).map(|(_, section)| section);
+    let lines = section.map_or(Vec::new(), |section| section.lines);
+    read(&lines, "").carving.strokes
+}
+
 /// What a line is about. There is one line about each such thing.
 fn key(line: &str) -> String {
     let mut words = line.split_whitespace();

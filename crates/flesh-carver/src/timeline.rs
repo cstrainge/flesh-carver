@@ -82,7 +82,7 @@ fn buttons(ui: &mut Ui, desk: &Desk<'_>, timeline: &Timeline, actions: &mut Vec<
                     .selectable_label(*name == timeline.name, &**name)
                     .clicked()
                 {
-                    actions.push(Action::PickMove(name.clone()));
+                    actions.push(Action::PickMove(name.to_string()));
                     ui.close();
                 }
             }

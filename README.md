@@ -137,9 +137,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   on the way to leave a joint there and keep pulling.
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
   `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
-  piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, apart from
-  sculpted clay and scars, and every creature can use it.
+  piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, sculpting
+  and scars too, and every creature can use it. Only paint on masks stays behind.
   Pull a claw out of one toe, select it and click *Copy to the rest*, and every toe gets one.
+  What you sculpted into it goes along, and stays on when you change the claw later.
   Change it and click again, and they all follow.
   Hands, paws, hoofs, fins and wings are a kind that can be tuned. They are all
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
@@ -540,6 +541,25 @@ In Unreal, turn on Flip Green Channel for the normals. How it works is in
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
 
+### Record what annoys you
+
+Press *Record* at the top, or Ctrl+Shift+R (Cmd+Shift+R on a Mac), and work as you always
+do. When something sucks, press `T`. That marks the moment, and a second `T` right after it
+lets you type why. Without a recording, `T` starts one. *Stop* shows you the file, which is in
+`FleshCarver/Recordings` in your documents.
+
+The file has a copy of your creature, everything you did with its time, how long each step took,
+and a small picture for every mark. It has no sound, and it stays on your computer until
+you send it to someone. What they do with it:
+
+```sh
+flesh-carver replay trip.trip --out looked-at
+```
+
+That goes through all of it again without a window, and says what happened at each mark. For each one
+it saves the creature as it was then, the picture from back then and a new one from today's program.
+`--until 2` stops at the second mark, and `--no-drawing` needs no graphics card.
+
 ### Use it in a build
 
 A build process can make everything a game needs straight from the `.flesh` files. These
@@ -622,6 +642,9 @@ nearest bone further in that is. If it glides, like a shoulder blade, there are 
 `blade_glide_on` that slide the skin along with it. What it did by itself, such as bending or
 swinging loosely, is lost.
 
+A hard secondary limb, such as a spine on a leg, is joined to the hard limb it grows from, so
+that a game does not draw hundreds of pieces. Give it an `export` layer to keep it separate.
+
 To fill the shell in Unreal, import both onto one skeleton with **Import Morph Targets** on,
 and give the flesh a translucent material that marches from the surface into the shell. The
 bones are opaque, so stop at the scene depth. Take the noise from **Pre-Skinned Local
@@ -654,7 +677,7 @@ From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out
 - `flesh-viewport`: what the app does, without its window: the tools, the commands and their
   shortcuts, and the sphere-tracing shader. New tools start in `src/tools.rs`, and
   `src/commands.rs` lists all that the search finds. `src/shaders/map.wgsl` explains the map
-  that keeps rays from looking at every part.
+  that keeps rays from looking at every part. `src/trip.rs` describes recordings.
 - `flesh-cli`: the commands for scripts and build processes.
 - `flesh-carver`: the program itself, with its window and its panels.
 - `flesh-desk`: the next window, made with GPUI, which gets the new layout. Start it with

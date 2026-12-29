@@ -242,6 +242,10 @@ pub struct Desk<'a> {
     pub shaping: Option<Option<OwnSlider>>,
     /// The slider that gets another name.
     pub naming: Option<&'a str>,
+    /// How many moments are marked, while what the hand does is being recorded.
+    pub records: Option<usize>,
+    /// The mark that wants a word about why, in one line. The answer is [`Action::SayWhy`].
+    pub asks_why: Option<usize>,
     /// Tells the form for that apart from earlier ones, which are done.
     pub form: usize,
     pub notices: &'a [String],
@@ -356,12 +360,13 @@ impl Timeline {
     }
 }
 
-/// What the artist asked for.
-#[derive(Clone, Debug, PartialEq)]
+/// What the artist asked for. Recordings have these in them, so whatever is in one has to be
+/// readable by serde, and must not say where a file is. See [`trip`](crate::trip).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     /// Opens or closes the timeline.
     Animate(bool),
-    PickMove(Arc<str>),
+    PickMove(String),
     NewMove,
     /// Gives the move on the timeline another name.
     NameMove(String),
@@ -576,10 +581,16 @@ pub enum Action {
     NameSlider(String),
     LabelSlider(String, String),
     KeepName,
+    /// Records what the hand does from now on, or ends that. See [`trip`](crate::trip).
+    Record(bool),
+    /// This moment sucks. Soon after another one, asks why.
+    Mark,
+    /// Why the last mark sucks. Nothing if it is empty.
+    SayWhy(String),
 }
 
 /// What the ball asks for. A drag tells how far it went in all.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Spin {
     Start(Axis, f32),
     By([f32; 2]),
