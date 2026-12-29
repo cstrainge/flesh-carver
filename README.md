@@ -51,6 +51,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   makes it thicker.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
   held. Then drag one and they all go: a row of plates, or two whole fingers.
+  They get one gizmo together: an arrow moves all of them one way, up, sideways or to the
+  front. The ring turns, the dot swings and the square sizes each limb and plate on its own
+  place, so fingers stay on the hand. Picked joints turn around their middle.
   A click on bare flesh with `Shift` picks a whole limb.
   With two plates picked, *Join* makes them one.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
@@ -222,7 +225,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
 - **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Inflate*
-  swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold, *Pinch* draws the skin together to sharpen folds and rims, *Smooth* irons out lumps and
+  swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold, *Pinch* draws the skin together to sharpen folds and rims, *Trim* slices off what is past a line you draw across it (*Alt* takes the other side), *Smooth* irons out lumps and
   creases, in the body too, and *Move* pulls a whole lump along. *Folds* wrinkles the skin
   and knows the body: the wrinkles run across the limb, crowd at the joints and part
   around a plate under the skin, like a kneecap. *Bone* brings out the skeleton where you
@@ -273,7 +276,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   with a name, a thickness and a look. They show where you dig with *Cut open* on in the Sculpt
   tool, the next one the deeper you go. A layer can also have the shape of the creature's bones or
   muscles, so that a cut lays bare the very ones that are there. Any other groove or dent keeps
-  the skin it had. For now cuts show in exported textures only.
+  the skin it had. How a cut looks is up to the brush: *Ragged*, *Wet* and *Burnt* below *Cut open*
+  go from a clean slice to shreds, blood and char, and each stroke keeps its own. For now cuts
+  show in exported textures only.
   *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
   moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
   back, and the skin between the patches does the stretching. Leave gaps where it should bend.
@@ -579,6 +584,10 @@ Those with a name that face capture knows are called just what it calls them, so
 comes out as `noseSneerLeft` and `noseSneerRight`. Names of your own stay as they are, and what
 a creature has no expression for is left out. Use either the shapes or the bones of a jaw or a
 lid, because the two add up. In Unreal, turn on **Import Morph Targets**. Nanite ignores them.
+
+Every move from the timeline is a clip of its own, under its own name, with bones and shapes
+worked out for each of its 30 frames a second. Nothing has to be wired up to play one. Jiggle
+and loose limbs are not in it yet.
 
 All skin is laid out flat for textures, with seams where they show least, and all versions
 share that layout. Next to the `.fbx` you get a folder of textures, and Blender shows the

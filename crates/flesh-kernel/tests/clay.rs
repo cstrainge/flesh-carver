@@ -1,5 +1,5 @@
 use flesh_kernel::{
-    Armature, Between, Bone, Brush, Clay, CrossSection, Eye, Field, Joint, Part, Scar,
+    Armature, Between, Bone, Brush, Clay, CrossSection, Eye, Field, Joint, Part, Pose, Quat, Scar,
     TaperedCapsule, Vec3,
 };
 use std::sync::Arc;
@@ -617,6 +617,48 @@ fn clay_does_not_fill_a_nostril() {
     assert!(beside(&sculpted) > beside(&bare) + 0.005);
 }
 
+#[test]
+fn a_sculpted_point_on_a_joint_keeps_its_shape_when_it_bends() {
+    let joint = |x: f32| Joint::new(Vec3::new(x, 0.0, 0.0), 0.05, 0.03);
+    let mut arm = Armature::new("shoulder", joint(-0.3));
+    let elbow = arm.grow(Armature::ROOT, "elbow", joint(0.0), Bone::default());
+    arm.grow(elbow, "wrist", joint(0.3), Bone::default());
+    let body = arm.compile().unwrap();
+    let mut clay = Clay::new(body.clone());
+    for _ in 0..3 {
+        let stroke = from_front(&clay, &body, Brush::Clay, 0.03, 1.0);
+        clay.add(&[stroke]);
+    }
+    // How far it stands out over the outside of the bend, and how wide it is halfway up.
+    let point = |angle: f32| {
+        let mut pose = Pose::default();
+        pose.bend(elbow, Quat::from_rotation_y(angle));
+        let bent = arm.compile_posed(&pose).unwrap();
+        let sculpted = wearing(&bent, &clay);
+        let half = Quat::from_rotation_y(0.5 * angle);
+        let high = |field: &Field, a: f32| {
+            let way = half * Quat::from_rotation_y(a) * Vec3::Z;
+            field.raycast(way, -way).map_or(0.0, Vec3::length)
+        };
+        let rise = |a: f32| high(&sculpted, a) - high(&bent, a);
+        let turns = (-100..=100).map(|i| i as f32 * 0.01);
+        let top = turns.clone().map(rise).fold(0.0, f32::max);
+        let wide = turns.filter(|a| rise(*a) > 0.5 * top).count();
+        (top, wide)
+    };
+    let still = point(0.0);
+    assert!(still.0 > 0.005, "{still:?}");
+    for angle in [0.6, 1.2, 2.0, 2.4] {
+        let bent = point(angle);
+        assert!(
+            (bent.0 / still.0 - 1.0).abs() < 0.25,
+            "{angle}: {bent:?} {still:?}"
+        );
+        let wider = bent.1 as f32 / still.1 as f32;
+        assert!((0.6..1.7).contains(&wider), "{angle}: {bent:?} {still:?}");
+    }
+}
+
 /// Two round fingers along x, side by side.
 fn fingers() -> Field {
     let finger = |name: &str, z: f32| {
@@ -825,4 +867,97 @@ fn a_pen_that_presses_harder_leaves_more() {
     // One with fewer points along all of its way presses as hard on the way.
     let few = stroke.with_points(stroke.points()[..21].to_vec());
     assert!((few.press(10) - 0.5).abs() < 0.03 && few.press(20) == 1.0);
+}
+
+/// Whether a ray down through a place meets any flesh.
+fn is_there(body: &Field, x: f32, y: f32) -> bool {
+    body.raycast(Vec3::new(x, y, 1.0), -Vec3::Z).is_some()
+}
+
+fn limb([from, to]: [Vec3; 2], radius: f32) -> TaperedCapsule {
+    TaperedCapsule::new(from, to, radius, radius, Vec3::Z, [Default::default(); 2])
+}
+
+#[test]
+fn trim_slices_off_what_hangs_past_the_line() {
+    // Two fingers next to each other, on a palm.
+    for (radius, far) in [(0.012, 0.03), (0.05, 0.12)] {
+        let finger = |y: f32| {
+            let [from, to] = [Vec3::new(0.0, y, 0.0), Vec3::new(0.3, y, 0.0)];
+            limb([from, to], radius)
+        };
+        let palm = limb([0.0, far].map(|y| Vec3::new(-0.1, y, 0.0)), 2.0 * radius);
+        let arm = |y: f32| limb([-0.1, 0.0].map(|x| Vec3::new(x, y, 0.0)), radius);
+        let limbs = [palm, arm(0.0), finger(0.0), arm(far), finger(far)];
+        let parts = limbs.into_iter().enumerate().map(|(i, limb)| Part {
+            name: format!("limb.{i}").into(),
+            rest: limb.clone(),
+            posed: limb,
+            softness: 0.0,
+            detail: None,
+            is_muscle: false,
+            continues: false,
+            is_secondary: false,
+        });
+        let body = Field::new(parts.collect());
+        let clay = Clay::new(body.clone());
+        let mut cut = Scar::sculpting(Brush::Trim, 2.0 * radius, 1.0);
+        // Askew, as nobody draws a line straight across.
+        for p in [
+            Vec3::new(0.14, -radius, 0.0),
+            Vec3::new(0.16, radius, 0.0),
+            Vec3::new(0.15, 0.0, -radius),
+            Vec3::new(0.25, 0.0, 0.0),
+        ] {
+            cut.extend(clay.bind(p));
+        }
+        assert!(cut.is_visible());
+        let start = std::time::Instant::now();
+        let mut clay = Clay::new(body.clone());
+        clay.add(&[cut.clone()]);
+        println!(
+            "{:?}, {} pages, {} steep",
+            start.elapsed(),
+            clay.pages().len(),
+            clay.slope()
+        );
+        let mut trimmed = body.clone();
+        trimmed.set_clay(Some(Arc::new(clay.clone())));
+
+        // Nothing is left of it, and the one next to it is as it was.
+        for i in 0..200 {
+            let x = -0.1 + 0.45 * i as f32 / 199.0;
+            for side in [-0.8, -0.4, 0.0, 0.4, 0.8] {
+                let y = side * radius;
+                let line = 0.15 + 0.01 * side;
+                if (x - line).abs() > 0.15 * radius {
+                    let is_kept = is_there(&body, x, y) && x < line;
+                    assert_eq!(is_there(&trimmed, x, y), is_kept, "{radius}: {x} {y}");
+                }
+                let ray = |body: &Field| body.raycast(Vec3::new(x, far + y, 1.0), -Vec3::Z);
+                let [a, b] = [&body, &trimmed].map(ray);
+                assert_eq!(a.is_some(), b.is_some(), "{radius}: {x} {y}");
+                if let (Some(a), Some(b)) = (a, b) {
+                    assert!(a.distance(b) < 2e-4, "{radius}: {x} {y}: {a} {b}");
+                }
+            }
+        }
+        // The cut is flat.
+        let mut worst = 0.0f32;
+        for i in 0..100 {
+            let turn = i as f32 * 2.4;
+            let away = 0.8 * radius * (i as f32 / 99.0).sqrt();
+            let [y, z] = [away * turn.cos(), away * turn.sin()];
+            let hit = trimmed.raycast(Vec3::new(0.5, y, z), -Vec3::X);
+            let hit = hit.expect("the stump is there");
+            worst = worst.max((hit.x - 0.15 - 0.01 * y / radius).abs());
+        }
+        println!("flat to {}", worst / radius);
+        assert!(worst < 0.03 * radius, "{worst}");
+        // It can be taken back.
+        clay.follow(&body, &[]);
+        let mut back = body.clone();
+        back.set_clay(Some(Arc::new(clay)));
+        assert!(is_there(&back, 0.25, 0.0));
+    }
 }

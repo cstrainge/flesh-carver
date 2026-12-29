@@ -37,6 +37,7 @@ mod faces;
 mod fan;
 mod fuse;
 mod group;
+mod group_gizmo;
 mod growing_hair;
 mod hide;
 mod in_hand;
@@ -72,6 +73,7 @@ mod straps;
 mod strings;
 mod surveys;
 mod tight;
+mod trim;
 mod webbing;
 mod webs;
 mod whole_limb;
@@ -103,6 +105,7 @@ use stage::Stage;
 pub use straps::{Knot, KnotKind, MuscleHold, Strung};
 pub use strings::{HungBeat, HungString, Tied};
 use surveys::Surveys;
+pub use trim::Trimmed;
 pub use webbing::Webbed;
 pub(crate) use whole_limb::WHOLE;
 use whole_limb::{LimbRoot, Measure};
@@ -2587,12 +2590,18 @@ fn stretch_file(
     }
     let mut goal = before.rest_position(pose, joint, to);
     let mut armature = None;
+    let mut last = None;
     // Bent curves change shape along the way, so see where the point lands and
     // correct. At rest the first try is right.
     for _ in 0..4 {
         if !document.drag(name, goal, follow == Follow::Limb) {
+            // The file is back to how it was before, so that goes to the last place again.
+            if let Some(last) = last {
+                document.drag(name, last, follow == Follow::Limb);
+            }
             break;
         }
+        last = Some(goal);
         let built = document.build().armature?;
         let mut joints = built.joints(pose).into_iter();
         let (_, landed) = joints.find(|(other, _)| *other == joint)?;
