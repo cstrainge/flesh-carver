@@ -194,6 +194,7 @@ pub fn start_in(
         rested: None,
         pressed_at: Point::default(),
         trail: Vec::new(),
+        pressed: 1.0,
         heading: None,
         is_dragged: false,
         tuned: None,
@@ -488,7 +489,9 @@ pub struct App {
     pressed_at: Point,
     /// Where the pointer went with a brush in hand and the brush did not go yet, from where
     /// the brush is.
-    trail: Vec<Point>,
+    trail: Vec<(Point, f32)>,
+    /// How hard the pen pressed at the last place that the pointer was.
+    pressed: f32,
     /// The way it went last, in pixels.
     heading: Option<[f64; 2]>,
     /// Whether the pointer went far enough since then to be more than a click.
@@ -3561,6 +3564,8 @@ impl App {
             }
             Tool::Sculpt => {
                 let [smooths, digs] = [self.modifiers.shift_key(), self.digs()];
+                self.pressed = self.firmness();
+                self.studio.set_press(self.pressed);
                 if self.studio.sculpt_press(&self.camera, ray, smooths, digs) {
                     return Some(Drag::Sculpt);
                 }
@@ -4276,9 +4281,10 @@ impl App {
             Drag::Line if !self.studio.is_drawing_line() => {}
             Drag::Paint | Drag::Sculpt | Drag::Plate | Drag::String | Drag::Lock | Drag::Line => {
                 if self.trail.is_empty() {
-                    self.trail.push(from);
+                    self.trail.push((from, self.pressed));
                 }
-                self.trail.push(to);
+                self.pressed = self.firmness();
+                self.trail.push((to, self.pressed));
             }
         }
     }
@@ -4294,7 +4300,7 @@ impl App {
         let height = f64::from(self.sheet.size[1]);
         let mut spots = Vec::new();
         for ends in trail.windows(2) {
-            let (from, to) = (ends[0], ends[1]);
+            let ((from, soft), (to, hard)) = (ends[0], ends[1]);
             let long = (to.x - from.x).hypot(to.y - from.y);
             if long == 0.0 {
                 continue;
@@ -4302,24 +4308,28 @@ impl App {
             // A fast hand skips pixels. Fill in the path it took.
             let steps = (long / height * 250.0).ceil().max(1.0);
             let bend = Bend::new(self.heading, from, to);
-            spots.extend((1..=steps as usize).map(|i| bend.at(i as f64 / steps)));
+            spots.extend((1..=steps as usize).map(|i| {
+                let t = i as f64 / steps;
+                (bend.at(t), soft + (hard - soft) * t as f32)
+            }));
             self.heading = Some(bend.heading());
         }
-        let Some(last) = spots.last().copied() else {
+        let Some((last, _)) = spots.last().copied() else {
             return;
         };
         match drag {
             Drag::Paint => {
-                for at in spots {
+                for (at, _) in spots {
                     self.studio.drag(self.camera.eye(), self.ray(at));
                 }
             }
             Drag::Sculpt => {
-                let rays: Vec<Vec3> = spots.into_iter().map(|at| self.ray(at)).collect();
+                let rays = spots.into_iter().map(|(at, press)| (self.ray(at), press));
+                let rays: Vec<_> = rays.collect();
                 self.studio.sculpt_along(self.camera.eye(), &rays);
             }
             Drag::String => {
-                for at in spots {
+                for (at, _) in spots {
                     // Only a new string needs all of the path.
                     if self.studio.is_pulling_string() || at == last {
                         let place = self.place(at);
@@ -4328,7 +4338,7 @@ impl App {
                 }
             }
             Drag::Lock => {
-                for at in spots {
+                for (at, _) in spots {
                     // Only a new one needs all of the path.
                     if self.studio.is_pulling_lock() || at == last {
                         let place = self.place(at);
@@ -4337,13 +4347,13 @@ impl App {
                 }
             }
             Drag::Line => {
-                for at in spots {
+                for (at, _) in spots {
                     let place = self.place(at);
                     self.studio.web_line_drag(&self.camera, place);
                 }
             }
             Drag::Plate => {
-                for at in spots {
+                for (at, _) in spots {
                     // Only drawing needs all of the path. Pushing goes straight there.
                     if self.studio.is_drawing_plate() || at == last {
                         let place = self.place(at);
@@ -5181,6 +5191,13 @@ impl App {
         self.modifiers.alt_key() || self.pen.is_some_and(|pen| pen.is_eraser)
     }
 
+    /// How strong a brush is because of how hard the pen presses, from 0 to 1. A hand that
+    /// draws at ease presses far less than it can, and should still leave a clear mark.
+    fn firmness(&self) -> f32 {
+        let pressure = self.pen.and_then(|pen| pen.pressure);
+        pressure.map_or(1.0, |pressure| pressure.clamp(0.0, 1.0).powf(0.6))
+    }
+
     /// What the pen does as of now, or `None` for a mouse and for a pen in the air. Say so
     /// before the press or the move that came with it.
     pub fn set_pen(&mut self, pen: Option<Pen>) {
@@ -5912,6 +5929,45 @@ pub mod tests {
         assert!(!app.digs());
         app.set_pen(Some(pen(true)));
         assert!(app.digs());
+    }
+
+    #[test]
+    fn a_pen_sculpts_as_hard_as_it_presses() {
+        let sculpted = |pressures: Option<[f32; 2]>| {
+            let mut app = table();
+            app.act(Action::Pick(Tool::Sculpt));
+            let from = joint(&app, 1);
+            app.moved(from);
+            for i in 0..=8_u8 {
+                let t = f32::from(i) / 8.0;
+                app.set_pen(pressures.map(|[a, b]| Pen {
+                    pressure: Some(a + (b - a) * t),
+                    is_eraser: false,
+                }));
+                app.moved(Point::new(from.x + 6.0 * f64::from(i), from.y));
+                match i {
+                    0 => app.button(MouseButton::Left, true),
+                    _ => app.go_on_to(Instant::now()),
+                }
+            }
+            app.set_pen(None);
+            app.button(MouseButton::Left, false);
+            let stroke = app.studio.strokes().last().expect("it was on the skin")[0].clone();
+            let count = stroke.points().len();
+            (0..count).map(|i| stroke.press(i)).collect::<Vec<_>>()
+        };
+        assert!(sculpted(None).iter().all(|press| *press == 1.0));
+        let harder = sculpted(Some([0.05, 1.0]));
+        assert!(harder.len() > 4 && harder.is_sorted(), "{harder:?}");
+        // Lifting the pen at the end does not make it press harder or softer.
+        assert!(
+            harder[0] < 0.25 && *harder.last().unwrap() > 0.9,
+            "{harder:?}"
+        );
+        let step = harder.windows(2).map(|p| p[1] - p[0]).fold(0.0, f32::max);
+        assert!(step < 0.35, "{harder:?}");
+        // At ease it leaves a clear mark.
+        assert!(sculpted(Some([0.3; 2])).iter().all(|press| *press > 0.4));
     }
 
     #[test]

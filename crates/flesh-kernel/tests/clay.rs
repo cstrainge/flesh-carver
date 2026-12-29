@@ -731,3 +731,68 @@ fn pinch_makes_a_ridge_narrower_and_spread_makes_it_wider() {
         println!("{strength}: {wide} mm to {now}, {top} to {high}");
     }
 }
+
+#[test]
+fn a_pen_that_presses_harder_leaves_more() {
+    let limb = TaperedCapsule::new(
+        -Vec3::X * 0.2,
+        Vec3::X * 0.2,
+        0.06,
+        0.06,
+        Vec3::Z,
+        [CrossSection::ROUND; 2],
+    );
+    let body = Field::new(vec![Part {
+        name: "limb".into(),
+        rest: limb.clone(),
+        posed: limb,
+        softness: 0.0,
+        detail: None,
+        is_muscle: false,
+        continues: false,
+        is_secondary: false,
+    }]);
+    // It hardly touches where it starts and presses fully where it ends.
+    let stroke = |clay: &Clay, brush, press: &dyn Fn(f32) -> f32| {
+        let mut stroke = Scar::sculpting(brush, 0.02, 0.8);
+        for i in 0..=40 {
+            let t = i as f32 / 40.0;
+            let from = Vec3::new(-0.1 + 0.2 * t, 0.0, 1.0);
+            let p = body.raycast(from, -Vec3::Z).expect("it is in the way");
+            stroke.extend_pressed(clay.bind(p), press(t));
+        }
+        stroke
+    };
+    let height = |clay: &Clay, x: f32| {
+        let mut body = body.clone();
+        body.set_clay(Some(Arc::new(clay.clone())));
+        let hit = body.raycast(Vec3::new(x, 0.0, 1.0), -Vec3::Z).unwrap();
+        (hit.z - 0.06).abs()
+    };
+    for brush in [Brush::Clay, Brush::Inflate, Brush::Crease] {
+        let sculpted = |press: &dyn Fn(f32) -> f32| {
+            let mut clay = Clay::new(body.clone());
+            let stroke = stroke(&clay, brush, press);
+            clay.begin();
+            clay.redo(std::slice::from_ref(&stroke));
+            clay.finish(std::slice::from_ref(&stroke));
+            [-0.08, -0.04, 0.0, 0.04, 0.08].map(|x| height(&clay, x))
+        };
+        let (full, harder) = (sculpted(&|_| 1.0), sculpted(&|t| t));
+        println!("{brush:?} {full:?} {harder:?}");
+        assert!(harder.is_sorted(), "{brush:?} {harder:?}");
+        assert!(harder[0] < 0.35 * full[0], "{brush:?} {harder:?} {full:?}");
+        assert!(harder[4] > 0.6 * full[4], "{brush:?} {harder:?} {full:?}");
+        assert!(sculpted(&|_| 0.0)[2] < 0.05 * full[2], "{brush:?}");
+    }
+
+    // Whoever loses points keeps the others as they were pressed.
+    let clay = Clay::new(body.clone());
+    let stroke = stroke(&clay, Brush::Clay, &|t| t);
+    let points = stroke.points().iter().cloned().enumerate();
+    let half = stroke.with_each_point(points.map(|(i, p)| (i >= 20).then_some(p)));
+    assert_eq!((half.press(0), half.press(20)), (0.5, 1.0));
+    // One with fewer points along all of its way presses as hard on the way.
+    let few = stroke.with_points(stroke.points()[..21].to_vec());
+    assert!((few.press(10) - 0.5).abs() < 0.03 && few.press(20) == 1.0);
+}

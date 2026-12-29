@@ -174,6 +174,8 @@ pub(super) struct Sculpting {
     /// Where the pointer last touched the flesh, the smoothed tip behind it, and the last
     /// point of the stroke.
     touch: Option<[Vec3; 3]>,
+    /// How hard the pen pressed at the last point of the stroke.
+    press: f32,
     /// How many points of the stretch in hand are in the clay.
     done: usize,
     /// Whether all of it was done on the other side too.
@@ -287,6 +289,7 @@ impl Studio {
             twin,
             blank,
             touch: None,
+            press: self.press,
             done: 0,
             is_mirrored: self.mirror,
             hold: is_move.then_some([hit, q, facing]),
@@ -319,12 +322,19 @@ impl Studio {
     /// Drags the brush to where a ray meets the skin. Call it every few pixels of pointer
     /// travel.
     pub fn sculpt_drag(&mut self, origin: Vec3, ray: Vec3) {
-        self.sculpt_along(origin, &[ray]);
+        self.sculpt_along(origin, &[(ray, self.press)]);
     }
 
-    /// Drags the brush along several rays, and only then changes the clay.
-    pub fn sculpt_along(&mut self, origin: Vec3, rays: &[Vec3]) {
-        for ray in rays {
+    /// How hard the pen presses from now on, from 0 to 1. A mouse always does fully.
+    pub fn set_press(&mut self, press: f32) {
+        self.press = press;
+    }
+
+    /// Drags the brush along several rays, pressed this hard at each, and only then changes
+    /// the clay.
+    pub fn sculpt_along(&mut self, origin: Vec3, rays: &[(Vec3, f32)]) {
+        for (ray, press) in rays {
+            self.press = *press;
             self.sculpt_past(origin, *ray);
         }
         if !self.is_moving_lump() {
@@ -464,6 +474,7 @@ impl Studio {
         };
         sculpting.done = 0;
         sculpting.touch = Some([hit; 3]);
+        sculpting.press = self.press;
         let blank = sculpting.blank.clone();
         if let Some(stroke) = self.strokes.last_mut() {
             stroke.push(blank);
@@ -471,7 +482,7 @@ impl Studio {
         for copy in &mut sculpting.echoes {
             copy.land();
         }
-        self.sculpt_point(hit);
+        self.sculpt_point(hit, self.press);
     }
 
     /// Lets the tip catch up with the pointer and leaves the skin.
@@ -493,16 +504,20 @@ impl Studio {
             return;
         };
         let spacing = Clay::spacing(sculpting.blank.width());
+        let mut press = sculpting.press;
         while end.distance(tip) >= spacing {
+            // As even as the path, or it would come out in steps.
+            press += (self.press - press) * (spacing / end.distance(tip));
             end += (tip - end).normalize() * spacing;
-            self.sculpt_point(end);
+            self.sculpt_point(end, press);
         }
         if let Some(sculpting) = &mut self.sculpting {
             sculpting.touch = Some([hit, tip, end]);
+            sculpting.press = press;
         }
     }
 
-    fn sculpt_point(&mut self, p: Vec3) {
+    fn sculpt_point(&mut self, p: Vec3, press: f32) {
         let Some(sculpting) = &self.sculpting else {
             return;
         };
@@ -512,7 +527,7 @@ impl Studio {
                 .ground(sculpting.blank.mask(), plate.as_deref())
                 .bind(q);
             if let Some(scar) = self.strokes.last_mut().and_then(|stroke| stroke.last_mut()) {
-                scar.extend(anchors);
+                scar.extend_pressed(anchors, press);
             }
         }
     }
@@ -1062,7 +1077,8 @@ pub(super) mod tests {
             let (mut studio, camera, path) = beast(&format!("sculpt-pace-{at_once}"));
             let ray = |i: usize| camera.ray(0.02 + 0.002 * i as f32, 0.01 * (0.3 * i as f32).sin());
             assert!(studio.sculpt_press(&camera, ray(0), false, false));
-            let rays: Vec<Vec3> = (1..=40).map(ray).collect();
+            let rays = (1..=40).map(|i| (ray(i), 0.5 + 0.01 * i as f32));
+            let rays: Vec<_> = rays.collect();
             for rays in rays.chunks(at_once) {
                 studio.sculpt_along(camera.eye(), rays);
             }

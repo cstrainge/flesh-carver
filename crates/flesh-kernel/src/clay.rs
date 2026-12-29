@@ -1323,7 +1323,7 @@ impl Clay {
         }
         let near = |i: usize| points.get(i).copied().flatten();
         if brush == Brush::Edge {
-            self.sharpen(&points, which, width, strength, &spared);
+            self.sharpen(&points, which, scar, strength, &spared);
             self.spared.clear();
             return;
         }
@@ -1367,7 +1367,7 @@ impl Clay {
                 brush,
                 spot,
                 width,
-                strength,
+                strength: strength * scar.press(i),
                 pull: Vec3::ZERO,
                 steps: 1,
                 run,
@@ -1447,10 +1447,11 @@ impl Clay {
         &mut self,
         points: &[Option<Vec3>],
         which: Range<usize>,
-        width: f32,
+        scar: &Scar,
         strength: f32,
         spared: &[(Vec<usize>, bool)],
     ) {
+        let width = scar.width();
         let near = |i: usize| points.get(i).copied().flatten();
         let along = |i: usize| {
             let p = near(i)?;
@@ -1469,6 +1470,7 @@ impl Clay {
             .map(|i| near(i).and_then(|_| rims.next()))
             .collect();
         for i in which {
+            let strength = strength * scar.press(i);
             let (Some([top, ..]), Some((_, along))) = (rims[i - first], along(i)) else {
                 continue;
             };
@@ -2301,7 +2303,9 @@ impl Clay {
                     let base = base.map_or_else(|| self.mold.distance(q), |base| base[i]);
                     let other = self.others(q, grid);
                     let distance = base - before - other;
-                    let lift = strength.signum() * (0.05 + 0.3 * strength.abs());
+                    // Nothing for a pen that hardly touches.
+                    let least = 0.05 * (10.0 * strength.abs()).min(1.0);
+                    let lift = strength.signum() * (least + 0.3 * strength.abs());
                     let plane = (up - lift * fade(ahead)) * width;
                     let wanted = if strength > 0.0 {
                         distance.min(plane)

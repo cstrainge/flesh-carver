@@ -270,7 +270,9 @@ mod tests {
             camera.ray(x, y)
         };
         assert!(studio.sculpt_press(&camera, toward(0.3), false, false));
-        let rays: Vec<_> = (1..=20).map(|i| toward(0.3 + 0.02 * i as f32)).collect();
+        let rays: Vec<_> = (1..=20)
+            .map(|i| (toward(0.3 + 0.02 * i as f32), 1.0))
+            .collect();
         studio.sculpt_along(camera.eye(), &rays);
         studio.sculpt_release();
     }

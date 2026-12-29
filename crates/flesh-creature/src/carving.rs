@@ -43,7 +43,8 @@
 //!   degrees, and the height above it. `tilt` is the angle toward the bone's far end,
 //!   for points on its round caps. A point that several bones hold gives the share
 //!   of each. A gouge in a plate has the plate's name there and is measured from
-//!   the plate's middle.
+//!   the plate's middle. `press` at the end is how hard the pen pressed there, from 0 to 1,
+//!   and is left out where it is 1.
 //! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony`, `flat`, `pinch` and `wound` are
 //!   strokes of sculpting, written like a scar. A `wound` is what the Scar tool leaves in
 //!   skin, and `scar` is
@@ -91,6 +92,9 @@ use section::{Entry, Kind, Layout, Section, Written};
 
 /// What comes before the name of the slider that a stroke belongs to.
 const ON_SLIDER: &str = "slider";
+
+/// Comes before how hard the pen pressed at a point.
+const PRESS: &str = "press";
 
 /// Stands for the pose of a key where everything is at rest.
 const AT_REST: &str = "rest";
@@ -636,8 +640,13 @@ fn stroke_text(stroke: &[Scar]) -> String {
             let _ = write!(text, " {ON_SLIDER} {slider}");
         }
         text += "\n";
-        for anchors in scar.points() {
-            let _ = writeln!(text, " {}", point(anchors));
+        for (i, anchors) in scar.points().iter().enumerate() {
+            let _ = write!(text, " {}", point(anchors));
+            let press = scar.press(i);
+            if press != 1.0 {
+                let _ = write!(text, " {PRESS} {}", number(press, 1e2));
+            }
+            text += "\n";
         }
         if let Some(hair) = scar.hair() {
             let along: Vec<_> = hair.iter().map(|p| tuple(*p, 1e5)).collect();
@@ -731,7 +740,10 @@ struct Contents {
 }
 
 /// A scar that is still being read, and its points.
-type Stretch = (Scar, Vec<Vec<Anchor>>);
+type Stretch = (Scar, Vec<Pressed>);
+
+/// What holds a point, and how hard the pen pressed there.
+type Pressed = (Vec<Anchor>, f32);
 
 const BRUSHES: [Brush; 12] = [
     Brush::Clay,
@@ -826,9 +838,8 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
         };
         let is_deeper = stroke.is_some_and(|start| indent > start);
         let example = example(word);
-        let anchors = || code.split(',').map(read_anchor).collect::<Option<Vec<_>>>();
         let mut point = match example.is_none() || is_deeper {
-            true => anchors(),
+            true => read_point(code),
             false => None,
         };
         if stroke.is_some()
@@ -924,7 +935,12 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
 
     let mut strokes = strokes.into_iter().map(|stroke| {
         let scars = stroke.into_iter();
-        let scars = scars.map(|(scar, points)| scar.with_points(points));
+        let scars = scars.map(|(mut scar, points)| {
+            for (anchors, press) in points {
+                scar.extend_pressed(anchors, press);
+            }
+            scar
+        });
         scars.filter(Scar::is_visible).collect::<Vec<_>>()
     });
     // Whatever shows nothing stays as it is, in front of the next thing.
@@ -1198,6 +1214,20 @@ fn label<'a>(masks: &'a mut Vec<MaskLabel>, name: &str) -> Option<&'a mut MaskLa
     masks.get_mut(i)
 }
 
+/// Reads a point of a stroke.
+fn read_point(text: &str) -> Option<Pressed> {
+    // A bone can have that name too, and more than one number follows it.
+    let mut words = text.rsplitn(3, char::is_whitespace);
+    let (last, word, rest) = (words.next()?, words.next(), words.next());
+    let (text, press) = match (word, rest) {
+        (Some(PRESS), Some(rest)) => (rest, read_number(last)?),
+        _ => (text, 1.0),
+    };
+    let anchors = text.split(',').map(read_anchor);
+    let is_press = (0.0..=1.0).contains(&press);
+    Some((anchors.collect::<Option<_>>()?, press)).filter(|_| is_press)
+}
+
 /// Reads one bone's hold on a point.
 fn read_anchor(text: &str) -> Option<Anchor> {
     let mut words = text.split_whitespace().peekable();
@@ -1277,8 +1307,8 @@ impl<'a> Renumbering<'a> {
     fn apply(&self, carving: &mut Carving) -> bool {
         let mut whole = true;
         for scar in carving.strokes.iter_mut().flatten() {
-            let mut points = scar.points().to_vec();
-            points.retain_mut(|anchors| {
+            let count = scar.points().len();
+            let points = scar.points().to_vec().into_iter().map(|mut anchors| {
                 let total: f32 = anchors.iter().map(|a| a.weight).sum();
                 anchors.retain_mut(|anchor| {
                     if limb_of(&anchor.bone) != self.name {
@@ -1292,10 +1322,11 @@ impl<'a> Renumbering<'a> {
                     true
                 });
                 // The same as when a joint is cut off by hand.
-                anchors.iter().map(|a| a.weight).sum::<f32>() > 0.5 * total
+                let left: f32 = anchors.iter().map(|a| a.weight).sum();
+                (left > 0.5 * total).then_some(anchors)
             });
-            whole &= points.len() == scar.points().len();
-            *scar = scar.with_points(points);
+            *scar = scar.with_each_point(points);
+            whole &= scar.points().len() == count;
         }
         for stroke in &mut carving.strokes {
             stroke.retain(Scar::is_visible);
