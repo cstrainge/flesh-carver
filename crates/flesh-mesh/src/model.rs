@@ -30,7 +30,7 @@ const CUTS: usize = 2;
 const TINY: f32 = 0.012;
 /// A solid limb thicker than this, in radii of the creature, gets four times the quads, or
 /// the edge where it lies over the next one is ragged.
-const STOUT: f32 = 0.045;
+const STOUT: f32 = 0.04;
 /// How broadly skin stretches over a joint, relative to how thick the limb is.
 const STRETCH: f32 = 1.5;
 /// Lips that touch would grow together. So a mouth is open while its skin is made, and closes
