@@ -1626,10 +1626,13 @@ impl App {
             Action::Row(pulls) => self.studio.pull_row(pulls),
             Action::Split => {
                 self.stop_playing();
-                if let Some(joint) = self.selected()
-                    && let Err(why) = self.studio.cleave(joint)
-                {
-                    self.say(why);
+                if let Some(joint) = self.selected() {
+                    match self.studio.cleave(joint) {
+                        Ok(()) => {
+                            self.selected = self.studio.split_joint().or(self.selected.take())
+                        }
+                        Err(why) => self.say(why),
+                    }
                 }
             }
             Action::Isolate => {
@@ -2602,7 +2605,7 @@ impl App {
             path.set_extension("fbx");
         }
         self.say("Turning flesh into quads...");
-        let (name, armature) = (self.name().to_owned(), self.studio.armature().clone());
+        let (name, armature) = (self.name().to_owned(), self.studio.shown_armature().clone());
         let original = self.studio.original();
         let size = Size {
             scale: self.studio.scale(),

@@ -2043,8 +2043,8 @@ fn joints_bend_the_way_they_are_made_to() {
         Turning::Hinge {
             way,
             range,
-            give: 0.0,
-            twist: 0.0,
+            give: [0.0; 2],
+            twist: [0.0; 2],
             follows: false,
         },
     );
