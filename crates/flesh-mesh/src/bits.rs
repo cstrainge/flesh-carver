@@ -1,7 +1,7 @@
 //! Hard things whose shape is known: eyeballs, teeth and solid limbs.
 
 use crate::maps::HashMap;
-use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
+use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4};
 
 use flesh_kernel::{PosedEye, PosedHead, PosedPlate, Vec3};
 use glam::{IVec3, Vec2};
@@ -260,8 +260,25 @@ fn unfold(
 
 /// How many times more rows a solid limb has along it than there are on each of its sides.
 const ROWS: i32 = 3;
+/// One that is hardly longer than thick has fewer.
+const FEW_ROWS: i32 = 2;
+/// An end this thick, for the thickest place of its limb, is seen as a ball. Then rows from
+/// the sides go half the way around it, or it has corners.
+const BLUNT: f32 = 0.4;
+/// Flat ones do without, for their ends are thin edges.
+const FLAT: f32 = 0.4;
+/// A first piece this short, for the one after it, is only the way in from the middle of what
+/// the limb sits on. The curve doubles back there, so no row may lie on it.
+const WAY_IN: f32 = 0.25;
 /// The most of them, however many rings are cut into it.
 const MOST_ROWS: i32 = 12;
+
+/// Whether a solid limb is hardly longer than thick, so nearly all of it is round ends.
+pub(crate) fn is_stub(plate: &PosedPlate) -> bool {
+    let steps = plate.path.windows(2);
+    let long: f32 = steps.map(|step| step[0].distance(step[1])).sum();
+    long < 2.0 * plate.thickness
+}
 
 /// A solid limb, with quads that run around it and along it to the tip. `distance` is how
 /// far its surface is, with what is sculpted on it, and `shares` tells what moves a point.
@@ -271,27 +288,65 @@ pub(crate) fn limb(
     distance: impl Fn(Vec3) -> f32,
     shares: impl Fn(Vec3) -> Vec<(usize, f32)>,
 ) -> Shape {
-    let count = 2 << cuts;
+    let count: i32 = 2 << cuts;
+    let steps = plate.path.windows(2);
+    let long: f32 = steps.map(|step| step[0].distance(step[1])).sum();
+    let is_blunt = |end: Option<&f32>| {
+        plate.narrow > FLAT && end.is_some_and(|r| *r > BLUNT * plate.thickness)
+    };
+    let blunt = [plate.radii.first(), plate.radii.last()].map(is_blunt);
     // The finest mesh needs four rows for each ring to show it.
     let rings = plate.rings * (plate.path.len() - 1) as f32;
     // And the finest of a long curved one needs a row for each of its pieces, or what lies on
     // it sinks in. The others have as many, so that each is a quarter of the one before.
     let pieces = (plate.path.len() - 1) as f32 / (2 << most) as f32;
     let rings = if plate.ridge > 0.0 { 0.5 * rings } else { 0.0 };
-    let rows = (rings.max(pieces).ceil() as i32).clamp(ROWS, MOST_ROWS);
+    // Half a row for each round end.
+    let around = blunt.map(|is_blunt| if is_blunt { 0.5 } else { 0.0 });
+    let few = match blunt == [true; 2] && is_stub(plate) {
+        true => FEW_ROWS,
+        false => ROWS,
+    };
+    let need = rings.max(pieces) + around[0] + around[1];
+    let rows = (need.ceil() as i32).clamp(few, MOST_ROWS);
     let (post, quads) = post(count, rows * count);
+    // Where a row is: how far along the limb, and how far around which end, from 0 to 1.
+    let row = |y: f32| {
+        let at = (0.5 + 0.5 * y) * rows as f32;
+        let last = rows as f32 - around[1];
+        if at < around[0] {
+            (0.0, -(1.0 - at / around[0]))
+        } else if at > last {
+            (1.0, (at - last) / around[1])
+        } else {
+            ((at - around[0]) / (last - around[0]), 0.0)
+        }
+    };
+    let skipped = match plate.path[..] {
+        [a, b, c, ..] if a.distance(b) < WAY_IN * b.distance(c) => {
+            1.0 / (plate.path.len() - 1) as f32
+        }
+        _ => 0.0,
+    };
     let place = |p: &Vec3| {
         // Squares in a square become circles in a circle, and the ends are round.
         let flat = Vec3::new(p.x, 0.0, p.z);
         let far = p.x.abs().max(p.z.abs());
         let out = spread(flat / far.max(1e-6)).normalize_or_zero();
         let is_end = p.y.abs() == 1.0 && far < 1.0;
+        let (along, past) = row(p.y);
         let (wide, beyond) = match is_end {
-            true => (far * std::f32::consts::FRAC_PI_2).sin_cos(),
+            true if past != 0.0 => (far * FRAC_PI_4).sin_cos(),
+            true => (far * FRAC_PI_2).sin_cos(),
+            false if past != 0.0 => (FRAC_PI_2 - past.abs() * FRAC_PI_4).sin_cos(),
             false => (1.0, 0.0),
         };
         let out = Vec2::new(out.x, out.z) * wide;
-        plate.limb_spot(0.5 + 0.5 * p.y, out, beyond * p.y)
+        plate.limb_spot(
+            skipped + (1.0 - skipped) * along,
+            out,
+            beyond * p.y.signum(),
+        )
     };
     let settle = |mut p: Vec3| {
         for _ in 0..4 {
@@ -306,8 +361,6 @@ pub(crate) fn limb(
     };
     let mut points: Vec<Vec3> = post.iter().map(|p| settle(place(p))).collect();
     unfold(&mut points, &quads, &distance, settle);
-    let steps = plate.path.windows(2);
-    let long: f32 = steps.map(|step| step[0].distance(step[1])).sum();
     // Half of each of its four sides, from the middle of a side to a corner of the square that
     // becomes the ellipse. Those at the edges of a flat one are narrow, and so are its ends, or
     // they would take most of its texture.
@@ -317,10 +370,24 @@ pub(crate) fn limb(
         1.03 * far.hypot(near)
     };
     let [wide, thin] = [arc(broad, deep), arc(deep, broad)];
-    let half = Vec3::new(wide, (0.5 * long).max(wide.min(thin)), thin);
+    // The rows around an end are as long as what they cover, so the texture is not pulled.
+    let turns = blunt.map(|is_blunt| if is_blunt { thin } else { 0.0 });
+    let whole = turns[0] + long.max(2.0 * wide.min(thin)) + turns[1];
+    let high = |y: f32| {
+        let (along, past) = row(y);
+        let from = turns[0] * (1.0 + past.min(0.0));
+        let up = from + along * (whole - turns[0] - turns[1]) + turns[1] * past.max(0.0);
+        2.0 * up / whole - 1.0
+    };
+    let half = Vec3::new(wide, 0.5 * whole, thin);
+    let cap = if blunt == [true; 2] { thin } else { 1.5 * thin };
     let flats = quads.iter().map(|quad| Flat {
         island: 0,
-        corners: unfolded(quad.map(|i| post[i as usize]), half, 1.5 * thin),
+        corners: unfolded(
+            quad.map(|i| post[i as usize].with_y(high(post[i as usize].y))),
+            half,
+            cap,
+        ),
     });
     let mesh = Mesh {
         flats: flats.collect(),
