@@ -263,7 +263,7 @@ impl Shell {
         };
         if let Some(studio) = self.app.changed() {
             screen.load(studio);
-        } else if screen.has_hair_come() {
+        } else if screen.has_more_come() {
             screen.load(self.app.studio());
         }
         if let Err(error) = screen.get_ready(self.app.studio()) {
