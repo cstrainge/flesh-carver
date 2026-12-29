@@ -1612,8 +1612,19 @@ impl Field {
     pub fn weights(&self, p: Vec3, width: f32) -> Vec<(&Part, f32)> {
         let mut weights = Vec::new();
         let bones = (0..self.parts.len()).filter(|i| !self.parts[*i].is_muscle);
-        let away = |i: usize| self.parts[i].distance(p).value;
-        let nearest = bones.clone().min_by(|a, b| away(*a).total_cmp(&away(*b)));
+        // Of hundreds of parts only a few are near enough to be worth measuring.
+        let at_least = |i: usize| p.distance(self.spheres[i].0) - self.spheres[i].1;
+        let mut least = f32::INFINITY;
+        let mut nearest = None;
+        for i in bones.clone() {
+            if nearest.is_some() && at_least(i) >= least {
+                continue;
+            }
+            let away = self.parts[i].distance(p).value;
+            if nearest.is_none() || away < least {
+                (least, nearest) = (away, Some(i));
+            }
+        }
         let Some(nearest) = nearest else {
             return weights;
         };

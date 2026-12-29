@@ -121,6 +121,34 @@ fn skipping_far_bones_changes_nothing() {
 }
 
 #[test]
+fn shares_go_by_the_nearest_of_all_bones() {
+    // Limbs side by side that touch without melting, so all shares go to the nearest one.
+    let mut armature = Armature::new("body", Joint::new(Vec3::ZERO, 0.1, 0.02));
+    for i in 0..6 {
+        let side = Vec3::new(0.5, 0.11 * i as f32 - 0.3, 0.05 * (i % 2) as f32);
+        let near = armature.grow(
+            Armature::ROOT,
+            format!("limb{i}.0"),
+            Joint::new(side, 0.05, 0.0),
+            shaped(),
+        );
+        let far = Joint::new(side + Vec3::new(0.4, 0.0, 0.1), 0.04, 0.0);
+        armature.grow(near, format!("limb{i}.1"), far, shaped());
+    }
+    let field = armature.compile().unwrap();
+    for p in grid(&field, 20) {
+        let away = |part: &&flesh_kernel::Part| part.distance(p).value;
+        let nearest = field
+            .parts()
+            .iter()
+            .min_by(|a, b| away(a).total_cmp(&away(b)));
+        let nearest = &nearest.unwrap().name;
+        let shares = field.weights(p, 0.0);
+        assert!(shares.iter().any(|(part, _)| part.name == *nearest));
+    }
+}
+
+#[test]
 fn bending_carries_everything_beyond_the_joint() {
     let (arm, elbow, _) = arm(0.0, shaped());
     let mut pose = Pose::default();
