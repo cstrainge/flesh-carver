@@ -1653,14 +1653,29 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
         let root = lock.places(&studio.flesh).first().copied().flatten();
         root.is_none_or(|root| studio.flesh.distance(root).value < -0.02)
     });
-    for ((a, b), is_swallowed) in there.iter().zip(here).zip(is_swallowed) {
+    // Where they come out of the skin. The end inside of it can point any way in a crease.
+    let roots = |studio: &Studio| -> Vec<Option<Vec3>> {
+        let locks = studio.strokes.iter().flatten();
+        let locks = locks.filter(|scar| scar.hair().is_some() && scar.dose() > 0.0);
+        let runs = locks.map(|lock| lock.run(&studio.flesh));
+        let runs = runs.filter(|run| run.len() > 1);
+        runs.map(|run| run.first().copied()).collect()
+    };
+    let roots: Vec<_> = roots(&again).into_iter().zip(roots(studio)).collect();
+    for (i, ((a, b), is_swallowed)) in there.iter().zip(here).zip(is_swallowed).enumerate() {
         let far = b.points().iter().find(|(p, _)| !is_finite(*p));
         if let Some((p, _)) = far {
             return Err(format!("hair is at {p}"));
         }
         // Without its clay the skin is somewhere else. A root that a limb has swallowed can come
         // out on any side.
-        let ends = [0, 15].map(|i| a.points()[i].0.distance(b.points()[i].0));
+        let root = roots
+            .get(i)
+            .and_then(|(a, b)| Some(a.as_ref()?.distance((*b)?)));
+        let ends = [
+            root.unwrap_or(0.0),
+            a.points()[15].0.distance(b.points()[15].0),
+        ];
         if with_clay && !is_swallowed && ends[0].max(ends[1]) > 1e-2 {
             return Err(format!("a lock is {ends:?} away in the file"));
         }
