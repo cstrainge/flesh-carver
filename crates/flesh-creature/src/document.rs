@@ -1548,8 +1548,17 @@ impl Document {
         let (parent, along, length) = self.seat_on(field, drag, &plate.home, plate.along)?;
         let plate = plate.clone().reseated(along, length);
         let kind = if plate.is_rod { "rod" } else { "plate" };
-        let [thickness, depth, stretch, raw, swell, loose, dome] =
-            plate_numbers(&plate).map(|n| n.to_string());
+        let [
+            thickness,
+            depth,
+            stretch,
+            raw,
+            swell,
+            loose,
+            dome,
+            ride,
+            sink,
+        ] = plate_numbers(&plate).map(|n| n.to_string());
         let outline = corners(&plate.outline);
         let sharp = indexes(&plate.sharp);
         let holes = indexes(&plate.holes);
@@ -1567,6 +1576,12 @@ impl Document {
         // Most have none of these.
         if plate.dome != 0.0 {
             lines.push(("dome", &*dome));
+        }
+        if plate.ride.is_some() {
+            lines.push(("ride", &*ride));
+        }
+        if plate.sink != 0.0 {
+            lines.push(("sink", &*sink));
         }
         if !plate.sharp.is_empty() {
             lines.push(("sharp", &*sharp));
@@ -1646,6 +1661,8 @@ impl Document {
                     "swell",
                     "loose",
                     "dome",
+                    "ride",
+                    "sink",
                 ]
                 .into_iter()
                 .zip(numbers);
@@ -2232,7 +2249,7 @@ fn beat_lines(beat: &Beat) -> Vec<(&'static str, String)> {
 }
 
 /// The numbers of a plate as they are written down.
-fn plate_numbers(plate: &Plate) -> [Num; 7] {
+fn plate_numbers(plate: &Plate) -> [Num; 9] {
     [
         (plate.thickness, 1e5),
         (plate.depth, 1e2),
@@ -2241,6 +2258,8 @@ fn plate_numbers(plate: &Plate) -> [Num; 7] {
         (plate.swell, 1e2),
         (plate.loose, 1e2),
         (plate.dome, 1e2),
+        (plate.ride.unwrap_or(-1.0), 1e2),
+        (plate.sink, 1e2),
     ]
     .map(|(x, per_unit): (f32, f64)| Num::from((f64::from(x) * per_unit).round() / per_unit))
 }
