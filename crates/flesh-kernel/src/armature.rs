@@ -1271,6 +1271,47 @@ impl Armature {
         seats.collect()
     }
 
+    /// Where limbs that sit on the skin of a head, such as ears and horns, have to start at
+    /// rest to stay on it, now that it has another shape than in `before`. Only those that
+    /// have to move are listed.
+    ///
+    /// `before` must have the same joints in the same places.
+    pub fn reseated_on(&self, head: &str, before: &Self) -> Vec<(JointId, Vec3)> {
+        let find = |body: &Self| body.heads.iter().find(|own| *own.name == *head).cloned();
+        let (Some(was), Some(now)) = (find(before), find(self)) else {
+            return Vec::new();
+        };
+        let Some(home) = self.find(&was.home) else {
+            return Vec::new();
+        };
+        let sits = |limb: &Limb| {
+            let sprout = limb.sprout?;
+            (sprout.next.unwrap_or(limb.parent) == home.0).then_some(())
+        };
+        let on_it = || {
+            (1..)
+                .zip(&self.limbs)
+                .filter(|(_, limb)| sits(limb).is_some())
+        };
+        if on_it().next().is_none() {
+            return Vec::new();
+        }
+        let place = |body: &Self| {
+            let field = body.compile().ok()?;
+            let head = field.heads().iter().find(|own| *own.name == *head);
+            head.map(|head| head.rest.clone())
+        };
+        let (Some(there), Some(here)) = (place(before), place(self)) else {
+            return Vec::new();
+        };
+        let seats = on_it().filter_map(|(index, limb)| {
+            let at = limb.joint.position;
+            let to = here.outside(was.carried_place(&now, there.inside(at))?);
+            (to.distance(at) > 1e-5).then_some((JointId(index), to))
+        });
+        seats.collect()
+    }
+
     /// Pairs of limbs that melt together wherever they meet, by the first part of their
     /// joints' names: `arm` for `arm.0` and `arm.1`. All other flesh that is not
     /// connected only touches. A limb can be fused with itself, too.

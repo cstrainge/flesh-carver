@@ -31,6 +31,10 @@ const RADII: [f32; 2] = [0.004, 2.0];
 const LEAST_CELLS: f32 = 1.1;
 /// The steepest that pulls make a skin. See [`HeadMap::slope`].
 const STEEPEST: f32 = 6.0;
+/// Skin can't be pushed any closer to the bone than this, relative to the length.
+const THINNEST: f32 = 0.04;
+/// A limb that starts this near the skin of a head sits on it, relative to the length.
+const NEAR_SKIN: f32 = 0.12;
 /// How much steeper than that, or than it was, a pull makes a skin that has a nose or lips on it
 /// already, and the steepest that it gets that way.
 const STEEPER: f32 = 1.25;
@@ -221,7 +225,10 @@ impl HeadMap {
             // goes in never gets past the line.
             let map = self.reshaped(|radius, along, around| match by > 1.0 {
                 true => radius + share * bump(along, around) * (by - 1.0) * own,
-                false => radius * (share * bump(along, around) * by.ln()).exp(),
+                false => {
+                    let pushed = radius * (share * bump(along, around) * by.ln()).exp();
+                    pushed.max(radius.min(THINNEST))
+                }
             });
             if map.slope <= steepest {
                 return map;
@@ -413,7 +420,9 @@ impl Head {
     pub fn stretched(&self, end: usize, by: f32) -> Option<Self> {
         // A shorter head sticks out more at the other end for its length.
         let fits = self.overhang[1 - end] / Self::MOST_OVERHANG - 1.0;
-        let least = (-self.overhang[end].min(0.25)).max(fits.min(0.0));
+        // The end of the bone stays under the skin.
+        let over = (self.overhang[end] - THINNEST) / (1.0 - THINNEST);
+        let least = (-over.clamp(0.0, 0.25)).max(fits.min(0.0));
         let most = (Self::MOST_OVERHANG - self.overhang[end]) / (1.0 - Self::MOST_OVERHANG);
         let by = by.clamp(least, most.max(least));
         let long = 1.0 + by;
@@ -479,6 +488,25 @@ impl Head {
             mouth,
             ..self.clone()
         }
+    }
+
+    /// Takes a place at the skin of this head, at rest and in its frame, along to `to`, as
+    /// [`carried`](Self::carried) does. `None` if it is not near the skin.
+    pub(crate) fn carried_place(&self, to: &Self, at: Vec3) -> Option<Vec3> {
+        let around = at.x.abs().atan2(at.y) / std::f32::consts::PI;
+        let above = at.truncate().length() - self.map.skin(at.z, around);
+        (above.abs() < NEAR_SKIN).then(|| {
+            let tug = Tug {
+                name: "".into(),
+                of: "".into(),
+                home: self.home.clone(),
+                along: 1.0,
+                at,
+                reach: 1.0,
+                pull: Vec3::ZERO,
+            };
+            self.carried(to, &tug).at
+        })
     }
 
     /// Takes a pull at the resting skin of this head along to `to`, which is what became of
@@ -612,7 +640,7 @@ pub struct HeadPlace {
 }
 
 impl HeadPlace {
-    fn inside(&self, p: Vec3) -> Vec3 {
+    pub(crate) fn inside(&self, p: Vec3) -> Vec3 {
         self.turn.inverse() * (p - self.origin) / self.length
     }
 

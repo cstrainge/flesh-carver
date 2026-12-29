@@ -327,12 +327,27 @@ impl Studio {
         if !set(document, &name) {
             return false;
         }
+        let other = twin.clone();
         if let Some(twin) = twin {
             document.also(|document| set(document, &twin));
         }
-        let Some(armature) = document.build().armature else {
+        let Some(mut armature) = document.build().armature else {
             return false;
         };
+        // So do ears and horns.
+        let heads = [Some(&*name), other.as_deref()];
+        let seats: Vec<_> = heads
+            .into_iter()
+            .flatten()
+            .flat_map(|name| armature.reseated_on(name, &body))
+            .collect();
+        for (joint, to) in &seats {
+            let limb = armature.name(*joint);
+            document.also(|document| document.drag(limb, *to, true));
+        }
+        if let Some(built) = document.build().armature.filter(|_| !seats.is_empty()) {
+            armature = built;
+        }
         self.armature = armature;
         self.keep_hold(&body, tugs);
         self.reshaped();
@@ -718,11 +733,25 @@ mod tests {
                 radius = 0.035
               }
               head face { parent = snout.points[1] }
+              bone horn_left {
+                parent = snout.points[0.75]
+                points = [(0.03, 0.05, 0), (0.03, 0.15, 0)]
+                radius = 0.01
+              }
             } }";
         std::fs::write(&path, beast).unwrap();
         let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
         let before = text(&studio);
         let side = look(&studio, std::f32::consts::FRAC_PI_2);
+        let horn = |studio: &Studio| {
+            let ends = [0, 1].map(|i| {
+                let joint = studio.armature.find(&format!("horn_left.{i}"));
+                studio.armature.joint_at_rest(joint.unwrap()).position
+            });
+            let field = studio.armature.compile().unwrap();
+            (field.heads()[0].distance(ends[0]).value, ends[1] - ends[0])
+        };
+        let (above_skin, long) = horn(&studio);
         studio.shape_spot(true);
         let above = Vec3::new(0.0, 0.3, 0.29);
         let from = above + Vec3::Y * (skin(&studio, above, Vec3::Y) - 0.003);
@@ -736,6 +765,10 @@ mod tests {
         let top = above + Vec3::Y * now;
         let own = studio.flesh().heads()[0].distance(top).value;
         assert!(own.abs() < 0.004, "{own}");
+        // A horn stays on it, as long as it was.
+        let (now, as_long) = horn(&studio);
+        assert!((now - above_skin).abs() < 0.006, "{above_skin} {now}");
+        assert!(as_long.distance(long) < 1e-3);
         for _ in 0..4 {
             studio.undo();
         }
