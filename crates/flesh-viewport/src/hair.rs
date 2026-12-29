@@ -2,7 +2,6 @@ use std::{borrow::Cow, cell::RefCell};
 
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{Drift, Feather, Field, HairLook, Quat, Quill, Vec3};
-
 use rayon::prelude::*;
 
 use crate::Gpu;
@@ -73,7 +72,8 @@ impl Lock {
     }
 
     /// A lock along `run`, from its root to its tip, that lies on the body where it would go
-    /// through it. How far any place is `away` from that must be right up to twice its width. `fill` is how much hair is in it, from 0 for a single one to 1.
+    /// through it. How far any place is `away` from that must be right up to twice its width.
+    /// `fill` is how much hair is in it, from 0 for a single one to 1.
     pub(crate) fn draped(
         away: &impl Fn(Vec3) -> f32,
         run: &[Vec3],

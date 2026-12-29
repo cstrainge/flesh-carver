@@ -122,12 +122,14 @@ pub fn feather_bones(flesh: &Field, strokes: &[Vec<Scar>]) -> Vec<StripBone> {
 fn rooted<'a>(flesh: &Field, scar: &'a Scar, seed: u32) -> Option<Rooted<'a>> {
     scar.hair()?;
     let (_, fill) = scar.brush()?;
-    let run = scar.run(flesh);
-    if run.len() < 2 || scar.dose() <= 0.0 {
+    let width = scar.dose() * scar.width();
+    let around = scar.around(flesh, 2.0 * width)?;
+    let run = scar.run_in(flesh, &around);
+    if run.len() < 2 || width <= 0.0 {
         return None;
     }
-    let width = scar.dose() * scar.width();
-    let lock = Lock::draped(flesh, &run, width, fill, scar.look(), seed);
+    let away = |p| around.roughly(p);
+    let lock = Lock::draped(&away, &run, width, fill, scar.look(), seed);
     let anchors = scar.points().first()?.iter();
     let bone = anchors.max_by(|a, b| a.weight.total_cmp(&b.weight))?;
     Some(Rooted {
@@ -518,61 +520,5 @@ fn add(mesh: &mut StripMesh, rows: &[Row], place: Place, flips: bool, hold: Hold
         }
         mesh.quads.push(quad);
         mesh.uvs.push(uvs);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{fmt::Write, path::Path};
-
-    use flesh_creature::Document;
-
-    use super::*;
-    use crate::Studio;
-
-    /// Writes what `HAIR_FILE` gets into `HAIR_OUT`, to look at.
-    #[test]
-    #[ignore = "it only shows something"]
-    fn zz_show() {
-        let file = std::env::var("HAIR_FILE").unwrap();
-        let out = std::env::var("HAIR_OUT").unwrap();
-        let mut studio = Studio::open(Document::open(Path::new(&file)).unwrap()).unwrap();
-        studio.finish_clay();
-        let start = std::time::Instant::now();
-        let growth = strips(&studio.resting_flesh(), studio.strokes(), BUDGETS, 2048);
-        println!("ZZ took {:?}", start.elapsed());
-        for strips in &growth.strips {
-            println!("ZZ {} with {} bones", strips.name, strips.bones.len());
-            for (i, mesh) in strips.versions.iter().enumerate() {
-                println!("ZZ   {} quads", mesh.quads.len());
-                let mut text = String::new();
-                for p in &mesh.points {
-                    writeln!(text, "v {} {} {}", p.x, p.y, p.z).unwrap();
-                }
-                for p in &mesh.normals {
-                    writeln!(text, "vn {} {} {}", p.x, p.y, p.z).unwrap();
-                }
-                for uv in mesh.uvs.iter().flatten() {
-                    writeln!(text, "vt {} {}", uv.x, uv.y).unwrap();
-                }
-                for (k, quad) in mesh.quads.iter().enumerate() {
-                    let corner = |i: usize| format!("{0}/{1}/{0}", quad[i] + 1, 4 * k + i + 1);
-                    let corners: Vec<_> = (0..4).map(corner).collect();
-                    writeln!(text, "f {}", corners.join(" ")).unwrap();
-                }
-                std::fs::write(format!("{out}/{}_{i}.obj", strips.name), text).unwrap();
-            }
-        }
-        for picture in &growth.pictures {
-            let file = std::fs::File::create(format!("{out}/{}.png", picture.shows)).unwrap();
-            let side = picture.side as u32;
-            let mut encoder = png::Encoder::new(file, side, side);
-            encoder.set_color(match picture.channels {
-                3 => png::ColorType::Rgb,
-                _ => png::ColorType::Grayscale,
-            });
-            let mut writer = encoder.write_header().unwrap();
-            writer.write_image_data(&picture.pixels).unwrap();
-        }
     }
 }
