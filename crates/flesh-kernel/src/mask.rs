@@ -360,3 +360,163 @@ impl PosedMask<'_> {
         self.plates.iter().flatten().filter(|clay| !clay.is_bare())
     }
 }
+
+/// Where strokes that [cut](Scar::cuts) went, and how the body would be without them.
+#[derive(Clone, Debug)]
+pub struct Cuts {
+    /// Painted wherever a cut went.
+    gate: Mask,
+    /// All other sculpting, on the skin and on plates that have cuts.
+    whole: Mask,
+    rest: Field,
+}
+
+impl Cuts {
+    /// `None` if nothing was cut. `rest` is the body at rest.
+    pub fn new(rest: &Field, strokes: &[Vec<Scar>]) -> Option<Self> {
+        // No mask of the artist can be called that.
+        let name: Arc<str> = "layer cuts".into();
+        let gate = |scar: &Scar| {
+            // How deep it went is for the clay to say.
+            let paint = scar.with_brush(Brush::Paint, 1.0).on_mask(name.clone());
+            (scar.cuts() && scar.is_clay() && scar.dose() > 0.0).then_some(paint)
+        };
+        let whole = |scar: &Scar| {
+            // What belongs to a slider is clay of its own elsewhere. Here all is in one.
+            let mut plain = scar.on_slider(None);
+            plain.set_dose(scar.dose());
+            (!scar.cuts() && scar.is_clay()).then_some(plain)
+        };
+        let keep = |keep: &dyn Fn(&Scar) -> Option<Scar>| -> Vec<Vec<Scar>> {
+            let strokes = strokes.iter();
+            let strokes = strokes.map(|stroke| stroke.iter().filter_map(keep).collect::<Vec<_>>());
+            strokes.filter(|stroke| !stroke.is_empty()).collect()
+        };
+        let gates = keep(&gate);
+        if gates.is_empty() {
+            return None;
+        }
+        let mut gate = Mask::new(name.clone(), rest);
+        gate.follow(rest, &gates);
+        let others = keep(&whole);
+        let mut skin = Clay::new(rest.clone());
+        skin.follow(rest, &others);
+        let cut = rest.plates().iter();
+        let cut = cut.filter(|plate| gate.clay(Some(&plate.name)).is_some());
+        let plates = cut.map(|plate| {
+            let mut clay = Clay::on_plate(plate);
+            clay.follow(rest, &others);
+            Arc::new(clay)
+        });
+        let whole = Mask {
+            name,
+            skin: Arc::new(skin),
+            plates: plates.collect(),
+        };
+        Some(Self {
+            gate,
+            whole,
+            rest: rest.clone(),
+        })
+    }
+
+    /// The cuts on a creature in some pose.
+    pub fn on<'a>(&'a self, field: &'a Field) -> PosedCuts<'a> {
+        let plates = field.plates().iter();
+        PosedCuts {
+            gate: self.gate.on(field),
+            skin: Coat::new(self.whole.skin.clone(), field),
+            plates: plates
+                .map(|plate| self.whole.clay(Some(&plate.name)))
+                .collect(),
+            rest: &self.rest,
+        }
+    }
+}
+
+/// [`Cuts`] on a creature in some pose.
+#[derive(Clone, Debug)]
+pub struct PosedCuts<'a> {
+    gate: PosedMask<'a>,
+    skin: Coat,
+    plates: Vec<Option<&'a Arc<Clay>>>,
+    rest: &'a Field,
+}
+
+impl PosedCuts<'_> {
+    /// How far below the surface that was there before the cuts a point is, on the plate of this
+    /// number or on the skin. It is 0 where nothing was cut, however deep other brushes went.
+    pub fn depth(&self, p: Vec3, plate: Option<usize>) -> f32 {
+        if self.gate.at(p, plate) <= 0.0 {
+            return 0.0;
+        }
+        let height = |clay: &Clay, q: Vec3, bare: f32| match clay.is_bare() {
+            true => 0.0,
+            false => clay.height(q, bare, false),
+        };
+        match plate {
+            Some(plate) => {
+                let Some(Some(clay)) = self.plates.get(plate) else {
+                    return 0.0;
+                };
+                let plate = &self.gate.field.plates()[plate];
+                let bare = |p: Vec3| plate.distance(p);
+                let whole = |p: Vec3, bare: f32| bare - height(clay, plate.inside(p), bare);
+                climb(p, clay.voxel(), bare, whole)
+            }
+            None => {
+                let clay = self.skin.clay();
+                let Some(q) = self.skin.to_mold(p, 0.0) else {
+                    return 0.0;
+                };
+                let bare = |q: Vec3| self.rest.bare_skin(q);
+                let whole = |q: Vec3, bare: f32| bare - height(clay, q, bare);
+                climb(q, clay.voxel(), bare, whole)
+            }
+        }
+    }
+}
+
+/// How far it is from a point inside a body to its surface, straight up from the `bare` one.
+/// `whole` tells how far things are from the surface with clay on it, given how far they are from
+/// the bare one. Deep in, only its sign is to be trusted, because brushes work on what is near
+/// them.
+fn climb(
+    from: Vec3,
+    voxel: f32,
+    bare: impl Fn(Vec3) -> f32,
+    whole: impl Fn(Vec3, f32) -> f32,
+) -> f32 {
+    let at = |p: Vec3| whole(p, bare(p));
+    let mut value = at(from);
+    if value >= 0.0 {
+        return 0.0;
+    }
+    let slope = |e: Vec3| bare(from + e * voxel) - bare(from - e * voxel);
+    let up = Vec3::new(slope(Vec3::X), slope(Vec3::Y), slope(Vec3::Z));
+    let Some(up) = up.try_normalize() else {
+        return -value;
+    };
+    let (mut below, mut above) = (0.0, None);
+    for _ in 0..64 {
+        let next = below + (-0.3 * value).max(0.5 * voxel);
+        value = at(from + up * next);
+        if value >= 0.0 {
+            above = Some(next);
+            break;
+        }
+        below = next;
+    }
+    let Some(mut above) = above else {
+        return below;
+    };
+    while above - below > 0.02 * voxel {
+        let middle = 0.5 * (below + above);
+        if at(from + up * middle) < 0.0 {
+            below = middle;
+        } else {
+            above = middle;
+        }
+    }
+    above
+}
