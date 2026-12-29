@@ -282,13 +282,17 @@ impl Studio {
         points.map(|p| plate.outside(plate.on_sheet(*p))).collect()
     }
 
-    /// The plate that was in hand last.
+    /// The plate that was in hand last, as long as it is there to see: not on a hidden edit
+    /// layer, and not sliced off with the flesh under it.
     pub fn picked(&self) -> Option<&Arc<str>> {
         self.picked_plate().map(|plate| &plate.name)
     }
 
     pub(super) fn picked_plate(&self) -> Option<&Plate> {
-        self.plate_named(self.picked.as_deref()?)
+        let name = self.picked.as_deref()?;
+        self.flesh().plate(name)?;
+        let mut shown = self.shown_armature().plates().iter();
+        shown.find(|plate| &*plate.name == name)
     }
 
     /// Whether the skin stretches over the plate that was in hand last, or tears.
