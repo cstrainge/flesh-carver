@@ -328,6 +328,40 @@ pub struct Field {
     radius: f32,
 }
 
+/// A [`Field`] from close by. Most plates are too far from there to matter, and measuring them
+/// is most of the work. See [`Field::around`].
+#[derive(Debug)]
+pub struct Around<'a> {
+    field: &'a Field,
+    center: Vec3,
+    radius: f32,
+    room: f32,
+    /// The plates that are near enough to show, and those that can change the skin there.
+    hard: Vec<usize>,
+    over: Vec<usize>,
+}
+
+impl Around<'_> {
+    /// Distance to the body. Where that is more than the room it was made with, it can tell too
+    /// much, but never less than that room.
+    pub fn roughly(&self, p: Vec3) -> f32 {
+        if p.distance_squared(self.center) > self.radius * self.radius {
+            return self.field.distance(p).value;
+        }
+        let over = self.over.iter().map(|i| &self.field.plates[*i]);
+        self.field.away_from(p, over, self.hard.iter().copied())
+    }
+
+    /// The same as [`Field::distance`].
+    pub fn distance(&self, p: Vec3) -> f32 {
+        let away = self.roughly(p);
+        match away < self.room {
+            true => away,
+            false => self.field.distance(p).value,
+        }
+    }
+}
+
 impl Field {
     /// Parts blend in order, so the order affects the surface wherever three or
     /// more of them meet. All of them melt together.
@@ -1248,17 +1282,55 @@ impl Field {
     }
 
     pub fn distance(&self, p: Vec3) -> Distance {
+        Distance {
+            value: self.away_from(p, self.plates.iter(), 0..self.plates.len()),
+            // Skipped bones count too: a step from here may end up next to one.
+            slope: self.slope_bound,
+        }
+    }
+
+    /// Distance to what shows, where only `over` can change the skin and only `hard` shows
+    /// through it.
+    fn away_from<'a>(
+        &self,
+        p: Vec3,
+        over: impl Iterator<Item = &'a PosedPlate>,
+        hard: impl Iterator<Item = usize>,
+    ) -> f32 {
         // What marks the skin goes along with it.
         let q = self.undrifted(p);
-        let (mut skin, mut hard) = (self.skin(p, q), self.hard(p));
+        let (mut skin, mut hard) = (self.skin_among(p, q, over), self.hard_among(p, hard));
         if let Some(detail) = &self.joint_detail {
             skin -= detail.relief(self.untugged(q));
             hard -= detail.plate_relief(p);
         }
-        Distance {
-            value: skin.min(hard),
-            // Skipped bones count too: a step from here may end up next to one.
-            slope: self.slope_bound,
+        skin.min(hard)
+    }
+
+    /// The body as something sees it that stays within `radius` of `center`, and does not care
+    /// what is more than `room` away from it.
+    pub fn around(&self, center: Vec3, radius: f32, room: f32) -> Around<'_> {
+        let near = |i: &usize| {
+            let high = self.shells[*i].as_ref().map_or(0.0, |clay| clay.high());
+            self.plates[*i].at_least(center) - high < radius + room
+        };
+        let over = |i: &usize| {
+            let plate = &self.plates[*i];
+            let touches = plate.touches() - plate.radius;
+            plate.at_least(center) < radius + (room + touches).max(touches)
+        };
+        let all = 0..self.plates.len();
+        let mut hard: Vec<usize> = all.clone().filter(near).collect();
+        // Once the nearest is measured, most others need not be.
+        let away = |i: &usize| self.plates[*i].at_least(center);
+        hard.sort_by(|a, b| away(a).total_cmp(&away(b)));
+        Around {
+            field: self,
+            center,
+            radius,
+            room,
+            hard,
+            over: all.filter(over).collect(),
         }
     }
 
@@ -1319,8 +1391,17 @@ impl Field {
     /// Distance to the skin with the clay on it, and what it wears. At `p` is the skin that
     /// was at `q` before it moved. It slides over what does not move.
     fn skin(&self, p: Vec3, q: Vec3) -> f32 {
+        self.skin_among(p, q, self.plates.iter())
+    }
+
+    fn skin_among<'a>(
+        &self,
+        p: Vec3,
+        q: Vec3,
+        plates: impl Iterator<Item = &'a PosedPlate>,
+    ) -> f32 {
         let pulled = self.pulled(q);
-        let bare = self.skin_under_clay(p, q, pulled);
+        let bare = self.skin_under_clay(p, q, pulled, plates);
         let coated = self.coated(pulled.at, bare);
         let skin = self.reopened(p + (pulled.at - q), bare, coated);
         let Some(hide) = &self.hide else {
@@ -1348,13 +1429,19 @@ impl Field {
 
     /// Distance to the skin without clay, draped over the plates or torn open around them.
     pub fn bare_skin(&self, p: Vec3) -> f32 {
-        self.skin_under_clay(p, p, self.pulled(p))
+        self.skin_under_clay(p, p, self.pulled(p), self.plates.iter())
     }
 
-    fn skin_under_clay(&self, p: Vec3, q: Vec3, pulled: Pulled) -> f32 {
+    fn skin_under_clay<'a>(
+        &self,
+        p: Vec3,
+        q: Vec3,
+        pulled: Pulled,
+        plates: impl Iterator<Item = &'a PosedPlate>,
+    ) -> f32 {
         // Lids stay on their eyes, except for what pulls at them.
         let lids = p + (pulled.at - q);
-        self.lidded(lids, self.draped(p, pulled, self.plates.iter()))
+        self.lidded(lids, self.draped(p, pulled, plates))
     }
 
     /// Wraps the lids around the eyes in skin that is `skin` away from `p`.
@@ -1382,8 +1469,14 @@ impl Field {
 
     /// Distance to the nearest plate itself.
     fn hard(&self, p: Vec3) -> f32 {
+        self.hard_among(p, 0..self.plates.len())
+    }
+
+    /// The same with only some of the plates.
+    fn hard_among(&self, p: Vec3, plates: impl Iterator<Item = usize>) -> f32 {
         let mut hard = f32::INFINITY;
-        for (i, plate) in self.plates.iter().enumerate() {
+        for i in plates {
+            let plate = &self.plates[i];
             let high = self.shells[i].as_ref().map_or(0.0, |clay| clay.high());
             if plate.at_least(p) - high < hard {
                 hard = hard.min(self.plate_distance(i, p));

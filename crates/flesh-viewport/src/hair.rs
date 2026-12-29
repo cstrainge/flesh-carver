@@ -1,7 +1,9 @@
 use std::{borrow::Cow, cell::RefCell};
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{Drift, Feather, Field, HairLook, Quill, Vec3};
+use flesh_kernel::{Drift, Feather, Field, HairLook, Quat, Quill, Vec3};
+
+use rayon::prelude::*;
 
 use crate::Gpu;
 
@@ -71,9 +73,9 @@ impl Lock {
     }
 
     /// A lock along `run`, from its root to its tip, that lies on the body where it would go
-    /// through it. `fill` is how much hair is in it, from 0 for a single one to 1.
+    /// through it. How far any place is `away` from that must be right up to twice its width. `fill` is how much hair is in it, from 0 for a single one to 1.
     pub(crate) fn draped(
-        flesh: &Field,
+        away: &impl Fn(Vec3) -> f32,
         run: &[Vec3],
         width: f32,
         fill: f32,
@@ -87,7 +89,7 @@ impl Lock {
             let thick = width * spread(i as f32 / (POINTS - 1) as f32, look.fur);
             let mut at = run[i] + shift;
             if i > 0 {
-                at = pushed_out(flesh, at, 0.8 * thick);
+                at = pushed_off(away, at, 0.8 * thick);
                 // What comes after it goes along, and finds its way back.
                 shift = 0.5 * (at - run[i]);
             }
@@ -95,13 +97,23 @@ impl Lock {
         }
         // It comes out of the skin, and does not show where it ends.
         // Out is what it is for all the skin under the lock, and not for a bump in there.
-        points[0].0 -= out_of(flesh, run[0], 12.0 * width) * (0.6 * width);
+        points[0].0 -= uphill(away, run[0], 12.0 * width) * (0.6 * width);
         Self {
             points,
             strands: 1 + (fill.clamp(0.0, 1.0).powi(2) * (FULL - 1.0)).round() as u32,
             look,
             seed,
             vane: None,
+        }
+    }
+
+    /// The same lock after what holds it at `from` has turned and is at `to`.
+    pub(crate) fn moved(&self, from: Vec3, turn: Quat, to: Vec3) -> Self {
+        Self {
+            points: self
+                .points
+                .map(|(p, thick)| (to + turn * (p - from), thick)),
+            ..self.clone()
         }
     }
 
@@ -309,20 +321,28 @@ fn spread(t: f32, fur: f32) -> f32 {
 
 /// The way out of the body.
 pub(crate) fn out_of(flesh: &Field, p: Vec3, size: f32) -> Vec3 {
-    let away = |p: Vec3| flesh.distance(p).value;
+    uphill(&|p| flesh.distance(p).value, p, size)
+}
+
+/// The same, going by how far any place is `away` from the body.
+fn uphill(away: &impl Fn(Vec3) -> f32, p: Vec3, size: f32) -> Vec3 {
     let h = 0.02 * size + 1e-4;
     let along = |e: Vec3| away(p + e * h) - away(p - e * h);
     Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z)).normalize_or(Vec3::Y)
 }
 
 /// The same place, or if that is closer to the body than `least`, one that is not.
-pub(crate) fn pushed_out(flesh: &Field, mut p: Vec3, least: f32) -> Vec3 {
+pub(crate) fn pushed_out(flesh: &Field, p: Vec3, least: f32) -> Vec3 {
+    pushed_off(&|p| flesh.distance(p).value, p, least)
+}
+
+fn pushed_off(away: &impl Fn(Vec3) -> f32, mut p: Vec3, least: f32) -> Vec3 {
     for _ in 0..3 {
-        let sunk = least - flesh.distance(p).value;
+        let sunk = least - away(p);
         if sunk <= 0.05 * least {
             break;
         }
-        p += out_of(flesh, p, least) * sunk;
+        p += uphill(away, p, least) * sunk;
     }
     p
 }
@@ -509,7 +529,7 @@ impl HairLayer {
     /// Shows these locks and no others.
     pub fn set(&mut self, gpu: &Gpu, locks: &[Lock]) {
         let locks = thinned(locks);
-        let points: Vec<LockPoint> = locks.iter().flat_map(Lock::packed).collect();
+        let points: Vec<[LockPoint; POINTS]> = locks.par_iter().map(Lock::packed).collect();
         let bytes: &[u8] = bytemuck::cast_slice(&points);
         if bytes.len() as u64 > self.locks.size() {
             self.locks = lock_buffer(&gpu.device, locks.len().next_power_of_two());

@@ -4,8 +4,8 @@ use glam::{Quat, Vec3};
 use rayon::prelude::*;
 
 use crate::{
-    Brush, Coords, Detail, FeatherRow, Field, HairLook, Part, PosedPlate, Seat, TaperedCapsule,
-    mirrored,
+    Around, Brush, Coords, Detail, FeatherRow, Field, HairLook, Part, PosedPlate, Seat,
+    TaperedCapsule, mirrored,
 };
 
 /// How far a scar's relief reaches from its center line, in widths.
@@ -192,18 +192,40 @@ impl Scar {
     /// Where a lock of hair goes in the pose of `flesh`, from its root to its tip, if nothing
     /// is in its way. Empty if this is something else, or what it was on is gone.
     pub fn run(&self, flesh: &Field) -> Vec<Vec3> {
+        let around = self.around(flesh, 0.0);
+        around.map_or(Vec::new(), |around| self.run_in(flesh, &around))
+    }
+
+    /// The part of the body that a lock of hair can lie on, up to `room` away from it.
+    pub fn around<'a>(&self, flesh: &'a Field, room: f32) -> Option<Around<'a>> {
+        let (root, _) = self.seat(flesh)?;
+        let long = |hair: &Arc<[Vec3]>| hair.iter().map(|p| p.length()).fold(0.0, f32::max);
+        let long = self.hair.as_ref().map_or(0.0, long);
+        let room = room.max(1e-3);
+        Some(flesh.around(root, long + room, room))
+    }
+
+    /// What holds the root of a lock of hair, and how that is turned. A lock that is not in the
+    /// way of anything goes along with it.
+    pub fn seat(&self, flesh: &Field) -> Option<(Vec3, Quat)> {
+        let anchors = self.points.first()?;
+        Some((place_freely(flesh, anchors)?, turn_of(flesh, anchors)?))
+    }
+
+    /// The same as [`run`](Self::run), with what is [around](Self::around) it known.
+    pub fn run_in(&self, flesh: &Field, around: &Around) -> Vec<Vec3> {
         let root = self.points.first();
         let root = root.and_then(|anchors| {
-            let free = place_freely(flesh, anchors)?;
+            let (free, turn) = self.seat(flesh)?;
             // Where skin is rough, the way to it can lead far aside, or end in the air.
-            let away = |p: Vec3| flesh.distance(p).value.abs();
+            let away = |p: Vec3| around.distance(p).abs();
             let (gap, laid) = (away(free), place(flesh, anchors)?);
             let is_there = laid.distance(free) <= 2.5 * gap + 1e-4 && away(laid) <= 1e-3;
             let root = match is_there {
                 true => laid,
                 false => flesh.settle_on_top(free),
             };
-            Some((root, turn_of(flesh, anchors)?))
+            Some((root, turn))
         });
         let (Some(hair), Some((root, turn))) = (&self.hair, root) else {
             return Vec::new();
