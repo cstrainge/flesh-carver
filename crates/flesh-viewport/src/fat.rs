@@ -147,11 +147,11 @@ impl Studio {
 
     fn knead(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Kneading> {
         let hit = self.seen().raycast(camera.eye(), ray)?;
-        let weights = self.flesh.weights(hit, 0.0);
+        let weights = self.flesh().weights(hit, 0.0);
         let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
         let bone = [part.posed.start(), part.posed.end()];
         let [_, _, facing] = camera.axes();
-        let (_, size) = self.flesh.bounding_sphere();
+        let (_, size) = self.flesh().bounding_sphere();
         let [a, b] = part.posed.radii();
         let was = |(joint, share)| (joint, share, self.armature.joint_at_rest(joint).fat);
         let spot = match self.fattens_spot {

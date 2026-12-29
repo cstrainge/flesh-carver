@@ -6,7 +6,7 @@
 use std::{sync::Arc, time::Duration};
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::Move;
+use flesh_kernel::{Key, Move};
 
 use super::App;
 use crate::{
@@ -51,10 +51,12 @@ pub(super) fn keeps_stage(action: &Action) -> bool {
             | Action::GoToFrame(_)
             | Action::GoToKey { .. }
             | Action::SetKey
+            | Action::Blink
             | Action::DeleteKey(_)
             | Action::SlideKey { .. }
             | Action::Play
             | Action::Relax
+            | Action::LookAtMe
             | Action::Express(..)
             | Action::Delete
             | Action::Deselect
@@ -97,6 +99,12 @@ impl App {
             frames: it.map_or(FRAMES, |it| it.frames),
             loops: it.is_none_or(|it| it.loops),
             keys: it.map_or(Vec::new(), |it| it.keys().iter().map(|k| k.frame).collect()),
+            face_keys: it.map_or(Vec::new(), |it| {
+                let only_face = |key: &&Key| key.stance.only.as_ref().is_some_and(|it| !it.body);
+                let keys = it.keys().iter().filter(only_face);
+                keys.map(|key| key.frame).collect()
+            }),
+            can_blink: self.studio.has_lids(),
             frame: self.animate.frame,
             name,
         })
@@ -267,6 +275,13 @@ impl App {
                 self.pause();
                 self.studio.set_key();
             }
+            Action::Blink => {
+                self.pause();
+                if !self.studio.blink() {
+                    self.say("There are no eyelids to blink with.");
+                }
+                self.changed = true;
+            }
             Action::DeleteKey(frame) => self.delete_key(frame),
             Action::SlideKey { from, to, copies } => {
                 self.studio.change_move(&name, |it| {
@@ -275,7 +290,7 @@ impl App {
                         if !copies {
                             it.take_key(from);
                         }
-                        it.set_key(to, stance);
+                        it.lay_key(to, stance);
                     }
                 });
                 self.scrub_to(to);

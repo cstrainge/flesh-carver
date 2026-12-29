@@ -37,6 +37,7 @@ mod faces;
 mod fan;
 mod fuse;
 mod group;
+mod group_gizmo;
 mod growing_hair;
 mod hide;
 mod in_hand;
@@ -64,6 +65,7 @@ mod sacs;
 mod sculpt;
 mod select;
 mod sheets;
+mod shown;
 mod sliders;
 mod solid;
 mod solid_gizmo;
@@ -75,6 +77,7 @@ mod straps;
 mod strings;
 mod surveys;
 mod tight;
+mod trim;
 mod webbing;
 mod webs;
 mod whole_limb;
@@ -107,6 +110,7 @@ use stage::Stage;
 pub use straps::{Knot, KnotKind, MuscleHold, Strung};
 pub use strings::{HungBeat, HungString, Tied};
 use surveys::Surveys;
+pub use trim::Trimmed;
 pub use webbing::Webbed;
 pub(crate) use whole_limb::WHOLE;
 use whole_limb::{LimbRoot, Measure};
@@ -140,7 +144,7 @@ enum Change {
     Stroke(usize, Vec<Scar>),
     /// A mask was added, renamed, cleared or taken off.
     Masks(Vec<MaskLabel>, Vec<Vec<Scar>>),
-    /// A slider was made, with all that was done for it.
+    /// Many things changed in one step, such as all that was done for a slider.
     Slider(Box<Whole>),
     /// The floor was moved.
     Floor(Option<Floor>),
@@ -408,6 +412,8 @@ pub struct Studio {
     /// The limbs that show while the rest is hidden, and what that looks like.
     isolated: Option<isolate::Isolated>,
     seen: OnceCell<Option<Field>>,
+    /// The creature without what is on hidden edit layers, if anything is.
+    shown: Option<Field>,
     /// Where a plate is being drawn.
     sketch: Option<Strand>,
     /// What is being drawn, on the other side.
@@ -543,6 +549,7 @@ impl Studio {
             group: Vec::new(),
             isolated: None,
             seen: OnceCell::new(),
+            shown: None,
             sketch: None,
             reflection: Vec::new(),
             picked: None,
@@ -629,7 +636,8 @@ impl Studio {
 
     /// The creature at rest with all that was sculpted on it.
     pub fn resting_flesh(&self) -> Field {
-        let mut flesh = self.armature.compile().expect("the armature is valid");
+        let shown = self.shown_armature().compile();
+        let mut flesh = shown.expect("the armature is valid");
         let pelt = self.right_pelt(&flesh);
         flesh.set_stiff(self.stiff());
         flesh.set_clay(Some(self.clay_on()));
@@ -737,14 +745,9 @@ impl Studio {
         }
     }
 
-    /// The creature in its current pose, without scars.
-    pub fn flesh(&self) -> &Field {
-        &self.flesh
-    }
-
     /// The creature as it stands there, with everything that shows on it.
     pub fn standing_flesh(&self) -> Field {
-        let mut flesh = self.flesh.clone();
+        let mut flesh = self.flesh().clone();
         flesh.set_joint_detail(Some(Arc::new(self.scars.clone())));
         flesh.with_shortcuts()
     }
@@ -837,7 +840,7 @@ impl Studio {
 
     /// The ends of the bone that leads to a joint.
     pub fn bone_to(&self, handle: usize) -> Option<[Vec3; 2]> {
-        let bone = &self.flesh.part(self.handle_name(handle))?.posed;
+        let bone = &self.flesh().part(self.handle_name(handle))?.posed;
         Some([bone.start(), bone.end()])
     }
 
@@ -847,7 +850,7 @@ impl Studio {
         let [_, _, forward] = camera.axes();
         let is_ahead = |p: Vec3| (p - camera.eye()).dot(forward) > 0.0;
         let at = Vec2::from(at);
-        let bones = self.flesh.parts().iter().filter(|part| !part.is_muscle);
+        let bones = self.flesh().parts().iter().filter(|part| !part.is_muscle);
         bones
             .map(|part| [part.posed.start(), part.posed.end()])
             .filter(|ends| ends.iter().copied().all(is_ahead))
@@ -865,7 +868,7 @@ impl Studio {
     /// The ends of the bone in the flesh under a ray.
     pub fn bone_ends_under(&self, origin: Vec3, ray: Vec3) -> Option<[Vec3; 2]> {
         let hit = self.seen().raycast(origin, ray)?;
-        let weights = self.flesh.weights(hit, 0.0);
+        let weights = self.flesh().weights(hit, 0.0);
         let bones = weights.iter().filter(|(part, _)| !part.is_muscle);
         let (part, _) = bones.max_by(|a, b| a.1.total_cmp(&b.1))?;
         Some([part.posed.start(), part.posed.end()])
@@ -894,11 +897,11 @@ impl Studio {
     /// Where a ray meets the flesh, and the joint at the end of the bone there.
     fn held_bone(&self, origin: Vec3, ray: Vec3) -> Option<(Vec3, JointId)> {
         let hit = self.seen().raycast(origin, ray)?;
-        let solid = self.flesh.plate_at(hit).filter(|plate| plate.is_limb);
+        let solid = self.flesh().plate_at(hit).filter(|plate| plate.is_limb);
         let name = match solid {
             Some(solid) => solid.name.clone(),
             None => {
-                let weights = self.flesh.weights(hit, 0.0);
+                let weights = self.flesh().weights(hit, 0.0);
                 let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
                 part.name.clone()
             }
@@ -1048,7 +1051,7 @@ impl Studio {
             tool,
             before: self.body(),
             pose: self.pose.clone(),
-            flesh: self.flesh.clone(),
+            flesh: self.flesh().clone(),
             from,
             facing,
             offset: Vec3::ZERO,
@@ -1080,7 +1083,7 @@ impl Studio {
         let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
-        let weights = self.flesh.weights(hit, 0.0);
+        let weights = self.flesh().weights(hit, 0.0);
         let Some((part, _)) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else {
             return false;
         };
@@ -1655,7 +1658,7 @@ impl Studio {
         let wound = |scar: &Scar| match scar.brush() {
             Some((Brush::Scar, _)) => {
                 let points = scar.points().to_vec();
-                Scar::from_points(scar.width() / sculpt::WOUND, points).strand(&self.flesh)
+                Scar::from_points(scar.width() / sculpt::WOUND, points).strand(self.flesh())
             }
             _ => Strand::default(),
         };
@@ -1735,9 +1738,8 @@ impl Studio {
     /// Turns every joint back to rest. Pins hold on to wherever they are then.
     pub fn relax(&mut self) {
         if self.stage.is_some() {
-            let relaxed = self.pose.relaxed();
-            let before = std::mem::replace(&mut self.pose, relaxed);
-            self.note_pose(before);
+            self.pose = self.pose.relaxed();
+            self.set_key();
             return self.repose();
         }
         self.finish_expression();
@@ -2015,10 +2017,12 @@ impl Studio {
             .armature
             .compile_swaying(&self.pose, &self.sway)
             .expect("moving joints keeps an armature valid");
+        let pose = self.sway.pose(&self.armature, &self.pose);
+        self.shown = self.find_shown(&pose);
         self.dose_strokes();
         self.isolate_again();
         self.wear_clay();
-        self.handles = self.find_handles(&self.sway.pose(&self.armature, &self.pose));
+        self.handles = self.find_handles(&pose);
         self.strands = self.strokes.iter().map(|s| self.trace(s)).collect();
         self.settle();
         self.comb();
@@ -2241,7 +2245,7 @@ impl Studio {
     /// Starts another scar in the same stroke.
     fn begin(&mut self, hit: Vec3) {
         let mut scar = Scar::new(self.brush);
-        scar.push(&self.flesh, hit);
+        scar.push(self.flesh(), hit);
         if let Some(stroke) = self.strokes.last_mut() {
             stroke.push(scar);
         }
@@ -2261,6 +2265,7 @@ impl Studio {
 
     fn draw_to(&mut self, p: Vec3) {
         let spacing = Scar::spacing(self.brush);
+        let flesh = self.shown.as_ref().unwrap_or(&self.flesh);
         let (Some(stroke), Some(strands)) = (self.strokes.last_mut(), self.strands.last()) else {
             return;
         };
@@ -2271,7 +2276,7 @@ impl Studio {
         if let (Some(scar), Some(end)) = (stroke.last_mut(), end)
             && end.distance(p) >= spacing
         {
-            if scar.push(&self.flesh, p) {
+            if scar.push(flesh, p) {
                 self.retrace();
             } else {
                 // From the skin onto a plate, or back.
@@ -2287,9 +2292,12 @@ impl Studio {
             let found = places.iter().find(|(other, _)| *other == joint);
             found.map_or(Vec3::INFINITY, |(_, at)| *at)
         };
+        let shown = self.document.as_ref().and_then(|document| document.shown());
+        let shows =
+            |joint| shown.is_none_or(|shown| shown.find(self.armature.name(joint)).is_some());
         joints
             .into_iter()
-            .filter(|(joint, _)| self.points.contains(joint))
+            .filter(|(joint, _)| self.points.contains(joint) && shows(*joint))
             // A limb that starts in a joint would put a second marker on it.
             .filter(|(joint, at)| {
                 let parent = self.armature.parent_of(*joint);
@@ -2306,19 +2314,20 @@ impl Studio {
         let strand = |scar: &Scar| match scar.brush() {
             // It is in the clay.
             Some(_) => Strand::default(),
-            None => scar.strand(&self.flesh),
+            None => scar.strand(self.flesh()),
         };
         stroke.iter().map(strand).collect()
     }
 
     /// Updates the scar being painted, leaving the others alone.
     fn retrace(&mut self) {
+        let flesh = self.shown.as_ref().unwrap_or(&self.flesh);
         let (Some(stroke), Some(strands)) = (self.strokes.last(), self.strands.last_mut()) else {
             return;
         };
         if let Some(scar) = stroke.last() {
             strands.truncate(stroke.len() - 1);
-            strands.push(scar.strand(&self.flesh));
+            strands.push(scar.strand(flesh));
         }
         if self.mirror {
             self.reflect(&self.strokes[self.strokes.len() - 1].clone());
@@ -2614,12 +2623,18 @@ fn stretch_file(
     }
     let mut goal = before.rest_position(pose, joint, to);
     let mut armature = None;
+    let mut last = None;
     // Bent curves change shape along the way, so see where the point lands and
     // correct. At rest the first try is right.
     for _ in 0..4 {
         if !document.drag(name, goal, follow == Follow::Limb) {
+            // The file is back to how it was before, so that goes to the last place again.
+            if let Some(last) = last {
+                document.drag(name, last, follow == Follow::Limb);
+            }
             break;
         }
+        last = Some(goal);
         let built = document.build().armature?;
         let mut joints = built.joints(pose).into_iter();
         let (_, landed) = joints.find(|(other, _)| *other == joint)?;

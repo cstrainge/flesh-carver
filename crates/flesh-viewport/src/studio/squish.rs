@@ -38,12 +38,13 @@ impl Studio {
         self.stood = Some(floor);
         let had = self.flesh.press().is_some();
         if had {
-            self.flesh.set_press(None);
+            self.put_on_press(None);
         }
         let press = self.press_on(&floor);
         let has = press.is_some();
         if has {
-            self.flesh.set_press(press.map(Arc::new));
+            let press = press.map(Arc::new);
+            self.put_on_press(press.as_ref());
         }
         had || has
     }
@@ -72,7 +73,7 @@ impl Studio {
         self.stood = None;
         let was_pressed = self.flesh.press().is_some();
         if was_pressed {
-            self.flesh.set_press(None);
+            self.put_on_press(None);
         }
         was_pressed
     }

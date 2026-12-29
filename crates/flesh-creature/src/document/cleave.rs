@@ -1,8 +1,8 @@
 //! Splitting a limb in two along its length.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use flesh_kernel::{Armature, Field, Side, Vec3};
+use flesh_kernel::{Armature, Field, Side, Vec3, twin_name};
 use flesh_syntax::ast::{Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Token, Tree};
 
@@ -203,6 +203,67 @@ impl Document {
         cleft
     }
 
+    /// Splits a limb in the middle of the body into a left and a right one that mirror each
+    /// other from then on. What is on one side of it comes back on the other. Finish with
+    /// [`release`](Self::release) or [`cancel`](Self::cancel). Returns what became of the
+    /// left half and of the right one.
+    ///
+    /// Returns `None`, and leaves the creature as it was, where [`cleave`](Self::cleave)
+    /// does, and if there is something on the right that has no counterpart on the left.
+    pub fn cleave_middle(&mut self, joint: &str, spread: f32) -> Option<[Cleft; 2]> {
+        self.cancel();
+        let drag = self.start("");
+        let clefts = self.try_middle(joint, spread);
+        if clefts.is_none() {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        clefts
+    }
+
+    fn try_middle(&mut self, joint: &str, spread: f32) -> Option<[Cleft; 2]> {
+        let old = all_parts(&self.build());
+        let mut left = self.try_cleave(&Cleave {
+            joint,
+            across: Vec3::X,
+            spread,
+            twin: None,
+        })?;
+        // The half on the right makes way for what the left one looks like in the mirror.
+        let (limb, point) = joint.rsplit_once('.')?;
+        let next = format!("{limb}.{}", point.parse::<usize>().ok()? + 1);
+        self.also(|document| document.delete(&next)).then_some(())?;
+        let half = left.limbs.get(limb)?.name.clone();
+        let names = self.also(|document| document.copy_across(&half, Side::Left))?;
+
+        // What was in the middle is there twice, and has a new name on either side.
+        for name in left.others.values_mut() {
+            *name = names.get(name)?.clone();
+        }
+        for half in left.limbs.values_mut() {
+            half.name = names.get(&half.name)?.clone();
+        }
+        let is_new = |part: &String| {
+            let mut own = left.limbs.values().map(|half| &half.name);
+            own.any(|name| name == part) || left.others.values().any(|name| name == part)
+        };
+        // So has what was only on the left.
+        let alone = names.iter().filter(|(old, new)| old != new && !is_new(new));
+        let alone: Vec<_> = alone.map(|(a, b)| (a.clone(), b.clone())).collect();
+        left.others.extend(alone);
+        let mut right = left.clone();
+        right.across = -left.across;
+        for name in right.others.values_mut() {
+            *name = twin_name(name)?;
+        }
+        for half in right.limbs.values_mut() {
+            half.name = twin_name(&half.name)?;
+        }
+        let now = all_parts(&self.build());
+        let is_there = |name: &String| now.contains(name) || left.part_copy(name).is_some();
+        old.iter().all(is_there).then_some([left, right])
+    }
+
     fn try_cleave(&mut self, cleave: &Cleave<'_>) -> Option<Cleft> {
         let before = self.build();
         let old = before.armature.as_ref()?;
@@ -386,7 +447,7 @@ impl Document {
         cleave: &Cleave<'_>,
         taken: &mut Vec<String>,
     ) -> Option<String> {
-        let twin = flesh_kernel::twin_name(part);
+        let twin = twin_name(part);
         let copied = twin.and_then(|twin| cleave.twin?.part_copy(&twin).map(str::to_owned));
         let side = Side::of(part);
         let stem = side.map_or(part, |side| part.trim_end_matches(side.ending()));
@@ -542,6 +603,19 @@ impl Document {
         }
         Some(())
     }
+}
+
+/// The names of all limbs, plates, eyes, heads and muscles.
+fn all_parts(body: &Body) -> BTreeSet<String> {
+    let limbs = body.points.iter().map(|point| point.spline.clone());
+    let others = body.armature.iter().flat_map(|body| {
+        let plates = body.plates().iter().map(|plate| plate.name.to_string());
+        let eyes = body.eyes().iter().map(|eye| eye.name.to_string());
+        let heads = body.heads().iter().map(|head| head.name.to_string());
+        let straps = body.straps().iter().map(|strap| strap.name.to_string());
+        plates.chain(eyes).chain(heads).chain(straps)
+    });
+    limbs.chain(others).collect()
 }
 
 /// The limb that all others grow from.

@@ -59,6 +59,8 @@ pub struct Document {
     settled: Settled,
     /// The creature as the kernel sees it, from when someone asks until the file changes.
     built: OnceCell<Body>,
+    /// What shows of it, if some is on a hidden edit layer.
+    shown: OnceCell<Option<Armature>>,
     shaping: Option<Shaping>,
     /// The edit layer that all changes go into.
     in_hand: Option<String>,
@@ -261,6 +263,7 @@ impl Document {
             name,
             settled: Settled::new(),
             built: OnceCell::new(),
+            shown: OnceCell::new(),
             shaping: None,
             in_hand: None,
             astray: None,
@@ -447,6 +450,13 @@ impl Document {
         self.built.get_or_init(|| self.creature().build())
     }
 
+    /// The body without what is on hidden edit layers, or `None` if all of it shows. Its
+    /// joints have the same names as in the whole [`body`](Self::body).
+    pub fn shown(&self) -> Option<&Armature> {
+        let shown = self.shown.get_or_init(|| self.creature().build_shown());
+        shown.as_ref()
+    }
+
     fn creature(&self) -> crate::Creature<'_> {
         sliders::on_table(&self.library, &self.name)
     }
@@ -463,6 +473,7 @@ impl Document {
 
     fn set_tree(&mut self, tree: Tree) -> Tree {
         self.built.take();
+        self.shown.take();
         std::mem::replace(&mut self.library.files[0].1, tree)
     }
 
@@ -598,6 +609,14 @@ impl Document {
             settled: self.settled.clone(),
             file: None,
         })
+    }
+
+    /// Starts a drag of many things at once, or starts it over from before the first move.
+    /// Each edit of it goes into an [`also`](Self::also).
+    pub fn start_over(&mut self) {
+        let drag = self.start("several");
+        self.set_tree(drag.before.clone());
+        self.drag = Some(drag);
     }
 
     /// Sets how thick the flesh is at a point. It adds to a [`drag`](Self::drag) of
@@ -2186,8 +2205,7 @@ impl Document {
             let layered = self.put_on_layer(&file);
             self.undo.push(before);
             self.redo.clear();
-            if let Some(file) = layered {
-                self.put_on_table(file);
+            if layered.is_some_and(|file| self.try_on_table(file)) {
                 return true;
             }
             if !self.settled.is_empty() {
@@ -2205,6 +2223,16 @@ impl Document {
             self.set_tree(drag.before);
             self.settled = drag.settled;
         }
+    }
+
+    /// How many steps there are to undo.
+    pub fn steps(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Makes one step to undo of all since there were this many.
+    pub fn as_one_step(&mut self, steps: usize) {
+        self.undo.truncate(steps + 1);
     }
 
     /// Takes back the last finished drag. Returns false if there is none.
@@ -2528,9 +2556,14 @@ fn turning_text(turning: Turning) -> String {
             _ => format!("{}deg", Num::from(angle)),
         }
     };
-    let call = |name: &str, angles: &[f32]| {
-        let angles: Vec<_> = angles.iter().map(|angle| degrees(*angle)).collect();
-        format!("{name}({})", angles.join(", "))
+    let call = |name: &str, angles: &[f32], room: &[[f32; 2]]| {
+        let angles = angles.iter().map(|angle| degrees(*angle));
+        let room = room.iter().map(|[least, most]| match -least == *most {
+            true => degrees(*most),
+            false => format!("({}, {})", degrees(*least), degrees(*most)),
+        });
+        let all: Vec<_> = angles.chain(room).collect();
+        format!("{name}({})", all.join(", "))
     };
     match turning {
         Turning::Free => "free".to_owned(),
@@ -2542,11 +2575,14 @@ fn turning_text(turning: Turning) -> String {
             twist,
             follows,
         } => match (give, twist) {
-            (0.0, 0.0) => call("hinge", &[way, open, closed]),
-            _ if follows || twist == 0.0 => call("hinge", &[way, open, closed, give, twist]),
+            ([0.0, 0.0], [0.0, 0.0]) => call("hinge", &[way, open, closed], &[]),
             _ => {
-                let angles = [way, open, closed, give, twist].map(degrees).join(", ");
-                format!("hinge({angles}, 0)")
+                let hinge = call("hinge", &[way, open, closed], &[give, twist]);
+                if follows || twist == [0.0; 2] {
+                    hinge
+                } else {
+                    format!("{}, 0)", &hinge[..hinge.len() - 1])
+                }
             }
         },
         Turning::Cone {
@@ -2554,10 +2590,10 @@ fn turning_text(turning: Turning) -> String {
             way,
             lean,
             twist,
-        } => match (twist < Turning::FARTHEST, lean) {
-            (true, _) => call("cone", &[width, way, lean, twist]),
-            (false, 0.0) => call("cone", &[width]),
-            (false, _) => call("cone", &[width, way, lean]),
+        } => match (twist != Turning::even(Turning::FARTHEST), lean) {
+            (true, _) => call("cone", &[width, way, lean], &[twist]),
+            (false, 0.0) => call("cone", &[width], &[]),
+            (false, _) => call("cone", &[width, way, lean], &[]),
         },
     }
 }

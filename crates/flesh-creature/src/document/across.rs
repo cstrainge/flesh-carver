@@ -26,12 +26,13 @@ pub(super) const OFFSETS: [&str; 9] = [
     "up",
 ];
 /// Properties with names that never stand for a part.
-pub(crate) const NO_PARTS: [&str; 7] = [
+pub(crate) const NO_PARTS: [&str; 8] = [
     "material",
     "inner_material",
     "mask",
     "turns",
     "export",
+    "edit",
     "shape",
     "pupil",
 ];
