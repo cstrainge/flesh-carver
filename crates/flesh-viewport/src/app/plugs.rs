@@ -197,6 +197,9 @@ impl App {
 
     /// Lets the plugin at work go on, for the next image.
     pub(super) fn tend_plugs(&mut self) {
+        if self.plugins.at_work.is_none() {
+            return;
+        }
         let until = Instant::now() + SHARE;
         loop {
             let pointer = self.pointer_for_plug();
