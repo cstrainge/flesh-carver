@@ -552,6 +552,11 @@ impl Shell {
         // What sticks out would lie over the panels.
         let mask = Some(ContentMask { bounds: area });
         window.with_content_mask(mask, |window| paint(&marks, area.origin, window, cx));
+        let at = window.mouse_position();
+        let is_making = self.app.desk().cursor == CursorIcon::Copy;
+        if LACKS_PLUS && is_making && window.is_window_hovered() && self.shows_creature_at(at) {
+            plus(at, window);
+        }
         self.app.drawn();
         if self.view.as_ref().is_some_and(View::is_lost) {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
@@ -1383,13 +1388,31 @@ fn key(stroke: &Keystroke) -> Option<Key> {
     })
 }
 
+/// Whether the system has no pointer with a plus. GPUI shows a plain arrow on Windows then.
+const LACKS_PLUS: bool = cfg!(windows);
+
+/// The plus beside the pointer that says that a drag makes something new.
+fn plus(at: gpui::Point<Pixels>, window: &mut Window) {
+    let middle = at + gpui::point(px(18.0), px(20.0));
+    for (long, thick, color) in [(13.0, 5.0, DEEP), (11.0, 2.0, BONE)] {
+        for [wide, high] in [[long, thick], [thick, long]] {
+            let corner = middle - gpui::point(px(0.5 * wide), px(0.5 * high));
+            let bar = Bounds::new(corner, gpui::size(px(wide), px(high)));
+            window.paint_quad(gpui::fill(bar, tint(color)));
+        }
+    }
+}
+
+/// GPUI has no pointer for moving things, and Windows has no open hand either. So a hand means
+/// that there is something to take hold of, and an arrow that a drag turns the view.
 fn cursor(icon: CursorIcon) -> CursorStyle {
     match icon {
-        CursorIcon::Default => CursorStyle::Arrow,
+        CursorIcon::Default | CursorIcon::Grab => CursorStyle::Arrow,
         CursorIcon::Copy => CursorStyle::DragCopy,
         CursorIcon::Alias => CursorStyle::DragLink,
         CursorIcon::Crosshair => CursorStyle::Crosshair,
-        CursorIcon::Grab | CursorIcon::Move => CursorStyle::OpenHand,
+        CursorIcon::Move if cfg!(windows) => CursorStyle::PointingHand,
+        CursorIcon::Move => CursorStyle::OpenHand,
         CursorIcon::Grabbing => CursorStyle::ClosedHand,
         CursorIcon::NotAllowed => CursorStyle::OperationNotAllowed,
         CursorIcon::PointingHand => CursorStyle::PointingHand,
