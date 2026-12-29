@@ -1,3 +1,5 @@
+use std::f32::consts::TAU;
+
 use glam::{Vec2, Vec3};
 
 use crate::head::{cell, weights};
@@ -31,6 +33,14 @@ const PALATE: f32 = 0.02;
 const GUM_SOON: f32 = 0.01;
 /// How far under the skin lips in front of gums start to close, and over how far they do.
 const SEAL: [f32; 2] = [0.006, 0.012];
+/// How far apart the ridges on the roof are, half of how high they get, and how much further back
+/// they are at the sides, for the square of how far those are from the middle. They start this
+/// far under the skin, and are at their highest that much further in.
+const RIDGE_APART: f32 = 0.04;
+const RIDGE: f32 = 0.0035;
+const RIDGE_BOW: f32 = 3.0;
+const RIDGE_FROM: f32 = 0.03;
+const RIDGE_FADE: f32 = 0.03;
 /// How far the cheeks draw back between the jaws, relative to how far those are apart.
 const CHEEK: f32 = 0.9;
 /// How fast a mouth with cheeks goes back behind its corners under the skin, how far it does
@@ -135,6 +145,8 @@ pub struct Mouth {
     pub uneven: f32,
     /// How thick the tongue on the floor of the mouth is, from 0 for none to 1.
     pub tongue: f32,
+    /// How much the roof of the mouth has ridges across, from 0 to 1.
+    pub ridges: f32,
     /// How far from where the lips meet the gums are that the teeth stand in, behind the lips.
     /// At 0 the teeth stand in the lips. As long as the teeth, they meet edge to edge.
     pub gums: f32,
@@ -178,6 +190,7 @@ impl Default for Mouth {
             lean: 0.0,
             uneven: 0.0,
             tongue: 0.0,
+            ridges: 0.0,
             gums: 0.0,
             arch: [0.0; 3],
             cheeks: 0.0,
@@ -221,6 +234,7 @@ impl Mouth {
             hinge: self.hinge.clamp(Vec2::new(-0.2, -0.5), Vec2::new(0.6, 0.5)),
             corner,
             arch: self.arch,
+            ridges: self.ridges.clamp(0.0, 1.0),
             gums: self.gums.clamp(0.0, Self::HIGHEST_GUMS),
             cheeks: self.cheeks.clamp(0.0, corner - hinge - LEAST_CHEEK),
             open: self.open.clamp(0.0, self.widest()),
@@ -291,6 +305,7 @@ impl Mouth {
             self.lean,
             self.uneven,
             self.tongue,
+            self.ridges,
             self.gums,
             self.cheeks,
             self.throat,
@@ -517,7 +532,7 @@ impl Mouth {
     pub(crate) fn hollow_between(&self, lips: [Vec3; 2], skin: f32) -> f32 {
         let upper = self.on_line(lips[0]);
         let lower = Vec2::from_angle(self.open).rotate(self.on_line(lips[1]));
-        let above = upper.y - self.bend(upper.x);
+        let above = upper.y - self.bend(upper.x) + self.ridge(lips[0].x, upper.x, -skin);
         let below = self.bend(lower.x) - lower.y;
         let deep = (-skin - THICK).max(0.0);
         let rise = level(RISE * deep, HOLLOW);
@@ -540,6 +555,13 @@ impl Mouth {
         let slower = (1.0 + CHEEK) / (1.0 + CHEEK + inward);
         let corner = (corner - 2.0 * rise - inside) / (1.0 + CHEEK) * slower;
         round_max(gap, corner, 0.3 * self.round_corners * slower).max(skin - AHEAD)
+    }
+
+    /// How far a ridge on the roof hangs down, `deep` under the skin.
+    fn ridge(&self, side: f32, along: f32, deep: f32) -> f32 {
+        let inside = ((deep - RIDGE_FROM) / RIDGE_FADE).clamp(0.0, 1.0);
+        let turn = TAU * (along + RIDGE_BOW * side * side) / RIDGE_APART;
+        self.ridges * inside * RIDGE * (1.0 + turn.cos())
     }
 
     /// How much there is of what comes with gums, from 0 to 1.

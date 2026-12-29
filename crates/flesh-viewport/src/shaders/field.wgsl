@@ -1291,9 +1291,11 @@ const EYE_CORNEA = 0.62;
 const EYE_REACH = 1.6;
 const EYE_DARK = 0.7;
 const HEAD_START = 9u;
-const HEAD_SIZE = 67u;
+const HEAD_SIZE = 68u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
+// Closer to its line than this, relative to the skin, distances are smooth. See `Head::height`.
+const HEAD_MIDDLE = 0.5;
 const HEAD_CORE = vec2f(0.2, 0.8);
 const HEAD_OWNED = vec2f(0.08, 0.25);
 
@@ -1340,10 +1342,16 @@ fn head_radius(map: u32, along: f32, around: f32) -> f32 {
 
 // Distance to the skin of a head of length 1, from a place in its own frame.
 fn head_height(map: u32, ends: vec2f, q: vec3f) -> f32 {
-    let away = length(q.xy);
+    var away = length(q.xy);
     // Straight ahead of the nose there is no angle.
     let around = atan2(abs(q.x), select(q.y, 1.0, away == 0.0)) / 3.14159265;
-    let radius = head_radius(map, q.z, around);
+    var radius = head_radius(map, q.z, around);
+    if away < HEAD_MIDDLE * radius {
+        let within = 1.0 - away / (HEAD_MIDDLE * radius);
+        let round = 0.5 * (head_radius(map, q.z, 0.25) + head_radius(map, q.z, 0.75));
+        radius += (round - radius) * within * within * (3.0 - 2.0 * within);
+        away = 0.5 * (away * away / (HEAD_MIDDLE * radius) + HEAD_MIDDLE * radius);
+    }
     let end = select(ends.y, ends.x, q.z < 0.5);
     let past = (end - min(q.z, 1.0 - q.z)) / end;
     if past <= 0.0 {
@@ -1601,6 +1609,13 @@ const MOUTH_CHEEK = 0.9;
 const MOUTH_GUM_DEEP = 0.042;
 const MOUTH_GUM_WIDE = 0.013;
 const MOUTH_GUM_ROUND = 0.008;
+// How far apart the ridges on the roof are, half their height, how much they bow, and where under
+// the skin they start and how much further in they are whole. See `Mouth::ridge`.
+const MOUTH_RIDGE_APART = 0.04;
+const MOUTH_RIDGE = 0.0035;
+const MOUTH_RIDGE_BOW = 3.0;
+const MOUTH_RIDGE_FROM = 0.03;
+const MOUTH_RIDGE_FADE = 0.03;
 const MOUTH_PALATE = 0.02;
 const MOUTH_GUM_SOON = 0.01;
 const MOUTH_SEAL = vec2f(0.006, 0.012);
@@ -1639,6 +1654,8 @@ struct Mouth {
     gums: f32,
     // Half the width of the arch they stand in, and where its front and its back are.
     arch: vec3f,
+    // How much the roof has ridges across.
+    ridges: f32,
 }
 
 fn turned(v: vec2f, angle: f32) -> vec2f {
@@ -1854,11 +1871,22 @@ fn mouth_gums(mouth: Mouth, gap: f32, lips: vec2f, deep: f32, gums: vec2f) -> f3
     return mouth_ridge(mouth, upper, lips.y, gums.y);
 }
 
+// How far a ridge on the roof hangs down, `deep` under the skin.
+fn mouth_roof(mouth: Mouth, side: f32, along: f32, deep: f32) -> f32 {
+    if mouth.ridges <= 0.0 {
+        return 0.0;
+    }
+    let inside = clamp((deep - MOUTH_RIDGE_FROM) / MOUTH_RIDGE_FADE, 0.0, 1.0);
+    let turn = 6.2831853 * (along + MOUTH_RIDGE_BOW * side * side) / MOUTH_RIDGE_APART;
+    return mouth.ridges * inside * MOUTH_RIDGE * (1.0 + cos(turn));
+}
+
 // Distance to the hollow of the mouth, where the skin of the head is `skin` away.
 fn mouth_hollow(mouth: Mouth, on_upper: vec3f, on_lower: vec3f, skin: f32) -> f32 {
     let upper = turned(on_upper.zy - mouth.hinge, mouth.line);
     let lower = turned(turned(on_lower.zy - mouth.hinge, mouth.line), mouth.open);
-    let above = upper.y - mouth_bend(mouth, upper.x);
+    let ridge = mouth_roof(mouth, on_upper.x, upper.x, -skin);
+    let above = upper.y - mouth_bend(mouth, upper.x) + ridge;
     let below = mouth_bend(mouth, lower.x) - lower.y;
     let deep = max(-skin - MOUTH_THICK, 0.0);
     let rise = level(MOUTH_RISE * deep, MOUTH_HOLLOW);
@@ -1906,6 +1934,7 @@ fn mouth_of(at: u32) -> Mouth {
         head_data[at + 62u],
         head_data[at + 63u],
         head_vector(at + 64u),
+        head_data[at + 67u],
     );
 }
 

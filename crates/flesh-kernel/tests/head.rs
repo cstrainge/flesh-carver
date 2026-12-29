@@ -101,6 +101,7 @@ fn mouths() -> Vec<(Mouth, Field)> {
     // Gums on their own, and in an arch.
     let gummy = Mouth {
         gums: 0.05,
+        ridges: 1.0,
         tongue: 1.0,
         open: 0.5,
         ..usual

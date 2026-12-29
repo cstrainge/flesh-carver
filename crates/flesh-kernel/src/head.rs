@@ -13,6 +13,9 @@ use crate::{
 const SLOPE_MARGIN: f32 = 1.05;
 /// How blunt the ends of a head are. 2 is an ellipse, and more is boxier.
 const BLUNT: f32 = 2.4;
+/// How far out from the line, relative to the skin, distances are smooth on the line itself. A
+/// mouth that goes through there would get a crease otherwise.
+const MIDST: f32 = 0.5;
 
 /// How finely a head is looked over to measure it.
 const ALONG: usize = 128;
@@ -241,9 +244,15 @@ impl HeadMap {
     /// Distance to the skin of a head of length 1. It runs along z from the origin, with
     /// y up.
     fn height(&self, q: Vec3) -> f32 {
-        let away = q.x.hypot(q.y);
+        let mut away = q.x.hypot(q.y);
         let around = q.x.abs().atan2(q.y) / std::f32::consts::PI;
-        let radius = self.radius(q.z, around);
+        let mut radius = self.radius(q.z, around);
+        if away < MIDST * radius {
+            let within = 1.0 - away / (MIDST * radius);
+            let round = 0.5 * (self.radius(q.z, 0.25) + self.radius(q.z, 0.75));
+            radius += (round - radius) * within * within * (3.0 - 2.0 * within);
+            away = 0.5 * (away * away / (MIDST * radius) + MIDST * radius);
+        }
         let [back, front] = self.ends;
         let end = if q.z < 0.5 { back } else { front };
         let past = (end - q.z.min(1.0 - q.z)) / end;
