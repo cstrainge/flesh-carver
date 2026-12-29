@@ -50,6 +50,7 @@ mod lay;
 mod mask;
 mod memo;
 mod mouth;
+mod moves;
 pub mod noise;
 mod pattern;
 mod pins;
@@ -60,6 +61,7 @@ mod scar;
 mod section;
 mod side;
 mod skin;
+mod snug;
 mod solid;
 mod stiff;
 mod strap;
@@ -80,7 +82,7 @@ pub use capsule::{Bow, Coords, TaperedCapsule};
 pub use capture::CAPTURED;
 pub use clay::{
     Between, Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises,
-    Survey, Surveyed, TRIES, do_same, quantized,
+    Stack, Survey, Surveyed, TRIES, do_same, quantized,
 };
 pub use contact::{Meeting, Member};
 pub use contour::{Contour, Miter, Shaped};
@@ -93,8 +95,9 @@ pub use fold::Fold;
 pub use glam::{Mat3, Quat, Vec2, Vec3};
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
 pub use hide::{Grain, Hide, Look, MOST_NEAR, Pelt, PosedPelt, Tile, Worn};
-pub use mask::{Mask, PosedMask};
+pub use mask::{Finish, Mask, PosedMask};
 pub use mouth::{Mouth, Tooth};
+pub use moves::{Key, Move, Stance};
 pub use pattern::Pattern;
 pub use plate::{Plate, PosedPlate, Seat};
 pub use row::{Row, Spacing, Spot};
@@ -104,7 +107,7 @@ pub use side::{Side, mirrored, mirrored_turn, twin_name};
 pub use skin::{Drift, Skin};
 pub use solid::Form;
 pub use stiff::{Stiff, StiffNow, StiffPatch};
-pub use strap::{Bulge, Root, Strap};
+pub use strap::{Bend, Bulge, Root, Strap};
 pub use sway::Sway;
 pub use tie::{Lesson, Shift, Tie};
 pub use tug::{Expression, Lip, PosedTug, Tug};

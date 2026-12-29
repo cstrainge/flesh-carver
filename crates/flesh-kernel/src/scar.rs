@@ -103,6 +103,14 @@ impl Scar {
         lock.is_visible().then_some(lock)
     }
 
+    /// The same lock of hair with the same root and another way from there on, in the pose of
+    /// `flesh`. `None` if what it was on is gone.
+    pub fn bent(&self, flesh: &Field, run: &[Vec3]) -> Option<Self> {
+        let (root, along) = run.split_first()?;
+        let back = turn_of(flesh, self.points.first()?)?.inverse();
+        Some(self.with_hair(along.iter().map(|p| back * (*p - *root)).collect()))
+    }
+
     /// A lock of hair from what [`hair`](Self::hair) and [`points`](Self::points) gave.
     pub fn with_hair(&self, hair: Arc<[Vec3]>) -> Self {
         Self {
@@ -142,7 +150,7 @@ impl Scar {
     }
 
     /// Whether it changes a shape, wherever that is.
-    pub(crate) fn is_shaping(&self) -> bool {
+    pub fn is_shaping(&self) -> bool {
         self.mask.is_none() && self.brush.is_some_and(|(brush, _)| brush != Brush::Hair)
     }
 

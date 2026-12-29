@@ -9,7 +9,7 @@ use std::sync::Arc;
 use flesh_creature::Document;
 use flesh_kernel::{Clay, Field, JointId, Pose, Scar, Vec3};
 
-use super::{Handle, Studio, surveys::Surveys};
+use super::{Handle, Studio, sheets::Sheets, surveys::Surveys};
 use crate::{Anatomy, Tool};
 
 /// What can be set about the hard bone at a joint.
@@ -44,7 +44,7 @@ impl Studio {
         if was_in_bones != self.is_in_bones() {
             // What is under way is for the other clay.
             self.remake = None;
-            self.fade = None;
+            self.sheets = Sheets::default();
             self.in_one.clear();
             self.surveys = Surveys::default();
             let next = self.aside.take();
@@ -150,20 +150,20 @@ impl Studio {
     /// Whether a stroke shapes what the work is on now.
     pub(super) fn is_worked_on(&self, scar: &Scar) -> bool {
         let is_here = scar.is_in_bone() == self.is_in_bones() || self.plate_of(scar).is_some();
-        is_here && scar.put_in_bone(false).is_clay()
+        is_here && scar.is_shaping()
     }
 
     /// The clay on the skin of this creature at `rest`, wherever the work is.
     pub(super) fn clay_on_skin(&self, rest: &Field) -> Arc<Clay> {
         let aside = self.aside.as_ref().filter(|_| self.is_in_bones());
         let Some(clay) = aside else {
-            return self.clay.clone();
+            return self.clay_on();
         };
         let mut clay = clay.clone();
         if !clay.fits(rest) || !clay.holds(&self.strokes) || !clay.is_creased_like(rest) {
             Arc::make_mut(&mut clay).follow(rest, &self.strokes);
         }
-        clay
+        self.worn_on_skin(&clay)
     }
 }
 

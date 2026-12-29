@@ -4,9 +4,9 @@ use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use flesh_creature::{Document, MaskLabel};
-use flesh_kernel::{Armature, Pose, Scar};
+use flesh_kernel::{Armature, Move, Pose, Scar};
 
-use super::{Body, Change, Studio, own_points};
+use super::{Body, Change, Studio, own_points, sheets::UNNAMED};
 
 /// A slider of the creature.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,12 +31,15 @@ pub(super) struct Mark {
     changes: usize,
     strokes: usize,
     before: Whole,
+    /// The slider that strokes belong to until then.
+    pub(super) sheet: Arc<str>,
 }
 
 /// All that can change while a slider is made.
 pub(super) struct Whole {
     body: Body,
     pose: Pose,
+    moves: Arc<[Move]>,
     strokes: Vec<Vec<Scar>>,
     masks: Vec<MaskLabel>,
 }
@@ -69,13 +72,6 @@ impl Studio {
     /// Moves one of the creature's sliders, for as long as it is held. Finish with
     /// [`drop_joint`](Self::drop_joint), which makes it one step to undo.
     pub fn set_slider(&mut self, name: &str, value: f32) {
-        let slider = self
-            .sliders()
-            .into_iter()
-            .find(|slider| slider.name == name);
-        if let Some(slider) = slider.filter(|_| !self.is_shaping()) {
-            self.hold_fade(name, slider.range);
-        }
         self.tune_sliders(&[(name.to_owned(), f64::from(value))]);
     }
 
@@ -192,6 +188,7 @@ impl Studio {
             changes: self.changes.len(),
             strokes: self.strokes.len(),
             before: self.whole(),
+            sheet: slider.unwrap_or(UNNAMED).into(),
         };
         let Some(document) = &mut self.document else {
             return false;
@@ -226,6 +223,7 @@ impl Studio {
         let shaped = shaped.map_err(|why| why.to_string())?;
         if let Some(mark) = self.mark.take() {
             let name: Arc<str> = shaped.name.into();
+            self.name_sheet(&name);
             for scar in self.strokes.iter_mut().skip(mark.strokes).flatten() {
                 *scar = scar.on_slider(Some(name.clone()));
             }
@@ -275,6 +273,7 @@ impl Studio {
         Whole {
             body: self.body(),
             pose: self.pose.clone(),
+            moves: self.moves.clone(),
             strokes: self.strokes.clone(),
             masks: self.masks.labels.clone(),
         }
@@ -284,6 +283,7 @@ impl Studio {
         let old = self.whole();
         self.set_body(to.body);
         self.pose = to.pose;
+        self.moves = to.moves;
         self.strokes = to.strokes;
         self.swap_labels(to.masks);
         old
