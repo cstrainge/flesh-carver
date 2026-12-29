@@ -599,6 +599,20 @@ fn link(desk: &Desk<'_>) -> Vec<Press> {
     buttons
 }
 
+/// The same for limbs that are selected together.
+fn link_group(desk: &Desk<'_>) -> Option<Setting> {
+    let count = desk.can_link;
+    let more = "Sculpt one of them and all get it, each at its own size, until you release them.";
+    let link = Press::new(
+        format!("Link these {count}"),
+        more,
+        Action::Link { all: false },
+    );
+    let presses = (count > 1).then_some(link).into_iter().chain(release(desk));
+    let presses: Vec<_> = presses.collect();
+    (!presses.is_empty()).then_some(Setting::Buttons(presses))
+}
+
 fn release(desk: &Desk<'_>) -> Option<Press> {
     let more = "Each limb keeps what was sculpted on it, and is on its own from now on.";
     (desk.linked > 0).then(|| {
@@ -982,6 +996,7 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                     "{count} parts. Drag one and they all go. Delete takes them out."
                 )));
             }
+            list.extend(link_group(desk));
             if desk.is_group_locked.is_some() {
                 list.push(Setting::Own(Own::GroupLock));
             }
