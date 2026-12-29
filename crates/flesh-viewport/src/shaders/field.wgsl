@@ -1982,6 +1982,7 @@ const TILE_WORDS = 18u;
 // The same as in hide.rs in the kernel.
 const HIDE_REACH = 1.6;
 const HIDE_END = 1.3;
+const HIDE_THINNEST = 0.2;
 const HIDE_SIDE = 1023.0;
 
 struct Worn {
@@ -2096,7 +2097,8 @@ fn hide_at(p: vec3f) -> Worn {
     let clean = smoothstep(0.0, gap_dirt.x, edge);
     let y = clamp(spot.y, -1.0, 1.0);
     // Sharp on top. It climbs from the far edge and drops off behind its peak.
-    let side = max(1.0 - abs(spot.x), 0.0);
+    let run = unpack4x8snorm(hide_data[best + 17u]);
+    let side = max(1.0 - abs(spot.x) / (1.0 - (1.0 - HIDE_THINNEST) * run.w), 0.0);
     let climb = max(min((1.0 - y) / 1.4, (1.0 + y) / 0.6), 0.0);
     let keel = side * (0.35 + 0.65 * side) * climb;
     let last = hide_data[best + 15u];
@@ -2110,7 +2112,6 @@ fn hide_at(p: vec3f) -> Worn {
         - ridge_lean.y * 0.45 * (1.0 + y) - 0.3 * rough * pits;
     let shade = unpack4x8unorm(last).rgb;
     let mark = unpack4x8unorm(hide_data[best + 16u]);
-    let run = unpack4x8snorm(hide_data[best + 17u]);
     let long = hide_number(best + 7u) / hide_number(best + 3u);
     let index = (best - hide_data[3]) / TILE_WORDS;
     let paint = mix(shade * shade, mark.rgb * mark.rgb, spotted(mark.a, run, long, spot, index));
@@ -2323,8 +2324,9 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
     }
     if sizes.hide != 0u {
         let high = hide_number(8u);
-        // Further out it does not matter which piece is near.
-        if layers.skin > 2.0 * high {
+        // Further out it does not matter which piece is near. All points that a normal is
+        // measured from have to be on the same side of that, or it comes out bent.
+        if layers.skin > 2.0 * high && clay_step <= 0.0 {
             horizon_from_here = min(horizon_from_here, (layers.skin - high) / layers.slope);
             layers.skin -= high;
         } else {

@@ -62,7 +62,10 @@ fn tile_words(tile: &Tile) -> [u32; TILE] {
         half(look.gap, look.dirt),
         small(look.color) | rough << 24,
         small(look.mark) | ((255.0 * look.marked).round() as u32) << 24,
-        signed(look.run[0]) | signed(look.run[1]) << 8 | signed(look.speckle) << 16,
+        signed(look.run[0])
+            | signed(look.run[1]) << 8
+            | signed(look.speckle) << 16
+            | signed(look.keel) << 24,
     ]
 }
 

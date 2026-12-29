@@ -522,3 +522,74 @@ fn ridges_are_sharp_and_no_steeper_than_rays_can_take() {
     let most = body.hide().unwrap().slope();
     assert!(steep < most + 0.1, "{steep} is steeper than {most}");
 }
+
+#[test]
+fn small_pieces_grow_where_a_pose_opens_the_skin() {
+    let (armature, knee) = beast();
+    let rest = armature.compile().unwrap();
+    let pelt = Pelt::lay(&rest, &[hide(0.02)]).unwrap();
+    let uncovered = |pose: &Pose| {
+        let bare = armature.compile_posed(pose).unwrap();
+        let mut dressed = bare.clone();
+        dressed.set_hide(Some(&pelt));
+        let tiles = dressed.hide().unwrap().tiles().to_vec();
+        let points = skin(&bare);
+        let is_bald = |p: &&Vec3| tiles.iter().all(|tile| tile.reaches(**p) > 1.6);
+        (
+            points.iter().filter(is_bald).count() as f32 / points.len() as f32,
+            tiles.len(),
+        )
+    };
+    let (_, still) = uncovered(&Pose::default());
+    assert!(still <= pelt.count(), "{still} pieces on a body that rests");
+    let mut wide = Pose::default();
+    wide.bend(knee, Quat::from_rotation_z(1.2));
+    let (bald, _) = uncovered(&wide);
+    assert!(bald < 0.02, "{bald} of the skin is bald");
+}
+
+#[test]
+fn lined_up_rows_have_the_same_number_of_pieces() {
+    let mut armature = Armature::new("body.0", joint(0.0, 0.5, -0.4, 0.1));
+    let end = joint(0.0, 0.5, 0.4, 0.16);
+    armature.grow(Armature::ROOT, "body.1", end, Bone::default());
+    let rest = armature.compile().unwrap();
+    // How far the middles on top are from the straight lines that run along it.
+    let spread = |rails: f32| {
+        let mut lined = hide(0.05);
+        for grain in &mut lined.zones {
+            (grain.rails, grain.uneven, grain.stagger) = (rails, 0.0, 0.0);
+        }
+        let mut body = rest.clone();
+        body.set_hide(Some(&Pelt::lay(&rest, &[lined]).unwrap()));
+        let tiles = body.hide().unwrap().tiles();
+        let turn = |at: Vec3| at.x.atan2(at.y - 0.5);
+        let middle = tiles
+            .iter()
+            .filter(|tile| turn(tile.at).abs() < 0.6 && tile.at.z.abs() < 0.3);
+        let turns: Vec<f32> = middle.map(|tile| turn(tile.at)).collect();
+        assert!(turns.len() > 10, "{} pieces", turns.len());
+        let away = turns.iter().map(|a| {
+            let near = turns.iter().filter(|b| (*a - **b).abs() < 0.05).count();
+            1.0 / near as f32
+        });
+        away.sum::<f32>()
+    };
+    let [free, lined] = [0.0, 1.0].map(spread);
+    assert!(lined < free, "{lined} lines instead of {free}");
+}
+
+#[test]
+fn a_thin_ridge_leaves_the_sides_of_a_piece_flat() {
+    let height = |keel: f32, x: f32| {
+        let mut keeled = hide(0.05);
+        for grain in &mut keeled.zones {
+            (grain.relief, grain.ridge, grain.keel, grain.dome) = (0.05, 4.0, keel, 0.0);
+            (grain.uneven, grain.lean, grain.rough) = (0.0, 0.0, 0.0);
+        }
+        let (body, _) = dressed_limb(keeled, 0.1);
+        body.hide().unwrap().tiles()[0].look.height([x, -0.4], 1.0)
+    };
+    assert!(height(0.8, 0.0) > 1.5 * height(0.8, 0.5));
+    assert!(height(0.8, 0.5) / height(0.8, 0.0) < height(0.0, 0.5) / height(0.0, 0.0));
+}

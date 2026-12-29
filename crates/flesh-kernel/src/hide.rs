@@ -7,7 +7,7 @@
 //! out where skin stretches and crowd where it is squeezed.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     f32::consts::TAU,
     sync::{
         Arc,
@@ -15,7 +15,7 @@ use std::{
     },
 };
 
-use glam::{Quat, Vec2, Vec3};
+use glam::{IVec3, Quat, Vec2, Vec3};
 
 use crate::{Anchor, Field, Mask, Part, TaperedCapsule, field::descend, scar::bind};
 
@@ -66,6 +66,9 @@ pub struct Grain {
     pub uneven: f32,
     /// How far each row is shifted against the one before. 0.5 is like bricks.
     pub stagger: f32,
+    /// From 0.5 on, each row has as many as the next, so that they line up along the limb
+    /// and get narrower where it does.
+    pub rails: f32,
     /// How broad the groove between them is, from 0 to 1.
     pub gap: f32,
     /// How high they stand, relative to their size.
@@ -76,6 +79,8 @@ pub struct Grain {
     pub dome: f32,
     /// How high a ridge along the middle is.
     pub ridge: f32,
+    /// How narrow that is: as wide as the piece at 0, and a thin crest at 1.
+    pub keel: f32,
     /// How much the far edge is raised, so that each seems to lie over the next.
     pub lean: f32,
     pub color: Vec3,
@@ -99,11 +104,13 @@ impl Default for Grain {
             square: 0.3,
             uneven: 0.3,
             stagger: 0.5,
+            rails: 0.0,
             gap: 0.35,
             relief: 0.12,
             rough: 0.3,
             dome: 0.6,
             ridge: 0.0,
+            keel: 0.0,
             lean: 0.0,
             color: Vec3::new(0.14, 0.12, 0.065),
             mark: Vec3::new(0.02, 0.018, 0.013),
@@ -161,11 +168,13 @@ impl Hide {
                 grain.square,
                 grain.uneven,
                 grain.stagger,
+                grain.rails,
                 grain.gap,
                 grain.relief,
                 grain.rough,
                 grain.dome,
                 grain.ridge,
+                grain.keel,
                 grain.lean,
                 grain.marks,
                 grain.speckle,
@@ -217,6 +226,7 @@ impl Hide {
             rough: mix(own.rough, next.rough),
             dome: mix(own.dome, next.dome),
             ridge: mix(own.ridge, next.ridge),
+            keel: mix(own.keel, next.keel),
             lean: mix(own.lean, next.lean),
             color: own.color.lerp(next.color, share),
             mark: own.mark.lerp(next.mark, share),
@@ -277,6 +287,27 @@ const TIPPED: f32 = -0.3;
 
 /// How much longer or wider a piece can get when the skin under it stretches.
 const MOST_GROWN: f32 = 3.0;
+/// The same where small ones fill what is left.
+const STRETCHED: f32 = 1.2;
+
+/// How large the small pieces are that fill skin which came out bare in a pose, next to those
+/// around it, and how high.
+const MENDING: [f32; 2] = [0.62, 0.5];
+/// How many rounds of them there are at most, each around the ones before, and how many ways
+/// each looks for bare skin.
+const ROUNDS: usize = 8;
+const WAYS: usize = 8;
+/// How often their colors are evened out with those around them.
+const EVENED: usize = 16;
+/// How many there are at most.
+const MOST_MENDED: usize = 6000;
+/// How far from another piece, in halves of its size, skin counts as bare.
+const BARE: f32 = 1.12;
+/// How far a new piece keeps its middle from the edge of the others, in halves of its size.
+const ROOM: f32 = 0.45;
+
+/// How wide the ridge of a piece is at least, relative to the piece.
+const THINNEST: f32 = 0.2;
 
 /// One piece on the resting skin.
 #[derive(Clone, Debug)]
@@ -294,6 +325,8 @@ struct Piece {
     sunk: f32,
     /// Whether it only keeps its place free, so that bare skin shows there.
     is_missing: bool,
+    /// Others around it are missing on purpose, and nothing grows in their place.
+    is_sparse: bool,
     /// Which of the painted hides it is from, counted from 1. 0 for those worn everywhere.
     coat: u32,
 }
@@ -329,6 +362,7 @@ pub struct Look {
     pub square: f32,
     pub dome: f32,
     pub ridge: f32,
+    pub keel: f32,
     pub lean: f32,
     pub gap: f32,
     pub dirt: f32,
@@ -352,13 +386,18 @@ impl Look {
         let rise = ease(edge / self.gap);
         let away = (x * x + y * y).min(1.0);
         // Sharp on top. It climbs from the far edge and drops off behind its peak.
-        let side = (1.0 - x.abs()).max(0.0);
+        let side = (1.0 - x.abs() / self.crest()).max(0.0);
         let climb = ((1.0 - y) / 1.4).min((1.0 + y) / 0.6).max(0.0);
         let keel = side * (0.35 + 0.65 * side) * climb;
         let top = 1.0 - 0.6 * self.dome * away + self.ridge * keel
             - self.lean * 0.45 * (1.0 + y.clamp(-1.0, 1.0))
             - 0.3 * self.rough * self.pits([x, y]);
         self.high * rise * top.max(0.05)
+    }
+
+    /// How wide the ridge is, relative to the piece.
+    fn crest(&self) -> f32 {
+        1.0 - (1.0 - THINNEST) * self.keel
     }
 
     /// How deep the cracks and pits in it are at a place, from 0 to 1.
@@ -609,8 +648,14 @@ impl Ring {
     }
 
     /// Splits a stretch into pieces about this wide: how many there are, how wide they
-    /// really are, and where the middle of each is.
-    fn split(&self, [from, to]: [usize; 2], size: f32, shift: f32) -> (f32, Vec<Vec3>) {
+    /// really are, and where the middle of each is. `count` is how many there have to be.
+    fn split(
+        &self,
+        [from, to]: [usize; 2],
+        size: f32,
+        shift: f32,
+        count: Option<f32>,
+    ) -> (f32, Vec<Vec3>) {
         let point = |k: usize| self.points[k % SPOKES];
         let mut far = vec![0.0];
         for k in from..to {
@@ -618,7 +663,7 @@ impl Ring {
         }
         let whole = far[far.len() - 1];
         let is_round = to - from == SPOKES;
-        let count = (whole / size).round().max(1.0);
+        let count = count.unwrap_or_else(|| (whole / size).round().max(1.0));
         let width = whole / count;
         let shift = if is_round { shift } else { 0.0 };
         // Shifted rows end in halves, so they get one more.
@@ -1072,7 +1117,7 @@ impl Pelt {
             };
             Some((tile, lost))
         });
-        let pieces = spaced(self.without_strays(pieces));
+        let pieces = spaced(&self.pieces, self.without_strays(pieces));
         let spares = self.pieces.iter().zip(&pieces);
         let spares = spares.filter(|(piece, _)| piece.is_spare);
         let spares: Vec<Tile> = spares.filter_map(|(_, tile)| *tile).collect();
@@ -1096,10 +1141,17 @@ impl Pelt {
             // Where spare ones came out, those fill it.
             let around = MOST_GROWN * tile.look.half[0].max(tile.look.half[1]);
             let is_filled = |spare: &Tile| spare.at.distance_squared(tile.at) < around * around;
-            let most = match spares.iter().any(is_filled) {
-                true => FILLED,
-                false => MOST_GROWN,
+            let near_spares = spares.iter().any(is_filled);
+            let most = match (near_spares, self.skin) {
+                (true, _) => FILLED,
+                (false, Some(_)) => STRETCHED,
+                (false, None) => MOST_GROWN,
             };
+            // Where that is not enough, small ones grow out from here.
+            let own = &self.pieces[*i];
+            let is_whole = own.coat == 0 && self.skin.is_some() && !own.is_sparse;
+            let is_torn = grow.iter().any(|by| by.is_finite() && *by > most);
+            let is_torn = is_whole && (is_torn || near_spares);
             let grow = grow.map(|by| match by.is_finite() {
                 true => by.clamp(1.0, most) - 1.0,
                 false => 0.0,
@@ -1112,9 +1164,18 @@ impl Pelt {
                 wide * (1.0 + 0.5 * (grow[0] + grow[1])),
                 long * (1.0 + 0.5 * (grow[2] + grow[3])),
             ];
-            Some(tile)
+            Some((tile, is_torn))
         });
-        PosedPelt::new(grown.into_iter().flatten().collect(), self.skin)
+        let mut torn = Vec::new();
+        let mut tiles = Vec::with_capacity(grown.len());
+        for (tile, is_torn) in grown.into_iter().flatten() {
+            if is_torn {
+                torn.push(tiles.len());
+            }
+            tiles.push(tile);
+        }
+        mend(whole, open, &mut tiles, torn);
+        PosedPelt::new(tiles, self.skin)
     }
 }
 
@@ -1218,7 +1279,7 @@ fn spares<'a>(
 
 /// Leaves out what ends up on top of others, such as where a joint folds or where skin comes
 /// out of a crease. What had to go furthest to get to the skin, the second number, goes first.
-fn spaced(pieces: Vec<Option<(Tile, f32)>>) -> Vec<Option<Tile>> {
+fn spaced(own: &[Piece], pieces: Vec<Option<(Tile, f32)>>) -> Vec<Option<Tile>> {
     let mut order: Vec<usize> = (0..pieces.len()).collect();
     let lost = |i: usize| pieces[i].map_or(f32::INFINITY, |(_, lost)| lost);
     order.sort_by(|a, b| lost(*a).total_cmp(&lost(*b)).then(a.cmp(b)));
@@ -1232,7 +1293,7 @@ fn spaced(pieces: Vec<Option<(Tile, f32)>>) -> Vec<Option<Tile>> {
         let Some((tile, _)) = pieces[i] else {
             continue;
         };
-        let around = SPACED * tile.look.half[0].max(tile.look.half[1]);
+        let around = BARE * tile.look.half[0].max(tile.look.half[1]);
         let [from, to] =
             [tile.at - around, tile.at + around].map(|p| (p / cell).floor().as_ivec3());
         let keys = (from.x..=to.x).flat_map(|x| {
@@ -1240,9 +1301,17 @@ fn spaced(pieces: Vec<Option<(Tile, f32)>>) -> Vec<Option<Tile>> {
         });
         let is_on = |a: &Tile, b: &Tile| a.out.dot(b.out) > 0.0 && a.reaches(b.at) < SPACED;
         let mut near = keys.clone().filter_map(|key| cells.get(&key)).flatten();
+        // Spare ones only go where the skin is bare, and not on a seam. In a painted patch
+        // the seams would show the skin.
+        let is_filler = lost(i) >= SPARE && own[i].coat == 0;
+        let is_covered = |other: &Tile| {
+            is_filler && other.out.dot(tile.out) > 0.0 && other.reaches(tile.at) < BARE
+        };
         if near.any(|j| {
             let other: &Option<Tile> = &kept[*j as usize];
-            other.is_some_and(|other| is_on(&other, &tile) || is_on(&tile, &other))
+            other.is_some_and(|other| {
+                is_on(&other, &tile) || is_on(&tile, &other) || is_covered(&other)
+            })
         }) {
             continue;
         }
@@ -1252,6 +1321,185 @@ fn spaced(pieces: Vec<Option<(Tile, f32)>>) -> Vec<Option<Tile>> {
         }
     }
     kept
+}
+
+/// Grows small pieces over skin that came out bare in a pose, from the edge of what is
+/// around it inward. `torn` are the pieces at such an edge.
+fn mend(whole: &Field, open: &Field, tiles: &mut Vec<Tile>, mut torn: Vec<usize>) {
+    if torn.is_empty() {
+        return;
+    }
+    let size = |tile: &Tile| tile.look.half[0].max(tile.look.half[1]);
+    let largest = tiles.iter().map(size).fold(1e-4, f32::max);
+    let mut sizes: Vec<f32> = torn.iter().map(|i| size(&tiles[*i])).collect();
+    sizes.sort_by(f32::total_cmp);
+    let cell = 2.0 * sizes[sizes.len() / 2];
+    let key = |p: Vec3| (p / cell).floor().as_ivec3();
+    let mut cells: HashMap<IVec3, Vec<u32>> = HashMap::new();
+    let add = |cells: &mut HashMap<IVec3, Vec<u32>>, i: usize, tile: &Tile| {
+        let around = tile.look.half[0].hypot(tile.look.half[1]) + ROOM * 0.5 * cell;
+        let [from, to] = [tile.at - around, tile.at + around].map(key);
+        for x in from.x..=to.x {
+            for y in from.y..=to.y {
+                for z in from.z..=to.z {
+                    let list = cells.entry(IVec3::new(x, y, z)).or_default();
+                    list.push(i as u32);
+                }
+            }
+        }
+    };
+    // Only what is close to a tear matters.
+    let mut near_torn: HashSet<IVec3> = HashSet::new();
+    let block = 4.0 * largest;
+    for i in &torn {
+        let at = (tiles[*i].at / block).floor().as_ivec3();
+        for k in 0..27 {
+            near_torn.insert(at + IVec3::new(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1));
+        }
+    }
+    for (i, tile) in tiles.iter().enumerate() {
+        if near_torn.contains(&(tile.at / block).floor().as_ivec3()) {
+            add(&mut cells, i, tile);
+        }
+    }
+    // Whether a piece this large has room here.
+    let is_bare =
+        |cells: &HashMap<IVec3, Vec<u32>>, tiles: &[Tile], p: Vec3, out: Vec3, half: f32| {
+            let mut here = cells.get(&key(p)).into_iter().flatten();
+            here.all(|i| {
+                let tile = &tiles[*i as usize];
+                let room = ROOM * half / tile.look.half[0].min(tile.look.half[1]);
+                tile.out.dot(out) < 0.0 || tile.reaches(p) > 1.0 + room
+            })
+        };
+    let first = tiles.len();
+    let own: HashMap<usize, f32> = torn
+        .iter()
+        .map(|i| (*i, tiles[*i].look.half[0].min(tiles[*i].look.half[1])))
+        .collect();
+    for round in 0..ROUNDS {
+        let found = spread(&torn, |i| {
+            let tile = &tiles[*i];
+            let mut found: Vec<Tile> = Vec::new();
+            let [wide, long] = tile.look.half;
+            // Those that are small already do not get any smaller.
+            let share = if round == 0 { MENDING[0] } else { 1.0 };
+            let half = share * own.get(i).copied().unwrap_or(wide.min(long));
+            for k in 0..WAYS {
+                let seed = [*i as u32, k as u32, round as u32];
+                let turn = (k as f32 + 0.5 * dice(seed, 11)) / WAYS as f32;
+                let (sin, cos) = (TAU * turn).sin_cos();
+                let edge = 1.0 / tile.look.away([cos / wide, sin / long]).max(1e-6);
+                let from = tile.at + (tile.across * cos + tile.along * sin) * (edge + 0.9 * half);
+                if !is_bare(&cells, tiles, from, tile.out, half) {
+                    continue;
+                }
+                let at = descend(from, |p| whole.bare_skin(p));
+                if whole.bare_skin(at).abs() > 5e-4
+                    // Behind the lips.
+                    || open.bare_skin(at) < -2e-3
+                    || whole.is_hard_at(at)
+                {
+                    continue;
+                }
+                let out = body_normal(whole, at);
+                if out.dot(tile.out) < 0.2 {
+                    continue;
+                }
+                let Some(along) = (tile.along - out * tile.along.dot(out)).try_normalize() else {
+                    continue;
+                };
+                let mut look = tile.look;
+                let size = half * (0.85 + 0.3 * dice(seed, 12));
+                look.half = [size, size * (1.0 + 0.3 * dice(seed, 13))];
+                if round == 0 {
+                    look.high *= MENDING[0] * MENDING[1];
+                    look.ridge = 0.0;
+                    look.lean = 0.0;
+                    look.square = look.square.min(4.0 / 15.0);
+                    look.run = [0.0; 2];
+                }
+                let steep = steepness(&look);
+                look.high *= (STEEPEST / steep.max(1e-6)).min(1.0);
+                look.seed = sixteenth(dice(seed, 14));
+                let (mut at, mut out, mut along) = (at, out, along);
+                settle(whole, &mut at, &mut out, &mut along, &look);
+                // Only now is it on top of what was sculpted there.
+                if at.distance(from) > 1.5 * half || !is_bare(&cells, tiles, at, out, half) {
+                    continue;
+                }
+                found.push(Tile {
+                    at,
+                    across: along.cross(out),
+                    along,
+                    out,
+                    look,
+                });
+            }
+            found
+        });
+        torn.clear();
+        for tile in found.into_iter().flatten() {
+            // Another one of this round may have been faster.
+            if tiles.len() - first >= MOST_MENDED
+                || !is_bare(&cells, tiles, tile.at, tile.out, tile.look.half[0])
+            {
+                continue;
+            }
+            torn.push(tiles.len());
+            add(&mut cells, tiles.len(), &tile);
+            tiles.push(tile);
+        }
+        if torn.is_empty() {
+            break;
+        }
+    }
+    blend_in(tiles, first, |tile| {
+        let around = BARE * tile.look.half[0].hypot(tile.look.half[1]);
+        let [from, to] = [tile.at - around, tile.at + around].map(key);
+        let mut near: Vec<u32> = (from.x..=to.x)
+            .flat_map(|x| (from.y..=to.y).map(move |y| (x, y)))
+            .flat_map(|(x, y)| (from.z..=to.z).map(move |z| IVec3::new(x, y, z)))
+            .filter_map(|key| cells.get(&key))
+            .flatten()
+            .copied()
+            .collect();
+        near.sort_unstable();
+        near.dedup();
+        near
+    });
+}
+
+/// Gives the pieces from `first` on colors between those around them, so that a dark one at
+/// the edge does not run through all that grew from it.
+fn blend_in(tiles: &mut [Tile], first: usize, near: impl Fn(&Tile) -> Vec<u32> + Sync) {
+    let new: Vec<usize> = (first..tiles.len()).collect();
+    let beside: Vec<Vec<u32>> = spread(&new, |i| {
+        let tile = &tiles[*i];
+        let size = |tile: &Tile| tile.look.half[0].max(tile.look.half[1]);
+        let mut near = near(tile);
+        near.retain(|j| {
+            let other = &tiles[*j as usize];
+            *j as usize != *i
+                && other.out.dot(tile.out) > 0.0
+                && other.at.distance(tile.at) < 1.3 * (size(tile) + size(other))
+        });
+        near
+    });
+    for _ in 0..EVENED {
+        for (i, beside) in new.iter().zip(&beside) {
+            if beside.is_empty() {
+                continue;
+            }
+            let share = 1.0 / beside.len() as f32;
+            let looks = || beside.iter().map(|j| &tiles[*j as usize].look);
+            let color = looks().map(|look| look.color).sum::<Vec3>() * share;
+            let mark = looks().map(|look| look.mark).sum::<Vec3>() * share;
+            let marked = looks().map(|look| look.marked).sum::<f32>() * share;
+            let look = &mut tiles[*i].look;
+            (look.color, look.mark, look.marked) = (color, mark, marked);
+        }
+    }
 }
 
 /// Brings a piece back to the skin, and up or down with what was sculpted there.
@@ -1423,6 +1671,21 @@ impl<'a> Covering<'a> {
         Some(a?.between(b?, at - i as f32))
     }
 
+    /// How many pieces fit side by side in a zone in most places along the limb. `None` if it
+    /// has none, or more than one stretch in most of them.
+    fn usual_count(&self, zone: usize) -> Option<f32> {
+        let size = self.hide.zones[zone].size;
+        let rings = self.rings.iter().flatten();
+        let counts = rings.filter_map(|ring| match ring.stretches(self.hide, zone)[..] {
+            [stretch] => Some(ring.split(stretch, size, 0.0, None).1.len() as f32),
+            _ => None,
+        });
+        let mut counts: Vec<f32> = counts.collect();
+        counts.sort_by(f32::total_cmp);
+        // Where the limb is thick, they are as wide as they should be.
+        counts.get(counts.len() * 3 / 4).copied()
+    }
+
     /// The pieces in rows across it.
     fn rows(&self) -> Vec<Piece> {
         let mut pieces = Vec::new();
@@ -1433,13 +1696,14 @@ impl<'a> Covering<'a> {
                 continue;
             }
             let stray = 0.76 * grain.uneven;
+            let count = (grain.rails >= 0.5).then(|| self.usual_count(zone));
             for row in 0..(whole / pitch).ceil() as usize {
                 let Some(ring) = self.ring(self.low + (row as f32 + 0.5) * pitch) else {
                     continue;
                 };
                 for stretch in ring.stretches(self.hide, zone) {
                     let shift = if row % 2 == 1 { grain.stagger } else { 0.0 };
-                    let (width, middles) = ring.split(stretch, grain.size, shift);
+                    let (width, middles) = ring.split(stretch, grain.size, shift, count.flatten());
                     let last = middles.len();
                     let is_round = stretch[1] - stretch[0] == SPOKES;
                     for (i, at) in middles.into_iter().enumerate() {
@@ -1498,6 +1762,7 @@ impl<'a> Covering<'a> {
             square: grain.square.min(1.0),
             dome: grain.dome.min(1.0),
             ridge: grain.ridge,
+            keel: (127.0 * grain.keel.min(1.0)).round() / 127.0,
             lean: grain.lean.min(1.0),
             gap: (0.6 * grain.gap).clamp(0.04, 0.6),
             dirt: grain.dirt.min(1.0),
@@ -1521,6 +1786,7 @@ impl<'a> Covering<'a> {
             is_spare: false,
             sunk: 0.0,
             is_missing: dice(seed, 5) < grain.missing,
+            is_sparse: grain.missing > 0.0,
             coat: 0,
         })
     }
@@ -1544,7 +1810,8 @@ fn s_of(chain: &Chain, p: Vec3) -> f32 {
 fn steepness(look: &Look) -> f32 {
     let short = look.half[0].min(look.half[1]);
     // Up the wall, the ridge begins as well. It rises fastest behind its peak.
-    let wall = |half: f32, begins: fn(f32) -> f32| {
+    let crest = look.crest();
+    let wall = |half: f32, begins: &dyn Fn(f32) -> f32| {
         let up = |i: u32| {
             let t = i as f32 / 8.0;
             ease(t) * (1.0 + look.ridge * begins(t * look.gap))
@@ -1552,10 +1819,11 @@ fn steepness(look: &Look) -> f32 {
         let steps = (0..8).map(|i| 8.0 * (up(i + 1) - up(i)));
         steps.fold(0.0, f32::max) / (look.gap * half)
     };
-    let wall = wall(look.half[0], |x| x * (0.35 + 0.65 * x))
-        .max(wall(look.half[1], |y| (y / 0.6).min(1.0)))
+    let side = |x: f32| (1.0 - (1.0 - x) / crest).max(0.0);
+    let wall = wall(look.half[0], &|x| side(x) * (0.35 + 0.65 * side(x)))
+        .max(wall(look.half[1], &|y| (y / 0.6).min(1.0)))
         .max(1.5 / (look.gap * short));
-    let ridge = Vec2::new(1.65 / look.half[0], 1.67 / look.half[1]).length();
+    let ridge = Vec2::new(1.65 / (crest * look.half[0]), 1.67 / look.half[1]).length();
     let rough = 1.6 * look.rough / short;
     look.high * wall.max(look.ridge * ridge + rough)
 }
@@ -1646,7 +1914,8 @@ impl Tile {
         ]
     }
 
-    fn reaches(&self, p: Vec3) -> f32 {
+    /// How far out on it a place is, from 0 in the middle to 1 at its edge.
+    pub fn reaches(&self, p: Vec3) -> f32 {
         self.away(self.inside(p))
     }
 

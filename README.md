@@ -210,7 +210,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
   a limb first to dress only that one. The back, the sides and the belly can each look
   different, and the dials take it from fish scales to armor or tree bark. Spots and their
-  colors come with it, and *Speckle* breaks them up into fine specks. Pick *Where I paint*
+  colors come with it, and *Speckle* breaks them up into fine specks. For armor,
+  *Line up* puts the ridges of all rows in line and *Thin ridge* makes them narrow. Pick *Where I paint*
   to brush it on in patches: scales get smaller, flatter and rarer toward the edge of a
   patch until only skin is left. `Alt` takes them off again. *Missing* leaves single ones
   out anywhere.

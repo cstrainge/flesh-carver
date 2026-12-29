@@ -591,6 +591,7 @@ fn dressed(rest: &Field, field: &Field) -> Field {
     let grain = |size: f32| Grain {
         size,
         ridge: 1.0,
+        keel: 0.6,
         lean: 0.4,
         rough: 0.8,
         marks: 0.6,
