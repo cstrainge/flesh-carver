@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use glam::Vec3;
 
-use crate::{Brush, Clay, Coat, Field, PosedPlate, Scar};
+use crate::{Brush, Clay, Coat, Field, Gash, PosedPlate, Scar};
 
 /// What the creature looks like where a mask is painted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -445,6 +445,8 @@ pub struct Cuts {
     gate: Mask,
     /// All other sculpting, on the skin and on plates that have cuts.
     whole: Mask,
+    /// How much of each of [`Gash::ALL`] there is.
+    gash: [Option<Mask>; 3],
     rest: Field,
 }
 
@@ -473,6 +475,32 @@ impl Cuts {
         if gates.is_empty() {
             return None;
         }
+        let gash = Gash::ALL.map(|(_, field)| {
+            let much = |scar: &Scar| 0.01 * f32::from(*field(&mut scar.gash()));
+            let cuts = strokes.iter().flatten().filter(|scar| scar.cuts());
+            if !cuts.clone().any(|scar| much(scar) > 0.0) {
+                return None;
+            }
+            // A later cut looks like itself, so what was there goes first.
+            let mut set = Vec::new();
+            for stroke in strokes {
+                let again = |strength: &dyn Fn(&Scar) -> f32| -> Vec<Scar> {
+                    let paints = stroke.iter().filter_map(|scar| {
+                        let strength = strength(scar);
+                        let paint = gate(scar).filter(|_| strength != 0.0)?;
+                        // The rim is at the edge of the brush, and that is where it shows most.
+                        let paint = paint.with_width(1.7 * paint.width());
+                        Some(paint.with_brush(Brush::Paint, strength))
+                    });
+                    paints.collect()
+                };
+                set.extend([again(&|_| -1.0), again(&much)]);
+            }
+            set.retain(|stroke| !stroke.is_empty());
+            let mut mask = Mask::new(name.clone(), rest);
+            mask.follow(rest, &set);
+            Some(mask)
+        });
         let mut gate = Mask::new(name.clone(), rest);
         gate.follow(rest, &gates);
         let others = keep(&whole);
@@ -493,6 +521,7 @@ impl Cuts {
         Some(Self {
             gate,
             whole,
+            gash,
             rest: rest.clone(),
         })
     }
@@ -502,6 +531,10 @@ impl Cuts {
         let plates = field.plates().iter();
         PosedCuts {
             gate: self.gate.on(field),
+            gash: self
+                .gash
+                .each_ref()
+                .map(|mask| mask.as_ref().map(|mask| mask.on(field))),
             skin: Coat::new(self.whole.skin.clone(), field),
             plates: plates
                 .map(|plate| self.whole.clay(Some(&plate.name)))
@@ -515,12 +548,20 @@ impl Cuts {
 #[derive(Clone, Debug)]
 pub struct PosedCuts<'a> {
     gate: PosedMask<'a>,
+    gash: [Option<PosedMask<'a>>; 3],
     skin: Coat,
     plates: Vec<Option<&'a Arc<Clay>>>,
     rest: &'a Field,
 }
 
 impl PosedCuts<'_> {
+    /// How much of each of [`Gash::ALL`] the cuts at a point have, from 0 to 1. It fades out
+    /// around them.
+    pub fn gash(&self, p: Vec3, plate: Option<usize>) -> [f32; 3] {
+        let masks = self.gash.each_ref();
+        masks.map(|mask| mask.as_ref().map_or(0.0, |mask| mask.at(p, plate)))
+    }
+
     /// How far below the surface that was there before the cuts a point is, on the plate of this
     /// number or on the skin. It is 0 where nothing was cut, however deep other brushes went.
     pub fn depth(&self, p: Vec3, plate: Option<usize>) -> f32 {

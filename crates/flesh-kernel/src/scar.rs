@@ -45,6 +45,31 @@ pub struct Scar {
     tapers: bool,
     /// Whether it opens the skin, so that what is inside shows. See [`Cuts`](crate::Cuts).
     cuts: bool,
+    gash: Gash,
+}
+
+/// What the brush makes of a [cut](Scar::cuts), whatever it goes through. Each is from 0 to 100.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct Gash {
+    /// From sliced to torn.
+    pub ragged: u8,
+    /// From how it is anyway to dripping.
+    pub wet: u8,
+    /// From not at all to charred.
+    pub burnt: u8,
+}
+
+/// One of the numbers in [`Gash`], and its word in the creature's file.
+pub type GashNumber = (&'static str, fn(&mut Gash) -> &mut u8);
+
+impl Gash {
+    pub const ALL: [GashNumber; 3] = [
+        ("ragged", |gash| &mut gash.ragged),
+        ("wet", |gash| &mut gash.wet),
+        ("burnt", |gash| &mut gash.burnt),
+    ];
 }
 
 /// One bone's say in where a point goes.
@@ -241,6 +266,19 @@ impl Scar {
         self.cuts
     }
 
+    /// The same stroke with cuts like that.
+    pub fn with_gash(&self, gash: Gash) -> Self {
+        Self {
+            gash,
+            ..self.clone()
+        }
+    }
+
+    /// What its cuts look like, if it [cuts](Self::cuts).
+    pub fn gash(&self) -> Gash {
+        self.gash
+    }
+
     /// How wide the brush is where a pen presses this hard.
     pub fn width_for(&self, press: f32) -> f32 {
         // Something always stays, or a line would have holes.
@@ -310,6 +348,7 @@ impl Scar {
             presses,
             tapers: self.tapers,
             cuts: self.cuts,
+            gash: self.gash,
         }
     }
 
@@ -362,6 +401,7 @@ impl Scar {
             presses: Vec::new(),
             tapers: false,
             cuts: false,
+            gash: Gash::default(),
         }
     }
 

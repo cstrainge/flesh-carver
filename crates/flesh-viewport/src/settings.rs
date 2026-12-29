@@ -5,7 +5,7 @@
 //! there is.
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Finish, Floor, Places, Pupil, Spread, Within};
+use flesh_kernel::{Brush, Finish, Floor, Gash, Places, Pupil, Spread, Within};
 
 use crate::{
     Brushes, Deed, Dial, Feature, HairWay, HideLook, HideZone, MaskBrush, MuscleKind, Pull, Stop,
@@ -756,6 +756,16 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             } else {
                 "Only Clay, Inflate, Crease and their opposites cut."
             }));
+            for (label, more, field) in GASH {
+                let mut gash = brushes.gash;
+                let value = f32::from(*field(&mut gash)) / 100.0;
+                let slide = Slide::new(label, value, [0.0, 1.0], move |v| {
+                    let mut brushes = brushes;
+                    *field(&mut brushes.gash) = (100.0 * v).round() as u8;
+                    Action::Sculpt(brushes)
+                });
+                list.push(Setting::Slide(slide.more(more)));
+            }
         }
     }
     let size = Slide::new("Size", brushes.width(), Brushes::WIDTHS, move |width| {
@@ -1059,18 +1069,30 @@ fn materials() -> [Material; 8] {
         patchy: 35,
         ..nowhere
     };
-    let moss = Places {
-        folds: 70,
-        seams: 90,
-        top: 50,
-        patchy: 45,
-        ..nowhere
+    let moss = Finish {
+        spread: Spread {
+            contrast: 75,
+            blotches: 25,
+            ..Spread::default()
+        },
+        ..look(
+            [0x3d, 0x4a, 0x1c],
+            [5, 0, 0],
+            Places {
+                folds: 80,
+                seams: 90,
+                top: 45,
+                patchy: 50,
+                ..nowhere
+            },
+        )
     };
     let scuffs = Finish {
-        wears: 60,
+        wears: 35,
         spread: Spread {
-            contrast: 65,
-            blotches: 30,
+            size: 20,
+            contrast: 40,
+            blotches: 10,
             ..Spread::default()
         },
         ..look(
@@ -1078,7 +1100,7 @@ fn materials() -> [Material; 8] {
             [40, 0, 0],
             Places {
                 edges: 100,
-                patchy: 30,
+                patchy: 50,
                 ..nowhere
             },
         )
@@ -1114,11 +1136,7 @@ fn materials() -> [Material; 8] {
             "Worn gold on every edge",
             look([0xd4, 0xa0, 0x4a], [75, 0, 100], gilt),
         ),
-        (
-            "Moss",
-            "Green, in seams and folds and on top",
-            look([0x3d, 0x4a, 0x1c], [5, 0, 0], moss),
-        ),
+        ("Moss", "Green, in seams and folds and on top", moss),
         (
             "Scuffed",
             "Edges worn off, down to the layers inside",
@@ -1152,6 +1170,18 @@ const PLACES: [Place; 8] = [
     }),
     ("Patchy", "Breaks all of that up into blotches", |to| {
         &mut to.patchy
+    }),
+];
+
+/// What the brush makes of a cut.
+type Cutting = (&'static str, &'static str, fn(&mut Gash) -> &mut u8);
+const GASH: [Cutting; 3] = [
+    ("Ragged", "Sliced clean, or torn to shreds", |to| {
+        &mut to.ragged
+    }),
+    ("Wet", "How much it glistens", |to| &mut to.wet),
+    ("Burnt", "Charred, most of all around the rim", |to| {
+        &mut to.burnt
     }),
 ];
 

@@ -58,7 +58,9 @@
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
 //!   the name keeps it out of exports. After that can come `hidden`, which leaves its look
 //!   out, `locked`, and `strength` with how much of its look shows. `inside` and a thickness
-//!   make it a layer inside the creature, or `bones` or `muscles` for one that is where those are, which shows where a stroke with `cuts` at the end of
+//!   make it a layer inside the creature, or `bones` or `muscles` for one that is where those
+//!   are, which shows where a stroke with `cuts` (and `ragged`, `wet` or `burnt`, each with how
+//!   much, for what the cut looks like) at the end of
 //!   its line went that deep. The look of a later mask
 //!   lies on top of those of earlier ones. `look #955F57 0.64 0` at the end is what the creature
 //!   looks like there: a color, how much it shines from 0 to 1, and how much is left of the
@@ -89,8 +91,8 @@
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
 use flesh_kernel::{
-    Anchor, Armature, Brush, Coords, Finish, Floor, Move, Places, Quat, Scar, Spread, Stance, Vec2,
-    Vec3, Within,
+    Anchor, Armature, Brush, Coords, Finish, Floor, Gash, Move, Places, Quat, Scar, Spread, Stance,
+    Vec2, Vec3, Within,
 };
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
@@ -747,6 +749,12 @@ fn stroke_text(stroke: &[Scar]) -> String {
         }
         if scar.cuts() {
             let _ = write!(text, " {CUTS}");
+            for (word, field) in Gash::ALL {
+                let much = *field(&mut scar.gash());
+                if much > 0 {
+                    let _ = write!(text, " {word} {}", f32::from(much) / 100.0);
+                }
+            }
         }
         if let (0, Some(slider)) = (i, scar.slider()) {
             let _ = write!(text, " {ON_SLIDER} {slider}");
@@ -1104,6 +1112,18 @@ impl Written {
     }
 }
 
+/// Reads what a cut looks like.
+fn read_gash(text: &str) -> Option<Gash> {
+    let mut gash = Gash::default();
+    let mut words = text.split_whitespace();
+    while let Some(word) = words.next() {
+        let much = read_number(words.next()?).filter(|much| (0.0..=1.0).contains(much))?;
+        let (_, field) = Gash::ALL.iter().find(|(name, _)| *name == word)?;
+        *field(&mut gash) = (100.0 * much).round() as u8;
+    }
+    Some(gash)
+}
+
 /// Reads anything but a point.
 fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>>) -> Option<()> {
     // A mask or a limb can have that name too.
@@ -1120,6 +1140,14 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             return None;
         };
         *scar = scar.on_slider(Some(slider.into()));
+        return Some(());
+    }
+    let can_cut = is_stroke || first == "lift";
+    if let Some((line, gash)) = line.rsplit_once(&format!(" {CUTS} ")).filter(|_| can_cut) {
+        let gash = read_gash(gash)?;
+        read_line(&format!("{line} {CUTS}"), contents, strokes)?;
+        let (scar, _) = last_of(strokes)?;
+        *scar = scar.with_gash(gash);
         return Some(());
     }
     for word in [CUTS, TAPERS] {
