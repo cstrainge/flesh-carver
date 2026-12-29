@@ -192,6 +192,7 @@ pub fn start_in(
         show_bones,
         lit_bone: None,
         limb_follows: true,
+        has_pen: false,
         touched: None,
         modifiers: Modifiers::default(),
         cursor: Point::default(),
@@ -487,6 +488,7 @@ pub struct App {
     /// The ends of the bone under the pointer.
     lit_bone: Option<[Vec3; 2]>,
     limb_follows: bool,
+    has_pen: bool,
     /// The joint that was taken hold of last, by name.
     touched: Option<String>,
     modifiers: Modifiers,
@@ -1345,6 +1347,7 @@ impl App {
                 && selected.is_some_and(|handle| self.studio.can_cleave(handle)),
             pulls_row: self.studio.pulls_row(),
             limb_follows: self.limb_follows,
+            has_pen: self.has_pen,
             brush: self.studio.brush(),
             pieces: match self.tool {
                 Tool::Fan => self.studio.piece_names().map(str::to_owned).collect(),
@@ -1780,6 +1783,11 @@ impl App {
                 self.tuning = Some(Tuning::Joint);
             }
             Action::LimbFollows(follows) => self.limb_follows = follows,
+            Action::Taper(tapers) => {
+                let mut brushes = self.studio.brushes();
+                brushes.tapers = tapers;
+                self.studio.set_brushes(brushes);
+            }
             Action::Brush(width) => self.studio.set_brush(width),
             Action::Sculpt(brushes) if self.studio.has_stroke() => {
                 let (brush, width) = (brushes.picked, brushes.width());
@@ -5325,6 +5333,10 @@ impl App {
         if pen != self.pen {
             self.hear(|| Step::Pen(pen));
         }
+        if !self.has_pen && pen.is_some_and(|pen| pen.pressure.is_some()) {
+            self.has_pen = true;
+            self.redraw();
+        }
         self.pen = pen;
     }
 
@@ -6103,6 +6115,37 @@ pub mod tests {
         assert!(step < 0.35, "{harder:?}");
         // At ease it leaves a clear mark.
         assert!(sculpted(Some([0.3; 2])).iter().all(|press| *press > 0.4));
+    }
+
+    #[test]
+    fn a_pen_brings_the_switch_for_its_size() {
+        let mut app = table();
+        app.act(Action::Pick(Tool::Sculpt));
+        let has_switch = |app: &App| {
+            let groups = crate::settings::groups(&app.desk());
+            let mut all = groups.into_iter().flat_map(|group| group.settings);
+            let label = "Pen changes size";
+            all.any(|it| matches!(it, crate::settings::Setting::Switch { label: own, .. } if own == label))
+        };
+        assert!(!has_switch(&app));
+        let pen = Pen {
+            pressure: Some(0.3),
+            is_eraser: false,
+        };
+        app.set_pen(Some(pen));
+        assert!(has_switch(&app));
+        let from = joint(&app, 1);
+        for tapers in [false, true] {
+            app.act(Action::Taper(tapers));
+            app.set_pen(Some(pen));
+            drag(&mut app, from, Point::new(from.x + 40.0, from.y));
+        }
+        let [plain, tapered] = app.studio.strokes() else {
+            panic!("both were on the skin");
+        };
+        assert!(!plain[0].tapers() && tapered[0].tapers());
+        // Narrow dabs have to be closer together.
+        assert!(tapered[0].points().len() > plain[0].points().len());
     }
 
     #[test]

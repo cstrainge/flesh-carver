@@ -178,6 +178,8 @@ pub struct Desk<'a> {
     /// Whether the next drag pulls out a row.
     pub pulls_row: bool,
     pub limb_follows: bool,
+    /// Whether a pen that can tell how hard it presses was used since the start.
+    pub has_pen: bool,
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
     /// Whether the joint is on a limb that could be selected as a whole.
@@ -530,6 +532,8 @@ pub enum Action {
     FattenSpot(bool),
     ShapeSpot(bool),
     LimbFollows(bool),
+    /// Whether a brush is narrower where a pen presses less.
+    Taper(bool),
     Brush(f32),
     Sculpt(Brushes),
     AddMask,
