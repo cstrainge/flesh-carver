@@ -767,7 +767,7 @@ impl PosedHead {
 
     /// How far behind the lips a point is, from 0 on the outside to 1, whether in the hollow
     /// or in the flesh around it, as far as clay on either jaw gets.
-    pub fn within_lips(&self, p: Vec3) -> f32 {
+    pub(crate) fn within_lips(&self, p: Vec3) -> f32 {
         let Some(mouth) = self.mouth else {
             return 0.0;
         };

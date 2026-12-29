@@ -1440,3 +1440,89 @@ fn thick_clay_on_the_lips_does_not_hang_between_open_jaws() {
     // Clay reaches as far as the skin counts as near.
     assert!(nearest > 0.035, "{nearest}");
 }
+
+#[test]
+fn clay_stays_where_it_is_on_a_head_whose_neck_bends() {
+    let armature = neck();
+    let mold = armature.compile().unwrap();
+    // At the back of the jaw, where the flesh of the neck is near.
+    let on_skin = |field: &Field, along: f32| {
+        let place = field.heads()[0].posed;
+        let [from, to] = [0.8, 0.0].map(|x| {
+            let q = Vec3::new(x, -0.05, along);
+            place.origin + place.turn * q * place.length
+        });
+        (from, (to - from).normalize())
+    };
+    let mut clay = Clay::new(mold.clone());
+    let mut lump = Scar::sculpting(Brush::Inflate, 0.02, 1.0);
+    for along in [0.28, 0.3] {
+        let (from, way) = on_skin(&mold, along);
+        lump.extend(clay.bind(mold.raycast(from, way).unwrap()));
+    }
+    clay.add(&[lump]);
+    let clay = Arc::new(clay);
+    // How far it stands out at places along the head.
+    let heights = |field: &Field| -> Vec<f32> {
+        let mut covered = field.clone();
+        covered.set_clay(Some(clay.clone()));
+        let height = |i| {
+            let (from, way) = on_skin(field, 0.22 + 0.01 * i as f32);
+            let bare = field.raycast(from, way).unwrap();
+            covered.raycast(from, way).unwrap().distance(bare)
+        };
+        (0..15).map(height).collect()
+    };
+    let rest = heights(&mold);
+    let high = rest.iter().copied().fold(0.0, f32::max);
+    assert!(high > 0.0015, "{rest:?}");
+    for nod in [-0.6, 0.6] {
+        let bent = heights(&on_a_neck(nod));
+        let off = rest.iter().zip(&bent).map(|(a, b)| (a - b).abs());
+        let off = off.fold(0.0, f32::max);
+        assert!(off < 0.2 * high, "{off} of {high} at {nod}");
+    }
+}
+
+#[test]
+fn what_swells_the_lips_stays_out_of_the_mouth() {
+    let mut armature = neck();
+    armature.head_mut("head").unwrap().mouth = Some(Mouth {
+        teeth: 0,
+        ..Mouth::default()
+    });
+    let mold = armature.compile().unwrap();
+    let mouth = mold.heads()[0].mouth.unwrap();
+    let place = mold.heads()[0].posed;
+    let mut clay = Clay::new(mold.clone());
+    let mut lump = Scar::sculpting(Brush::Inflate, 0.05, 1.0);
+    let line = mouth.hinge.y + mouth.line.tan() * (0.75 - mouth.hinge.x);
+    for along in [0.74, 0.76] {
+        let [from, to] = [1.0, 0.0].map(|x| place.outside(Vec3::new(x, line - 0.02, along)));
+        let spot = mold.raycast(from, (to - from).normalize()).unwrap();
+        lump.extend(clay.bind(spot));
+    }
+    clay.add(&[lump]);
+    let mut pose = Pose::default();
+    pose.open("head", Some(0.6));
+    let bare = armature.compile_posed(&pose).unwrap();
+    let mut covered = bare.clone();
+    covered.set_clay(Some(Arc::new(clay)));
+    // Down onto the lower jaw from between the two, from the middle outward.
+    let turn = Quat::from_rotation_x(0.6);
+    let hinge = Vec3::new(0.0, mouth.hinge.y, mouth.hinge.x);
+    let risen = |side: f32| {
+        let from = hinge + turn * (Vec3::new(side, line + 0.1, 0.75) - hinge);
+        let way = bare.heads()[0].posed.turn * (turn * -Vec3::Y);
+        let from = bare.heads()[0].posed.outside(from);
+        let [with, without] = [&covered, &bare].map(|field| field.raycast(from, way));
+        Some(without?.distance(from) - with?.distance(from))
+    };
+    let risen: Vec<_> = (0..40).map_while(|i| risen(0.003 * i as f32)).collect();
+    assert!(risen.len() > 5, "{risen:?}");
+    // Nothing but the lip itself swells.
+    let inner = &risen[..risen.len() * 3 / 4];
+    assert!(inner.iter().all(|risen| risen.abs() < 5e-4), "{risen:?}");
+    let most = risen.iter().copied().fold(0.0, f32::max);
+    assert!(most > 0.002, "{risen:?}");
+}
