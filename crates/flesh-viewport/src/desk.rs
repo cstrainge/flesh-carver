@@ -6,7 +6,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, EditLayer, MaskLabel, Unit};
-use flesh_kernel::{Finish, Floor, Pupil, Vec3};
+use flesh_kernel::{Finish, Floor, Pupil, Vec3, Within};
 use flesh_mesh::Print;
 
 use crate::{
@@ -568,8 +568,8 @@ pub enum Action {
     HideMask(bool),
     /// Makes another layer inside the creature.
     AddInside,
-    /// How thick the one in hand is, relative to the size of the creature.
-    InsideThick(f32),
+    /// Where the one in hand is, with its thickness relative to the size of the creature.
+    Inside(Within),
     /// Whether brushes cut the skin open.
     Cuts(bool),
     LockMask(bool),

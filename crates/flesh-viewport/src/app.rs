@@ -1897,10 +1897,10 @@ impl App {
                 }
             }
             Action::AddInside => self.studio.add_inside(),
-            Action::InsideThick(thick) => {
+            Action::Inside(within) => {
                 self.tuning = Some(Tuning::Finish);
                 if let Some(mask) = self.studio.picked_mask() {
-                    self.studio.set_inside(mask, thick);
+                    self.studio.set_inside(mask, within);
                 }
             }
             Action::Cuts(cuts) => {
