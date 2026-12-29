@@ -192,7 +192,12 @@ mod tests {
         let end = camera.locate(line[0].lerp(line[1], 1.0));
         let ray = camera.ray(at[0], at[1]);
         let seen = studio.segment_under(camera.eye(), ray);
-        assert_eq!(seen, Some(segment_name(&limb, 3)), "{line:?} {:?}", studio.flesh().raycast(camera.eye(), ray));
+        assert_eq!(
+            seen,
+            Some(segment_name(&limb, 3)),
+            "{line:?} {:?}",
+            studio.flesh().raycast(camera.eye(), ray)
+        );
         assert!(studio.segment_press(&camera, ray, at), "it is seen");
         assert!(studio.segment_drag(end));
         assert!(studio.segment_release());

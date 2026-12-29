@@ -26,6 +26,7 @@ mod hair;
 pub mod hand;
 mod hide;
 mod larder;
+pub mod launch;
 mod light;
 mod look;
 mod map;

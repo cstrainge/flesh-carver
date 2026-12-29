@@ -56,7 +56,7 @@
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
 //!   the name keeps it out of exports. After that can come `hidden`, which leaves its look
 //!   out, `locked`, and `strength` with how much of its look shows. `inside` and a thickness
-//!   make it a layer inside the creature, which shows where a stroke with `cuts` at the end of
+//!   make it a layer inside the creature, or `bones` or `muscles` for one that is where those are, which shows where a stroke with `cuts` at the end of
 //!   its line went that deep. The look of a later mask
 //!   lies on top of those of earlier ones. `look #955F57 0.64 0` at the end is what the creature
 //!   looks like there: a color, how much it shines from 0 to 1, and how much is left of the
@@ -87,6 +87,7 @@ use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
 use flesh_kernel::{
     Anchor, Armature, Brush, Coords, Finish, Floor, Move, Places, Quat, Scar, Stance, Vec2, Vec3,
+    Within,
 };
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
@@ -116,6 +117,10 @@ const TAPERS: &str = "tapers";
 
 /// Ends the line of a stroke that opens the skin.
 const CUTS: &str = "cuts";
+
+/// Layers inside that have the shape of these.
+const BONES: &str = "bones";
+const MUSCLES: &str = "muscles";
 
 /// Stands for the pose of a key where everything is at rest.
 const AT_REST: &str = "rest";
@@ -202,9 +207,9 @@ pub struct MaskLabel {
     pub is_hidden: bool,
     /// Whether it is safe from brushes and other changes.
     pub is_locked: bool,
-    /// How thick it is if it is no mask, but a layer inside the creature that shows in cuts. A
-    /// later one is closer to the surface.
-    pub inside: Option<f32>,
+    /// Where it is if it is no mask, but a layer inside the creature that shows in cuts. A later
+    /// one is closer to the surface.
+    pub inside: Option<Within>,
 }
 
 impl MaskLabel {
@@ -568,8 +573,13 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
         if mask.strength < 100 {
             let _ = write!(text, " strength {}", f32::from(mask.strength) / 100.0);
         }
-        if let Some(thick) = mask.inside {
-            let _ = write!(text, " inside {}", number(thick, 1e5));
+        if let Some(within) = mask.inside {
+            text += " inside ";
+            match within {
+                Within::Depth(thick) => text += &number(thick, 1e5).to_string(),
+                Within::Bones => text += BONES,
+                Within::Muscles => text += MUSCLES,
+            }
         }
         entries.push(Entry {
             kind: Kind::Mask,
@@ -1175,7 +1185,11 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 None => 1.0,
             };
             let inside = match words.next_if_eq(&"inside") {
-                Some(_) => Some(read_number(words.next()?)?.max(0.0)),
+                Some(_) => Some(match words.next()? {
+                    BONES => Within::Bones,
+                    MUSCLES => Within::Muscles,
+                    thick => Within::Depth(read_number(thick)?.max(0.0)),
+                }),
                 None => None,
             };
             let finish = match words.next() {
