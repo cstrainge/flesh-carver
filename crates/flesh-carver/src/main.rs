@@ -18,6 +18,7 @@ mod masks;
 mod naming;
 mod paint;
 mod palette;
+mod pen;
 mod screen;
 mod side;
 mod timeline;

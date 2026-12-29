@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Eye, Field, Grain, Head, Hide, Joint, JointId, Mouth, Pelt, Pose,
-    Quat, Scar, Vec3,
+    Armature, Bone, Brush, Clay, Eye, Field, Grain, Head, Hide, Joint, JointId, Mask, Mouth, Pelt,
+    Pose, Quat, Scar, Vec2, Vec3,
 };
 
 fn joint(x: f32, y: f32, z: f32, radius: f32) -> Joint {
@@ -291,4 +291,61 @@ fn skin_that_a_limb_hid_wears_it_once_the_limb_swings_away() {
     let bald = points.iter().filter(|p| bald(p)).count();
     assert!(largest < 0.04, "a piece is {largest} long");
     assert!(bald * 25 < points.len(), "{bald} places are bald");
+}
+
+#[test]
+fn painted_pieces_thin_out_where_the_paint_ends() {
+    let (armature, _) = beast();
+    let rest = armature.compile().unwrap();
+    let painted = Hide {
+        painted: vec!["scales".into()],
+        ..hide(0.015)
+    };
+    let pelt = Pelt::lay(&rest, &[painted.clone()]).unwrap();
+    let up = |x: f32, z: f32| {
+        rest.raycast(Vec3::new(x, 2.0, z), Vec3::NEG_Y)
+            .expect("the back is there")
+    };
+    let mut mask = Mask::new("scales".into(), &rest);
+    assert_eq!(pelt.painted(&[mask.clone()]).count(), 0);
+
+    let mut stroke = Scar::painting("scales".into(), 0.12, 1.0);
+    for i in 0..=8 {
+        stroke.extend(Clay::new(rest.clone()).bind(up(0.0, -0.04 + 0.01 * i as f32)));
+    }
+    mask.follow(&rest, &[vec![stroke]]);
+    let patch = pelt.painted(&[mask.clone()]);
+    assert!(patch.count() > 20, "{} pieces", patch.count());
+    assert!(4 * patch.count() < pelt.count());
+    let mut dressed = rest.clone();
+    dressed.set_hide(Some(&patch));
+    assert_eq!(dressed.worn(up(0.0, 0.0)).unwrap().cover, 1.0);
+    assert_eq!(dressed.worn(up(0.0, 0.35)).unwrap().cover, 0.0);
+
+    // Out where the paint ends they are smaller and flatter than in the middle.
+    let on = mask.on(&rest);
+    let average = |low: f32, high: f32| {
+        let tiles = dressed.hide().unwrap().tiles().iter();
+        let tiles = tiles.filter(|tile| (low..=high).contains(&on.at(tile.at, None)));
+        let sizes: Vec<_> = tiles
+            .map(|tile| Vec2::new(tile.look.high, tile.look.half[0]))
+            .collect();
+        assert!(sizes.len() > 3, "{} from {low} to {high}", sizes.len());
+        sizes.iter().sum::<Vec2>() / sizes.len() as f32
+    };
+    let [middle, edge] = [average(0.95, 1.0), average(0.1, 0.6)];
+    assert!(edge.x < 0.8 * middle.x, "{edge} and {middle}");
+    assert!(edge.y < 0.95 * middle.y, "{edge} and {middle}");
+
+    // On top of another hide they take its place and leave the rest of it alone.
+    let mut below = hide(0.03);
+    below
+        .zones
+        .iter_mut()
+        .for_each(|grain| grain.color = Vec3::X);
+    let both = Pelt::lay(&rest, &[below, painted]).unwrap();
+    dressed.set_hide(Some(&both.painted(&[mask])));
+    let red = |p: Vec3| dressed.worn(p).unwrap().color.x;
+    assert!(red(up(0.0, 0.0)) < 0.3);
+    assert!(red(up(0.0, 0.35)) > 0.3);
 }
