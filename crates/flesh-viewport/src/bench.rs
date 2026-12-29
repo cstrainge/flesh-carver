@@ -8,7 +8,7 @@ use std::{
 
 use flesh_kernel::{Follow, Vec3};
 
-use crate::{Frame, Gpu, Ground, Light, Lock, OrbitCamera, Renderer, Studio, Tool};
+use crate::{Frame, Gpu, Ground, LOST, Light, Lock, OrbitCamera, Renderer, Studio, Tool};
 
 /// The most images of each kind, and how long to keep going on a slow computer.
 const FRAMES: usize = 120;
@@ -259,6 +259,9 @@ impl<'a> Stage<'a> {
             let thought = Instant::now();
             self.renderer.draw(self.gpu, &self.target, &frame);
             self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+            if self.gpu.is_lost() {
+                return Err(LOST.into());
+            }
             // The first one also gets everything ready.
             if i > 0 {
                 thinking.push(thought - start);

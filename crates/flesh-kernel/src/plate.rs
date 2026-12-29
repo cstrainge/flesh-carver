@@ -7,7 +7,7 @@ use std::{
 use glam::{IVec3, Mat3, Quat, Vec2, Vec3, Vec4};
 
 use crate::{
-    Field, Form, Part, Shift, TaperedCapsule,
+    Coords, Field, Form, Part, Shift, TaperedCapsule,
     capsule::square_front,
     fat::Fat,
     field::descend,
@@ -49,6 +49,10 @@ const HIGHEST_LIFT: f32 = 1.0;
 /// How high the highest arch of a rod is, compared with its length.
 const ARCH: f32 = 0.35;
 
+/// The least that what is carved into a solid limb is measured by, for how thick the limb is.
+const LEAST_UNIT: f32 = 0.15;
+/// The first place along one that something is told to be at. Zero is for how it was told before.
+const FIRST: f32 = 1e-4;
 /// How often the nearest place on the curve of a solid limb is brought closer.
 const LIMB_STEPS: usize = 5;
 /// How far the straight pieces between its points can be from the curve, for how thick it is.
@@ -997,6 +1001,76 @@ impl PosedPlate {
         self.outside(spot.truncate() + off * spot.w)
     }
 
+    /// How a solid limb lies at a place of its curve: the middle, which ways are to the side,
+    /// along it and to the front, and how much is one there.
+    fn section(&self, along: f32) -> (Vec3, Mat3, Vec3) {
+        let last = self.path.len() - 1;
+        let at = along.clamp(0.0, 1.0) * last as f32;
+        let piece = (at as usize).min(last - 1);
+        let (spot, way, _) = self.curve(piece, at - piece as f32);
+        let way = way.truncate().normalize_or(Vec3::Y);
+        let side = way.cross(Vec3::Z).normalize_or(Vec3::X);
+        let frame = Mat3::from_cols(side, way, side.cross(way));
+        // A tip has no thickness to measure anything by.
+        let thick = spot.w.max(LEAST_UNIT * self.thickness);
+        let unit = Vec3::new(thick / self.narrow, thick, thick);
+        (spot.truncate(), frame, unit)
+    }
+
+    /// How thick a solid limb is at a place of its curve, or not much thinner than elsewhere.
+    pub(crate) fn thickness_at(&self, along: f32) -> f32 {
+        self.section(along).2.y
+    }
+
+    /// What keeps hold of a point near it, given in its own frame. On a solid limb that is told
+    /// by how far along it is and how thick the limb is there, so that what is carved into it
+    /// goes along when it is made longer, thicker or more bent.
+    pub fn hold(&self, q: Vec3) -> Coords {
+        let from_middle = |t: f32, from: Vec3| Coords {
+            t,
+            direction: from.normalize_or(Vec3::Z),
+            height: from.length(),
+        };
+        if !self.is_limb {
+            return from_middle(0.0, q);
+        }
+        let last = self.path.len() - 1;
+        let far = |along: f32| {
+            let piece = ((along * last as f32) as usize).min(last - 1);
+            let (spot, ..) = self.curve(piece, along * last as f32 - piece as f32);
+            spot.truncate().distance_squared(q)
+        };
+        let count = 8 * last;
+        let nearest = (0..=count).map(|i| i as f32 / count as f32);
+        let mut along = nearest
+            .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+            .unwrap_or_default();
+        let mut step = 0.5 / count as f32;
+        for _ in 0..12 {
+            let tries = [along - step, along, along + step].map(|t| t.clamp(0.0, 1.0));
+            along = tries
+                .into_iter()
+                .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+                .unwrap_or(along);
+            step *= 0.6;
+        }
+        // As exact as it is written down.
+        let along = ((along * 1e4).round() * 1e-4).max(FIRST);
+        let (middle, frame, unit) = self.section(along);
+        from_middle(along, frame.transpose() * (q - middle) / unit)
+    }
+
+    /// Where that is, in its own frame.
+    pub fn held(&self, coords: Coords) -> Vec3 {
+        let from = coords.direction * coords.height;
+        // Holds from before solid limbs had their own way are told from the middle of the frame.
+        if !self.is_limb || coords.t <= 0.0 {
+            return from;
+        }
+        let (middle, frame, unit) = self.section(coords.t);
+        middle + frame * (from * unit)
+    }
+
     /// Distance to a solid limb, whose path is a curve through its points. The straight
     /// `piece` from one point to the next is closest, `t` of the way along.
     fn off_limb(&self, q: Vec3, mut piece: usize, mut t: f32) -> f32 {
@@ -1073,13 +1147,16 @@ impl PosedPlate {
     /// Whether it is cut and curved the same, wherever it is, give or take what a different
     /// pose does to it.
     pub(crate) fn has_shape_of(&self, other: &Self) -> bool {
-        let near = 0.02 * self.radius;
-        let is_near =
-            |(a, b): (&Vec3, &Vec3)| self.on_sheet(*a).distance(other.on_sheet(*b)) < near;
+        let is_near = |(i, (a, b)): (usize, (&Vec3, &Vec3))| {
+            // Fine lines in a solid limb would no longer be on its surface. Only where it leads
+            // out of the body does it change with the pose.
+            let near = if self.is_limb && i > 0 { 0.002 } else { 0.02 };
+            self.on_sheet(*a).distance(other.on_sheet(*b)) < near * self.radius
+        };
         self.is_rod == other.is_rod
             && self.holes == other.holes
             && self.path.len() == other.path.len()
-            && self.path.iter().zip(&other.path).all(is_near)
+            && self.path.iter().zip(&other.path).enumerate().all(is_near)
             && (self.thickness - other.thickness).abs() < 0.1 * self.thickness
             && self.radii == other.radii
             && self.narrow == other.narrow

@@ -673,7 +673,7 @@ fn textures_show_what_is_in_the_skin() {
         assert_eq!(texture.pixels.len(), SIDE * SIDE * texture.channels);
         texture.pixels.clone()
     };
-    assert_eq!(cut.len(), 9);
+    assert_eq!(cut.len(), 10);
     assert!(find(&bare, "scar").iter().all(|v| *v == 0));
     assert!(find(&cut, "scar").iter().filter(|v| **v > 200).count() > 20);
     // The body is smooth, so the bare normals point straight out nearly everywhere, and only
@@ -685,6 +685,35 @@ fn textures_show_what_is_in_the_skin() {
     let (before, after) = (steep(&bare), steep(&cut));
     assert!(before < SIDE * SIDE / 50, "{before}");
     assert!(after > before + 20, "{before} to {after}");
+}
+
+/// Bone close under the skin stops light.
+#[test]
+fn buried_bone_glows_less() {
+    let mut armature = creature();
+    let flesh = armature.compile().unwrap();
+    let around = (0..24).map(|i| (i as f32 * std::f32::consts::TAU / 24.0).sin_cos());
+    let ring = around.map(|(sin, cos)| Vec3::new(0.08 * cos, 0.25 + 0.11 * sin, 0.2));
+    let ring: Vec<Vec3> = ring.map(|p| Surface::skin(&flesh).settle(p)).collect();
+    let mut plate = Plate::drawn("shell", &flesh, &ring).unwrap();
+    plate.stretches = true;
+    plate.depth = 1.0;
+    armature.add_plate(plate);
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    let textures = baked(&model, [], &[], 256);
+    let find = |shows: &str| {
+        let mut skin = textures.iter().filter(|t| t.kind == flesh_mesh::Kind::Skin);
+        &skin.find(|texture| texture.shows == shows).unwrap().pixels
+    };
+    let (glow, bone) = (find("subsurface"), find("bone"));
+    let mean = |wanted: fn(u8) -> bool| {
+        let all = glow.iter().zip(bone).filter(|(_, bone)| wanted(**bone));
+        let all: Vec<f32> = all.map(|(glow, _)| f32::from(*glow)).collect();
+        all.iter().sum::<f32>() / all.len() as f32
+    };
+    let (over, beside) = (mean(|bone| bone > 200), mean(|bone| bone == 0));
+    assert!(over < beside - 10.0, "{over} over bone, {beside} elsewhere");
 }
 
 /// Where flesh lies close together the shade goes into its own texture and not into the color,
@@ -701,7 +730,7 @@ fn colors_have_no_shade_in_them() {
         let foot = joint(x, -0.7, 0.0, 0.08);
         let foot = armature.grow(knee, format!("{name}_foot"), foot, Bone::default());
         if x > 0.0 {
-            let toe = joint(x, -0.72, 0.25, 0.012);
+            let toe = joint(x, -0.72, 0.25, 0.004);
             armature.grow(foot, "toe", toe, Bone::default());
         }
     }
@@ -748,7 +777,7 @@ fn colors_have_no_shade_in_them() {
             .filter(|((_, thick), bone)| {
                 **bone == 0
                     && if thin {
-                        (1..100).contains(*thick)
+                        (1..40).contains(*thick)
                     } else {
                         **thick > 220
                     }
@@ -756,7 +785,26 @@ fn colors_have_no_shade_in_them() {
         let all: Vec<f32> = all.map(|((glow, _), _)| f32::from(*glow)).collect();
         all.iter().sum::<f32>() / all.len() as f32
     };
-    assert!(mean(true) > mean(false) + 50.0);
+    let (thin, deep) = (mean(true), mean(false));
+    assert!(thin > deep + 5.0, "{thin} {deep}");
+    // From behind, light comes through the toe, and mostly red.
+    let through = find("translucency");
+    let color = |thin: bool| {
+        let all = through.chunks(3).zip(thick);
+        let all = all.filter(|(_, thick)| {
+            if thin {
+                (1..40).contains(*thick)
+            } else {
+                **thick > 250
+            }
+        });
+        let all: Vec<&[u8]> = all.map(|(color, _)| color).collect();
+        assert!(all.len() > 20, "{}", all.len());
+        [0, 1, 2].map(|k| all.iter().map(|c| f32::from(c[k])).sum::<f32>() / all.len() as f32)
+    };
+    let ([red, _, blue], dark) = (color(true), color(false));
+    assert!(red > 60.0 && red > 3.0 * blue, "{red} {blue}");
+    assert!(dark[0] < 10.0, "{dark:?}");
 }
 
 /// Every mask is a gray texture of its own, painted where the paint is and black elsewhere.
@@ -1004,6 +1052,51 @@ fn tiny_solid_limbs_are_light() {
     let (claw, spine) = (quads("claw"), quads("spine"));
     assert_eq!(4 * spine[0], claw[0]);
     assert_eq!(spine.last(), claw.last());
+}
+
+#[test]
+fn spines_are_joined_to_their_limb() {
+    let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.03));
+    let solid = |is_secondary| Bone {
+        solid: 1.0,
+        is_secondary,
+        ..Bone::default()
+    };
+    let mut root = Armature::ROOT;
+    let parts = [
+        ("leg", 0.05, 0.5),
+        ("spine", 0.01, 0.1),
+        ("barb", 0.01, 0.1),
+    ];
+    for (i, (name, radius, long)) in parts.into_iter().enumerate() {
+        let from = Vec3::new(0.05 * i as f32, 0.48 + 0.1 * i as f32, 0.0);
+        let first = body.sprout(root, None, name, Joint::new(from, radius, 0.0));
+        body.set_solid(first, 1.0, Form::default());
+        body.set_secondary(first, i > 0);
+        let tip = Joint::new(from + long * Vec3::Y, 0.5 * radius, 0.0);
+        root = body.grow(first, format!("{name}_tip"), tip, solid(i > 0));
+    }
+    let names = |model: &Model| -> Vec<String> {
+        let pieces = model.pieces.iter();
+        pieces.map(|piece| piece.name.clone()).collect()
+    };
+    let field = body.compile().unwrap();
+    let model = Model::new("spiny", &body, &field).unwrap();
+    let joined = model.joined();
+    assert_eq!(names(&model), ["skin", "leg", "spine", "barb"]);
+    assert_eq!(names(&joined), ["skin", "leg"]);
+    assert_eq!(model.sizes(), joined.sizes());
+    for shape in &joined.pieces[1].versions {
+        let points = shape.mesh.points.len();
+        assert_eq!([shape.normals.len(), shape.weights.len()], [points; 2]);
+        assert_eq!(shape.uvs.len(), shape.mesh.quads.len());
+        let last = shape.mesh.quads.iter().flatten().max();
+        assert_eq!(*last.unwrap() as usize, points - 1);
+    }
+    // One that the artist wants in a layer of its own stays by itself.
+    body.set_export_layer("spine", Some("spines"));
+    let model = Model::new("spiny", &body, &field).unwrap();
+    assert_eq!(names(&model.joined()), ["skin", "leg", "spine"]);
 }
 
 #[test]

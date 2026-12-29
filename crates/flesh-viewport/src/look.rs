@@ -16,7 +16,7 @@ const STEP: f32 = PI / 12.0;
 const LOOKS: usize = 50;
 
 /// What a turn goes around.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Axis {
     /// The upright one.
     Around,
@@ -26,7 +26,7 @@ pub enum Axis {
 }
 
 /// A side of the creature to look at. Left and right are its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Face {
     Front,
     Back,

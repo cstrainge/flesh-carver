@@ -308,6 +308,22 @@ The specification's example leaves these open:
     this one, like a forearm when the hand turns over. At 0 all of the twist is right at the
     point. One number goes for all, and a list is spread along the limb like `radius`.
 
+### The bones inside
+
+Every limb has a hard bone in it, whether or not the file says so. It only shows when the
+artist looks at the bones.
+
+1. `core` is how thick it is, as a share of the flesh, from 0.02 to 1. Without it that is 0.4.
+   One number goes for all, and a list is spread along the limb like `radius`.
+2. `core_aspect` is how wide it is for its depth, like `aspect`. A shoulder blade is wide and
+   flat.
+3. `segments` divides it, like a backbone into vertebrae: `segments = 12` are equally long, and
+   `segments = [1, 1.4, 0.8]` says how long each is next to the others. Together they are
+   always as long as the limb, so when one grows the others shrink. They bend with the limb and
+   are not joints. Up to 200.
+
+A limb that is `solid` is hard all the way through and ignores these.
+
 ### What is exported
 
 1. `secondary = true` keeps the bones of a limb out of the exported skeleton. In the
@@ -1085,6 +1101,10 @@ A limb's own `fat` goes on top of that, as one number or a list spread along it 
 `jiggle` in the same `layer` sets how loose the flesh is, from 0, which keeps still, to 1 for
 a waterbed: `layer fat { jiggle = 0.3 }`. It hangs, ripples and slides over what is under it
 while the creature moves. The file keeps the shape that it has at rest.
+
+`tight` in the same `layer` pulls the skin in, from 0, which leaves it as it was shaped, to 1:
+`layer fat { tight = 0.5 }`. Skin gets as small as it can until a bone or a muscle stops it.
+What is sculpted lies on top of that.
 
 No other kind of `layer` can be drawn yet.
 

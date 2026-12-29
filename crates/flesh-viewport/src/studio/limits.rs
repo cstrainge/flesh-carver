@@ -67,7 +67,7 @@ const STICKY: f32 = 4.0 / 180.0 * PI;
 const STAY: f32 = 0.01;
 
 /// The ways a joint can turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Free,
     Cone,
@@ -76,7 +76,7 @@ pub enum Kind {
 }
 
 /// A mark on the dial that can be dragged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TurnGrip {
     /// Where a hinge stops when it opens, and when it closes.
     Open,
@@ -117,7 +117,7 @@ pub struct Stop {
 }
 
 /// How far a joint goes, each way that it can.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Room {
     /// How far a hinge opens and closes from rest.
     Back,

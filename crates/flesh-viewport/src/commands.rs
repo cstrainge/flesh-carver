@@ -213,6 +213,14 @@ impl Keys {
     }
 }
 
+/// The key for a moment that sucks.
+const MARK: &str = "t";
+
+/// Whether this key marks a moment, which works whatever else is going on.
+pub fn marks(key: &Key, held: Modifiers) -> bool {
+    plain(MARK).are(key, held)
+}
+
 /// What opens the search, and closes it again.
 pub fn search_keys() -> [Keys; 2] {
     [with_both("p"), with_command("k")]
@@ -298,6 +306,23 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         }
         .under(Menu::Help, 0)
         .words("version license help github"),
+        Command::new(
+            "Record what I do",
+            "Writes down every move, with a copy of the creature, to show Claude what is wrong",
+            Action::Record(desk.records.is_none()),
+        )
+        .under(Menu::Help, 1)
+        .words("trip replay log bug problem feedback report stop")
+        .keys([with_both("r")])
+        .on(desk.records.is_some()),
+        Command::new(
+            "This sucks",
+            "Marks this moment in the recording. Press it again to say why",
+            Action::Mark,
+        )
+        .under(Menu::Help, 1)
+        .words("mark bug problem quirk feedback annoying broken wtf")
+        .keys([plain(MARK)]),
         Command::new("Quit", "Asks first if something is not saved", Action::Quit)
             .under(Menu::File, 3)
             .words("exit close")
@@ -366,7 +391,7 @@ fn pick(tool: Tool, is_in_hand: bool) -> Command {
         Tool::Fan => "hand claw horn finger fin wing paw hoof eye mouth teeth add library",
         Tool::Web => "webbing skin membrane fin wing frill crest fold bat draw line add",
         Tool::Muscle => "abs chest tendon strap flesh add",
-        Tool::Fat => "belly plump skinny weight jiggle wobble loose skin",
+        Tool::Fat => "belly plump skinny weight jiggle wobble loose tight gaunt skin",
         Tool::Plate => "armor bone rib shell scale add",
         Tool::String => "drive rig heart beat move plates",
         Tool::Scar => "wound gash cut skin",
