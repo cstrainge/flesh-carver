@@ -13,7 +13,7 @@ use crate::{
     Anatomy, Axis, BoneDial, Brushes, Dial, Drawn, Face, Feature, Grip, Growth, HairWay, HideLook,
     HideZone, Kind, Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool,
     TurnGrip, app::Tunes, colors::Color, engines, export::Parcel, hand::CursorIcon,
-    prefabs::Prefab,
+    hand::Modifiers, prefabs::Prefab,
 };
 
 /// The brush, in pixels of the window.
@@ -118,6 +118,16 @@ pub struct Desk<'a> {
     /// Whether there is a spot to go back to that the artist stepped back from.
     pub can_step_in: bool,
     pub shows_ground: bool,
+    /// Whether the text at the bottom says what the tool does.
+    pub shows_help: bool,
+    /// Whether the whole help card of the tool shows.
+    pub has_help_open: bool,
+    /// The keys that are down, with a finger or because they were clicked.
+    pub held: Modifiers,
+    /// Those that were clicked.
+    pub latched: Modifiers,
+    /// Whether a drag paints on or wipes off, with a tool that is not only for that.
+    pub paints: bool,
     /// Where the ground is, once it has shown.
     pub floor: Option<Floor>,
     /// How low and how high it makes sense to have it.
@@ -594,6 +604,11 @@ pub enum Action {
     /// up from its middle.
     GoTo([f32; 2]),
     ShowGround(bool),
+    ShowHelp(bool),
+    OpenHelp(bool),
+    /// Holds these keys for whoever works with one hand, until it is done again or another tool
+    /// is taken.
+    Latch(Modifiers),
     /// Moves or tilts the ground.
     Floor(Floor),
     /// Puts it level and right under the creature.

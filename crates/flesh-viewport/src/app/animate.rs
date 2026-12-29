@@ -70,6 +70,9 @@ pub(super) fn keeps_stage(action: &Action) -> bool {
             | Action::ShowBones(_)
             | Action::BoneStrength(_)
             | Action::ShowGround(_)
+            | Action::ShowHelp(_)
+            | Action::OpenHelp(_)
+            | Action::Latch(_)
             | Action::ParkLight(_)
             | Action::MoveLight
             | Action::ResetView

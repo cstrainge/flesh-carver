@@ -34,6 +34,12 @@ A tab also hands you the tool you last took from it. The same tools work on ever
 you can set about the tool and about the part that is selected is in the panel on the right,
 and only that. *Hide settings* at the top folds it away, and *Settings* brings it back.
 
+The bottom of the window says what the tool does and what each key changes. Hold a key and it
+lights up, with what a drag would do now. Click a key there and it stays held until you click it
+again. The button with the three dots, or `F1`, opens a card with steps and tricks for the tool.
+The cards are the files in [crates/flesh-viewport/help](crates/flesh-viewport/help). *Show hints* in the *View* menu turns
+the text off.
+
 - **Select** picks up anything: a plate, rib, muscle, joint, eye, mouth, or the skin of a fin.
   A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone. The
   gizmo then has the whole limb, be it a leg or a finger: drag its flesh or its arrows to
