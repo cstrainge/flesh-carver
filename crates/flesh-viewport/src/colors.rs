@@ -20,6 +20,23 @@ impl Color {
     }
 }
 
+impl crate::Anatomy {
+    /// Stands for it where there is no room for its name.
+    pub const fn color(self) -> Color {
+        match self {
+            Self::Rig => Color::new(0x6F, 0xB7, 0xE8),
+            Self::Bones => Color::new(0xE6, 0xDC, 0xBC),
+            Self::Guts => Color::new(0xA8, 0x6A, 0x86),
+            Self::Muscles => Color::new(0xB3, 0x20, 0x2F),
+            Self::Cartilage => Color::new(0x9F, 0xC3, 0xCC),
+            Self::Fat => Color::new(0xE0, 0xB0, 0x4A),
+            Self::Skin => Color::new(0xDC, 0x8D, 0x7C),
+            Self::Hair => Color::new(0x8B, 0x64, 0x40),
+            Self::Clothes => Color::new(0x7C, 0x86, 0xA0),
+        }
+    }
+}
+
 pub const PANEL: Color = Color::new(0x16, 0x19, 0x1F);
 pub const RAISED: Color = Color::new(0x2A, 0x2F, 0x39);
 pub const EDGE: Color = Color::new(0x3A, 0x40, 0x4C);

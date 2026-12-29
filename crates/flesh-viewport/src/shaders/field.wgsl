@@ -71,6 +71,8 @@ struct Segment {
     is_secondary: u32,
     // How much softness is left where there is no crook.
     seam: f32,
+    // Which part it is. One can be in many groups, which have their parts in the same order.
+    part: u32,
     // How far its flesh is wrung about it at each end.
     wring: vec2f,
 }
@@ -181,7 +183,7 @@ var<private> drift_asked: vec3f = vec3f(1e9);
 var<private> drift_found: vec3f;
 
 /// Whether this version of the shader can press flesh flat at all. Only having that in it slows
-/// a card down, so there is another version without, see `field_shader`.
+/// a card down, so there is another version without, see `Abilities`.
 const PRESSES: bool = true;
 
 fn has_press() -> bool {

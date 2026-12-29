@@ -1,11 +1,12 @@
 use std::{
     cell::Cell,
+    collections::HashMap,
     error::Error,
     ops::Range,
     sync::Arc,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     thread::JoinHandle,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use bytemuck::{Pod, Zeroable};
@@ -34,10 +35,26 @@ pub const FIELD_SHADER: &str = concat!(
     include_str!("shaders/map.wgsl"),
     include_str!("shaders/field.wgsl")
 );
-/// The same, able to press flesh flat on the floor or not.
-pub(crate) fn field_shader(presses: bool) -> String {
-    let says = |presses: bool| format!("const PRESSES: bool = {presses};");
-    FIELD_SHADER.replace(&says(true), &says(presses))
+/// What a version of the shader can do. On a card, code costs time even where it finds nothing to
+/// do, so what few creatures need is left out until one does. Each is a `const` in `field.wgsl`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Abilities {
+    /// Presses flesh flat on the floor.
+    pub presses: bool,
+}
+
+impl Abilities {
+    /// [`FIELD_SHADER`], which can do everything, with only these.
+    pub fn shader(self) -> String {
+        let switches = [("PRESSES", self.presses)];
+        switches
+            .into_iter()
+            .fold(FIELD_SHADER.to_owned(), |shader, (name, is_on)| {
+                let all = format!("const {name}: bool = true;");
+                debug_assert!(shader.contains(&all), "{name} is no switch");
+                shader.replace(&all, &format!("const {name}: bool = {is_on};"))
+            })
+    }
 }
 
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
@@ -175,7 +192,8 @@ pub struct Segment {
     contour: u32,
     is_secondary: u32,
     seam: f32,
-    pad: f32,
+    /// Which part it is, because one can be in many groups.
+    part: u32,
     /// How far its flesh is wrung about it at each end.
     wring: [f32; 2],
 }
@@ -201,6 +219,7 @@ impl Segment {
                 // A part that is in several groups has its bone and its fold once.
                 let mut segment = Self::new(part, folds[member.part].take());
                 segment.group = group;
+                segment.part = member.part as u32;
                 segment.rise = rises[member.part];
                 segment.span = member.span;
                 segment.strand = field.strands()[member.part];
@@ -297,7 +316,7 @@ impl Segment {
             contour: 0,
             is_secondary: part.is_secondary.into(),
             seam: part.seam(),
-            pad: 0.0,
+            part: 0,
             wring: capsule.wring(),
         }
     }
@@ -341,6 +360,13 @@ pub struct ScarBuffers {
 
 impl ScarBuffers {
     pub fn new(device: &wgpu::Device, relief: &ScarRelief) -> Self {
+        Self::of(
+            &mut |label, contents| storage(device, label, contents),
+            relief,
+        )
+    }
+
+    fn of(make: Make, relief: &ScarRelief) -> Self {
         let mut chunks: Vec<Chunk> = relief
             .chunks()
             .iter()
@@ -364,8 +390,8 @@ impl ScarBuffers {
             points.push([0.0; 4]);
         }
         Self {
-            chunks: storage(device, "scar chunks", bytemuck::cast_slice(&chunks)),
-            points: storage(device, "scar points", bytemuck::cast_slice(&points)),
+            chunks: make("scar chunks", bytemuck::cast_slice(&chunks)),
+            points: make("scar points", bytemuck::cast_slice(&points)),
         }
     }
 }
@@ -426,18 +452,22 @@ pub struct PlateBuffers {
 impl PlateBuffers {
     pub fn new(device: &wgpu::Device, field: &Field) -> Self {
         let (plates, corners) = plate_shapes(field);
-        Self::of(device, &plates, &corners)
+        Self::of(
+            &mut |label, contents| storage(device, label, contents),
+            &plates,
+            &corners,
+        )
     }
 
-    pub(crate) fn of(device: &wgpu::Device, plates: &[PlateShape], corners: &[[f32; 4]]) -> Self {
+    fn of(make: Make, plates: &[PlateShape], corners: &[[f32; 4]]) -> Self {
         // Buffers cannot be empty. The shader takes a single corner for no plates.
         let none = [PlateShape::zeroed()];
         let is_empty = plates.is_empty();
         let plates = if is_empty { &none } else { plates };
         let corners = if is_empty { &[[0.0; 4]] } else { corners };
         Self {
-            plates: storage(device, "plates", bytemuck::cast_slice(plates)),
-            corners: storage(device, "plate corners", bytemuck::cast_slice(corners)),
+            plates: make("plates", bytemuck::cast_slice(plates)),
+            corners: make("plate corners", bytemuck::cast_slice(corners)),
         }
     }
 }
@@ -720,12 +750,69 @@ pub fn hide_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     storage(device, "hide", bytemuck::cast_slice(&words))
 }
 
+/// How many bytes have gone to graphics cards so far, for the benchmark.
+static SENT: AtomicU64 = AtomicU64::new(0);
+
+/// Notes that this many bytes are sent.
+pub(crate) fn send(bytes: usize) {
+    SENT.fetch_add(bytes as u64, Ordering::Relaxed);
+}
+
+pub(crate) fn sent() -> u64 {
+    SENT.load(Ordering::Relaxed)
+}
+
 fn storage(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer {
+    send(contents.len());
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
         contents,
-        usage: wgpu::BufferUsages::STORAGE,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
     })
+}
+
+/// Gets a buffer with this name and these contents to the card.
+type Make<'a> = &'a mut dyn FnMut(&'static str, &[u8]) -> wgpu::Buffer;
+
+/// The buffers that went to the card last, and what is in them. Most of a creature stays as it is
+/// while something is pulled, and does not have to be sent again.
+#[derive(Default)]
+struct Kept(HashMap<&'static str, (wgpu::Buffer, Vec<u8>)>);
+
+impl Kept {
+    fn make(&mut self, gpu: &Gpu, label: &'static str, contents: &[u8]) -> wgpu::Buffer {
+        if let Some((buffer, before)) = self.0.get_mut(label)
+            && before.len() == contents.len()
+        {
+            for bytes in changed(before, contents) {
+                send(bytes.len());
+                let at = bytes.start as u64;
+                gpu.queue.write_buffer(buffer, at, &contents[bytes.clone()]);
+                before[bytes.clone()].copy_from_slice(&contents[bytes]);
+            }
+            return buffer.clone();
+        }
+        let buffer = storage(&gpu.device, label, contents);
+        self.0.insert(label, (buffer.clone(), contents.to_vec()));
+        buffer
+    }
+}
+
+/// Where two contents of the same length differ, a few hundred bytes at a time.
+fn changed(before: &[u8], after: &[u8]) -> Vec<Range<usize>> {
+    const STEP: usize = 512;
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for (i, (old, new)) in before.chunks(STEP).zip(after.chunks(STEP)).enumerate() {
+        if old == new {
+            continue;
+        }
+        let start = i * STEP;
+        match runs.last_mut() {
+            Some(last) if last.end == start => last.end += new.len(),
+            _ => runs.push(start..start + new.len()),
+        }
+    }
+    runs
 }
 
 /// `View` in `viewport.wgsl`.
@@ -834,6 +921,7 @@ pub struct Renderer {
     /// Whether to wait for what the card needs time to get ready for.
     is_patient: bool,
     bind_group: wgpu::BindGroup,
+    kept: Kept,
     view_buffer: wgpu::Buffer,
     overlay: Overlay,
     tiles: wgpu::Buffer,
@@ -861,7 +949,7 @@ impl Renderer {
         };
         let (map, pipeline) = std::thread::scope(|scope| {
             let map = scope.spawn(|| SpaceMap::new(device));
-            let pipeline = body_pipeline(device, format, body, false);
+            let pipeline = body_pipeline(device, format, body, Abilities::default());
             (map.join().expect("the map"), pipeline)
         });
         let mut renderer = Self::with(gpu, format, studio, map, (body, pipeline));
@@ -900,14 +988,17 @@ impl Renderer {
         clay.update(device, &gpu.queue, studio.seen(), paint(studio));
         let shape = Shape::new(studio.seen());
         map.ignores_press = studio.seen().press().is_some();
+        let mut kept = Kept::default();
         let mut renderer = Self {
             bind_group: bind(
                 gpu,
+                &mut kept,
                 [&view_buffer, &tiles],
                 &clay,
                 (&mut map, &shape, &Change::all()),
                 studio,
             ),
+            kept,
             shape,
             format,
             strips: Strips::new(),
@@ -946,7 +1037,12 @@ impl Renderer {
     /// without hair costs no more to draw than before.
     pub fn set_hair(&mut self, gpu: &Gpu, studio: &Studio, locks: &[Lock]) {
         if !locks.is_empty() && self.hairy.is_none() {
-            self.hairy = Some(body_pipeline(&gpu.device, self.format, Body::Hairy, false));
+            self.hairy = Some(body_pipeline(
+                &gpu.device,
+                self.format,
+                Body::Hairy,
+                Abilities::default(),
+            ));
         }
         self.load(gpu, studio);
         self.hair.set(gpu, locks);
@@ -960,7 +1056,7 @@ impl Renderer {
         if self.hairy.is_none() && self.coming.is_none() {
             let (device, format) = (gpu.device.clone(), self.format);
             self.coming = Some(std::thread::spawn(move || {
-                body_pipeline(&device, format, Body::Hairy, false)
+                body_pipeline(&device, format, Body::Hairy, Abilities::default())
             }));
         }
     }
@@ -1020,10 +1116,12 @@ impl Renderer {
             let (device, format) = (gpu.device.clone(), self.format);
             let needs_map = !self.map.can_press();
             let body = if is_hairy { Body::Hairy } else { Body::Bare };
+            let abilities = Abilities { presses: true };
             let made = std::thread::spawn(move || {
                 std::thread::scope(|scope| {
-                    let map = needs_map.then(|| scope.spawn(|| MapPrograms::new(&device, true)));
-                    let pipeline = body_pipeline(&device, format, body, true);
+                    let map =
+                        needs_map.then(|| scope.spawn(|| MapPrograms::new(&device, abilities)));
+                    let pipeline = body_pipeline(&device, format, body, abilities);
                     let map = map.map(|map| map.join().expect("programs for the map"));
                     (map, pipeline)
                 })
@@ -1108,6 +1206,7 @@ impl Renderer {
         self.parts = parts;
         self.bind_group = bind(
             gpu,
+            &mut self.kept,
             [&self.view_buffer, &self.tiles],
             &self.clay,
             (&mut self.map, &self.shape, change),
@@ -1131,6 +1230,13 @@ impl Renderer {
     /// What the images that it draws to have to be.
     pub fn format(&self) -> wgpu::TextureFormat {
         self.format
+    }
+
+    /// Waits until the card has caught up with the creature, which [`load`](Self::load) only
+    /// asks for, and returns how long loading already waited for it. For timing.
+    pub fn settle(&self, gpu: &Gpu) -> Duration {
+        wait(gpu);
+        self.map.waited()
     }
 
     /// Fills as much of the target as the size of the frame, from its top left corner. Returns
@@ -1345,6 +1451,7 @@ impl Renderer {
             lit_end: lit[1].into(),
             is_outline: is_outline.into(),
         };
+        send(size_of::<View>());
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
     }
@@ -1470,11 +1577,11 @@ pub(crate) fn body_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     body: Body,
-    presses: bool,
+    abilities: Abilities,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("viewport"),
-        source: wgpu::ShaderSource::Wgsl((field_shader(presses) + VIEWPORT_SHADER).into()),
+        source: wgpu::ShaderSource::Wgsl((abilities.shader() + VIEWPORT_SHADER).into()),
     });
     let targets = [Some(format.into()), Some(hair::DEPTH.into())];
     let (entry, targets) = match body {
@@ -1524,14 +1631,16 @@ const NOWHERE: [f32; 4] = [1e6, 1e6, 1e6, 0.0];
 
 fn bind(
     gpu: &Gpu,
+    kept: &mut Kept,
     [view, tiles]: [&wgpu::Buffer; 2],
     clay: &ClayBuffer,
     (map, shape, change): (&mut SpaceMap, &Shape, &Change),
     studio: &Studio,
 ) -> wgpu::BindGroup {
     let device = &gpu.device;
-    let segments = storage(device, "segments", bytemuck::cast_slice(&shape.segments));
-    let scars = ScarBuffers::new(device, studio.scars());
+    let mut make = |label, contents: &[u8]| kept.make(gpu, label, contents);
+    let segments = make("segments", bytemuck::cast_slice(&shape.segments));
+    let scars = ScarBuffers::of(&mut make, studio.scars());
     let handles: Vec<[f32; 4]> = studio
         .handles()
         .iter()
@@ -1544,11 +1653,12 @@ fn bind(
             handle.position.extend(f32::from(is_secondary)).into()
         })
         .collect();
-    let handles = storage(device, "handles", bytemuck::cast_slice(&handles));
-    let plates = PlateBuffers::of(device, &shape.plates, &shape.corners);
-    let webs = storage(device, "webs", bytemuck::cast_slice(&shape.webs));
-    let heads = storage(device, "heads", bytemuck::cast_slice(&shape.heads));
-    let hide = hide_buffer(device, studio.seen());
+    let handles = make("handles", bytemuck::cast_slice(&handles));
+    let plates = PlateBuffers::of(&mut make, &shape.plates, &shape.corners);
+    let webs = make("webs", bytemuck::cast_slice(&shape.webs));
+    let heads = make("heads", bytemuck::cast_slice(&shape.heads));
+    let words = hide_words(studio.seen().hide());
+    let hide = make("hide", bytemuck::cast_slice(&words));
     let shape = [
         (0, &segments),
         (2, &scars.chunks),
@@ -1601,4 +1711,20 @@ fn bind(
         layout: &body_layout(device),
         entries: &entries,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed;
+
+    #[test]
+    fn only_what_differs_is_sent() {
+        let before = vec![0u8; 2000];
+        assert!(changed(&before, &before).is_empty());
+        let mut after = before.clone();
+        after[600] = 1;
+        after[1023] = 1;
+        after[1999] = 1;
+        assert_eq!(changed(&before, &after), [512..1024, 1536..2000]);
+    }
 }

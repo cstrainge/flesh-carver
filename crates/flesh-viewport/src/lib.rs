@@ -60,7 +60,7 @@ pub use change::Change;
 pub use clay::ClayBuffer;
 pub use coming::Coming;
 pub use deed::Deed;
-pub use demo::{clawed_arm, many_knees};
+pub use demo::{clawed_arm, dragon, fat_ogre, many_knees};
 pub use drift::MovedSkin;
 pub use ground::Ground;
 pub use hair::Lock;

@@ -237,6 +237,8 @@ impl<'a> Creature<'a> {
                     Some(text) => slider.group = Some(text),
                     None => fail("this needs a text in quotes"),
                 },
+                // The limbs that the layer for copies is about.
+                (Some(ast::Expr::Name("onto")), AssignOp::Set) => {}
                 (Some(ast::Expr::Name(what @ ("layer" | "hidden" | "locked"))), AssignOp::Set) => {
                     match value.node.expr() {
                         Some(ast::Expr::Bool(is_on)) => match what {

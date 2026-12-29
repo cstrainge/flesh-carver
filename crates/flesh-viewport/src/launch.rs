@@ -5,7 +5,7 @@ use std::{error::Error, path::PathBuf, process::ExitCode};
 
 use crate::{
     Anatomy, Frame, Gpu, Ground, Light, Lock, OrbitCamera, Renderer, SNAPSHOT, Studio, Tool, app,
-    bench, export, many_knees, save_image,
+    bench, dragon, export, fat_ogre, many_knees, save_image,
     shelf::{self, Creature},
     snapshot,
 };
@@ -27,6 +27,8 @@ exist yet starts out as a bare torso.
   --layers         With --export: bones and flesh in a file each
   --knees N        Take something that crawls on N legs instead of a creature of yours.
                    It is for timing. Only for an image
+  --ogre           The same with a fat ogre, seen from so close that it fills the image
+  --dragon N       The same with a dragon of about N parts
   --size WxH       Image size (default 1600x1000)
   --yaw DEGREES    Camera angle around the creature
   --pitch DEGREES  Camera angle above it
@@ -57,6 +59,8 @@ struct Options {
     in_layers: bool,
     bench: bool,
     knees: Option<usize>,
+    ogre: bool,
+    dragon: Option<usize>,
     size: Option<[u32; 2]>,
     view: View,
     bend: f32,
@@ -93,6 +97,8 @@ impl Options {
             in_layers: false,
             bench: false,
             knees: None,
+            ogre: false,
+            dragon: None,
             size: None,
             view: View::default(),
             bend: 0.0,
@@ -120,6 +126,14 @@ impl Options {
                 "--export" => options.export = Some(value()?.into()),
                 "--layers" => options.in_layers = true,
                 "--bench" => options.bench = true,
+                "--ogre" => options.ogre = true,
+                "--dragon" => {
+                    let text = value()?;
+                    let parts = text.parse().ok().filter(|n| (200..=5000).contains(n));
+                    let parts =
+                        parts.ok_or(format!("--dragon goes from 200 to 5000, not {text:?}"))?;
+                    options.dragon = Some(parts);
+                }
                 "--knees" => {
                     let text = value()?;
                     let knees = text.parse().ok().filter(|n| (1..=500).contains(n));
@@ -226,12 +240,21 @@ pub fn run(
 
 /// Builds the creature the options name, and prints what had to be left out.
 fn load(options: &Options) -> Result<Creature, Box<dyn Error>> {
-    if let Some(knees) = options.knees {
+    let dummy = match (options.knees, options.dragon, options.ogre) {
+        (Some(knees), None, false) => Some(many_knees(knees)),
+        (None, Some(parts), false) => Some(dragon(parts)),
+        (None, None, true) => Some(fat_ogre()),
+        (None, None, false) => None,
+        _ => return Err("only one of --knees, --ogre and --dragon".into()),
+    };
+    if let Some(dummy) = dummy {
         if options.creature.is_some() || !options.bench && options.shot.is_none() {
-            return Err("--knees needs --bench or --shot, and no creature".into());
+            return Err(
+                "--knees, --ogre and --dragon need --bench or --shot, and no creature".into(),
+            );
         }
         return Ok(Creature {
-            studio: Studio::new(many_knees(knees)),
+            studio: Studio::new(dummy),
             path: None,
             is_new: true,
             notices: Vec::new(),
@@ -301,6 +324,14 @@ fn start(
             .studio
             .set_floor(flesh_kernel::Floor::level(height));
         creature.studio.release_floor();
+    }
+    if options.ogre {
+        // Its belly, from so close that there is nothing else.
+        camera.zoom(1.4);
+    }
+    if options.dragon.is_some() {
+        // All of it would be a thin line.
+        camera.zoom(1.2);
     }
     if let Some(tight) = options.tight {
         creature.studio.set_tight(tight);

@@ -94,6 +94,7 @@ fn drift_texture(device: &wgpu::Device, queue: &wgpu::Queue, field: &Field) -> w
         );
         ([nx, ny, nz + 1], texels)
     });
+    crate::renderer::send(16 * texels.len());
     let texture = device.create_texture_with_data(
         queue,
         &descriptor(size),

@@ -13,7 +13,7 @@ use wgpu::util::DeviceExt;
 use crate::{
     Change,
     drift::{self, MovedSkin},
-    renderer::{Segment, field_shader},
+    renderer::{Abilities, Segment},
 };
 
 /// About how many cells there are, and the most words that they take.
@@ -56,6 +56,8 @@ pub struct SpaceMap {
     rows: wgpu::Buffer,
     /// How long it took the last time to draw all of it.
     whole: Cell<Duration>,
+    /// How long the last update waited for the card, when it went in slices.
+    waited: Cell<Duration>,
     /// Samples of the distance near the skin, and one for each cell.
     solid: wgpu::TextureView,
     rough: wgpu::TextureView,
@@ -92,9 +94,10 @@ pub(crate) struct MapPrograms {
 
 impl MapPrograms {
     /// Those that press flesh flat are slower even where there is none to press.
-    pub fn new(device: &wgpu::Device, presses: bool) -> Self {
-        let source =
-            field_shader(presses).replace("var<storage, read> map", "var<storage, read_write> map");
+    pub fn new(device: &wgpu::Device, abilities: Abilities) -> Self {
+        let source = abilities
+            .shader()
+            .replace("var<storage, read> map", "var<storage, read_write> map");
         let mut drawing = include_str!("shaders/mapping.wgsl").to_owned();
         let format = solid_format(device);
         if format != wgpu::TextureFormat::R16Float {
@@ -200,7 +203,7 @@ impl SpaceMap {
     pub fn new(device: &wgpu::Device) -> Self {
         let format = solid_format(device);
         Self {
-            programs: MapPrograms::new(device, false),
+            programs: MapPrograms::new(device, Abilities::default()),
             pressing: None,
             ignores_press: false,
             buffer: buffer(device, HEAD),
@@ -218,12 +221,18 @@ impl SpaceMap {
                 mapped_at_creation: false,
             }),
             whole: Cell::new(Duration::ZERO),
+            waited: Cell::new(Duration::ZERO),
             solid: solid(device, format, [1; 3]),
             rough: solid(device, format, [1; 3]),
             format,
             still: MovedSkin::none(device),
             grid: None,
         }
+    }
+
+    /// How long the last update waited for the card itself. For timing.
+    pub fn waited(&self) -> Duration {
+        self.waited.get()
     }
 
     pub fn buffer(&self) -> &wgpu::Buffer {
@@ -243,7 +252,7 @@ impl SpaceMap {
     /// were no floor.
     pub fn prepare_press(&mut self, device: &wgpu::Device) {
         if !self.can_press() {
-            self.set_pressing(MapPrograms::new(device, true));
+            self.set_pressing(MapPrograms::new(device, Abilities { presses: true }));
         }
     }
 
@@ -328,6 +337,7 @@ impl SpaceMap {
             changes.extend((0..count).map(|i| bits.get(i).copied().unwrap_or(0)));
         }
         changes.extend(change.spheres.as_flattened().iter().map(|n| n.to_bits()));
+        crate::renderer::send(4 * changes.len());
         let changes = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("changes"),
             contents: bytemuck::cast_slice(&changes),
@@ -399,8 +409,10 @@ impl SpaceMap {
             if is_all {
                 self.whole.set(start.elapsed());
             }
+            self.waited.set(start.elapsed());
             return;
         }
+        self.waited.set(Duration::ZERO);
         let mut encoder = encoder();
         for (pipeline, groups) in [
             (&programs.blocks, of_blocks),

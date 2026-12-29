@@ -124,7 +124,11 @@ impl Shell {
             let inside = self.sign(&desk, cx)?;
             Some(place(room).child(inside).into_any_element())
         });
-        [brush, sign, ball, outline].into_iter().flatten().collect()
+        let stack = Some(self.stack(rooms, &desk, cx));
+        [brush, sign, ball, outline, stack]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     /// The size and the strength of what is in hand, and whether it works on both sides.
