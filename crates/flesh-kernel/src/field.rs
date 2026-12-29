@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fmt::Debug,
     sync::{Arc, OnceLock},
 };
@@ -591,6 +592,81 @@ impl Field {
         let kept = self.webs.iter().filter(|web| !is_gone(web));
         field.set_webs(kept.cloned().collect());
         field
+    }
+
+    /// Only some bones of the creature, with all that is on them, and the sculpting there.
+    /// The names are those of [`Part`]s and of [plates](PosedPlate). Returns `None` if no
+    /// flesh is left.
+    ///
+    /// What is left looks as it did, except where it ran into what is gone.
+    pub fn only(&self, is_kept: impl Fn(&str) -> bool) -> Option<Self> {
+        let anatomy = self.layout.anatomy();
+        let mut bones: HashMap<usize, bool> = HashMap::new();
+        if let Some(anatomy) = anatomy {
+            for (part, owners) in self.parts.iter().zip(&anatomy.owners) {
+                if !part.is_muscle {
+                    bones.insert(owners[0], is_kept(&part.name));
+                }
+            }
+        }
+        let stays = |i: usize| {
+            let part = &self.parts[i];
+            if !part.is_muscle {
+                return is_kept(&part.name);
+            }
+            // One end of a strap in the air would be no help.
+            let owners = anatomy.map(|anatomy| &anatomy.owners[i]);
+            owners.is_none_or(|owners| owners.iter().all(|bone| bones.get(bone) == Some(&true)))
+        };
+        let kept: Vec<usize> = (0..self.parts.len()).filter(|i| stays(*i)).collect();
+        if kept.is_empty() {
+            return None;
+        }
+        let mut field = Self::new(kept.iter().map(|i| self.parts[*i].clone()).collect());
+        field.folds = kept.iter().map(|i| self.folds[*i]).collect();
+        if let Some(anatomy) = anatomy {
+            field.layout = Layout::new(
+                Anatomy {
+                    limbs: anatomy.limbs.clone(),
+                    owners: kept.iter().map(|i| anatomy.owners[*i].clone()).collect(),
+                    fused: anatomy.fused.clone(),
+                },
+                &field.parts,
+            );
+        }
+        let webs = self.webs.iter().filter_map(|web| {
+            let mut bones = web.bones;
+            for bone in &mut bones {
+                *bone = kept.binary_search(bone).ok()?;
+            }
+            Some(WebPanel {
+                bones,
+                ..web.clone()
+            })
+        });
+        field.webs = webs.collect();
+        let creases = self.creases.iter();
+        field.creases = creases
+            .filter(|crease| crease.is_on(&is_kept))
+            .cloned()
+            .collect();
+        let heads = self.heads.iter().filter(|head| is_kept(&head.home));
+        field.heads = heads.cloned().collect();
+        let eyes = self.eyes.iter().filter(|eye| is_kept(&eye.home));
+        field.eyes = eyes.cloned().collect();
+        let plates = self.plates.iter().zip(&self.shells);
+        let plates = plates.filter(|(plate, _)| is_kept(&plate.name));
+        (field.plates, field.shells) = plates.map(|(p, shell)| (p.clone(), shell.clone())).unzip();
+        field.drift = self.drift.clone();
+        field.tugs = self.tugs.clone();
+        field.stiff = self.stiff.clone();
+        field.joint_detail = self.joint_detail.clone();
+        field.is_looking_back = self.is_looking_back;
+        field.set_clay(self.coat.as_ref().map(|coat| coat.clay().clone()));
+        field.look_back(self.is_looking_back);
+        // Scales go by places. Those of the rest have no skin left to show on.
+        field.wear(self.hide.clone());
+        Some(field)
     }
 
     /// The pieces of every [`Web`](crate::Web).

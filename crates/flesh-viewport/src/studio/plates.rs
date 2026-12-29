@@ -52,7 +52,7 @@ impl Studio {
                 from: at[1],
                 depth,
             }
-        } else if let Some(hit) = self.flesh.raycast(camera.eye(), ray) {
+        } else if let Some(hit) = self.seen().raycast(camera.eye(), ray) {
             let mut line = Scar::new(LINE);
             line.push(&self.flesh, hit);
             Work::Draw {
@@ -237,7 +237,7 @@ impl Studio {
     /// The same, with the point of the plate that is there.
     pub(super) fn plate_hit(&self, camera: &OrbitCamera, at: [f32; 2]) -> Option<(Arc<str>, Vec3)> {
         let (eye, ray) = (camera.eye(), camera.ray(at[0], at[1]));
-        let hit = self.flesh.raycast(eye, ray)?;
+        let hit = self.seen().raycast(eye, ray)?;
         let skin = eye.distance(hit);
         let reach = |plate: &PosedPlate| {
             let mut t = (skin - 2.0 * plate.thickness).max(0.0);
@@ -253,7 +253,7 @@ impl Studio {
             }
             None
         };
-        let plates = self.flesh.plates().iter().filter(|plate| !plate.is_limb);
+        let plates = self.seen().plates().iter().filter(|plate| !plate.is_limb);
         let plates = plates.filter_map(|plate| Some((reach(plate)?, &plate.name)));
         let nearest = plates.min_by(|a, b| a.0.total_cmp(&b.0));
         nearest.map(|(t, name)| (name.clone(), eye + ray * t))

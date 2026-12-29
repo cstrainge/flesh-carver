@@ -658,3 +658,82 @@ fn a_sculpted_point_on_a_joint_keeps_its_shape_when_it_bends() {
         assert!((0.6..1.7).contains(&wider), "{angle}: {bent:?} {still:?}");
     }
 }
+
+/// Two round fingers along x, side by side.
+fn fingers() -> Field {
+    let finger = |name: &str, z: f32| {
+        let [from, to] = [-0.3, 0.3].map(|x| Vec3::new(x, 0.0, z));
+        let section = [CrossSection::default(); 2];
+        let limb = TaperedCapsule::new(from, to, 0.1, 0.1, Vec3::Z, section);
+        Part {
+            name: name.into(),
+            rest: limb.clone(),
+            posed: limb,
+            softness: 0.0,
+            detail: None,
+            is_muscle: false,
+            continues: false,
+            is_secondary: false,
+        }
+    };
+    Field::new(vec![finger("one", 0.0), finger("other", 0.23)])
+}
+
+/// How high the skin is across the top of the first finger, or the other one.
+fn across(clay: &Clay, middle: f32) -> Vec<f32> {
+    let mut body = fingers();
+    body.set_clay(Some(Arc::new(clay.clone())));
+    let height = |i: i32| {
+        let from = Vec3::new(0.0, 0.5, middle + 0.01 * i as f32);
+        body.raycast(from, -Vec3::Y).expect("it is below").y
+    };
+    (-4..=4).map(height).collect()
+}
+
+fn along_top(clay: &Clay, brush: Brush, width: f32, strength: f32) -> Scar {
+    let mut stroke = Scar::sculpting(brush, width, strength);
+    for i in 0..=30 {
+        let from = Vec3::new(-0.15 + 0.01 * i as f32, 0.5, 0.0);
+        let p = fingers().raycast(from, -Vec3::Y).expect("it is below");
+        stroke.extend(clay.bind(p));
+    }
+    stroke
+}
+
+#[test]
+fn flatten_makes_a_round_top_level_and_leaves_the_next_finger_alone() {
+    let bare = Clay::new(fingers());
+    let spread = |heights: &[f32]| heights[4] - heights[1].min(heights[7]);
+    let round = across(&bare, 0.0);
+    let mut last = round.clone();
+    let mut clay = bare.clone();
+    for _ in 0..3 {
+        clay.add(&[along_top(&bare, Brush::Flat, 0.07, 0.6)]);
+        let now = across(&clay, 0.0);
+        assert!(spread(&now) < spread(&last), "{now:?} {last:?}");
+        // It only takes away.
+        assert!(now.iter().zip(&round).all(|(a, b)| *a < b + 5e-4));
+        last = now;
+    }
+    assert!(spread(&last) < 0.4 * spread(&round), "{last:?} {round:?}");
+    let [a, b] = [&bare, &clay].map(|clay| across(clay, 0.23));
+    assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-4));
+}
+
+#[test]
+fn fill_brings_a_groove_up_to_what_is_around_it() {
+    let bare = Clay::new(fingers());
+    let mut clay = bare.clone();
+    clay.add(&[along_top(&bare, Brush::Crease, 0.04, 1.0)]);
+    let groove = |clay: &Clay| {
+        let heights = across(clay, 0.0);
+        heights[3].min(heights[5]) - heights[4]
+    };
+    let deep = groove(&clay);
+    assert!(deep > 0.003, "{deep}");
+    for _ in 0..2 {
+        clay.add(&[along_top(&bare, Brush::Flat, 0.05, -0.8)]);
+    }
+    let left = groove(&clay);
+    assert!(left < 0.35 * deep, "{left} {deep}");
+}
