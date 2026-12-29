@@ -217,6 +217,7 @@ impl App {
             Action::DrawRibs(studio.draws_ribs()),
             Action::ShapeSpot(studio.shapes_spot()),
             Action::FattenSpot(studio.fattens_spot()),
+            Action::Stuff(studio.stuffs()),
             Action::PullSkin(studio.pulls_skin()),
             Action::PoseEyes(studio.eyes_together()),
             Action::LimbFollows(self.limb_follows),
