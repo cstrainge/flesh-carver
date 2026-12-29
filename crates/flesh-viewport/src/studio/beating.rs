@@ -917,6 +917,10 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                         let shine = dice.below(101) as u8;
                         let look = flesh_kernel::Finish {
                             shine,
+                            places: flesh_kernel::Places {
+                                folds: shine / 2,
+                                ..flesh_kernel::Places::default()
+                            },
                             ..flesh_kernel::Finish::SCAR
                         };
                         studio.set_mask_finish((shine > 20).then_some(look));

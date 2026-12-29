@@ -12,7 +12,7 @@ use std::{
 
 use flesh_creature::MaskLabel;
 use flesh_kernel::{Armature, Field, Mask, Scar};
-use flesh_mesh::{Coats, Model, Print, Size, Solid, Texture, bake, write_fbx, write_obj};
+use flesh_mesh::{Coats, Layer, Model, Print, Size, Solid, Texture, bake, write_fbx, write_obj};
 use serde::{Deserialize, Serialize};
 
 /// How many textures are written at the same time.
@@ -128,7 +128,11 @@ pub fn export(
         .filter_map(|label| Some((label, label.finish?)));
     let coats = Coats {
         painted: looks
-            .map(|(label, finish)| (painted(label), finish))
+            .map(|(label, finish)| Layer {
+                paint: painted(label),
+                wiped: Mask::of_wiped(flesh, &label.name, scars),
+                finish,
+            })
             .collect(),
         sculpted: Mask::of_scars(flesh, scars),
     };

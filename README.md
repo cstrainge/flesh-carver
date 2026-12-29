@@ -250,8 +250,11 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   texture of every mask, except those where you turn *Export* off. Eyes and teeth take no
   paint.
   Under *Skin there*, *Own look* gives what you paint a color, shine and pores of its own in the
-  exported textures: old scars, stains, wet spots. The view does not show that yet. Scars from the
-  Scar tool look like scars there by themselves.
+  exported textures: old scars, stains, wet spots, gold leaf. The view does not show that yet. Scars
+  from the Scar tool look like scars there by themselves.
+  Such a look can also go places by itself. Pick a *Material* such as *Grime* or *Gilded*, and it
+  settles in the folds or on the edges, over bone, on thin skin, over muscle or on top, as much as
+  its sliders say. Paint where you want more of it, and wipe it off where you want none.
   *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
   moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
   back, and the skin between the patches does the stretching. Leave gaps where it should bend.
