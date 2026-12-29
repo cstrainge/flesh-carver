@@ -469,8 +469,8 @@ impl Sheet {
             }
             Look::Bend | Look::BendMore => {
                 let size = match dot.look {
-                    Look::Bend => 7.0,
-                    _ => 5.5,
+                    Look::Bend => 8.5,
+                    _ => 7.0,
                 };
                 let size = size + more;
                 let ends = [[size, 0.0], [0.0, size], [-size, 0.0], [0.0, -size]];
@@ -500,7 +500,7 @@ impl Sheet {
                 return self.square(at, drop, size.floor(), OXBLOOD, Some((2.0, BONE)));
             }
             Look::End => (5.5, OXBLOOD, (2.0, BONE)),
-            Look::Bulge => (4.0, BONE, (1.5, PANEL)),
+            Look::Bulge => (5.5, BONE, (1.5, PANEL)),
             Look::Between if dot.is_hot => (3.5, BONE, (1.5, PANEL)),
             Look::Between => (2.5, BONE.faded(0.55), (1.0, PANEL)),
             Look::Doomed => (6.0, ALARM, (2.0, BONE)),

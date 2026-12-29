@@ -720,9 +720,11 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
     assert_eq!(straps(&again)[0].bends, calf.bends);
     // Older files say it with the bulges.
     let text = std::fs::read_to_string(&path).unwrap();
-    let older = text.replace("bends = [(0.25, 0.2)]", "");
+    let lines = text
+        .lines()
+        .filter(|line| !line.trim().starts_with("bends"));
+    let older = lines.collect::<Vec<_>>().join("\n");
     let older = older.replace("(0.3, 0.05)", "(0.3, 0.05, 0.2)");
-    assert_ne!(older, text.replace("bends = [(0.25, 0.2)]", ""));
     std::fs::write(&path, older).unwrap();
     let older = straps(&Document::open(&path).unwrap()).to_vec();
     assert_eq!((older[0].bends[0].at, older[0].bends[0].aside), (0.3, 0.2));
