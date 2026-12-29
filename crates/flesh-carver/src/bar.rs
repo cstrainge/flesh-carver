@@ -501,6 +501,17 @@ mod tests {
         bar.follow(&super::entries(&app.desk()));
     }
 
+    /// Without its line in `look::relief` a brush falls back to the icon that Sculpt has.
+    #[test]
+    fn every_brush_has_a_ball_of_its_own() {
+        let bare: Vec<_> = brushes(&table().desk())
+            .into_iter()
+            .filter(|brush| look::clay_ball(&brush.name, brush.color).is_none())
+            .map(|brush| brush.name)
+            .collect();
+        assert!(bare.is_empty(), "draw these in look::relief: {bare:?}");
+    }
+
     #[test]
     fn every_tool_is_listed_once_and_can_be_taken() {
         let (mut app, mut bar) = (table(), Bar::default());
