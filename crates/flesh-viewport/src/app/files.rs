@@ -150,18 +150,18 @@ impl App {
     pub(super) fn ask_for_file(
         &mut self,
         dialog: rfd::AsyncFileDialog,
-        saves: bool,
+        wants: Wants,
         picked: impl FnOnce(PathBuf) -> Picked + Send + 'static,
     ) {
         self.errands.push(Errand::File {
             dialog: Box::new(dialog),
-            saves,
+            wants,
             picked: Box::new(picked),
         });
     }
 
     pub(super) fn browse(&mut self) {
-        self.ask_for_file(self.dialog(), false, Picked::Open);
+        self.ask_for_file(self.dialog(), Wants::Open, Picked::Open);
     }
 
     /// Saves the creature where it is. A new one first needs a name.
@@ -193,7 +193,11 @@ impl App {
         } else {
             format!("{} copy.flesh", self.name())
         };
-        self.ask_for_file(self.dialog().set_file_name(name), true, Picked::SaveAs);
+        self.ask_for_file(
+            self.dialog().set_file_name(name),
+            Wants::Save,
+            Picked::SaveAs,
+        );
     }
 
     pub(super) fn save_as(&mut self, picked: PathBuf) {
@@ -224,7 +228,7 @@ impl App {
             _ => dialog,
         };
         let name = dialog.set_file_name("my_piece.flesh");
-        self.ask_for_file(name, true, Picked::Piece);
+        self.ask_for_file(name, Wants::Save, Picked::Piece);
     }
 
     /// Writes the limb that was selected as a piece, and has it ready to drag out.
@@ -286,7 +290,7 @@ impl App {
             Err(_) => dialog,
         };
         let name = dialog.set_file_name(format!("{}.flesh", self.name()));
-        self.ask_for_file(name, true, Picked::Body);
+        self.ask_for_file(name, Wants::Save, Picked::Body);
     }
 
     /// Writes the creature as one to start others from. It stays the one that is worked on,
@@ -319,7 +323,10 @@ impl App {
             .add_filter("FBX, with bones", &["fbx"])
             .add_filter("OBJ, only the quads", &["obj"])
             .set_file_name(format!("{}.fbx", self.name()));
-        self.ask_for_file(dialog, true, move |path| Picked::Export { path, order });
+        self.ask_for_file(dialog, Wants::Save, move |path| Picked::Export {
+            path,
+            order,
+        });
     }
 
     pub(super) fn ask_where_to_print(&mut self) {
@@ -328,7 +335,10 @@ impl App {
             .add_filter("STL, for any slicer", &["stl"])
             .set_file_name(format!("{}.stl", self.name()));
         let print = self.print;
-        self.ask_for_file(dialog, true, move |path| Picked::Print { path, print });
+        self.ask_for_file(dialog, Wants::Save, move |path| Picked::Print {
+            path,
+            print,
+        });
     }
 
     /// Writes the creature as a solid, the way it stands there.
@@ -368,7 +378,7 @@ impl App {
         if usual.is_dir() {
             dialog = dialog.set_directory(usual);
         }
-        self.ask_for_file(dialog, false, Picked::Project);
+        self.ask_for_file(dialog, Wants::Open, Picked::Project);
     }
 
     pub(super) fn pick_project(&mut self, path: &Path) {
@@ -385,8 +395,10 @@ impl App {
         if !self.can_send() {
             return;
         }
-        if Engine::newest().is_none() {
-            return self.say(NO_ENGINE);
+        if Engine::newest(prefs::unreal_engine()).is_none() {
+            self.say("Unreal is hiding. Show me the folder it is in, such as UE_5.9.");
+            let dialog = rfd::AsyncFileDialog::new().set_title("Which folder is Unreal in?");
+            return self.ask_for_file(dialog, Wants::Folder, Picked::Engine);
         }
         // Where Unreal puts them.
         let usual = shelf::documents().join("Unreal Projects");
@@ -397,7 +409,18 @@ impl App {
         if std::fs::create_dir_all(&usual).is_ok() {
             dialog = dialog.set_directory(usual);
         }
-        self.ask_for_file(dialog, true, Picked::NewProject);
+        self.ask_for_file(dialog, Wants::Save, Picked::NewProject);
+    }
+
+    /// Remembers where Unreal is, and goes on to what that was for.
+    pub(super) fn pick_engine(&mut self, folder: &Path) {
+        match Engine::around(folder) {
+            Some(engine) => {
+                prefs::set_unreal_engine(engine.folder());
+                self.ask_for_new_project();
+            }
+            None => self.say("There is no Unreal in that folder. Nothing was made."),
+        }
     }
 
     /// Makes an Unreal project, and opens it once the creature is in there.
@@ -405,8 +428,8 @@ impl App {
         if !self.can_send() {
             return;
         }
-        let Some(engine) = Engine::newest() else {
-            return self.say(NO_ENGINE);
+        let Some(engine) = Engine::newest(prefs::unreal_engine()) else {
+            return self.ask_for_new_project();
         };
         match Project::create(path, &engine) {
             Ok(project) => {
@@ -452,13 +475,15 @@ impl App {
         let path = project.file(&name);
         let write = self.exporter(name.clone(), path, settings);
         let sending = self.sending.clone();
+        let makes_new = engine.is_some();
         self.errands.push(Errand::Work(Box::new(move || {
             let send = || -> Result<(bool, bool), Box<dyn Error>> {
                 let is_changed = project.prepare()?;
                 project.hold(&name)?;
                 project.release(&name, &write()?.moves)?;
+                // A new one that does not open can be opened by hand.
                 let opens = engine.is_some_and(|engine| engine.edit(&project).is_ok());
-                Ok((is_changed, opens))
+                Ok((is_changed && !makes_new, opens))
             };
             let told = match send() {
                 Ok((_, true)) => format!(
@@ -568,8 +593,6 @@ impl App {
         }
     }
 }
-
-const NO_ENGINE: &str = "No Unreal Engine is installed here. Epic's launcher installs one.";
 
 #[cfg(test)]
 mod tests {

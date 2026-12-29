@@ -60,42 +60,87 @@ pub struct Project {
 /// An Unreal Engine on this computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Engine {
+    /// What projects say to ask for it.
+    called: String,
     /// Like 5.9.
-    version: (u32, u32),
+    version: (u64, u64),
     folder: PathBuf,
 }
 
 impl Engine {
-    /// The newest one that Epic's launcher installed.
-    pub fn newest() -> Option<Self> {
+    /// The newest one that can be found. `known` is where the artist said that one is.
+    pub fn newest(known: Option<PathBuf>) -> Option<Self> {
         let folder = |name: &str| env::var_os(name).map(PathBuf::from);
-        let (list, usual) = if cfg!(windows) {
-            let list = folder("ProgramData")?.join("Epic");
-            (list, folder("ProgramFiles")?.join("Epic Games"))
+        let [list, usual] = if cfg!(windows) {
+            let list = folder("ProgramData").map(|list| list.join("Epic"));
+            let usual = folder("ProgramFiles").map(|usual| usual.join("Epic Games"));
+            [list, usual]
         } else {
-            let list = folder("HOME")?.join("Library/Application Support/Epic");
-            (list, "/Users/Shared/Epic Games".into())
+            let list = folder("HOME").map(|home| home.join("Library/Application Support/Epic"));
+            [list, Some("/Users/Shared/Epic Games".into())]
         };
-        let list = list.join("UnrealEngineLauncher/LauncherInstalled.dat");
-        let listed = listed(&fs::read_to_string(list).unwrap_or_default());
-        let there = fs::read_dir(usual).into_iter().flatten().flatten();
-        let there = there.filter_map(|entry| Self::at(entry.path()));
-        let all = listed.into_iter().chain(there);
-        all.filter(|engine| engine.editor().exists())
-            .max_by_key(|engine| engine.version)
+        let list = list.map(|list| list.join("UnrealEngineLauncher/LauncherInstalled.dat"));
+        let list = list.and_then(|list| fs::read_to_string(list).ok());
+        let [builds, mut folders] = registered();
+        folders.extend(known.map(|known| (String::new(), known)));
+        let others = listed(&list.unwrap_or_default()).into_iter();
+        let others = others.chain(usual.map(|usual| inside(&usual)).unwrap_or_default());
+        folders.extend(others.map(|folder| (String::new(), folder)));
+        Self::newest_of(builds.into_iter().chain(folders))
     }
 
-    /// One in a folder that is called like the launcher calls them, such as `UE_5.9`.
-    fn at(folder: PathBuf) -> Option<Self> {
-        let version = version(folder.file_name()?.to_str()?)?;
-        Some(Self { version, folder })
+    /// The newest of these folders, each with its name if it has one, and the first of those that
+    /// are equally new. They may be long gone.
+    fn newest_of(all: impl IntoIterator<Item = (String, PathBuf)>) -> Option<Self> {
+        let all = all
+            .into_iter()
+            .filter_map(|(name, folder)| Self::at(name, folder));
+        let mut newest: Option<Self> = None;
+        for engine in all {
+            if newest
+                .as_ref()
+                .is_none_or(|newest| engine.version > newest.version)
+            {
+                newest = Some(engine);
+            }
+        }
+        newest
+    }
+
+    fn at(name: String, folder: PathBuf) -> Option<Self> {
+        let told = fs::read_to_string(folder.join("Engine/Build/Build.version")).ok()?;
+        let told: serde_json::Value = serde_json::from_str(&told).ok()?;
+        let [major, minor] = ["MajorVersion", "MinorVersion"].map(|part| told[part].as_u64());
+        let version = (major?, minor?);
+        let called = match name.is_empty() {
+            true => format!("{}.{}", version.0, version.1),
+            false => name,
+        };
+        let engine = Self {
+            called,
+            version,
+            folder,
+        };
+        engine.editor().exists().then_some(engine)
+    }
+
+    /// The one that somebody means who picks this folder, which may be around it or in it.
+    pub fn around(picked: &Path) -> Option<Self> {
+        let above = picked.ancestors().map(Path::to_owned);
+        let all = above.chain(inside(picked));
+        let mut all = all.filter_map(|folder| Self::at(String::new(), folder));
+        all.next()
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
     }
 
     fn editor(&self) -> PathBuf {
-        self.folder.join(if cfg!(windows) {
-            "Engine/Binaries/Win64/UnrealEditor.exe"
-        } else {
-            "Engine/Binaries/Mac/UnrealEditor.app"
+        self.folder.join(match () {
+            () if cfg!(windows) => "Engine/Binaries/Win64/UnrealEditor.exe",
+            () if cfg!(target_os = "macos") => "Engine/Binaries/Mac/UnrealEditor.app",
+            () => "Engine/Binaries/Linux/UnrealEditor",
         })
     }
 
@@ -114,22 +159,54 @@ impl Engine {
     }
 }
 
-/// The engines in the launcher's list of all that it installed.
-fn listed(list: &str) -> Vec<Engine> {
-    let list: serde_json::Value = serde_json::from_str(list).unwrap_or_default();
-    let all = list["InstallationList"].as_array().into_iter().flatten();
-    let engines = all.filter_map(|entry| {
-        Some(Engine {
-            version: version(entry["AppName"].as_str()?)?,
-            folder: entry["InstallLocation"].as_str()?.into(),
-        })
-    });
-    engines.collect()
+fn inside(folder: &Path) -> Vec<PathBuf> {
+    let there = fs::read_dir(folder).into_iter().flatten().flatten();
+    there.map(|entry| entry.path()).collect()
 }
 
-fn version(name: &str) -> Option<(u32, u32)> {
-    let (major, minor) = name.strip_prefix("UE_")?.split_once('.')?;
-    Some((major.parse().ok()?, minor.parse().ok()?))
+/// Where the launcher's list of all that it installed says that engines are.
+fn listed(list: &str) -> Vec<PathBuf> {
+    let list: serde_json::Value = serde_json::from_str(list).unwrap_or_default();
+    let all = list["InstallationList"].as_array().into_iter().flatten();
+    let engines = all.filter(|entry| {
+        let name = entry["AppName"].as_str();
+        name.is_some_and(|name| name.starts_with("UE_"))
+    });
+    let folders = engines.filter_map(|entry| Some(entry["InstallLocation"].as_str()?.into()));
+    folders.collect()
+}
+
+/// The engines that Windows knows of: those with names of their own, then the others.
+#[cfg(windows)]
+fn registered() -> [Vec<(String, PathBuf)>; 2] {
+    use winreg::{
+        RegKey,
+        enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
+    };
+    let mut named = Vec::new();
+    let builds = RegKey::predef(HKEY_CURRENT_USER);
+    if let Ok(builds) = builds.open_subkey(r"SOFTWARE\Epic Games\Unreal Engine\Builds") {
+        for (name, _) in builds.enum_values().flatten() {
+            if let Ok(folder) = builds.get_value::<String, _>(&name) {
+                named.push((name, folder.into()));
+            }
+        }
+    }
+    let mut others = Vec::new();
+    let all = RegKey::predef(HKEY_LOCAL_MACHINE);
+    if let Ok(all) = all.open_subkey(r"SOFTWARE\EpicGames\Unreal Engine") {
+        for version in all.enum_keys().flatten() {
+            let engine = all.open_subkey(version);
+            let folder = engine.and_then(|e| e.get_value::<String, _>("InstalledDirectory"));
+            others.extend(folder.map(|folder| (String::new(), folder.into())));
+        }
+    }
+    [named, others]
+}
+
+#[cfg(not(windows))]
+fn registered() -> [Vec<(String, PathBuf)>; 2] {
+    Default::default()
 }
 
 impl Project {
@@ -140,10 +217,9 @@ impl Project {
         if folder.exists() {
             return Err(format!("there already is a {name}. Pick another name").into());
         }
-        let (major, minor) = engine.version;
         let project = serde_json::json!({
             "FileVersion": 3,
-            "EngineAssociation": format!("{major}.{minor}"),
+            "EngineAssociation": engine.called,
             "Category": "",
             "Description": "",
         });
@@ -316,6 +392,7 @@ mod tests {
     fn a_new_project_is_one_that_can_be_sent_to() {
         let folder = folder("new");
         let engine = Engine {
+            called: "5.9".into(),
             version: (5, 9),
             folder: folder.clone(),
         };
@@ -332,19 +409,66 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
+    fn install(folder: &Path, version: (u64, u64)) {
+        let engine = Engine {
+            called: String::new(),
+            version,
+            folder: folder.to_owned(),
+        };
+        fs::create_dir_all(engine.editor().parent().unwrap()).unwrap();
+        fs::write(engine.editor(), "").unwrap();
+        fs::create_dir_all(folder.join("Engine/Build")).unwrap();
+        let (major, minor) = version;
+        let told = format!(r#"{{"MajorVersion": {major}, "MinorVersion": {minor}}}"#);
+        fs::write(folder.join("Engine/Build/Build.version"), told).unwrap();
+    }
+
     #[test]
-    fn the_launcher_tells_where_engines_are() {
+    fn the_newest_engine_that_is_still_there_wins() {
+        let folder = folder("engines");
+        let at = |name: &str| folder.join(name);
+        install(&at("UE_5.9"), (5, 9));
+        install(&at("own"), (5, 10));
+        // Taken off again, but some of it stayed.
+        install(&at("half"), (5, 11));
+        fs::remove_dir_all(at("half/Engine/Binaries")).unwrap();
+        let all = [
+            ("5.9", "UE_5.9"),
+            ("{a-build-of-my-own}", "own"),
+            ("", "own"),
+            ("", "half"),
+            ("", "gone"),
+        ];
+        let find = |all: &[(&str, &str)]| {
+            Engine::newest_of(
+                all.iter()
+                    .map(|(name, folder)| ((*name).into(), at(folder))),
+            )
+        };
+        assert_eq!(find(&all).unwrap().called, "{a-build-of-my-own}");
+        assert_eq!(find(&all[..1]).unwrap().called, "5.9");
+        assert_eq!(find(&all[2..]).unwrap().called, "5.10");
+        assert_eq!(find(&all[3..]), None);
+
         let list = r#"{"InstallationList": [
-            {"InstallLocation": "D:\\Epic Games\\UE_5.9", "AppName": "UE_5.9"},
-            {"InstallLocation": "D:\\Epic Games\\Bridge", "AppName": "Bridge"},
-            {"InstallLocation": "/x/UE_5.10", "AppName": "UE_5.10"}
+            {"InstallLocation": "D:\\Epic\\UE_5.9", "AppName": "UE_5.9"},
+            {"InstallLocation": "D:\\Epic\\Bridge", "AppName": "Bridge"}
         ]}"#;
-        let engines = listed(list);
-        assert_eq!(engines.len(), 2);
-        assert_eq!(engines[0].folder, Path::new(r"D:\Epic Games\UE_5.9"));
-        let newest = engines.iter().max_by_key(|engine| engine.version);
-        assert_eq!(newest.unwrap().version, (5, 10));
+        assert_eq!(listed(list), [Path::new(r"D:\Epic\UE_5.9")]);
         assert!(listed("").is_empty());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn any_folder_around_an_engine_will_do() {
+        let folder = folder("around");
+        let engine = folder.join("UE_5.9");
+        install(&engine, (5, 9));
+        for picked in [&folder, &engine, &engine.join("Engine/Binaries")] {
+            assert_eq!(Engine::around(picked).unwrap().folder(), engine);
+        }
+        assert_eq!(Engine::around(&std::env::temp_dir().join("nowhere")), None);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

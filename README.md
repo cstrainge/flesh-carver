@@ -693,7 +693,7 @@ How it works is in [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 Pick **File > Send to Unreal**. The first time it asks for your project's `.uproject` file, and
 after that it's one click. **Send to another Unreal project** changes which one it is. **Send to new Unreal project** asks for
 a name, makes a project with a floor and a sky, and opens it with the creature inside. It uses the
-newest Unreal that Epic's launcher installed. Without the window:
+newest Unreal on your computer, and asks once where that is if it can't find any. Without the window:
 
 ```sh
 flesh-carver export imp.flesh --send-to path/to/MyGame
