@@ -262,3 +262,74 @@ fn flesh_goes_flat_as_soon_as_the_card_can_draw_it() {
     assert!(!pair.old.waits_for_more());
     pair.check(&studio, "putting it down");
 }
+
+/// A bunch of feelers on something big, each thinner than the samples in the map are apart. A
+/// ray must not step over one.
+#[test]
+fn rays_do_not_slip_past_thin_limbs() {
+    let mut text = String::from("creature bug {\n  anatomy {\n");
+    text += "    bone body {\n      points = [(0, -1.9, -0.3), (0, 1.9, -0.3)]\n";
+    text += "      radius = 0.05\n    }\n";
+    let mut limb = |name: String, to: Vec3, radius: f32| {
+        let Vec3 { x, y, z } = to;
+        text += &format!(
+            "    bone {name} {{\n      parent = body.points[0.5]\n      points = [(0, 0, 0), \
+             ({x:.4}, {y:.4}, {z:.4})]\n      radius = {radius}\n      solid = 1\n    }}\n"
+        );
+    };
+    // So big to all sides that the samples are far apart.
+    for (i, to) in [1.9 * Vec3::X, -1.9 * Vec3::X, -3.6 * Vec3::Z]
+        .into_iter()
+        .enumerate()
+    {
+        limb(format!("bar{i}"), to, 0.05);
+    }
+    for i in 0..30 {
+        let (turn, out) = (2.4 * i as f32, 0.03 * (i as f32 + 0.5).sqrt());
+        let to = Vec3::new(
+            out * turn.cos(),
+            out * turn.sin(),
+            0.3 + 0.017 * (i % 7) as f32,
+        );
+        limb(format!("feeler{i}"), to, 0.003);
+    }
+    text += "  }\n}\n";
+    let path = std::env::temp_dir().join(format!("thin_limbs_{}.flesh", std::process::id()));
+    std::fs::write(&path, text).unwrap();
+    let document = Document::open(&path);
+    std::fs::remove_file(&path).unwrap();
+    let studio = Studio::open(document.unwrap()).unwrap();
+    let mut pair = Pair::new(&studio);
+    let size = 220;
+    pair.frame.size = [size; 2];
+    let flesh = studio.flesh();
+    for (yaw, pitch) in [(80.0_f32, -10.0_f32), (-60.0, 35.0)] {
+        let camera = OrbitCamera {
+            target: Vec3::new(0.021, 0.0, 0.0),
+            yaw: yaw.to_radians(),
+            pitch: pitch.to_radians(),
+            distance: 0.12 / OrbitCamera::HALF_HEIGHT,
+        };
+        pair.frame.camera = camera;
+        let seen = pixels(&pair.gpu, &pair.old, &pair.frame).unwrap();
+        let hits: Vec<bool> = (0..size * size)
+            .map(|i| {
+                let [x, y] = [i % size, i / size].map(|n| (n as f32 + 0.5) / size as f32 - 0.5);
+                flesh.raycast(camera.eye(), camera.ray(x, -y)).is_some()
+            })
+            .collect();
+        let mut missing = 0;
+        for i in size as usize..hits.len() - size as usize {
+            // Not at an outline, where a hair decides.
+            let around = [i, i - 1, i + 1, i - size as usize, i + size as usize];
+            let color = &seen[4 * i..][..3];
+            // Only what is behind everything is blue.
+            let is_empty = color[2] > color[0].saturating_add(9);
+            missing += i32::from(is_empty && around.iter().all(|i| hits[*i]));
+        }
+        assert!(
+            missing < 25,
+            "{missing} rays from {yaw}, {pitch} miss a feeler"
+        );
+    }
+}

@@ -186,6 +186,14 @@ fn solid_distance(p: vec3f, cell: Cell) -> f32 {
     return textureSampleLevel(rough, solid_sampler, at, 0.0).x;
 }
 
+// How far a ray goes on in the cell of the map that it is in.
+fn way_out(p: vec3f, ray: vec3f) -> f32 {
+    let edge = map_number(MAP_EDGE);
+    let spot = fract((p - map_low()) / edge);
+    let far = select(spot, 1.0 - spot, ray > vec3f(0.0)) / max(abs(ray), vec3f(1e-6));
+    return min(far.x, min(far.y, far.z)) * edge;
+}
+
 // Distance to the surface along the ray, or -1 for a miss.
 //
 // The samples in the map say where the skin is to within a fraction of the space between them,
@@ -204,7 +212,10 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     let leap = 0.25 * edge;
     let blur = 1.5 * gap;
     // This close, something may be there that the samples miss.
-    let band = 0.6 * gap + view.scar_height;
+    let near = 0.6 * gap + view.scar_height;
+    // Or something thinner than the samples are apart. In the middle between eight of them, all
+    // are about this far from it.
+    let near_thin = 0.9 * gap + view.scar_height;
     var t = span.x;
     // Where it was last, and how far from the skin.
     var last = vec2f(t, -1.0);
@@ -243,6 +254,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
         }
         let steep = max(map_number(cell.at + CELL_STEEP), 1.0);
         let is_thin_here = cell.at != 0u && (map[cell.at + CELL_NEAR] & CELL_THIN) != 0u;
+        let band = select(near, near_thin, is_thin_here);
         if goes_on {
             let d = solid_distance(p, cell);
             if state == SKIMS {
@@ -310,7 +322,16 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                     close = t;
                 }
                 before = vec2f(t, d);
-                t += clamp(d / steep, 0.15 * gap, edge);
+                // Something thin may be that much closer than the samples say.
+                let hidden = select(0.0, 0.9 * gap, is_thin_here);
+                let least = select(0.15, 0.4, is_thin_here) * gap;
+                var step = clamp(d / steep - hidden, least, edge);
+                if cell.at != 0u && map[cell.at + CELL_NEAR] == 0u {
+                    // There is no skin in this cell, but its samples are far apart, and something
+                    // thin may be right behind it.
+                    step = min(step, max(way_out(p, ray), cell.room) + 0.05 * gap);
+                }
+                t += step;
                 continue;
             }
             // A step that was too long shows only at the flesh itself.
