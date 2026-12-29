@@ -906,6 +906,8 @@ impl Studio {
         self.seen.take();
         let worn = self.worn_clay();
         self.flesh.set_clay(Some(worn));
+        // The skin under the hair may have moved.
+        self.comb();
     }
 
     /// Where the clay of this creature is kept, if it has a file.

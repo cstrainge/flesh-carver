@@ -10,7 +10,7 @@ use flesh_kernel::{Finish, Floor, Pupil, Vec3};
 use flesh_mesh::Print;
 
 use crate::{
-    Axis, Brushes, Dial, Face, Feature, Grip, HideLook, HideZone, Kind, Light, MaskBrush,
+    Axis, Brushes, Dial, Face, Feature, Grip, HairWay, HideLook, HideZone, Kind, Light, MaskBrush,
     MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes,
     colors::Color, export::Parcel, hand::CursorIcon,
 };
@@ -227,8 +227,8 @@ pub struct Desk<'a> {
     pub has_stroke: bool,
     /// Whether a lock of hair is picked.
     pub has_lock: bool,
-    /// Whether a drag combs hair instead of pulling out more.
-    pub combs: bool,
+    /// What a drag with the hair tool does.
+    pub hair_way: HairWay,
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,
     pub masks: &'a [MaskLabel],
@@ -410,8 +410,8 @@ pub enum Action {
     },
     /// Whether to change old strokes instead of making new ones.
     PickStrokes(bool),
-    /// Whether to comb the hair instead of pulling out more.
-    Comb(bool),
+    /// What a drag with the hair tool does from now on.
+    Hair(HairWay),
     Pick(Tool),
     /// Lists the creatures to choose from.
     Choose,

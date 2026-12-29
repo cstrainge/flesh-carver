@@ -13,9 +13,9 @@ use flesh_mesh::{Print, Size};
 use crate::settings::FLOPPY;
 use crate::studio::{WHOLE, Webbed};
 use crate::{
-    Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, KnotKind,
-    Light, Looks, Markers, MaskBrush, MuscleHold, OrbitCamera, Part, Pulled, Room, Strung, Studio,
-    Tied, Tool, Turn, TurnGrip,
+    Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HairWay, HungString,
+    KnotKind, Light, Looks, Markers, MaskBrush, MuscleHold, OrbitCamera, Part, Pulled, Room,
+    Strung, Studio, Tied, Tool, Turn, TurnGrip,
     commands::{self, Hold},
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle, Sun},
     export::{self, Parcel, Settings, export},
@@ -1016,7 +1016,11 @@ impl App {
                 is_hot: hot.as_ref() == Some(&meeting.limbs),
             }));
         }
-        if is_working && self.tool == Tool::Hair && !self.studio.is_pulling_lock() && !self.combs()
+        if is_working
+            && self.tool == Tool::Hair
+            && !self.studio.is_pulling_lock()
+            && !self.combs()
+            && !self.studio.paints_hair()
         {
             let hot = self
                 .touch()
@@ -1148,10 +1152,16 @@ impl App {
             _ => paints,
         };
         let comb = || {
-            let at = self
-                .studio
-                .comb_place(&self.camera, self.place(self.cursor))?;
-            let edge = at + self.camera.axes()[0] * self.studio.comb_width();
+            let place = self.place(self.cursor);
+            let (at, width) = if self.combs() {
+                let at = self.studio.comb_place(&self.camera, place)?;
+                (at, self.studio.comb_width())
+            } else {
+                let ray = self.camera.ray(place[0], place[1]);
+                let at = self.studio.seen().raycast(self.camera.eye(), ray)?;
+                (at, self.studio.hair_brush_width())
+            };
+            let edge = at + self.camera.axes()[0] * width;
             let [middle, edge] = [at, edge].map(|p| pixels(&p));
             Some(desk::Ring {
                 echoes: Vec::new(),
@@ -1196,7 +1206,8 @@ impl App {
                 })
             })
             .flatten();
-        let has_comb = is_working && self.combs() && !self.is_over_panel();
+        let has_comb = self.combs() || self.paints_hair();
+        let has_comb = is_working && has_comb && !self.is_over_panel();
         let ring = ring.or_else(|| has_comb.then(comb).flatten());
         Desk {
             camera: self.camera,
@@ -1219,7 +1230,7 @@ impl App {
             faint: faint.collect(),
             picks_strokes: self.picks_strokes,
             has_lock: self.studio.has_lock(),
-            combs: self.studio.combs(),
+            hair_way: self.studio.hair_way(),
             has_stroke: self.studio.has_stroke(),
             can_join: self.studio.can_join(),
             cut: self
@@ -1822,8 +1833,8 @@ impl App {
                 self.picks_strokes = picks;
                 self.changed = true;
             }
-            Action::Comb(combs) => {
-                self.studio.set_combs(combs);
+            Action::Hair(way) => {
+                self.studio.set_hair_way(way);
                 self.changed = true;
             }
             Action::MaskBrush(brush) => self.studio.set_mask_brush(brush),
@@ -2100,7 +2111,7 @@ impl App {
         self.studio.pull_row(false);
         self.studio.set_sets_limits(false);
         self.studio.drop_stroke();
-        self.studio.set_combs(false);
+        self.studio.set_hair_way(HairWay::Pull);
         self.picks_strokes = false;
         if tool != Tool::Pose {
             self.studio.finish_expression();
@@ -3022,7 +3033,8 @@ impl App {
         self.pointer = CursorIcon::Grab;
         // To a brush, Shift and Alt mean something else.
         let has_brush = (self.tool == Tool::Sculpt || self.paints()) && !self.picks_strokes;
-        let has_brush = has_brush || self.combs() || self.tool == Tool::Duplicate;
+        let has_brush =
+            has_brush || self.combs() || self.paints_hair() || self.tool == Tool::Duplicate;
         let is_steering = self.is_steering() && !has_brush;
         let is_elsewhere = self.is_over_panel() || self.aim.is_some();
         if is_steering || self.playing.is_some() || is_elsewhere {
@@ -3098,7 +3110,7 @@ impl App {
             && let Some((at, reach)) = self.touch()
         {
             self.pointer = CursorIcon::Crosshair;
-            if self.combs() {
+            if self.combs() || self.paints_hair() {
                 return;
             }
             if self.studio.lock_dot_near(&self.camera, at, reach).is_some() {
@@ -3732,6 +3744,11 @@ impl App {
                 self.grabbed_at = self.cursor;
                 if self.combs() {
                     let is_down = self.studio.comb_press(&self.camera, at);
+                    return is_down.then_some(Drag::Lock);
+                }
+                if self.paints_hair() {
+                    let takes_off = self.digs();
+                    let is_down = self.studio.hair_press(&self.camera, at, takes_off);
                     return is_down.then_some(Drag::Lock);
                 }
                 if self.studio.lock_press(&self.camera, at, reach) {
@@ -4577,6 +4594,9 @@ impl App {
                     {
                         self.press().unwrap_or(Drag::Orbit)
                     }
+                    MouseButton::Left if self.paints_hair() && self.is_on_skin() => {
+                        self.press().unwrap_or(Drag::Orbit)
+                    }
                     MouseButton::Left if self.combs() && !self.modifiers.alt_key() => {
                         self.press().unwrap_or(match self.modifiers.shift_key() {
                             true => Drag::Pan,
@@ -4652,6 +4672,11 @@ impl App {
     fn combs(&self) -> bool {
         let is_held = self.modifiers.shift_key() && !self.has_command();
         self.tool == Tool::Hair && (self.studio.combs() || is_held)
+    }
+
+    /// Whether a drag grows hair, or takes it off while Alt is held.
+    fn paints_hair(&self) -> bool {
+        self.tool == Tool::Hair && self.studio.paints_hair() && !self.combs()
     }
 
     /// Finishes the drag that is going on, if any.
@@ -4777,9 +4802,11 @@ impl App {
                 }
             }
             Some((_, Drag::Lock)) => {
-                let pulled = self.studio.lock_release();
-                if self.studio.combs() || self.modifiers.shift_key() {
-                    // A click with the comb does nothing.
+                let pulled = self.studio.hair_click(&self.camera);
+                if pulled == Pulled::Full {
+                    self.say("That is all the hair a creature can have. Use fewer, thicker locks.");
+                } else if self.studio.hair_way() != HairWay::Pull || self.modifiers.shift_key() {
+                    // Only a click with a bare hand picks a lock.
                 } else if !self.is_dragged {
                     if let Some((at, reach)) = self.touch() {
                         self.studio.pick_lock(&self.camera, at, reach);
@@ -6394,7 +6421,10 @@ pub mod tests {
 
         // The comb takes all of it along, and so does Shift. Neither makes another.
         for shift in [false, true] {
-            app.act(Action::Comb(!shift));
+            app.act(Action::Hair(match shift {
+                true => HairWay::Pull,
+                false => HairWay::Comb,
+            }));
             app.set_modifiers(Modifiers {
                 shift,
                 ..Modifiers::default()
