@@ -1109,11 +1109,6 @@ mod tests {
         let app = table();
         for (text, label) in [
             ("undo", "Undo"),
-            ("open the mouth", "Open the jaw"),
-            ("open the jaw", "Open the jaw"),
-            ("jaw", "Open the jaw"),
-            ("close mouth", "Shut the jaw"),
-            ("blink", "Shut the eyelids"),
             ("symmetry", "Mirror"),
             ("grid", "Show ground"),
             ("sun", "Park the light"),

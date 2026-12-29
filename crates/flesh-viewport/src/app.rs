@@ -1502,7 +1502,20 @@ pub mod tests {
         );
         assert_eq!(open(&app), 0.0);
 
-        // Beside the creature, a little below the middle of its lower lip.
+        for (text, label) in [
+            ("open the mouth", "Open the jaw"),
+            ("open the jaw", "Open the jaw"),
+            ("open jaw", "Open the jaw"),
+            ("jaw", "Pose: Jaw"),
+            ("close mouth", "Shut the jaw"),
+            ("blink", "Shut the eyelids"),
+        ] {
+            let list = crate::commands::all(&app.desk());
+            let found = crate::find::find(&list, text, &[]);
+            assert_eq!(found[0].command.label, label, "for {text:?}");
+        }
+
+        // On the left of the lower jaw, a little below the middle of the lip.
         let head = app.studio.flesh().heads()[0].posed;
         let lip = app.studio.flesh().heads()[0].lower_lip();
         let on_jaw = lip[8] - head.turn * Vec3::Y * (0.03 * head.length);
