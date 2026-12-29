@@ -5,7 +5,9 @@ use std::{
 };
 
 use crate::{
-    Gpu, Renderer, SpaceMap, Studio,
+    Frame, Gpu, Light, Renderer, Small, SpaceMap, Studio, Tool,
+    app::first_view,
+    demo::clawed_arm,
     renderer::{Abilities, Body, body_pipeline},
 };
 
@@ -34,14 +36,11 @@ impl Coming {
             let _ = send_rough.send((SpaceMap::new(&device), quick));
             wake_too();
         });
-        let device = gpu.device.clone();
+        let gpu = gpu.clone();
         thread::spawn(move || {
-            let _ = send_best.send(body_pipeline(
-                &device,
-                format,
-                Body::Bare,
-                Abilities::default(),
-            ));
+            let best = body_pipeline(&gpu.device, format, Body::Bare, Abilities::default());
+            draw_once(&gpu, format, best.clone());
+            let _ = send_best.send(best);
             wake();
         });
         Self {
@@ -75,6 +74,36 @@ impl Coming {
         }
         Ok(is_done)
     }
+}
+
+/// Some drivers only get a pipeline ready when it draws for the first time. This is that time,
+/// so that no window has to wait for it.
+fn draw_once(gpu: &Gpu, format: wgpu::TextureFormat, best: wgpu::RenderPipeline) {
+    let studio = Studio::new(clawed_arm());
+    let renderer = Renderer::with(
+        gpu,
+        format,
+        &studio,
+        SpaceMap::new(&gpu.device),
+        (Body::Bare, best),
+        Abilities::default(),
+    );
+    let side = 8;
+    let small = Small::new(gpu, [side; 2], format);
+    let frame = Frame {
+        camera: first_view(&studio, false),
+        size: [side; 2],
+        samples: 1,
+        show_bones: false,
+        bone_strength: 0.0,
+        lit_bone: None,
+        hot_handle: None,
+        tool: Tool::default(),
+        ground: None,
+        light: Light::default(),
+    };
+    // It waits until that is done.
+    renderer.draw(gpu, &small.view(), &frame);
 }
 
 fn landed<T>(from: &Receiver<T>) -> Result<Option<T>, Box<dyn Error>> {

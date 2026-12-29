@@ -661,6 +661,7 @@ impl App {
             choices: self.choices.as_deref().filter(|_| self.crashed.is_empty()),
             prefabs: &self.prefabs,
             can_go_back: self.has_begun,
+            opening: self.opening_shown(),
         }
     }
 

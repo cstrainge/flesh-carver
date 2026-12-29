@@ -38,6 +38,7 @@ mod brushes;
 mod files;
 mod finding;
 mod keys;
+mod opening;
 mod pointing;
 mod pressing;
 mod pulling;
@@ -49,6 +50,7 @@ mod turning;
 mod typed;
 
 use animate::{Animate, keeps_stage};
+pub use opening::{Made, Progress};
 use reload::Reload;
 use trips::Travel;
 
@@ -134,6 +136,8 @@ pub enum Picked {
     Touched,
     /// The picture of a file is done.
     Drawn(PathBuf, Picture),
+    /// A creature is ready for the table.
+    Made(Made),
     /// From the Dock, or by logging out.
     #[cfg(target_os = "macos")]
     Quit,
@@ -184,8 +188,19 @@ pub enum Errand {
 /// shows its [`Desk`], and draws its [`Frame`].
 ///
 /// Without a file for the creature, it first asks which one to work on.
-pub fn start(creature: Creature, camera: OrbitCamera, show_bones: bool) -> App {
-    start_in(recovery::folder(), creature, camera, show_bones)
+pub fn start(creature: Creature, camera: OrbitCamera) -> App {
+    // It shows once it is whole. The window opens without waiting for that.
+    let stand_in = Creature {
+        studio: opening::stand_in(),
+        path: creature.path.clone(),
+        is_new: creature.is_new,
+        notices: Vec::new(),
+        is_sample: creature.is_sample,
+    };
+    let mut app = start_in(recovery::folder(), stand_in, camera, false);
+    app.is_bare = true;
+    app.finish_first(creature);
+    app
 }
 
 /// The same, with another folder for the copies that outlive a crash, or none at all.
@@ -213,6 +228,12 @@ pub fn start_in(
         keeper: Keeper::start(folder),
         choices: is_asking.then(shelf::creatures),
         is_drawing: false,
+        opening: None,
+        openings: 0,
+        waits_for_picture: false,
+        is_bare: false,
+        is_unseen: false,
+        is_sample: is_asking,
         prefabs: if is_asking {
             prefabs::all(false)
         } else {
@@ -307,7 +328,7 @@ pub fn start_in(
         recent: Vec::new(),
         changed: false,
     };
-    if let Some(missing) = files::missing(&app.notices) {
+    if let Some(missing) = app.missing() {
         app.say(missing);
     }
     app
@@ -546,6 +567,18 @@ pub struct App {
     prefabs: Vec<Prefab>,
     /// Whether a picture of one of them is on its way.
     is_drawing: bool,
+    /// The creature that is on its way to the table.
+    opening: Option<opening::Opening>,
+    /// How many there were.
+    openings: usize,
+    /// Whether the window says when a new creature shows.
+    waits_for_picture: bool,
+    /// Whether what is on the table only stands in for a creature, and must not show.
+    is_bare: bool,
+    /// Whether the window has not shown it yet.
+    is_unseen: bool,
+    /// Whether it is the sample arm, or another ready body.
+    is_sample: bool,
     /// Whether one has been chosen before.
     has_begun: bool,
     home: OrbitCamera,
@@ -731,6 +764,8 @@ impl App {
 
     /// Goes on to this moment. Call it before drawing.
     pub fn go_on_to(&mut self, now: Instant) {
+        // This goes by the real clock, because no trip has it.
+        self.tend_opening(now);
         let now = self.hear_image(now);
         self.follow_trail();
         if self
@@ -807,6 +842,10 @@ impl App {
     /// Does what the artist asked for with the panels. `is_pressing` is whether a button of the
     /// mouse is still down.
     pub fn answer(&mut self, actions: Vec<Action>, answer: Option<Answer>, is_pressing: bool) {
+        let mut actions = actions;
+        if self.is_opening() {
+            actions.retain(Action::goes_elsewhere);
+        }
         self.hear_answer(&actions, is_pressing);
         if let Some(answer) = answer {
             self.recover(answer);
@@ -904,6 +943,7 @@ impl App {
             .chain(survey_comes)
             .chain(laid)
             .chain(take_comes)
+            .chain(self.next_opening(now))
             .chain(work_goes_on)
             .min()
     }
