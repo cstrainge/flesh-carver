@@ -715,7 +715,10 @@ impl App {
             }
             Some((_, Drag::Paint)) => self.studio.release(),
             Some((_, Drag::VeinLimb)) => {
-                if !self.is_dragged {
+                if self.is_dragged {
+                    let key = desk::command();
+                    self.say(format!("Hold {key} and drag to draw a vein here."));
+                } else {
                     let ray = self.ray(self.cursor);
                     self.studio.vein_limb_press(self.camera.eye(), ray);
                 }

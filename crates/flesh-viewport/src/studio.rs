@@ -150,6 +150,8 @@ enum Change {
     Stroke(usize, Vec<Scar>),
     /// A mask was added, renamed, cleared or taken off.
     Masks(Vec<MaskLabel>, Vec<Vec<Scar>>),
+    /// The first mask, which came by itself with the stroke after this. They go together.
+    FirstMask(Vec<MaskLabel>),
     /// Many things changed in one step, such as all that was done for a slider.
     Slider(Box<Whole>),
     /// The floor was moved.
@@ -1522,13 +1524,22 @@ impl Studio {
                     armature = moved.unwrap_or(armature);
                 }
                 let shapes = reshape::filled([&before.armature, &armature], lead, &others);
-                let mut is_wider = false;
+                let mut named: Vec<(String, flesh_creature::Shape)> = Vec::new();
                 for (joint, shape) in &shapes {
                     let name = before.armature.name(*joint);
                     let twin = before.armature.twin(name).filter(|_| self.mirror);
-                    for name in twin.as_deref().into_iter().chain([name]) {
-                        let shape = [(name.to_owned(), *shape)];
-                        is_wider |= document.also(|document| document.set_shape(&shape));
+                    let names = twin.as_deref().into_iter().chain([name]);
+                    for name in names {
+                        // Of both sides of the body, the one that comes last counts.
+                        named.retain(|(other, _)| other != name);
+                        named.push((name.to_owned(), *shape));
+                    }
+                }
+                let mut is_wider = document.also(|document| document.set_shape(&named));
+                if !is_wider {
+                    // One that cannot get wider does not hold up the others.
+                    for shape in named.chunks(1) {
+                        is_wider |= document.also(|document| document.set_shape(shape));
                     }
                 }
                 if is_wider && let Some(built) = document.build().armature {
@@ -2209,6 +2220,11 @@ impl Studio {
                 self.undone.push(Edit::Stroke(stroke));
             }
             self.repose();
+            let strokes = self.strokes.len();
+            let latest = self.changes.get(first..).and_then(|new| new.last());
+            if matches!(latest, Some((then, Change::FirstMask(_))) if *then == strokes) {
+                self.undo();
+            }
         }
         self.find_stroke_again();
     }
@@ -2236,6 +2252,10 @@ impl Studio {
                 self.changes.push((self.strokes.len(), before));
                 if reshaped {
                     self.rebuild();
+                }
+                let is_first_mask = matches!(self.changes.last(), Some((_, Change::FirstMask(_))));
+                if is_first_mask && matches!(self.undone.last(), Some(Edit::Stroke(_))) {
+                    self.redo();
                 }
             }
             None => {}
@@ -2275,6 +2295,7 @@ impl Studio {
                 self.swap_labels(labels),
                 std::mem::replace(&mut self.strokes, strokes),
             ),
+            Change::FirstMask(labels) => Change::FirstMask(self.swap_labels(labels)),
             Change::Floor(floor) => Change::Floor(std::mem::replace(&mut self.standing.set, floor)),
             Change::Slider(whole) => Change::Slider(Box::new(self.swap_whole(*whole))),
             Change::Reread(other) => Change::Reread(Box::new(self.swap_file(*other))),

@@ -36,7 +36,34 @@ use Value::{Bool, Double, Doubles, Floats, Int, Ints, Long, Longs, Text};
 /// its versions in groups that game engines switch between by distance. If its textures are
 /// in a folder next to the file, its materials show them.
 pub fn write_fbx(model: &Model, textures: Option<&str>, to: impl Write + Seek) -> io::Result<()> {
-    let written = Scene::new(to, model.size).and_then(|scene| scene.write(model, textures));
+    let scene = Scene::new(to, model.size, false);
+    finished(scene.and_then(|scene| scene.write(model, textures)))
+}
+
+/// The same, so that it can be dropped into Unreal with nothing to set: a single mesh that
+/// stands on a root bone, with the axes that Unreal has. Everything in it is named after the
+/// creature, because Unreal puts all creatures of a folder next to each other. `model` is
+/// [made for that](Model::for_unreal), and so are the [names](unreal_file) of its textures.
+pub fn write_unreal_fbx(
+    model: &Model,
+    textures: Option<&str>,
+    to: impl Write + Seek,
+) -> io::Result<()> {
+    let scene = Scene::new(to, model.size, true);
+    finished(scene.and_then(|scene| scene.write(model, textures)))
+}
+
+/// What a texture is called in Unreal.
+pub fn unreal_file(creature: &str, file: &str) -> String {
+    format!("{}_{file}", plain(creature))
+}
+
+/// A name that Unreal takes as it is.
+fn plain(name: &str) -> String {
+    name.replace(|c: char| !c.is_alphanumeric(), "_")
+}
+
+fn finished(written: Result<(), Error>) -> io::Result<()> {
     written.map_err(|error| match error {
         Error::Io(error) => error,
         error => io::Error::other(error.to_string()),
@@ -58,14 +85,19 @@ struct Scene<W: Write + Seek> {
     scale: f32,
     /// In meters.
     unit: f32,
+    is_unreal: bool,
+    /// The bone on the ground, if there is one.
+    root: Option<i64>,
 }
 
 impl<W: Write + Seek> Scene<W> {
-    fn new(to: W, size: Size) -> Result<Self, Error> {
+    fn new(to: W, size: Size, is_unreal: bool) -> Result<Self, Error> {
         let unit = size.unit.unwrap_or(UNIT);
         Ok(Self {
             scale: size.scale / unit,
             unit,
+            is_unreal,
+            root: None,
             to: Writer::new(to, FbxVersion::V7_4)?,
             last_id: 1_000_000,
             links: Vec::new(),
@@ -129,18 +161,27 @@ impl<W: Write + Seek> Scene<W> {
     fn write(mut self, model: &Model, textures: Option<&str>) -> Result<(), Error> {
         self.header(model, textures.is_some())?;
         self.open("Objects", &[])?;
-        let materials = [
-            self.material("flesh", [0.45, 0.13, 0.11])?,
-            self.material("bone", [0.8, 0.74, 0.62])?,
-            self.material("eye", [0.85, 0.78, 0.55])?,
-            self.material("tooth", [0.85, 0.8, 0.68])?,
+        let looks = [
+            ("flesh", [0.45, 0.13, 0.11]),
+            ("bone", [0.8, 0.74, 0.62]),
+            ("eye", [0.85, 0.78, 0.55]),
+            ("tooth", [0.85, 0.8, 0.68]),
         ];
+        let mut materials = Vec::new();
+        for (name, color) in looks {
+            materials.push(self.material(&self.called(model, name), color)?);
+        }
         if let Some(folder) = textures {
             for kind in used_kinds(model) {
                 let material = materials[kind as usize];
-                self.texture(folder, &file(kind, "color"), material, "DiffuseColor")?;
+                let file = |shows| match self.is_unreal {
+                    true => unreal_file(&model.name, &file(kind, shows)),
+                    false => file(kind, shows),
+                };
+                let (color, normal) = (file("color"), file("normal"));
+                self.texture(folder, &color, material, "DiffuseColor")?;
                 if matches!(kind, Kind::Skin | Kind::Plate) {
-                    self.texture(folder, &file(kind, "normal"), material, "NormalMap")?;
+                    self.texture(folder, &normal, material, "NormalMap")?;
                 }
             }
         }
@@ -148,15 +189,15 @@ impl<W: Write + Seek> Scene<W> {
         let mut meshes = Vec::new();
         self.channels = vec![Vec::new(); model.bends.len()];
         self.faces = vec![Vec::new(); model.faces.len()];
-        for (index, piece) in model.pieces.iter().enumerate() {
-            meshes.extend(self.piece(model, index, &joints, materials[piece.kind as usize])?);
+        for index in 0..model.pieces.len() {
+            meshes.extend(self.piece(model, index, &joints, &materials)?);
         }
         self.bind_pose(model, &joints, &meshes)?;
-        if clip_length(model) > 0 {
+        if self.shows_off(model) {
             self.clip(model, &joints)?;
         }
         for clip in &model.clips {
-            self.play(clip, &joints)?;
+            self.play(clip, &self.called(model, &clip.name), &joints)?;
         }
         self.close()?;
 
@@ -172,6 +213,19 @@ impl<W: Write + Seek> Scene<W> {
         Ok(())
     }
 
+    /// What to call something of this creature.
+    fn called(&self, model: &Model, name: &str) -> String {
+        match self.is_unreal {
+            true => unreal_file(&model.name, &plain(name)),
+            false => name.to_owned(),
+        }
+    }
+
+    /// Whether there is a clip that bends every joint. A game has no use for it.
+    fn shows_off(&self, model: &Model) -> bool {
+        !self.is_unreal && clip_length(model) > 0
+    }
+
     fn header(&mut self, model: &Model, is_painted: bool) -> Result<(), Error> {
         self.open("FBXHeaderExtension", &[])?;
         self.node("FBXHeaderVersion", &[Int(1003)])?;
@@ -183,15 +237,21 @@ impl<W: Write + Seek> Scene<W> {
         self.open("GlobalSettings", &[])?;
         self.node("Version", &[Int(1000)])?;
         self.open("Properties70", &[])?;
-        // y is up and the creature faces z, with its left at x.
+        // y is up and the creature faces z, with its left at x. For Unreal z is up and it faces
+        // away from y.
+        let (up, front, faces) = if self.is_unreal {
+            (2, 1, -1)
+        } else {
+            (1, 2, 1)
+        };
         for (name, value) in [
-            ("UpAxis", 1),
+            ("UpAxis", up),
             ("UpAxisSign", 1),
-            ("FrontAxis", 2),
-            ("FrontAxisSign", 1),
+            ("FrontAxis", front),
+            ("FrontAxisSign", faces),
             ("CoordAxis", 0),
             ("CoordAxisSign", 1),
-            ("OriginalUpAxis", 1),
+            ("OriginalUpAxis", up),
             ("OriginalUpAxisSign", 1),
         ] {
             self.integer(name, value)?;
@@ -232,8 +292,11 @@ impl<W: Write + Seek> Scene<W> {
         let shifted = model.bends.iter().filter(is_shifted);
         let shifted = shifted.flat_map(|bend| bend.joints.iter().copied());
         let shifted = shifted.collect::<std::collections::BTreeSet<usize>>().len();
-        let bending = bending_joints(model).len() + shifted;
-        let clips = usize::from(clip_length(model) > 0) + model.clips.len();
+        let shows_off = usize::from(self.shows_off(model));
+        let bending = shows_off * (bending_joints(model).len() + shifted);
+        let played = shows_off * played;
+        let clips = shows_off + model.clips.len();
+        let joints = model.joints.len() + usize::from(self.is_unreal);
         let shapes_in = |has: &dyn Fn(usize) -> bool| -> usize {
             let pieces = model.pieces.iter().enumerate();
             let pieces = pieces.filter(|(i, _)| has(*i));
@@ -260,10 +323,10 @@ impl<W: Write + Seek> Scene<W> {
             ("Texture", pictures),
             ("Video", pictures),
             ("GlobalSettings", 1),
-            ("Model", shapes + model.joints.len() + model.pieces.len()),
+            ("Model", shapes + joints + model.pieces.len()),
             ("Geometry", shapes + targets),
             ("Material", 4),
-            ("NodeAttribute", model.joints.len() + model.pieces.len()),
+            ("NodeAttribute", joints + model.pieces.len()),
             ("Deformer", shapes + clusters + blends + targets),
             ("Pose", 1),
             ("AnimationStack", clips),
@@ -372,22 +435,34 @@ impl<W: Write + Seek> Scene<W> {
 
     fn skeleton(&mut self, model: &Model) -> Result<Vec<i64>, Error> {
         let mut joints = Vec::new();
+        // Games move a creature by a bone on the ground between its feet.
+        let mut root = 0;
+        if self.is_unreal {
+            let is_taken = |joint: &crate::Joint| joint.name.eq_ignore_ascii_case("root");
+            let is_taken = model.joints.iter().any(is_taken);
+            let name = if is_taken { "ground" } else { "root" };
+            root = self.limb(name, Vec3::ZERO, Quat::IDENTITY, 0)?;
+            self.root = Some(root);
+        }
         for joint in &model.joints {
-            let (mut at, mut turn, mut over) = (joint.position, joint.turn, 0);
+            let (mut at, mut turn, mut over) = (joint.position, joint.turn, root);
             if let Some(i) = joint.parent {
                 let parent = &model.joints[i];
                 let back = parent.turn.inverse();
                 (at, turn, over) = (back * (at - parent.position), back * turn, joints[i]);
             }
-            let attribute =
-                self.object("NodeAttribute", &joint.name, ["NodeAttribute", "LimbNode"])?;
-            self.node("TypeFlags", &[Text("Skeleton")])?;
-            self.close()?;
-            let id = self.model(&joint.name, "LimbNode", at, turn, true)?;
-            self.links.extend([(id, over), (attribute, id)]);
-            joints.push(id);
+            joints.push(self.limb(&joint.name, at, turn, over)?);
         }
         Ok(joints)
+    }
+
+    fn limb(&mut self, name: &str, at: Vec3, turn: Quat, over: i64) -> Result<i64, Error> {
+        let attribute = self.object("NodeAttribute", name, ["NodeAttribute", "LimbNode"])?;
+        self.node("TypeFlags", &[Text("Skeleton")])?;
+        self.close()?;
+        let id = self.model(name, "LimbNode", at, turn, true)?;
+        self.links.extend([(id, over), (attribute, id)]);
+        Ok(id)
     }
 
     /// Writes all versions of a piece and returns their models.
@@ -396,32 +471,51 @@ impl<W: Write + Seek> Scene<W> {
         model: &Model,
         index: usize,
         joints: &[i64],
-        material: i64,
+        materials: &[i64],
     ) -> Result<Vec<i64>, Error> {
         let piece = &model.pieces[index];
         let attribute = self.object("NodeAttribute", &piece.name, ["NodeAttribute", "LodGroup"])?;
         self.node("TypeFlags", &[Text("LodGroup")])?;
         self.close()?;
-        let group = format!("{}_{}", model.name, piece.name);
+        let group = match self.is_unreal {
+            true => plain(&model.name),
+            false => format!("{}_{}", model.name, piece.name),
+        };
         let id = self.model(&group, "LodGroup", Vec3::ZERO, Quat::IDENTITY, true)?;
         self.links.extend([(id, 0), (attribute, id)]);
 
-        let mut meshes = Vec::new();
+        // Every version has the same ones in the same order, also if a light one lost its teeth.
+        let mut kinds: Vec<Kind> = Vec::new();
+        for kind in piece
+            .versions
+            .iter()
+            .flat_map(|shape| shape.kinds(piece.kind))
+        {
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        // The group goes into the bind pose as well, or that lacks what the meshes hang from.
+        let mut meshes = vec![id];
         for (i, shape) in piece.versions.iter().enumerate() {
             let name = format!("{group}_LOD{i}");
             // Tools that know nothing of versions would show all of them in one place.
-            let mesh = self.model(&name, "Mesh", Vec3::ZERO, Quat::IDENTITY, i == 0)?;
-            let geometry = self.geometry(&name, shape)?;
+            let mesh = self.model(
+                &name,
+                "Mesh",
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                i == 0 || self.is_unreal,
+            )?;
+            let geometry = self.geometry(&name, shape, piece.kind, &kinds)?;
             let skin = self.object("Deformer", &name, ["Deformer", "Skin"])?;
             self.node("Version", &[Int(101)])?;
             self.node("Link_DeformAcuracy", &[Double(50.0)])?;
             self.close()?;
-            self.links.extend([
-                (mesh, id),
-                (geometry, mesh),
-                (material, mesh),
-                (skin, geometry),
-            ]);
+            self.links
+                .extend([(mesh, id), (geometry, mesh), (skin, geometry)]);
+            let materials = kinds.iter().map(|kind| (materials[*kind as usize], mesh));
+            self.links.extend(materials);
             if shapes_of(model, index).next().is_some() || faces_of(model, index).next().is_some() {
                 let shapes = self.object("Deformer", &name, ["Deformer", "BlendShape"])?;
                 self.node("Version", &[Int(100)])?;
@@ -456,7 +550,13 @@ impl<W: Write + Seek> Scene<W> {
         Ok(meshes)
     }
 
-    fn geometry(&mut self, name: &str, shape: &Shape) -> Result<i64, Error> {
+    fn geometry(
+        &mut self,
+        name: &str,
+        shape: &Shape,
+        own: Kind,
+        kinds: &[Kind],
+    ) -> Result<i64, Error> {
         let id = self.object("Geometry", name, ["Geometry", "Mesh"])?;
         self.node("GeometryVersion", &[Int(124)])?;
         self.node(
@@ -512,9 +612,23 @@ impl<W: Write + Seek> Scene<W> {
         self.open("LayerElementMaterial", &[Int(0)])?;
         self.node("Version", &[Int(101)])?;
         self.node("Name", &[Text("")])?;
-        self.node("MappingInformationType", &[Text("AllSame")])?;
+        let is_one = kinds.len() == 1;
+        let mapping = if is_one { "AllSame" } else { "ByPolygon" };
+        self.node("MappingInformationType", &[Text(mapping)])?;
         self.node("ReferenceInformationType", &[Text("IndexToDirect")])?;
-        self.node("Materials", &[Ints(vec![0])])?;
+        let used = shape.kinds(own).into_iter();
+        let place = |kind| kinds.iter().position(|k| *k == kind).unwrap_or(0) as i32;
+        let used = used.map(place).take(if is_one { 1 } else { usize::MAX });
+        self.node("Materials", &[Ints(used.collect())])?;
+        self.close()?;
+
+        // All of it is smooth. Unreal works out normals from this and warns if it is not here.
+        self.open("LayerElementSmoothing", &[Int(0)])?;
+        self.node("Version", &[Int(102)])?;
+        self.node("Name", &[Text("")])?;
+        self.node("MappingInformationType", &[Text("ByPolygon")])?;
+        self.node("ReferenceInformationType", &[Text("Direct")])?;
+        self.node("Smoothing", &[Ints(vec![1; shape.mesh.quads.len()])])?;
         self.close()?;
 
         self.open("Layer", &[Int(0)])?;
@@ -523,6 +637,7 @@ impl<W: Write + Seek> Scene<W> {
             "LayerElementNormal",
             "LayerElementUV",
             "LayerElementMaterial",
+            "LayerElementSmoothing",
         ] {
             self.open("LayerElement", &[])?;
             self.node("Type", &[Text(kind)])?;
@@ -637,12 +752,12 @@ impl<W: Write + Seek> Scene<W> {
     }
 
     /// A move of the creature as a clip of its own, with a key for every frame.
-    fn play(&mut self, clip: &Clip, joints: &[i64]) -> Result<(), Error> {
+    fn play(&mut self, clip: &Clip, name: &str, joints: &[i64]) -> Result<(), Error> {
         let time = |frame: usize| {
             let seconds = frame as f64 / f64::from(flesh_kernel::Move::RATE);
             (seconds * SECOND as f64).round() as i64
         };
-        let layer = self.layer(&clip.name, time(clip.frames as usize))?;
+        let layer = self.layer(name, time(clip.frames as usize))?;
         for track in &clip.tracks {
             let mut turns: Vec<(i64, Vec3)> = Vec::new();
             for (frame, turn) in track.turns.iter().enumerate() {
@@ -676,7 +791,12 @@ impl<W: Write + Seek> Scene<W> {
     fn layer(&mut self, name: &str, end: i64) -> Result<i64, Error> {
         let stack = self.object("AnimationStack", name, ["AnimStack", ""])?;
         self.open("Properties70", &[])?;
-        for (property, time) in [("LocalStop", end), ("ReferenceStop", end)] {
+        for (property, time) in [
+            ("LocalStart", 0),
+            ("LocalStop", end),
+            ("ReferenceStart", 0),
+            ("ReferenceStop", end),
+        ] {
             self.property(property, ["KTime", "Time", ""], vec![Long(time)])?;
         }
         self.close()?;
@@ -778,11 +898,17 @@ impl<W: Write + Seek> Scene<W> {
     }
 
     fn bind_pose(&mut self, model: &Model, joints: &[i64], meshes: &[i64]) -> Result<(), Error> {
+        let root = self.root;
         self.object("Pose", &model.name, ["Pose", "BindPose"])?;
         self.node("Type", &[Text("BindPose")])?;
         self.node("Version", &[Int(100)])?;
-        self.node("NbPoseNodes", &[Int((joints.len() + meshes.len()) as i32)])?;
-        let meshes = meshes.iter().map(|id| (*id, Mat4::IDENTITY));
+        self.node(
+            "NbPoseNodes",
+            &[Int(
+                (joints.len() + meshes.len() + self.root.iter().len()) as i32
+            )],
+        )?;
+        let meshes = meshes.iter().chain(&root).map(|id| (*id, Mat4::IDENTITY));
         let scale = self.scale;
         let joints = joints
             .iter()
@@ -818,7 +944,14 @@ fn euler(turn: Quat, last: Option<Vec3>) -> Vec3 {
 
 fn used_kinds(model: &Model) -> impl Iterator<Item = Kind> {
     let all = [Kind::Skin, Kind::Plate, Kind::Eye, Kind::Tooth].into_iter();
-    all.filter(|kind| model.pieces.iter().any(|piece| piece.kind == *kind))
+    let is_used = |kind: Kind| {
+        let mut pieces = model.pieces.iter();
+        pieces.any(|piece| {
+            let mut parts = piece.versions.iter().flat_map(|shape| &shape.kinds);
+            piece.kind == kind || parts.any(|(_, part)| *part == kind)
+        })
+    };
+    all.filter(move |kind| is_used(*kind))
 }
 
 /// The shapes of a piece: which bend each belongs to, its name, and what it does with every

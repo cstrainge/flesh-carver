@@ -667,8 +667,29 @@ make smaller copies of it (mipmaps) for creatures that are far away.
 In Blender, turn off rendering (the camera icon) for the parts that end in `LOD1` and `LOD2`. Blender hides
 them only in the viewport, and rendered on top of each other they leave dark blotches.
 
-In Unreal, turn on Flip Green Channel for the normals. How it works is in
-[`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
+How it works is in [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
+
+### Into Unreal
+
+**Export**, then **For Unreal** (`export --unreal` without the window), writes an `.fbx` that is
+made to be dropped into the Content Browser with nothing to set:
+
+- The creature is a single mesh with a material for its flesh, its bone, its eyes and its teeth,
+  and with all its levels of detail.
+- It stands on the floor, on a bone called `root` that you can move it by.
+- z is up in the file already, so nothing gets turned on the way in.
+- Normal maps have green pointing down, as Unreal wants it.
+- Materials, textures and moves start with the creature's name. Two creatures in one folder do
+  not take each other's.
+- The clip that bends every joint is left out, and only your own moves come along.
+
+Color and normals are hooked up in the file. Roughness and light through the skin are not,
+because an `.fbx` has no place for them that Unreal reads: put `skin_orm` and `skin_subsurface`
+into the material yourself for now. We have checked all this in Blender, but not in Unreal yet.
+[`tests/unreal`](tests/unreal/check_import.py) has a creature and a script that will.
+
+An export of the whole creature goes into Unreal as well, but then turn on Flip Green Channel for
+the normals.
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
 
@@ -707,7 +728,7 @@ flesh-carver check creatures                                 # can all of it be 
 ```
 
 - `export` never changes a creature. `--texture-size 8k` is for a hero, `512` is quicker for a trial build,
-  `--layers` splits bones and flesh, and `--format obj --lod 2` gives the lightest quads.
+  `--layers` splits bones and flesh, `--unreal` is for Unreal, and `--format obj --lod 2` gives the lightest quads.
 - All variants of a creature have the same bones, turned the same way at rest, and shapes with
   the same names. Only where the bones are differs, so one set of animations fits all of them.
   Keep the lengths of each variant when you put a clip on it. In Unreal that is **Skeleton**
