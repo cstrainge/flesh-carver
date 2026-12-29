@@ -52,6 +52,8 @@ use crate::{
 
 /// How often to look whether hair can be drawn.
 const HAIR_CHECK: Duration = Duration::from_millis(100);
+/// How often to look whether the creature can be drawn better than roughly.
+const BEST_CHECK: Duration = Duration::from_millis(250);
 
 const MORE_USAGE: &str = "\
 The new window, flesh-desk, also knows:
@@ -505,6 +507,16 @@ impl Shell {
         };
         let now = Instant::now();
         let (frame, is_still) = self.app.frame();
+        match view.improve() {
+            Ok(true) => self.sharpness.reset(),
+            Ok(false) => {}
+            Err(error) => {
+                self.view = None;
+                self.problem = Some(error.to_string());
+                return cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
+        }
+        let best_check = view.is_rough().then_some(now + BEST_CHECK);
         let changed = self.app.changed().map(|studio| view.load(studio));
         if changed.is_some() {
             self.sharpness.reset();
@@ -540,6 +552,7 @@ impl Shell {
             .into_iter()
             .chain(self.sharpness.sharpens_at())
             .chain(hair_check)
+            .chain(best_check)
             .chain(outline)
             .chain(self.app.next_change(now))
             .min();
@@ -1285,6 +1298,24 @@ impl Render for Shell {
                 .text_color(tint(color))
                 .child(div().max_w_full().text_center().child(text))
         });
+        let rough = self.view.as_ref().is_some_and(View::is_rough).then(|| {
+            div()
+                .absolute()
+                .bottom_2()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .bg(tint(PANEL))
+                        .text_color(tint(DIM))
+                        .child("Still rough. The details are on their way."),
+                )
+        });
         if !cx.has_active_drag() {
             self.held = None;
         }
@@ -1328,6 +1359,7 @@ impl Render for Shell {
                     .children(self.view.as_ref().and_then(View::element))
                     .child(creature.absolute().size_full())
                     .children(waiting)
+                    .children(rough)
                     .child(hand),
             )
             .children(self.over(&rooms, cx))
