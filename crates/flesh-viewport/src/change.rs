@@ -25,6 +25,8 @@ pub struct Change {
     /// A bit for each segment, and for each plate.
     pub segments: Vec<u32>,
     pub plates: Vec<u32>,
+    /// The same for each bone that clay can be on.
+    pub bones: Vec<u32>,
     /// Where anything else is that has changed, as a middle and a radius.
     pub spheres: Vec<[f32; 4]>,
 }
@@ -37,6 +39,7 @@ impl Change {
             is_other: true,
             segments: Vec::new(),
             plates: Vec::new(),
+            bones: Vec::new(),
             spheres: Vec::new(),
         }
     }
@@ -156,6 +159,7 @@ impl Shape {
             is_other: false,
             segments: vec![0; next.segments.len().div_ceil(32)],
             plates: vec![0; next.plates.len().div_ceil(32)],
+            bones: Vec::new(),
             spheres: Vec::new(),
         };
         if self.segments.len() != next.segments.len() || self.plates.len() != next.plates.len() {
@@ -321,7 +325,11 @@ impl Worn {
             let moved: Vec<bool> = bones
                 .map(|(a, b)| shape(&a.now) != shape(&b.now) || shape(&a.mold) != shape(&b.mold))
                 .collect();
+            change.bones = vec![0; moved.len().div_ceil(32)];
             for (i, (a, b)) in a.bones().iter().zip(b.bones()).enumerate() {
+                if moved[i] {
+                    set(&mut change.bones, i);
+                }
                 let is_carried = moved[i] || b.around.iter().any(|i| moved[*i]);
                 let has_clay = self.touched[i] || next.touched[i];
                 if (is_carried && has_clay) || self.touched[i] != next.touched[i] {

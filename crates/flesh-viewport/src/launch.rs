@@ -33,6 +33,7 @@ exist yet starts out as a bare torso.
   --yaw DEGREES    Camera angle around the creature
   --pitch DEGREES  Camera angle above it
   --zoom FACTOR    2 is twice as close
+  --close          So close that it fills the image
   --bend DEGREES   Close the sample arm's elbow, or open it if negative
   --move NAME@N    Show frame N of one of its moves. Without @N, each frame becomes an
                    image, with its number in the name. Only for --shot
@@ -59,6 +60,7 @@ struct Options {
     export: Option<PathBuf>,
     in_layers: bool,
     bench: bool,
+    is_close: bool,
     knees: Option<usize>,
     ogre: bool,
     dragon: Option<usize>,
@@ -98,6 +100,7 @@ impl Options {
             export: None,
             in_layers: false,
             bench: false,
+            is_close: false,
             knees: None,
             ogre: false,
             dragon: None,
@@ -129,6 +132,7 @@ impl Options {
                 "--export" => options.export = Some(value()?.into()),
                 "--layers" => options.in_layers = true,
                 "--bench" => options.bench = true,
+                "--close" => options.is_close = true,
                 "--ogre" => options.ogre = true,
                 "--dragon" => {
                     let text = value()?;
@@ -336,6 +340,9 @@ fn start(
     if options.dragon.is_some() {
         // All of it would be a thin line.
         camera.zoom(1.2);
+    }
+    if options.is_close {
+        bench::fill(&creature.studio, &mut camera);
     }
     if let Some(tight) = options.tight {
         creature.studio.set_tight(tight);

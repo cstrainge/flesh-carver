@@ -258,7 +258,22 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                     let fall = (before.y - d) / (t - before.x);
                     t = mix(before.x, t, before.y / (before.y - d));
                     let behind = origin + ray * (t + gap);
-                    if is_thin || solid_distance(behind, cell_at(behind)) > -0.5 * fall * gap {
+                    let deep = solid_distance(behind, cell_at(behind));
+                    if !is_thin && deep > -0.5 * fall * gap && view.scar_height == 0.0 {
+                        // Or it only cuts the edge of something round.
+                        state = GRAZES;
+                        rounds = 0;
+                        if close < 0.0 {
+                            close = before.x;
+                        }
+                        let half = 0.5 * fall * gap * gap / (deep + fall * gap);
+                        middle = t + half;
+                        aside = half + 0.5 * gap;
+                        t = max(middle - aside, span.x);
+                        last = vec2f(t, -1.0);
+                        continue;
+                    }
+                    if is_thin || deep > -0.5 * fall * gap {
                         state = WALKS;
                         t = max(select(before.x, close, close >= 0.0) - gap, span.x);
                         last = vec2f(t, -1.0);
@@ -356,8 +371,15 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
             if tries == 1 {
                 heights.x = away;
                 last = vec2f(t, away);
-                is_smooth = away > 0.0;
                 t = middle;
+                if away <= 0.0 {
+                    // Already in it, so from further off.
+                    rounds++;
+                    is_smooth = rounds < 5 && aside < 4.0 * gap;
+                    tries = 0;
+                    aside *= 2.0;
+                    t = max(middle - aside, span.x);
+                }
             } else if tries <= 3 && away <= 0.0 {
                 // In between it goes in.
                 is_smooth = last.y - away < FLAT * abs(t - last.x);
@@ -376,9 +398,17 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                 let bend = 0.5 * (heights.x + heights.z) - heights.y;
                 let lean = 0.5 * (heights.z - heights.x);
                 let along = -0.5 * lean / max(bend, 1e-12);
-                is_smooth = bend > 0.0 && bend < FLAT * aside && abs(along) < 2.0;
+                is_smooth = bend > 0.0 && bend < FLAT * aside;
                 heights = vec3f(bend, heights.y + 0.5 * lean * along, 0.0);
                 t = max(middle + along * aside, span.x);
+                if is_smooth && abs(along) >= 2.0 {
+                    // Closest somewhere else, so from there.
+                    rounds++;
+                    is_smooth = rounds < 5;
+                    tries = 0;
+                    middle += clamp(along, -4.0, 4.0) * aside;
+                    t = max(middle - aside, span.x);
+                }
             } else if away > enough + 4.0 * abs(away - heights.y) {
                 // Past it.
                 state = SKIMS;
@@ -448,8 +478,9 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
         }
         last = vec2f(t, away);
         // Only without scars is it known what is free further on.
-        free = min(max(step, 0.05 * gap), flesh.horizon);
-        went = select(1.0, BOLD, is_bold && !is_thin_here && view.scar_height == 0.0) * free;
+        let is_plain = !is_thin_here && view.scar_height == 0.0;
+        free = min(max(step, select(0.05, 0.2, is_plain) * gap), flesh.horizon);
+        went = select(1.0, BOLD, is_bold && is_plain) * free;
         is_bold = true;
         t += went;
     }

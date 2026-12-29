@@ -25,8 +25,11 @@ const MAP_LEAST_SLOPE = 18u;
 const MAP_HEAD = 20u;
 
 // The words of one cell or block: how far from its middle there is nothing, how far from the
-// skin clay can matter, the distance at its middle, and how steep that gets inside of it as far as `solid` shows.
-// Then whether `solid` is filled in here, how steep the flesh is at most around a block, a bit for each segment, and a bit for each plate.
+// skin clay can matter, the distance at its middle, and how steep that gets inside of it as far as
+// `solid` shows. Then whether `solid` is filled in here, how steep the flesh is at most around a
+// block, and a bit for each segment, for each plate, for each web and for each bone that
+// may be the nearest one with clay. A big creature has far more segments than are ever near one
+// place, so one more word tells which bunches of their words have any bits at all.
 const CELL_ROOM = 0u;
 const CELL_CLAY = 1u;
 const CELL_DISTANCE = 2u;
@@ -35,7 +38,8 @@ const CELL_NEAR = 4u;
 // Set in that word where there are thin parts, which the samples in `solid` can miss.
 const CELL_THIN = 2u;
 const CELL_SLOPE = 5u;
-const CELL_MASKS = 6u;
+const CELL_BUNCHES = 6u;
+const CELL_MASKS = 7u;
 // A block has these in place of the third and the fourth: whether anything in it has changed, and whether
 // anything has in it or next to it.
 const BLOCK_CHANGED = 3u;
@@ -49,6 +53,16 @@ const MAP_BEYOND = 2.0;
 
 fn map_number(i: u32) -> f32 {
     return bitcast<f32>(map[i]);
+}
+
+// How many words there are for this many things with a bit each, and how many of those for segments
+// share a bit in `CELL_BUNCHES`.
+fn mark_words(count: u32) -> u32 {
+    return (count + 31u) / 32u;
+}
+
+fn bunch_size(words: u32) -> u32 {
+    return max(mark_words(words), 1u);
 }
 
 fn map_low() -> vec3f {

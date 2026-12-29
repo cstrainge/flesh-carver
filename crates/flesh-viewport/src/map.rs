@@ -18,12 +18,14 @@ use crate::{
 
 /// About how many cells there are, and the most words that they take.
 const CELLS: f32 = 200_000.0;
+/// How much room there is where a creature outgrew its map, as a part of its longest side.
+const GROWTH: f32 = 0.2;
 const MOST_WORDS: usize = 16 << 20;
 /// Cells along each side of a block.
 const BLOCK: usize = 4;
 /// The words of the head, and those of a cell before its marks. The same as in `map.wgsl`.
 const HEAD: usize = 20;
-const CELL: usize = 6;
+const CELL: usize = 7;
 /// The same as `CELL_SAMPLES` there.
 const SAMPLES: usize = 4;
 /// The words of the list of cells before the cells. The first of them say how many workgroups
@@ -74,8 +76,8 @@ struct Grid {
     low: Vec3,
     edge: f32,
     blocks: [usize; 3],
-    /// Words of marks for segments and for plates.
-    marks: [usize; 2],
+    /// Words of marks for segments, for plates, for webs, and for bones with clay.
+    marks: [usize; 4],
     /// At least as steep and as high as everything is.
     slope: f32,
     scars: f32,
@@ -287,15 +289,24 @@ impl SpaceMap {
         let is_pressed = field.press().is_some() && !self.ignores_press;
         let segments = shape.iter().find(|(binding, _)| *binding == 0);
         let segments = segments.map_or(0, |(_, buffer)| buffer.size() as usize);
-        let marks = [segments / size_of::<Segment>(), field.plates().len()];
-        let marks = marks.map(|count| count.div_ceil(32));
+        let marks = [
+            segments / size_of::<Segment>(),
+            field.plates().len(),
+            field.webs().len(),
+            field.coat().map_or(0, |coat| coat.bones().len()),
+        ];
+        // Buffers are never empty, so the shader finds one of each.
+        let marks = marks.map(|count| count.max(1).div_ceil(32));
         let held = self.grid.take();
         let kept = held.as_ref().filter(|grid| {
-            grid.marks == marks && grid.holds(field) && grid.is_right_for(field, scar_height)
+            grid.has_marks(marks) && grid.holds(field) && grid.is_right_for(field, scar_height)
         });
         let grid = kept.cloned().unwrap_or_else(|| {
             let most = device.limits().max_texture_dimension_3d as usize / SAMPLES - BLOCK;
-            Grid::new(field, scar_height, marks, held.is_some(), most)
+            // Joints that bend add some for the clay on them.
+            let [segments, plates, webs, bones] = marks;
+            let marks = [segments, plates, webs, bones + bones.div_ceil(4)];
+            Grid::new(field, scar_height, marks, held.as_ref(), most)
         });
         let mut is_all = change.is_all || held.as_ref() != Some(&grid);
         let Grid {
@@ -328,7 +339,7 @@ impl SpaceMap {
         head[..3].copy_from_slice(&low.to_array().map(f32::to_bits));
         head[3] = edge.to_bits();
         head[4..7].copy_from_slice(&cells.map(|n| n as u32));
-        head[7..10].copy_from_slice(&[marks[0], words, first_cell].map(|n| n as u32));
+        head[7..10].copy_from_slice(&[grid.marks[0], words, first_cell].map(|n| n as u32));
         head[10] = grid.slope.to_bits();
         head[11] = grid.scars.to_bits();
         head[12..15].copy_from_slice(&cells.map(|n| (n as f32 * edge).to_bits()));
@@ -345,7 +356,12 @@ impl SpaceMap {
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&head));
 
         let mut changes = vec![u32::from(is_all), change.spheres.len() as u32, 0, 0];
-        for (bits, count) in [&change.segments, &change.plates].into_iter().zip(marks) {
+        // Webs that changed are among the spheres.
+        let webs = Vec::new();
+        for (bits, count) in [&change.segments, &change.plates, &webs, &change.bones]
+            .into_iter()
+            .zip(grid.marks)
+        {
             changes.extend((0..count).map(|i| bits.get(i).copied().unwrap_or(0)));
         }
         changes.extend(change.spheres.as_flattened().iter().map(|n| n.to_bits()));
@@ -481,12 +497,22 @@ fn in_parts(count: u32, run: impl Fn(u32, u32)) {
 }
 
 impl Grid {
-    /// One that fits the creature. If it `grew` out of the last one, it may go on.
-    fn new(field: &Field, scars: f32, marks: [usize; 2], grew: bool, most: usize) -> Self {
+    /// One that fits the creature. Where it grew out of the `last` one, it may go on.
+    fn new(field: &Field, scars: f32, marks: [usize; 4], last: Option<&Self>, most: usize) -> Self {
         let (low, high) = field.bounding_box();
         let size = (high - low).max(Vec3::splat(1e-3));
-        let room = if grew { 0.06 } else { 0.01 } * size.max_element();
-        let (low, size) = (low - room, size + 2.0 * room);
+        // A limb that is pulled out needs a lot of room on one side. Room all around would make
+        // every cell bigger.
+        let ahead = Vec3::splat(GROWTH * size.max_element()).min(0.5 * size);
+        let (mut below, mut above) = (Vec3::ZERO, Vec3::ZERO);
+        if let Some(last) = last {
+            let (last_low, last_high) = last.bounds();
+            // Room that is left stays, or two sides that grow would take turns.
+            below = Vec3::select(low.cmplt(last_low), ahead, (low - last_low).min(ahead));
+            above = Vec3::select(high.cmpgt(last_high), ahead, (last_high - high).min(ahead));
+        }
+        let room = 0.01 * size.max_element();
+        let (low, size) = (low - room - below, size + 2.0 * room + below + above);
         let mut edge = (size.element_product() / CELLS).cbrt();
         // For something long and thin.
         edge = edge.max(size.max_element() / most.min(512) as f32);
@@ -507,9 +533,14 @@ impl Grid {
         }
     }
 
+    /// Whether there is room for this many words of marks. Only the last ones may have more.
+    fn has_marks(&self, marks: [usize; 4]) -> bool {
+        self.marks[..3] == marks[..3] && self.marks[3] >= marks[3]
+    }
+
     /// The words of a cell.
     fn words(&self) -> usize {
-        CELL + self.marks[0] + self.marks[1]
+        CELL + self.marks.iter().sum::<usize>()
     }
 
     fn all_words(&self) -> usize {
@@ -519,11 +550,16 @@ impl Grid {
 
     /// Whether the creature is in it, and not lost in there.
     fn holds(&self, field: &Field) -> bool {
-        let size = Vec3::from(self.blocks.map(|n| (n * BLOCK) as f32)) * self.edge;
+        let (own_low, own_high) = self.bounds();
         let (low, high) = field.bounding_box();
-        low.cmpge(self.low).all()
-            && high.cmple(self.low + size).all()
-            && (high - low).element_product() > 0.4 * size.element_product()
+        low.cmpge(own_low).all()
+            && high.cmple(own_high).all()
+            && (high - low).element_product() > 0.25 * (own_high - own_low).element_product()
+    }
+
+    fn bounds(&self) -> (Vec3, Vec3) {
+        let size = Vec3::from(self.blocks.map(|n| (n * BLOCK) as f32)) * self.edge;
+        (self.low, self.low + size)
     }
 
     fn is_right_for(&self, field: &Field, scars: f32) -> bool {
@@ -566,4 +602,35 @@ fn solid(device: &wgpu::Device, format: wgpu::TextureFormat, sides: [u32; 3]) ->
         view_formats: &[],
     });
     texture.create_view(&Default::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use flesh_kernel::{Armature, Bone, Joint, Pose};
+
+    use super::*;
+
+    #[test]
+    fn a_limb_that_is_pulled_out_seldom_needs_a_new_map() {
+        let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.1, 0.03));
+        let joint = Joint::new(Vec3::new(0.3, 0.0, 0.0), 0.05, 0.03);
+        let arm = body.grow(Armature::ROOT, "arm".to_owned(), joint, Bone::default());
+        let mut last: Option<Grid> = None;
+        let mut count = 0;
+        for step in 0..60 {
+            let mut pose = Pose::default();
+            pose.stretch(arm, 1.0 + step as f32 / 60.0);
+            let field = body.compile_posed(&pose).unwrap();
+            if !last.as_ref().is_some_and(|grid| grid.holds(&field)) {
+                let grid = Grid::new(&field, 0.0, [1; 4], last.as_ref(), 512);
+                assert!(
+                    grid.holds(&field),
+                    "step {step}: it is no good from the start"
+                );
+                last = Some(grid);
+                count += 1;
+            }
+        }
+        assert!(count <= 5, "{count} maps");
+    }
 }

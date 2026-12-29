@@ -150,13 +150,16 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     var kept_group = 0u;
     for (var word = 0u; word < words && spend(); word++) {
         var marked = 0u;
-        for (var bit = 0u; bit < 32u; bit++) {
+        var bits = 0xffffffffu;
+        if parent != 0u {
+            bits = map[parent + CELL_MASKS + word];
+        }
+        while bits != 0u && spend() {
+            let bit = countTrailingZeros(bits);
+            bits &= bits - 1u;
             let i = word * 32u + bit;
             if i >= count {
                 break;
-            }
-            if parent != 0u && (map[parent + CELL_MASKS + word] & (1u << bit)) == 0u {
-                continue;
             }
             if segments[i].fold_height > 0.0 {
                 let line = segments[i].fold_along;
@@ -226,33 +229,67 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     if groups > 1u && groups <= MOST_GROUPS && kept_count <= MOST_KEPT {
         thin_out(to, kept_count, groups);
     }
+    let bunch = bunch_size(words);
+    var bunches = 0u;
+    for (var word = 0u; word < words && spend(); word++) {
+        if map[to + CELL_MASKS + word] != 0u {
+            bunches |= 1u << (word / bunch);
+        }
+    }
+    map[to + CELL_BUNCHES] = bunches;
     d = min(d, nearest_group);
     most = min(d + doubt, min(most_here, most_before));
 
-    // Webs and heads only bring the skin closer, and are always looked at.
-    let web_count = sizes.webs;
-    for (var i = 0u; i < web_count && spend(); i++) {
-        let away = (distance(c, webs[i].center) - webs[i].radius) / webs[i].steep;
-        if away < d + webs[i].softness {
-            d = min(d, web_distance(i, c));
+    // Webs and heads only bring the skin closer, and heads are always looked at.
+    let plate_words = mark_words(sizes.plates);
+    let web_marks = CELL_MASKS + words + plate_words;
+    for (var row = 0u; row < sizes.webs && spend(); row += 32u) {
+        var marked = 0u;
+        var bits = 0xffffffffu;
+        if parent != 0u {
+            bits = map[parent + web_marks + row / 32u];
         }
+        while bits != 0u && spend() {
+            let bit = countTrailingZeros(bits);
+            bits &= bits - 1u;
+            let i = row + bit;
+            if i >= sizes.webs {
+                break;
+            }
+            // Anywhere in the ball the flesh without this one is no further than that.
+            let limit = min(d + doubt, most) + webs[i].softness;
+            let around = distance(c, webs[i].center) - webs[i].radius;
+            if (around - wide) / webs[i].steep >= limit {
+                continue;
+            }
+            let away = web_distance(i, c);
+            if away - webs[i].steep * wide < limit {
+                marked |= 1u << bit;
+            }
+            if around / webs[i].steep < d + webs[i].softness {
+                d = min(d, away);
+            }
+        }
+        map[to + web_marks + row / 32u] = marked;
     }
     let melted = with_heads(here, Pulled(c, 1.0, 1e6, 0u, c, c), d, steepest);
     var skin = melted.distance;
     // Everything after this only brings the skin closer.
     let soft_doubt = min(melted.slope * r, max(most - skin, 0.0));
-    let plate_count = sizes.plates;
-    let plate_words = map[MAP_CELL_WORDS] - CELL_MASKS - words;
+    // Without corners it is only there because buffers cannot be empty.
+    let plate_count = select(sizes.plates, 0u, sizes.corners < 2u);
     for (var word = 0u; word < plate_words && spend(); word++) {
         var marked = 0u;
-        for (var bit = 0u; bit < 32u; bit++) {
+        var bits = 0xffffffffu;
+        if parent != 0u {
+            bits = map[parent + CELL_MASKS + words + word];
+        }
+        while bits != 0u && spend() {
+            let bit = countTrailingZeros(bits);
+            bits &= bits - 1u;
             let i = word * 32u + bit;
             if i >= plate_count {
                 break;
-            }
-            let there = CELL_MASKS + words + word;
-            if parent != 0u && (map[parent + there] & (1u << bit)) == 0u {
-                continue;
             }
             // Further away than this it neither lifts the skin nor colors it.
             var margin = max(plates[i].softness + plates[i].stray - plates[i].peel, 0.0);
@@ -275,6 +312,45 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
             skin = min(skin, hard + plates[i].peel + plates[i].stray) - plates[i].bulge;
         }
         map[to + CELL_MASKS + words + word] = marked;
+    }
+
+    // Which bones may be the nearest ones with clay on them.
+    let bones = select(0u, clay_data[CLAY_BONES], (sizes.clay & 3u) != 0u);
+    let clay_words = mark_words(bones);
+    let bone_marks = web_marks + mark_words(sizes.webs);
+    var nearest_bone = 1e6;
+    for (var pass_by = 0u; pass_by < 2u * clay_words && spend(); pass_by++) {
+        let is_first = pass_by < clay_words;
+        let word = pass_by % clay_words;
+        var marked = 0u;
+        var bits = 0xffffffffu;
+        if parent != 0u {
+            bits = map[parent + bone_marks + word];
+        }
+        while bits != 0u && spend() {
+            let bit = countTrailingZeros(bits);
+            bits &= bits - 1u;
+            let i = word * 32u + bit;
+            if i >= bones {
+                break;
+            }
+            let at = CLAY_HEAD + i * BONE_WORDS;
+            if clay_data[at + 15u] == 0u {
+                continue;
+            }
+            let bone = clay_bone(at);
+            let from_axis = clay_away(bone, c);
+            let away = from_axis.y - clay_radius(bone, from_axis.x);
+            let steep = 1.0 + abs(bone.side.w - bone.start.w) / max(bone.axis.w, 1e-9);
+            if is_first {
+                nearest_bone = min(nearest_bone, away + steep * wide);
+            } else if away - steep * wide <= nearest_bone + 1e-4 * wide {
+                marked |= 1u << bit;
+            }
+        }
+        if !is_first {
+            map[to + bone_marks + word] = marked;
+        }
     }
 
     // Clay cannot be closer than the skin that it can be on.
@@ -316,7 +392,7 @@ fn has_changed(old: u32, fresh: u32, c: vec3f, r: f32) -> bool {
             return true;
         }
     }
-    // Webs, heads, eyes and clay have no marks.
+    // Heads, eyes and clay have no marks, and those of webs do not tell whether they changed.
     let d = max(max(map_number(old + CELL_DISTANCE), map_number(fresh + CELL_DISTANCE)), 0.0);
     let first = CHANGE_MARKS + map[MAP_CELL_WORDS] - CELL_MASKS;
     let spheres = changes[CHANGE_SPHERES];
@@ -505,15 +581,19 @@ fn has_thin(to: u32, c: vec3f) -> bool {
             }
         }
     }
-    for (var i = 0u; i < sizes.webs && spend(); i++) {
-        let away = distance(p, webs[i].center) - webs[i].radius;
-        if away < reach && min(webs[i].thick0, webs[i].thick1) < thin {
-            if web_distance(i, p) < reach * webs[i].steep {
-                return true;
+    let plate_words = mark_words(sizes.plates);
+    for (var row = 0u; row < sizes.webs && spend(); row += 32u) {
+        var bits = map[to + CELL_MASKS + words + plate_words + row / 32u];
+        while bits != 0u && spend() {
+            let i = row + firstTrailingBit(bits);
+            bits &= bits - 1u;
+            if min(webs[i].thick0, webs[i].thick1) < thin {
+                if web_distance(i, p) < reach * webs[i].steep {
+                    return true;
+                }
             }
         }
     }
-    let plate_words = map[MAP_CELL_WORDS] - CELL_MASKS - words;
     for (var word = 0u; word < plate_words && spend(); word++) {
         var bits = map[to + CELL_MASKS + words + word];
         while bits != 0u && spend() {

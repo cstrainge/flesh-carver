@@ -1153,6 +1153,9 @@ fn clay_held(p: vec3f, q: vec3f, bone: u32) -> vec3f {
     return q + off / max(total, 1.0);
 }
 
+// Where the map says which bones may be the nearest ones with clay, or 0 if it is not known.
+var<private> clay_marks: u32 = 0u;
+
 // Where a point near the skin was on the mold, and 1, or 0 if the mold does not have that
 // part of the body.
 fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
@@ -1163,15 +1166,28 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
     var owner = 0u;
     var nearest = 1e6;
     let bones = clay_data[clay_at + CLAY_BONES];
-    for (var i = 0u; i < bones && spend(); i++) {
-        let word = clay_at + CLAY_HEAD + i * BONE_WORDS;
-        let bone = clay_bone(word);
-        let from_axis = clay_away(bone, p);
-        let away = from_axis.y - clay_radius(bone, from_axis.x);
-        // It says how many bones pull on its skin.
-        if away < nearest && clay_data[word + 15u] > 0u {
-            nearest = away;
-            owner = word;
+    // Clay that a mouth took along has moved to another place than the cell is at.
+    let marks = select(0u, clay_marks, clay_at == 0u && all(p == posed));
+    for (var first = 0u; first < bones && spend(); first += 32u) {
+        var bits = 0xffffffffu;
+        if marks != 0u {
+            bits = map[marks + first / 32u];
+        }
+        while bits != 0u && spend() {
+            let i = first + countTrailingZeros(bits);
+            bits &= bits - 1u;
+            if i >= bones {
+                break;
+            }
+            let word = clay_at + CLAY_HEAD + i * BONE_WORDS;
+            let bone = clay_bone(word);
+            let from_axis = clay_away(bone, p);
+            let away = from_axis.y - clay_radius(bone, from_axis.x);
+            // It says how many bones pull on its skin.
+            if away < nearest && clay_data[word + 15u] > 0u {
+                nearest = away;
+                owner = word;
+            }
         }
     }
     // The highest bit says that there is no clay near it.
@@ -2406,22 +2422,35 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
     var contact_slope = 0.0;
     var horizon = 1e6;
     let count = sizes.segments;
-    let web_count = sizes.webs;
-    var word = 0u;
-    var bits = 0xffffffffu;
+    // The first one it gets to is 0.
+    var word = 0xffffffffu;
+    var bits = 0u;
+    let bunch = bunch_size(sizes.map);
+    var bunches = 0u;
     if cell != 0u {
-        bits = map[cell + CELL_MASKS];
+        bunches = map[cell + CELL_BUNCHES];
         height = map_number(MAP_FOLDS);
         horizon = MAP_BEYOND * map_number(MAP_EDGE);
     }
     loop {
         // The next segment that is marked.
-        while bits == 0u && (word + 1u) * 32u < count && spend() {
+        while bits == 0u && spend() {
             word++;
-            bits = 0xffffffffu;
-            if cell != 0u {
-                bits = map[cell + CELL_MASKS + word];
+            if cell == 0u {
+                bits = 0xffffffffu;
+                break;
             }
+            if word % bunch == 0u {
+                if bunches == 0u {
+                    break;
+                }
+                word = bunch * countTrailingZeros(bunches);
+                bunches &= bunches - 1u;
+            }
+            if word >= sizes.map {
+                break;
+            }
+            bits = map[cell + CELL_MASKS + word];
         }
         let i = word * 32u + countTrailingZeros(bits);
         if bits == 0u || i >= count || !spend() {
@@ -2485,11 +2514,23 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         d = min(d, smooth_min(under, segment_distance(i, p), softness, ball, segments[i].seam));
     }
     d = min(d, nearest_group);
-    for (var i = 0u; i < web_count && spend(); i++) {
-        // Further away than this it does not reach past the flesh.
-        let away = (distance(p, webs[i].center) - webs[i].radius) / webs[i].steep;
-        if away < d + webs[i].softness {
-            d = min(d, web_distance(i, p));
+    let web_marks = cell + CELL_MASKS + sizes.map + mark_words(sizes.plates);
+    for (var row = 0u; row < sizes.webs && spend(); row += 32u) {
+        var marked = 0xffffffffu;
+        if cell != 0u {
+            marked = map[web_marks + row / 32u];
+        }
+        while marked != 0u && spend() {
+            let i = row + countTrailingZeros(marked);
+            marked &= marked - 1u;
+            if i >= sizes.webs {
+                break;
+            }
+            // Further away than this it does not reach past the flesh.
+            let away = (distance(p, webs[i].center) - webs[i].radius) / webs[i].steep;
+            if away < d + webs[i].softness {
+                d = min(d, web_distance(i, p));
+            }
         }
     }
     let melted = with_heads(posed, pulled, d, steepest);
@@ -2522,7 +2563,11 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         if cell != 0u {
             most = min(most, map_number(cell + CELL_CLAY));
         }
+        if cell != 0u {
+            clay_marks = web_marks + mark_words(sizes.webs);
+        }
         let coated = clay_coat(p, layers.skin, layers.slope, most);
+        clay_marks = 0u;
         let lids = posed + (p - undrifted(posed));
         layers.skin = reopened(lids, coated.distance, layers.skin - coated.distance);
         layers.slope += (coated.slope - layers.slope) * steep;

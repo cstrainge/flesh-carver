@@ -235,16 +235,24 @@ fn flesh_goes_flat_as_soon_as_the_card_can_draw_it() {
         assert!(pair.old.waits_for_more());
         if looks == 0 && !pair.old.has_more_come() {
             let now = see(&pair, &pair.old);
-            let is_other = |(a, b): &(&u8, &u8)| a.abs_diff(**b) > 12;
+            // The map has room for the floor to spread it, so its cells are bigger and the shade
+            // is a bit softer. A flat foot has more than 90 that are this far off, see below.
+            let is_other = |(a, b): &(&u8, &u8)| a.abs_diff(**b) > 24;
             let count = whole.iter().zip(&now).filter(is_other).count();
-            assert!(count < 60, "{count} numbers are different while it waits");
+            assert!(count < 90, "{count} numbers are different while it waits");
         }
         looks += 1;
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     pair.check(&studio, "waiting for the floor");
     assert!(!pair.old.waits_for_more());
-    assert_ne!(whole, see(&pair, &pair.old), "it is not flat");
+    let flat = see(&pair, &pair.old);
+    let is_other = |(a, b): &(&u8, &u8)| a.abs_diff(**b) > 24;
+    let count = whole.iter().zip(&flat).filter(is_other).count();
+    assert!(
+        count > 90,
+        "it is not flat, only {count} numbers are different"
+    );
 
     // Off the floor and on it again, it does not have to wait.
     assert!(studio.lay_flat());
