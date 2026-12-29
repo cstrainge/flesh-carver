@@ -1864,6 +1864,12 @@ fn beating(seed: u64) -> Result<(), String> {
                     if let Some((_, parts)) = deleted.next() {
                         gone.retain(|part| !is_one_of(part, parts));
                     }
+                    // A limb that slides back into the joint it comes from has no marker there.
+                    gone.retain(|part| {
+                        let joint = part.strip_prefix("joint ");
+                        let joint = joint.and_then(|name| studio.armature.find(name));
+                        !joint.is_some_and(|joint| studio.armature.is_sprout(joint))
+                    });
                 }
                 if !gone.is_empty() {
                     let new: Vec<_> = now.difference(&before).collect();
