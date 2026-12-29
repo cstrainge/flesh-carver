@@ -54,6 +54,16 @@ impl Project {
         Err(format!("{} is not an Unreal project", path.display()).into())
     }
 
+    /// What the folder is called, which is what people call the project.
+    pub fn name(&self) -> String {
+        let name = self.folder.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// Where the `.fbx` of a creature goes. Its name has to be a [name](name) for Unreal.
     pub fn file(&self, name: &str) -> PathBuf {
         self.folder_of(name).join(format!("{name}.fbx"))

@@ -689,6 +689,9 @@ How it works is in [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ### Into Unreal
 
+Pick **Export**, then **Send to Unreal**. The first time it asks for your project's `.uproject` file, and
+after that it's one click. **Send to another Unreal project** changes which one it is. Without the window:
+
 ```sh
 flesh-carver export imp.flesh --send-to path/to/MyGame
 ```
