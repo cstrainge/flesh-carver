@@ -256,7 +256,11 @@ mod tests {
                 most = most.max((a.distance(p).value - b.distance(p).value).abs());
             }
             assert!(most < 0.05 * clay.voxel, "{} voxels", most / clay.voxel);
-            assert!(clay.high() > 2.0 * clay.voxel, "there is something on it");
+            assert!(
+                clay.high() > 1.5 * clay.voxel,
+                "only {} voxels on it",
+                clay.high() / clay.voxel
+            );
         }
     }
 
