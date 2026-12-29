@@ -34,6 +34,10 @@
 //! - `open` is a jaw, an eye or one of its lids, and how far it is open.
 //! - `express` is an expression and how much of it there is, from 0 to 1. Two numbers are for
 //!   the left and the right.
+//! - `action` is a move that the creature makes: its name, how many frames it takes at 30 a
+//!   second, and `loop` if it goes on from its start. `at` is a part of a key pose in it: the
+//!   name of the move, the frame, and any of the lines above that make a pose, such as
+//!   `at smash 12 turn arm.1 (0, 0, 80)`. `rest` instead of one is a key with nothing in it.
 //! - `scar` starts a stroke and gives its width. Each line under it is a point: a
 //!   bone, how far along it from 0 to 1, the angle around it from its front in
 //!   degrees, and the height above it. `tilt` is the angle toward the bone's far end,
@@ -70,7 +74,7 @@
 
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
-use flesh_kernel::{Anchor, Armature, Brush, Coords, Floor, Quat, Scar, Vec2, Vec3};
+use flesh_kernel::{Anchor, Armature, Brush, Coords, Floor, Move, Quat, Scar, Stance, Vec2, Vec3};
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -87,6 +91,12 @@ use section::{Entry, Kind, Layout, Section, Written};
 
 /// What comes before the name of the slider that a stroke belongs to.
 const ON_SLIDER: &str = "slider";
+
+/// Stands for the pose of a key where everything is at rest.
+const AT_REST: &str = "rest";
+
+/// How long a move is that has keys, but no line of its own.
+const SOME_FRAMES: u32 = 48;
 
 /// What was done to a creature on top of shaping it.
 #[derive(Clone, Debug, Default)]
@@ -112,10 +122,43 @@ pub struct Carving {
     pub openings: Vec<(String, f32)>,
     /// How much of each expression there is on the left and on the right, by name.
     pub expressions: Vec<(String, [f32; 2])>,
+    /// What the creature does, from key pose to key pose, in the artist's order.
+    pub moves: Vec<Move>,
     /// The masks, in the artist's order. Their paint is in the strokes.
     pub masks: Vec<MaskLabel>,
     /// One entry per stroke, with a scar for each stretch between lifts.
     pub strokes: Vec<Vec<Scar>>,
+}
+
+impl Carving {
+    /// The pose in it.
+    pub fn stance(&self) -> Stance {
+        Stance {
+            turns: self.turns.clone(),
+            glides: self.glides.clone(),
+            stretches: self.stretches.clone(),
+            broken: self.broken.clone(),
+            pins: self.pins.clone(),
+            shift: self.shift,
+            openings: self.openings.clone(),
+            expressions: self.expressions.clone(),
+        }
+    }
+
+    /// Nothing but this pose.
+    pub fn posed(stance: Stance) -> Self {
+        Self {
+            turns: stance.turns,
+            glides: stance.glides,
+            stretches: stance.stretches,
+            broken: stance.broken,
+            pins: stance.pins,
+            shift: stance.shift,
+            openings: stance.openings,
+            expressions: stance.expressions,
+            ..Self::default()
+        }
+    }
 }
 
 /// A mask that the artist has made.
@@ -326,6 +369,8 @@ impl Carved {
                 floor: carving.floor,
                 openings,
                 expressions,
+                // They wait for their limbs without being taken apart.
+                moves: carving.moves,
                 masks: carving.masks,
                 strokes,
             },
@@ -340,6 +385,7 @@ impl Carved {
                 floor: None,
                 openings: lost_openings,
                 expressions: lost_expressions,
+                moves: Vec::new(),
                 masks: Vec::new(),
                 strokes: lost_strokes,
             },
@@ -442,6 +488,39 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
         }
         set(text);
     }
+    pose_lines(carving, &mut set);
+    for it in &carving.moves {
+        let loops = if it.loops { " loop" } else { "" };
+        set(format!("action {} {}{loops}", it.name, it.frames));
+        for key in it.keys() {
+            let start = format!("at {} {}", it.name, key.frame);
+            let mut is_rest = true;
+            pose_lines(&Carving::posed(key.stance.clone()), &mut |line| {
+                is_rest = false;
+                set(format!("{start} {line}"));
+            });
+            if is_rest {
+                set(format!("{start} {AT_REST}"));
+            }
+        }
+    }
+    for mask in &carving.masks {
+        let kept = if mask.exports { "" } else { " kept" };
+        entries.push(Entry {
+            kind: Kind::Mask,
+            text: format!("mask {}{kept}", mask.name),
+        });
+    }
+    let strokes = carving.strokes.iter().map(|stroke| Entry {
+        kind: Kind::Stroke,
+        text: stroke_text(stroke),
+    });
+    entries.extend(strokes.filter(|entry| !entry.text.is_empty()));
+    entries
+}
+
+/// The lines for everything that makes a pose.
+fn pose_lines(carving: &Carving, set: &mut impl FnMut(String)) {
     for (joint, turn) in &carving.turns {
         // Both signs are the same rotation, and one of them is the short way.
         let turn = if turn.w < 0.0 { -*turn } else { *turn };
@@ -489,19 +568,6 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
         }
         set(text);
     }
-    for mask in &carving.masks {
-        let kept = if mask.exports { "" } else { " kept" };
-        entries.push(Entry {
-            kind: Kind::Mask,
-            text: format!("mask {}{kept}", mask.name),
-        });
-    }
-    let strokes = carving.strokes.iter().map(|stroke| Entry {
-        kind: Kind::Stroke,
-        text: stroke_text(stroke),
-    });
-    entries.extend(strokes.filter(|entry| !entry.text.is_empty()));
-    entries
 }
 
 /// Strokes as a `carving` block, to go below a creature that has none.
@@ -535,6 +601,11 @@ fn key(line: &str) -> String {
     let name = words.next().unwrap_or_default();
     match word {
         "mirror" | "shift" | "floor" => word.to_owned(),
+        "at" => {
+            let mut rest = line.splitn(4, ' ').skip(2);
+            let frame = rest.next().unwrap_or_default();
+            format!("at {name} {frame} {}", key(rest.next().unwrap_or_default()))
+        }
         // One can become the other.
         word if is_limb(word) => format!("limb {name}"),
         _ => format!("{word} {name}"),
@@ -601,6 +672,8 @@ fn names(carving: &Carving) -> impl Iterator<Item = &str> {
     let glides = carving.glides.iter().map(|(joint, _)| &**joint);
     let stretches = carving.stretches.iter().map(|(joint, _)| &**joint);
     let marked = carving.broken.iter().chain(&carving.pins);
+    let keys = carving.moves.iter().flat_map(Move::keys);
+    let joints = joints.chain(keys.flat_map(|key| key.stance.joints()));
     let joints = joints.chain(glides).chain(stretches);
     let joints = joints.chain(marked.map(|joint| &**joint));
     joints.chain(bones).map(limb_of)
@@ -711,6 +784,8 @@ fn example(word: &str) -> Option<String> {
         "floor" => "floor -0.1 5 0".to_owned(),
         "open" => "open jaw 0.5".to_owned(),
         "express" => "express snarl 0.5".to_owned(),
+        "action" => "action smash 45 loop".to_owned(),
+        "at" => "at smash 12 turn limb.1 (0, 0, -35.5)".to_owned(),
         "mask" => "mask glow".to_owned(),
         "paint" => "paint glow 0.02 1".to_owned(),
         "scar" => "scar 0.0065".to_owned(),
@@ -796,7 +871,8 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
                 // What the app would write for this line alone.
                 let mut alone = Contents::default();
                 read_line(code, &mut alone, &mut Vec::new());
-                let entry = entries_of(&alone.carving, &alone.limbs).into_iter().next();
+                // A key brings the start of its move along.
+                let entry = entries_of(&alone.carving, &alone.limbs).pop();
                 entry.unwrap_or_else(|| Entry {
                     kind: Kind::Setting(key(code)),
                     text: String::new(),
@@ -964,6 +1040,37 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             };
             label(&mut contents.carving.masks, name)?.exports = exports;
         }
+        "action" => {
+            let mut words = rest.split(' ');
+            let (name, frames) = (words.next()?, words.next()?.parse().ok()?);
+            let loops = match (words.next(), words.next()) {
+                (None, _) => false,
+                (Some("loop"), None) => true,
+                _ => return None,
+            };
+            if frames == 0 || frames > Move::LONGEST {
+                return None;
+            }
+            let it = action(&mut contents.carving.moves, name)?;
+            (it.frames, it.loops) = (frames, loops);
+        }
+        "at" => {
+            let mut words = rest.splitn(3, ' ');
+            let (name, frame) = (words.next()?, words.next()?.parse().ok()?);
+            let part = words.next()?;
+            let is_pose = matches!(
+                part.split(' ').next()?,
+                "turn" | "glide" | "stretch" | "broken" | "pin" | "shift" | "open" | "express"
+            );
+            if frame > Move::LONGEST || !is_pose && part != AT_REST {
+                return None;
+            }
+            // Only once it is sure to make sense.
+            read_line_of_key(part, &Stance::default())?;
+            let it = action(&mut contents.carving.moves, name)?;
+            let old = it.key(frame).cloned().unwrap_or_default();
+            it.set_key(frame, read_line_of_key(part, &old)?);
+        }
         "mirror" if rest == "on" => contents.carving.mirror = true,
         "turn" => {
             let (joint, turn) = rest.split_once(' ')?;
@@ -1037,6 +1144,31 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         }
     }
     Some(())
+}
+
+/// A pose with what one more line says.
+fn read_line_of_key(line: &str, stance: &Stance) -> Option<Stance> {
+    let mut contents = Contents {
+        carving: Carving::posed(stance.clone()),
+        ..Contents::default()
+    };
+    if line != AT_REST {
+        read_line(line, &mut contents, &mut Vec::new())?;
+    }
+    Some(contents.carving.stance())
+}
+
+/// The move of this name, which is a new one if there is none yet.
+fn action<'a>(moves: &'a mut Vec<Move>, name: &str) -> Option<&'a mut Move> {
+    if MaskLabel::name_from(name).as_deref() != Some(name) {
+        return None;
+    }
+    let known = moves.iter().position(|it| *it.name == *name);
+    let i = known.unwrap_or_else(|| {
+        moves.push(Move::new(name, SOME_FRAMES, false));
+        moves.len() - 1
+    });
+    moves.get_mut(i)
 }
 
 /// Reads how thick the limb was, which older files do not tell, as the last number of a line.
@@ -1168,9 +1300,21 @@ impl<'a> Renumbering<'a> {
         }
         carving.strokes.retain(|stroke| !stroke.is_empty());
 
+        let mut stance = carving.stance();
+        self.apply_to(&mut stance);
+        (carving.turns, carving.stretches) = (stance.turns, stance.stretches);
+        (carving.broken, carving.pins) = (stance.broken, stance.pins);
+        for stance in carving.moves.iter_mut().flat_map(Move::stances) {
+            self.apply_to(stance);
+        }
+        whole
+    }
+
+    /// Moves what a pose says to the joints as they are now numbered.
+    fn apply_to(&self, stance: &mut Stance) {
         // Joints that have become one turn as far as they did together.
         let mut turns: Vec<(String, Quat)> = Vec::new();
-        for (joint, turn) in std::mem::take(&mut carving.turns) {
+        for (joint, turn) in std::mem::take(&mut stance.turns) {
             let joint = if limb_of(&joint) == self.name {
                 match self.joint(&joint) {
                     Some(joint) => joint,
@@ -1184,17 +1328,14 @@ impl<'a> Renumbering<'a> {
                 None => turns.push((joint, turn)),
             }
         }
-        carving.turns = turns;
+        stance.turns = turns;
 
-        for marked in [&mut carving.broken, &mut carving.pins] {
+        for marked in [&mut stance.broken, &mut stance.pins] {
             marked.retain_mut(|joint| self.rename(joint));
             marked.dedup();
         }
-        carving
-            .stretches
-            .retain_mut(|(joint, _)| self.rename(joint));
-        carving.stretches.dedup_by(|a, b| a.0 == b.0);
-        whole
+        stance.stretches.retain_mut(|(joint, _)| self.rename(joint));
+        stance.stretches.dedup_by(|a, b| a.0 == b.0);
     }
 
     /// Gives a joint its new name. Returns false if it is gone.

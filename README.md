@@ -98,6 +98,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   the skin and leans with it, and the yellow line shows how far it goes. Pull its first joint
   to slide it, or pull further along and it comes with you. Limits hold in Pose and
   Play, are saved with the creature, and shape the bends in an export.
+  *Animate* opens a timeline, 30 frames to a second. Click a frame and pose the creature
+  there: that makes a key. In between it moves from key to key by itself, muscles, tendons,
+  loose limbs and all. Drag a key to change when it happens, or hold Alt to leave a copy
+  behind. A creature can have many *Moves*, and *Loop* makes one go round and round. What is
+  pinned in two keys in a row stays put on the way, so a foot does not slip. The pose that the
+  creature has outside of the timeline stays as it is. The sample arm comes with one, *fist*.
   Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around. In Play eyes blink, and a creature
   that has no pose bites.
   *New expression* teaches the creature something to do, such as a snarl. Pick a name, drag the
@@ -179,6 +185,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
   big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
   waterbed. It hangs, ripples and slides over the bones while you pose or play.
+  *Skin* pulls the skin tight until bones and muscles stop it, for something gaunt.
 - **Skin** dresses the creature. Pick *Pebbles*, *Tiles*, *Shingles*, *Studs*, *Cobbles* or
   *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
   a limb first to dress only that one. The back, the sides and the belly can each look
@@ -222,7 +229,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   sculpted over it later stays and adapts.
 - **Hair** pulls locks of hair out of the skin: manes, beards, tendrils, whiskers. Drag out
   of the skin, and the lock goes where you go. It lies on the body where it meets it and
-  hangs free where it does not. Click a lock to pick it. Then drag its first dot to move it
+  hangs free where it does not. Hold Shift, or pick *Comb* on the right, and drag over hair
+  to lay it the way your hand goes. Click a lock to pick it. Then drag its first dot to move it
   over the skin and the others to bend it, and set how thick, full and long it is on the
   right. With no fill at all it is a single hair. Hair goes along when you pose or reshape
   the body and stays out of its way. It does not swing yet, and exports leave it out.
@@ -350,6 +358,9 @@ Everything has a button. These are quicker:
 | Ctrl or Cmd while stretching | Move only this one point, or the rest of the limb too if you turned that off |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
+| `N` | Open or close the timeline |
+| `I` | Set a key at this frame |
+| `.` | Next key |
 | `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |
 | Click beside the creature | Let go of everything that is selected |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
@@ -422,6 +433,7 @@ To render an image without a window:
 
 ```sh
 cargo run --release -- --shot arm.png --yaw 200
+cargo run --release -- --shot fist.png --move fist   # one image per frame
 ```
 
 The light in an image stays in front of the creature. With `--follow-light` it goes along with
@@ -524,13 +536,17 @@ color and the normals by itself. For the skin these are:
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it. Shade is only in here and not in the color |
 | `skin_height` | how far scales and the like stand out, to push the surface out with |
 | `skin_id` | a color for each limb |
-| `skin_subsurface` | how much light glows through, white the most. In Unreal it goes into Opacity of a material with the shading model Subsurface Profile, with sRGB off |
+| `skin_subsurface` | how much light goes into the skin and comes out again nearby, white the most. Bone and muscle close below take some away, thin skin adds some. In Unreal it goes into Opacity of a material with the shading model Subsurface Profile, and in Substance Painter into the Scattering channel. Turn sRGB off for it |
+| `skin_translucency` | the color of light that shines through from behind, worked out through flesh, muscle and bone: red in ears, fingers and webs, black where a body is thick |
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
 | `skin_mask_NAME`, `plate_mask_NAME` | your own masks: white where you painted, black elsewhere. They are plain amounts, so turn sRGB off for them in Unreal |
 
 You pick the size when you export: 4K for most creatures, 8K for a hero that is seen up close,
 and 2K or 1K for crowds and small devices. One set is enough for all levels of detail. Engines
 make smaller copies of it (mipmaps) for creatures that are far away.
+
+In Blender, turn off rendering (the camera icon) for the parts that end in `LOD1` and `LOD2`. Blender hides
+them only in the viewport, and rendered on top of each other they leave dark blotches.
 
 In Unreal, turn on Flip Green Channel for the normals. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).

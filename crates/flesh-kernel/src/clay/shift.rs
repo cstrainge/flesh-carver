@@ -32,6 +32,8 @@ impl Shift {
     /// Whether something has to be done again because of this.
     pub(super) fn moves(&self, deed: &Deed, marks: &Marks) -> bool {
         let (is_on_it, width) = match deed {
+            // One pull goes through all of the skin.
+            Deed::Tight(_) => return !self.bricks.is_empty() || !self.bones.is_empty(),
             Deed::Crease(crease) => (false, crease.radius()),
             Deed::Stroke(stroke) => {
                 let anchors = stroke.iter().flat_map(|scar| scar.points()).flatten();

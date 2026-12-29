@@ -27,6 +27,7 @@ use crate::{
     bony::{self, Bones},
     crease::Line,
     scar,
+    snug::{Snug, Tight},
     wound::wound,
     wrinkle::Wrinkles,
 };
@@ -64,6 +65,8 @@ const BROAD: f32 = 12.0;
 const NARROW: f32 = 1.5;
 /// With this many pages the finest grid gets no more. The other two never need so many.
 const MOST_FINEST: usize = 450_000;
+/// How far below tight skin its distance goes on, in coarse voxels.
+const BELOW: f32 = 6.0;
 /// The least that a brick has to be changed to get a page, in its voxels.
 const LEAST: f32 = 0.01;
 /// The same as [`BROAD`] for [`Brush::Folds`] and [`Brush::Bone`], which are finer than the brush.
@@ -376,9 +379,10 @@ const MOST_KEPT: usize = 120_000;
 /// Something that was done to the clay and what it replaced, if that is still known.
 type Done = (Deed, Option<Patch>);
 
-/// The [creases](Crease) of the body come before all strokes.
+/// Skin that is pulled tight and the [creases](Crease) of the body come before all strokes.
 #[derive(Clone, Debug)]
 enum Deed {
+    Tight(Tight),
     Crease(Crease),
     Stroke(Vec<Scar>),
 }
@@ -386,6 +390,7 @@ enum Deed {
 /// A [`Deed`] to do.
 #[derive(Clone, Copy)]
 enum Task<'a> {
+    Tight(&'a Tight),
     Crease(&'a Crease),
     Stroke(&'a Vec<Scar>),
 }
@@ -393,6 +398,7 @@ enum Task<'a> {
 impl Deed {
     fn is(&self, task: Task<'_>) -> bool {
         match (self, task) {
+            (Self::Tight(own), Task::Tight(other)) => own.is_like(other),
             (Self::Crease(own), Task::Crease(other)) => own.is_like(other),
             (Self::Stroke(own), Task::Stroke(other)) => do_same(own, other),
             _ => false,
@@ -401,6 +407,7 @@ impl Deed {
 
     fn task(&self) -> Task<'_> {
         match self {
+            Self::Tight(tight) => Task::Tight(tight),
             Self::Crease(crease) => Task::Crease(crease),
             Self::Stroke(stroke) => Task::Stroke(stroke),
         }
@@ -410,6 +417,7 @@ impl Deed {
 impl Task<'_> {
     fn deed(self) -> Deed {
         match self {
+            Self::Tight(tight) => Deed::Tight(tight.clone()),
             Self::Crease(crease) => Deed::Crease(crease.clone()),
             Self::Stroke(stroke) => Deed::Stroke(stroke.clone()),
         }
@@ -664,29 +672,43 @@ impl Clay {
         stroke.iter().any(is_here)
     }
 
-    /// What belongs in this clay: these creases, and those of the strokes that are on it.
-    fn tasks<'a>(&self, creases: &'a [Crease], strokes: &'a [Vec<Scar>]) -> Vec<Task<'a>> {
-        // Paint and plates have no creases.
+    /// What belongs in this clay: this tight skin and these creases, and those of the strokes
+    /// that are on it.
+    fn tasks<'a>(
+        &self,
+        tight: Option<&'a Tight>,
+        creases: &'a [Crease],
+        strokes: &'a [Vec<Scar>],
+    ) -> Vec<Task<'a>> {
+        // Paint and plates have neither.
+        let tight = tight.filter(|_| self.has_creases());
         let creases = creases.iter().filter(|_| self.has_creases());
         let strokes = strokes.iter().filter(|stroke| self.is_under(stroke));
         let creases = creases.map(Task::Crease);
-        creases.chain(strokes.map(Task::Stroke)).collect()
+        let tight = tight.into_iter().map(Task::Tight);
+        tight
+            .chain(creases)
+            .chain(strokes.map(Task::Stroke))
+            .collect()
     }
 
     fn has_creases(&self) -> bool {
         self.mask.is_none() && self.plate().is_none()
     }
 
-    /// Whether there is anything to put on this body: creases, or strokes that belong here.
+    /// Whether there is anything to put on this body: tight skin, creases, or strokes that belong here.
     pub fn is_wanted(&self, rest: &Field, strokes: &[Vec<Scar>]) -> bool {
-        !self.tasks(rest.creases(), strokes).is_empty()
+        !self
+            .tasks(rest.tight().as_ref(), rest.creases(), strokes)
+            .is_empty()
     }
 
-    /// Whether it has the creases of this body, and no others.
+    /// Whether it has the creases of this body, and no others, and its skin is as tight.
     pub fn is_creased_like(&self, body: &Field) -> bool {
         let own = self.strokes.iter().map(|(deed, _)| deed);
-        let own: Vec<_> = own.filter(|d| matches!(d, Deed::Crease(_))).collect();
-        let creases = self.tasks(body.creases(), &[]);
+        let own: Vec<_> = own.filter(|d| !matches!(d, Deed::Stroke(_))).collect();
+        let tight = body.tight();
+        let creases = self.tasks(tight.as_ref(), body.creases(), &[]);
         own.len() == creases.len() && own.iter().zip(creases).all(|(a, b)| a.is(b))
     }
 
@@ -707,7 +729,7 @@ impl Clay {
         let near = |a: f32, b: f32, most: f32| (a - b).abs() <= most * a.max(b);
         let grows = |deed: &Deed| match deed {
             Deed::Stroke(stroke) => stroke.iter().any(|scar| scar.girth().is_some()),
-            Deed::Crease(_) => false,
+            Deed::Tight(_) | Deed::Crease(_) => false,
         };
         let grows = self.strokes.iter().any(|(deed, _)| grows(deed));
         let thick = if grows { SWELLING } else { STRETCH };
@@ -740,7 +762,7 @@ impl Clay {
         let is_stroke = |deed: &&Deed| matches!(deed, Deed::Stroke(_));
         let own: Vec<_> = self.strokes.iter().map(|(deed, _)| deed).collect();
         let own: Vec<_> = own.into_iter().filter(is_stroke).collect();
-        let strokes = self.tasks(&[], strokes);
+        let strokes = self.tasks(None, &[], strokes);
         own.len() == strokes.len() && own.iter().zip(strokes).all(|(a, b)| a.is(b))
     }
 
@@ -786,12 +808,19 @@ impl Clay {
                 let deeds = self.strokes.iter().map(|(deed, _)| deed);
                 let creases = deeds.filter_map(|deed| match deed {
                     Deed::Crease(crease) => Some(crease.clone()),
-                    Deed::Stroke(_) => None,
+                    Deed::Tight(_) | Deed::Stroke(_) => None,
                 });
                 creases.collect()
             }
         };
-        let all = self.tasks(&creases, strokes);
+        let tight = match rest {
+            Some(rest) => rest.tight(),
+            None => self.strokes.iter().find_map(|(deed, _)| match deed {
+                Deed::Tight(tight) => Some(tight.clone()),
+                _ => None,
+            }),
+        };
+        let all = self.tasks(tight.as_ref(), &creases, strokes);
         let [old, new] = self.compare(&all);
         let fits = rest.is_none_or(|rest| self.fits(rest));
         if let Some(rest) = rest.filter(|rest| !fits && self.can_move_to(rest)) {
@@ -933,7 +962,8 @@ impl Clay {
     /// How many strokes there are to do before the clay holds these and no other, or `None` if
     /// all of it has to be made anew.
     pub fn is_behind(&self, rest: &Field, strokes: &[Vec<Scar>]) -> Option<usize> {
-        let all = self.tasks(rest.creases(), strokes);
+        let tight = rest.tight();
+        let all = self.tasks(tight.as_ref(), rest.creases(), strokes);
         let [old, new] = self.compare(&all);
         if !self.remembers(old.start) || !self.fits(rest) {
             return None;
@@ -989,6 +1019,7 @@ impl Clay {
 
     fn work_on(&mut self, task: Task<'_>) {
         match task {
+            Task::Tight(tight) => self.tighten(tight),
             Task::Crease(crease) => self.engrave(crease),
             Task::Stroke(stroke) => self.repeat(stroke),
         }
@@ -1688,6 +1719,144 @@ impl Clay {
     }
 
     /// Cuts the lines of a crease, all at once.
+    /// Pulls the skin tight.
+    fn tighten(&mut self, tight: &Tight) {
+        let Some(body) = self.mold.body() else {
+            return;
+        };
+        let snug = tight.pull(body);
+        self.clock += 1;
+        let brick = self.voxel * SIDE as f32;
+        let mut bricks = BTreeSet::new();
+        for place in snug.places() {
+            if place.height.abs() < LEAST * self.voxel {
+                continue;
+            }
+            // From above the higher surface to below the lower one, and what is next to that.
+            let around = 0.5 * brick + snug.gap();
+            let [low, high] = [place.height.min(0.0), place.height.max(0.0)];
+            let steps = ((high - low) / (0.5 * brick)).ceil().max(1.0);
+            for step in 0..=steps as usize {
+                let up = low + (high - low) * step as f32 / steps;
+                let at = (place.at + place.out * up - self.low) / brick;
+                let reach = Vec3::splat(around / brick);
+                let [from, to] = [at - reach, at + reach].map(|at| at.floor().as_ivec3());
+                for z in from.z..=to.z {
+                    for y in from.y..=to.y {
+                        for x in from.x..=to.x {
+                            bricks.insert([x, y, z]);
+                        }
+                    }
+                }
+            }
+        }
+        let bricks: Vec<_> = bricks.into_iter().collect();
+        // Skin only goes further out where it spans a groove, so there is room.
+        let bricks: Vec<_> = bricks
+            .into_iter()
+            .filter(|at| self.slot(*at).is_some())
+            .collect();
+        self.reserve(&bricks, 0, 0.0);
+        let this = &*self;
+        // It is smooth, so every other node is enough.
+        const HALF: usize = SIDE / 2;
+        let rough = spread(&bricks, |at| {
+            let corner = this.low + Vec3::from_array(at.map(|i| i as f32)) * brick;
+            let mut rough = [0.0; HALF * HALF * HALF];
+            for (i, height) in rough.iter_mut().enumerate() {
+                let node = [i % HALF, i / HALF % HALF, i / HALF / HALF];
+                let node = Vec3::from_array(node.map(|i| i as f32));
+                *height = this.height_of(&snug, corner + node * 2.0 * this.voxel);
+            }
+            rough
+        });
+        let rough: HashMap<_, _> = bricks.iter().zip(rough).collect();
+        let pages = spread(&bricks, |at| {
+            // The nodes of this brick and one more all around. Straight lines between them would
+            // show as facets in the light.
+            const WIDE: usize = HALF + 3;
+            let next = |[x, y, z]: [i32; 3]| rough.get(&[at[0] + x, at[1] + y, at[2] + z]);
+            let mut wide = [0.0; WIDE * WIDE * WIDE];
+            for (i, height) in wide.iter_mut().enumerate() {
+                let node = [i % WIDE, i / WIDE % WIDE, i / WIDE / WIDE].map(|i| i as i32 - 1);
+                let half = HALF as i32;
+                let index = |node: [i32; 3]| (node[0] + half * (node[1] + half * node[2])) as usize;
+                *height = match next(node.map(|i| i.div_euclid(half))) {
+                    Some(there) => there[index(node.map(|i| i.rem_euclid(half)))],
+                    // The skin is not that close to where the bricks end.
+                    None => rough[at][index(node.map(|i| i.clamp(0, half - 1)))],
+                };
+            }
+            let base = this.cell_at(*at)?.base;
+            let base = &this.pages[base as usize - 1];
+            let mut page = Box::new(EMPTY);
+            let mut most = 0.0f32;
+            for (i, height) in page.iter_mut().enumerate() {
+                let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
+                let shares = node.map(|i| match i % 2 {
+                    0 => [1.0 / 6.0, 4.0 / 6.0, 1.0 / 6.0, 0.0],
+                    _ => [1.0 / 48.0, 23.0 / 48.0, 23.0 / 48.0, 1.0 / 48.0],
+                });
+                let from = node.map(|i| i / 2);
+                let mut sum = 0.0;
+                for (z, c) in shares[2].iter().enumerate() {
+                    for (y, b) in shares[1].iter().enumerate() {
+                        for (x, a) in shares[0].iter().enumerate() {
+                            if a * b * c > 0.0 {
+                                let row = from[1] + y + WIDE * (from[2] + z);
+                                sum += a * b * c * wide[from[0] + x + WIDE * row];
+                            }
+                        }
+                    }
+                }
+                // Far below the skin it can come from either side, and does not matter.
+                *height = sum.min(base[i] + BELOW * this.voxel);
+                most = most.max(height.abs());
+            }
+            (most >= LEAST * this.voxel).then_some((*at, page))
+        });
+        let pages = pages.into_iter().flatten().collect();
+        self.commit(Outcome { grid: 0, pages });
+        self.add_up();
+    }
+
+    /// How far out tight skin went, seen from a point near it.
+    fn height_of(&self, snug: &Snug, at: Vec3) -> f32 {
+        let (there, known) = snug.height_there(at, self.below(at).1.normalize_or(Vec3::Y));
+        if known >= 1.0 {
+            return there;
+        }
+        let (foot, out) = self.foot(at);
+        known * there + (1.0 - known) * snug.height(foot, out)
+    }
+
+    /// How far a point is from the mold, and how that changes there.
+    fn below(&self, p: Vec3) -> (f32, Vec3) {
+        self.base(p).unwrap_or_else(|| {
+            let step = 0.5 * self.voxel;
+            let slope = [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| {
+                let [a, b] = [1.0, -1.0].map(|way| self.mold.distance(p + axis * way * step));
+                (a - b) / (2.0 * step)
+            });
+            (self.mold.distance(p), Vec3::from_array(slope))
+        })
+    }
+
+    /// The place on the mold that a point is above or below, and the way out of it there.
+    fn foot(&self, q: Vec3) -> (Vec3, Vec3) {
+        let mut foot = q;
+        let mut out = Vec3::Y;
+        for _ in 0..4 {
+            let (away, slope) = self.below(foot);
+            out = slope;
+            if away.abs() < 0.05 * self.voxel {
+                break;
+            }
+            foot -= slope * (away / slope.length_squared().max(0.25));
+        }
+        (foot, out.normalize_or(Vec3::Y))
+    }
+
     fn engrave(&mut self, crease: &Crease) {
         let Some(body) = self.mold.body() else {
             return;
