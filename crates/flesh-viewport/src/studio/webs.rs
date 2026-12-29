@@ -16,6 +16,9 @@ const THICKEST: f32 = 0.12;
 const SPREAD: f32 = 1.8;
 /// As high as the slider makes a frill, relative to how long it is.
 const HIGHEST: f32 = 1.5;
+/// As low as that slider goes, relative to how high it can go. With nothing left of a frill, its
+/// shape would be gone.
+const LOWEST: f32 = 0.01;
 /// Skin that is held closer to its foot than this, relative to how far out it goes, moves as
 /// if it was held here.
 const LOWEST_HOLD: f32 = 0.4;
@@ -108,6 +111,12 @@ fn mean(shares: [f32; 2], paths: [&Path; 2]) -> f32 {
 }
 
 impl Studio {
+    /// Takes one in hand by name.
+    #[cfg(test)]
+    pub(crate) fn tune_this_web(&mut self, name: &str) {
+        self.web_in_hand = Some(name.into());
+    }
+
     /// Selects the skin under a ray, to tune it. Returns false if there is none.
     pub fn pick_web(&mut self, origin: Vec3, ray: Vec3) -> bool {
         self.web_in_hand = self.web_under(origin, ray);
@@ -290,7 +299,8 @@ impl Studio {
         let out = if web.is_free() {
             let high = highest(web);
             let most = HIGHEST * a.reach(&web.sides[0][web.sides[0].len() - 1]);
-            dial("Height", high, [0.0, most.max(high).max(1e-3)])
+            let most = most.max(high).max(1e-3);
+            dial("Height", high, [(LOWEST * most).min(high), most])
         } else {
             let share = |path: &Path, side: &[Root]| {
                 let end = side.last().map_or(0.0, |end| path.reach(end));
@@ -327,7 +337,10 @@ impl Studio {
                     web.sides = sides;
                 }
                 if web.is_free() {
-                    let factor = value.max(0.0) / highest(web).max(1e-6);
+                    let high = highest(web).max(1e-6);
+                    let foot = &web.sides[0];
+                    let most = HIGHEST * paths[0].reach(&foot[foot.len() - 1]);
+                    let factor = value.max((LOWEST * most).min(high)) / high;
                     let [foot, edge] = &mut web.sides;
                     for (foot, edge) in foot.iter().zip(edge) {
                         edge.offset = foot.offset + (edge.offset - foot.offset) * factor;

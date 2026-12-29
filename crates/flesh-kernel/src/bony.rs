@@ -7,7 +7,7 @@
 
 use glam::Vec3;
 
-use crate::{Field, clay::fade, wrinkle};
+use crate::{Field, Part, clay::fade, wrinkle};
 
 /// How high the knob over a joint is, in radii of the limb there.
 const KNOB: f32 = 0.2;
@@ -68,7 +68,30 @@ struct Bump {
 
 impl Bones {
     pub fn new(rest: &Field) -> Self {
-        let joints = wrinkle::joints(rest);
+        // In the middle of a muscle a limb is in two pieces, but its bone runs on.
+        let bones = || rest.parts().iter().filter(|part| !part.is_muscle);
+        let is_split = |bone: &&Part| {
+            let muscle = format!("{}/front/origin", bone.name);
+            rest.part(&muscle).is_some_and(|muscle| muscle.is_muscle)
+        };
+        let is_at = |a: Vec3, b: Vec3, radius: f32| a.distance(b) < 0.05 * radius;
+        let bellies: Vec<_> = bones()
+            .filter(is_split)
+            .filter_map(|bone| {
+                let [from, at] = [bone.rest.start(), bone.rest.end()];
+                let way = (at - from).try_normalize()?;
+                let straight = |part: &&Part| (part.rest.end() - at).normalize_or_zero().dot(way);
+                let next = bones()
+                    .filter(|part| is_at(part.rest.start(), at, part.rest.radii()[0]))
+                    .max_by(|a, b| straight(a).total_cmp(&straight(b)))?;
+                Some((bone, next))
+            })
+            .collect();
+        let mut joints = wrinkle::joints(rest);
+        joints.retain(|joint| {
+            let mut bellies = bellies.iter().map(|(bone, _)| bone.rest.end());
+            !bellies.any(|at| is_at(at, joint.at, joint.radius))
+        });
         let places: Vec<Vec3> = joints.iter().map(|joint| joint.at).collect();
         let joints = joints.into_iter().map(|joint| {
             // Bones that meet end to end run on in one line, whichever way each was grown.
@@ -87,14 +110,18 @@ impl Bones {
                 axis: axis.normalize_or(Vec3::Y),
             }
         });
-        let shafts = rest.parts().iter().filter(|part| !part.is_muscle);
+        let is_second = |part: &&Part| bellies.iter().any(|(_, next)| next.name == part.name);
+        let shafts = bones().filter(|part| !is_second(part));
         let shafts = shafts.filter_map(|part| {
-            let (start, end) = (part.rest.start(), part.rest.end());
+            let next = bellies.iter().find(|(bone, _)| bone.name == part.name);
+            let last = next.map_or(part, |(_, next)| next);
+            let (start, end) = (part.rest.start(), last.rest.end());
+            let radii = [part.rest.radii()[0], last.rest.radii()[1]];
             Some(Shaft {
                 start,
                 way: (end - start).try_normalize()?,
                 length: start.distance(end),
-                radii: part.rest.radii().map(|radius| radius.max(1e-6)),
+                radii: radii.map(|radius| radius.max(1e-6)),
             })
         });
         Self {
@@ -273,6 +300,31 @@ mod tests {
         let shown = bones.under(top, Vec3::Y, 0.1);
         let [ridge, flank] = [0.0, 0.032].map(|z| shown.height(top + Vec3::Z * z));
         assert!(ridge > 0.003 && flank < -0.002, "{ridge} {flank}");
+    }
+
+    #[test]
+    fn a_bone_runs_on_through_the_middle_of_its_muscle() {
+        let mut arm = Armature::new("shoulder", Limb::new(Vec3::X * -0.3, 0.06, 0.05));
+        let shoulder = arm.find("shoulder").unwrap();
+        let belly = Limb::new(Vec3::X * 0.15, 0.04, 0.03);
+        let belly = arm.grow(shoulder, "belly", belly, Bone::default());
+        let elbow = Limb::new(Vec3::X * 0.15, 0.05, 0.03);
+        let elbow = arm.grow(belly, "elbow", elbow, Bone::default());
+        arm.add_muscle(belly, elbow, 1.0);
+        let bones = Bones::new(&arm.compile().unwrap());
+        // From the middle of the bone to both sides of the belly it is one even ridge.
+        let height = |x: f32| {
+            let top = Vec3::new(x, 0.055, 0.0);
+            bones.under(top, Vec3::Y, 0.1).height(top)
+        };
+        let middle = height(-0.15);
+        assert!(middle > 0.003, "{middle}");
+        for i in -5..=5 {
+            let there = height(-0.15 + 0.01 * i as f32);
+            assert!((there - middle).abs() < 0.0005, "{there} {middle} at {i}");
+        }
+        // The shoulder is a joint, and still a knob.
+        assert!(height(-0.3) > 1.5 * middle, "{}", height(-0.3));
     }
 
     #[test]

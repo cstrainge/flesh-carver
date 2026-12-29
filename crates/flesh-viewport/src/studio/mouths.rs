@@ -34,15 +34,6 @@ fn is_cut(mouth: Mouth) -> bool {
     mouth.corner < Mouth::NONE - 1e-3
 }
 
-/// A mouth that got another number of teeth.
-pub(super) struct Recounted {
-    head: Arc<str>,
-    /// The mouth with the teeth that the artist shaped.
-    from: Mouth,
-    /// What became of it.
-    now: Mouth,
-}
-
 /// A piece of a mouth in the hand.
 pub(crate) struct JawGrab {
     head: Arc<str>,
@@ -126,7 +117,7 @@ impl Studio {
             let (hold, pull) = if let Some(tooth) = head.tooth_at(hit) {
                 let way = tooth.tip - tooth.root;
                 let jaw = usize::from(tooth.is_lower);
-                let now = from.longer[jaw][tooth.index].max(1e-3);
+                let now = from.lengths()[jaw][tooth.index].max(1e-3);
                 let open = if tooth.is_lower { from.open } else { 0.0 };
                 let way = Quat::from_rotation_x(open) * way;
                 let way = head.posed.turn * way * (length / now);
@@ -194,7 +185,7 @@ impl Studio {
         match grab.hold {
             Hold::Jaw => mouth.open += by,
             Hold::Lips(ahead) => mouth = mouth.bent(ahead, by, BEND),
-            Hold::Tooth(jaw, index) => mouth.longer[jaw][index] += by,
+            Hold::Tooth(jaw, index) => mouth = mouth.with_longer(jaw, index, by),
         }
         let head = grab.head.clone();
         self.set_mouth(&head, mouth.limited());
@@ -291,28 +282,6 @@ impl Studio {
         }
     }
 
-    /// Gives a mouth this many teeth. How long they are is worked out from the ones that it had
-    /// before the first change, so that they come back with the number.
-    fn set_teeth(&mut self, head: &Arc<str>, mouth: Mouth, count: usize) {
-        let lengths = |mouth: &Mouth| (mouth.teeth, mouth.longer);
-        let last = self
-            .recounted
-            .take()
-            .filter(|last| last.head == *head && lengths(&last.now) == lengths(&mouth));
-        let from = last.map_or(mouth, |last| last.from);
-        let old = Mouth {
-            teeth: from.teeth,
-            longer: from.longer,
-            ..mouth
-        };
-        self.set_mouth(head, old.with_teeth(count).limited());
-        self.recounted = self.mouth_of(head).map(|now| Recounted {
-            head: head.clone(),
-            from,
-            now,
-        });
-    }
-
     pub fn set_mouth_dial(&mut self, index: usize, value: f32) {
         let Some((head, mut mouth)) = self.tuned_mouth() else {
             return;
@@ -325,7 +294,7 @@ impl Studio {
             1 => mouth.corner = 1.0 - value,
             2 => mouth.line = value,
             3 => mouth.smile = value,
-            4 => return self.set_teeth(&head, mouth, value.round() as usize),
+            4 => mouth = mouth.with_teeth(value.round() as usize),
             5 => mouth.long = value,
             6 => mouth.fangs = value,
             7 => mouth.thick = value,
@@ -558,29 +527,24 @@ mod tests {
     }";
         std::fs::write(&path, BEAST.replace("neck_left.points[1] }", teeth)).unwrap();
         let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
-        std::fs::remove_dir_all(folder).unwrap();
         let mouth = |studio: &Studio| studio.tuned_mouth().unwrap().1;
         let before = mouth(&studio);
         assert_eq!(before.teeth, 7);
-        // In one drag, and in one after the other.
+        // In one drag, and in one after the other with the file closed in between.
         for ends in [false, true] {
             for count in [6, 3, 0, 12, 7] {
                 studio.set_mouth_dial(4, count as f32);
                 assert_eq!(mouth(&studio).teeth, count);
                 if ends {
                     studio.jaw_release();
+                    studio.save().unwrap();
+                    studio = Studio::open(Document::open(&path).unwrap()).unwrap();
                 }
             }
             studio.jaw_release();
             assert_eq!(mouth(&studio), before);
         }
-        // A tooth that is shaped in between stays as it is.
-        studio.set_mouth_dial(4, 5.0);
-        let mut shaped = mouth(&studio);
-        shaped.longer[0][2] = 1.9;
-        assert!(studio.set_mouth("head_left", shaped));
-        studio.set_mouth_dial(4, 5.0);
-        assert_eq!(mouth(&studio).longer[0][2], 1.9);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

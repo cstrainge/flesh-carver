@@ -158,7 +158,10 @@ fn skin_lines(map: &HeadMap) -> Vec<(&'static str, String)> {
 fn mouth_lines(mouth: &Mouth) -> Vec<(&'static str, String)> {
     // A list without numbers means nothing, so as many as there are go in.
     let bends = if mouth.bends == 0 { 1 } else { mouth.bends };
-    let teeth = mouth.teeth.max(1);
+    let teeth = match mouth.shaped {
+        0 => mouth.teeth.max(1),
+        shaped => shaped,
+    };
     // Teeth that are all as usual need only one number.
     let longer = |jaw: usize| {
         let teeth = &mouth.longer[jaw][..teeth];
@@ -178,6 +181,7 @@ fn mouth_lines(mouth: &Mouth) -> Vec<(&'static str, String)> {
         ("mouth_color", color(mouth.color)),
         ("teeth_color", color(mouth.ivory)),
         ("teeth_count", mouth.teeth.to_string()),
+        ("teeth_shaped", mouth.shaped.to_string()),
         ("teeth_length", to_nearest(mouth.long, 1e4)),
         ("teeth_thickness", to_nearest(mouth.thick, 1e2)),
         ("teeth_blunt", to_nearest(mouth.blunt, 1e2)),

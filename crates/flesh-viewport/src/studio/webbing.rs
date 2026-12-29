@@ -913,6 +913,20 @@ pub(super) mod tests {
         assert!(studio.set_web_dial(0, 0.5 * tall));
         studio.web_release();
         assert!(!is_solid(&studio, 0.5, 1.1) && is_solid(&studio, 0.5, 0.98));
+        // As low as it gets, and up again after that was let go.
+        let offsets = |studio: &Studio| -> Vec<Vec3> {
+            let webs = studio.armature.webs().iter();
+            webs.flat_map(|web| web.sides[1].iter().map(|spot| spot.offset))
+                .collect()
+        };
+        let old = offsets(&studio);
+        for high in [0.0, 0.5 * tall] {
+            assert!(studio.set_web_dial(0, high));
+            studio.web_release();
+        }
+        for (old, new) in old.iter().zip(offsets(&studio)) {
+            assert!(old.distance(new) < 0.02 * tall, "{old} {new}");
+        }
         // Its edge comes along with the hand, there and not at its ends.
         let grip = camera.locate(Vec3::new(0.5, 0.98, 0.0));
         assert!(studio.web_press(&camera, camera.ray(grip[0], grip[1])));
