@@ -68,12 +68,10 @@ impl Job {
 }
 
 /// Whether a stroke is sculpting on the skin, which is what sheets are for. On plates and in
-/// paint a slider thins its strokes out instead. The bones inside are like the skin here.
+/// paint and on the bones inside a slider thins its strokes out instead.
 fn is_on_skin(flesh: &Field, scar: &Scar) -> bool {
     let mut anchors = scar.points().iter().flatten();
-    // Segments of a bone have a slash in their names, and are not there while the skin shows.
-    let is_there = |bone: &str| flesh.part(bone).is_some() || bone.contains('/');
-    scar.is_shaping() && anchors.any(|anchor| is_there(&anchor.bone))
+    scar.is_clay() && anchors.any(|anchor| flesh.part(&anchor.bone).is_some())
 }
 
 impl Sheets {
@@ -115,9 +113,13 @@ impl Studio {
         self.strokes.iter().flatten().any(is_on)
     }
 
-    /// The slider that strokes go into now, if one is being made.
+    /// The slider that strokes go into now: the one that is being made, or the edit layer in
+    /// hand.
     pub(super) fn sheet_in_hand(&self) -> Option<Arc<str>> {
-        self.mark.as_ref().map(|mark| mark.sheet.clone())
+        match &self.mark {
+            Some(mark) => Some(mark.sheet.clone()),
+            None => self.layer_for_strokes(),
+        }
     }
 
     /// The sliders with sculpting on the skin, in the order that they first have some.
@@ -126,7 +128,6 @@ impl Studio {
         for scar in self.strokes.iter().flatten() {
             if let Some(name) = scar.slider()
                 && !names.contains(name)
-                && scar.is_in_bone() == self.is_in_bones()
                 && is_on_skin(&self.flesh, scar)
             {
                 names.push(name.clone());
@@ -182,7 +183,7 @@ impl Studio {
         if self.sheets.clays.is_empty() {
             return;
         }
-        let in_hand = self.sheet_in_hand();
+        let in_hand = self.mark.as_ref().map(|mark| mark.sheet.clone());
         let document = self.document.as_ref();
         let settings = document.map(|document| document.slider_settings());
         let settings = settings.unwrap_or_default();
@@ -193,7 +194,7 @@ impl Studio {
             let setting = settings.iter().find(|slider| *slider.name == **name);
             // One that is being made, or is not there, shows all the way up.
             let setting = setting.filter(|_| in_hand.as_ref() != Some(name));
-            let weight = setting.map_or(1.0, |slider| slider.value as f32);
+            let weight = setting.map_or(1.0, |slider| slider.shows() as f32);
             self.sheets.weights.push((name.clone(), weight));
         }
     }

@@ -266,6 +266,13 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   Such a look can also go places by itself. Pick a *Material* such as *Grime* or *Gilded*, and it
   settles in the folds or on the edges, over bone, on thin skin, over muscle or on top, as much as
   its sliders say. Paint where you want more of it, and wipe it off where you want none.
+  Masks with a look stack like paint. The one at the top of the list covers those below, and *Move
+  up* and *Move down* change that. *How much shows* makes one fainter, *Hide* leaves its look out,
+  and *Lock* keeps brushes off it.
+  *+ Layer inside* says what the creature is made of below its surface: any number of layers, each
+  with a name, a thickness and a look. They show where you dig with *Cut open* on in the Sculpt
+  tool, the next one the deeper you go. Any other groove or dent keeps the skin it had. For now cuts
+  show in exported textures only.
   *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
   moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
   back, and the skin between the patches does the stretching. Leave gaps where it should bend.
@@ -284,6 +291,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   on, the limbs across get it too. One undo takes all of it back. Then change each one as you like.
   Do it again later and they get what is new on the first one. What you added to the others stays,
   but their settings for muscles, creases and the like are set to those of the first again.
+  With an edit layer in hand, the sculpting goes on that layer and hides with it.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
   thighs press flat against each other, with a crease between them. With this tool in hand
   there is a mark wherever two parts touch. Click it and they run into one, click again and
@@ -430,6 +438,19 @@ back to how the creature was when you opened it. To get rid of an older scar, us
 
 The sample arm that the app starts with is a creature like any other. It comes from
 `samples/arm.flesh`, and saving makes a copy of your own.
+
+### Edit layers
+
+Press *+ New edit layer* on the right and do whatever you like, with any tool. All of it goes on
+that edit layer: what you reshape, sculpt, scar and paint. *Hide* takes it all away, *Show* brings it
+back, and *How much shows* sets its strength. Click another edit layer to work on that, or
+*Plain creature* for what lies under all of them. You can come back to any of them whenever you
+want. *Lock* keeps one from changing. The *...* next to that renames, duplicates or
+deletes it, merges it into the one below, or makes a slider of it.
+
+What is hidden is not exported either. Smooth and Move only work on the clay of the edit layer
+that you are on. New parts, joints and colors can't be on an edit layer yet. They go on
+the plain creature, and the app tells you when that happens. Poses don't belong to any of them.
 
 ### Sliders of its own
 

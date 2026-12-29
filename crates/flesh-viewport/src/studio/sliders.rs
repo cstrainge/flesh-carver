@@ -3,7 +3,7 @@
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
-use flesh_creature::{Document, MaskLabel};
+use flesh_creature::{Document, EditLayer, MaskLabel};
 use flesh_kernel::{Armature, Move, Pose, Scar};
 
 use super::{Body, Change, Studio, own_points, sheets::UNNAMED};
@@ -23,6 +23,8 @@ pub struct OwnSlider {
     pub is_own: bool,
     /// Whether it does nothing at 0.
     pub reshapes: bool,
+    /// If it is an edit layer, how that is set.
+    pub layer: Option<EditLayer>,
 }
 
 /// Everything as it was before the creature was reshaped to make a slider.
@@ -65,6 +67,7 @@ impl Studio {
                 value: slider.value as f32,
                 range: slider.range.map(|end| end as f32),
                 reshapes: slider.reshapes,
+                layer: slider.layer,
             })
             .collect()
     }
@@ -92,7 +95,9 @@ impl Studio {
 
     fn place_sliders(&mut self, place: impl Fn([f64; 2]) -> f64) {
         self.drop_joint();
-        let sliders = self.sliders().into_iter().filter(|slider| slider.reshapes);
+        let sliders = self.sliders().into_iter();
+        // Layers are the artist's own work, not another look of the creature.
+        let sliders = sliders.filter(|slider| slider.reshapes && slider.layer.is_none());
         let sliders: Vec<_> = sliders
             .map(|slider| (slider.name, place(slider.range.map(f64::from))))
             .collect();
@@ -174,6 +179,7 @@ impl Studio {
             range: name.range.map(|end| end as f32),
             is_own: true,
             reshapes: true,
+            layer: name.layer,
         })
     }
 

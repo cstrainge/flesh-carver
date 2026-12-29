@@ -1,12 +1,12 @@
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Expression, Eye, Field, Finish, Follow, Form, Head,
-    HeadMap, Joint, JointId, Mask, Mouth, Places, Plate, Pose, Root, Scar, Stiff, Tug, Turning,
-    Vec2, Vec3, Web,
+    Armature, Bone, Brush, Clay, CrossSection, Cuts, Expression, Eye, Field, Finish, Follow, Form,
+    Head, HeadMap, Joint, JointId, Mask, Mouth, Places, Plate, Pose, Root, Scar, Stiff, Tug,
+    Turning, Vec2, Vec3, Web,
 };
 use flesh_mesh::{
-    Coats, Density, Layer, Model, Role, Surface, Texture, bake, write_fbx, write_obj,
+    Coats, Density, Inside, Layer, Model, Role, Surface, Texture, bake, write_fbx, write_obj,
 };
 
 /// The skin of the deer in `pieces`.
@@ -883,12 +883,13 @@ fn materials_go_where_they_belong_by_themselves() {
     };
     let strokes = [on_arm(-1.0, 0.1), on_arm(1.0, -0.1)];
     let shape = &model.pieces[0].versions[0];
-    let metal = |places: Places, strokes: &[Vec<Scar>]| -> Vec<(Vec3, Vec3, f32)> {
+    let metal = |places: Places, strokes: &[Vec<Scar>], strength: f32| -> Vec<(Vec3, Vec3, f32)> {
         let name = "gold".into();
         let mut paint = Mask::new("gold".into(), &field);
         paint.follow(&field, strokes);
         let coats = Coats {
             painted: vec![Layer {
+                strength,
                 paint,
                 wiped: Mask::of_wiped(&field, &name, strokes),
                 finish: Finish {
@@ -926,7 +927,7 @@ fn materials_go_where_they_belong_by_themselves() {
         top: 100,
         ..Places::default()
     };
-    let snow = metal(top, &strokes);
+    let snow = metal(top, &strokes, 1.0);
     let on_right = |p: Vec3| (-0.31..-0.24).contains(&p.x) && p.y > 0.3;
     let [above, below] = [1.0, -1.0].map(|side: f32| {
         move |p: Vec3, out: Vec3, x: f32| {
@@ -937,6 +938,9 @@ fn materials_go_where_they_belong_by_themselves() {
     assert!(mean(&snow, &left) > 200.0, "{}", mean(&snow, &left));
     let under = |p: Vec3, out: Vec3| below(p, out, -1.0);
     assert!(mean(&snow, &under) < 5.0);
+    let faint = metal(top, &strokes, 0.5);
+    let half = mean(&faint, &left) / mean(&snow, &left);
+    assert!((0.45..0.55).contains(&half), "{half}");
     // Wiped off, and painted on.
     let wiped = |p: Vec3, out: Vec3| above(p, out, 1.0);
     assert!(mean(&snow, &wiped) < 40.0, "{}", mean(&snow, &wiped));
@@ -950,7 +954,7 @@ fn materials_go_where_they_belong_by_themselves() {
             edges,
             ..Places::default()
         };
-        metal(places, &[])
+        metal(places, &[], 1.0)
     });
     let tip = |p: Vec3, _: Vec3| p.x > 0.66 && p.y < 0.1;
     let chest = |p: Vec3, out: Vec3| out.z > 0.95 && p.x.abs() < 0.05 && (0.1..0.4).contains(&p.y);
@@ -983,6 +987,7 @@ fn scar_tissue_is_pale_and_shiny() {
     old.follow(&field, &paint);
     let painted = Coats {
         painted: vec![Layer {
+            strength: 1.0,
             paint: old,
             wiped: None,
             finish: Finish::SCAR,
@@ -1019,6 +1024,52 @@ fn scar_tissue_is_pale_and_shiny() {
         let same = pale.iter().zip(&color).filter(|(a, b)| a == b).count();
         assert!(same * 10 > 9 * color.len());
     }
+}
+
+#[test]
+fn a_cut_shows_what_is_inside_and_a_dent_does_not() {
+    const SIDE: usize = 1024;
+    let armature = creature();
+    let mut field = armature.compile().unwrap();
+    let bare = Clay::new(field.clone());
+    let look = |color| Finish {
+        color,
+        ..Finish::SCAR
+    };
+    let layers = vec![(0.004, look([250, 220, 0])), (1.0, look([0, 0, 250]))];
+    let mut dig = Scar::sculpting(Brush::Clay, 0.08, -1.0);
+    for i in 0..8 {
+        let p = Vec3::new(0.0, 0.17 + 0.015 * i as f32, 0.3);
+        dig.extend(bare.bind(Surface::skin(&field).settle(p)));
+    }
+    let clean = field.clone();
+    let mut counts = |cuts: bool| {
+        let strokes = vec![vec![dig.with_cut(cuts)]; 4];
+        let mut clay = bare.clone();
+        clay.follow(&clean, &strokes);
+        field.set_clay(Some(Arc::new(clay)));
+        let model = Model::new("creature", &armature, &field).unwrap();
+        let coats = Coats {
+            inside: Inside {
+                layers: layers.clone(),
+                cuts: Cuts::new(&clean, &strokes),
+            },
+            ..Coats::default()
+        };
+        let all = coated(&model, [], &[], &coats, SIDE);
+        let color = all.iter().find(|texture| texture.shows == "color").unwrap();
+        let mut counts = [0, 0];
+        for pixel in color.pixels.chunks(3) {
+            let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(i32::from);
+            counts[0] += usize::from(r > b + 100 && g > b + 100);
+            counts[1] += usize::from(b > r + 100 && b > g + 100);
+        }
+        counts
+    };
+    assert_eq!(counts(false), [0, 0]);
+    // The wall has a band of the first, and the bottom is all of the second.
+    let [band, bottom] = counts(true);
+    assert!(band > 50 && bottom > 2 * band, "{band} and {bottom}");
 }
 
 #[test]

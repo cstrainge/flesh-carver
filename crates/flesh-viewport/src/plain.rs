@@ -254,7 +254,8 @@ fn far(desk: &Desk<'_>, room: Room, label: &str) -> Option<Slide> {
 /// The masks to choose from, each with its color on the creature.
 fn masks(desk: &Desk<'_>) -> Vec<Setting> {
     let mut list = Vec::new();
-    let masks = desk.masks.iter().enumerate().map(|(i, mask)| {
+    // The one on top comes first.
+    let masks = desk.masks.iter().enumerate().rev().map(|(i, mask)| {
         let label = if mask.is_solid() {
             "Solid clay"
         } else {

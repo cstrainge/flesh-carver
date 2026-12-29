@@ -617,9 +617,9 @@ impl Clay {
         self.shares_mold(other) && self.voxel == other.voxel
     }
 
-    /// Whether the skin is all that it is on: no plate, and no paint.
+    /// Whether the skin is all that it is on: no plate, no bones, and no paint.
     fn is_skin(&self) -> bool {
-        self.mask.is_none() && self.plate().is_none()
+        self.mask.is_none() && self.plate().is_none() && !self.is_on_bones()
     }
 
     /// Whether both are on the very same body.

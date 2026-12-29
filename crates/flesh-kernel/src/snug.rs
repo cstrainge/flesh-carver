@@ -72,10 +72,9 @@ pub(crate) struct Tight {
     strokes: Vec<Vec<Scar>>,
 }
 
-/// Those of the strokes that change the shape of the bones for good. What comes and goes with a
-/// slider does not show in the skin.
+/// Those of the strokes that change the shape of the bones now.
 fn on_bones(strokes: &[Vec<Scar>]) -> Vec<Vec<Scar>> {
-    let is_on = |scar: &Scar| scar.is_in_bone() && scar.slider().is_none();
+    let is_on = |scar: &Scar| scar.is_in_bone() && scar.dose() > 0.0;
     let strokes = strokes.iter().filter(|stroke| stroke.iter().any(is_on));
     strokes.cloned().collect()
 }
@@ -420,10 +419,6 @@ impl Net {
             let depths = net.averaged(|point| point.depth);
             for (point, depth) in net.points.iter_mut().zip(depths) {
                 point.depth = depth;
-            }
-            let lifts = net.averaged(|point| point.lift);
-            for (point, lift) in net.points.iter_mut().zip(lifts) {
-                point.lift = lift;
             }
         }
         let points = net.points.iter().zip(&net.spots);

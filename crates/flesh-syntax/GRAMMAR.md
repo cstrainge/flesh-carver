@@ -222,6 +222,10 @@ sliders {
 - A stroke on the bones inside and not on the skin has `bones` after its numbers, before that. The
   segments of a divided limb are called `spine/0`, `spine/1` and so on there.
 - `label`, `group` and `range` can be left out. The range is `[-1, 1]` then.
+- `layer = true` makes it an edit layer: the artist picks it, and whatever they do goes into it.
+  Its `value` is how strong it is, and it comes with `range = [0, 1]`. `hidden = true` makes it
+  do nothing, in exports too. `locked = true` keeps it from changing. The first one in the file
+  is the lowest.
 - A slider cannot add or remove parts or joints, or change colors and other things without a
   number.
 - A name in `sliders` never gets in the way of one in a formula. For a number that formulas
@@ -634,18 +638,6 @@ hide hide1 {
    the one with more paint gets the place. `on` counts as well.
 5. `edges = (0.6, -0.6)` says how far up the skin has to face to be the upper side, and
    below which it is the underside, from 1 for straight up to -1.
-
-## Expressions
-
-22. **`(a)` or `(a, b)`.** Parentheses group one value. A comma makes a tuple,
-    including `(a,)`.
-23. **Named arguments.** `bell(t, center: 0.25)` mixes both kinds. The parser
-    accepts them in any order.
-24. **Operators.** Only `+`, `-` and `*` appear in examples. The parser adds `/`.
-    There are no comparisons, conditionals, `%` or powers.
-25. **`left`, `pale_skin`, `tension`.** An option, a material and a live field
-    all look like plain names. The tree calls each a name, and telling them
-    apart is left to name resolution.
 
 ## Expressions
 
