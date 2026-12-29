@@ -119,7 +119,7 @@ macro_rules! hold_hint {
 
 const MUSCLE_HINT: &str = hold_hint!(
     "drag to make a muscle. Without it, dots move its ends and slide its bulge, the diamond \
-     bends it, the square makes it thicker, and arrows move all of it."
+     bends it, the square makes it thicker, the bar wider, and arrows move all of it."
 );
 
 const WEB_HINT: &str = hold_hint!(

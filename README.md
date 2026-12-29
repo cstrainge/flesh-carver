@@ -181,7 +181,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   changes what is there. Drag its flesh or its arrows to move all of it. Drag its dots to
   move the ends, and the one in its middle to slide the bulge along it. That never bends it:
   drag its diamond to steer it around things, and back to make it straight again. Drag the
-  square beside the bulge to make it thicker there. They all stay on the skin that
+  square beside the bulge to make it thicker there, and the bar past it to make all of
+  it wider and no thicker. They all stay on the skin that
   they are on, and never jump to what is behind it or next to it. Press Ctrl (Cmd on a Mac)
   during a drag to put them on whatever is under the pointer. With the key held, small dots
   show where a drag makes another bulge, and small diamonds where one makes another bend. A
@@ -237,8 +238,13 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
 - **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Inflate*
-  swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold, *Pinch* draws the skin together to sharpen folds and rims, *Trim* slices off what is past a line you draw across it (*Alt* takes the other side), *Smooth* irons out lumps and
-  creases, in the body too, and *Move* pulls a whole lump along. *Folds* wrinkles the skin
+  swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold,
+  *Pinch* draws the skin together to sharpen folds and rims, *Trim* slices off what is past a
+  line you draw across it (*Alt* takes the other side), and *Smooth* irons out lumps and
+  creases, in the body too. Four brushes take hold of a lump, and then you drag: *Move*
+  pulls it along. *Tug* does too, but the flesh keeps its volume, so it gets thin or bulges,
+  and it slides over the bones. *Twist* turns it like a knob. *Swell* blows all of it up, and
+  *Shrink* does the opposite. *Folds* wrinkles the skin
   and knows the body: the wrinkles run across the limb, crowd at the joints and part
   around a plate under the skin, like a kneecap. *Bone* brings out the skeleton where you
   rub: joints knob out of a hollow, shafts show as a ridge, and so does a plate under the

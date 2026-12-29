@@ -604,7 +604,9 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             if dice.below(2) == 0 {
                 studio.pick_muscle(&strap);
             }
-            let from = camera.locate(on);
+            let knots = studio.muscle_knots(&camera, REACH);
+            let knot = dice.pick(&knots).filter(|_| dice.below(2) == 0);
+            let from = camera.locate(knot.map_or(on, |knot| knot.at));
             let hold = studio.muscle_hold(&camera, from, REACH, dice.below(4) == 0);
             let is_held = match hold {
                 Some(MuscleHold::Knot(kind)) => studio.knot_press(kind, &camera, from, REACH),
