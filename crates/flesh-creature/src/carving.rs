@@ -61,8 +61,10 @@
 //!   lies on top of those of earlier ones. `look #955F57 0.64 0` at the end is what the creature
 //!   looks like there: a color, how much it shines from 0 to 1, and how much is left of the
 //!   pores. `metal` and a number from 0 to 1 can follow, and then where it goes by itself:
-//!   `folds`, `edges`, `bone`, `thin`, `muscle` and `top`, each with how much, and `patchy`.
-//!   What is not there is 0. `paint` is a stroke on one: the name of the mask,
+//!   `folds`, `seams`, `edges`, `bone`, `thin`, `muscle` and `top`, each with how much, and `patchy`.
+//!   What is not there is 0. `size`, `contrast`, `blotches` and `seed` say how it spreads there,
+//!   and are 0.5 and for the last one 0 if they are not there. `wears` says how deep it wears the
+//!   surface off, to show what is inside. `paint` is a stroke on one: the name of the mask,
 //!   the width, and how much paint, which is negative if it wiped paint off.
 //!   At the end of the line of any stroke, `slider` and the name of a slider of the creature
 //!   say that the stroke comes and goes with it: `crease 0.004 0.5 slider wrinkled`.
@@ -85,8 +87,8 @@
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
 use flesh_kernel::{
-    Anchor, Armature, Brush, Coords, Finish, Floor, Move, Places, Quat, Scar, Stance, Vec2, Vec3,
-    Within,
+    Anchor, Armature, Brush, Coords, Finish, Floor, Move, Places, Quat, Scar, Spread, Stance, Vec2,
+    Vec3, Within,
 };
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
@@ -648,8 +650,14 @@ fn look(finish: Option<Finish>) -> String {
         let [shine, pores] = [finish.shine, finish.pores].map(|v| f32::from(v) / 100.0);
         let mut text = format!(" look #{r:02X}{g:02X}{b:02X} {shine} {pores}");
         let places = Places::ALL.map(|(word, field)| (word, *field(&mut finish.places)));
-        for (word, much) in [("metal", finish.metal)].into_iter().chain(places) {
-            if much > 0 {
+        let own = [("metal", finish.metal), ("wears", finish.wears)];
+        let own = own.into_iter().chain(places).map(|it| (it, 0));
+        let usual = Spread::ALL.map(|(word, field)| {
+            let now = *field(&mut finish.spread);
+            ((word, now), *field(&mut Spread::default()))
+        });
+        for ((word, much), usual) in own.chain(usual) {
+            if much != usual {
                 let _ = write!(text, " {word} {}", f32::from(much) / 100.0);
             }
         }
@@ -1374,12 +1382,22 @@ fn read_finish<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<Finish> 
         shine: share(words.next())?,
         pores: share(words.next())?,
         metal: 0,
+        wears: 0,
         places: Places::default(),
+        spread: Spread::default(),
     };
     while let Some(word) = words.next() {
         let much = share(words.next())?;
         if word == "metal" {
             finish.metal = much;
+            continue;
+        }
+        if word == "wears" {
+            finish.wears = much;
+            continue;
+        }
+        if let Some((_, field)) = Spread::ALL.iter().find(|(name, _)| *name == word) {
+            *field(&mut finish.spread) = much;
             continue;
         }
         let (_, field) = Places::ALL.iter().find(|(name, _)| *name == word)?;

@@ -1866,6 +1866,10 @@ impl App {
                 }
             }
             Action::MaskFinish(finish) => {
+                if finish.is_some_and(|finish| finish.wears > 0) {
+                    // There has to be something to wear down to.
+                    self.studio.fill_inside();
+                }
                 self.tuning = Some(Tuning::Finish);
                 self.studio.set_mask_finish(finish);
             }
