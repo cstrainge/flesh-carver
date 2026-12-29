@@ -3,9 +3,9 @@ use std::{
     error::Error,
     ops::Range,
     sync::Arc,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     thread::JoinHandle,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use bytemuck::{Pod, Zeroable};
@@ -712,7 +712,21 @@ pub fn hide_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     storage(device, "hide", bytemuck::cast_slice(&words))
 }
 
+/// How many bytes have gone to graphics cards so far, for the benchmark.
+static SENT: AtomicU64 = AtomicU64::new(0);
+
+/// Notes that this many bytes are sent.
+pub(crate) fn send(bytes: usize) {
+    SENT.fetch_add(bytes as u64, Ordering::Relaxed);
+}
+
+pub(crate) fn sent() -> u64 {
+    SENT.load(Ordering::Relaxed)
+}
+
 fn storage(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer {
+    if std::env::var_os("SENT").is_some() { eprintln!("{label} {}", contents.len()); }
+    send(contents.len());
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
         contents,
@@ -990,6 +1004,13 @@ impl Renderer {
         self.format
     }
 
+    /// Waits until the card has caught up with the creature, which [`load`](Self::load) only
+    /// asks for, and returns how long loading already waited for it. For timing.
+    pub fn settle(&self, gpu: &Gpu) -> Duration {
+        wait(gpu);
+        self.map.waited()
+    }
+
     /// Fills as much of the target as the size of the frame, from its top left corner. Returns
     /// once it is done, because it never leaves the card with more than one short piece.
     pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, frame: &Frame) {
@@ -1183,6 +1204,7 @@ impl Renderer {
             is_outline: is_outline.into(),
             ..view
         };
+        send(size_of::<View>());
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
     }

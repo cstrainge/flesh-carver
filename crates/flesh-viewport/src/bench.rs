@@ -8,6 +8,7 @@ use std::{
 
 use flesh_kernel::{Follow, Vec3};
 
+use crate::renderer::sent as sent_so_far;
 use crate::{Frame, Gpu, Ground, LOST, Light, Lock, OrbitCamera, Renderer, Studio, Tool};
 
 /// The most images of each kind, and how long to keep going on a slow computer.
@@ -38,7 +39,12 @@ pub struct Row {
     pub what: &'static str,
     /// Work on the processor before there is anything to draw.
     pub thinking: Times,
-    /// Work on the graphics card.
+    /// Getting what changed to the graphics card, and how many bytes that was.
+    pub sending: Times,
+    pub sent: u64,
+    /// The card works out anew where there is flesh.
+    pub mapping: Times,
+    /// The card draws the image.
     pub drawing: Times,
     pub whole: Times,
     /// From a move of the hand until there is an image that shows it. The one before has to
@@ -59,21 +65,33 @@ impl fmt::Display for Report {
         writeln!(f, "{}, {width}x{height} pixels", self.card)?;
         writeln!(
             f,
-            "{:<16}{:>10}{:>10}{:>10}{:>10}{:>8}{:>10}",
-            "milliseconds", "thinking", "drawing", "both", "worst 5%", "fps", "lag"
+            "{:<16}{:>9}{:>9}{:>9}{:>9}{:>9}{:>9}{:>6}{:>9}{:>9}",
+            "milliseconds",
+            "thinking",
+            "sending",
+            "mapping",
+            "drawing",
+            "all",
+            "worst 5%",
+            "fps",
+            "lag",
+            "kB sent"
         )?;
         for row in &self.rows {
             let ms = |time: Duration| 1000.0 * time.as_secs_f32();
             let both = ms(row.whole.within(0.5));
             writeln!(
                 f,
-                "{:<16}{:>10.1}{:>10.1}{both:>10.1}{:>10.1}{:>8.0}{:>10.1}",
+                "{:<16}{:>9.1}{:>9.1}{:>9.1}{:>9.1}{both:>9.1}{:>9.1}{:>6.0}{:>9.1}{:>9.1}",
                 row.what,
                 ms(row.thinking.within(0.5)),
+                ms(row.sending.within(0.5)),
+                ms(row.mapping.within(0.5)),
                 ms(row.drawing.within(0.5)),
                 ms(row.whole.within(0.95)),
                 1000.0 / both.max(1e-3),
                 ms(row.behind.within(0.5)),
+                row.sent as f32 / 1000.0,
             )?;
         }
         Ok(())
@@ -245,16 +263,28 @@ impl<'a> Stage<'a> {
         studio: &mut Studio,
         mut step: impl FnMut(&mut Studio, usize) -> Frame,
     ) -> Result<Row, Box<dyn Error>> {
-        let changes = what.starts_with("posing") || what == "sculpting";
-        let [mut thinking, mut drawing, mut whole] = [const { Vec::new() }; 3];
+        let changes = what.starts_with("posing") || what == "stretching" || what == "sculpting";
+        let [
+            mut thinking,
+            mut sending,
+            mut mapping,
+            mut drawing,
+            mut whole,
+        ] = [const { Vec::new() }; 5];
+        let mut sent = Vec::new();
         let started = Instant::now();
         for i in 0..FRAMES {
             let start = Instant::now();
             let frame = step(studio, i);
+            let thought = Instant::now();
+            let before = sent_so_far();
             if changes {
                 self.renderer.load(self.gpu, studio);
             }
-            let thought = Instant::now();
+            let loaded = Instant::now();
+            let waited = self.renderer.settle(self.gpu);
+            let waited = if changes { waited } else { Duration::ZERO };
+            let mapped = Instant::now();
             self.renderer.draw(self.gpu, &self.target, &frame);
             self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
             if self.gpu.is_lost() {
@@ -263,7 +293,10 @@ impl<'a> Stage<'a> {
             // The first one also gets everything ready.
             if i > 0 {
                 thinking.push(thought - start);
-                drawing.push(thought.elapsed());
+                sending.push((loaded - thought).saturating_sub(waited));
+                mapping.push(mapped - loaded + waited);
+                drawing.push(mapped.elapsed());
+                sent.push(sent_so_far() - before);
                 whole.push(start.elapsed());
                 if started.elapsed() > PATIENCE {
                     break;
@@ -276,6 +309,12 @@ impl<'a> Stage<'a> {
             what,
             behind: Times::new(behind),
             thinking: Times::new(thinking),
+            sending: Times::new(sending),
+            sent: {
+                sent.sort();
+                sent.get(sent.len() / 2).copied().unwrap_or(0)
+            },
+            mapping: Times::new(mapping),
             drawing: Times::new(drawing),
             whole: Times::new(whole),
         })
