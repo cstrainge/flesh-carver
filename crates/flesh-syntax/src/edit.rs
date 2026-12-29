@@ -305,6 +305,14 @@ impl Edit {
         })
     }
 
+    /// Writes a block anew. The text is that of a whole block, as from [`Node::text`].
+    pub fn rewrite(block: Node<'_>, text: impl Into<String>) -> Edit {
+        Edit {
+            span: block.span(),
+            text: text.into(),
+        }
+    }
+
     /// Calls a part something else in one place. Every other mention needs an edit of
     /// its own. Returns `None` if `name` is not a name.
     pub fn rename(name: Token<'_>, to: &str) -> Option<Edit> {

@@ -1,6 +1,6 @@
 use flesh_kernel::{
-    Armature, Between, Bone, Brush, Clay, CrossSection, Eye, Field, Joint, Part, Pose, Quat, Scar,
-    TaperedCapsule, Vec3,
+    Armature, Between, Bone, Brush, Clay, CrossSection, Eye, Field, Joint, Part, Pose, Quat,
+    Rooting, Scar, TaperedCapsule, Vec3,
 };
 use std::sync::Arc;
 
@@ -21,6 +21,7 @@ fn blade() -> Field {
         is_muscle: false,
         continues: false,
         is_secondary: false,
+        rooting: Rooting::GoesOn,
     }])
 }
 
@@ -98,6 +99,7 @@ fn a_brush_works_around_thin_spines_that_it_only_crosses() {
             is_muscle: false,
             continues: false,
             is_secondary: false,
+            rooting: Rooting::GoesOn,
         }
     };
     let mut parts = vec![bone("limb", Vec3::X * -0.3, Vec3::X * 0.3, 0.04)];
@@ -159,6 +161,7 @@ fn elbow() -> Field {
             is_muscle: false,
             continues: false,
             is_secondary: false,
+            rooting: Rooting::GoesOn,
         }
     };
     Field::new(vec![
@@ -674,6 +677,7 @@ fn fingers() -> Field {
             is_muscle: false,
             continues: false,
             is_secondary: false,
+            rooting: Rooting::GoesOn,
         }
     };
     Field::new(vec![finger("one", 0.0), finger("other", 0.23)])
@@ -793,6 +797,7 @@ fn a_pen_that_presses_harder_leaves_more() {
         is_muscle: false,
         continues: false,
         is_secondary: false,
+        rooting: Rooting::GoesOn,
     }]);
     // It hardly touches where it starts and presses fully where it ends.
     let stroke = |clay: &Clay, brush, press: &dyn Fn(f32) -> f32| {
@@ -890,6 +895,7 @@ fn trim_slices_off_what_hangs_past_the_line() {
         let arm = |y: f32| limb([-0.1, 0.0].map(|x| Vec3::new(x, y, 0.0)), radius);
         let limbs = [palm, arm(0.0), finger(0.0), arm(far), finger(far)];
         let parts = limbs.into_iter().enumerate().map(|(i, limb)| Part {
+            rooting: Rooting::GoesOn,
             name: format!("limb.{i}").into(),
             rest: limb.clone(),
             posed: limb,

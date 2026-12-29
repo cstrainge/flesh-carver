@@ -10,7 +10,7 @@ use crate::{
     Clay, Coat, Crease, Distance, Drift, Fold, Meeting, Member, Mouth, Pelt, PosedEye, PosedHead,
     PosedPelt, PosedPlate, PosedTug, Shaped, Stiff, TaperedCapsule, WebPanel, Worn,
     contact::{Anatomy, Layout},
-    distance::{BLEND_SLOPE, NO_BALL, melt, seam},
+    distance::{BLEND_SLOPE, FULL_SEAM, NO_BALL, melt, seam},
     memo::{Digest, Key},
     snug::{Skeleton, Tight},
     tug::{self, Pulled},
@@ -127,6 +127,21 @@ impl Shortcuts {
 }
 
 /// One bone's flesh.
+/// How a bone starts, where a limb [sprouts](crate::Armature::sprout) from the side of
+/// another.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rooting {
+    /// It goes on from the end of the bone before it, or is not the first of its limb.
+    #[default]
+    GoesOn,
+    /// The first bone of a limb whose root is inside the flesh. Flesh fills the corner
+    /// around it as in any crook, however close to the skin the root is.
+    Melts,
+    /// What would connect that root to the bone it sits on. The flesh around it hides it, and
+    /// melted in along with the limb it would only show as a ring or a knob.
+    Hidden,
+}
+
 #[derive(Clone, Debug)]
 pub struct Part {
     /// Survives reordering and edits, so saved work should refer to this and
@@ -152,6 +167,7 @@ pub struct Part {
     /// Whether its bone stays out of the exported skeleton. See
     /// [`Bone::is_secondary`](crate::Bone::is_secondary).
     pub is_secondary: bool,
+    pub rooting: Rooting,
 }
 
 impl Part {
@@ -194,6 +210,9 @@ impl Part {
     /// How much softness is left where it meets the bone before it without a crook,
     /// relative to its own.
     pub fn seam(&self) -> f32 {
+        if self.rooting == Rooting::Melts {
+            return FULL_SEAM;
+        }
         seam(self.posed.shape().is_some_and(Shaped::goes_on))
     }
 
@@ -1260,6 +1279,7 @@ impl Field {
             let (center, radius) = self.rest_spheres[i];
             p.distance(center) - radius
         };
+        let is_in = |part: &Part| part.rooting != Rooting::Hidden && is_in(part);
         let mut first = (None, f32::INFINITY);
         for (i, part) in self.parts.iter().enumerate() {
             let away = away(i);
@@ -1309,7 +1329,12 @@ impl Field {
         let keys = self.parts.iter().map(|part| {
             let mut digest = Digest::new();
             part.rest.digest(&mut digest);
-            digest.put((&part.name, part.is_muscle, part.continues));
+            digest.put((
+                &part.name,
+                part.is_muscle,
+                part.continues,
+                part.rooting as u8,
+            ));
             // Joints that are bent melt less, and that counts here too.
             digest.number(part.softness).key()
         });

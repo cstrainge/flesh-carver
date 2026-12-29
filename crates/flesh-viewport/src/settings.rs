@@ -387,6 +387,7 @@ fn selected_title(desk: &Desk<'_>) -> &'static str {
         Tunes::Mouth => "This mouth",
         Tunes::Lock if desk.hair_way == HairWay::Comb => "The comb",
         Tunes::Lock if desk.hair_way == HairWay::Paint => "The brush",
+        Tunes::Lock if desk.hair_way == HairWay::Style => "The look",
         Tunes::Lock if desk.has_lock => "This lock",
         Tunes::Lock => "The next lock",
         Tunes::Web => "This skin",
@@ -653,6 +654,11 @@ fn hair(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             does(HairWay::Pull, "Pull", "One lock out of the skin."),
             does(HairWay::Paint, "Paint", "Hair grows wherever you go."),
             does(HairWay::Comb, "Comb", more),
+            does(
+                HairWay::Style,
+                "Style",
+                "Waves, clumps and color for what is there.",
+            ),
         ],
     });
     list.push(hint(if desk.hair_way == HairWay::Comb {
@@ -660,11 +666,25 @@ fn hair(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     } else if desk.hair_way == HairWay::Paint {
         "It lies the way you drag, and leaves claws, plates, scales and scars bare unless you \
          start on one. Alt takes hair off, and Shift combs it."
+    } else if desk.hair_way == HairWay::Style {
+        "Set the look below and drag over hair to give it that. New hair gets it too."
     } else if desk.has_lock {
-        "The next lock you pull comes out just as thick and as full."
+        "The next lock you pull comes out just like it."
     } else {
         "No fill at all makes a single hair, for a whisker or a lash."
     }));
+    if desk.hair_way == HairWay::Style || desk.hair_way == HairWay::Pull && desk.has_lock {
+        let [root, tip] = desk.hair_colors.map(|color| color.to_array());
+        list.push(Setting::Colors {
+            colors: vec![("Roots", root), ("Tips", tip)],
+            act: |colors| Action::HairColors([colors[0].into(), colors[1].into()]),
+        });
+    }
+    if desk.hair_way == HairWay::Style && desk.has_hair {
+        let more = "Every hair on this creature gets this look. Undo brings the old ones back.";
+        let all = Press::new("Style all hair", more, Action::StyleAllHair);
+        list.push(Setting::Buttons(vec![all]));
+    }
 }
 
 fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {

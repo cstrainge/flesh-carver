@@ -233,6 +233,9 @@ pub struct Desk<'a> {
     pub has_lock: bool,
     /// What a drag with the hair tool does.
     pub hair_way: HairWay,
+    /// The colors of hair at the skin and at the tips.
+    pub hair_colors: [Vec3; 2],
+    pub has_hair: bool,
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,
     pub masks: &'a [MaskLabel],
@@ -391,6 +394,9 @@ pub struct Timeline {
     pub can_blink: bool,
     /// Where the creature is right now.
     pub frame: f32,
+    /// How much is worked out of how loose things swing in it, from 0 to 1, while that is
+    /// under way.
+    pub worked_out: Option<f32>,
 }
 
 impl Timeline {
@@ -436,6 +442,9 @@ pub enum Action {
     PickStrokes(bool),
     /// What a drag with the hair tool does from now on.
     Hair(HairWay),
+    HairColors([Vec3; 2]),
+    /// Gives all hair the look that is set.
+    StyleAllHair,
     Pick(Tool),
     /// Lists the creatures to choose from.
     Choose,
