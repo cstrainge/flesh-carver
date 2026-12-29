@@ -3,8 +3,8 @@ use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source, pieces};
 use flesh_kernel::{
     Armature, Beat, Bone, Bulge, Contour, CrossSection, Expression, Eye, Form, Grain, Head,
-    HeadMap, Hide, Hook, Joint, JointId, Lesson, Mouth, Plate, Pupil, Quat, Root, Shaped, Shift,
-    Strap, Tie, Tug, Turning, Vec2, Vec3, Web,
+    HeadMap, Hide, Joint, JointId, Lesson, Mouth, Plate, Pupil, Quat, Root, Shaped, Shift, Strap,
+    Tie, Tug, Turning, Vec2, Vec3, Web,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
@@ -121,6 +121,7 @@ fn belly_name(limb: &str, span: usize) -> String {
 }
 
 /// The creature as the kernel sees it.
+#[derive(Clone)]
 pub struct Body {
     /// `None` if the creature has nothing that can be drawn.
     pub armature: Option<Armature>,
@@ -151,6 +152,13 @@ pub struct Handle {
     pub crease: f32,
     /// See [`Joint::wring`].
     pub wring: f32,
+    /// How thick the bone inside is, as a share of the flesh, or `None` if it is as thick as
+    /// usual. See [`Joint::core`].
+    pub core: Option<f32>,
+    pub core_aspect: f32,
+    /// How long the segments of its limb are next to each other. Empty if it has none. See
+    /// [`Armature::set_segments`].
+    pub segments: Vec<f32>,
     /// How much what is beyond it swings. See [`Joint::loose`].
     pub loose: f32,
     /// How far its limb glides over the body, in meters. See [`Joint::glide`].
@@ -182,6 +190,12 @@ type Placed = HashMap<String, (JointId, Vec3)>;
 /// How many points each limb has, and how many bones there are to a point.
 type Lengths<'a> = HashMap<&'a str, (usize, usize)>;
 
+/// The most segments that a limb has.
+const MOST_SEGMENTS: usize = 200;
+/// The shortest one, next to an ordinary one, and the thinnest bone, next to its flesh.
+const MIN_SEGMENT: f64 = 0.01;
+const MIN_CORE: f64 = 0.02;
+
 /// A limb with every formula worked out.
 struct Spline<'a> {
     name: &'a str,
@@ -201,6 +215,7 @@ struct Spline<'a> {
     /// The shape of its flesh, if it has one.
     contour: Option<Arc<Contour>>,
     form: Form,
+    segments: Vec<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -216,6 +231,8 @@ struct Point {
     tone: f64,
     crease: f64,
     wring: f64,
+    core: Option<f64>,
+    core_aspect: f64,
     loose: f64,
     fat: f64,
     /// Goes for the whole bone that ends here.
@@ -493,31 +510,60 @@ fn web(
             None => Err(fail(&format!("needs a number for `{property}`"))),
         },
     };
+    let offsets = |property: &str, count: usize| match properties.get(property) {
+        None => Ok(None),
+        Some(value) => {
+            let places = match value {
+                Value::List(places) if places.len() == count => {
+                    places.iter().map(position).collect::<Option<Vec<_>>>()
+                }
+                _ => None,
+            };
+            let need = format!("needs {count} offsets like `[(0, 0, 0.05)]` for `{property}`");
+            places.map(Some).ok_or_else(|| fail(&need))
+        }
+    };
     let side = |property: &str| {
         let places = match properties.get(property) {
-            Some(Value::List(places)) if places.len() == 2 => places,
+            Some(Value::List(places)) if (2..=Web::PLACES).contains(&places.len()) => places,
             _ => {
                 let need = format!("needs two places for `{property}`, where it starts and ends");
                 return Err(fail(&need));
             }
         };
-        let spot = |place: &Value| {
+        let offsets = offsets(&format!("{property}_offsets"), places.len())?;
+        let spot = |(i, place): (usize, &Value)| {
             let Value::Path(place) = place else {
                 return Err(fail(&format!("needs names of parts for `{property}`")));
             };
             let (home, along) = spot(place, armature, lengths)
                 .ok_or_else(|| fail(&format!("cannot find `{place}`")))?;
-            Ok(Hook {
-                home: home.into(),
-                along,
+            Ok(Root {
+                offset: offsets.as_ref().map_or(Vec3::ZERO, |offsets| offsets[i]),
+                ..Root::on(home, along)
             })
         };
-        Ok([spot(&places[0])?, spot(&places[1])?])
+        places
+            .iter()
+            .enumerate()
+            .map(spot)
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let from = side("from")?;
+    let to = match offsets("edge", from.len())? {
+        // It is not held by anything there.
+        Some(edge) => {
+            let spots = from.iter().cloned().zip(edge);
+            spots
+                .map(|(spot, offset)| Root { offset, ..spot })
+                .collect()
+        }
+        None => side("to")?,
     };
     let [thin, thick] = Web::THICKNESS;
     Ok(Web {
         name: name.into(),
-        sides: [side("from")?, side("to")?],
+        sides: [from, to],
         thickness: number("thickness", 0.003)?.clamp(thin, thick),
         hollow: number("hollow", 0.0)?.clamp(0.0, 1.0),
     })
@@ -1352,6 +1398,30 @@ impl<'a> Spline<'a> {
         let Some(wring) = spread("wring", 1.0) else {
             return fail("needs numbers for `wring`");
         };
+        let Some(core) = spread("core", f64::from(Armature::CORE)) else {
+            return fail("needs numbers for `core`");
+        };
+        let has_core = properties.contains_key("core");
+        let Some(core_aspect) = spread("core_aspect", 1.0) else {
+            return fail("needs numbers for `core_aspect`");
+        };
+        let segments = match properties.get("segments") {
+            None => Some(Vec::new()),
+            Some(Value::Number(count)) => Some(vec![
+                1.0;
+                (count.round().max(0.0) as usize)
+                    .min(MOST_SEGMENTS)
+            ]),
+            Some(Value::List(items)) => {
+                let lengths = items.iter().take(MOST_SEGMENTS).map(Value::number);
+                let lengths = lengths.map(|long| Some(long?.max(MIN_SEGMENT) as f32));
+                lengths.collect()
+            }
+            Some(_) => None,
+        };
+        let Some(segments) = segments else {
+            return fail("needs a number or a list of lengths for `segments`");
+        };
         let Some(loose) = spread("loose", 0.0) else {
             return fail("needs numbers for `loose`");
         };
@@ -1432,6 +1502,8 @@ impl<'a> Spline<'a> {
                 tone: along(&tone, t).clamp(0.0, 1.0),
                 crease: along(&crease, t).clamp(0.0, 1.0),
                 wring: along(&wring, t).clamp(0.0, 1.0),
+                core: has_core.then(|| along(&core, t).clamp(MIN_CORE, 1.0)),
+                core_aspect: along(&core_aspect, t).clamp(0.05, 20.0),
                 loose: along(&loose, t).clamp(0.0, 1.0),
                 fat: along(&fat, t).clamp(-2.0, 2.0),
                 solid: along(&solid, t).clamp(0.0, 1.0),
@@ -1452,6 +1524,7 @@ impl<'a> Spline<'a> {
             front: front.normalize(),
             contour,
             form,
+            segments,
         })
     }
 
@@ -1470,6 +1543,9 @@ impl<'a> Spline<'a> {
                 tone: point.tone as f32,
                 crease: point.crease as f32,
                 wring: point.wring as f32,
+                core: point.core.map(|core| core as f32),
+                core_aspect: point.core_aspect as f32,
+                segments: self.segments.clone(),
                 loose: point.loose as f32,
                 glide: self.glide as f32,
                 fat: point.fat as f32,
@@ -1511,6 +1587,9 @@ impl<'a> Spline<'a> {
                     tone: middle(|p| p.tone),
                     crease: 0.0,
                     wring: 1.0,
+                    // It goes by the bones before and after.
+                    core: None,
+                    core_aspect: middle(|p| p.core_aspect),
                     loose: middle(|p| p.loose),
                     fat: middle(|p| p.fat),
                     solid: 0.0,
@@ -1744,6 +1823,10 @@ fn curve(points: &[Point], span: usize, t: f32) -> Point {
         // Only at the points themselves, or a curve would be all lines.
         crease: 0.0,
         wring: value(|p| p.wring),
+        core: b
+            .core
+            .map(|_| value(|p| p.core.unwrap_or(f64::from(Armature::CORE)))),
+        core_aspect: value(|p| p.core_aspect),
         loose: value(|p| p.loose),
         fat: value(|p| p.fat),
         solid: c.solid,
@@ -1907,6 +1990,7 @@ fn extend(
             armature.set_secondary(*id, true);
         }
     }
+    armature.set_segments(spline.name, &spline.segments);
     for span in 0..spline.muscle.len() {
         if spline.muscle_on(span).is_none() {
             continue;
@@ -1928,6 +2012,8 @@ fn joint(point: &Point, position: Vec3, spline: &Spline<'_>) -> Joint {
         tone: point.tone as f32,
         crease: point.crease as f32,
         wring: point.wring as f32,
+        core: point.core.map(|core| core as f32),
+        core_aspect: point.core_aspect as f32,
         loose: point.loose as f32,
         fat: point.fat as f32,
         turning: point.turning,

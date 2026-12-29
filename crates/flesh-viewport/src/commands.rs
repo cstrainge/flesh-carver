@@ -213,6 +213,14 @@ impl Keys {
     }
 }
 
+/// The key for a moment that sucks.
+const MARK: &str = "t";
+
+/// Whether this key marks a moment, which works whatever else is going on.
+pub fn marks(key: &Key, held: Modifiers) -> bool {
+    plain(MARK).are(key, held)
+}
+
 /// What opens the search, and closes it again.
 pub fn search_keys() -> [Keys; 2] {
     [with_both("p"), with_command("k")]
@@ -298,6 +306,23 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         }
         .under(Menu::Help, 0)
         .words("version license help github"),
+        Command::new(
+            "Record what I do",
+            "Writes down every move, with a copy of the creature, to show Claude what is wrong",
+            Action::Record(desk.records.is_none()),
+        )
+        .under(Menu::Help, 1)
+        .words("trip replay log bug problem feedback report stop")
+        .keys([with_both("r")])
+        .on(desk.records.is_some()),
+        Command::new(
+            "This sucks",
+            "Marks this moment in the recording. Press it again to say why",
+            Action::Mark,
+        )
+        .under(Menu::Help, 1)
+        .words("mark bug problem quirk feedback annoying broken wtf")
+        .keys([plain(MARK)]),
         Command::new("Quit", "Asks first if something is not saved", Action::Quit)
             .under(Menu::File, 3)
             .words("exit close")
@@ -333,14 +358,14 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         Command::new(
             "Export whole creature",
             "Quads and bones in one file, for Blender and game engines",
-            Action::Export { in_layers: false },
+            Action::AskToExport { in_layers: false },
         )
         .under(Menu::File, 2)
         .words("fbx mesh unreal unity game rig topology"),
         Command::new(
             "Export bones and flesh apart",
             "Two files on the same skeleton",
-            Action::Export { in_layers: true },
+            Action::AskToExport { in_layers: true },
         )
         .under(Menu::File, 2)
         .words("fbx mesh unreal unity game rig layers"),
@@ -364,6 +389,7 @@ fn pick(tool: Tool, is_in_hand: bool) -> Command {
         Tool::Shape => "wide deep narrow torso head width",
         Tool::Grow => "limb arm leg neck tail extrude bone joint add",
         Tool::Fan => "hand claw horn finger fin wing paw hoof eye mouth teeth add library",
+        Tool::Web => "webbing skin membrane fin wing frill crest fold bat draw line add",
         Tool::Muscle => "abs chest tendon strap flesh add",
         Tool::Fat => "belly plump skinny weight jiggle wobble loose skin",
         Tool::Plate => "armor bone rib shell scale add",
@@ -451,6 +477,18 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .under(Menu::View, 0)
         .words("center frame reset zoom home fit camera")
         .keys([plain("r")]),
+        Command::new(
+            "Step back, or in again",
+            "Out to the whole creature, and back to the same spot",
+            Action::Step,
+        )
+        .under(Menu::View, 0)
+        .words("zoom out whole creature silhouette outline return spot camera")
+        .keys([bare(Key::Space)])
+        .unless(
+            !desk.is_close && !desk.can_step_in,
+            "Come close to a spot first",
+        ),
         Command::new(
             "Last view",
             "Goes back to where you looked from before",

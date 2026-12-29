@@ -39,6 +39,8 @@ struct View {
     bone_strength: f32,
     lit_start: vec3f,
     lit_end: vec3f,
+    // 1 to only tell how much of each pixel the creature covers.
+    is_outline: u32,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
@@ -138,7 +140,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     var t = span.x;
     // Where it was last, and how far from the skin.
     var last = vec2f(t, -1.0);
-    for (var i = 0; i < MAX_STEPS && t < span.y; i++) {
+    for (var i = 0; i < MAX_STEPS && t < span.y && steps_left > 0u; i++) {
         let p = origin + ray * t;
         let cell = cell_at(p);
         if cell.room > leap {
@@ -181,7 +183,7 @@ fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
     let end = bounds_span(origin, ray).y;
     var light = 1.0;
     var t = 0.01;
-    for (var i = 0; i < 64 && t < end; i++) {
+    for (var i = 0; i < 64 && t < end && steps_left > 0u; i++) {
         let p = origin + ray * t;
         let cell = cell_at(p);
         // Flesh further out than this does not dim the light.
@@ -301,7 +303,9 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     let gloss = pow(max(dot(n, halfway), 0.0), 42.0) * mix(0.16, 0.5, max(max(healed * 0.6, max(cut, max(inside, 1.6 * layers.raw))) * (1.0 - bare), shine * bare));
     color += BONE * gloss * shadow * max(facing, 0.0);
 
-    let rim = pow(clamp(1.0 - dot(n, -ray), 0.0, 1.0), 3.5);
+    // A thin line at the outline. If it were wider, all of a palm that is seen at a shallow angle
+    // would turn pale, with an edge where a finger bends away.
+    let rim = pow(clamp(1.0 - dot(n, -ray), 0.0, 1.0), 12.0);
     color += vec3f(0.16, 0.19, 0.25) * rim * occlusion * (0.35 + 0.65 * max(dot(n, view.sky), 0.0));
     return color;
 }
@@ -377,7 +381,7 @@ fn lit_cover(ray: vec3f) -> f32 {
 // that stay out of the exported skeleton are dashed.
 fn bone_cover(ray: vec3f) -> vec2f {
     var cover = vec2f(0.0);
-    for (var i = 0u; i < sizes.segments && view.show_bones != 0u; i++) {
+    for (var i = 0u; i < sizes.segments && view.show_bones != 0u && spend(); i++) {
         if segments[i].is_muscle != 0u {
             continue;
         }
@@ -398,7 +402,7 @@ fn bone_cover(ray: vec3f) -> vec2f {
     }
     cover *= view.bone_strength;
     let handle_count = arrayLength(&handles);
-    for (var i = 0u; i < handle_count && view.handle_shape != 3u; i++) {
+    for (var i = 0u; i < handle_count && view.handle_shape != 3u && spend(); i++) {
         if view.show_bones == 0u && i != view.hot_handle {
             continue;
         }
@@ -444,7 +448,7 @@ fn buried_cover(ray: vec3f, skin: f32) -> f32 {
         return 0.0;
     }
     var cover = 0.0;
-    for (var i = 0u; i < sizes.plates; i++) {
+    for (var i = 0u; i < sizes.plates && spend(); i++) {
         let toward = plates[i].center - view.eye;
         let along = clamp(dot(toward, ray), 0.0, skin + 0.2);
         let near = plates[i].radius + 0.01 + 3.0 * view.pixel * along;
@@ -458,7 +462,7 @@ fn buried_cover(ray: vec3f, skin: f32) -> f32 {
         let deepest = skin + 7.0 * plates[i].thickness;
         var t = max(skin - 2.0 * plates[i].thickness, 0.0);
         var closest = 1e6;
-        for (var step = 0; step < 48 && t < deepest; step++) {
+        for (var step = 0; step < 48 && t < deepest && spend(); step++) {
             let gap = plate_distance(i, in_plate(i, view.eye + ray * t));
             closest = min(closest, gap / (t * view.pixel));
             if closest < 0.5 {
@@ -483,6 +487,7 @@ fn pixels_away(point: vec3f, ray: vec3f) -> f32 {
 
 // The color, and how far straight ahead the body is, or 0 where there is none.
 fn shade(uv: vec2f) -> vec4f {
+    steps_left = MOST_STEPS;
     let ray = normalize(view.forward + view.right * uv.x + view.up * uv.y);
     var color = background(uv);
     let t = march(view.eye, ray);
@@ -508,10 +513,20 @@ fn shade(uv: vec2f) -> vec4f {
     return vec4f(min(color, vec3f(1.0)), ahead);
 }
 
+// Whether a ray through the middle of the pixel meets the creature.
+fn covered(position: vec2f) -> f32 {
+    let uv = position / view.size * 2.0 - 1.0;
+    let ray = normalize(view.forward + view.right * uv.x - view.up * uv.y);
+    return f32(march(view.eye, ray) >= 0.0);
+}
+
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     count_all();
     let samples = view.samples;
+    if view.is_outline != 0u {
+        return vec4f(1.0, 1.0, 1.0, covered(position.xy));
+    }
     var color = vec3f(0.0);
     for (var i = 0u; i < samples * samples; i++) {
         let offset = (vec2f(f32(i % samples), f32(i / samples)) + 0.5) / f32(samples) - 0.5;
@@ -542,5 +557,6 @@ fn deep_fragment(@builtin(position) position: vec4f) -> Deep {
             ahead = select(min(ahead, seen.w), seen.w, ahead == 0.0);
         }
     }
-    return Deep(vec4f(color / f32(samples * samples), 1.0), ahead);
+    let cover = select(1.0, f32(ahead > 0.0), view.is_outline != 0u);
+    return Deep(vec4f(color / f32(samples * samples), cover), ahead);
 }

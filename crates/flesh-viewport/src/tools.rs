@@ -3,7 +3,7 @@
 /// One tool is picked at a time, and a drag on the creature always does what that
 /// tool says. To add a tool, add it here with its [`Card`] and say in the
 /// window's `App::press` what a drag with it does. The bar draws itself.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tool {
     /// Picks parts, and moves, turns, sizes and reshapes them.
     Select,
@@ -18,6 +18,8 @@ pub enum Tool {
     Grow,
     /// Pulls hands, paws, hoofs, fins and wings out of the body.
     Fan,
+    /// Pulls thin skin out of a line that was drawn on the body.
+    Web,
     /// Puts muscles on limbs.
     Muscle,
     /// Makes the whole creature bonier or plumper.
@@ -103,16 +105,24 @@ pub enum Markers {
 }
 
 const MUSCLE_HINT: &str = if cfg!(target_os = "macos") {
-    "Hold Cmd and drag to make a muscle. Without it, drag dots to move the ends and the bulge, \
-     or flesh to make it thicker."
+    "Hold Cmd and drag to make a muscle. Without it, drag dots or arrows to move it, and the \
+     square beside its bulge to make it thicker."
 } else {
-    "Hold Ctrl and drag to make a muscle. Without it, drag dots to move the ends and the bulge, \
-     or flesh to make it thicker."
+    "Hold Ctrl and drag to make a muscle. Without it, drag dots or arrows to move it, and the \
+     square beside its bulge to make it thicker."
+};
+
+const WEB_HINT: &str = if cfg!(target_os = "macos") {
+    "Hold Cmd and draw a line on the skin. Then drag the line and a web comes out of it. Let go \
+     on another limb to hang it there, or in the open for a fin."
+} else {
+    "Hold Ctrl and draw a line on the skin. Then drag the line and a web comes out of it. Let go \
+     on another limb to hang it there, or in the open for a fin."
 };
 
 impl Tool {
     /// In the order of the bar.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Select,
         Self::Sculpt,
         Self::Pose,
@@ -120,6 +130,7 @@ impl Tool {
         Self::Shape,
         Self::Grow,
         Self::Fan,
+        Self::Web,
         Self::Muscle,
         Self::Fat,
         Self::Skin,
@@ -136,7 +147,9 @@ impl Tool {
     pub fn tab(self) -> Tab {
         match self {
             Self::Select | Self::Cut | Self::Fuse => Tab::Select,
-            Self::Grow | Self::Fan | Self::Muscle | Self::Plate | Self::Hair => Tab::Grow,
+            Self::Grow | Self::Fan | Self::Web | Self::Muscle | Self::Plate | Self::Hair => {
+                Tab::Grow
+            }
             Self::Stretch | Self::Shape | Self::Fat => Tab::Shape,
             Self::Sculpt | Self::Scar | Self::Mask | Self::Skin => Tab::Sculpt,
             Self::Pose | Self::String => Tab::Move,
@@ -160,6 +173,7 @@ impl Tool {
             Self::Cut => 'X',
             Self::Fuse => 'F',
             Self::Fan => 'H',
+            Self::Web => 'W',
             Self::Sculpt => 'S',
             Self::Skin => 'D',
             Self::Mask => 'K',
@@ -273,6 +287,19 @@ impl Tool {
                             [17.5, 9.5],
                             [21.5, 11.0],
                         ],
+                    ],
+                    dots: &[],
+                },
+            },
+            Self::Web => Card {
+                label: "Web",
+                hint: WEB_HINT,
+                icon: Icon {
+                    lines: &[
+                        &[[5.0, 21.0], [3.0, 3.0]],
+                        &[[5.0, 21.0], [21.0, 11.0]],
+                        &[[3.0, 3.0], [8.0, 9.5], [14.0, 11.5], [21.0, 11.0]],
+                        &[[4.0, 12.0], [8.0, 14.5], [12.5, 16.0]],
                     ],
                     dots: &[],
                 },
@@ -503,6 +530,7 @@ impl Tool {
             Self::Grow => Markers::Pluses,
             Self::Shape
             | Self::Fan
+            | Self::Web
             | Self::Fat
             | Self::Skin
             | Self::Plate

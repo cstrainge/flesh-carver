@@ -2,15 +2,16 @@
 
 use std::{
     error::Error,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use flesh_viewport::{Frame, Gpu, Light, Pace, Renderer, Studio, clawed_arm};
-use gpui::{Bounds, NativeView, Pixels, Window};
+use flesh_viewport::{Frame, Gpu, Light, OrbitCamera, Pace, Renderer, Studio, clawed_arm};
+use gpui::{Bounds, NativeView, Pixels, RenderImage, Window};
 
-use crate::copied::Copied;
 #[cfg(target_os = "macos")]
 use crate::live::Live;
+use crate::{copied::Copied, outline::Outline};
 
 /// Something that has changed again within this time is moving. Once nothing has for as long,
 /// the creature is drawn sharp.
@@ -25,6 +26,7 @@ pub struct Engine {
     pace: Pace,
     format: wgpu::TextureFormat,
     sharp: Option<Sharp>,
+    outline: Outline,
 }
 
 /// The sharp image, which takes too long to draw at once. It is drawn out of sight, a few rows
@@ -82,12 +84,14 @@ impl Engine {
             pace,
             format,
             sharp: None,
+            outline: Outline::default(),
         }
     }
 
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, studio: &Studio) {
         self.creature.load(&self.gpu, studio);
+        self.outline.load();
         self.start_over();
     }
 
@@ -148,6 +152,27 @@ impl Engine {
         sharp.is_done.then_some(&sharp.image)
     }
 
+    /// Brings the small outline up to date with this view of the creature. Returns when to call
+    /// it again, if it is not there yet.
+    fn draw_outline(
+        &mut self,
+        camera: OrbitCamera,
+        now: Instant,
+        window: &mut Window,
+    ) -> Option<Instant> {
+        if let Some(old) = self.outline.catch(&self.gpu) {
+            // It only takes some memory if that fails.
+            let _ = window.drop_image(old);
+        }
+        if let Err(later) = self.outline.wants(camera, now) {
+            return later;
+        }
+        // The renderer cannot go on with the sharp image after that.
+        self.start_over();
+        self.outline.draw(&self.gpu, &self.creature, camera, now);
+        Some(now)
+    }
+
     fn start_over(&mut self) {
         if let Some(sharp) = &mut self.sharp {
             sharp.frame = None;
@@ -180,13 +205,31 @@ impl View {
         }
     }
 
-    /// Gets ready to draw hair, on the side, because the graphics driver can take a while.
-    pub fn expect_hair(&mut self) {
-        let engine = match self {
+    fn engine_mut(&mut self) -> &mut Engine {
+        match self {
             #[cfg(target_os = "macos")]
             Self::Live(live) => &mut live.engine,
             Self::Copied(copied) => &mut copied.engine,
-        };
+        }
+    }
+
+    /// See [`Engine::draw_outline`].
+    pub fn draw_outline(
+        &mut self,
+        camera: OrbitCamera,
+        now: Instant,
+        window: &mut Window,
+    ) -> Option<Instant> {
+        self.engine_mut().draw_outline(camera, now, window)
+    }
+
+    pub fn outline(&self) -> Option<Arc<RenderImage>> {
+        self.engine().outline.image.clone()
+    }
+
+    /// Gets ready to draw hair, on the side, because the graphics driver can take a while.
+    pub fn expect_hair(&mut self) {
+        let engine = self.engine_mut();
         engine.creature.expect_hair(&engine.gpu);
     }
 
@@ -197,6 +240,11 @@ impl View {
     /// Whether hair can be drawn now that could not before, once the creature is loaded again.
     pub fn has_hair_come(&self) -> bool {
         self.engine().creature.has_hair_come()
+    }
+
+    /// Whether to leave the creature as it is for now. See [`Gpu::is_busy`].
+    pub fn is_busy(&self) -> bool {
+        self.engine().gpu.is_busy()
     }
 
     /// How many of the pixels along each side to draw while something moves.

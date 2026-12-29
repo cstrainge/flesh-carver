@@ -295,6 +295,7 @@ mod tests {
     use super::*;
     use crate::Tool;
     use flesh_creature::Document;
+    use std::f32::consts::FRAC_PI_2;
 
     /// A finger with a claw on top of its last joint.
     const FINGER: &str = "creature beast {
@@ -429,7 +430,7 @@ mod tests {
         let way = minus(gizmo.aim.unwrap(), gizmo.middle);
         let along = |by: f32| way.map(|side| side * by / length(way));
 
-        pull(&mut studio, &camera, Grip::Turn, [0.085, 0.085]);
+        pull(&mut studio, &camera, Grip::Turn, [0.0, FRAC_PI_2 * 0.085]);
         let new = seen(&studio);
         assert!(new.0.distance(old.0) < 1e-4 && new.1.distance(old.1) < 1e-4);
         assert!((new.2.angle_between(old.2).to_degrees() - 90.0).abs() < 8.0);

@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use flesh_creature::pieces::{self, FanShape, Ready, What};
-use flesh_creature::{Fit, Graft, Piece, alike, arc};
-use flesh_kernel::{Armature, Pose, Quat};
+use flesh_creature::{Fit, Graft, Piece, alike_with, arc};
+use flesh_kernel::{Armature, Pose, Quat, Scar};
 
 use super::fan::{FanGrab, Halves};
 use super::{Body, Change, Studio, own_points};
@@ -72,8 +72,9 @@ impl Studio {
         self.document.is_none() && self.piece_to_copy().is_some()
     }
 
-    /// Puts the piece in hand in the creature's file, to be kept or not.
-    fn place_piece(&mut self, grab: &FanGrab, piece: &Piece) -> Option<Body> {
+    /// Puts the piece in hand in the creature's file, to be kept or not. Returns the body with
+    /// it and what is sculpted into it.
+    fn place_piece(&mut self, grab: &FanGrab, piece: &Piece) -> Option<(Body, Vec<Vec<Scar>>)> {
         let mut plan = grab.plan.clone()?;
         let document = self.document.as_mut()?;
         let halves = plan.settle(&grab.bare.armature, self.mirror);
@@ -91,7 +92,7 @@ impl Studio {
         let center = plan.seat.center;
         let thick = (piece.thick * size).min(plan.seat.thick);
         let ((from, toward), at) = plan.host(&grab.bare.armature, &grab.flesh, center, thick);
-        document.graft(
+        let grafted = document.graft(
             piece,
             &Graft {
                 from: &from,
@@ -107,12 +108,13 @@ impl Studio {
         let built = document.build();
         let points = own_points(&built);
         let armature = built.armature?;
-        Some(Body { armature, points })
+        Some((Body { armature, points }, grafted.strokes))
     }
 
     /// Shows the body with the piece in hand.
     pub(super) fn show_piece(&mut self, grab: &FanGrab, piece: &Piece) {
-        let body = self.place_piece(grab, piece).unwrap_or_else(|| {
+        let placed = self.place_piece(grab, piece).map(|(body, _)| body);
+        let body = placed.unwrap_or_else(|| {
             if let Some(document) = &mut self.document {
                 document.cancel();
             }
@@ -127,8 +129,7 @@ impl Studio {
     /// creature's file cannot have it there.
     pub(super) fn release_piece(&mut self, grab: &FanGrab, piece: &Piece) -> bool {
         let pose: Pose = self.pose.carried(&self.armature, &grab.before.armature);
-        let body = self.place_piece(grab, piece);
-        let Some(body) = body else {
+        let Some((body, sculpted)) = self.place_piece(grab, piece) else {
             if let Some(document) = &mut self.document {
                 document.cancel();
             }
@@ -142,7 +143,6 @@ impl Studio {
         }
         self.pose = self.pose.carried(&self.armature, &body.armature);
         let change = Change::Bones(grab.before.clone(), pose, self.strokes.clone());
-        self.changes.push((self.strokes.len(), change));
         self.undone.clear();
         self.set_body(body);
         self.fan_is_next = true;
@@ -151,6 +151,10 @@ impl Studio {
                 scar.prune(&flesh);
             }
         }
+        // They come and go with the piece, in one step.
+        let sculpted = sculpted.into_iter().filter(|stroke| !stroke.is_empty());
+        self.strokes.extend(sculpted);
+        self.changes.push((self.strokes.len(), change));
         self.repose();
         true
     }
@@ -161,20 +165,18 @@ impl Studio {
         let joint = self.handles.get(joint)?.joint;
         self.document
             .as_ref()?
-            .piece(self.armature.name(joint), name)
+            .piece(self.armature.name(joint), name, &self.strokes)
     }
 
     /// How many limbs there are like the one that a joint's limb is on, such as the other
     /// fingers of a hand for a claw.
     pub fn alike(&self, joint: usize) -> usize {
         let on = |joint| self.armature.name(joint).split('.').next();
-        let host = || {
+        let limb = || {
             self.document.as_ref()?;
-            let limb = on(self.handles.get(joint)?.joint)?;
-            let first = self.armature.find(&format!("{limb}.0"))?;
-            on(self.armature.parent_of(first)?)
+            on(self.handles.get(joint)?.joint)
         };
-        host().map_or(0, |host| alike(&self.armature, host).len())
+        limb().map_or(0, |limb| alike_with(&self.armature, limb).len())
     }
 
     /// Copies the limb of a joint to all of those, with everything on it. Returns how many
@@ -186,7 +188,7 @@ impl Studio {
             .to_owned();
         let before = self.body();
         let document = self.document.as_mut()?;
-        let given = document.give_to_alike(&name, self.mirror);
+        let given = document.give_to_alike(&name, self.mirror, &self.strokes);
         let built = document.build();
         let points = own_points(&built);
         let (Some(given), Some(armature)) = (given, built.armature) else {
@@ -196,12 +198,13 @@ impl Studio {
         document.release();
         let pose = self.pose.carried(&before.armature, &armature);
         let pose = std::mem::replace(&mut self.pose, pose);
-        let change = Change::Bones(before, pose, self.strokes.clone());
-        self.changes.push((self.strokes.len(), change));
+        let strokes = std::mem::replace(&mut self.strokes, given.strokes);
+        self.changes
+            .push((self.strokes.len(), Change::Bones(before, pose, strokes)));
         self.undone.clear();
         self.set_body(Body { armature, points });
         self.repose();
-        Some(given)
+        Some(given.count)
     }
 
     /// Whether a joint's limb can be a piece.

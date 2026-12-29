@@ -214,6 +214,21 @@ impl Scar {
         }
     }
 
+    /// The same stroke on other parts, given by what each hold on it becomes there. Points that
+    /// lose most of what holds them are left out. `None` if that leaves nothing to see.
+    pub fn rehung(&self, mut on: impl FnMut(&Anchor) -> Option<Anchor>) -> Option<Self> {
+        let weight = |anchors: &[Anchor]| anchors.iter().map(|a| a.weight).sum::<f32>();
+        let points = self.points.iter().filter_map(|anchors| {
+            let there: Vec<_> = anchors.iter().filter_map(&mut on).collect();
+            (weight(&there) > 0.5 * weight(anchors)).then_some(there)
+        });
+        let scar = self.with_points(points.collect());
+        // Half of a pull goes somewhere else.
+        let is_torn =
+            matches!(self.brush, Some((Brush::Move, _))) && scar.points.len() != self.points.len();
+        (scar.is_visible() && !is_torn).then_some(scar)
+    }
+
     /// The same stroke with another brush.
     pub fn with_brush(&self, brush: Brush, strength: f32) -> Self {
         Self {
@@ -540,14 +555,9 @@ pub(crate) fn touches(a: &TaperedCapsule, b: &TaperedCapsule) -> bool {
 
 /// Remembers a point of a plate in the plate's own frame.
 pub(crate) fn bind_to_plate(plate: &PosedPlate, p: Vec3) -> Anchor {
-    let from = plate.inside(p);
     Anchor {
         bone: plate.name.clone(),
-        coords: Coords {
-            t: 0.0,
-            direction: from.normalize_or(Vec3::Z),
-            height: from.length(),
-        },
+        coords: plate.hold(plate.inside(p)),
         weight: 1.0,
     }
 }
@@ -556,7 +566,7 @@ pub(crate) fn bind_to_plate(plate: &PosedPlate, p: Vec3) -> Anchor {
 fn place_freely(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
     let Anchor { bone, coords, .. } = anchors.first()?;
     if let Some(plate) = flesh.plate(bone) {
-        return Some(plate.outside(coords.direction * coords.height));
+        return Some(plate.outside(plate.held(*coords)));
     }
     let mut sum = Vec3::ZERO;
     let mut total = 0.0;
@@ -599,7 +609,7 @@ fn place(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
         && let Some(plate) = flesh.plate(bone)
     {
         // It may have been made thicker since.
-        return Some(plate.settle(plate.outside(coords.direction * coords.height)));
+        return Some(plate.settle(plate.outside(plate.held(*coords))));
     }
     // The average cuts the corner of a bent joint, so bring it back to the skin.
     place_freely(flesh, anchors).map(|p| flesh.lay_down(flesh.settle(p)))

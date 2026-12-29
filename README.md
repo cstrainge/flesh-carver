@@ -16,6 +16,7 @@ cargo run --release
 ```
 
 On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
+[For other people's Macs](#a-mac-app-to-hand-out), it needs signing.
 
 Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
@@ -50,6 +51,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   makes it thicker.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
   held. Then drag one and they all go: a row of plates, or two whole fingers.
+  A click on bare flesh with `Shift` picks a whole limb.
   With two plates picked, *Join* makes them one.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
   overlapping armor, ribs, spines, teeth. Go back to make the row shorter. Its dials then
@@ -72,7 +74,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   and whips, like a tail or a tentacle.
   The orange dot bends the limb forward and back, the teal one bends it to the side, and the
   purple one twists it about itself. Point at one and it says so, with a faint hint of where
-  the limb would go. A lock takes the place of a dot that cannot go anywhere.
+  the limb would go. A gray lock takes the place of a dot that cannot go anywhere.
+  Grab a dot or any place on its curve, and keep dragging the way it goes there: the joint
+  turns until its limit, even past the end of the curve, and dragging back undoes it. Joints
+  that are locked show a faint red lock, which stands out when you point at one or pick it.
   To give a joint a limit, turn it as far as it should go and press *Stop bending here*, or
   the same for leaning and twisting. Then turn it the other way and do that again. At a limit
   a lock shows up beside the dot, and the button lets the joint go further instead.
@@ -83,8 +88,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Ball* are good places to start from. Click another joint to go on with that one, and press
   *Done* or Esc to go back to posing. The limits stay on, and their dots are out of the way.
   *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
-  shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
-  move as one piece, and the limbs that start there still swing. To
+  shoulder, pick its joints with Select (Shift-click) and press *Lock together*. In Pose they
+  then move as one piece, and the limbs that start there still swing. Stretch can still
+  change the shape of that piece. To
   make two hands grow into one lump, pick a joint of each arm and press *Tie ends together*.
   Wherever one goes, the other comes along, as far as the limits of both let it. Melt the
   flesh with Fuse. *Glide* lets a whole limb
@@ -102,6 +108,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   face capture knows.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
   comes along, unless you turn that off. Click a joint to set its thickness.
+  Pull a knuckle and the palm changes shape with it: the bones beside it give a little, and
+  the flesh between them fills the gap. Hold Ctrl or Cmd to move only that one point.
   The limb of a selected joint has a small dot halfway along each bone. Click or drag one
   for another joint there.
 - **Solid** turns flesh hard, with Select, Stretch or Grow. Click a joint and pull up
@@ -123,9 +131,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   on the way to leave a joint there and keep pulling.
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
   `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
-  piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, apart from
-  sculpted clay and scars, and every creature can use it.
+  piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, sculpting
+  and scars too, and every creature can use it. Only paint on masks stays behind.
   Pull a claw out of one toe, select it and click *Copy to the rest*, and every toe gets one.
+  What you sculpted into it goes along, and stays on when you change the claw later.
   Change it and click again, and they all follow.
   Hands, paws, hoofs, fins and wings are a kind that can be tuned. They are all
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
@@ -148,10 +157,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   too, and clay on the jaw comes along.
 - **Muscle** strings muscles between any two places. Hold Ctrl (Cmd on a Mac) and drag from one
   place to the other to make one. Without the key a drag never makes anything: it selects and
-  changes what is there. Drag its flesh out to beef it up, or along to move its bulge. Drag
-  its dots to move the ends, and the one in its middle to move the bulge or steer it around
-  things. The small dots between them make another bulge, and one that is dragged into the
-  next melts into it. *Swell* makes the whole flesh of a limb thicker or thinner instead.
+  changes what is there. Drag its flesh or its arrows to move all of it. Drag its dots to
+  move the ends, and the one in its middle to move the bulge or steer it around things.
+  Drag the square beside the bulge to make it thicker there. They all stay on the skin that
+  they are on, and never jump to what is behind it or next to it. Press Ctrl (Cmd on a Mac)
+  during a drag to put them on whatever is under the pointer. With the key held, small dots
+  show where a drag makes another bulge, and one that is dragged into the next melts into it. *Swell* makes the whole flesh of a limb thicker or thinner instead.
   *Fan*, *Sheet* and *Row* make several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
@@ -160,8 +171,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   under the skin. *Tendon* makes one a cord that stands out when its joints bend toward it,
   such as those on the back of a hand, and fades when they bend away. If one came out wrong,
   drag its dots, or press *Quarter turn* or *Swap ends* to make it run another way. The
-  *Muscles* slider turns one into several, or several into one. The arrows, ring and square
-  slide, turn and size them all, here and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
+  *Muscles* slider turns one into several, or several into one. The arrows, the ring and the
+  square on it slide, turn and size them all, here and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
   from beside the creature with Ctrl or Cmd held.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
   use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
@@ -194,7 +205,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
 - **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Inflate*
-  swells it straight out, *Crease* cuts a sharp fold, *Smooth* irons out lumps and
+  swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold, *Smooth* irons out lumps and
   creases, in the body too, and *Move* pulls a whole lump along. *Folds* wrinkles the skin
   and knows the body: the wrinkles run across the limb, crowd at the joints and part
   around a plate under the skin, like a kneecap. *Bone* brings out the skeleton where you
@@ -225,6 +236,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
   moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
   back, and the skin between the patches does the stretching. Leave gaps where it should bend.
+- **Web** pulls skin out of a line. Hold Ctrl (Cmd on a Mac) and draw a line on the skin, then
+  drag the line. Let go on another limb and the web hangs between the two, like a bat's wing.
+  Let go in the open for a fin or crest. A line that dips from one limb into the
+  next, such as from the thumb to the first finger, fills the gap between them. Scroll while
+  you pull for anything from bat skin to a meaty fold. Click a web later to tune it, or drag it
+  to pull its edge.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. It cuts a lock of
   hair right where you click, like scissors. What would go is
   crossed out before you click.
@@ -317,14 +334,15 @@ Everything has a button. These are quicker:
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `D`, `K`, `A` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask or Hair |
+| `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair or Web |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string, scar or lock of hair under the pointer, with any tool. A limb closes up around a joint that goes |
 | Ctrl or Cmd and drag, with Muscle | Make a new one. Without the key a drag only changes what is there |
-| Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
+| Ctrl or Cmd during a drag of a muscle | Put it on whatever is under the pointer, also on another limb |
+| Ctrl or Cmd while stretching | Move only this one point, or the rest of the limb too if you turned that off |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
 | `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |
@@ -423,6 +441,44 @@ it a little softer while something moves, and sharp again as soon as it stops.
 On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
 
+## A Mac app to hand out
+
+`./mac-app.sh` makes an app that is fine on your own Mac. Others only trust it with a signature
+from someone Apple knows, and after Apple has looked it over. You set that up once:
+
+1. Join the [Apple Developer Program](https://developer.apple.com/programs/).
+2. Make a **Developer ID Application** certificate, in Xcode under *Settings*, *Accounts*,
+   *Manage Certificates*. This shows its full name:
+
+   ```sh
+   security find-identity -v -p codesigning
+   ```
+
+3. Make an [app-specific password](https://support.apple.com/102654), and save it in your
+   keychain as `notary`. It asks for the password, so that it does not end up in your shell's
+   history:
+
+   ```sh
+   xcrun notarytool store-credentials notary --apple-id YOU@EXAMPLE.COM --team-id TEAMID
+   ```
+
+From then on this signs the app, has Apple check it, and also makes `target/FleshCarver-VERSION.zip`
+to hand out:
+
+```sh
+SIGN_AS="Developer ID Application: YOUR NAME (TEAMID)" NOTARY_PROFILE=notary ./mac-app.sh
+```
+
+Neither the certificate nor the password belongs in this repository. For another program, change
+the names at the top of the script.
+
+The [commands for a build](#use-it-in-a-build) work from inside the app as well. Use an alias, not
+a link, or it does not find its ready-made pieces:
+
+```sh
+alias flesh-carver=/Applications/FleshCarver.app/Contents/MacOS/flesh-carver
+```
+
 ## Take it to Blender or a game engine
 
 **Export** writes the creature at rest as an `.fbx`: quads that loop around every limb, the
@@ -467,10 +523,33 @@ color and the normals by itself. For the skin these are:
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
 | `skin_mask_NAME`, `plate_mask_NAME` | your own masks: white where you painted, black elsewhere. They are plain amounts, so turn sRGB off for them in Unreal |
 
+You pick the size when you export: 4K for most creatures, 8K for a hero that is seen up close,
+and 2K or 1K for crowds and small devices. One set is enough for all levels of detail. Engines
+make smaller copies of it (mipmaps) for creatures that are far away.
+
 In Unreal, turn on Flip Green Channel for the normals. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
+
+### Record what annoys you
+
+Press *Record* at the top, or Ctrl+Shift+R (Cmd+Shift+R on a Mac), and work as you always
+do. When something sucks, press `T`. That marks the moment, and a second `T` right after it
+lets you type why. Without a recording, `T` starts one. *Stop* shows you the file, which is in
+`FleshCarver/Recordings` in your documents.
+
+The file has a copy of your creature, everything you did with its time, how long each step took,
+and a small picture for every mark. It has no sound, and it stays on your computer until
+you send it to someone. What they do with it:
+
+```sh
+flesh-carver replay trip.trip --out looked-at
+```
+
+That goes through all of it again without a window, and says what happened at each mark. For each one
+it saves the creature as it was then, the picture from back then and a new one from today's program.
+`--until 2` stops at the second mark, and `--no-drawing` needs no graphics card.
 
 ### Use it in a build
 
@@ -487,7 +566,7 @@ flesh-carver info imp.flesh                                  # its sliders and j
 flesh-carver check creatures                                 # can all of it be read?
 ```
 
-- `export` never changes a creature. `--texture-size 512` is quicker for a trial build,
+- `export` never changes a creature. `--texture-size 8k` is for a hero, `512` is quicker for a trial build,
   `--layers` splits bones and flesh, and `--format obj --lod 2` gives the lightest quads.
 - All variants of a creature have the same bones, turned the same way at rest, and shapes with
   the same names. Only where the bones are differs, so one set of animations fits all of them.
@@ -554,6 +633,9 @@ nearest bone further in that is. If it glides, like a shoulder blade, there are 
 `blade_glide_on` that slide the skin along with it. What it did by itself, such as bending or
 swinging loosely, is lost.
 
+A hard secondary limb, such as a spine on a leg, is joined to the hard limb it grows from, so
+that a game does not draw hundreds of pieces. Give it an `export` layer to keep it separate.
+
 To fill the shell in Unreal, import both onto one skeleton with **Import Morph Targets** on,
 and give the flesh a translucent material that marches from the surface into the shell. The
 bones are opaque, so stop at the scene depth. Take the noise from **Pre-Skinned Local
@@ -586,7 +668,7 @@ From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out
 - `flesh-viewport`: what the app does, without its window: the tools, the commands and their
   shortcuts, and the sphere-tracing shader. New tools start in `src/tools.rs`, and
   `src/commands.rs` lists all that the search finds. `src/shaders/map.wgsl` explains the map
-  that keeps rays from looking at every part.
+  that keeps rays from looking at every part. `src/trip.rs` describes recordings.
 - `flesh-cli`: the commands for scripts and build processes.
 - `flesh-carver`: the program itself, with its window and its panels.
 - `flesh-desk`: the next window, made with GPUI, which gets the new layout. Start it with

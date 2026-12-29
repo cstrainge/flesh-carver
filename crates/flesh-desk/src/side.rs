@@ -19,6 +19,7 @@ use gpui::{
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 
 use crate::{
+    colors::Picker,
     forms::Form,
     look::{DEEP, button, dead_button, with_tip},
     paint::color as tint,
@@ -50,6 +51,8 @@ pub struct Side {
     pub form: Option<Form>,
     /// Whether the list of new expressions is open.
     pub picks_expression: bool,
+    /// The color that is open to be changed.
+    pub picker: Option<Picker>,
     /// The setting that was looked for, by its title and its name.
     lit: Option<String>,
     list: ScrollHandle,
@@ -83,6 +86,7 @@ impl Default for Side {
             asks_for: None,
             form: None,
             picks_expression: false,
+            picker: None,
             lit: None,
             list: ScrollHandle::new(),
         }
@@ -119,7 +123,7 @@ impl Side {
     }
 
     pub fn is_pulling(&self) -> bool {
-        self.pull.is_some()
+        self.pull.is_some() || self.picker.as_ref().is_some_and(Picker::is_held)
     }
 
     #[cfg(test)]
@@ -178,6 +182,9 @@ fn value(slide: &Slide, share: f32) -> f32 {
 fn reading(slide: &Slide) -> String {
     match slide.ends {
         Some([low, high]) => format!("{low} to {high}"),
+        None if let Some(decimals) = slide.millimeters => {
+            format!("{:.decimals$} mm", slide.value)
+        }
         None if slide.is_angle => format!("{:.0}°", slide.value),
         None if slide.counts => format!("{:.0}", slide.value),
         None if slide.range[0] < 0.0 => {
@@ -475,7 +482,7 @@ impl Shell {
             })
     }
 
-    fn setting(
+    pub fn setting(
         &self,
         id: &str,
         group: &Group,
@@ -548,21 +555,7 @@ impl Shell {
                 let action = act(!is_on);
                 self.switch(id, label, more, *is_on, action, cx)
             }
-            Setting::Colors { colors, .. } => div()
-                .flex()
-                .flex_wrap()
-                .gap_3()
-                .children(colors.iter().map(|(label, color)| {
-                    let rgb = color.map(|part| (255.0 * linear_to_srgb(part)).round() as u8);
-                    let color = flesh_viewport::colors::Color { rgb, strength: 1.0 };
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().size(px(22.0)).rounded(px(6.0)).bg(tint(color)))
-                        .child(*label)
-                }))
-                .into_any_element(),
+            Setting::Colors { colors, .. } => self.colors(id, group, colors, cx),
             Setting::Own(Own::NewExpression) => self.expression_form(desk, cx),
             // The others are plain settings by now.
             Setting::Own(_) => self.slider_form(desk, cx),
@@ -632,7 +625,13 @@ impl Shell {
         with_tip(row, more.to_owned()).into_any_element()
     }
 
-    fn slide(&self, id: &str, group: &Group, slide: &Slide, cx: &mut Context<Self>) -> AnyElement {
+    pub fn slide(
+        &self,
+        id: &str,
+        group: &Group,
+        slide: &Slide,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         const KNOB: f32 = 14.0;
         let share = share(slide);
         // What has a middle does not fill up from one end.
@@ -737,7 +736,9 @@ impl Shell {
         let length = (f32::from(pull.track.size.width) - 2.0 * HALF_KNOB).max(1.0);
         let share = (f32::from(to.x) - start) / length;
         // The settings are made anew each time, so it is looked up by its name.
-        let groups = plain::groups(&self.app.desk());
+        let desk = self.app.desk();
+        let mut groups = plain::groups(&desk);
+        groups.extend(plain::printing(&desk));
         let group = groups.iter().find(|group| group.title == pull.group);
         let slide = group.and_then(|group| {
             group.settings.iter().find_map(|setting| match setting {
@@ -767,15 +768,6 @@ impl Shell {
         cx.notify();
         true
     }
-}
-
-fn linear_to_srgb(part: f32) -> f32 {
-    if part <= 0.003_130_8 {
-        12.92 * part
-    } else {
-        1.055 * part.powf(1.0 / 2.4) - 0.055
-    }
-    .clamp(0.0, 1.0)
 }
 
 #[cfg(test)]

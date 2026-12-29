@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use flesh_kernel::{Quat, Vec3};
+use flesh_kernel::{Quat, Scar, Vec3};
 use flesh_syntax::Num;
 use flesh_syntax::ast::AssignOp;
 
@@ -29,6 +29,7 @@ fn meaning(kind: &str, property: &str) -> Meaning {
         ("eye", "size") | ("muscle", "shape") => Meaning::Length,
         // These are in the directions of the bone that they are on.
         (_, "outline" | "from_offset" | "to_offset" | "slide") => Meaning::Length,
+        (_, "from_offsets" | "to_offsets" | "edge") => Meaning::Length,
         (_, "radius" | "softness" | "thickness" | "glide") => Meaning::Length,
         _ => Meaning::Same,
     }
@@ -80,6 +81,8 @@ pub struct Piece {
     pub arm: Vec3,
     /// How thick its first limb is where it starts.
     pub thick: f32,
+    /// What was sculpted into it.
+    pub(crate) strokes: Vec<Vec<Scar>>,
 }
 
 /// A part that is ready to be written into another file.
@@ -171,7 +174,12 @@ impl Piece {
         let copied = all_on(creature, seeds.map(|part| part.name).collect());
         let thick = start.radius;
         let blocks = blocks(creature, &copied, hangs);
-        Ok(Self { blocks, arm, thick })
+        Ok(Self {
+            blocks,
+            arm,
+            thick,
+            strokes: Vec::new(),
+        })
     }
 }
 

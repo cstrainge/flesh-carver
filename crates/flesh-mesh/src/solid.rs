@@ -18,7 +18,7 @@ use rayon::prelude::*;
 use crate::MeshError;
 
 /// How to print a creature. All lengths are in millimeters.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Print {
     /// How long its longest side gets.
     pub size: f32,

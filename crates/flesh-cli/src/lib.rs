@@ -1,5 +1,5 @@
 //! Commands for scripts and build processes. None of them opens a window or needs a
-//! graphics card, and none asks anything.
+//! graphics card, and none asks anything. Only `replay` draws with one, if there is one.
 //!
 //! The program calls [`run`] first and only opens its window if that returns `None`.
 //!
@@ -20,6 +20,7 @@ mod export;
 mod info;
 mod ledger;
 mod print;
+mod replay;
 mod set;
 mod variants;
 
@@ -34,6 +35,7 @@ Commands, which open no window and need no graphics card:
   set CREATURE        Move sliders or joints and save the result
   info CREATURE...    List sliders, joints, masks and layers
   check CREATURE...   Fail if anything in a creature cannot be read
+  replay RECORDING    Do again what was recorded in the window, and tell what happened
 
 COMMAND --help tells more.";
 
@@ -66,6 +68,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Option<ExitCode> {
         "print" => (print::run, print::USAGE),
         "set" => (set::run, set::USAGE),
         "info" => (info::run, info::USAGE),
+        "replay" => (replay::run, replay::USAGE),
         "check" => (info::check, info::CHECK_USAGE),
         _ => return None,
     };
