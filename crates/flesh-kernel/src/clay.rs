@@ -85,7 +85,7 @@ const BROAD_FOLDS: f32 = 24.0;
 const LINE: f32 = 0.5;
 /// Distance between the dabs of a stroke, in widths.
 const SPACING: f32 = 0.15;
-/// How far from the skin [`Brush::Edge`] works, in widths.
+/// How far from the skin [`Brush::Edge`] and [`Brush::Flat`] work, in widths.
 const KEEN: f32 = 0.2;
 /// How far [`Brush::Inflate`] swells the skin at most in one stroke, in widths.
 const SWELL: f32 = 0.35;
@@ -2547,7 +2547,7 @@ impl Clay {
             let distance = self.rough_base(middle) - self.lookup(middle, false);
             let wanted = dab.keen(middle, distance);
             // Half the diagonal, and some more because clay can be steep.
-            let far = KEEN * dab.width + 2.0 * 0.87 * brick;
+            let far = self.keen_reach(dab.width) + 1.5 * 0.87 * brick;
             distance.min(wanted) < far && distance.max(wanted) > -far
         };
         let mut bricks: Vec<_> = if dab.flow.is_some() {
@@ -2824,6 +2824,12 @@ impl Clay {
             std::array::from_fn(|k| (1.0 - (x - k as f32).abs()).max(0.0))
         });
         finer(near.collect(), &[&shares; 3])
+    }
+
+    /// How far from the skin [`Brush::Edge`] works. A wide one needs no more than what rays go
+    /// by next to the skin.
+    fn keen_reach(&self, width: f32) -> f32 {
+        (KEEN * width).min(2.0 * self.voxel)
     }
 
     /// Whether what is in a coarse brick may be this near to the surface.
@@ -3250,6 +3256,19 @@ impl Clay {
             });
             flow.sources(corner, voxel, is_near)
         });
+        // What is on the other grids, for a whole page at once where that is possible.
+        let brick = ((corner - self.low) / (SIDE as f32 * voxel)).round();
+        let brick = brick.to_array().map(|x| x as i32);
+        let is_plain = grid == 1
+            && !dab.brush.grabs()
+            && children(brick)
+                .iter()
+                .all(|at| self.page_at(*at, 2).is_none());
+        let coarse = is_plain.then(|| self.coarse_height(brick));
+        let others = |i: usize, q: Vec3| match &coarse {
+            Some(coarse) => coarse[i],
+            None => self.others(q, grid),
+        };
         let mut new: Option<Box<Page>> = None;
         for (i, &before) in old.iter().enumerate() {
             let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
@@ -3275,7 +3294,7 @@ impl Clay {
                         continue;
                     }
                     let base = base.map_or_else(|| self.mold.distance(q), |base| base[i]);
-                    let other = self.others(q, grid);
+                    let other = others(i, q);
                     let distance = base - before - other;
                     // Nothing for a pen that hardly touches.
                     let least = 0.05 * (10.0 * strength.abs()).min(1.0);
@@ -3303,7 +3322,7 @@ impl Clay {
                     // Only the difference counts, so the grid's idea of the mold will do.
                     let drawn = self.rough_base(q) - self.rough_base(source);
                     // Not based on what was here, or rounding would grow into seams.
-                    self.lookup(source, false) - self.others(q, grid) + drawn - cut * weight
+                    self.lookup(source, false) - others(i, q) + drawn - cut * weight
                 }
                 Brush::Pinch => {
                     let side = from.dot(across);
@@ -3331,11 +3350,11 @@ impl Clay {
                     if weight <= 0.0 {
                         continue;
                     }
-                    let distance = base - before - self.others(q, grid);
+                    let distance = base - before - others(i, q);
                     let wanted = dab.keen(q, distance);
                     // Where both are far out or deep inside nothing has to change.
                     let far = distance.min(wanted).max(-distance.max(wanted));
-                    let near = fade(((far / width - 0.05) / (KEEN - 0.05)).max(0.0));
+                    let near = fade(((4.0 * far / self.keen_reach(width) - 1.0) / 3.0).max(0.0));
                     before + (distance - wanted) * weight * near
                 }
                 Brush::Flat => {
@@ -3349,7 +3368,7 @@ impl Clay {
                         continue;
                     }
                     let base = base.map_or_else(|| self.mold.distance(q), |base| base[i]);
-                    let distance = base - before - self.others(q, grid);
+                    let distance = base - before - others(i, q);
                     let wanted = dab.level(q, distance);
                     // Where both are far out or deep inside nothing has to change.
                     let far = distance.min(wanted).max(-distance.max(wanted));
@@ -3392,7 +3411,7 @@ impl Clay {
                         // layer, and would let the next one rise less. So it is brought back
                         // to a distance from the clay, which leaves the surface where it is.
                         let base = base.map_or_else(|| self.mold.distance(q), |base| base[i]);
-                        let distance = base - before - self.others(q, grid);
+                        let distance = base - before - others(i, q);
                         change += distance * (1.0 - 1.0 / dab.steep);
                     }
                     before + change * weight
