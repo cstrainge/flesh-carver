@@ -24,6 +24,7 @@ use crate::{
 #[cfg(test)]
 mod beating;
 mod bond;
+mod carry;
 mod cleave;
 mod covers;
 mod drags;
@@ -98,7 +99,7 @@ pub use sliders::OwnSlider;
 use sliders::{Mark, Whole};
 use solid::Solid;
 use straps::StrapGrab;
-pub use straps::{Knot, Strung};
+pub use straps::{Knot, KnotKind, MuscleHold, Strung};
 use strings::StringGrab;
 pub use strings::{HungBeat, HungString, Tied};
 use surveys::Surveys;

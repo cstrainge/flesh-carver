@@ -466,6 +466,12 @@ impl Sheet {
                 let ends = ends.map(|end| at + Vec2::from(end));
                 return self.shape(ends, BONE, Some((1.5, PANEL)));
             }
+            Look::Thick => {
+                let size = if dot.is_hot { 10.0 } else { 7.0 };
+                self.square(at, Vec2::splat(size + 3.0), 2.0, PANEL, None);
+                self.square(at, Vec2::splat(size), 1.0, BONE, None);
+                return;
+            }
             Look::Touching => {
                 // Two drops side by side.
                 let size = if dot.is_hot { 8.0 } else { 6.5 };

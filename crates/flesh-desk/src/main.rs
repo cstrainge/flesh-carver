@@ -11,6 +11,8 @@ mod bar;
 #[cfg(all(feature = "check", target_os = "macos"))]
 mod check;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod colors;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod copied;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod forms;
@@ -22,6 +24,10 @@ mod look;
 mod mac;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod menus;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod outline;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod over;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod paint;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

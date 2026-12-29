@@ -12,7 +12,7 @@ use flesh_mesh::Print;
 use crate::{
     Axis, Brushes, Dial, Face, Feature, Grip, HideLook, HideZone, Kind, Light, MaskBrush,
     MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes,
-    colors::Color, hand::CursorIcon,
+    colors::Color, export::Parcel, hand::CursorIcon,
 };
 
 /// The brush, in pixels of the window.
@@ -71,6 +71,8 @@ pub enum Look {
     Point,
     /// A place for one more.
     Between,
+    /// Makes a muscle thicker here.
+    Thick,
     /// Letting go removes it.
     Doomed,
     /// Two limbs touch here.
@@ -102,6 +104,12 @@ pub struct Desk<'a> {
     pub turns: Option<Axis>,
     pub spindle: Option<Spindle>,
     pub can_look_back: bool,
+    /// The view that has all of the creature in it, from the same side.
+    pub whole: OrbitCamera,
+    /// Whether the view is so close that much of the creature is outside of it.
+    pub is_close: bool,
+    /// Whether there is a spot to go back to that the artist stepped back from.
+    pub can_step_in: bool,
     pub shows_ground: bool,
     /// Where the ground is, once it has shown.
     pub floor: Option<Floor>,
@@ -121,6 +129,8 @@ pub struct Desk<'a> {
     pub asks_which: bool,
     /// How to print the creature, while that is being asked.
     pub print: Option<Print>,
+    /// The same for an export.
+    pub order: Option<Parcel>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub show_bones: bool,
@@ -330,10 +340,15 @@ pub enum Action {
     Browse,
     Save,
     SaveAs,
-    /// To another tool, as one or with its bones and its flesh in a file each.
-    Export {
+    /// Asks how to export the creature for other tools: as one, or with its bones and its
+    /// flesh in a file each.
+    AskToExport {
         in_layers: bool,
     },
+    /// Changes the answer to that.
+    SetExport(Parcel),
+    /// Exports it like that, or lets it be.
+    Export(bool),
     /// Asks how to print the creature.
     AskToPrint,
     /// Changes the answer to that.
@@ -384,6 +399,11 @@ pub enum Action {
     /// Turns the view with the ball in the corner.
     Spin(Spin),
     LookBack,
+    /// Out to the whole creature, or back in to the same spot.
+    Step,
+    /// Goes to what is at this place in an image of [`Desk::whole`], in heights of it right and
+    /// up from its middle.
+    GoTo([f32; 2]),
     ShowGround(bool),
     /// Moves or tilts the ground.
     Floor(Floor),
