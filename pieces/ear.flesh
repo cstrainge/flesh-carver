@@ -9,9 +9,9 @@ creature ear {
     }
     bone ear {
       parent = body.points[1]
-      points = [(0, 0, 0), (0, 0, 0.048), (0, 0.005, 0.092)]
+      points = [(0, 0, 0), (0, 0, 0.048), (0, -0.005, 0.092)]
       radius = [0.011, 0.004, 0.0005]
-      front  = (0, 1, 0)
+      front  = (0, -1, 0)
     }
     tarp inner_edge {
       from      = [ear.points[0.06], ear.points[0.35], ear.points[0.7], ear.points[1.05], ear.points[1.35], ear.points[1.6], ear.points[1.8], ear.points[1.95]]

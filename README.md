@@ -327,7 +327,7 @@ Everything has a button. These are quicker:
 | `L` | Park the light where it is, to turn the creature under it. Again and it follows your view |
 | Ctrl+L or Cmd+L held, and move the mouse | Swing the light around the creature. It stays parked there |
 | Shift-drag or middle-drag | Slide it |
-| Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
+| Scroll or pinch | Zoom toward the pointer, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
 | `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair or Web |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |

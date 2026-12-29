@@ -53,6 +53,8 @@ pub(super) struct Seat {
     axis: Vec3,
     /// How thick the body is there.
     pub(super) thick: f32,
+    /// Whether that is a head, which carries what is on it, also over a thick neck.
+    on_skull: bool,
 }
 
 /// How a ray was pulled away from its place.
@@ -391,17 +393,26 @@ impl Studio {
         let bones = weights
             .into_iter()
             .filter_map(|(part, weight)| Some((part, self.armature.find(&part.name)?, weight)));
-        let (part, end, _) = bones.max_by(|a, b| a.2.total_cmp(&b.2))?;
+        let skull = self.skull_under(hit).filter(|_| !self.pulls_head());
+        let (part, end) = match skull {
+            Some((part, _)) => (part, self.armature.find(&part.name)?),
+            None => {
+                let (part, end, _) = bones.max_by(|a, b| a.2.total_cmp(&b.2))?;
+                (part, end)
+            }
+        };
         let bone = &part.posed;
         let t = bone.coords(hit).t.clamp(0.0, 1.0);
         let [a, b] = bone.radii();
-        let thick = a + (b - a) * t;
+        let thick = skull.map_or(a + (b - a) * t, |(_, away)| away);
         let on_bone = bone.start().lerp(bone.end(), t);
         let near_end = on_bone.distance(bone.end()) < (0.9 * b).max(0.15 * bone.length());
         let name = |joint| Arc::<str>::from(self.armature.name(joint));
         let parent = self.armature.parent_of(end);
         let is_tip = self.armature.is_tip(end) && near_end;
         let (from, toward, center) = match parent {
+            // Ears and horns start in the skin of a head and not in its middle.
+            Some(parent) if skull.is_some() => (parent, Some((name(end), t)), hit),
             Some(parent) if !is_tip && !self.armature.is_sprout(end) => {
                 // At the side of a wide body and not in its middle.
                 let aside = hit - on_bone;
@@ -428,6 +439,7 @@ impl Studio {
             out: Vec3::ZERO,
             axis: Vec3::ZERO,
             thick,
+            on_skull: skull.is_some(),
         };
         Some(FanGrab {
             before: self.body(),
@@ -799,7 +811,9 @@ impl Plan {
         }
         let is_middle = hosts.iter().all(|host| twin(host).as_ref() == Some(*host));
         let off = seat.center.x - body.middle();
-        let is_aside = off.abs() > 0.5 * seat.thick;
+        // Ears sit closer together than arms, and only a unicorn's horn is in the middle.
+        let near = if seat.on_skull { 0.2 } else { 0.5 };
+        let is_aside = off.abs() > near * seat.thick;
         if !is_middle || is_aside || seat.out.x.abs() > CENTERED {
             let side = Side::of(&seat.from);
             let side = side.unwrap_or(Side::at(off + self.length * seat.out.x));
@@ -950,7 +964,14 @@ impl Plan {
         let mut host = (seat.from.clone(), seat.toward.clone());
         let mut inside = seat.center;
         // A long fin holds on to each bone of the back that it passes.
-        if seat.toward.is_some() {
+        if seat.on_skull {
+            let end = seat.toward.as_ref();
+            let bone = end.and_then(|(end, t)| {
+                let part = flesh.parts().iter().find(|part| part.name == *end)?;
+                Some(part.rest.start().lerp(part.rest.end(), *t))
+            });
+            inside = bone.unwrap_or(inside);
+        } else if seat.toward.is_some() {
             let bones = flesh.parts().iter().filter(|part| !part.is_muscle);
             let away = |part: &flesh_kernel::Part| part.rest.distance(start).value;
             let nearest = bones.min_by(|a, b| away(a).total_cmp(&away(b)));

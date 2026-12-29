@@ -83,7 +83,21 @@ impl OrbitCamera {
 
     /// Positive amounts move closer.
     pub fn zoom(&mut self, amount: f32) {
-        self.distance = (self.distance * (-amount).exp()).clamp(0.02, 100.0);
+        self.zoom_to(amount, self.target);
+    }
+
+    /// The same, with `point` where it was in the image. It comes closer, and what is
+    /// around it makes room.
+    pub fn zoom_to(&mut self, amount: f32, point: Vec3) {
+        let distance = (self.distance * (-amount).exp()).clamp(0.02, 100.0);
+        self.target = point + (self.target - point) * (distance / self.distance);
+        self.distance = distance;
+    }
+
+    /// What lies a way through the image, as far away as the target.
+    pub fn beside_target(&self, ray: Vec3) -> Vec3 {
+        let forward = self.axes()[2];
+        self.eye() + ray * (self.distance / ray.dot(forward).max(0.1))
     }
 }
 
@@ -117,6 +131,23 @@ mod tests {
             assert!(camera.axes()[1].y > 0.0);
         }
         assert!(camera.eye().y > camera.target.y);
+    }
+
+    #[test]
+    fn zooming_keeps_the_point_under_the_pointer() {
+        let camera = camera();
+        let aside = camera.beside_target(camera.ray(0.3, -0.2));
+        assert!((aside.z - camera.target.z).abs() < 1e-4);
+        for point in [aside, Vec3::new(1.4, 1.7, 4.0)] {
+            let was = camera.locate(point);
+            for amount in [0.7, -0.7, 20.0] {
+                let mut camera = camera;
+                camera.zoom_to(amount, point);
+                let now = camera.locate(point);
+                assert!((was[0] - now[0]).abs() + (was[1] - now[1]).abs() < 1e-3);
+                assert_eq!(camera.eye().distance(point) < 5.0, amount > 0.0);
+            }
+        }
     }
 
     #[test]

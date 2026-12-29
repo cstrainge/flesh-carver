@@ -1048,6 +1048,17 @@ impl Studio {
         }
     }
 
+    /// The bone that a head is on, and how far the skin of the head is from it, if that is
+    /// what is there.
+    fn skull_under(&self, hit: Vec3) -> Option<(&flesh_kernel::Part, f32)> {
+        let head = self.flesh.head_at(hit)?;
+        let mut heads = self.armature.heads().iter();
+        let own = heads.find(|own| own.name == head.name)?;
+        let mut parts = self.flesh.parts().iter();
+        let part = parts.find(|part| part.name == own.home)?;
+        Some((part, head.spot(hit).away))
+    }
+
     /// Takes hold of the flesh under a ray, to [`pull`](Self::pull) a new limb out of
     /// it. The end of a limb gets longer instead. Returns false if the ray misses.
     pub fn grab_flesh(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
@@ -1055,16 +1066,7 @@ impl Studio {
             return false;
         };
         // The skin of a head is not that of the bones under it.
-        let head = self.flesh.head_at(hit).and_then(|head| {
-            let mut heads = self.armature.heads().iter();
-            let own = heads.find(|own| own.name == head.name)?;
-            let part = self
-                .flesh
-                .parts()
-                .iter()
-                .find(|part| part.name == own.home)?;
-            Some((part, head.spot(hit).away))
-        });
+        let head = self.skull_under(hit);
         let weights = self.flesh.weights(hit, 0.0);
         let nearest = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1));
         let Some(part) = head

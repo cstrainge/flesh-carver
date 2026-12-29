@@ -651,7 +651,35 @@ mod tests {
         // It is an ear, and not another neck.
         let ear = studio.armature.find("limb_left.0").unwrap();
         assert!(studio.armature.joint_at_rest(ear).radius < 0.04);
+
+        // One from the shelf starts in the skin too, moves with the head and is as long as
+        // the drag. It opens to the front.
+        studio.undo();
+        studio.find_pieces();
+        assert!(studio.set_piece("ear"));
+        assert!(studio.fan_press(&front, a));
+        studio.fan_drag(&front, b);
+        assert!(studio.fan_release());
+        assert_eq!(places.map(|name| joint(&studio, name)), before);
+        let [root, tip] = ["ear1_left.0", "ear1_left.2"].map(|name| joint(&studio, name));
+        assert!(root.distance(crown) < 0.03, "{crown} {root}");
+        assert!((tip.y - crown.y - 0.12).abs() < 0.03, "{crown} {tip}");
+        let root = studio.armature.find("ear1_left.0").unwrap();
+        let host = studio.armature.parent_of(root).unwrap();
+        assert!(studio.armature.name(host) != "neck.0");
+        let cup = (rim(&studio) - tip).z;
+        assert!(cup > 0.005, "{cup}");
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// A place near the outer rim of the left ear, seen from the front.
+    fn rim(studio: &Studio) -> Vec3 {
+        let web = studio.armature.webs().iter();
+        let all: Vec<_> = web.map(|web| web.name.to_string()).collect();
+        assert_eq!(all.len(), 4, "{all:?}");
+        let [root, tip] = ["ear1_left.1", "ear1_left.2"].map(|name| joint(studio, name));
+        let at = root.lerp(tip, 0.2) + Vec3::X * 0.03;
+        studio.flesh().raycast(at + Vec3::Z, -Vec3::Z).unwrap()
     }
 
     /// How far out the skin is, seen from the middle of the body.
