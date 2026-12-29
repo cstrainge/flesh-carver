@@ -180,7 +180,14 @@ struct Web {
 var<private> drift_asked: vec3f = vec3f(1e9);
 var<private> drift_found: vec3f;
 
+/// Whether this version of the shader can press flesh flat at all. Only having that in it slows
+/// a card down, so there is another version without, see `field_shader`.
+const PRESSES: bool = true;
+
 fn has_press() -> bool {
+    if !PRESSES {
+        return false;
+    }
     return textureDimensions(press).y > 1u;
 }
 

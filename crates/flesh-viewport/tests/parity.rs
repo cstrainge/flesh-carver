@@ -176,6 +176,9 @@ fn run(
         (16, &hide),
     ];
     let mut map = SpaceMap::new(device);
+    if field.press().is_some() {
+        map.prepare_press(device);
+    }
     if is_mapped {
         map.update(
             device,

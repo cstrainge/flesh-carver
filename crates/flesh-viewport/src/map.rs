@@ -13,7 +13,7 @@ use wgpu::util::DeviceExt;
 use crate::{
     Change,
     drift::{self, MovedSkin},
-    renderer::{FIELD_SHADER, Segment},
+    renderer::{Segment, field_shader},
 };
 
 /// About how many cells there are, and the most words that they take.
@@ -43,13 +43,11 @@ const SLOW: Duration = Duration::from_millis(200);
 /// only look at what is near. Without it everything looks the same, only slower. See
 /// `map.wgsl`.
 pub struct SpaceMap {
-    layout: wgpu::BindGroupLayout,
-    blocks: wgpu::ComputePipeline,
-    touched: wgpu::ComputePipeline,
-    cells: wgpu::ComputePipeline,
-    near: wgpu::ComputePipeline,
-    listing: wgpu::ComputePipeline,
-    samples: wgpu::ComputePipeline,
+    programs: MapPrograms,
+    /// Those for flesh that is pressed by the floor, once some was.
+    pressing: Option<MapPrograms>,
+    /// Draws the flesh as if there were no floor, because the body cannot be drawn pressed yet.
+    pub(crate) ignores_press: bool,
     buffer: wgpu::Buffer,
     /// The cells near the skin.
     list: wgpu::Buffer,
@@ -81,17 +79,25 @@ struct Grid {
     scars: f32,
 }
 
-impl SpaceMap {
-    /// Without anything on it.
-    pub fn new(device: &wgpu::Device) -> Self {
-        let source = FIELD_SHADER.replace("var<storage, read> map", "var<storage, read_write> map");
+/// What draws a [`SpaceMap`].
+pub(crate) struct MapPrograms {
+    layout: wgpu::BindGroupLayout,
+    blocks: wgpu::ComputePipeline,
+    touched: wgpu::ComputePipeline,
+    cells: wgpu::ComputePipeline,
+    near: wgpu::ComputePipeline,
+    listing: wgpu::ComputePipeline,
+    samples: wgpu::ComputePipeline,
+}
+
+impl MapPrograms {
+    /// Those that press flesh flat are slower even where there is none to press.
+    pub fn new(device: &wgpu::Device, presses: bool) -> Self {
+        let source =
+            field_shader(presses).replace("var<storage, read> map", "var<storage, read_write> map");
         let mut drawing = include_str!("shaders/mapping.wgsl").to_owned();
-        // Where a card cannot write to an image of single small numbers, this one takes up
-        // four times the room.
-        let mut format = wgpu::TextureFormat::R16Float;
-        let own = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
-        if !device.features().contains(own) {
-            format = wgpu::TextureFormat::Rgba16Float;
+        let format = solid_format(device);
+        if format != wgpu::TextureFormat::R16Float {
             drawing = drawing.replace("r16float", "rgba16float");
         }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -166,13 +172,37 @@ impl SpaceMap {
                 .map(|made| made.join().expect("a program for the map"))
         });
         Self {
+            layout,
             blocks,
             touched,
             cells,
             near,
             listing,
             samples,
-            layout,
+        }
+    }
+}
+
+/// How a card can store the samples.
+fn solid_format(device: &wgpu::Device) -> wgpu::TextureFormat {
+    // Where a card cannot write to an image of single small numbers, this one takes up
+    // four times the room.
+    let own = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+    if device.features().contains(own) {
+        wgpu::TextureFormat::R16Float
+    } else {
+        wgpu::TextureFormat::Rgba16Float
+    }
+}
+
+impl SpaceMap {
+    /// Without anything on it.
+    pub fn new(device: &wgpu::Device) -> Self {
+        let format = solid_format(device);
+        Self {
+            programs: MapPrograms::new(device, false),
+            pressing: None,
+            ignores_press: false,
             buffer: buffer(device, HEAD),
             list: buffer(device, LIST_HEAD),
             groups: device.create_buffer(&wgpu::BufferDescriptor {
@@ -200,6 +230,23 @@ impl SpaceMap {
         &self.buffer
     }
 
+    /// Whether flesh that is pressed by the floor can be drawn.
+    pub(crate) fn can_press(&self) -> bool {
+        self.pressing.is_some()
+    }
+
+    pub(crate) fn set_pressing(&mut self, programs: MapPrograms) {
+        self.pressing = Some(programs);
+    }
+
+    /// Gets ready for flesh that is pressed by the floor. Without this, it is drawn as if there
+    /// were no floor.
+    pub fn prepare_press(&mut self, device: &wgpu::Device) {
+        if !self.can_press() {
+            self.set_pressing(MapPrograms::new(device, true));
+        }
+    }
+
     /// The distance to the flesh in the box of the map: blurred a little near the skin, and
     /// roughly everywhere. For `solid` and `rough` in `viewport.wgsl`.
     pub fn solid(&self) -> [&wgpu::TextureView; 2] {
@@ -222,6 +269,7 @@ impl SpaceMap {
         (shape, moved): (&[(u32, &wgpu::Buffer)], &MovedSkin),
         change: &Change,
     ) {
+        let is_pressed = field.press().is_some() && !self.ignores_press;
         let segments = shape.iter().find(|(binding, _)| *binding == 0);
         let segments = segments.map_or(0, |(_, buffer)| buffer.size() as usize);
         let marks = [segments / size_of::<Segment>(), field.plates().len()];
@@ -286,6 +334,8 @@ impl SpaceMap {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
         self.grid = Some(grid);
+        let pressing = self.pressing.as_ref().filter(|_| is_pressed);
+        let programs = pressing.unwrap_or(&self.programs);
 
         let entries =
             shape
@@ -306,7 +356,7 @@ impl SpaceMap {
         }
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("map"),
-            layout: &self.layout,
+            layout: &programs.layout,
             entries: &entries,
         });
         let of_blocks = blocks.map(|n| n.div_ceil(BLOCK) as u32);
@@ -332,19 +382,19 @@ impl SpaceMap {
             };
             wait();
             let start = Instant::now();
-            run(&self.blocks, of_blocks);
-            run(&self.touched, of_blocks);
+            run(&programs.blocks, of_blocks);
+            run(&programs.touched, of_blocks);
             let [x, y, layers] = of_cells;
             in_parts(layers, |first, count| {
                 queue.write_buffer(&changes, FIRST_LAYER, bytemuck::bytes_of(&first));
-                run(&self.cells, [x, y, count]);
+                run(&programs.cells, [x, y, count]);
             });
-            run(&self.near, of_cells);
-            run(&self.listing, of_cells);
+            run(&programs.near, of_cells);
+            run(&programs.listing, of_cells);
             let rows = self.listed_rows(device, queue).unwrap_or(0);
             in_parts(rows, |first, count| {
                 queue.write_buffer(&changes, FIRST_ROW, bytemuck::bytes_of(&first));
-                run(&self.samples, [LIST_ROW, count, 1]);
+                run(&programs.samples, [LIST_ROW, count, 1]);
             });
             if is_all {
                 self.whole.set(start.elapsed());
@@ -353,11 +403,11 @@ impl SpaceMap {
         }
         let mut encoder = encoder();
         for (pipeline, groups) in [
-            (&self.blocks, of_blocks),
-            (&self.touched, of_blocks),
-            (&self.cells, of_cells),
-            (&self.near, of_cells),
-            (&self.listing, of_cells),
+            (&programs.blocks, of_blocks),
+            (&programs.touched, of_blocks),
+            (&programs.cells, of_cells),
+            (&programs.near, of_cells),
+            (&programs.listing, of_cells),
         ] {
             add(&mut encoder, pipeline, groups);
         }
@@ -365,7 +415,7 @@ impl SpaceMap {
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_bind_group(0, &group, &[]);
-            pass.set_pipeline(&self.samples);
+            pass.set_pipeline(&programs.samples);
             pass.dispatch_workgroups_indirect(&self.groups, 0);
         }
         queue.submit([encoder.finish()]);

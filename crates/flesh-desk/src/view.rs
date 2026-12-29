@@ -49,7 +49,8 @@ impl Engine {
     pub fn warm_up(gpu: Gpu, format: wgpu::TextureFormat) -> Self {
         // Any creature will do. The real one is loaded once this is done.
         let studio = Studio::new(clawed_arm());
-        let creature = Renderer::new(&gpu, format, &studio);
+        let mut creature = Renderer::new(&gpu, format, &studio);
+        creature.hurry();
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("warm up"),
             size: wgpu::Extent3d {
@@ -252,13 +253,13 @@ impl View {
         engine.creature.expect_hair(&engine.gpu);
     }
 
-    pub fn waits_for_hair(&self) -> bool {
-        self.engine().creature.waits_for_hair()
+    pub fn waits_for_more(&self) -> bool {
+        self.engine().creature.waits_for_more()
     }
 
-    /// Whether hair can be drawn now that could not before, once the creature is loaded again.
-    pub fn has_hair_come(&self) -> bool {
-        self.engine().creature.has_hair_come()
+    /// Whether more can be drawn now than before, once the creature is loaded again.
+    pub fn has_more_come(&self) -> bool {
+        self.engine().creature.has_more_come()
     }
 
     /// Whether to leave the creature as it is for now. See [`Gpu::is_busy`].

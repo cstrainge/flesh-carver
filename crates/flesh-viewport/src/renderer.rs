@@ -21,6 +21,7 @@ use crate::{
     drift::{self, MovedSkin},
     hair::{self, HairLayer},
     hide::hide_words,
+    map::MapPrograms,
     overlay::{self, Overlay},
     strips::{Piece, Strips},
 };
@@ -33,6 +34,12 @@ pub const FIELD_SHADER: &str = concat!(
     include_str!("shaders/map.wgsl"),
     include_str!("shaders/field.wgsl")
 );
+/// The same, able to press flesh flat on the floor or not.
+pub(crate) fn field_shader(presses: bool) -> String {
+    let says = |presses: bool| format!("const PRESSES: bool = {presses};");
+    FIELD_SHADER.replace(&says(true), &says(presses))
+}
+
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
 
 /// A graphics device and its queue.
@@ -793,6 +800,12 @@ pub struct Frame {
     pub light: Light,
 }
 
+/// What draws pressed flesh, on its way.
+struct Pressing {
+    is_hairy: bool,
+    made: JoinHandle<(Option<MapPrograms>, wgpu::RenderPipeline)>,
+}
+
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
 pub struct Renderer {
     format: wgpu::TextureFormat,
@@ -811,6 +824,14 @@ pub struct Renderer {
     coming: Option<JoinHandle<wgpu::RenderPipeline>>,
     /// Which one the creature is bound to.
     is_hairy: bool,
+    /// The same two for flesh that is pressed by the floor. They are only made once some is,
+    /// because they are slower.
+    pressed: [Option<wgpu::RenderPipeline>; 2],
+    pressing: Option<Pressing>,
+    /// Whether the creature is bound to one of those.
+    is_pressed: bool,
+    /// Whether to wait for what the card needs time to get ready for.
+    is_patient: bool,
     bind_group: wgpu::BindGroup,
     view_buffer: wgpu::Buffer,
     overlay: Overlay,
@@ -838,10 +859,15 @@ impl Renderer {
         };
         let (map, pipeline) = std::thread::scope(|scope| {
             let map = scope.spawn(|| SpaceMap::new(device));
-            let pipeline = body_pipeline(device, format, body);
+            let pipeline = body_pipeline(device, format, body, false);
             (map.join().expect("the map"), pipeline)
         });
-        Self::with(gpu, format, studio, map, (body, pipeline))
+        let mut renderer = Self::with(gpu, format, studio, map, (body, pipeline));
+        renderer.is_patient = true;
+        if renderer.map.ignores_press {
+            renderer.load(gpu, studio);
+        }
+        renderer
     }
 
     pub(crate) fn with(
@@ -871,6 +897,7 @@ impl Renderer {
         let mut clay = ClayBuffer::new(device);
         clay.update(device, &gpu.queue, studio.flesh(), paint(studio));
         let shape = Shape::new(studio.flesh());
+        map.ignores_press = studio.flesh().press().is_some();
         let mut renderer = Self {
             bind_group: bind(
                 gpu,
@@ -892,6 +919,10 @@ impl Renderer {
             hairy: is_hairy.then_some(pipeline),
             coming: None,
             is_hairy,
+            pressed: [None, None],
+            pressing: None,
+            is_pressed: false,
+            is_patient: false,
             view_buffer,
             overlay: Overlay::default(),
             tiles,
@@ -904,6 +935,7 @@ impl Renderer {
         if renderer.waits_for_hair() {
             renderer.expect_hair(gpu);
         }
+        renderer.follow_press(gpu, studio);
         renderer
     }
 
@@ -911,7 +943,7 @@ impl Renderer {
     /// without hair costs no more to draw than before.
     pub fn set_hair(&mut self, gpu: &Gpu, studio: &Studio, locks: &[Lock]) {
         if !locks.is_empty() && self.hairy.is_none() {
-            self.hairy = Some(body_pipeline(&gpu.device, self.format, Body::Hairy));
+            self.hairy = Some(body_pipeline(&gpu.device, self.format, Body::Hairy, false));
         }
         self.load(gpu, studio);
         self.hair.set(gpu, locks);
@@ -925,18 +957,34 @@ impl Renderer {
         if self.hairy.is_none() && self.coming.is_none() {
             let (device, format) = (gpu.device.clone(), self.format);
             self.coming = Some(std::thread::spawn(move || {
-                body_pipeline(&device, format, Body::Hairy)
+                body_pipeline(&device, format, Body::Hairy, false)
             }));
         }
     }
 
-    /// Whether there is hair that cannot be drawn yet.
-    pub fn waits_for_hair(&self) -> bool {
+    /// From now on nothing waits for the card to get ready. What it cannot draw yet is left out
+    /// until [`has_more_come`](Self::has_more_come).
+    pub fn hurry(&mut self) {
+        self.is_patient = false;
+    }
+
+    /// Whether something is left out because it cannot be drawn yet.
+    pub fn waits_for_more(&self) -> bool {
+        self.waits_for_hair() || self.map.ignores_press
+    }
+
+    /// Whether loading the creature again would bring some of that.
+    pub fn has_more_come(&self) -> bool {
+        let pressing = self.pressing.as_ref();
+        let is_done = pressing.is_some_and(|pressing| pressing.made.is_finished());
+        self.has_hair_come() || self.map.ignores_press && is_done
+    }
+
+    fn waits_for_hair(&self) -> bool {
         !self.is_hairy && !self.hair.is_empty()
     }
 
-    /// Whether loading the creature again would bring its hair.
-    pub fn has_hair_come(&self) -> bool {
+    fn has_hair_come(&self) -> bool {
         let is_done = self.coming.as_ref().is_some_and(JoinHandle::is_finished);
         self.waits_for_hair() && (is_done || self.hairy.is_some())
     }
@@ -959,6 +1007,51 @@ impl Renderer {
         self.pick_pipeline();
     }
 
+    /// Gets ready for flesh that is pressed by the floor, if there is some. Returns whether it
+    /// was left out so far or is from now on. Then all has to be drawn anew.
+    fn follow_press(&mut self, gpu: &Gpu, studio: &Studio) -> bool {
+        let wants = studio.flesh().press().is_some();
+        let is_hairy = self.is_hairy;
+        self.fetch_pressed();
+        if wants && self.pressed[usize::from(is_hairy)].is_none() && self.pressing.is_none() {
+            let (device, format) = (gpu.device.clone(), self.format);
+            let needs_map = !self.map.can_press();
+            let body = if is_hairy { Body::Hairy } else { Body::Bare };
+            let made = std::thread::spawn(move || {
+                std::thread::scope(|scope| {
+                    let map = needs_map.then(|| scope.spawn(|| MapPrograms::new(&device, true)));
+                    let pipeline = body_pipeline(&device, format, body, true);
+                    let map = map.map(|map| map.join().expect("programs for the map"));
+                    (map, pipeline)
+                })
+            });
+            self.pressing = Some(Pressing { is_hairy, made });
+            self.fetch_pressed();
+        }
+        let can_press = self.map.can_press() && self.pressed[usize::from(is_hairy)].is_some();
+        let was_pressed = std::mem::replace(&mut self.is_pressed, wants && can_press);
+        let ignored = std::mem::replace(&mut self.map.ignores_press, wants && !can_press);
+        if was_pressed != self.is_pressed {
+            // The other one can take far longer or shorter.
+            self.strips.doubt();
+        }
+        wants && ignored != self.map.ignores_press
+    }
+
+    /// Takes what draws pressed flesh if it is there, or waits for it if there is time.
+    fn fetch_pressed(&mut self) {
+        let is_patient = self.is_patient;
+        let is_due = |pressing: &mut Pressing| is_patient || pressing.made.is_finished();
+        if let Some(Pressing { is_hairy, made }) = self.pressing.take_if(is_due)
+            && let Ok((map, pipeline)) = made.join()
+        {
+            self.pressed[usize::from(is_hairy)] = Some(pipeline);
+            if let Some(map) = map {
+                self.map.set_pressing(map);
+            }
+        }
+    }
+
     /// Returns whether it is another one.
     fn pick_pipeline(&mut self) -> bool {
         let is_hairy = self.bald.is_none() || self.hairy.is_some() && !self.hair.is_empty();
@@ -966,7 +1059,9 @@ impl Renderer {
     }
 
     fn pipeline(&self) -> &wgpu::RenderPipeline {
-        let pipeline = if self.is_hairy {
+        let pipeline = if self.is_pressed {
+            &self.pressed[usize::from(self.is_hairy)]
+        } else if self.is_hairy {
             &self.hairy
         } else {
             &self.bald
@@ -1001,6 +1096,8 @@ impl Renderer {
     }
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
+        let all = self.follow_press(gpu, studio).then(Change::all);
+        let change = all.as_ref().unwrap_or(change);
         let parts = studio.flesh().parts().len();
         if change.is_all || parts > self.parts + self.parts / 4 {
             self.strips.doubt();
@@ -1369,10 +1466,11 @@ pub(crate) fn body_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     body: Body,
+    presses: bool,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("viewport"),
-        source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{VIEWPORT_SHADER}").into()),
+        source: wgpu::ShaderSource::Wgsl((field_shader(presses) + VIEWPORT_SHADER).into()),
     });
     let targets = [Some(format.into()), Some(hair::DEPTH.into())];
     let (entry, targets) = match body {

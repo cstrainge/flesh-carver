@@ -49,7 +49,7 @@ use crate::{
 };
 
 /// How often to look whether hair can be drawn.
-const HAIR_CHECK: Duration = Duration::from_millis(100);
+const MORE_CHECK: Duration = Duration::from_millis(100);
 
 const MORE_USAGE: &str = "\
 The new window, flesh-desk, also knows:
@@ -498,14 +498,14 @@ impl Shell {
         let changed = self.app.changed().map(|studio| view.load(studio));
         if changed.is_some() {
             self.sharpness.reset();
-        } else if view.has_hair_come() {
+        } else if view.has_more_come() {
             view.load(self.app.studio());
             self.sharpness.reset();
         }
         if frame.tool == Tool::Hair {
             view.expect_hair();
         }
-        let hair_check = view.waits_for_hair().then_some(now + HAIR_CHECK);
+        let more_check = view.waits_for_more().then_some(now + MORE_CHECK);
         let want = self.sharpness.settle(frame, is_still, view.share(), now);
         let is_behind = match view.draw(want, area, window) {
             Ok(is_behind) => is_behind,
@@ -529,7 +529,7 @@ impl Shell {
         let next = again
             .into_iter()
             .chain(self.sharpness.sharpens_at())
-            .chain(hair_check)
+            .chain(more_check)
             .chain(outline)
             .chain(self.app.next_change(now))
             .min();

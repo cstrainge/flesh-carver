@@ -263,7 +263,7 @@ impl<'a> Stage<'a> {
     ) -> Result<Row, Box<dyn Error>> {
         let changes = what.starts_with("posing") || matches!(what, "stretching" | "sculpting");
         let [mut thinking, mut mapping, mut drawing, mut whole] = [const { Vec::new() }; 4];
-        let started = Instant::now();
+        let mut started = Instant::now();
         for i in 0..FRAMES {
             let start = Instant::now();
             let frame = step(studio, i);
@@ -280,7 +280,9 @@ impl<'a> Stage<'a> {
                 return Err(LOST.into());
             }
             // The first one also gets everything ready.
-            if i > 0 {
+            if i == 0 {
+                started = Instant::now();
+            } else {
                 thinking.push(thought - start);
                 mapping.push(mapped - thought);
                 drawing.push(mapped.elapsed());
