@@ -62,6 +62,8 @@ pub struct SpaceMap {
     rows: wgpu::Buffer,
     /// How long it took the last time to draw all of it.
     whole: Cell<Duration>,
+    /// How long the last update waited for the card, when it went in slices.
+    waited: Cell<Duration>,
     /// Samples of the distance near the skin, and one for each cell.
     solid: wgpu::TextureView,
     rough: wgpu::TextureView,
@@ -166,6 +168,7 @@ impl SpaceMap {
                 mapped_at_creation: false,
             }),
             whole: Cell::new(Duration::ZERO),
+            waited: Cell::new(Duration::ZERO),
             solid: solid(device, format, [1; 3]),
             rough: solid(device, format, [1; 3]),
             format,
@@ -197,6 +200,11 @@ impl SpaceMap {
     /// be ready.
     pub fn set_stiff(&mut self, is_stiff: bool) {
         self.is_stiff = is_stiff;
+    }
+
+    /// How long the last update waited for the card itself. For timing.
+    pub fn waited(&self) -> Duration {
+        self.waited.get()
     }
 
     pub fn buffer(&self) -> &wgpu::Buffer {
@@ -302,6 +310,7 @@ impl SpaceMap {
             changes.extend((0..count).map(|i| bits.get(i).copied().unwrap_or(0)));
         }
         changes.extend(change.spheres.as_flattened().iter().map(|n| n.to_bits()));
+        crate::renderer::send(4 * changes.len());
         let changes = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("changes"),
             contents: bytemuck::cast_slice(&changes),
@@ -384,8 +393,10 @@ impl SpaceMap {
             if is_all {
                 self.whole.set(start.elapsed());
             }
+            self.waited.set(start.elapsed());
             return;
         }
+        self.waited.set(Duration::ZERO);
         let mut encoder = encoder();
         for (pipeline, groups) in [
             (&passes.blocks, of_blocks),

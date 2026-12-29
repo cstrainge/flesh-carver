@@ -32,6 +32,8 @@ pub struct Rooms {
     pub sign: f32,
     /// How high the timeline under the creature is. Whoever lays out the window says so.
     pub time: f32,
+    /// Whether the stack shows its names although there is only room for its colors.
+    pub opens_stack: bool,
     /// Whether to save height.
     pub is_low: bool,
 }
@@ -66,6 +68,7 @@ impl Rooms {
             brush: 0.0,
             sign: 0.0,
             time: 0.0,
+            opens_stack: false,
             is_low: height < 640.0,
         }
     }
@@ -152,12 +155,37 @@ impl Rooms {
         ])
     }
 
+    /// How wide the stack of what the creature is made of is, without and with names.
+    pub const STACK: [f32; 2] = [26.0, 108.0];
+
+    /// It hangs on the bottom, so that it stays where it is whatever comes and goes above it.
+    pub fn stack(&self) -> [f32; 4] {
+        let [left, top, width, height] = self.free();
+        // What the brush and the sign may take, whether they are there or not.
+        let above = 44.0 + 6.0 + 30.0 + 6.0 + Self::GAP;
+        let rows = flesh_viewport::Anatomy::ALL.len() as f32;
+        let row = ((height - above - Self::GAP) / rows).clamp(10.0, 26.0);
+        let has_names = self.opens_stack || width >= 560.0;
+        [
+            left + Self::GAP,
+            top + height - Self::GAP - rows * row,
+            Self::STACK[usize::from(has_names)],
+            rows * row,
+        ]
+    }
+
     /// Whether the creature can be reached here, and no panel is in the way.
     pub fn shows_creature_at(&self, [x, y]: [f32; 2]) -> bool {
         let is_in = |[left, top, width, height]: [f32; 4]| {
             (left..left + width).contains(&x) && (top..top + height).contains(&y)
         };
-        let over = [self.brush(), self.sign(), self.ball(), self.outline()];
+        let over = [
+            self.brush(),
+            self.sign(),
+            self.ball(),
+            self.outline(),
+            Some(self.stack()),
+        ];
         is_in(self.free()) && !over.into_iter().flatten().any(is_in)
     }
 }
@@ -173,11 +201,18 @@ mod tests {
                 let mut rooms = Rooms::new([width as f32, height], Folds::default());
                 rooms.brush = 356.0;
                 rooms.sign = 260.0;
+                rooms.opens_stack = true;
                 let [left, top, wide, high] = rooms.view();
                 assert!(wide >= VIEW && high >= 300.0, "{rooms:?}");
                 assert!(left + wide + rooms.side <= width as f32, "{rooms:?}");
                 assert!(top + high + rooms.bottom <= height, "{rooms:?}");
-                let over = [rooms.brush(), rooms.sign(), rooms.ball(), rooms.outline()];
+                let over = [
+                    rooms.brush(),
+                    rooms.sign(),
+                    rooms.ball(),
+                    rooms.outline(),
+                    Some(rooms.stack()),
+                ];
                 let over: Vec<_> = over.into_iter().flatten().collect();
                 for (i, [x, y, w, h]) in over.iter().enumerate() {
                     assert!(*x >= left && x + w <= left + wide, "{rooms:?}");
@@ -194,6 +229,7 @@ mod tests {
                 assert_eq!([x, w], [left, wide]);
                 assert_eq!(y + h + rooms.bottom, height);
                 let [.., creature] = rooms.view();
+                assert!(rooms.stack()[3] >= 9.0 * 15.0, "{rooms:?}");
                 assert!(creature > 250.0 && y >= top + creature, "{rooms:?}");
             }
         }

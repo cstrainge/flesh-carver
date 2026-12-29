@@ -39,6 +39,7 @@ mod rooms;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod side;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod stack;
 mod start;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod timeline;

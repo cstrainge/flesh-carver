@@ -71,6 +71,8 @@ struct Segment {
     is_secondary: u32,
     // How much softness is left where there is no crook.
     seam: f32,
+    // Which part it is. One can be in many groups, which have their parts in the same order.
+    part: u32,
     // How far its flesh is wrung about it at each end.
     wring: vec2f,
 }
@@ -3032,6 +3034,10 @@ var<private> skin_place: vec4f = vec4f(0.0);
 // Whether `one_skin` only knows how far it is at least.
 var<private> is_least: bool = false;
 
+// If there is no skin of its own in the cell, what `one_skin` said instead. It can be small
+// without any skin close by, so a ray must not stop there.
+var<private> skin_guess: f32 = 0.0;
+
 // For distances that are only looked at from afar, about the right place will do.
 var<private> near_is_enough: bool = false;
 
@@ -3157,6 +3163,7 @@ fn one_skin(posed: vec3f, p: vec3f, cell: u32) -> f32 {
     var least = 1e6;
     skin_place = vec4f(0.0);
     is_least = false;
+    skin_guess = 0.0;
     if page > 1u {
         let back = skin_near(posed, p, page);
         skin_place = vec4f(back.xyz, 1.0);
@@ -3194,8 +3201,15 @@ fn one_skin(posed: vec3f, p: vec3f, cell: u32) -> f32 {
         let middle = map_number(cell + CELL_DISTANCE);
         least = select(middle + away, max(middle - away, 0.1 * edge), middle > 0.0);
         if middle == CELL_FAR {
-            least = map_number(cell + CELL_ROOM) - distance(spot, floor(spot) + 0.5) * edge;
+            let room = map_number(cell + CELL_ROOM);
+            // Bones with rough skin leave little room, but the skin is over a cell away.
+            let clear = select(room, max(room, edge), room > 0.0);
+            least = clear - distance(spot, floor(spot) + 0.5) * edge;
+            if room > 0.0 {
+                least = max(least, 0.1 * edge);
+            }
         }
+        skin_guess = max(least, 0.0);
     }
     return least;
 }

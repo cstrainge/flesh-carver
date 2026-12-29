@@ -105,6 +105,8 @@ pub struct Table {
     /// The limb that others are to be made like.
     #[serde(default)]
     pub finished: Option<String>,
+    #[serde(default)]
+    pub starts_over: bool,
     /// What to ask for to have all tools set like this.
     pub settings: Vec<Action>,
 }
@@ -172,6 +174,7 @@ pub enum Outcome {
     SavedAs(String),
     Exported(String),
     Piece(String),
+    Body(String),
     Told(String),
     /// Something wrote to the creature's file.
     Touched,

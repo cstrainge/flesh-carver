@@ -6,13 +6,13 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, EditLayer, MaskLabel, Unit};
-use flesh_kernel::{Finish, Floor, Pupil, Vec3, Within};
+use flesh_kernel::{Finish, Floor, Pupil, Vec3, Veins, Within};
 use flesh_mesh::Print;
 
 use crate::{
-    Axis, Brushes, Dial, Face, Feature, Grip, HairWay, HideLook, HideZone, Kind, Light, MaskBrush,
-    MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes,
-    colors::Color, export::Parcel, hand::CursorIcon,
+    Anatomy, Axis, BoneDial, Brushes, Dial, Face, Feature, Grip, HairWay, HideLook, HideZone, Kind,
+    Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool, TurnGrip,
+    app::Tunes, colors::Color, export::Parcel, hand::CursorIcon, prefabs::Prefab,
 };
 
 /// The brush, in pixels of the window.
@@ -77,6 +77,8 @@ pub enum Look {
     BendMore,
     /// Makes a muscle thicker here.
     Thick,
+    /// Makes a muscle wider.
+    Wide,
     /// Letting go removes it.
     Doomed,
     /// Two limbs touch here.
@@ -124,6 +126,10 @@ pub struct Desk<'a> {
     /// The light that is being moved.
     pub sun: Option<Sun>,
     pub tool: Tool,
+    /// How deep down in the body the work is. What is further out does not show.
+    pub depth: Anatomy,
+    /// What the creature has any of, from the inside out.
+    pub has: [bool; Anatomy::ALL.len()],
     pub name: &'a str,
     pub saved: Saved<'a>,
     /// Whether to ask what to do with unsaved work.
@@ -156,6 +162,8 @@ pub struct Desk<'a> {
     pub thickness: Option<f32>,
     /// What that is colored with, if it is solid.
     pub solid_colors: Option<[[f32; 3]; 2]>,
+    /// The hard bone at the selected joint, while the work is on those.
+    pub bone: Option<[BoneDial; 3]>,
     /// How firm the flesh is at the selected joint.
     pub tone: Option<f32>,
     /// How deep the skin creases at the selected joint, or on the whole limb in hand.
@@ -203,6 +211,9 @@ pub struct Desk<'a> {
     /// How many limbs are like the one that the others are to be made like, without itself.
     /// `None` if none is picked.
     pub to_match: Option<usize>,
+    /// Whether the others lose their own touches when they are made like it again. `None` if
+    /// there are no copies yet.
+    pub starts_over: Option<bool>,
     /// How many whole limbs are selected together, if not all of them are linked yet.
     pub can_link: usize,
     pub like: usize,
@@ -238,6 +249,10 @@ pub struct Desk<'a> {
     pub has_hair: bool,
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,
+    /// What veins are like, whether there are some, and the only limb that they grow on.
+    pub veins: Veins,
+    pub has_veins: bool,
+    pub veined: Option<&'a str>,
     pub masks: &'a [MaskLabel],
     /// What the thickness of the layers inside goes by.
     pub girth: f32,
@@ -310,6 +325,13 @@ pub struct Desk<'a> {
     pub turning: Option<Kind>,
     /// Whether the selected limb stays out of the exported skeleton, if it can.
     pub is_secondary: Option<bool>,
+    /// The export group that what is selected is in, if anything is: no name if it is in
+    /// none, or if there are several.
+    pub export_group: Option<Option<String>>,
+    /// Whether a stroke on one segment of a bone goes on all of them, if there are any.
+    pub all_segments: Option<bool>,
+    /// All of them, with how many parts are in each.
+    pub export_groups: Vec<(String, usize)>,
     /// Whether the limits of joints are being set, and not poses.
     pub sets_limits: bool,
     /// Whether it cannot bend forward and back, bend to the side, or twist.
@@ -361,6 +383,8 @@ pub struct Desk<'a> {
     pub recent: &'a [String],
     /// The creatures to choose from, while choosing one.
     pub choices: Option<&'a [PathBuf]>,
+    /// What the grid shows while there is something to choose, and nothing otherwise.
+    pub prefabs: &'a [Prefab],
     /// Whether there is a creature to go back to without choosing.
     pub can_go_back: bool,
 }
@@ -446,10 +470,16 @@ pub enum Action {
     /// Gives all hair the look that is set.
     StyleAllHair,
     Pick(Tool),
+    /// Goes down into the body, or back out.
+    Depth(Anatomy),
     /// Lists the creatures to choose from.
     Choose,
     GoBack,
     New(Clay),
+    /// A new creature that starts out like the body with this name.
+    StartFrom(String),
+    /// Asks for a name to keep the whole creature under, to start others from.
+    KeepBody,
     Demo,
     Open(PathBuf),
     Browse,
@@ -536,10 +566,18 @@ pub enum Action {
     Relax,
     Thickness(f32),
     Tone(f32),
+    /// Changes the hard bone at the selected joint.
+    Bone(BoneDial),
     Crease(f32),
     Wring(f32),
     /// Keeps the limb out of the exported skeleton, or puts it back.
     Secondary(bool),
+    /// Puts what is selected in the export group with this name, or in none without a name.
+    ExportGroup(String),
+    /// Selects all that is in one.
+    PickExportGroup(String),
+    /// Whether what is sculpted on one segment of a bone goes on all of them.
+    AllSegments(bool),
     Turning(Kind),
     /// Shows the limits of joints to change them, or puts them away.
     SetLimits(bool),
@@ -598,6 +636,13 @@ pub enum Action {
     ClearMask(usize),
     RemoveMask(usize),
     MaskBrush(MaskBrush),
+    /// Grows veins in the place of those that are there, or others.
+    GrowVeins,
+    OtherVeins,
+    Veins(Veins),
+    ClearVeins,
+    /// Lets veins grow on the whole creature again.
+    VeinsAllOver,
     DrawRibs(bool),
     StretchSkin(bool),
     /// Lets the plate in hand ride over the joint under it, or fixes it to its bone.
@@ -629,6 +674,8 @@ pub enum Action {
     ItsPoints,
     /// Makes all limbs that are like the picked one the same.
     DuplicateToAll,
+    /// Whether limbs lose their own touches when they are made like the picked one again.
+    StartOver(bool),
     /// Links the limb in hand with those that are linked, or also all that are like it. With
     /// several limbs selected, it links those.
     Link {

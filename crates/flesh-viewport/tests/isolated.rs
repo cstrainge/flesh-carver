@@ -212,3 +212,31 @@ fn loose_flesh_leaves_nothing_behind() {
     studio.lay_flat();
     pair.check(&studio, "lying flat");
 }
+
+/// Rough skin leaves rays little room all around a limb that bends as one piece. They must not
+/// take that for the skin itself.
+#[test]
+fn rays_only_stop_at_skin() {
+    let studio = fixture("tests/fixtures/rough_limb.flesh");
+    assert!(studio.flesh().one_skin().is_some());
+    let mut pair = Pair::new(&studio);
+    pair.frame.size = [120, 120];
+    let [width, height] = pair.frame.size.map(|n| n as usize);
+    let seen = pixels(&pair.gpu, &pair.old, &pair.frame).unwrap();
+    let eye = pair.frame.camera.eye();
+    let (mut hits, mut wrong) = (0, 0);
+    for (i, pixel) in seen.as_chunks::<4>().0.iter().enumerate() {
+        let x = ((i % width) as f32 + 0.5) / height as f32 - 0.5;
+        let y = 0.5 - ((i / width) as f32 + 0.5) / height as f32;
+        let is_hit = studio
+            .flesh()
+            .raycast(eye, pair.frame.camera.ray(x, y))
+            .is_some();
+        // Flesh is red, and what is behind it is not.
+        let is_flesh = pixel[0] > pixel[2].saturating_add(14);
+        hits += usize::from(is_hit);
+        wrong += usize::from(is_hit != is_flesh);
+    }
+    assert!(hits > 1000, "{hits}");
+    assert!(20 * wrong < hits, "{wrong} of {hits}");
+}
