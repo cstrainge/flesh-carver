@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     ops::Range,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, mpsc},
 };
 
 use flesh_creature::pieces::{FanShape, Ready};
@@ -281,6 +281,8 @@ pub struct Studio {
     shelves: Option<PathBuf>,
     /// New clay that is being made while the old one is still in use.
     remake: Option<Remake>,
+    /// The same for plates that have another shape now.
+    plates_remake: Option<mpsc::Receiver<Vec<Arc<Clay>>>>,
     /// Which strokes were made at once and are still one in the clay.
     in_one: Vec<Range<usize>>,
     /// Clay for a slider that moves.
@@ -458,6 +460,7 @@ impl Studio {
             wardrobe: Wardrobe::default(),
             dressing: Dressing::default(),
             remake: None,
+            plates_remake: None,
             in_one: Vec::new(),
             fade: None,
             surveys: Surveys::default(),
@@ -675,6 +678,30 @@ impl Studio {
     /// Undoing all changes since the last save leaves nothing to lose.
     pub fn is_unsaved(&self) -> bool {
         self.contents() != self.clean
+    }
+
+    /// What its files held when it was opened or last saved.
+    pub(crate) fn clean_texts(&self) -> Option<&[String; 2]> {
+        self.clean.as_ref()
+    }
+
+    /// Counts the creature as something to lose, whatever it is like.
+    pub(crate) fn set_unsaved(&mut self) {
+        self.clean = None;
+    }
+
+    /// How big the creature was when it came.
+    pub(crate) fn size_at_first(&self) -> f32 {
+        self.size
+    }
+
+    pub(crate) fn set_size_at_first(&mut self, size: f32) {
+        self.size = size;
+    }
+
+    /// Whether it bends by itself when it is played.
+    pub(crate) fn flexes(&self) -> bool {
+        self.flexes
     }
 
     /// Counts the creature as it is now as nothing to lose.
@@ -2646,6 +2673,8 @@ fn stretch_file(
     Some(after)
 }
 
+#[cfg(test)]
+mod claws;
 #[cfg(test)]
 mod tests {
     use super::*;

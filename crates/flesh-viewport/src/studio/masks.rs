@@ -20,7 +20,7 @@ pub(super) struct Masks {
 }
 
 /// The brush for masks.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MaskBrush {
     /// Relative to the size of the whole creature.
     pub width: f32,

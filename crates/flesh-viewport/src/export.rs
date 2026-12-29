@@ -30,7 +30,7 @@ pub const TEXTURES: &str = "With its bones, every level of detail and its textur
                             finer sculpting up close, and take longer to make.";
 
 /// What the artist picks before an export.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Parcel {
     pub in_layers: bool,
     /// How many pixels the textures have along each side.

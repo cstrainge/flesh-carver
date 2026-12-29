@@ -6,7 +6,14 @@
 //! the skin then belongs to the nearest piece, so they always meet edge to edge: they fan
 //! out where skin stretches and crowd where it is squeezed.
 
-use std::{collections::HashMap, f32::consts::TAU, sync::Arc};
+use std::{
+    collections::HashMap,
+    f32::consts::TAU,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use glam::{Quat, Vec2, Vec3};
 
@@ -228,6 +235,21 @@ const SPACED: f32 = 0.6;
 /// another one anymore.
 const APART: f32 = 1.8;
 
+/// The same next to spare pieces.
+const FILLED: f32 = 1.2;
+
+/// How far a spare piece may be under the skin to come out, relative to how thick its limb is.
+const BLENDS: f32 = 0.4;
+
+/// How much nearer another limb has to be, in meters, for a piece to have gone over to it.
+const STRAYED: f32 = 5e-3;
+
+/// Further than any piece gets lost, in meters, so that spare ones go last.
+const SPARE: f32 = 1e3;
+
+/// How many steps a piece takes at most on its way down to a lid.
+const LANDING: usize = 40;
+
 /// How well a piece has to face the way that the skin under it does.
 const UPRIGHT: f32 = 0.6;
 
@@ -244,6 +266,8 @@ struct Piece {
     anchors: Vec<Anchor>,
     /// The pieces next to it.
     beside: Vec<Beside>,
+    /// Whether another limb hides it at rest. It shows when that swings away.
+    is_spare: bool,
 }
 
 /// A piece that lies next to another one.
@@ -785,6 +809,12 @@ impl Pelt {
         for (piece, beside) in pieces.iter_mut().zip(beside) {
             piece.beside = beside;
         }
+        pieces.extend(spares(
+            &body,
+            &chains,
+            wears,
+            MOST.saturating_sub(pieces.len()),
+        ));
         let whole = hides.iter().find(|hide| hide.on.is_empty());
         let skin = whole.map(|hide| {
             let grain = hide.zones[1];
@@ -800,12 +830,15 @@ impl Pelt {
 
     /// The pieces where the bones of `body` put them.
     pub(crate) fn posed(&self, body: &Field) -> PosedPelt {
+        let whole = body;
         let clay = body.coat().map(|coat| coat.clay().clone());
         let open = body.without_openings();
         let mut body = open.with_jaws_at_rest();
         // It looks at where the jaws are.
         body.set_clay(clay);
-        let body = &body;
+        // Thousands of pieces look for the skin, most of them close to each other.
+        let [whole, open, body] = [whole.clone(), open, body].map(Field::with_shortcuts);
+        let [whole, open, body] = [&whole, &open, &body];
         let parts: HashMap<&str, &Part> = body
             .parts()
             .iter()
@@ -831,10 +864,26 @@ impl Pelt {
             }
             let mut at = at / total;
             let upright = out;
-            let lost = body.bare_skin(at).abs();
+            let deep = body.bare_skin(at);
+            let [wide, long] = piece.look.half;
+            if piece.is_spare {
+                // Skin that blends into another limb is higher than each of them alone.
+                let bones = piece.anchors.iter().filter_map(|to| parts.get(&*to.bone));
+                let thick = bones.map(|part| part.rest.radii()[0].max(part.rest.radii()[1]));
+                let blend = BLENDS * thick.fold(0.0, f32::max);
+                if deep.abs() > blend.max(1.5 * wide.max(long)) {
+                    return None;
+                }
+            }
+            // Spare ones only take the room that the others leave.
+            let lost = deep.abs() + if piece.is_spare { SPARE } else { 0.0 };
             settle(body, &mut at, &mut out, &mut along, &piece.look);
             // Where a crease opens, some of what lay in it has no skin left to lie on.
             if body_normal(body, at).dot(upright) < UPRIGHT {
+                return None;
+            }
+            // Nor does it go over to a limb that swung up to it.
+            if strays(piece, body, at) {
                 return None;
             }
             let (to, turn) = open.opened(at);
@@ -842,7 +891,11 @@ impl Pelt {
             if to != at {
                 at = to;
                 [out, along] = [out, along].map(|way| turn * way);
-                settle(&open, &mut at, &mut out, &mut along, &piece.look);
+                settle(open, &mut at, &mut out, &mut along, &piece.look);
+            }
+            if let Some(lid) = onto_lids(whole, at, out) {
+                [at, out] = lid;
+                along = (along - out * along.dot(out)).try_normalize()?;
             }
             let tile = Tile {
                 at,
@@ -854,6 +907,9 @@ impl Pelt {
             Some((tile, lost))
         });
         let pieces = spaced(self.without_strays(pieces));
+        let spares = self.pieces.iter().zip(&pieces);
+        let spares = spares.filter(|(piece, _)| piece.is_spare);
+        let spares: Vec<Tile> = spares.filter_map(|(_, tile)| *tile).collect();
         // Pieces grow where the skin stretches, or it would show bald between them.
         let all: Vec<usize> = (0..pieces.len()).collect();
         let grown = spread(&all, |i| {
@@ -871,8 +927,15 @@ impl Pelt {
                 let away = if side % 2 == 0 { -away } else { away };
                 grow[side] = grow[side].min(away / beside.away.max(1e-6) - SLACK);
             }
+            // Where spare ones came out, those fill it.
+            let around = MOST_GROWN * tile.look.half[0].max(tile.look.half[1]);
+            let is_filled = |spare: &Tile| spare.at.distance_squared(tile.at) < around * around;
+            let most = match spares.iter().any(is_filled) {
+                true => FILLED,
+                false => MOST_GROWN,
+            };
             let grow = grow.map(|by| match by.is_finite() {
-                true => by.clamp(1.0, MOST_GROWN) - 1.0,
+                true => by.clamp(1.0, most) - 1.0,
                 false => 0.0,
             });
             // Only toward the gap, so that it stays off those on the other side.
@@ -908,6 +971,68 @@ impl Pelt {
             (!is_stray).then_some((tile, lost))
         })
     }
+}
+
+/// Whether a place in a pose clearly belongs to another limb than the bones that hold a piece
+/// there, which it did not at rest. Spare ones lay in another limb from the start.
+fn strays(piece: &Piece, body: &Field, at: Vec3) -> bool {
+    let anchors = &piece.anchors;
+    let holds = |part: &Part| {
+        let mut own = anchors.iter().map(|anchor| limb_of(&anchor.bone));
+        own.any(|limb| limb == limb_of(&part.name))
+    };
+    let (mut own, mut other) = ([f32::INFINITY; 2], [f32::INFINITY; 2]);
+    let Some(rest) = anchors
+        .iter()
+        .max_by(|a, b| a.weight.total_cmp(&b.weight))
+        .and_then(|anchor| {
+            body.part(&anchor.bone)
+                .map(|part| part.rest.point(anchor.coords))
+        })
+    else {
+        return false;
+    };
+    for part in body.parts().iter().filter(|part| !part.is_muscle) {
+        let away = [
+            part.rest.distance(rest).value,
+            part.posed.distance(at).value,
+        ];
+        let nearest = if holds(part) { &mut own } else { &mut other };
+        *nearest = [nearest[0].min(away[0]), nearest[1].min(away[1])];
+    }
+    (piece.is_spare || own[0] <= other[0]) && own[1] > other[1] + STRAYED
+}
+
+/// Pieces for the skin that each limb has where another one hides it at rest, up to `most`.
+fn spares<'a>(
+    body: &Field,
+    chains: &[Chain],
+    wears: impl Fn(&str) -> Option<&'a Hide>,
+    most: usize,
+) -> Vec<Piece> {
+    let mut spares = Vec::new();
+    for chain in chains {
+        let is_head = |part: &&Part| body.heads().iter().any(|head| head.home == part.name);
+        let Some(hide) = wears(&chain.parts[0].name).filter(|_| !chain.parts.iter().any(is_head))
+        else {
+            continue;
+        };
+        // The limb as if nothing else were there.
+        let alone = Field::new(chain.parts.iter().map(|part| (*part).clone()).collect());
+        let covering = Covering::new(&alone, chain, hide);
+        let rows = covering.rows();
+        let hidden = spread(&rows, |piece| {
+            let is_hidden = body.bare_skin(piece.at) < -0.1 * piece.look.half[0];
+            is_hidden.then(|| Piece {
+                anchors: bind(&alone, piece.at),
+                is_spare: true,
+                ..piece.clone()
+            })
+        });
+        spares.extend(hidden.into_iter().flatten());
+    }
+    spares.truncate(most);
+    spares
 }
 
 /// Leaves out what ends up on top of others, such as where a joint folds or where skin comes
@@ -978,6 +1103,34 @@ fn settle(body: &Field, at: &mut Vec3, out: &mut Vec3, along: &mut Vec3, look: &
     let lean = *along * slope[0] + across * slope[1];
     *out = (*out + lean.clamp_length_max(1.0)).normalize();
     *along = (*along - *out * along.dot(*out)).normalize();
+}
+
+/// Where a piece lands that lay on the skin as if the eyes in it were not there, and the way
+/// out of the lid. `None` away from eyes, and over the gap between the lids.
+fn onto_lids(body: &Field, at: Vec3, out: Vec3) -> Option<[Vec3; 2]> {
+    let (_, around) = body
+        .eyes()
+        .iter()
+        .map(|eye| eye.sphere())
+        .find(|(middle, around)| at.distance(*middle) < *around)?;
+    let sculpted = |p| body.coated(p, body.bare_skin(p));
+    // From outside, so that it stops at the lid and not behind it.
+    let mut high = around;
+    for _ in 0..LANDING {
+        let p = at + out * high;
+        let away = sculpted(p);
+        if away < 3e-4 {
+            let way = body_normal(body, p);
+            // On the edge of a lid it would stand on its side.
+            let lies = way.dot(out) > UPRIGHT && !body.is_hard_at(p);
+            return lies.then_some([p, way]);
+        }
+        high -= 0.8 * away;
+        if high < -0.5 * around {
+            break;
+        }
+    }
+    None
 }
 
 /// Turns a direction with a bone.
@@ -1177,6 +1330,7 @@ impl<'a> Covering<'a> {
             look,
             anchors: Vec::new(),
             beside: Vec::new(),
+            is_spare: false,
         })
     }
 }
@@ -1343,46 +1497,69 @@ impl PosedPelt {
         let low = low - 2.0 * REACH * largest;
         let span = (top + 2.0 * REACH * largest - low).max_element();
         let cell = (1.2 * usual).max(1.01 * span / SIDE as f32);
-        let mut cells: HashMap<u32, Vec<(u32, f32)>> = HashMap::new();
-        for (i, tile) in tiles.iter().enumerate() {
+        // The cells that each piece may reach, and the pieces that reach each layer of cells.
+        let mut layers: Vec<Vec<u32>> = Vec::new();
+        let reached = |tile: &Tile| {
             let [wide, long] = tile.look.half;
             let around = Vec3::splat(REACH * wide.hypot(long));
-            let [from, to] =
-                [tile.at - around, tile.at + around].map(|p| ((p - low) / cell).floor().as_ivec3());
-            for z in from.z..=to.z {
+            [tile.at - around, tile.at + around].map(|p| ((p - low) / cell).floor().as_ivec3())
+        };
+        for (i, tile) in tiles.iter().enumerate() {
+            let [from, to] = reached(tile);
+            layers.resize_with(layers.len().max(to.z as usize + 1), Vec::new);
+            for layer in &mut layers[from.z as usize..=to.z as usize] {
+                layer.push(i as u32);
+            }
+        }
+        let layers: Vec<(usize, Vec<u32>)> = layers.into_iter().enumerate().collect();
+        // Keys go up from layer to layer. Each holds the nearest pieces, the first one first.
+        let layers = spread(&layers, |(z, near)| {
+            let mut found: Vec<(u32, f32, u32)> = Vec::new();
+            for i in near {
+                let tile = &tiles[*i as usize];
+                let [wide, long] = tile.look.half;
+                // As far as its corners are.
+                let slack = 0.87 * cell / wide.min(long);
+                let [from, to] = reached(tile);
                 for y in from.y..=to.y {
                     for x in from.x..=to.x {
-                        let at = Vec3::new(x as f32, y as f32, z as f32) + 0.5;
+                        let at = Vec3::new(x as f32, y as f32, *z as f32) + 0.5;
                         let inside = tile.inside(low + at * cell);
-                        // As far as its corners are.
-                        let slack = 0.87 * cell / wide.min(long);
                         let [x0, y0, z0] = inside.map(|v| (v.abs() - slack).max(0.0));
                         if tile.away([x0, y0, z0]) < REACH {
-                            let key = cell_key([x, y, z]);
-                            cells
-                                .entry(key)
-                                .or_default()
-                                .push((i as u32, tile.away(inside)));
+                            found.push((cell_key([x, y, *z as i32]), tile.away(inside), *i));
                         }
                     }
                 }
             }
-        }
-        let size = (2 * cells.len()).next_power_of_two().max(2);
+            found.sort_unstable_by(|a, b| {
+                let nearer = a.1.total_cmp(&b.1).then(a.2.cmp(&b.2));
+                a.0.cmp(&b.0).then(nearer)
+            });
+            let mut cells: Vec<(u32, u32)> = Vec::new();
+            let mut list: Vec<u32> = Vec::new();
+            for all in found.chunk_by(|a, b| a.0 == b.0) {
+                let near = &all[..all.len().min(MOST_NEAR)];
+                cells.push((all[0].0, near.len() as u32));
+                list.extend(near.iter().map(|(_, _, i)| i));
+            }
+            (cells, list)
+        });
+        let count: usize = layers.iter().map(|(cells, _)| cells.len()).sum();
+        let size = (2 * count).next_power_of_two().max(2);
         let mut table = vec![[0; 2]; size];
         let mut lists = Vec::new();
-        let mut keys: Vec<_> = cells.into_iter().collect();
-        keys.sort_by_key(|(key, _)| *key);
-        for (key, mut near) in keys {
-            near.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-            near.truncate(MOST_NEAR);
-            let first = lists.len() as u32;
-            lists.extend(near.iter().map(|(i, _)| *i));
-            let mut at = home(key, size);
-            while table[at][0] != 0 {
-                at = (at + 1) % size;
+        for (cells, list) in layers {
+            let mut first = lists.len() as u32;
+            lists.extend(list);
+            for (key, many) in cells {
+                let mut at = home(key, size);
+                while table[at][0] != 0 {
+                    at = (at + 1) % size;
+                }
+                table[at] = [key, first << 8 | many];
+                first += many;
             }
-            table[at] = [key, first << 8 | near.len() as u32];
         }
         let high = tiles
             .iter()
@@ -1528,20 +1705,31 @@ fn ease(x: f32) -> f32 {
 /// Does the same to every item, on all cores.
 fn spread<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let share = items.len().div_ceil(cores).max(1);
     if items.len() < 64 {
         return items.iter().map(work).collect();
     }
-    std::thread::scope(|scope| {
-        let work = &work;
-        let threads: Vec<_> = items
-            .chunks(share)
-            .map(|items| scope.spawn(move || items.iter().map(work).collect::<Vec<_>>()))
-            .collect();
+    // Some places take much longer than others, so whoever is done takes the next few.
+    let share = items.len().div_ceil(16 * cores);
+    let next = AtomicUsize::new(0);
+    let mut done: Vec<(usize, Vec<R>)> = std::thread::scope(|scope| {
+        let take = || {
+            let mut own = Vec::new();
+            loop {
+                let from = next.fetch_add(share, Ordering::Relaxed);
+                let Some(rest) = items.get(from..).filter(|rest| !rest.is_empty()) else {
+                    return own;
+                };
+                let some = &rest[..share.min(rest.len())];
+                own.push((from, some.iter().map(&work).collect()));
+            }
+        };
+        let threads: Vec<_> = (0..cores).map(|_| scope.spawn(take)).collect();
         let done = threads.into_iter();
         done.flat_map(|thread| thread.join().expect("the work does not panic"))
             .collect()
-    })
+    });
+    done.sort_unstable_by_key(|(from, _)| *from);
+    done.into_iter().flat_map(|(_, made)| made).collect()
 }
 
 /// The nearest of the 16 steps from 0 to 1 that are all the shader gets.
