@@ -500,6 +500,13 @@ impl Sheet {
                 self.square(at, Vec2::splat(size), 1.0, BONE, None);
                 return;
             }
+            Look::Wide => {
+                let more = if dot.is_hot { 3.0 } else { 0.0 };
+                let size = vec2(15.0 + more, 5.0 + more);
+                self.square(at, size + Vec2::splat(3.0), 4.0, PANEL, None);
+                self.square(at, size, 2.5, BONE, None);
+                return;
+            }
             Look::Touching => {
                 // Two drops side by side.
                 let size = if dot.is_hot { 8.0 } else { 6.5 };

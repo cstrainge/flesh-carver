@@ -448,7 +448,7 @@ impl Studio {
 
     /// Brings the paint of the mask in hand up to date with the strokes.
     pub(super) fn follow_mask(&mut self) {
-        if self.sculpting.is_some() {
+        if self.sculpting.is_some() || self.is_in_bones() {
             return;
         }
         let picked = self.picked_mask().filter(|_| self.masks.is_open);

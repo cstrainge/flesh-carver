@@ -4,8 +4,8 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
 use crate::{
-    Frame, Gpu, Ground, Light, Lock, OrbitCamera, Renderer, SNAPSHOT, Studio, Tool, app, bench,
-    export, many_knees, save_image,
+    Anatomy, Frame, Gpu, Ground, Light, Lock, OrbitCamera, Renderer, SNAPSHOT, Studio, Tool, app,
+    bench, dragon, export, fat_ogre, many_knees, save_image,
     shelf::{self, Creature},
     snapshot,
 };
@@ -27,6 +27,8 @@ exist yet starts out as a bare torso.
   --layers         With --export: bones and flesh in a file each
   --knees N        Take something that crawls on N legs instead of a creature of yours.
                    It is for timing. Only for an image
+  --ogre           The same with a fat ogre, seen from so close that it fills the image
+  --dragon N       The same with a dragon of about N parts
   --size WxH       Image size (default 1600x1000)
   --yaw DEGREES    Camera angle around the creature
   --pitch DEGREES  Camera angle above it
@@ -40,6 +42,7 @@ exist yet starts out as a bare torso.
   --mask NAME      Show one of its masks. Only for an image
   --trial-hair N   Hang this many strands of hair on it. Only for an image
   --no-bones       Hide the armature lines
+  --depth LAYER    Start this deep in the body, such as bones or skin
   --ground         Show the grid under the creature in an image
   --follow-light   Light an image from beside the camera, as in the window. Otherwise the
                    light always comes from above the creature's front
@@ -55,6 +58,8 @@ struct Options {
     in_layers: bool,
     bench: bool,
     knees: Option<usize>,
+    ogre: bool,
+    dragon: Option<usize>,
     size: Option<[u32; 2]>,
     view: View,
     bend: f32,
@@ -66,6 +71,7 @@ struct Options {
     mask: Option<String>,
     trial_hair: u32,
     show_bones: bool,
+    depth: Anatomy,
     shows_ground: bool,
     light_follows: bool,
 }
@@ -89,6 +95,8 @@ impl Options {
             in_layers: false,
             bench: false,
             knees: None,
+            ogre: false,
+            dragon: None,
             size: None,
             view: View::default(),
             bend: 0.0,
@@ -99,6 +107,7 @@ impl Options {
             mask: None,
             trial_hair: 0,
             show_bones: true,
+            depth: Anatomy::default(),
             shows_ground: false,
             light_follows: false,
         };
@@ -114,6 +123,14 @@ impl Options {
                 "--export" => options.export = Some(value()?.into()),
                 "--layers" => options.in_layers = true,
                 "--bench" => options.bench = true,
+                "--ogre" => options.ogre = true,
+                "--dragon" => {
+                    let text = value()?;
+                    let parts = text.parse().ok().filter(|n| (200..=5000).contains(n));
+                    let parts =
+                        parts.ok_or(format!("--dragon goes from 200 to 5000, not {text:?}"))?;
+                    options.dragon = Some(parts);
+                }
                 "--knees" => {
                     let text = value()?;
                     let knees = text.parse().ok().filter(|n| (1..=500).contains(n));
@@ -161,6 +178,12 @@ impl Options {
                     let strands = text.parse();
                     options.trial_hair = strands
                         .map_err(|_| format!("--trial-hair needs a whole number, not {text:?}"))?;
+                }
+                "--depth" => {
+                    let text = value()?;
+                    let is_it = |what: &Anatomy| what.label().eq_ignore_ascii_case(&text);
+                    let depth = Anatomy::ALL.into_iter().find(is_it);
+                    options.depth = depth.ok_or(format!("there is no layer {text:?}"))?;
                 }
                 "--no-bones" => options.show_bones = false,
                 "--follow-light" => options.light_follows = true,
@@ -213,12 +236,21 @@ pub fn run(
 
 /// Builds the creature the options name, and prints what had to be left out.
 fn load(options: &Options) -> Result<Creature, Box<dyn Error>> {
-    if let Some(knees) = options.knees {
+    let dummy = match (options.knees, options.dragon, options.ogre) {
+        (Some(knees), None, false) => Some(many_knees(knees)),
+        (None, Some(parts), false) => Some(dragon(parts)),
+        (None, None, true) => Some(fat_ogre()),
+        (None, None, false) => None,
+        _ => return Err("only one of --knees, --ogre and --dragon".into()),
+    };
+    if let Some(dummy) = dummy {
         if options.creature.is_some() || !options.bench && options.shot.is_none() {
-            return Err("--knees needs --bench or --shot, and no creature".into());
+            return Err(
+                "--knees, --ogre and --dragon need --bench or --shot, and no creature".into(),
+            );
         }
         return Ok(Creature {
-            studio: Studio::new(many_knees(knees)),
+            studio: Studio::new(dummy),
             path: None,
             is_new: true,
             notices: Vec::new(),
@@ -256,6 +288,7 @@ fn start(
             creature.studio.set_fat(fat);
         }
         let name = creature.path.as_deref().map_or("arm".into(), shelf::name);
+        let floor = creature.studio.standing_on();
         println!(
             "{}",
             export::export(
@@ -264,6 +297,7 @@ fn start(
                 creature.studio.original().as_ref(),
                 &creature.studio.resting_flesh(),
                 creature.studio.moves(),
+                Some(&floor),
                 creature.studio.strokes(),
                 creature.studio.masks(),
                 path,
@@ -284,6 +318,14 @@ fn start(
     camera.yaw = options.view.yaw.unwrap_or(camera.yaw);
     camera.pitch = options.view.pitch.unwrap_or(camera.pitch);
     camera.zoom(options.view.zoom);
+    if options.ogre {
+        // Its belly, from so close that there is nothing else.
+        camera.zoom(1.4);
+    }
+    if options.dragon.is_some() {
+        // All of it would be a thin line.
+        camera.zoom(1.2);
+    }
     if let Some(tight) = options.tight {
         creature.studio.set_tight(tight);
         creature.studio.release_fat();
@@ -292,6 +334,10 @@ fn start(
     if let Some(jiggle) = options.jiggle {
         creature.studio.set_jiggle(jiggle);
         creature.studio.release_fat();
+    }
+    creature.studio.set_depth(options.depth);
+    if options.depth.is_bare() {
+        creature.studio.finish_clay();
     }
     if options.bench {
         let gpu = Gpu::open(&wgpu::Instance::default(), None)?;

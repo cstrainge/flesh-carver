@@ -71,6 +71,8 @@ struct Segment {
     is_secondary: u32,
     // How much softness is left where there is no crook.
     seam: f32,
+    // Which part it is. One can be in many groups, which have their parts in the same order.
+    part: u32,
     // How far its flesh is wrung about it at each end.
     wring: vec2f,
 }

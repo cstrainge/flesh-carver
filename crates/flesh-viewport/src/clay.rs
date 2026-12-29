@@ -188,6 +188,7 @@ impl ClayBuffer {
         }
 
         let write = |word: usize, words: &[u32]| {
+            crate::renderer::send(4 * words.len());
             queue.write_buffer(&self.buffer, 4 * word as u64, bytemuck::cast_slice(words));
         };
         // Where the plates start whose clay belongs with that of a layer on the skin.

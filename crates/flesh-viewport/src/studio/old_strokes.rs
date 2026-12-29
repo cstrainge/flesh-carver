@@ -119,7 +119,7 @@ impl Studio {
             scars.map(move |(i, scar)| (stroke, i, scar))
         });
         let courses = scars.filter_map(|(stroke, i, scar)| {
-            if !scar.is_clay() || scar.dose() == 0.0 {
+            if !self.is_worked_on(scar) || scar.dose() == 0.0 {
                 return None;
             }
             let plate = self.plate_of(scar);
@@ -177,7 +177,7 @@ impl Studio {
             let is_known = match self.plate_of(&picked.from[0]) {
                 Some(_) => true,
                 None => {
-                    let rest = self.armature.compile().expect("the armature is valid");
+                    let rest = self.resting_shape();
                     self.clay.is_behind(&rest, &without).is_some()
                 }
             };
@@ -306,6 +306,11 @@ impl Studio {
             } else {
                 self.ground(None, plate.as_deref()).resized(scar, width)
             };
+            // The way that something was turned is no strength.
+            let strength = match scar.brush() {
+                Some((Brush::Twist, own)) => own,
+                _ => strength,
+            };
             scar.with_brush(if can_be { brush } else { own }, strength)
         });
         self.change_stroke(tuned.collect());
@@ -370,7 +375,7 @@ impl Studio {
             0
         };
         let index = picked.index;
-        if count == 0 || !self.strokes[index][0].is_clay() {
+        if count == 0 || !self.is_worked_on(&self.strokes[index][0]) {
             self.picked_stroke = None;
             return;
         }
@@ -427,7 +432,7 @@ impl Studio {
         if !self.in_background || stroke.iter().any(|scar| self.plate_of(scar).is_some()) {
             return false;
         }
-        let rest = self.armature.compile().expect("the armature is valid");
+        let rest = self.resting_shape();
         let old = std::mem::replace(&mut self.strokes[index], stroke.to_vec());
         let behind = self.clay.is_behind(&rest, &self.strokes);
         self.strokes[index] = old;
@@ -453,6 +458,68 @@ mod tests {
             hit.expect("it is there").z
         });
         a - b
+    }
+
+    /// How far the skin came out all over a patch on one side.
+    fn patch(studio: &Studio, bare: &Studio, side: f32) -> Vec<f32> {
+        let places = (0..49).map(|i| ((i % 7) as f32 - 3.0, (i / 7) as f32 - 3.0));
+        let lift = |(x, y): (f32, f32)| lift(studio, bare, side * (0.04 + 0.006 * x), 0.006 * y);
+        places.map(lift).collect()
+    }
+
+    fn apart(a: &[f32], b: &[f32]) -> f32 {
+        let gaps = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+        gaps.fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn flesh_is_dragged_the_same_on_both_sides_and_from_a_file() {
+        for (brush, digs) in [
+            (Brush::Tug, false),
+            (Brush::Twist, false),
+            (Brush::Swell, false),
+            (Brush::Swell, true),
+        ] {
+            let (mut studio, camera, path) = beast(&format!("grabs-{brush:?}-{digs}"));
+            studio.save().unwrap();
+            let bare = Studio::open(Document::open(&path).unwrap()).unwrap();
+            // A ridge, or a twist would not show.
+            studio.set_brushes(studio.brushes().with(Brush::Clay, 0.04, 1.0));
+            let ends = [0.018, -0.018].map(|y| Vec3::new(0.04, y, 0.12));
+            stroke(&mut studio, &camera, ends[0], ends[1], false);
+            let ridge = patch(&studio, &bare, 1.0);
+
+            studio.set_brushes(studio.brushes().with(brush, 0.09, 0.5));
+            let at = Vec3::new(0.04, 0.002, 0.12);
+            assert!(studio.sculpt_press(&camera, toward(&camera, at), false, digs));
+            for i in 1..=4 {
+                let to = at + Vec3::X * 0.004 * i as f32;
+                studio.sculpt_drag(camera.eye(), toward(&camera, to));
+            }
+            studio.sculpt_release();
+            let [right, left] = [1.0, -1.0].map(|side| patch(&studio, &bare, side));
+            let much = apart(&right, &ridge);
+            assert!(much > 1e-3, "{brush:?} {much}");
+            let off = apart(&right, &left);
+            assert!(off < 0.05 * much, "{brush:?} {digs} {off} {much}");
+            let sum = |heights: &[f32]| heights.iter().sum::<f32>();
+            if brush == Brush::Swell {
+                assert_eq!(sum(&right) > sum(&ridge), !digs, "{digs}");
+            }
+
+            // Another width does not turn it the other way.
+            assert!(studio.pick_stroke(&camera, toward(&camera, at)));
+            let (own, width, strength) = studio.stroke_look().unwrap();
+            assert_eq!(own, brush);
+            studio.stroke_tune(own, width, strength.abs() * if digs { -1.0 } else { 1.0 });
+            studio.stroke_release();
+            assert!(apart(&patch(&studio, &bare, -1.0), &left) < 1e-4);
+
+            studio.save().unwrap();
+            let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+            assert!(gap(studio.flesh(), again.flesh()) < 2e-3, "{brush:?}");
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
     }
 
     #[test]
