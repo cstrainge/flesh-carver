@@ -59,6 +59,8 @@ impl App {
                     self.ask_where_to_export();
                 }
             }
+            Action::SendToUnreal => self.send_to_unreal(),
+            Action::SendElsewhere => self.ask_where_to_send(),
             Action::AskToPrint => self.asks_to_print = !self.is_kept_by_slider(),
             Action::SetPrint(print) => self.print = print,
             Action::Print(does) => {
@@ -308,6 +310,7 @@ impl App {
             }
             Action::Pull(pull) => self.studio.set_pull_kind(pull),
             Action::Growth(growth) => self.studio.set_growth(growth),
+            Action::Drawn(drawn) => self.studio.set_drawn(drawn),
             Action::Pin(is_pinned) => {
                 self.stop_playing();
                 if let Some(handle) = self.pinnable() {

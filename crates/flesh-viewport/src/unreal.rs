@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use flesh_mesh::{plain, unreal_file};
+
 /// The plugin, with where each file goes.
 const PLUGIN: [(&str, &str); 3] = [
     (
@@ -52,6 +54,16 @@ impl Project {
         Err(format!("{} is not an Unreal project", path.display()).into())
     }
 
+    /// What the folder is called, which is what people call the project.
+    pub fn name(&self) -> String {
+        let name = self.folder.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// Where the `.fbx` of a creature goes. Its name has to be a [name](name) for Unreal.
     pub fn file(&self, name: &str) -> PathBuf {
         self.folder_of(name).join(format!("{name}.fbx"))
@@ -70,9 +82,15 @@ impl Project {
         }
     }
 
-    /// Lets the editor have a creature whose files are all there.
-    pub fn release(&self, name: &str) -> io::Result<()> {
-        fs::write(self.folder_of(name).join(READY), "")
+    /// Lets the editor have a creature whose files are all there. It learns what the moves are
+    /// called, because Unreal picks names of its own when it reads them.
+    pub fn release(&self, name: &str, moves: &[String]) -> io::Result<()> {
+        let moves: Vec<_> = moves
+            .iter()
+            .map(|own| unreal_file(name, &plain(own)))
+            .collect();
+        let told = serde_json::json!({ "moves": moves });
+        fs::write(self.folder_of(name).join(READY), told.to_string())
     }
 
     /// Puts the plugin into the project, or brings it up to date. Returns whether that changed
@@ -135,8 +153,9 @@ mod tests {
         let ready = project.file("imp").with_file_name(READY);
         project.hold("imp").unwrap();
         assert!(!ready.exists());
-        project.release("imp").unwrap();
-        assert!(ready.exists());
+        project.release("imp", &["look up".into()]).unwrap();
+        let told = fs::read_to_string(&ready).unwrap();
+        assert_eq!(told, r#"{"moves":["imp_look_up"]}"#);
         project.hold("imp").unwrap();
         assert!(!ready.exists());
         fs::remove_dir_all(folder).unwrap();

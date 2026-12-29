@@ -71,7 +71,7 @@ pub fn unreal_file(creature: &str, file: &str) -> String {
 }
 
 /// A name that Unreal takes as it is.
-fn plain(name: &str) -> String {
+pub fn plain(name: &str) -> String {
     name.replace(|c: char| !c.is_alphanumeric(), "_")
 }
 
@@ -210,7 +210,13 @@ impl<W: Write + Seek> Scene<W> {
             self.clip(model, &joints)?;
         }
         for clip in &model.clips {
-            self.play(clip, &self.called(model, &clip.name), &joints)?;
+            // Unreal puts the name of the file in front, unless there is just one. That one it
+            // calls `Anim`, whatever we say.
+            let name = match self.is_unreal {
+                true => format!("_{}", plain(&clip.name)),
+                false => clip.name.clone(),
+            };
+            self.play(clip, &name, &joints)?;
         }
         self.close()?;
 

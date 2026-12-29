@@ -178,9 +178,13 @@ fn free_place(name: &str) -> PathBuf {
 
 /// The folder where new creatures go.
 pub fn shelf() -> PathBuf {
+    documents().join("FleshCarver")
+}
+
+pub fn documents() -> PathBuf {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     let home = home.map(PathBuf::from).unwrap_or_default();
-    home.join("Documents").join("FleshCarver")
+    home.join("Documents")
 }
 
 /// The creatures on the shelf, with the one worked on last in front.
