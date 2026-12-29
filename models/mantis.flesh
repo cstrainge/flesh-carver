@@ -346,6 +346,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein1b_left {
       parent = wing_vein1a_left.points[5]
@@ -357,6 +358,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein1c_left {
       parent = wing_vein1b_left.points[5]
@@ -368,6 +370,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein2a_left {
       parent = wing_left.points[0.58]
@@ -379,6 +382,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein2b_left {
       parent = wing_vein2a_left.points[5]
@@ -390,6 +394,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein2c_left {
       parent = wing_vein2b_left.points[5]
@@ -401,6 +406,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein3a_left {
       parent = wing_left.points[0.58]
@@ -412,6 +418,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein3b_left {
       parent = wing_vein3a_left.points[5]
@@ -423,6 +430,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein3c_left {
       parent = wing_vein3b_left.points[5]
@@ -434,6 +442,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein4a_left {
       parent = wing_left.points[0.58]
@@ -445,6 +454,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein4b_left {
       parent = wing_vein4a_left.points[5]
@@ -456,6 +466,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein4c_left {
       parent = wing_vein4b_left.points[5]
@@ -467,6 +478,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein5a_left {
       parent = wing_left.points[0.5]
@@ -478,6 +490,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein5b_left {
       parent = wing_vein5a_left.points[5]
@@ -489,6 +502,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein5c_left {
       parent = wing_vein5b_left.points[5]
@@ -500,6 +514,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein6a_left {
       parent = wing_left.points[0.5]
@@ -511,6 +526,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein6b_left {
       parent = wing_vein6a_left.points[5]
@@ -522,6 +538,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein6c_left {
       parent = wing_vein6b_left.points[5]
@@ -533,6 +550,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein7a_left {
       parent = wing_left.points[0.5]
@@ -544,6 +562,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein7b_left {
       parent = wing_vein7a_left.points[5]
@@ -555,6 +574,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein7c_left {
       parent = wing_vein7b_left.points[5]
@@ -566,6 +586,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein8a_left {
       parent = wing_left.points[0.5]
@@ -577,6 +598,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein8b_left {
       parent = wing_vein8a_left.points[5]
@@ -588,6 +610,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein8c_left {
       parent = wing_vein8b_left.points[5]
@@ -599,6 +622,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein9a_left {
       parent = wing_left.points[0.5]
@@ -610,6 +634,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein9b_left {
       parent = wing_vein9a_left.points[5]
@@ -621,6 +646,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein9c_left {
       parent = wing_vein9b_left.points[5]
@@ -632,6 +658,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_edgea_left {
       parent = wing_left.points[2.07]
@@ -643,6 +670,7 @@ creature mantis {
       shine = 0.2
       color = #8D9E5A
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_edgeb_left {
       parent = wing_edgea_left.points[5]
@@ -654,6 +682,7 @@ creature mantis {
       shine = 0.2
       color = #8D9E5A
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_edgec_left {
       parent = wing_edgeb_left.points[5]
@@ -665,6 +694,7 @@ creature mantis {
       shine = 0.2
       color = #8D9E5A
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_root_right {
       parent = body.points[0.4]
@@ -704,6 +734,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein1b_right {
       parent = wing_vein1a_right.points[5]
@@ -715,6 +746,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein1c_right {
       parent = wing_vein1b_right.points[5]
@@ -726,6 +758,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein2a_right {
       parent = wing_right.points[0.58]
@@ -737,6 +770,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein2b_right {
       parent = wing_vein2a_right.points[5]
@@ -748,6 +782,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein2c_right {
       parent = wing_vein2b_right.points[5]
@@ -759,6 +794,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein3a_right {
       parent = wing_right.points[0.58]
@@ -770,6 +806,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein3b_right {
       parent = wing_vein3a_right.points[5]
@@ -781,6 +818,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein3c_right {
       parent = wing_vein3b_right.points[5]
@@ -792,6 +830,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein4a_right {
       parent = wing_right.points[0.58]
@@ -803,6 +842,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein4b_right {
       parent = wing_vein4a_right.points[5]
@@ -814,6 +854,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein4c_right {
       parent = wing_vein4b_right.points[5]
@@ -825,6 +866,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein5a_right {
       parent = wing_right.points[0.5]
@@ -836,6 +878,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein5b_right {
       parent = wing_vein5a_right.points[5]
@@ -847,6 +890,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein5c_right {
       parent = wing_vein5b_right.points[5]
@@ -858,6 +902,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein6a_right {
       parent = wing_right.points[0.5]
@@ -869,6 +914,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein6b_right {
       parent = wing_vein6a_right.points[5]
@@ -880,6 +926,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein6c_right {
       parent = wing_vein6b_right.points[5]
@@ -891,6 +938,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein7a_right {
       parent = wing_right.points[0.5]
@@ -902,6 +950,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein7b_right {
       parent = wing_vein7a_right.points[5]
@@ -913,6 +962,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein7c_right {
       parent = wing_vein7b_right.points[5]
@@ -924,6 +974,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein8a_right {
       parent = wing_right.points[0.5]
@@ -935,6 +986,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein8b_right {
       parent = wing_vein8a_right.points[5]
@@ -946,6 +998,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein8c_right {
       parent = wing_vein8b_right.points[5]
@@ -957,6 +1010,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein9a_right {
       parent = wing_right.points[0.5]
@@ -968,6 +1022,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein9b_right {
       parent = wing_vein9a_right.points[5]
@@ -979,6 +1034,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_vein9c_right {
       parent = wing_vein9b_right.points[5]
@@ -990,6 +1046,7 @@ creature mantis {
       shine = 0.2
       color = #768E48
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_edgea_right {
       parent = wing_right.points[2.07]
@@ -1001,6 +1058,7 @@ creature mantis {
       shine = 0.2
       color = #8D9E5A
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_edgeb_right {
       parent = wing_edgea_right.points[5]
@@ -1012,6 +1070,7 @@ creature mantis {
       shine = 0.2
       color = #8D9E5A
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone wing_edgec_right {
       parent = wing_edgeb_right.points[5]
@@ -1023,6 +1082,7 @@ creature mantis {
       shine = 0.2
       color = #8D9E5A
       mottle = 0.2
+      turns = [lock, lock, lock, lock, lock, lock, lock]
     }
     bone scutellum {
       parent = body.points[0.6]
@@ -1096,6 +1156,7 @@ creature mantis {
       shine = 0.45
       color = #5F7F2E
       mottle = 0.18
+      turns = [lock, lock]
     }
     bone stalk_right {
       parent = skull.points[2]
@@ -1106,6 +1167,7 @@ creature mantis {
       shine = 0.45
       color = #5F7F2E
       mottle = 0.18
+      turns = [lock, lock]
     }
     bone eye_left {
       parent = stalk_left.points[1]
@@ -1120,6 +1182,7 @@ creature mantis {
       fade = 0.95
       width = 0.88
       front = (0.99285, 0.10676, 0.053379)
+      turns = [lock, lock, lock, lock]
     }
     bone eye_right {
       parent = stalk_right.points[1]
@@ -1134,6 +1197,7 @@ creature mantis {
       fade = 0.95
       width = 0.88
       front = (-0.99285, 0.10676, 0.053379)
+      turns = [lock, lock, lock, lock]
     }
     bone eye_spot_soft_left {
       parent = eye_left.points[2]
@@ -1145,6 +1209,7 @@ creature mantis {
       shine = 0.5
       color = #6C6632
       mottle = 0
+      turns = [lock, lock]
     }
     bone eye_spot_soft_right {
       parent = eye_right.points[2]
@@ -1156,6 +1221,7 @@ creature mantis {
       shine = 0.5
       color = #6C6632
       mottle = 0
+      turns = [lock, lock]
     }
     bone eye_spot_left {
       parent = eye_left.points[2]
@@ -1167,6 +1233,7 @@ creature mantis {
       shine = 0.5
       color = #3E2E18
       mottle = 0
+      turns = [lock, lock]
     }
     bone eye_spot_right {
       parent = eye_right.points[2]
@@ -1178,6 +1245,7 @@ creature mantis {
       shine = 0.5
       color = #3E2E18
       mottle = 0
+      turns = [lock, lock]
     }
     bone face_plate {
       parent = skull.points[2]
@@ -1191,6 +1259,7 @@ creature mantis {
       mottle = 0.1
       width = 3.6
       front = (0, 0.4, 0.9)
+      turns = [lock, lock, lock]
     }
     bone upper_lip {
       parent = skull.points[3]
@@ -1397,6 +1466,7 @@ creature mantis {
       shine = 0.6
       color = #A08C45
       mottle = 0
+      turns = [lock, lock]
     }
     bone ocellus_left {
       parent = skull.points[2]
@@ -1408,6 +1478,7 @@ creature mantis {
       shine = 0.6
       color = #A08C45
       mottle = 0
+      turns = [lock, lock]
     }
     bone ocellus_right {
       parent = skull.points[2]
@@ -1419,6 +1490,7 @@ creature mantis {
       shine = 0.6
       color = #A08C45
       mottle = 0
+      turns = [lock, lock]
     }
     bone antenna_socket_left {
       parent = skull.points[2]
@@ -1429,6 +1501,7 @@ creature mantis {
       shine = 0.45
       color = #75924A
       mottle = 0.2
+      turns = [lock, lock]
     }
     bone antenna_socket_right {
       parent = skull.points[2]
@@ -1439,6 +1512,7 @@ creature mantis {
       shine = 0.45
       color = #75924A
       mottle = 0.2
+      turns = [lock, lock]
     }
     bone antenna1_left {
       parent = skull.points[2]
@@ -1601,6 +1675,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone coxa_tooth1_right {
       parent = coxa_right.points[1.125]
@@ -1615,6 +1690,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone coxa_tooth2_left {
       parent = coxa_left.points[1.3452]
@@ -1629,6 +1705,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone coxa_tooth2_right {
       parent = coxa_right.points[1.3452]
@@ -1643,6 +1720,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone coxa_tooth3_left {
       parent = coxa_left.points[1.5655]
@@ -1657,6 +1735,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone coxa_tooth3_right {
       parent = coxa_right.points[1.5655]
@@ -1671,6 +1750,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone coxa_tooth4_left {
       parent = coxa_left.points[1.7857]
@@ -1685,6 +1765,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone coxa_tooth4_right {
       parent = coxa_right.points[1.7857]
@@ -1699,6 +1780,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone coxa_tooth5_left {
       parent = coxa_left.points[2.0071]
@@ -1713,6 +1795,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone coxa_tooth5_right {
       parent = coxa_right.points[2.0071]
@@ -1727,6 +1810,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone coxa_tooth6_left {
       parent = coxa_left.points[2.2714]
@@ -1741,6 +1825,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone coxa_tooth6_right {
       parent = coxa_right.points[2.2714]
@@ -1755,6 +1840,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone coxa_tooth7_left {
       parent = coxa_left.points[2.5357]
@@ -1769,6 +1855,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone coxa_tooth7_right {
       parent = coxa_right.points[2.5357]
@@ -1783,6 +1870,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone coxa_tooth8_left {
       parent = coxa_left.points[2.8]
@@ -1797,6 +1885,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone coxa_tooth8_right {
       parent = coxa_right.points[2.8]
@@ -1811,6 +1900,7 @@ creature mantis {
       tip_color = #8AA04A
       fade = 0.4
       sharp = 0.7
+      turns = [lock, lock]
     }
     bone thigh_left {
       parent = coxa_left.points[3]
@@ -1854,6 +1944,7 @@ creature mantis {
       mottle = 0.18
       tip_color = #8FA653
       fade = 0.5
+      turns = [lock, lock, lock, lock, lock]
     }
     bone thigh_ridge_right {
       parent = thigh_right.points[0.45455]
@@ -1867,6 +1958,7 @@ creature mantis {
       mottle = 0.18
       tip_color = #8FA653
       fade = 0.5
+      turns = [lock, lock, lock, lock, lock]
     }
     bone thigh_ridge_low_left {
       parent = thigh_left.points[0.45455]
@@ -1880,6 +1972,7 @@ creature mantis {
       mottle = 0.18
       tip_color = #8FA653
       fade = 0.5
+      turns = [lock, lock, lock, lock, lock]
     }
     bone thigh_ridge_low_right {
       parent = thigh_right.points[0.45455]
@@ -1893,6 +1986,7 @@ creature mantis {
       mottle = 0.18
       tip_color = #8FA653
       fade = 0.5
+      turns = [lock, lock, lock, lock, lock]
     }
     bone thigh_back_ridge_left {
       parent = thigh_left.points[0.45455]
@@ -1908,6 +2002,7 @@ creature mantis {
       fade = 0.5
       width = 0.6
       front = (0, 1, 0)
+      turns = [lock, lock, lock, lock, lock]
     }
     bone thigh_back_ridge_right {
       parent = thigh_right.points[0.45455]
@@ -1923,6 +2018,7 @@ creature mantis {
       fade = 0.5
       width = 0.6
       front = (-0, 1, 0)
+      turns = [lock, lock, lock, lock, lock]
     }
     bone thigh_rim_ridge_outer_left {
       parent = thigh_left.points[0.45455]
@@ -1938,6 +2034,7 @@ creature mantis {
       fade = 0.5
       width = 0.5
       front = (0, 1, 0)
+      turns = [lock, lock, lock, lock, lock]
     }
     bone thigh_rim_ridge_outer_right {
       parent = thigh_right.points[0.45455]
@@ -1953,6 +2050,7 @@ creature mantis {
       fade = 0.5
       width = 0.5
       front = (-0, 1, 0)
+      turns = [lock, lock, lock, lock, lock]
     }
     bone thigh_lobe_plate_outer_left {
       parent = thigh_left.points[2.7778]
@@ -1968,6 +2066,7 @@ creature mantis {
       fade = 0.5
       width = 0.3
       front = (0, 1, 0)
+      turns = [lock, lock, lock, lock]
     }
     bone thigh_lobe_plate_outer_right {
       parent = thigh_right.points[2.7778]
@@ -1983,6 +2082,7 @@ creature mantis {
       fade = 0.5
       width = 0.3
       front = (-0, 1, 0)
+      turns = [lock, lock, lock, lock]
     }
     bone thigh_rim_ridge_inner_left {
       parent = thigh_left.points[0.45455]
@@ -1998,6 +2098,7 @@ creature mantis {
       fade = 0.5
       width = 0.5
       front = (0, 1, 0)
+      turns = [lock, lock, lock, lock, lock]
     }
     bone thigh_rim_ridge_inner_right {
       parent = thigh_right.points[0.45455]
@@ -2013,6 +2114,7 @@ creature mantis {
       fade = 0.5
       width = 0.5
       front = (-0, 1, 0)
+      turns = [lock, lock, lock, lock, lock]
     }
     bone thigh_lobe_plate_inner_left {
       parent = thigh_left.points[2.7778]
@@ -2028,6 +2130,7 @@ creature mantis {
       fade = 0.5
       width = 0.3
       front = (0, 1, 0)
+      turns = [lock, lock, lock, lock]
     }
     bone thigh_lobe_plate_inner_right {
       parent = thigh_right.points[2.7778]
@@ -2043,6 +2146,7 @@ creature mantis {
       fade = 0.5
       width = 0.3
       front = (-0, 1, 0)
+      turns = [lock, lock, lock, lock]
     }
     bone shin_left {
       parent = thigh_left.points[3]
@@ -2127,6 +2231,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_outer1_right {
       parent = thigh_rim_ridge_outer_right.points[1.1129]
@@ -2145,6 +2250,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_outer2_left {
       parent = thigh_rim_ridge_outer_left.points[1.47]
@@ -2163,6 +2269,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_outer2_right {
       parent = thigh_rim_ridge_outer_right.points[1.47]
@@ -2181,6 +2288,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_outer3_left {
       parent = thigh_rim_ridge_outer_left.points[2.05]
@@ -2199,6 +2307,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_outer3_right {
       parent = thigh_rim_ridge_outer_right.points[2.05]
@@ -2217,6 +2326,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_outer4_left {
       parent = thigh_rim_ridge_outer_left.points[2.39]
@@ -2235,6 +2345,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_outer4_right {
       parent = thigh_rim_ridge_outer_right.points[2.39]
@@ -2253,6 +2364,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_outer5_left {
       parent = thigh_rim_ridge_outer_left.points[2.83]
@@ -2271,6 +2383,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_outer5_right {
       parent = thigh_rim_ridge_outer_right.points[2.83]
@@ -2289,6 +2402,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_outer6_left {
       parent = thigh_rim_ridge_outer_left.points[3.4048]
@@ -2307,6 +2421,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_outer6_right {
       parent = thigh_rim_ridge_outer_right.points[3.4048]
@@ -2325,6 +2440,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_outer7_left {
       parent = thigh_rim_ridge_outer_left.points[3.7309]
@@ -2343,6 +2459,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_outer7_right {
       parent = thigh_rim_ridge_outer_right.points[3.7309]
@@ -2361,6 +2478,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner1_left {
       parent = thigh_rim_ridge_inner_left.points[1.5455]
@@ -2379,6 +2497,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner1_right {
       parent = thigh_rim_ridge_inner_right.points[1.5455]
@@ -2397,6 +2516,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner2_left {
       parent = thigh_rim_ridge_inner_left.points[1.8062]
@@ -2415,6 +2535,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner2_right {
       parent = thigh_rim_ridge_inner_right.points[1.8062]
@@ -2433,6 +2554,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner3_left {
       parent = thigh_rim_ridge_inner_left.points[2.0486]
@@ -2451,6 +2573,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner3_right {
       parent = thigh_rim_ridge_inner_right.points[2.0486]
@@ -2469,6 +2592,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner4_left {
       parent = thigh_rim_ridge_inner_left.points[2.1992]
@@ -2487,6 +2611,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner4_right {
       parent = thigh_rim_ridge_inner_right.points[2.1992]
@@ -2505,6 +2630,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner5_left {
       parent = thigh_rim_ridge_inner_left.points[2.3954]
@@ -2523,6 +2649,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner5_right {
       parent = thigh_rim_ridge_inner_right.points[2.3954]
@@ -2541,6 +2668,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner6_left {
       parent = thigh_rim_ridge_inner_left.points[2.6291]
@@ -2559,6 +2687,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner6_right {
       parent = thigh_rim_ridge_inner_right.points[2.6291]
@@ -2577,6 +2706,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner7_left {
       parent = thigh_rim_ridge_inner_left.points[2.8585]
@@ -2595,6 +2725,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner7_right {
       parent = thigh_rim_ridge_inner_right.points[2.8585]
@@ -2613,6 +2744,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner8_left {
       parent = thigh_rim_ridge_inner_left.points[3.0421]
@@ -2631,6 +2763,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner8_right {
       parent = thigh_rim_ridge_inner_right.points[3.0421]
@@ -2649,6 +2782,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner9_left {
       parent = thigh_rim_ridge_inner_left.points[3.2449]
@@ -2667,6 +2801,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner9_right {
       parent = thigh_rim_ridge_inner_right.points[3.2449]
@@ -2685,6 +2820,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner10_left {
       parent = thigh_rim_ridge_inner_left.points[3.4624]
@@ -2703,6 +2839,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner10_right {
       parent = thigh_rim_ridge_inner_right.points[3.4624]
@@ -2721,6 +2858,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner11_left {
       parent = thigh_rim_ridge_inner_left.points[3.6844]
@@ -2739,6 +2877,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner11_right {
       parent = thigh_rim_ridge_inner_right.points[3.6844]
@@ -2757,6 +2896,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner12_left {
       parent = thigh_rim_ridge_inner_left.points[3.892]
@@ -2775,6 +2915,7 @@ creature mantis {
       hook = (0, 0, 0)
       width = 0.65
       front = (0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_inner12_right {
       parent = thigh_rim_ridge_inner_right.points[3.892]
@@ -2793,6 +2934,7 @@ creature mantis {
       hook = (-0, 0, 0)
       width = 0.65
       front = (-0.059084, 0.27327, 0.96012)
+      turns = [lock, lock]
     }
     bone spine_long1_left {
       parent = thigh_left.points[0.77273]
@@ -2809,6 +2951,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone spine_long1_right {
       parent = thigh_right.points[0.77273]
@@ -2825,6 +2968,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone spine_long2_left {
       parent = thigh_left.points[1]
@@ -2841,6 +2985,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone spine_long2_right {
       parent = thigh_right.points[1]
@@ -2857,6 +3002,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone spine_long3_left {
       parent = thigh_left.points[1.1515]
@@ -2873,6 +3019,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone spine_long3_right {
       parent = thigh_right.points[1.1515]
@@ -2889,6 +3036,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone spine_long4_left {
       parent = thigh_left.points[1.303]
@@ -2905,6 +3053,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone spine_long4_right {
       parent = thigh_right.points[1.303]
@@ -2921,6 +3070,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine1_left {
       parent = shin_left.points[1.0476]
@@ -2937,6 +3087,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine1_right {
       parent = shin_right.points[1.0476]
@@ -2953,6 +3104,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine2_left {
       parent = shin_left.points[1.2056]
@@ -2969,6 +3121,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine2_right {
       parent = shin_right.points[1.2056]
@@ -2985,6 +3138,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine3_left {
       parent = shin_left.points[1.3636]
@@ -3001,6 +3155,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine3_right {
       parent = shin_right.points[1.3636]
@@ -3017,6 +3172,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine4_left {
       parent = shin_left.points[1.5216]
@@ -3033,6 +3189,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine4_right {
       parent = shin_right.points[1.5216]
@@ -3049,6 +3206,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine5_left {
       parent = shin_left.points[1.6797]
@@ -3065,6 +3223,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine5_right {
       parent = shin_right.points[1.6797]
@@ -3081,6 +3240,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine6_left {
       parent = shin_left.points[1.8377]
@@ -3097,6 +3257,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine6_right {
       parent = shin_right.points[1.8377]
@@ -3113,6 +3274,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine7_left {
       parent = shin_left.points[1.9957]
@@ -3129,6 +3291,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine7_right {
       parent = shin_right.points[1.9957]
@@ -3145,6 +3308,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine8_left {
       parent = shin_left.points[2.1614]
@@ -3161,6 +3325,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine8_right {
       parent = shin_right.points[2.1614]
@@ -3177,6 +3342,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine9_left {
       parent = shin_left.points[2.3273]
@@ -3193,6 +3359,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine9_right {
       parent = shin_right.points[2.3273]
@@ -3209,6 +3376,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine10_left {
       parent = shin_left.points[2.4932]
@@ -3225,6 +3393,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine10_right {
       parent = shin_right.points[2.4932]
@@ -3241,6 +3410,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine11_left {
       parent = shin_left.points[2.6591]
@@ -3257,6 +3427,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine11_right {
       parent = shin_right.points[2.6591]
@@ -3273,6 +3444,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine12_left {
       parent = shin_left.points[2.825]
@@ -3289,6 +3461,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone shin_spine12_right {
       parent = shin_right.points[2.825]
@@ -3305,6 +3478,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone fore_foot1_left {
       parent = shin_left.points[2.85]
@@ -3451,6 +3625,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone fore_claw1_right {
       parent = fore_foot5_right.points[1]
@@ -3467,6 +3642,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone fore_claw2_left {
       parent = fore_foot5_left.points[1]
@@ -3483,6 +3659,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone fore_claw2_right {
       parent = fore_foot5_right.points[1]
@@ -3499,6 +3676,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone mid_hip_root_left {
       parent = body.points[0]
@@ -3624,6 +3802,7 @@ creature mantis {
       mottle = 0.2
       tip_color = #7A7038
       fade = 0.35
+      turns = [lock, lock, lock, lock, lock]
     }
     bone mid_shin_ridge_right {
       parent = mid_shin_right.points[1]
@@ -3637,6 +3816,7 @@ creature mantis {
       mottle = 0.2
       tip_color = #7A7038
       fade = 0.35
+      turns = [lock, lock, lock, lock, lock]
     }
     bone mid_spur1_left {
       parent = mid_shin_left.points[4]
@@ -3653,6 +3833,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone mid_spur1_right {
       parent = mid_shin_right.points[4]
@@ -3669,6 +3850,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone mid_spur2_left {
       parent = mid_shin_left.points[4]
@@ -3685,6 +3867,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone mid_spur2_right {
       parent = mid_shin_right.points[4]
@@ -3701,6 +3884,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone mid_foot1_left {
       parent = mid_shin_left.points[4]
@@ -3847,6 +4031,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0.4, 0)
+      turns = [lock, lock]
     }
     bone mid_claw1_right {
       parent = mid_foot5_right.points[1]
@@ -3863,6 +4048,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0.4, 0)
+      turns = [lock, lock]
     }
     bone mid_claw2_left {
       parent = mid_foot5_left.points[1]
@@ -3879,6 +4065,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0.4, 0)
+      turns = [lock, lock]
     }
     bone mid_claw2_right {
       parent = mid_foot5_right.points[1]
@@ -3895,6 +4082,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0.4, 0)
+      turns = [lock, lock]
     }
     bone hind_hip_root_left {
       parent = body.points[1]
@@ -3958,6 +4146,7 @@ creature mantis {
       shine = 0.45
       color = #6E8C39
       mottle = 0.18
+      turns = [lock, lock, lock, lock, lock]
     }
     bone hind_hip_ridge1_right {
       parent = hind_hip_right.points[0.5]
@@ -3969,6 +4158,7 @@ creature mantis {
       shine = 0.45
       color = #6E8C39
       mottle = 0.18
+      turns = [lock, lock, lock, lock, lock]
     }
     bone hind_hip_ridge2_left {
       parent = hind_hip_left.points[0.5]
@@ -3980,6 +4170,7 @@ creature mantis {
       shine = 0.45
       color = #6E8C39
       mottle = 0.18
+      turns = [lock, lock, lock, lock, lock]
     }
     bone hind_hip_ridge2_right {
       parent = hind_hip_right.points[0.5]
@@ -3991,6 +4182,7 @@ creature mantis {
       shine = 0.45
       color = #6E8C39
       mottle = 0.18
+      turns = [lock, lock, lock, lock, lock]
     }
     bone hind_thigh_left {
       parent = hind_hip_left.points[5]
@@ -4034,6 +4226,7 @@ creature mantis {
       mottle = 0.18
       tip_color = #8FA653
       fade = 0.5
+      turns = [lock, lock, lock, lock, lock]
     }
     bone hind_thigh_ridge_top_right {
       parent = hind_thigh_right.points[0.5]
@@ -4047,6 +4240,7 @@ creature mantis {
       mottle = 0.18
       tip_color = #8FA653
       fade = 0.5
+      turns = [lock, lock, lock, lock, lock]
     }
     bone hind_thigh_ridge_low_left {
       parent = hind_thigh_left.points[0.5]
@@ -4060,6 +4254,7 @@ creature mantis {
       mottle = 0.18
       tip_color = #8FA653
       fade = 0.5
+      turns = [lock, lock, lock, lock, lock]
     }
     bone hind_thigh_ridge_low_right {
       parent = hind_thigh_right.points[0.5]
@@ -4073,6 +4268,7 @@ creature mantis {
       mottle = 0.18
       tip_color = #8FA653
       fade = 0.5
+      turns = [lock, lock, lock, lock, lock]
     }
     bone hind_shin_left {
       parent = hind_thigh_left.points[4]
@@ -4116,6 +4312,7 @@ creature mantis {
       mottle = 0.2
       tip_color = #7A7038
       fade = 0.35
+      turns = [lock, lock, lock, lock, lock]
     }
     bone hind_shin_ridge_right {
       parent = hind_shin_right.points[1]
@@ -4129,6 +4326,7 @@ creature mantis {
       mottle = 0.2
       tip_color = #7A7038
       fade = 0.35
+      turns = [lock, lock, lock, lock, lock]
     }
     bone hind_spur1_left {
       parent = hind_shin_left.points[4]
@@ -4145,6 +4343,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone hind_spur1_right {
       parent = hind_shin_right.points[4]
@@ -4161,6 +4360,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone hind_spur2_left {
       parent = hind_shin_left.points[4]
@@ -4177,6 +4377,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0, 0)
+      turns = [lock, lock]
     }
     bone hind_spur2_right {
       parent = hind_shin_right.points[4]
@@ -4193,6 +4394,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0, 0)
+      turns = [lock, lock]
     }
     bone hind_foot1_left {
       parent = hind_shin_left.points[4]
@@ -4339,6 +4541,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0.4, 0)
+      turns = [lock, lock]
     }
     bone hind_claw1_right {
       parent = hind_foot5_right.points[1]
@@ -4355,6 +4558,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0.4, 0)
+      turns = [lock, lock]
     }
     bone hind_claw2_left {
       parent = hind_foot5_left.points[1]
@@ -4371,6 +4575,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (0, 0.4, 0)
+      turns = [lock, lock]
     }
     bone hind_claw2_right {
       parent = hind_foot5_right.points[1]
@@ -4387,6 +4592,7 @@ creature mantis {
       sharp = 1
       full = 0.12
       hook = (-0, 0.4, 0)
+      turns = [lock, lock]
     }
   }
 }
