@@ -257,7 +257,7 @@ fn start(
             "{}",
             export::export(
                 &name,
-                creature.studio.armature(),
+                creature.studio.shown_armature(),
                 creature.studio.original().as_ref(),
                 &creature.studio.resting_flesh(),
                 creature.studio.moves(),
@@ -337,6 +337,8 @@ fn start(
     };
     let frames = creature.studio.find_move(name).map(|it| it.frames);
     let frames = frames.ok_or_else(|| format!("there is no move {name:?}"))?;
+    creature.studio.stand(name, 0);
+    creature.studio.finish_take();
     if let Some(at) = at {
         creature.studio.stand(name, *at);
         return snapshot(&gpu, &creature.studio, &frame, &locks, path);

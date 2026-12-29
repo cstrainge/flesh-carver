@@ -199,6 +199,11 @@ const EFFORTS: [Effort; 3] = [
 ];
 /// Which of the points on the skin are looked at to find holes, one in so many.
 const SPARSE: usize = 16;
+/// How far the skin around a limb may bulge out over a single edge, relative to its length.
+const BULGE: f32 = 0.25;
+/// How bad it is if a limb has only one edge around its outer side where it starts, next to
+/// having more or fewer edges around than it should.
+const CRAMPED: f32 = 4.0;
 /// The part of all quads that may be folded over.
 const FOLDED: f32 = 0.015;
 /// How far skin has to be from all quads to count as bare, in edges, and how much of it may be, in
@@ -712,6 +717,22 @@ impl<'a> Weaver<'a> {
     /// Lays out the seam where one tube becomes two. `up` is -1 if two become one, and
     /// then `flow` is upside down.
     fn fork(&mut self, limbs: &Limbs, end: usize, flow: &Flow, up: f64) -> Result<(), String> {
+        if !self.fork_as(limbs, end, flow, up, true)? {
+            self.fork_as(limbs, end, flow, up, false)?;
+        }
+        Ok(())
+    }
+
+    /// The same with or without a patch. `false` if it cannot have one, and then nothing was
+    /// done.
+    fn fork_as(
+        &mut self,
+        limbs: &Limbs,
+        end: usize,
+        flow: &Flow,
+        up: f64,
+        may_patch: bool,
+    ) -> Result<bool, String> {
         let saddle = limbs.ends[end].point;
         // Which end of a tube is its lower one, in this flow.
         let (low, high) = if up > 0.0 { (0, 1) } else { (1, 0) };
@@ -729,9 +750,10 @@ impl<'a> Weaver<'a> {
         }
         let [x, na, nb] = [trunk, a, b].map(|t| self.around[t]);
         // A patch cut out of the trunk has four gentle corners. If it does not fit, the
-        // two branches just meet in a seam, with two sharper corners.
+        // two branches just meet in a seam, with two sharper corners. It takes one edge of the
+        // near side.
         let (seam, near) = ((na + nb - x) / 2, (na + x - nb) / 2);
-        let is_patch = seam >= 2 && near >= 2 && na > AROUND[0];
+        let is_patch = may_patch && seam >= 2 && near >= 2 && na > AROUND[0];
         let (seam, near) = if is_patch {
             (seam - 1, near - 1)
         } else {
@@ -819,6 +841,14 @@ impl<'a> Weaver<'a> {
                 .collect()
         };
         let near_arc = arc(feet[j], feet[k], near);
+        if is_patch && near == 1 {
+            // A single edge must not cut through a thin limb instead of going around it.
+            let around = arc(feet[j], feet[k], 2);
+            let off = around[1].distance(0.5 * (around[0] + around[2]));
+            if off > BULGE * around[0].distance(around[2]) {
+                return Ok(false);
+            }
+        }
         let far_arc = arc(feet[k], feet[j], far);
         // Over the saddle, from the end of the near arc back to its start.
         let mut over: Vec<Vec3> = paths[k].iter().rev().copied().collect();
@@ -872,7 +902,7 @@ impl<'a> Weaver<'a> {
             }
             self.rims[tube][side] = Some(rim);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Levels for the rows of a tube, from its lower rim or cap to the upper one. They are
@@ -1265,7 +1295,8 @@ fn around(
             2.0 * (a / b).ln().abs()
         });
         let misfit: i32 = forks.iter().map(|fork| fork.misfit(counts)).sum();
-        stray + apart.sum::<f32>() + 100.0 * misfit as f32
+        let cramped: i32 = forks.iter().map(|fork| fork.cramped(counts)).sum();
+        stray + apart.sum::<f32>() + 100.0 * misfit as f32 + CRAMPED * cramped as f32
     };
     // What fits is found by small changes for the better, from different starts. That can
     // get stuck, and then one of the others goes further.
@@ -1374,6 +1405,18 @@ impl Fork {
             tubes: tubes.map_err(|_| "a fork is not of three limbs")?,
             way: Way::Free,
         })
+    }
+
+    /// How many of the limbs that part have only one edge around their outer side. It would go
+    /// straight through the flesh there, and pinch off a thin toe.
+    fn cramped(&self, counts: &[i32]) -> i32 {
+        let [x, a, b] = self.tubes.map(|tube| counts[tube]);
+        let is_one = |edges: i32| i32::from(edges < 2);
+        match self.way {
+            Way::Free => is_one((x + a - b) / 2) + is_one((x + b - a) / 2),
+            Way::Both => is_one(a - (a + b / 2 - x / 2) / 2),
+            Way::Twins | Way::Middle => 0,
+        }
     }
 
     /// 0 if these numbers of edges fit together, and more the less they do.

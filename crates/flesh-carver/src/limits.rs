@@ -42,9 +42,18 @@ fn rows(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             TurnGrip::Sway,
             "Side to side",
             SWAY,
-            &[(Room::Aside, "How far"), (Room::Around, "All around")],
+            &[
+                (Room::Aside, "One side"),
+                (Room::OtherSide, "Other side"),
+                (Room::Around, "All around"),
+            ],
         ),
-        (TurnGrip::Twist, "Twist", TWIST, &[(Room::Twist, "How far")]),
+        (
+            TurnGrip::Twist,
+            "Twist",
+            TWIST,
+            &[(Room::Twist, "One way"), (Room::OtherTwist, "Other way")],
+        ),
     ]
     .into_iter()
     .enumerate()

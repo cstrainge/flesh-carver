@@ -27,12 +27,12 @@ impl Studio {
         let Some([one, other]) = self.pair() else {
             return false;
         };
-        let lifted = [one, other].map(|plate| Pattern::of(&self.armature, &self.flesh, plate));
+        let lifted = [one, other].map(|plate| Pattern::of(&self.armature, self.flesh(), plate));
         let [Some(pattern), Some(added)] = lifted else {
             return false;
         };
         let (kept, gone) = (one.name.clone(), other.name.clone());
-        let joined = pattern.joined(&self.flesh, &added);
+        let joined = pattern.joined(self.flesh(), &added);
         let Some(joined) = joined.and_then(|joined| self.seated(&joined)) else {
             return false;
         };
@@ -81,9 +81,9 @@ impl Studio {
 
     /// The plate of a pattern, on the bone that is nearest to its own middle.
     pub(super) fn seated(&self, pattern: &Pattern) -> Option<Plate> {
-        let plate = pattern.laid(&self.armature, &self.flesh)?;
-        let pattern = Pattern::of(&self.armature, &self.flesh, &plate)?;
-        pattern.laid(&self.armature, &self.flesh)
+        let plate = pattern.laid(&self.armature, self.flesh())?;
+        let pattern = Pattern::of(&self.armature, self.flesh(), &plate)?;
+        pattern.laid(&self.armature, self.flesh())
     }
 
     /// Makes what happened to plates one step to undo. Scars in plates that changed stay

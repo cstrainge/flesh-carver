@@ -99,8 +99,8 @@ fn limits_of_either_arm_stop_both() {
     let hinge = Turning::Hinge {
         way: 0.0,
         range: [-0.4, 0.4],
-        give: 0.1,
-        twist: 0.3,
+        give: Turning::even(0.1),
+        twist: Turning::even(0.3),
         follows: true,
     };
     for name in ["arm_right.0", "arm_right.1", "arm_right.2"] {
