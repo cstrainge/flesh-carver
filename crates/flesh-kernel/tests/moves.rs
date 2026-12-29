@@ -1,6 +1,6 @@
 //! Moves from key pose to key pose.
 
-use flesh_kernel::{Armature, Bone, Joint, JointId, Move, Pose, Quat, Stance, Vec3};
+use flesh_kernel::{Armature, Bone, Floor, Joint, JointId, Move, Pose, Quat, Stance, Vec3};
 
 fn joint(x: f32, y: f32) -> Joint {
     Joint::new(Vec3::new(x, y, 0.0), 0.05, 0.01)
@@ -35,7 +35,7 @@ fn bent(body: &Armature, name: &str, angle: f32) -> Stance {
 
 /// How far the left knee is bent at a frame.
 fn knee(body: &Armature, it: &Move, frame: f32) -> f32 {
-    let pose = it.at(body, frame).unwrap();
+    let pose = it.at(body, None, frame).unwrap();
     let turn = pose.rotation(body.find("knee_left").unwrap());
     turn.to_scaled_axis().x
 }
@@ -82,7 +82,7 @@ fn a_loop_has_no_seam() {
     // One key is a pose that stays, and none is no pose.
     let (body, it) = bends(&[(7, 0.3)], 40, true);
     assert!((knee(&body, &it, 33.0) - 0.3).abs() < 1e-3);
-    assert!(bends(&[], 40, true).1.at(&body, 3.0).is_none());
+    assert!(bends(&[], 40, true).1.at(&body, None, 3.0).is_none());
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn a_foot_that_is_pinned_in_both_keys_stays_put() {
     it.set_key(0, Stance::of(&body, &up));
     it.set_key(10, Stance::of(&body, &down));
     for frame in 0..20 {
-        let pose = it.at(&body, frame as f32).unwrap();
+        let pose = it.at(&body, None, frame as f32).unwrap();
         assert!(at(&pose, foot).distance(home) < 0.01, "it slips at {frame}");
         assert!(pose.is_pinned(foot));
     }
@@ -124,4 +124,86 @@ fn a_stance_is_the_same_pose_again() {
     assert_eq!(Stance::of(&body, &stance.pose(&body)), stance);
     stance.rename(|name| (name != "knee_right").then(|| name.to_owned()));
     assert_eq!(stance.joints().count(), 0);
+}
+
+fn place(body: &Armature, pose: &Pose, name: &str) -> Vec3 {
+    let joint = body.find(name).unwrap();
+    let joints = body.joints(pose);
+    joints.iter().find(|(other, _)| *other == joint).unwrap().1
+}
+
+/// The body moved by `by`, with its feet at these places.
+fn steps(body: &Armature, by: Vec3, left: Vec3, right: Vec3) -> Stance {
+    let mut pose = Pose::default();
+    pose.shift(by);
+    let feet = [("foot_left", left), ("foot_right", right)];
+    let feet = feet.map(|(name, to)| (body.find(name).unwrap(), to));
+    Stance::of(body, &body.plant(&pose, &feet, Vec3::Z))
+}
+
+#[test]
+fn feet_on_the_floor_stay_put_without_a_pin() {
+    let (body, floor) = (walker(), Floor::level(0.0));
+    let home = ["foot_left", "foot_right"].map(|name| place(&body, &Pose::default(), name));
+    // The left foot stands, the right one takes a step forward while the body dips and sways.
+    let ahead = home[1] + Vec3::new(0.0, 0.0, 0.3);
+    let mut it = Move::new("step", 20, false);
+    it.set_key(0, steps(&body, Vec3::ZERO, home[0], home[1]));
+    it.set_key(
+        20,
+        steps(&body, Vec3::new(0.05, -0.2, 0.15), home[0], ahead),
+    );
+    let slips = |floor: Option<&Floor>| {
+        let slips = (0..=20).map(|frame| {
+            let pose = it.at(&body, floor, frame as f32).unwrap();
+            place(&body, &pose, "foot_left").distance(home[0])
+        });
+        slips.fold(0.0, f32::max)
+    };
+    assert!(slips(None) > 0.01, "nothing to hold back");
+    assert!(slips(Some(&floor)) < 2e-3, "{}", slips(Some(&floor)));
+    // The other one gets where its key has it.
+    let end = it.at(&body, Some(&floor), 20.0).unwrap();
+    assert!(place(&body, &end, "foot_right").distance(ahead) < 0.01);
+}
+
+#[test]
+fn nothing_sinks_through_the_floor_between_keys() {
+    let (body, floor) = (walker(), Floor::level(0.0));
+    let home = ["foot_left", "foot_right"].map(|name| place(&body, &Pose::default(), name));
+    // The left leg swings through from behind to the front, nearly stretched in the middle.
+    let far = |z: f32| home[0] + Vec3::new(0.0, 0.0, z);
+    let mut it = Move::new("swing", 20, false);
+    for (frame, z) in [(0, -0.5), (20, 0.5)] {
+        it.set_key(frame, steps(&body, Vec3::NEG_Y * 0.12, far(z), home[1]));
+    }
+    let above = |floor_to_use: Option<&Floor>, frame: f32| {
+        let pose = it.at(&body, floor_to_use, frame).unwrap();
+        floor.above(place(&body, &pose, "foot_left")) - 0.05
+    };
+    let lowest = |to_use: Option<&Floor>| {
+        let all = (0..=200).map(|i| above(to_use, i as f32 / 10.0));
+        all.fold(f32::INFINITY, f32::min)
+    };
+    assert!(lowest(None) < -0.03, "it never sank: {}", lowest(None));
+    assert!(lowest(Some(&floor)) > -5e-3, "{}", lowest(Some(&floor)));
+    // It comes and goes without a jump.
+    let mut last = above(Some(&floor), 0.0);
+    for i in 1..=200 {
+        let now = above(Some(&floor), i as f32 / 10.0);
+        assert!((now - last).abs() < 0.01, "it jumps at {i}");
+        last = now;
+    }
+}
+
+#[test]
+fn a_key_may_press_a_foot_into_the_floor() {
+    let (body, floor) = (walker(), Floor::level(0.0));
+    let home = ["foot_left", "foot_right"].map(|name| place(&body, &Pose::default(), name));
+    let deep = home[0] - Vec3::Y * 0.02;
+    let mut it = Move::new("press", 20, false);
+    it.set_key(0, steps(&body, Vec3::ZERO, home[0], home[1]));
+    it.set_key(10, steps(&body, Vec3::NEG_Y * 0.1, deep, home[1]));
+    let pose = it.at(&body, Some(&floor), 10.0).unwrap();
+    assert!(place(&body, &pose, "foot_left").distance(deep) < 2e-3);
 }

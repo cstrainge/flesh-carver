@@ -30,19 +30,21 @@ fn shake(body: &Armature, loops: bool) -> Move {
 }
 
 fn work_out(body: &Armature, of: &Move) -> Take {
-    Take::work_out(body, of, None, |_| true).unwrap()
+    Take::work_out(body, of, None, None, |_| true).unwrap()
 }
 
 /// Where the tip of the tail is.
 fn tip(body: &Armature, of: &Move, take: &Take, frame: f32) -> Vec3 {
-    let pose = take.sway(frame).pose(body, &of.at(body, frame).unwrap());
+    let pose = take
+        .sway(frame)
+        .pose(body, &of.at(body, None, frame).unwrap());
     let joints = body.joints(&pose);
     let find = |joint: JointId| joints.iter().find(|(own, _)| *own == joint).unwrap().1;
     find(body.find("tail.3").unwrap())
 }
 
 fn flesh(body: &Armature, of: &Move, take: &Take, frame: f32) -> Field {
-    let pose = of.at(body, frame).unwrap();
+    let pose = of.at(body, None, frame).unwrap();
     body.compile_swaying(&pose, &take.sway(frame)).unwrap()
 }
 
@@ -69,7 +71,7 @@ fn it_comes_out_the_same_every_time() {
         assert_eq!(ripple(&body, &it, &a, frame), ripple(&body, &it, &b, frame));
     }
     // Also with a skin that has been somewhere before.
-    let again = Take::work_out(&body, &it, a.skin().cloned(), |_| true).unwrap();
+    let again = Take::work_out(&body, &it, None, a.skin().cloned(), |_| true).unwrap();
     assert_eq!(
         ripple(&body, &it, &a, 11.0),
         ripple(&body, &it, &again, 11.0)
@@ -82,7 +84,7 @@ fn what_is_loose_comes_after() {
     let it = shake(&body, false);
     let take = work_out(&body, &it);
     let stiff = |frame| {
-        let at = body.joints(&it.at(&body, frame).unwrap());
+        let at = body.joints(&it.at(&body, None, frame).unwrap());
         at.last().unwrap().1
     };
     assert!(tip(&body, &it, &take, 0.0).distance(stiff(0.0)) < 1e-3);
@@ -114,11 +116,12 @@ fn it_knows_what_it_is_of_and_can_be_stopped() {
     let body = beast(0.0, 0.6);
     let it = shake(&body, true);
     let take = work_out(&body, &it);
-    assert!(take.is_of(&it) && take.fits(&body));
-    assert!(!take.is_of(&shake(&body, false)));
+    assert!(take.is_of(&it, None) && take.fits(&body));
+    assert!(!take.is_of(&shake(&body, false), None));
+    assert!(!take.is_of(&it, Some(&flesh_kernel::Floor::level(0.0))));
     assert!(!take.fits(&beast(0.0, 0.5)));
     let mut told = Vec::new();
-    let stopped = Take::work_out(&body, &it, None, |done| {
+    let stopped = Take::work_out(&body, &it, None, None, |done| {
         told.push(done);
         done < 0.5
     });

@@ -13,8 +13,8 @@
 use super::{
     Studio, expressions::TugGrab, eyes::EyeGrab, faces::FaceGrab, fan::FanGrab, group::GroupGrab,
     joint_gizmo::JointGrab, limbs::LimbGrab, limits::TurnGrab, mouths::JawGrab,
-    muscle_groups::MusclesGrab, plates::PlateGrab, select::SelectGrab, solid_gizmo::SolidGrab,
-    straps::StrapGrab, strings::StringGrab, webs::WebGrab,
+    muscle_groups::MusclesGrab, plates::PlateGrab, segments::SegmentGrab, select::SelectGrab,
+    solid_gizmo::SolidGrab, straps::StrapGrab, strings::StringGrab, webs::WebGrab,
 };
 
 /// Whatever is in the hand. Each tool asks for its own kind and gets nothing if it is another.
@@ -77,6 +77,7 @@ holdable! {
     Limb(LimbGrab),
     Muscles(MusclesGrab),
     Plate(PlateGrab),
+    Segment(SegmentGrab),
     Select(SelectGrab),
     Solid(SolidGrab),
     Strap(StrapGrab),
@@ -128,6 +129,7 @@ impl Studio {
             Some(Held::Limb(_) | Held::Solid(_)) => drop(self.limb_release()),
             Some(Held::Muscles(_)) => drop(self.muscles_release()),
             Some(Held::Plate(_)) => self.plate_release(),
+            Some(Held::Segment(_)) => drop(self.segment_release()),
             Some(Held::Select(_)) => self.select_release(),
             Some(Held::Strap(_)) => drop(self.strap_release()),
             Some(Held::String(_)) => self.finish_string_dial(),

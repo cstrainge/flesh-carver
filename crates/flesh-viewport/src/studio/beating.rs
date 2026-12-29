@@ -47,6 +47,15 @@ impl Dice {
     }
 }
 
+/// What some of the turns are for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Extra {
+    Hair,
+    Web,
+    Strings,
+    Bones,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Edit {
     Stretch,
@@ -117,6 +126,8 @@ enum Edit {
     /// Edit layers are made, picked, hidden and merged. What is picked stays in hand for the
     /// edits after it.
     Layers,
+    /// Down to the bones, one of the things to do there, and back up.
+    Bones,
     Mirror,
     MoveFloor,
     /// The file was written and read again.
@@ -198,6 +209,7 @@ const ON_WEBS: [Edit; 5] = [
     Edit::MoveWeb,
     Edit::TuneWeb,
 ];
+const ON_BONES: [Edit; 1] = [Edit::Bones];
 const ON_SLIDERS: [Edit; 3] = [Edit::MakeSlider, Edit::MoveSlider, Edit::Layers];
 const ON_STRINGS: [Edit; 5] = [
     Edit::Isolate,
@@ -658,7 +670,9 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             if dice.below(2) == 0 {
                 studio.pick_muscle(&strap);
             }
-            let from = camera.locate(on);
+            let knots = studio.muscle_knots(&camera, REACH);
+            let knot = dice.pick(&knots).filter(|_| dice.below(2) == 0);
+            let from = camera.locate(knot.map_or(on, |knot| knot.at));
             let hold = studio.muscle_hold(&camera, from, REACH, dice.below(4) == 0);
             let is_held = match hold {
                 Some(MuscleHold::Knot(kind)) => studio.knot_press(kind, &camera, from, REACH),
@@ -887,6 +901,49 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             } else {
                 sculpt(studio, &camera, at, to);
             }
+        }
+        Edit::Bones => {
+            studio.set_depth(Anatomy::Bones);
+            let what = dice.below(5);
+            match what {
+                0 | 1 => {
+                    let brush = dice.below(Brushes::ALL.len());
+                    let mut brushes = studio.brushes();
+                    brushes.picked = Brushes::ALL[brush];
+                    studio.set_brushes(brushes);
+                    let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
+                    sculpt(studio, &camera, at, to);
+                }
+                2 if studio.bone_dials(handle).is_some() => {
+                    let dial = match dice.below(2) {
+                        0 => BoneDial::Thickness(dice.between(0.0, 1.0)),
+                        _ => BoneDial::Width(dice.between(0.3, 3.0)),
+                    };
+                    studio.shape_bone(handle, dial);
+                    studio.drop_joint();
+                }
+                _ if studio.bone_dials(handle).is_some() => {
+                    let count = 1 + dice.below(8);
+                    studio.shape_bone(handle, BoneDial::Segments(count));
+                    studio.drop_joint();
+                    let joint = studio.handles()[handle].joint;
+                    let limb = studio.armature.name(joint).split('.').next().unwrap();
+                    let segment = format!("{limb}/{}", dice.below(count));
+                    if let [from, to] = studio.segment_line(&segment)[..] {
+                        let at = camera.locate(from.lerp(to, 0.7));
+                        if studio.segment_press(&camera, ray(at), at) {
+                            let to = [at[0] + by[0], at[1] + by[1]];
+                            for at in on_way(at, to, 4) {
+                                studio.segment_drag(at);
+                            }
+                            studio.segment_release();
+                        }
+                    }
+                }
+                _ => {}
+            }
+            studio.set_depth(Anatomy::Clothes);
+            return format!("{name}, thing {what}");
         }
         Edit::MoveStroke | Edit::TuneStroke | Edit::DeleteStroke => {
             let ray = camera.ray(at[0], at[1]);
@@ -1310,6 +1367,7 @@ impl Places {
                 | Edit::CloseMouth
                 | Edit::TuneSkin
                 | Edit::Sculpt
+                | Edit::Bones
                 | Edit::Scar
                 | Edit::PullLock
                 | Edit::BendLock
@@ -1536,33 +1594,45 @@ fn beating(seed: u64) -> Result<(), String> {
     let mut mask_dice = Dice(!seed);
     let mut hair_dice = Dice(!seed << 13);
     let mut web_dice = Dice(!seed << 21);
-    let mut string_dice = Dice(!seed << 13);
+    let mut string_dice = Dice(!seed << 17);
+    let mut bone_dice = Dice(!seed << 29);
     let mut slider_dice = Dice(!seed << 7);
     let first = all_of(&studio);
     let mut log = Vec::new();
     // These do not keep it from being beaten further.
     let mut troubles = Vec::new();
     let result = (|| {
-        // Hair, webs and strings are more on top, so that the others are the same as without them.
-        let turns =
-            (0..2 * EDITS).flat_map(|i| [(i, false, false), (i, true, false), (i, false, true)]);
-        let is_on = |(i, is_hair, is_web): &(usize, bool, bool)| match (is_hair, is_web) {
-            (true, _) => i % 8 == 5,
-            (_, true) => i % 4 == 3,
-            _ => true,
+        // Hair, webs, strings and bones are more on top, so that the others are the same as without them.
+        let turns = (0..2 * EDITS).flat_map(|i| {
+            [
+                None,
+                Some(Extra::Hair),
+                Some(Extra::Web),
+                Some(Extra::Strings),
+                Some(Extra::Bones),
+            ]
+            .map(|extra| (i, extra))
+        });
+        let is_on = |(i, extra): &(usize, Option<Extra>)| match extra {
+            Some(Extra::Hair) => i % 8 == 5,
+            Some(Extra::Web) => i % 8 == 3,
+            Some(Extra::Strings) => i % 8 == 7,
+            Some(Extra::Bones) => i % 8 == 1,
+            None => true,
         };
-        for (i, is_hair, is_web) in turns.filter(is_on) {
+        for (i, extra) in turns.filter(is_on) {
             // One of the others between each of these.
             let (dice, edits) = match i % 4 {
-                _ if is_hair => (&mut hair_dice, &ON_HAIR[..]),
-                _ if is_web && i % 8 == 7 => (&mut string_dice, &ON_STRINGS[..]),
-                _ if is_web => (&mut web_dice, &ON_WEBS[..]),
+                _ if extra == Some(Extra::Hair) => (&mut hair_dice, &ON_HAIR[..]),
+                _ if extra == Some(Extra::Web) => (&mut web_dice, &ON_WEBS[..]),
+                _ if extra == Some(Extra::Strings) => (&mut string_dice, &ON_STRINGS[..]),
+                _ if extra == Some(Extra::Bones) => (&mut bone_dice, &ON_BONES[..]),
                 1 => (&mut mask_dice, &ON_MASKS[..]),
                 3 => (&mut slider_dice, &ON_SLIDERS[..]),
                 _ => (&mut dice, &ALL[..]),
             };
             let edit = match i % 20 {
-                19 if !is_web => Edit::Reread,
+                19 if extra.is_none() => Edit::Reread,
                 _ => dice.pick(edits).unwrap(),
             };
             let before = parts(&studio);
@@ -1608,7 +1678,7 @@ fn beating(seed: u64) -> Result<(), String> {
             let mut made_with = brushes(&studio);
             let strokes_before = studio.strokes.clone();
             log.push(format!("{edit:?}"));
-            if i % 4 != 1 || is_hair {
+            if i % 4 != 1 || extra.is_some() {
                 // As when another tool is picked.
                 studio.show_masks(false);
             }
