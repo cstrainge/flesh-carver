@@ -64,7 +64,8 @@ pub(crate) struct Tight {
 impl Tight {
     /// `None` if the skin stays as it is.
     pub fn new(amount: f32, body: &Field) -> Option<Self> {
-        if amount <= 0.0 && body.lumps().is_empty() {
+        let is_padded = body.pads().iter().any(|pad| pad.kind.thick > 0.0);
+        if amount <= 0.0 && body.lumps().is_empty() && !is_padded {
             return None;
         }
         let mut digest = Digest::new();
@@ -90,6 +91,9 @@ impl Tight {
             digest.numbers(lump.center.to_array());
             digest.numbers(lump.turn.to_array());
             digest.numbers(lump.size.to_array());
+        }
+        for pad in body.pads() {
+            pad.digest(&mut digest);
         }
         let key = digest.key();
         Some(Self { amount, key })
@@ -229,6 +233,8 @@ struct Point {
     /// How far in it can go before there is something hard, and before it turns inside out.
     room: f32,
     deepest: f32,
+    /// How far out painted fat would hold it.
+    padded: f32,
     around: std::ops::Range<usize>,
     /// How much of the skin it stands for. Where there are more points, each has less.
     area: f32,
@@ -271,6 +277,11 @@ impl Net {
                     bend: bend.clamp(-most, most),
                     room: inside.room(*at, out, radius),
                     deepest,
+                    padded: body
+                        .pads()
+                        .iter()
+                        .map(|pad| pad.height(*at, out, radius))
+                        .sum(),
                     around: 0..0,
                     area: 1.0,
                     away: 1.0,
@@ -368,7 +379,7 @@ impl Net {
                 let drape = span.max(least);
                 // The mean of those around stands for how the skin bends between them.
                 let pull = 4.0 * drape * drape / (point.away * self.gap * self.gap);
-                let wanted = (span * span * point.bend + pull * mean) / (1.0 + pull);
+                let wanted = (span * span * point.bend - point.padded + pull * mean) / (1.0 + pull);
                 let depth = (point.depth + EAGER * (wanted - point.depth)).min(point.room);
                 most = most.max((depth - point.depth).abs());
                 self.points[i].depth = depth;

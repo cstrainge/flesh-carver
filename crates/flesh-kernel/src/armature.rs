@@ -8,7 +8,7 @@ use std::{
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Expression, Eye, Field, Fold, Form, Head, Hide, Miter, Part, Plate,
+    Beat, CrossSection, Expression, Eye, Field, Fold, Form, Head, Hide, Miter, Pad, Part, Plate,
     PosedPlate, PosedTug, Root, Sac, Shaped, Side, Strap, Sway, TaperedCapsule, Tie, Tug, Turning,
     Web, WebPanel,
     beat::Rhythm,
@@ -235,6 +235,8 @@ pub struct Armature {
     jiggle: f32,
     squish: f32,
     tight: f32,
+    /// Fat that is painted on.
+    pads: Arc<[Pad]>,
     /// Parts and joints that are exported in a layer of their own, with its name.
     layers: Vec<[Arc<str>; 2]>,
     /// Limbs whose bones come in segments, and how long each is next to the others.
@@ -564,6 +566,7 @@ impl Armature {
             jiggle: 0.0,
             squish: Self::SQUISH,
             tight: 0.0,
+            pads: Arc::new([]),
             layers: Vec::new(),
             segments: Vec::new(),
         }
@@ -823,6 +826,22 @@ impl Armature {
     /// given to 1. It only shows with [clay](crate::Clay) that follows it.
     pub fn set_tight(&mut self, tight: f32) {
         self.tight = tight.clamp(0.0, 1.0);
+    }
+
+    /// Fat that is painted on.
+    pub fn pads(&self) -> &[Pad] {
+        &self.pads
+    }
+
+    /// Paints fat on. A later one decides how loose the flesh is where two overlap. Like tight
+    /// skin it only shows with [clay](crate::Clay) that follows it.
+    pub fn set_pads(&mut self, pads: Vec<Pad>) {
+        self.pads = pads.into();
+    }
+
+    /// Whether any of the flesh can swing.
+    pub fn is_loose(&self) -> bool {
+        self.jiggle > 0.0 || self.pads.iter().any(|pad| pad.kind.loose > 0.0)
     }
 
     /// Makes the flesh around a joint plumper or bonier than the rest of the creature. See
@@ -2744,6 +2763,7 @@ impl Armature {
         let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
         field.set_creases(self.creases(&fleshed));
         field.set_tight(self.tight);
+        field.set_pads(self.pads.clone());
         let lumps = self.sacs.iter().filter_map(|sac| {
             let part = field.part(&sac.home)?;
             Some(sac.at_rest(&part.rest))

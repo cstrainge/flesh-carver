@@ -7,7 +7,7 @@ use std::{
 use glam::{Quat, Vec3};
 
 use crate::{
-    Clay, Coat, Crease, Distance, Drift, Fold, Lump, Meeting, Member, Mouth, Pelt, PosedEye,
+    Clay, Coat, Crease, Distance, Drift, Fold, Lump, Meeting, Member, Mouth, Pad, Pelt, PosedEye,
     PosedHead, PosedPelt, PosedPlate, PosedTug, Press, Shaped, Stiff, TaperedCapsule, WebPanel,
     Worn,
     contact::{Anatomy, Layout},
@@ -274,6 +274,7 @@ pub struct Field {
     webs: Vec<WebPanel>,
     creases: Vec<Crease>,
     tight: f32,
+    pads: Arc<[Pad]>,
     /// Soft things at rest that hold its skin out.
     lumps: Vec<Lump>,
     /// The hard things inside of it at rest, if its skin is tight.
@@ -331,6 +332,7 @@ impl Field {
             webs: Vec::new(),
             creases: Vec::new(),
             tight: 0.0,
+            pads: Arc::new([]),
             lumps: Vec::new(),
             skeleton: None,
             heads: Vec::new(),
@@ -369,6 +371,14 @@ impl Field {
 
     pub(crate) fn set_tight(&mut self, tight: f32) {
         self.tight = tight;
+    }
+
+    pub(crate) fn set_pads(&mut self, pads: Arc<[Pad]>) {
+        self.pads = pads;
+    }
+
+    pub(crate) fn pads(&self) -> &[Pad] {
+        &self.pads
     }
 
     pub(crate) fn set_lumps(&mut self, lumps: Vec<Lump>) {

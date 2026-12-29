@@ -1303,7 +1303,10 @@ impl Clay {
         let cells = self.index.iter().enumerate();
         let sculpted = cells.filter(|(_, cell)| {
             let cell = cell.checked_sub(1).map(|cell| &self.cells[cell as usize]);
-            cell.is_some_and(|cell| self.most(cell, &self.slopes) > 0.0)
+            // Where there is as much of it all over, it has no slope.
+            let any =
+                |cell| self.most(cell, &self.slopes) > 0.0 || self.most(cell, &self.highs) > 0.0;
+            cell.is_some_and(any)
         });
         let middle = |slot: usize| self.brick_of(slot).map(|i| i as f32 + 0.5);
         sculpted
