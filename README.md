@@ -51,6 +51,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   makes it thicker.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
   held. Then drag one and they all go: a row of plates, or two whole fingers.
+  A click on bare flesh with `Shift` picks a whole limb.
   With two plates picked, *Join* makes them one.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
   overlapping armor, ribs, spines, teeth. Go back to make the row shorter. Its dials then
@@ -87,8 +88,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Ball* are good places to start from. Click another joint to go on with that one, and press
   *Done* or Esc to go back to posing. The limits stay on, and their dots are out of the way.
   *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
-  shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
-  move as one piece, and the limbs that start there still swing. To
+  shoulder, pick its joints with Select (Shift-click) and press *Lock together*. In Pose they
+  then move as one piece, and the limbs that start there still swing. Stretch can still
+  change the shape of that piece. To
   make two hands grow into one lump, pick a joint of each arm and press *Tie ends together*.
   Wherever one goes, the other comes along, as far as the limits of both let it. Melt the
   flesh with Fuse. *Glide* lets a whole limb
@@ -106,6 +108,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   face capture knows.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
   comes along, unless you turn that off. Click a joint to set its thickness.
+  Pull a knuckle and the palm changes shape with it: the bones beside it give a little, and
+  the flesh between them fills the gap. Hold Ctrl or Cmd to move only that one point.
   The limb of a selected joint has a small dot halfway along each bone. Click or drag one
   for another joint there.
 - **Solid** turns flesh hard, with Select, Stretch or Grow. Click a joint and pull up
@@ -336,7 +340,7 @@ Everything has a button. These are quicker:
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string, scar or lock of hair under the pointer, with any tool. A limb closes up around a joint that goes |
 | Ctrl or Cmd and drag, with Muscle | Make a new one. Without the key a drag only changes what is there |
 | Ctrl or Cmd during a drag of a muscle | Put it on whatever is under the pointer, also on another limb |
-| Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
+| Ctrl or Cmd while stretching | Move only this one point, or the rest of the limb too if you turned that off |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
 | `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |
