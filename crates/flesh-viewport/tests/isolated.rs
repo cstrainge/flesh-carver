@@ -216,3 +216,41 @@ fn flesh_on_the_floor_leaves_nothing_behind() {
     studio.lay_flat();
     pair.check(&studio, "standing up");
 }
+
+#[test]
+fn flesh_goes_flat_as_soon_as_the_card_can_draw_it() {
+    let mut studio = fixture("tests/fixtures/foot.flesh");
+    studio.finish_clay();
+    let mut pair = Pair::new(&studio);
+    let see = |pair: &Pair, renderer: &Renderer| pixels(&pair.gpu, renderer, &pair.frame).unwrap();
+    let whole = see(&pair, &pair.old);
+    assert!(!pair.old.waits_for_more());
+
+    // A window does not hang until it can, and draws all of the foot until then.
+    pair.old.hurry();
+    assert!(studio.press_flat());
+    pair.old.load(&pair.gpu, &studio);
+    let mut looks = 0;
+    while !pair.old.has_more_come() {
+        assert!(pair.old.waits_for_more());
+        if looks == 0 && !pair.old.has_more_come() {
+            let now = see(&pair, &pair.old);
+            let is_other = |(a, b): &(&u8, &u8)| a.abs_diff(**b) > 12;
+            let count = whole.iter().zip(&now).filter(is_other).count();
+            assert!(count < 60, "{count} numbers are different while it waits");
+        }
+        looks += 1;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    pair.check(&studio, "waiting for the floor");
+    assert!(!pair.old.waits_for_more());
+    assert_ne!(whole, see(&pair, &pair.old), "it is not flat");
+
+    // Off the floor and on it again, it does not have to wait.
+    assert!(studio.lay_flat());
+    pair.check(&studio, "lifting it");
+    assert!(studio.press_flat());
+    pair.old.load(&pair.gpu, &studio);
+    assert!(!pair.old.waits_for_more());
+    pair.check(&studio, "putting it down");
+}
