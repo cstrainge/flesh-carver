@@ -339,6 +339,8 @@ pub struct Studio {
     /// The side of a body in the hand, to make it wider or deeper.
     pub(crate) molding: Option<Molding>,
     pub(crate) pinch: Option<Pinch>,
+    /// The head whose skin was pulled last.
+    pub(crate) pinched: Option<Arc<str>>,
     pub(crate) side_pull: Option<SidePull>,
     /// The pose to go back to after playing.
     resting: Option<Pose>,
@@ -502,6 +504,7 @@ impl Studio {
             pinch_size: crate::shape::PINCH,
             molding: None,
             pinch: None,
+            pinched: None,
             side_pull: None,
             resting: None,
             moves: Arc::new([]),

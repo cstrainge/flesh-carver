@@ -78,6 +78,8 @@ const COVERED: f32 = 0.25;
 /// how thin it can get, in meters.
 const BURIED: f32 = 0.8;
 const THINNEST: f32 = 0.001;
+/// How softly the skin of a head can run into the neck.
+const SOFTNESSES: [f32; 2] = [0.005, 0.3];
 /// The most that the skin of a head jumps out to a neck that covers it.
 const MOST_COVERED: f32 = 4.0;
 
@@ -194,7 +196,14 @@ impl Studio {
         self.shapes_spot = only;
     }
 
-    /// How far around such a pull reaches.
+    /// The head that was pulled last, or else the first.
+    fn pinched_head(&self) -> Option<&Head> {
+        let mut heads = self.armature.heads().iter();
+        let last = heads.find(|head| Some(&head.name) == self.pinched.as_ref());
+        last.or(self.armature.heads().first())
+    }
+
+    /// How far around such a pull reaches, and how softly the head runs into the neck.
     pub fn shape_dials(&self) -> Vec<Dial> {
         let has_heads = !self.armature.heads().is_empty();
         let reach = Dial {
@@ -203,11 +212,42 @@ impl Studio {
             range: PINCHES,
         };
         let is_used = self.shapes_spot || has_heads;
-        is_used.then_some(reach).into_iter().collect()
+        let neck = self.pinched_head().map(|head| Dial {
+            label: "Into the neck".to_owned(),
+            value: head.softness,
+            range: SOFTNESSES,
+        });
+        is_used.then_some(reach).into_iter().chain(neck).collect()
     }
 
-    pub fn set_shape_reach(&mut self, reach: f32) {
-        self.pinch_size = reach.clamp(PINCHES[0], PINCHES[1]);
+    pub fn set_shape_dial(&mut self, index: usize, value: f32) {
+        if index == 0 {
+            self.pinch_size = value.clamp(PINCHES[0], PINCHES[1]);
+            return;
+        }
+        let Some(head) = self.pinched_head() else {
+            return;
+        };
+        let head = Head {
+            softness: value.clamp(SOFTNESSES[0], SOFTNESSES[1]),
+            ..head.clone()
+        };
+        self.hold_all();
+        let twin = twin_name(&head.name).filter(|_| self.is_mirrored());
+        let names = [Some(&*head.name), twin.as_deref()];
+        if let Some(document) = &mut self.document {
+            document.start_over();
+            for name in names.into_iter().flatten() {
+                document.also(|document| document.set_head_shape(name, &head));
+            }
+            let Some(armature) = document.build().armature else {
+                return;
+            };
+            self.armature = armature;
+        } else if let Some(own) = self.armature.head_mut(&head.name) {
+            *own = head;
+        }
+        self.reshaped();
     }
 
     /// Takes hold of the skin of a head at `hit`.
@@ -297,6 +337,7 @@ impl Studio {
         let was = pinch.head.clone();
         let name = pinch.head.name.clone();
         let twin = twin_name(&name).filter(|_| self.is_mirrored());
+        self.pinched = Some(name.clone());
         self.hold_all();
         let Some(grab) = &self.grab else {
             return true;
@@ -769,6 +810,16 @@ mod tests {
         let (now, as_long) = horn(&studio);
         assert!((now - above_skin).abs() < 0.006, "{above_skin} {now}");
         assert!(as_long.distance(long) < 1e-3);
+        // A slider sets how softly it runs into the neck, as one step to undo.
+        let pushed = text(&studio);
+        for soft in [0.02, 0.05] {
+            studio.set_shape_dial(1, soft);
+        }
+        studio.release_shape();
+        assert_eq!(studio.armature.heads()[0].softness, 0.05);
+        assert!(text(&studio).contains("softness = 0.05"));
+        studio.undo();
+        assert_eq!(text(&studio), pushed);
         for _ in 0..4 {
             studio.undo();
         }

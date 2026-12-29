@@ -2127,7 +2127,7 @@ impl App {
                             self.say(why);
                         }
                     }
-                    Tunes::Shape => self.studio.set_shape_reach(value),
+                    Tunes::Shape => self.studio.set_shape_dial(index, value),
                     Tunes::Nothing => {}
                 }
             }
@@ -2361,7 +2361,8 @@ impl App {
                     self.studio.release_muscle();
                     self.studio.drop_joint();
                 }
-                Tunes::Loose | Tunes::Shape | Tunes::Nothing => {}
+                Tunes::Shape => self.studio.release_shape(),
+                Tunes::Loose | Tunes::Nothing => {}
             },
             None => return,
         }

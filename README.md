@@ -141,7 +141,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   Only the place you pull changes, so the waist can stay narrow, and arms and legs keep
   their place on the skin. Pick *One side* to pull only the skin near the pointer out of
   any limb, or push it in: the ball of a thumb, a calf, a brow or a snout. *Reach* sets how
-  much comes along. Where limbs run into each other, select one first and the pull goes to
+  much comes along. On a head, *Into the neck* sets
+  how softly the two run together. Where limbs run into each other, select one first and the pull goes to
   that one. Heads always work this way. Skin that faces you comes out with a pull up.
   On a head, pull the tip of the nose or the back of the skull to make it longer. A skull
   can be pulled straight out of a neck that is thicker than it.
