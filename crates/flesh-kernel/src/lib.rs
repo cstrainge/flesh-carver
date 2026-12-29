@@ -50,6 +50,7 @@ mod mask;
 mod memo;
 mod mouth;
 mod moves;
+pub mod noise;
 mod pattern;
 mod pins;
 mod plate;

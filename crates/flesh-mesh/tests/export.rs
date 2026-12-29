@@ -587,7 +587,7 @@ fn textures_show_what_is_in_the_skin() {
         assert_eq!(texture.pixels.len(), SIDE * SIDE * texture.channels);
         texture.pixels.clone()
     };
-    assert_eq!(cut.len(), 8);
+    assert_eq!(cut.len(), 9);
     assert!(find(&bare, "scar").iter().all(|v| *v == 0));
     assert!(find(&cut, "scar").iter().filter(|v| **v > 200).count() > 20);
     // The body is smooth, so the bare normals point straight out nearly everywhere, and only
@@ -599,6 +599,78 @@ fn textures_show_what_is_in_the_skin() {
     let (before, after) = (steep(&bare), steep(&cut));
     assert!(before < SIDE * SIDE / 50, "{before}");
     assert!(after > before + 20, "{before} to {after}");
+}
+
+/// Where flesh lies close together the shade goes into its own texture and not into the color,
+/// and the shine is not the same all over.
+#[test]
+fn colors_have_no_shade_in_them() {
+    const SIDE: usize = 512;
+    // Two legs that stand close together, with a thin finger on one.
+    let joint = |x, y, z, radius| Joint::new(Vec3::new(x, y, z), radius, 0.01);
+    let mut armature = Armature::new("hips", joint(0.0, 0.0, 0.0, 0.12));
+    for (name, x) in [("left", 0.09), ("right", -0.09)] {
+        let knee = joint(x, -0.2, 0.0, 0.08);
+        let knee = armature.grow(Armature::ROOT, name, knee, Bone::default());
+        let foot = joint(x, -0.7, 0.0, 0.08);
+        let foot = armature.grow(knee, format!("{name}_foot"), foot, Bone::default());
+        if x > 0.0 {
+            let toe = joint(x, -0.72, 0.25, 0.012);
+            armature.grow(foot, "toe", toe, Bone::default());
+        }
+    }
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    let textures = bake(&model, [], &[], SIDE);
+    let find = |shows: &str| {
+        let mut skin = textures.iter().filter(|t| t.kind == flesh_mesh::Kind::Skin);
+        &skin.find(|texture| texture.shows == shows).unwrap().pixels
+    };
+    let (color, surface) = (find("color"), find("orm"));
+    let (muscle, bone) = (find("muscle"), find("bone"));
+    let (mut reds, mut rough) = ([Vec::new(), Vec::new()], Vec::new());
+    for i in 0..SIDE * SIDE {
+        // Metal, muscle and bone aside, only the shade is left to change the red.
+        if muscle[i] > 0 || bone[i] > 0 || find("id")[3 * i..3 * i + 3] == [0; 3] {
+            continue;
+        }
+        rough.push(surface[3 * i + 1]);
+        match surface[3 * i] {
+            ..150 => reds[0].push(f32::from(color[3 * i])),
+            230.. => reds[1].push(f32::from(color[3 * i])),
+            _ => {}
+        }
+    }
+    let [dark, light] = reds.map(|reds| {
+        assert!(reds.len() > 50, "only {}", reds.len());
+        reds.iter().sum::<f32>() / reds.len() as f32
+    });
+    assert!(
+        (dark - light).abs() < 2.0,
+        "{dark} in the shade, {light} in the open"
+    );
+    rough.sort_unstable();
+    let [low, high] = [rough.len() / 50, rough.len() * 49 / 50].map(|i| rough[i]);
+    assert!(high - low > 30, "{low} to {high}");
+    // Thin flesh glows more than thick flesh.
+    let (glow, thick) = (find("subsurface"), find("thickness"));
+    let mean = |thin: bool| {
+        let all = glow
+            .iter()
+            .zip(thick)
+            .zip(bone)
+            .filter(|((_, thick), bone)| {
+                **bone == 0
+                    && if thin {
+                        (1..100).contains(*thick)
+                    } else {
+                        **thick > 220
+                    }
+            });
+        let all: Vec<f32> = all.map(|((glow, _), _)| f32::from(*glow)).collect();
+        all.iter().sum::<f32>() / all.len() as f32
+    };
+    assert!(mean(true) > mean(false) + 50.0);
 }
 
 /// Every mask is a gray texture of its own, painted where the paint is and black elsewhere.
@@ -846,6 +918,39 @@ fn tiny_solid_limbs_are_light() {
     let (claw, spine) = (quads("claw"), quads("spine"));
     assert_eq!(4 * spine[0], claw[0]);
     assert_eq!(spine.last(), claw.last());
+}
+
+#[test]
+fn thin_wings_keep_their_outline() {
+    let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.03));
+    let place = |t: f32| Vec3::new(0.0, 0.48 + t, 0.2 * (3.0 * t).sin());
+    let radius = |t: f32| 0.012 * (1.0 - t.powi(6)).max(0.01).sqrt();
+    let root = Joint::new(place(0.0), radius(0.0), 0.0);
+    let mut last = body.sprout(Armature::ROOT, None, "wing", root);
+    let form = Form {
+        width: 12.0,
+        ..Form::default()
+    };
+    body.set_solid(last, 1.0, form);
+    for i in 1..=12 {
+        let t = i as f32 / 12.0;
+        let solid = Bone {
+            solid: 1.0,
+            ..Bone::default()
+        };
+        let joint = Joint::new(place(t), radius(t), 0.0);
+        last = body.grow(last, format!("wing_{i}"), joint, solid);
+    }
+    let field = body.compile().unwrap();
+    let model = Model::new("winged", &body, &field).unwrap();
+    let wing = model.pieces.iter().find(|piece| piece.name == "wing");
+    let mesh = &wing.unwrap().versions[0].mesh;
+    let off = mesh.quads.iter().map(|quad| {
+        let middle: Vec3 = quad.iter().map(|i| mesh.points[*i as usize]).sum();
+        field.plate_distance(0, 0.25 * middle).abs()
+    });
+    let mean = off.sum::<f32>() / mesh.quads.len() as f32;
+    assert!(mean < 4e-4, "{mean} off on average");
 }
 
 #[test]

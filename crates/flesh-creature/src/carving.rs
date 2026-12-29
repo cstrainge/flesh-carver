@@ -48,7 +48,9 @@
 //!   strokes of sculpting, written like a scar. A `wound` is what the Scar tool leaves in
 //!   skin, and `scar` is
 //!   the older kind, and a gouge in a plate.
-//!   The strength of the brush comes after its width, and is negative if it dug.
+//!   The strength of the brush comes after its width, and is negative if it dug. A third
+//!   number is how thick the limb was there. If it is thicker now, the stroke is bigger by as
+//!   much.
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
 //!   the name keeps it out of exports. `paint` is a stroke on one: the name of the mask,
 //!   the width, and how much paint, which is negative if it wiped paint off.
@@ -602,6 +604,9 @@ fn stroke_text(stroke: &[Scar]) -> String {
         let _ = write!(text, " {}", number(scar.width(), 1e5));
         if let Some((_, strength)) = brush {
             let _ = write!(text, " {}", number(strength, 1e3));
+            if let Some(girth) = scar.girth() {
+                let _ = write!(text, " {}", number(girth, 1e5));
+            }
         }
         if let (0, Some(slider)) = (i, scar.slider()) {
             let _ = write!(text, " {ON_SLIDER} {slider}");
@@ -972,29 +977,34 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 Scar::new(width)
             } else {
                 let (first, _) = strokes.last()?.first()?;
-                match (first.brush(), numbers.next()) {
+                let strength = numbers.next();
+                let girth = read_girth(&mut numbers)?;
+                let scar = match (first.brush(), strength) {
                     (Some((Brush::Paint, _)), Some(strength)) => {
                         Scar::painting(first.mask()?.clone(), width, strength?)
                     }
                     (Some((brush, _)), Some(strength)) => Scar::sculpting(brush, width, strength?),
                     (None, None) => Scar::new(width),
                     _ => return None,
-                }
-                .on_slider(first.slider().cloned())
+                };
+                scar.with_girth(girth).on_slider(first.slider().cloned())
             };
             strokes.last_mut()?.push((scar, Vec::new()));
         }
         "paint" => {
             let mut words = rest.split_whitespace();
             let name = words.next()?;
-            let mut next = || read_number(words.next()?);
+            let mut numbers = words.map(read_number);
+            let mut next = || numbers.next()?;
             let (width, strength) = (next()?, next()?.clamp(-1.0, 1.0));
-            if width <= 0.0 || words.next().is_some() {
+            let girth = read_girth(&mut numbers)?;
+            if width <= 0.0 {
                 return None;
             }
             let masks = &mut contents.carving.masks;
             let name = label(masks, name)?.name.clone();
-            strokes.push(vec![(Scar::painting(name, width, strength), Vec::new())]);
+            let scar = Scar::painting(name, width, strength).with_girth(girth);
+            strokes.push(vec![(scar, Vec::new())]);
         }
         "mask" => {
             let (name, exports) = match rest.split_once(' ') {
@@ -1099,10 +1109,12 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         }
         _ => {
             let brush = BRUSHES.into_iter().find(|brush| word_for(*brush) == word)?;
-            let (width, strength) = rest.split_once(' ')?;
-            let width = read_number(width).filter(|width| *width > 0.0)?;
-            let strength = read_number(strength)?.clamp(-1.0, 1.0);
-            strokes.push(vec![(Scar::sculpting(brush, width, strength), Vec::new())]);
+            let mut numbers = rest.split_whitespace().map(read_number);
+            let width = numbers.next()?.filter(|width| *width > 0.0)?;
+            let strength = numbers.next()??.clamp(-1.0, 1.0);
+            let girth = read_girth(&mut numbers)?;
+            let scar = Scar::sculpting(brush, width, strength).with_girth(girth);
+            strokes.push(vec![(scar, Vec::new())]);
         }
     }
     Some(())
@@ -1131,6 +1143,15 @@ fn action<'a>(moves: &'a mut Vec<Move>, name: &str) -> Option<&'a mut Move> {
         moves.len() - 1
     });
     moves.get_mut(i)
+}
+
+/// Reads how thick the limb was, which older files do not tell, as the last number of a line.
+fn read_girth(numbers: &mut dyn Iterator<Item = Option<f32>>) -> Option<Option<f32>> {
+    let girth = match numbers.next() {
+        Some(girth) => Some(girth.filter(|girth| *girth > 0.0)?),
+        None => None,
+    };
+    numbers.next().is_none().then_some(girth)
 }
 
 /// The mask of this name, which is a new one if there is none yet.
