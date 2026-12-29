@@ -413,6 +413,11 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         }
         Edit::DrawLimb => {
             studio.set_growth(Growth::Draw);
+            studio.set_drawn(Drawn {
+                strands: 1 + dice.below(3) as u32,
+                coil: dice.pick(&[0.0, 0.0, 1.5]).unwrap(),
+                tip: dice.between(0.1, 1.0),
+            });
             studio.grab(handle, &camera, ray(at), Tool::Grow);
             let across = [to[1] - at[1], at[0] - to[0]].map(|by| by * dice.between(0.1, 0.4));
             for (i, p) in on_way(at, to, 8).enumerate() {
