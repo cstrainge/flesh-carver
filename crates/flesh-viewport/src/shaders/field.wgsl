@@ -71,6 +71,8 @@ struct Segment {
     is_secondary: u32,
     // How much softness is left where there is no crook.
     seam: f32,
+    // Which part it is. One can be in many groups, which have their parts in the same order.
+    part: u32,
     // How far its flesh is wrung about it at each end.
     wring: vec2f,
 }
@@ -1609,6 +1611,14 @@ fn mouth_drapes(mouth: Mouth, away: f32) -> f32 {
     return smoothstep(0.0, 1.0, (mouth.corner - mouth.hinge.x - away) / MOUTH_BEHIND_CORNER);
 }
 
+// How far a place along the line of the mouth is below the upper lip, as an angle at the
+// hinge. Well behind the corners it is how far below the straight line.
+fn mouth_below(mouth: Mouth, on_line: vec2f) -> f32 {
+    let away = length(on_line);
+    let bent = (1.0 - mouth_drapes(mouth, away)) * mouth_bend(mouth, away) / max(away, 1e-3);
+    return bent - atan2(on_line.y, on_line.x);
+}
+
 // Where the skin at `q` is while the mouth is shut.
 fn mouth_shut(mouth: Mouth, q: vec3f) -> vec3f {
     let hinged = q.zy - mouth.hinge;
@@ -1616,7 +1626,7 @@ fn mouth_shut(mouth: Mouth, q: vec3f) -> vec3f {
     if mouth.open == 0.0 {
         return q;
     }
-    let below = -atan2(on_line.y, on_line.x);
+    let below = mouth_below(mouth, on_line);
     if below <= -MOUTH_DRAPE * mouth.open {
         return q;
     }
@@ -1805,7 +1815,7 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
         let axes = mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u));
         let q = (offset * axes) / head_data[at + 3u];
         let on_line = turned(q.zy - mouth.hinge, mouth.line);
-        let below = -atan2(on_line.y, on_line.x);
+        let below = mouth_below(mouth, on_line);
         let drape = mouth_drapes(mouth, length(on_line));
         if below <= 0.0 && drape == 0.0 {
             continue;
@@ -2182,6 +2192,9 @@ struct Flesh {
     plate: u32,
 }
 
+// Whether there was a web near the last place that `flesh_in` looked at.
+var<private> nears_web: bool;
+
 // The blended bones, what their folds push out, and plates, without scars. `slope` is that
 // of the bones. Folds are steeper, but only slow a ray that is inside one.
 fn flesh_near(p: vec3f, slope: f32) -> Flesh {
@@ -2295,10 +2308,12 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         d = min(d, smooth_min(under, segment_distance(i, p), softness, ball, segments[i].seam));
     }
     d = min(d, nearest_group);
+    nears_web = false;
     for (var i = 0u; i < web_count && spend(); i++) {
         // Further away than this it does not reach past the flesh.
         let away = (distance(p, webs[i].center) - webs[i].radius) / webs[i].steep;
         if away < d + webs[i].softness {
+            nears_web = true;
             d = min(d, web_distance(i, p));
         }
     }

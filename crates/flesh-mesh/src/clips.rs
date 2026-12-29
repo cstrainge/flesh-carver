@@ -3,7 +3,7 @@
 
 use std::f32::consts::PI;
 
-use flesh_kernel::{Armature, Field, JointId, Move, Pose, Quat, Vec3};
+use flesh_kernel::{Armature, Field, Floor, JointId, Move, Pose, Quat, Vec3};
 use rayon::prelude::*;
 
 use crate::{
@@ -41,13 +41,15 @@ pub struct Track {
 }
 
 impl Model {
-    /// Adds moves that the creature can make. The rest is what the model was made from.
+    /// Adds moves that the creature can make, on a floor if there is one. The rest is what
+    /// the model was made from.
     pub fn add_moves(
         &mut self,
         armature: &Armature,
         original: Option<&Armature>,
         rest: &Field,
         moves: &[Move],
+        floor: Option<&Floor>,
     ) {
         if moves.is_empty() {
             return;
@@ -57,6 +59,7 @@ impl Model {
         let first = original.as_ref().map_or(armature, |first| first.armature);
         let mover = Mover {
             armature,
+            floor,
             rest,
             folds: folds(rest),
             skeleton: Skeleton::new([armature, first], rest, &secondary),
@@ -69,6 +72,7 @@ impl Model {
 
 struct Mover<'a> {
     armature: &'a Armature,
+    floor: Option<&'a Floor>,
     rest: &'a Field,
     folds: Vec<Fold>,
     /// Has the same joints as the model.
@@ -137,7 +141,7 @@ impl Mover<'_> {
     /// that those do, also to the bones.
     fn pose(&self, one: &Move, frame: u32) -> Option<[Pose; 2]> {
         // What loops is at its start again after its last frame, and the clip ends there.
-        let pose = one.at(self.armature, frame as f32)?;
+        let pose = one.at(self.armature, self.floor, frame as f32)?;
         let mut bare = pose.clone();
         for (name, _) in pose.expressions() {
             bare.express(name, 0.0);

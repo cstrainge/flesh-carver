@@ -120,14 +120,14 @@ fn a_wing_folds_the_same_in_a_game() {
         pose.bend(body.find(joint).unwrap(), turn);
     }
     scene.set_key(10, Stance::of(&body, &pose));
-    model.add_moves(&body, None, &field, std::slice::from_ref(&scene));
+    model.add_moves(&body, None, &field, std::slice::from_ref(&scene), None);
     let clip = &model.clips[0];
     let shape = &model.pieces[0].versions[0];
     let bare = field.without_webs(|_| true);
     let is_skin = |p: &Vec3| bare.distance(*p).value > 0.01;
     let on_web: Vec<bool> = shape.mesh.points.iter().map(is_skin).collect();
     for frame in 0..=10 {
-        let posed = scene.at(&body, frame as f32).unwrap();
+        let posed = scene.at(&body, None, frame as f32).unwrap();
         let posed = body.compile_posed(&posed).unwrap();
         let points = played(&model, clip, frame, 0);
         let points = points.iter().zip(&on_web).filter(|(_, is)| **is);

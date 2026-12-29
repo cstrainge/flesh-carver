@@ -3,6 +3,7 @@
 //! [`App`](app::App) does what the artist asks for, [`desk`] says what there is to show, and
 //! [`Renderer`] draws the creature. The crate `flesh-carver` puts a window around them.
 
+mod anatomy;
 pub mod app;
 pub mod ball;
 mod bench;
@@ -18,6 +19,7 @@ pub mod desk;
 mod drift;
 pub mod export;
 pub mod expressions;
+pub use flesh_kernel::Veins;
 pub use flesh_mesh::{Print, Size};
 mod fat;
 mod ground;
@@ -35,6 +37,7 @@ mod one_side;
 mod overlay;
 mod pace;
 pub mod plain;
+pub mod prefabs;
 mod prefs;
 pub mod recovery;
 mod renderer;
@@ -51,13 +54,14 @@ mod tools;
 pub mod trip;
 pub mod watch;
 
+pub use anatomy::Anatomy;
 pub use bench::{Report, bench};
 pub use camera::OrbitCamera;
 pub use change::Change;
 pub use clay::ClayBuffer;
 pub use coming::Coming;
 pub use deed::Deed;
-pub use demo::{clawed_arm, many_knees};
+pub use demo::{clawed_arm, dragon, fat_ogre, many_knees};
 pub use drift::drift_texture;
 pub use ground::Ground;
 pub use hair::Lock;
@@ -72,8 +76,8 @@ pub use renderer::{
 pub use small::Small;
 pub use snapshot::{SNAPSHOT, pixels, save_image, snapshot};
 pub use studio::{
-    Brushes, CornerDot, Feature, Gizmo, Grip, HairWay, Handle, HideLook, HideZone, HungBeat,
-    HungString, Kind, Knot, KnotKind, MaskBrush, MuscleHold, MuscleKind, OwnSlider, Part, Pull,
-    Pulled, Room, Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
+    BoneDial, Brushes, CornerDot, Feature, Gizmo, Grip, HairWay, Handle, HideLook, HideZone,
+    HungBeat, HungString, Kind, Knot, KnotKind, MaskBrush, MuscleHold, MuscleKind, OwnSlider, Part,
+    Pull, Pulled, Room, Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
 pub use tools::{Card, Dial, Icon, Markers, Tab, Tool};

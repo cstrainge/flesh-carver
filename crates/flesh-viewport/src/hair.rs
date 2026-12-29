@@ -431,6 +431,7 @@ impl HairLayer {
             // It holds on to the old one.
             self.canvas.take();
         }
+        crate::renderer::send(bytes.len());
         gpu.queue.write_buffer(&self.locks, 0, bytes);
         self.strands = locks
             .iter()

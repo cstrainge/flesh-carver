@@ -6,7 +6,7 @@ use flesh_kernel::{Armature, Head, Root, Side, Vec3, Web};
 use flesh_syntax::Edit;
 
 use super::{Called, Document, heads::head_lines, to_nearest, tuple};
-use crate::body::{place, steps};
+use crate::body::{place, place_on_limb};
 use crate::library::creatures;
 
 /// Several limbs that leave the body side by side, such as fingers or the rays of a fin.
@@ -321,14 +321,7 @@ impl Document {
         }
         let creature = self.creature();
         let host = creature.parts.iter().find(|part| part.name == limb)?;
-        // A muscle divides its bone in two.
-        let point = format!("{limb}.{}", end.ceil());
-        let points = self.build().points;
-        let muscle = points.iter().find(|h| h.joint == point);
-        let is_halved = muscle.and_then(|h| h.muscle).is_some_and(|size| size > 0.0);
-        let bones = if is_halved { 2 } else { steps(host.kind) };
-        let start = end - 1.0 / bones as f64;
-        let at = (start + (end - start) * f64::from(*along)) as f32;
+        let at = place_on_limb(&self.build().points, limb, host.kind, end, *along) as f32;
         Some(format!("{limb}.points[{}]", to_nearest(at, 1e4)))
     }
 }

@@ -27,7 +27,7 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use flesh_kernel::Vec3;
+    use flesh_kernel::{Anchor, Brush, Coords, Pose, Scar, Vec3};
 
     use crate::{Studio, clawed_arm};
 
@@ -66,5 +66,78 @@ mod tests {
         studio.finish_clay();
         assert_eq!(studio.tight(), 0.0);
         assert_eq!(looks(&studio), then);
+    }
+
+    /// How far out the skin is over the front of a bone at `t` along it, next to the limb.
+    fn front(studio: &Studio, bone: &str, t: f32) -> f32 {
+        let part = &studio.flesh().part(bone).expect("it is there").posed;
+        let radius = part.radii()[0];
+        let place = |height| {
+            part.point(Coords {
+                t,
+                direction: Vec3::Z,
+                height,
+            })
+        };
+        let [from, to] = [4.0 * radius, -radius].map(place);
+        let hit = studio.flesh().raycast(from, (to - from).normalize());
+        hit.expect("it is thick").distance(place(-radius)) / radius
+    }
+
+    #[test]
+    fn sculpted_bones_press_through_loose_skin() {
+        let mut studio = crate::shelf::Creature::demo().studio;
+        studio.finish_clay();
+        let count = studio.strokes.len();
+        let looks = |studio: &Studio| [0.5, 0.1].map(|t| front(studio, "index.2", t));
+        let then = looks(&studio);
+        let bones = studio
+            .armature
+            .compile_bones(&Pose::default(), &studio.armature.compile().unwrap());
+        let bone = bones.part("index.2").unwrap().rest.clone();
+        let core = bone.radii()[0];
+        // A knob halfway, which gets well past the flesh.
+        let anchor = Anchor {
+            bone: "index.2".into(),
+            coords: Coords {
+                t: 0.5,
+                direction: Vec3::Z,
+                height: 0.0,
+            },
+            weight: 1.0,
+        };
+        let mut scar = Scar::sculpting(Brush::Inflate, 1.8 * core, 1.0).put_in_bone(true);
+        for _ in 0..2 {
+            scar.extend(vec![anchor.clone()]);
+        }
+        let stroke = vec![scar];
+        for _ in 0..24 {
+            studio.strokes.push(stroke.clone());
+        }
+        studio.repose();
+        studio.finish_clay();
+        let now = looks(&studio);
+        eprintln!("DBG {then:?} {now:?}");
+        assert!(
+            now[0] > then[0] + 0.05,
+            "the flesh goes along: {then:?} {now:?}"
+        );
+        let grown = [0, 1].map(|i| now[i] - then[i]);
+        assert!(grown[1] < 0.4 * grown[0], "mostly there: {then:?} {now:?}");
+        // Further up it gets to the skin.
+        for _ in 0..120 {
+            studio.strokes.push(stroke.clone());
+        }
+        studio.repose();
+        studio.finish_clay();
+        let high = looks(&studio);
+        eprintln!("DBG {high:?}");
+        assert!(high[0] > now[0] + 0.15, "the knob shows: {now:?} {high:?}");
+        // Nothing of it is left when it goes.
+        studio.strokes.truncate(count);
+        studio.repose();
+        studio.finish_clay();
+        let after = looks(&studio);
+        assert!((after[0] - then[0]).abs() < 0.03, "{then:?} {after:?}");
     }
 }
