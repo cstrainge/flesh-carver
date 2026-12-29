@@ -29,10 +29,10 @@ it stands. Blender gets the same creature as an `.fbx`.
 
 ### Change your mind at the worst possible moment
 
-Every creature starts out looking like ass. It gets good because you keep changing it. So
-sculpt every last wrinkle on the neck, then decide the neck is wrong and drag it out twice as
-long. The wrinkles come along. And every stroke you ever made is still there to grab, move,
-change or bin.
+Making a creature is mostly remaking it. You fix the claws, step back, and see that the whole
+silhouette is off. So go ahead: sculpt every last wrinkle on the neck, then decide the neck is
+wrong and drag it out twice as long. The wrinkles come along. And every stroke you ever made is
+still there to grab, move, change or bin.
 
 ### There's meat under that skin
 
