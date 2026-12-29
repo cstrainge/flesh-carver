@@ -12,7 +12,7 @@ Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class Native {
     [StructLayout(LayoutKind.Sequential)] public struct Box { public int Left, Top, Right, Bottom; }
-    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Box box);
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr window, int which, out Box box, int size);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string type, string title);
 }
@@ -22,7 +22,7 @@ function Assert($what, $is) { if (-not $is) { throw "Not so: $what" }; Write-Out
 
 function Picture($name, $window) {
     $box = New-Object Native+Box
-    if ($window) { [Native]::GetWindowRect($window, [ref]$box) | Out-Null }
+    if ($window) { [Native]::DwmGetWindowAttribute($window, 9, [ref]$box, 16) | Out-Null }
     else { $box.Right = 1024; $box.Bottom = 768 }
     $image = New-Object Drawing.Bitmap ($box.Right - $box.Left), ($box.Bottom - $box.Top)
     [Drawing.Graphics]::FromImage($image).CopyFromScreen($box.Left, $box.Top, 0, 0, $image.Size)
@@ -61,7 +61,7 @@ Page 'installer-1-start' '%f' 4
 Page 'installer-2-folder' '{ESC}'
 Page 'installer-1-back' '{ESC}'
 Page 'installer-3-stop' '{ENTER}'
-Page 'installer-1-again' '{ENTER}' 1
+Page 'installer-1-again' '%i' 1
 Start-Sleep -Milliseconds 300
 Picture 'installer-4-working' ([Native]::FindWindow('MsiDialogCloseClass', 'Flesh Carver'))
 foreach ($try in 1..120) { if (Test-Path $menu) { break }; Start-Sleep -Milliseconds 500 }

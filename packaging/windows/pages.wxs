@@ -10,10 +10,9 @@
     <UI Id="Pages">
       <!-- The program's colors: crates/flesh-viewport/src/colors.rs. -->
       <TextStyle Id="Plain" FaceName="Segoe UI" Size="9" />
-      <TextStyle Id="Bone" FaceName="Segoe UI" Size="9" Red="247" Green="245" Blue="240" />
       <TextStyle Id="Dim" FaceName="Segoe UI" Size="9" Red="169" Green="173" Blue="182" />
-      <TextStyle Id="Lead" FaceName="Segoe UI" Size="11" Red="247" Green="245" Blue="240" />
-      <TextStyle Id="Head" FaceName="Segoe UI Semibold" Size="18" Red="247" Green="245" Blue="240" />
+      <TextStyle Id="Lead" FaceName="Segoe UI" Size="11" Red="255" Green="255" Blue="255" />
+      <TextStyle Id="Head" FaceName="Segoe UI Semibold" Size="18" Red="224" Green="222" Blue="216" />
       <!-- WiX's own pages, for files in use and errors, ask for these. -->
       <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9" />
       <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI Semibold" Size="12" />
@@ -25,14 +24,15 @@
       <DialogRef Id="FilesInUse" />
       <DialogRef Id="MsiRMFilesInUse" />
 
+      <!-- The picture comes first in each, or it covers the others. -->
       <Dialog Id="Welcome" Width="370" Height="270" Title="[ProductName]">
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
-        <Control Id="Tagline" Type="Text" X="180" Y="140" Width="176" Height="48" Transparent="yes" NoPrefix="yes" Text="{\Lead}An expressive creature design suite, for your dreams as much as your nightmares." />
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="First" />
+        <Control Id="Tagline" Type="Text" X="180" Y="146" Width="176" Height="48" Transparent="yes" NoPrefix="yes" Text="{\Lead}An expressive creature design suite, for your dreams as much as your nightmares." />
         <Control Id="Version" Type="Text" X="180" Y="205" Width="176" Height="14" Transparent="yes" NoPrefix="yes" Text="{\Dim}Version [ProductVersion]" />
-        <Control Id="Install" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Text="Install">
+        <Control Id="Install" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Text="&amp;Install">
           <Publish Event="EndDialog" Value="Return" />
         </Control>
-        <Control Id="Where" Type="PushButton" X="10" Y="241" Width="66" Height="18" Text="Folder...">
+        <Control Id="Where" Type="PushButton" X="10" Y="241" Width="66" Height="18" Text="&amp;Folder...">
           <Publish Event="NewDialog" Value="Folder" />
         </Control>
         <Control Id="Cancel" Type="PushButton" X="222" Y="241" Width="66" Height="18" Cancel="yes" Text="Cancel">
@@ -41,12 +41,12 @@
       </Dialog>
 
       <Dialog Id="Folder" Width="370" Height="270" Title="[ProductName]">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="Other" />
         <Control Id="Path" Type="PathEdit" X="20" Y="82" Width="330" Height="18" Property="INSTALLFOLDER" />
-        <Control Id="List" Type="DirectoryList" X="20" Y="106" Width="330" Height="98" Property="INSTALLFOLDER" Sunken="yes" TabSkip="no" />
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="Other" />
+        <Control Id="List" Type="DirectoryList" X="20" Y="106" Width="330" Height="98" Property="INSTALLFOLDER" Sunken="yes" />
         <Control Id="Head" Type="Text" X="20" Y="18" Width="270" Height="28" Transparent="yes" Text="{\Head}Where should it go?" />
         <Control Id="Text" Type="Text" X="20" Y="54" Width="270" Height="14" Transparent="yes" Text="{\Dim}Your creatures are not kept in this folder." />
-        <Control Id="Up" Type="PushButton" X="20" Y="208" Width="66" Height="18" Text="Folder up">
+        <Control Id="Up" Type="PushButton" X="20" Y="208" Width="66" Height="18" Text="Folder &amp;up">
           <Publish Event="DirectoryListUp" Value="0" />
         </Control>
         <Control Id="OK" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Text="OK">
@@ -60,10 +60,10 @@
       </Dialog>
 
       <Dialog Id="Working" Width="370" Height="270" Title="[ProductName]" Modeless="yes">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="Other" />
         <Control Id="Cancel" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Cancel="yes" Text="Cancel">
           <Publish Event="SpawnDialog" Value="Stop" />
         </Control>
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="Other" />
         <Control Id="Installing" Type="Text" X="20" Y="18" Width="270" Height="28" Transparent="yes" Hidden="yes" ShowCondition="NOT REMOVE" Text="{\Head}Unpacking the clay" />
         <Control Id="Removing" Type="Text" X="20" Y="18" Width="270" Height="28" Transparent="yes" Hidden="yes" ShowCondition="REMOVE" Text="{\Head}Cleaning up" />
         <Control Id="Bar" Type="ProgressBar" X="20" Y="120" Width="330" Height="10" ProgressBlocks="no" Text="Progress">
@@ -72,28 +72,28 @@
       </Dialog>
 
       <Dialog Id="Done" Width="370" Height="270" Title="[ProductName]">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="First" />
         <Control Id="Close" Type="PushButton" X="196" Y="241" Width="66" Height="18" Cancel="yes" Text="Close">
           <Publish Event="EndDialog" Value="Return" />
         </Control>
-        <Control Id="Start" Type="PushButton" X="268" Y="241" Width="92" Height="18" Default="yes" Text="Start carving" DisableCondition="REMOVE" HideCondition="REMOVE">
+        <Control Id="Start" Type="PushButton" X="268" Y="241" Width="92" Height="18" Default="yes" Text="&amp;Start carving" DisableCondition="REMOVE" HideCondition="REMOVE">
           <Publish Event="DoAction" Value="Start" Order="1" />
           <Publish Event="EndDialog" Value="Return" Order="2" />
         </Control>
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
-        <Control Id="Installed" Type="Text" X="180" Y="140" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Hidden="yes" ShowCondition="NOT REMOVE" Text="{\Lead}It's in. You find it in the Start menu, and a double-click on a .flesh file opens it too." />
-        <Control Id="Removed" Type="Text" X="180" Y="140" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Hidden="yes" ShowCondition="REMOVE" Text="{\Lead}It's gone. Your creatures are still where you saved them." />
+        <Control Id="Installed" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Hidden="yes" ShowCondition="NOT REMOVE" Text="{\Lead}It's in. You find it in the Start menu, and a double-click on a .flesh file opens it too." />
+        <Control Id="Removed" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Hidden="yes" ShowCondition="REMOVE" Text="{\Lead}It's gone. Your creatures are still where you saved them." />
       </Dialog>
 
       <!-- When somebody opens the installer again. -->
       <Dialog Id="Again" Width="370" Height="270" Title="[ProductName]">
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
-        <Control Id="Text" Type="Text" X="180" Y="140" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Text="{\Lead}It's installed already. Repair puts back what is missing. Your creatures stay either way." />
-        <Control Id="Repair" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Text="Repair">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="First" />
+        <Control Id="Text" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Text="{\Lead}It's installed already. Repair puts back what is missing. Your creatures stay either way." />
+        <Control Id="Repair" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Text="&amp;Repair">
           <Publish Event="ReinstallMode" Value="amus" Order="1" />
           <Publish Event="Reinstall" Value="ALL" Order="2" />
           <Publish Event="EndDialog" Value="Return" Order="3" />
         </Control>
-        <Control Id="Uninstall" Type="PushButton" X="10" Y="241" Width="66" Height="18" Text="Uninstall">
+        <Control Id="Uninstall" Type="PushButton" X="10" Y="241" Width="66" Height="18" Text="&amp;Uninstall">
           <Publish Event="Remove" Value="ALL" Order="1" />
           <Publish Event="EndDialog" Value="Return" Order="2" />
         </Control>
@@ -103,29 +103,29 @@
       </Dialog>
 
       <Dialog Id="Stopped" Width="370" Height="270" Title="[ProductName]">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="First" />
         <Control Id="Close" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Cancel="yes" Text="Close">
           <Publish Event="EndDialog" Value="Exit" />
         </Control>
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
-        <Control Id="Text" Type="Text" X="180" Y="140" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Text="{\Lead}Stopped. Nothing on your computer was changed." />
+        <Control Id="Text" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Text="{\Lead}Stopped. Nothing on your computer was changed." />
       </Dialog>
 
       <Dialog Id="Failed" Width="370" Height="270" Title="[ProductName]">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="First" />
         <Control Id="Close" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Cancel="yes" Text="Close">
           <Publish Event="EndDialog" Value="Exit" />
         </Control>
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
-        <Control Id="Text" Type="Text" X="180" Y="140" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Text="{\Lead}That didn't work, and everything was put back as it was. Restart Windows and try once more." />
+        <Control Id="Text" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Text="{\Lead}That didn't work, and everything was put back as it was. Restart Windows and try once more." />
       </Dialog>
 
       <Dialog Id="Stop" Width="370" Height="270" Title="[ProductName]">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="Other" />
         <Control Id="No" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Cancel="yes" Text="Keep going">
           <Publish Event="EndDialog" Value="Return" />
         </Control>
         <Control Id="Yes" Type="PushButton" X="222" Y="241" Width="66" Height="18" Text="Stop">
           <Publish Event="EndDialog" Value="Exit" />
         </Control>
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="Other" />
         <Control Id="Head" Type="Text" X="20" Y="18" Width="270" Height="28" Transparent="yes" Text="{\Head}Stop here?" />
         <Control Id="Text" Type="Text" X="20" Y="54" Width="270" Height="28" Transparent="yes" Text="{\Dim}Then nothing on your computer is changed." />
       </Dialog>

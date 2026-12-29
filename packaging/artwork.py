@@ -51,8 +51,8 @@ def windows():
 
     first = fade(size, SLATE, NIGHT)
     ball(first, 560, (190, 330), turn=6)
-    write(first, (478, 130), "Flesh", 118, BONE)
-    write(first, (478, 236), "Carver", 118, BONE)
+    write(first, (478, 112), "Flesh", 118, BONE)
+    write(first, (478, 218), "Carver", 118, BONE)
     footer(first).save(HERE / "windows/first.jpg", quality=95, subsampling=0)
 
     other = fade(size, SLATE, NIGHT)
