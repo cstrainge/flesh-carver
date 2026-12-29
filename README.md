@@ -244,6 +244,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. It cuts a lock of
   hair right where you click, like scissors. What would go is
   crossed out before you click.
+- **Duplicate** saves you from doing the same limb six times. Click the limb that is done, then
+  Shift-click the others, or press *Do all others like it*. They get its claws, plates, muscles and
+  sculpting, each at its own size, and keep their own length, thickness and pose. With the mirror
+  on, the limbs across get it too. One undo takes all of it back. Then change each one as you like.
+  Do it again later and they get what is new on the first one. What you added to the others stays,
+  but their settings for muscles, creases and the like are set to those of the first again.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
   thighs press flat against each other, with a crease between them. With this tool in hand
   there is a mark wherever two parts touch. Click it and they run into one, click again and
@@ -333,7 +339,7 @@ Everything has a button. These are quicker:
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair or Web |
+| `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W`, `C` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair, Web or Duplicate |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |

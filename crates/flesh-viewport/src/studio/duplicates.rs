@@ -2,13 +2,144 @@
 
 use std::sync::Arc;
 
-use flesh_kernel::{Alike, Armature, Clay, Echo, JointId, Pose, Scar};
+use flesh_kernel::{Alike, Armature, Clay, Echo, JointId, Pose, Scar, Vec3};
 
 use flesh_creature::Work;
 
+use crate::OrbitCamera;
+
 use super::{Body, Change, Studio, own_points};
 
+/// Limbs that were made like another one, one after the other.
+#[derive(Clone)]
+pub(super) struct Run {
+    from: Arc<str>,
+    onto: Vec<Arc<str>>,
+    /// How many changes and strokes there were right after.
+    after: [usize; 2],
+}
+
 impl Studio {
+    /// The limb that others are to be made like, by the joint that it starts at.
+    pub fn finished(&self) -> Option<JointId> {
+        self.armature.find(self.finished.as_deref()?)
+    }
+
+    pub fn set_finished(&mut self, limb: Option<JointId>) {
+        self.finished = limb.map(|limb| self.armature.name(limb).into());
+    }
+
+    /// The limb under a place in the view.
+    pub fn limb_under(&self, camera: &OrbitCamera, at: [f32; 2]) -> Option<JointId> {
+        let (eye, ray) = (camera.eye(), camera.ray(at[0], at[1]));
+        let handle = self.handle_under(eye, ray, false);
+        self.whole_limb(handle.or_else(|| self.solid_under(eye, ray))?)
+    }
+
+    /// The limbs like this one, without itself. With the mirror on, also without the one
+    /// across from it, which is the same anyway.
+    pub fn others_like(&self, first: JointId) -> Vec<JointId> {
+        let twin = self.across_from(first);
+        let mut others = self.limbs_like(first);
+        others.retain(|limb| *limb != first && Some(*limb) != twin);
+        others
+    }
+
+    fn across_from(&self, limb: JointId) -> Option<JointId> {
+        let twin = self.armature.twin(self.armature.name(limb));
+        let twin = twin.filter(|_| self.mirror)?;
+        self.armature.find(&twin).filter(|twin| *twin != limb)
+    }
+
+    /// The limbs that get it when `limb` is made like the one that is done. A hand stands
+    /// for the arm that it is on if it is an arm that is done. Empty if there is nothing to do.
+    pub fn to_make_like_it(&self, limb: JointId) -> Vec<JointId> {
+        let Some(first) = self.finished() else {
+            return Vec::new();
+        };
+        let up = |limb: &JointId| {
+            let home = self.armature.name(self.armature.parent_of(*limb)?);
+            self.armature
+                .find(&format!("{}.0", home.split('.').next()?))
+        };
+        let homes = || std::iter::successors(Some(limb), up);
+        let twin = self.across_from(first);
+        if homes().any(|limb| limb == first || Some(limb) == twin) {
+            return Vec::new();
+        }
+        let like = self.limbs_like(first);
+        let limb = homes().find(|limb| like.contains(limb)).unwrap_or(limb);
+        let both = [Some(limb), self.across_from(limb)];
+        both.into_iter().flatten().collect()
+    }
+
+    /// The bones of a limb and of all that hangs on it.
+    pub fn tree_lines(&self, first: JointId) -> Vec<Vec<Vec3>> {
+        let joints = self.armature.joints(&self.pose);
+        let mut on = vec![first];
+        // Joints come after what they grow from.
+        for (joint, _) in &joints {
+            if self
+                .armature
+                .parent_of(*joint)
+                .is_some_and(|p| on.contains(&p))
+            {
+                on.push(*joint);
+            }
+        }
+        let place = |joint: JointId| {
+            let found = joints.iter().find(|(other, _)| *other == joint);
+            found.map(|(_, at)| *at)
+        };
+        let bones = joints
+            .iter()
+            .filter(|(joint, _)| *joint != first && on.contains(joint));
+        let lines = bones
+            .filter_map(|(joint, at)| Some(vec![place(self.armature.parent_of(*joint)?)?, *at]));
+        lines.collect()
+    }
+
+    /// Makes more limbs like the one that is done. As long as nothing else is done in
+    /// between, all of them are one step to undo. See [`duplicate`](Self::duplicate).
+    pub fn duplicate_more(&mut self, onto: &[JointId]) -> Option<usize> {
+        let from = self.finished.clone()?;
+        let now = [self.changes.len(), self.strokes.len()];
+        let run = self.duplicated.take();
+        let run = run.filter(|run| run.from == from && run.after == now && self.undone.is_empty());
+        let mut names: Vec<Arc<str>> = run.iter().flat_map(|run| run.onto.clone()).collect();
+        for limb in onto {
+            let name = self.armature.name(*limb).into();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        if run.is_some() {
+            self.undo();
+        }
+        let find = |studio: &Self, names: &[Arc<str>]| -> Vec<JointId> {
+            let names = names.iter();
+            names
+                .filter_map(|name| studio.armature.find(name))
+                .collect()
+        };
+        let first = self.armature.find(&from)?;
+        let count = self.duplicate(first, &find(self, &names));
+        if count.is_none() {
+            // Those from before stay.
+            if run.is_some() {
+                self.redo();
+            }
+            self.duplicated = run;
+            return None;
+        }
+        self.duplicated = Some(Run {
+            from,
+            onto: names,
+            after: [self.changes.len(), self.strokes.len()],
+        });
+        count
+    }
+
     /// Makes other limbs like the one that starts at `from`: its claws, plates and muscles,
     /// what its flesh is like, and all that was sculpted. Each keeps its own size, place and
     /// pose. With the mirror on, the limbs across from them get it too. One step to undo.
@@ -62,6 +193,26 @@ fn copies_of(strokes: &[Vec<Scar>], works: &[Work], body: &Armature) -> Vec<Vec<
         Alike::of(body, &pairs, work.is_flipped).map(Arc::new)
     });
     let alikes: Vec<_> = alikes.collect();
+    let had = strokes.iter().flatten();
+    let had: Vec<_> = had.map(|scar| (scar, scar.places(&flesh))).collect();
+    let is_same = |copy: &Scar, old: &Scar, at: &[Option<Vec3>]| {
+        let near = 0.25 * copy.width();
+        let is_near = |[a, b]: [Option<&Option<Vec3>>; 2]| match [a, b] {
+            [Some(Some(a)), Some(Some(b))] => a.distance(*b) < near,
+            _ => false,
+        };
+        copy.brush() == old.brush()
+            && copy.mask() == old.mask()
+            && copy.hair().is_some() == old.hair().is_some()
+            && (copy.width() - old.width()).abs() < near
+            && {
+                let own = copy.places(&flesh);
+                let middle = |all: &[Option<Vec3>]| all.len() / 2;
+                is_near([own.first(), at.first()])
+                    && is_near([own.last(), at.last()])
+                    && is_near([own.get(middle(&own)), at.get(middle(at))])
+            }
+    };
     let mut copies = Vec::new();
     for stroke in strokes {
         for (work, alike) in works.iter().zip(&alikes) {
@@ -79,6 +230,8 @@ fn copies_of(strokes: &[Vec<Scar>], works: &[Work], body: &Armature) -> Vec<Vec<
                 let copy = on_limb(scar).or_else(|| work.carry(scar, &flesh))?;
                 copy.is_visible().then_some(copy)
             });
+            // What came along the last time is there already.
+            let copy = copy.filter(|copy| !had.iter().any(|(old, at)| is_same(copy, old, at)));
             let copy: Vec<_> = copy.collect();
             if !copy.is_empty() {
                 copies.push(copy);
@@ -90,7 +243,7 @@ fn copies_of(strokes: &[Vec<Scar>], works: &[Work], body: &Armature) -> Vec<Vec<
 
 #[cfg(test)]
 mod tests {
-    use flesh_kernel::{Brush, Coords, Vec3};
+    use flesh_kernel::{Brush, Coords};
 
     use super::*;
     use crate::shelf::Creature;
@@ -153,6 +306,12 @@ mod tests {
                 fingers[i]
             );
         }
+
+        // Doing it again changes nothing.
+        let after = studio.strokes.len();
+        assert_eq!(studio.duplicate(index, &[ring]), Some(1));
+        assert_eq!(studio.strokes.len(), after);
+        studio.undo();
 
         // One step takes it all back.
         studio.undo();

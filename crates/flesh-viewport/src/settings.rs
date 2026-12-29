@@ -555,6 +555,19 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             "No fill at all makes a single hair, for a whisker or a lash."
         })),
         Tool::Cut => list.push(hint("Undo brings it back.")),
+        Tool::Duplicate => match desk.to_match {
+            None => list.push(hint("Click the limb that is done first.")),
+            Some(0) => list.push(hint("Now Shift-click another one.")),
+            Some(count) => {
+                let more = "Every limb like this one gets what you made on it, at its own size.";
+                let label = match count {
+                    1 => "Do the other one like it".to_owned(),
+                    count => format!("Do all {count} others like it"),
+                };
+                let all = Press::new(label, more, Action::DuplicateToAll);
+                list.push(Setting::Buttons(vec![all]));
+            }
+        },
         Tool::Fuse => {
             if desk.dots.is_empty() && !desk.is_playing {
                 let text = "Nothing touches yet. Pose two parts against each other first.";

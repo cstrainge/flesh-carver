@@ -219,3 +219,41 @@ fn a_limb_on_the_other_cannot_be_made_like_it() {
     );
     assert_eq!(document.text(), before);
 }
+
+#[test]
+fn doing_it_again_brings_what_is_new_and_doubles_nothing() {
+    let mut document = open("again.flesh", &insect(THINGS));
+    document
+        .duplicate("front_left", &["mid_left"], true)
+        .unwrap();
+    document.release();
+    let first = document.text();
+    let works = document
+        .duplicate("front_left", &["mid_left"], true)
+        .unwrap();
+    document.release();
+    assert!(works.iter().all(|work| work.parts.is_empty()));
+    assert_eq!(document.text(), first);
+
+    // The calf gets thicker, and so do the copies.
+    let calf = document.build().armature.unwrap();
+    let calf = calf
+        .straps()
+        .iter()
+        .find(|strap| &*strap.name == "calf")
+        .unwrap();
+    let mut thicker = calf.clone();
+    thicker.thickness *= 2.0;
+    assert!(document.set_strap(&thicker));
+    document.release();
+    document
+        .duplicate("front_left", &["mid_left"], true)
+        .unwrap();
+    let body = document.build().armature.unwrap();
+    assert_eq!(body.straps().len(), 6);
+    let thick = body
+        .straps()
+        .iter()
+        .filter(|strap| strap.thickness > 0.009 && strap.thickness < 0.011);
+    assert_eq!(thick.count(), 2 + 2);
+}

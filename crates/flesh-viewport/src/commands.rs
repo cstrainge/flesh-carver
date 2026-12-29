@@ -400,6 +400,7 @@ fn pick(tool: Tool, is_in_hand: bool) -> Command {
         Tool::Hair => "fur mane beard whisker lash tendril strand lock",
         Tool::Cut => "remove delete chop erase",
         Tool::Fuse => "melt merge blend weld join",
+        Tool::Duplicate => "copy clone repeat same again other limb leg finger",
     };
     let card = tool.card();
     let label = format!("Tool: {}", card.label);

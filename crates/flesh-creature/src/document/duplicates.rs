@@ -15,7 +15,7 @@ use flesh_kernel::{
 use super::across::{OFFSETS, PLACES};
 use super::grafts::{carried, count, host_of, limbs, stem};
 use super::{Document, NO_PARTS, parts_in, tuple, turns_text};
-use crate::body::{Body, is_limb, parent_place, position, properties};
+use crate::body::{Body, Properties, is_limb, parent_place, position, properties};
 use crate::graft::{Fit, Meaning, Names, all_on, fitted, meaning, mentions, written};
 use crate::layers::Part;
 use crate::reshape::spread;
@@ -42,7 +42,7 @@ const FOR_POINTS: [&str; 10] = [
 /// What one limb gets from another.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Work {
-    /// Properties of limbs that are there: the limb, the property and its value.
+    /// Properties of parts that are there: the part, the property and its value.
     pub lines: Vec<[String; 3]>,
     pub parts: Vec<NewPart>,
     /// The limb that the work was put into and the ones that hang on it, each with the one
@@ -246,6 +246,17 @@ fn flipped(value: &Value, property: &str) -> Value {
     }
 }
 
+/// The places that a part holds on to.
+fn ends_of(values: &Properties<'_>) -> [Option<String>; 3] {
+    ["parent", "from", "to"].map(|end| match values.get(end) {
+        Some(Value::Path(path)) => Some(path.clone()),
+        _ => None,
+    })
+}
+
+/// How far apart two places on a limb can be, in points, for what is there to be the same part.
+const SAME_PLACE: f64 = 0.3;
+
 /// The limb and the place in a value such as `arm.points[0.3]`.
 fn place_in(path: &str) -> (&str, &str) {
     path.split_at(path.find('.').unwrap_or(path.len()))
@@ -290,6 +301,27 @@ impl Way<'_> {
         }
         let last = self.table.points(host).len().checked_sub(1)? as f64;
         Some(written(host, (at? - from + to).clamp(0.0, last)))
+    }
+
+    /// Whether a part that holds on to `there` is where the copy of one on `ends` would be,
+    /// such as one from the last time.
+    fn is_same_place(&self, ends: &[Option<String>; 3], there: &[Option<String>; 3]) -> bool {
+        let mut both = ends.iter().zip(there);
+        let is_near = |end: &str, there: &str| {
+            let end = self.across(end)?;
+            let place = |path: &str| {
+                let (limb, _) = place_in(path);
+                parent_place(path, self.table.points(limb).len())
+            };
+            let far = (place(&end)? - place(there)?).abs();
+            Some(place_in(&end).0 == place_in(there).0 && far < SAME_PLACE)
+        };
+        ends.iter().any(Option::is_some)
+            && both.all(|both| match both {
+                (Some(end), Some(there)) => is_near(end, there).unwrap_or(false),
+                (None, None) => true,
+                _ => false,
+            })
     }
 
     fn renamed(&self, value: &Value) -> Option<Value> {
@@ -407,24 +439,50 @@ impl Document {
             .filter(|part| !is_matched(part.name) && (own.contains(part.name) || reaches(part)));
         let new: Vec<_> = new.collect();
 
-        let mut names = match twin {
+        let mut names: Names = pairs
+            .iter()
+            .map(|[own, there]| (own.clone(), there.clone()))
+            .collect();
+        match twin {
             Some(twin) => {
-                let names = new.iter().zip(&twin.parts);
-                let names =
-                    names.map(|(part, there)| Some((part.name.into(), twin_name(&there.name)?)));
-                names.collect::<Option<Names>>()?
+                for (part, ([_, there], _)) in new.iter().zip(&twin.copies) {
+                    names.insert(part.name.into(), twin_name(there)?);
+                }
             }
             None => {
                 let has_twin = twin_name(onto).is_some_and(|twin| part(&twin).is_some());
+                let way = Way {
+                    table: &table,
+                    names: &names,
+                    seats,
+                    is_flipped,
+                };
+                let mut had = Names::new();
+                for new in &new {
+                    let there = creature.parts.iter().filter(|old| {
+                        !had.values().any(|name| name == old.name)
+                            && !own.contains(old.name)
+                            && (!has_twin || twin_name(old.name).is_some())
+                    });
+                    let ends = ends_of(&properties(new, &sliders, &mut Vec::new()));
+                    let mut there = there.filter(|old| {
+                        let old_ends = || ends_of(&properties(old, &sliders, &mut Vec::new()));
+                        old.kind == new.kind
+                            && !is_limb(new.kind)
+                            && stem(old.name) == stem(new.name)
+                            && way.is_same_place(&ends, &old_ends())
+                    });
+                    if let Some(old) = there.next() {
+                        had.insert(new.name.into(), old.name.into());
+                    }
+                }
                 let side = Side::of(onto).filter(|_| has_twin);
-                self.graft_names(new.iter().map(|part| part.name), side, None)?
+                let fresh = new.iter().map(|part| part.name);
+                let fresh = fresh.filter(|name| !had.contains_key(*name));
+                names.extend(self.graft_names(fresh, side, None)?);
+                names.extend(had);
             }
-        };
-        names.extend(
-            pairs
-                .iter()
-                .map(|[own, there]| (own.clone(), there.clone())),
-        );
+        }
         let way = Way {
             table: &table,
             names: &names,
@@ -496,10 +554,8 @@ impl Document {
         let mut fits: Vec<(&str, Fit)> = Vec::new();
         for part in new {
             let values = properties(part, &sliders, &mut Vec::new());
-            let ends = ["parent", "from", "to"].map(|end| match values.get(end) {
-                Some(Value::Path(path)) => Some(&**path),
-                _ => None,
-            });
+            let ends = ends_of(&values);
+            let ends = ends.each_ref().map(Option::as_deref);
             let fit_of = |path: &str| {
                 let host = place_in(path).0;
                 let known = fits.iter().find(|(name, _)| *name == host);
@@ -543,9 +599,16 @@ impl Document {
             fits.push((part.name, fit));
             let both = [part.name.to_owned(), names[part.name].clone()];
             work.copies.push((both, fit.size));
+            let name = names[part.name].clone();
+            if creature.parts.iter().any(|old| old.name == name) {
+                let lines = lines.into_iter();
+                let lines = lines.map(|[property, text]| [name.clone(), property, text]);
+                work.lines.extend(lines);
+                continue;
+            }
             work.parts.push(NewPart {
                 kind: part.kind.to_owned(),
-                name: names[part.name].clone(),
+                name,
                 lines,
             });
         }

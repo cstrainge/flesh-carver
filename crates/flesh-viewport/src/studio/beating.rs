@@ -85,6 +85,7 @@ enum Edit {
     TuneSkin,
     Fan,
     Row,
+    Duplicate,
     Hide,
     Sculpt,
     MoveStroke,
@@ -110,7 +111,7 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 46] = [
+const ALL: [Edit; 47] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
@@ -147,6 +148,7 @@ const ALL: [Edit; 46] = [
     Edit::TuneSkin,
     Edit::Fan,
     Edit::Row,
+    Edit::Duplicate,
     Edit::Hide,
     Edit::Sculpt,
     Edit::MoveStroke,
@@ -710,6 +712,15 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
             studio.pull_row(false);
             return plate.to_string();
+        }
+        Edit::Duplicate => {
+            let joints = studio.armature.joints(&studio.pose).into_iter();
+            let limbs = joints.map(|(joint, _)| joint);
+            let limbs = limbs.filter(|joint| studio.armature.name(*joint).ends_with(".0"));
+            let limbs: Vec<_> = limbs.collect();
+            let [from, onto] = [0; 2].map(|_| limbs[dice.below(limbs.len())]);
+            studio.set_finished(Some(from));
+            studio.duplicate_more(&[onto]);
         }
         Edit::Sculpt => {
             let brush = dice.below(Brushes::ALL.len());
