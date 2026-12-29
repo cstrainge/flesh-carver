@@ -1271,6 +1271,7 @@ impl App {
             draws_ribs: self.studio.draws_ribs(),
             has_line: self.studio.has_line(),
             skin_stretches: self.studio.skin_stretches(),
+            rides: self.studio.rides(),
             sketch: self.studio.plate_edge().iter().map(pixels).collect(),
             strings: strings.collect(),
             tool: self.tool,
@@ -1817,6 +1818,10 @@ impl App {
             Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
             Action::StretchSkin(stretches) => {
                 self.studio.stretch_skin(stretches);
+                self.studio.finish_dial();
+            }
+            Action::Ride(rides) => {
+                self.studio.ride(rides);
                 self.studio.finish_dial();
             }
             Action::Muscles(kind) => self.studio.set_muscle_kind(kind),

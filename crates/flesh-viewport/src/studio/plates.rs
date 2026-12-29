@@ -6,6 +6,9 @@ use flesh_kernel::{Plate, PosedPlate, Scar, Strand, Vec3};
 use super::{Body, Change, Studio};
 use crate::{Dial, OrbitCamera, settings::FLOPPY};
 
+/// The share of a joint's turn that a new plate over it takes: as a kneecap does.
+const RIDE: f32 = 0.5;
+
 /// How far a plate goes for a drag as long as the window is high, in thicknesses.
 pub(super) const PUSH: f32 = 14.0;
 /// How far under the skin a plate can still be grabbed, in thicknesses.
@@ -144,6 +147,12 @@ impl Studio {
             } else {
                 Plate::drawn("new", &self.flesh, stroke)
             };
+            let plate = plate.map(|mut plate| {
+                if !plate.is_rod && self.armature.can_ride(&self.flesh, &plate) {
+                    plate.ride = Some(RIDE);
+                }
+                plate
+            });
             let added = plate.and_then(|plate| self.add_plate(plate));
             self.repose();
             if added.is_none() {
@@ -294,6 +303,20 @@ impl Studio {
         });
     }
 
+    /// Whether the plate that was in hand last rides over a joint. `None` if there is no
+    /// joint under it.
+    pub fn rides(&self) -> Option<bool> {
+        let plate = self.picked_plate()?;
+        let can_ride = plate.ride.is_some() || self.armature.can_ride(&self.flesh, plate);
+        can_ride.then_some(plate.ride.is_some())
+    }
+
+    /// Lets it ride over the joint, or fixes it to its bone. Finish with
+    /// [`finish_dial`](Self::finish_dial).
+    pub fn ride(&mut self, rides: bool) {
+        self.tune(|plate| plate.ride = rides.then_some(RIDE));
+    }
+
     /// What can be tuned about the plate that was drawn or pushed last.
     pub fn dials(&self) -> Vec<Dial> {
         let Some(plate) = self.picked_plate() else {
@@ -315,6 +338,10 @@ impl Studio {
             dial("Swollen skin", plate.swell, [0.0, Plate::FULLEST]),
             dial(FLOPPY, plate.loose, [0.0, 1.0]),
         ];
+        if let Some(ride) = plate.ride {
+            dials.push(dial("Goes with the joint", ride, [0.0, 1.0]));
+            dials.push(dial("Sinks in the bend", plate.sink, Plate::SINKS));
+        }
         if !plate.stretches {
             dials.insert(1, dial("Torn skin", plate.raw, [0.0, 1.0]));
         }
@@ -331,6 +358,8 @@ impl Studio {
             "Thickness" => plate.thickness = value.max(0.001),
             "Torn skin" => plate.raw = value.clamp(0.0, 1.0),
             "Dome" | "Arch" => plate.dome = value.clamp(-1.0, 1.0),
+            "Goes with the joint" => plate.ride = Some(value.clamp(0.0, 1.0)),
+            "Sinks in the bend" => plate.sink = value,
             "Swollen skin" => plate.swell = value.clamp(0.0, Plate::FULLEST),
             _ => plate.loose = value.clamp(0.0, 1.0),
         });
