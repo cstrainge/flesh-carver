@@ -2193,8 +2193,7 @@ impl Document {
             let layered = self.put_on_layer(&file);
             self.undo.push(before);
             self.redo.clear();
-            if let Some(file) = layered {
-                self.put_on_table(file);
+            if layered.is_some_and(|file| self.try_on_table(file)) {
                 return true;
             }
             if !self.settled.is_empty() {

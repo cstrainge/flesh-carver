@@ -423,7 +423,9 @@ impl Document {
         self.set_tree(file);
         let to = self.creature();
         let values = from.slider_values(&mut Vec::new());
-        let done = match difference(&from.worked_out(&values), &to.worked_out(&values)) {
+        let others = from.changes(&values, &mut Vec::new());
+        let shapes = [from.worked_out(&values), to.worked_out(&values)];
+        let done = match difference(&shapes[0], &shapes[1], &others) {
             Err(Mismatch::Same) if is_sculpted => Difference::default(),
             done => done?,
         };

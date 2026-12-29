@@ -9,6 +9,7 @@
 //! itself is still there, so whatever other layers, strokes and poses do to it comes back
 //! with it.
 
+use flesh_kernel::Vec3;
 use flesh_syntax::ast::Expr;
 use flesh_syntax::{Edit, Tree};
 
@@ -16,7 +17,7 @@ use super::sliders::{Settled, quotable, target};
 use super::{Document, SliderSetting, last_line};
 use crate::body::{ON_LAYER, is_limb};
 use crate::library::creatures;
-use crate::reshape::{Difference, Mismatch, difference_at};
+use crate::reshape::{Changes, Difference, Mismatch, difference_at};
 use crate::{EditLayer, Library};
 
 /// What shows less than this cannot be worked on, because the slightest change to it would
@@ -287,6 +288,34 @@ impl Document {
         }
     }
 
+    /// Puts a file on the table, where a layer has just taken what the hand did. If anything
+    /// would not be where the hand has left it, everything stays as it is, and the plain creature
+    /// gets that instead.
+    pub(super) fn try_on_table(&mut self, file: Tree) -> bool {
+        let points = |document: &Self| -> Vec<_> {
+            let points = document.body().points.iter();
+            points.map(|p| (p.joint.clone(), p.position)).collect()
+        };
+        let old = points(self);
+        let table = (self.tree().clone(), self.settled.clone());
+        self.put_on_table(file);
+        let new = points(self);
+        let size = old.iter().map(|(_, at)| at.distance(old[0].1));
+        let slack = 2e-3 * size.fold(0.1, f32::max);
+        let is_kept = |((a, there), (b, now)): (&(String, Vec3), &(String, Vec3))| {
+            a == b && there.distance(*now) <= slack
+        };
+        let is_done = old.len() == new.len() && old.iter().zip(&new).all(is_kept);
+        if !is_done {
+            self.set_tree(table.0);
+            self.settled = table.1;
+            let label = self.layer_in_hand().map(|layer| layer.label);
+            let label = label.unwrap_or_else(|| "The edit layer".to_owned());
+            self.astray = Some(format!("{label} can't take something this extreme"));
+        }
+        is_done
+    }
+
     fn way_into(&mut self, layer: &SliderSetting, before: &Tree, now: &Tree) -> Way {
         let own = self.parts_on_layer(&layer.name);
         let [old, new] = [before, now].map(|tree| self.blocks_of(tree));
@@ -306,7 +335,7 @@ impl Document {
         if !added.is_empty() {
             return self.way_for_parts(layer, before, now, added);
         }
-        let done = self.between(before, now, 1.0);
+        let done = self.between(before, now, None, 1.0);
         match done {
             Ok(done) if done.lines.is_empty() && done.left_out.is_empty() => return Way::Elsewhere,
             Ok(done) if !done.left_out.is_empty() => {
@@ -338,9 +367,11 @@ impl Document {
         self.set_tree(table.0);
         self.settled = table.1;
         let whole = from.zip(to);
-        let whole = whole.map(|(from, to)| self.between(&from, &to, layer.value));
+        let whole = whole.map(|(from, to)| self.between(&from, &to, Some(before), layer.value));
         match whole {
-            Some(Ok(done)) if done.left_out.is_empty() => Way::Layer(done.lines),
+            Some(Ok(done)) if done.left_out.is_empty() && !done.is_extreme => {
+                Way::Layer(done.lines)
+            }
             _ => Way::Plain(format!("{} can't do that", layer.label)),
         }
     }
@@ -360,7 +391,7 @@ impl Document {
         let blocks = view.iter().flat_map(|view| view.primitives());
         let blocks = blocks.filter(|b| b.name().is_some_and(|n| added.iter().any(|a| a == n)));
         let rest = now.apply(blocks.map(|block| Edit::remove(block.node())).collect());
-        let rest = rest.map(|rest| self.between(before, &rest, 1.0));
+        let rest = rest.map(|rest| self.between(before, &rest, None, 1.0));
         match rest {
             // Hiding only what is new would leave a hole.
             Err(_) | Ok(Err(_)) => {
@@ -434,9 +465,16 @@ impl Document {
         }
     }
 
-    /// What it takes to get from one file to the other.
-    fn between(&self, from: &Tree, to: &Tree, at: f64) -> Result<Difference, Mismatch> {
-        let [from, to] = [from, to].map(|tree| {
+    /// What it takes to get from one file to the other. If a slider has to do it, that comes on
+    /// top of what the others in `from` do, and `last` is the file with what it did before.
+    fn between(
+        &self,
+        from: &Tree,
+        to: &Tree,
+        last: Option<&Tree>,
+        at: f64,
+    ) -> Result<Difference, Mismatch> {
+        let [from, to, last_one] = [from, to, last.unwrap_or(from)].map(|tree| {
             let mut library = Library::default();
             library.files.clone_from(&self.library.files);
             library.files[0].1 = tree.clone();
@@ -448,7 +486,21 @@ impl Document {
             return Err(Mismatch::Same);
         };
         let values = from.slider_values(&mut Vec::new());
-        difference_at(&from.worked_out(&values), &to.worked_out(&values), at)
+        let changes = |creature: Option<&crate::Creature<'_>>| {
+            let creature = creature.filter(|_| last.is_some());
+            creature.map_or(Changes::default(), |creature| {
+                let values = creature.slider_values(&mut Vec::new());
+                creature.changes(&values, &mut Vec::new())
+            })
+        };
+        let last_one = super::sliders::creature_in(&last_one, &self.name);
+        let changes = [changes(Some(&from)), changes(last_one.as_ref())];
+        difference_at(
+            &from.worked_out(&values),
+            &to.worked_out(&values),
+            [&changes[0], &changes[1]],
+            at,
+        )
     }
 
     fn slider_texts(&self, tree: &Tree) -> Vec<String> {

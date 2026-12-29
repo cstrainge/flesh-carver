@@ -256,3 +256,48 @@ fn layers_with_parts_can_be_merged_and_deleted() {
     assert!(beast.undo());
     assert_eq!(beast.text(), before);
 }
+
+/// Several layers turn the same limb about different axes, and it stays where the hand leaves
+/// it, whichever of them is in hand.
+#[test]
+fn layers_that_turn_the_same_limb_leave_it_where_it_is_put() {
+    let mut beast = beast("turns");
+    let layers = ["One", "Two", "Three"].map(|label| {
+        let name = beast.add_layer(label).unwrap();
+        beast.release();
+        name
+    });
+    assert!(beast.set_slider(&layers[1], 0.6));
+    beast.release();
+    let place = |beast: &Document, joint: &str| {
+        let points = &beast.body().points;
+        points.iter().find(|p| p.joint == joint).unwrap().position
+    };
+    let spots = [
+        Vec3::new(0.3, 0.8, 0.2),
+        Vec3::new(-0.2, 0.6, 0.5),
+        Vec3::new(0.1, 0.1, -0.4),
+        Vec3::new(0.5, 0.3, 0.3),
+        Vec3::new(-0.4, 0.9, -0.1),
+    ];
+    let mut astray = 0;
+    for step in 0..30 {
+        let layer = [Some(&layers[step % 3]), None][usize::from(step % 7 == 6)];
+        assert!(beast.pick_layer(layer.map(|name| &**name)));
+        let joint = ["arm.1", "arm.2", "arm.0"][step / 3 % 3];
+        // Some of these are right on another joint, which squeezes a bone to nothing.
+        let off = Vec3::new(0.02, -0.013, 0.007) * (step - step % 4) as f32;
+        let at = spots[step % 5] + off;
+        let others = ["body.0", "body.1", "body.2"].map(|joint| place(&beast, joint));
+        assert!(beast.drag(joint, at, false));
+        let there = ["arm.0", "arm.1", "arm.2"].map(|joint| place(&beast, joint));
+        beast.release();
+        astray += usize::from(beast.take_astray().is_some());
+        let now = ["arm.0", "arm.1", "arm.2"].map(|joint| place(&beast, joint));
+        for (a, b) in there.iter().zip(now) {
+            assert!(a.distance(b) < 3e-3, "{step}: {a} is now {b}");
+        }
+        assert_eq!(others[1], place(&beast, "body.1"));
+    }
+    assert!(astray < 8, "{astray}");
+}
