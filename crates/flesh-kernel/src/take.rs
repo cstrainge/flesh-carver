@@ -9,7 +9,7 @@ use std::sync::Arc;
 use glam::Vec3;
 
 use crate::{
-    Armature, Drift, Field, Joint, JointId, Move, Pose, Skin, Sway,
+    Armature, Drift, Field, Floor, Joint, JointId, Move, Pose, Skin, Sway,
     memo::{Digest, Key},
 };
 
@@ -27,6 +27,7 @@ const HANG: i32 = 90;
 pub struct Take {
     /// The move that it is of.
     of: Move,
+    floor: Option<Floor>,
     body: Key,
     frames: Vec<Kept>,
     skin: Option<Skin>,
@@ -54,6 +55,7 @@ impl Take {
     pub fn work_out(
         armature: &Armature,
         of: &Move,
+        floor: Option<&Floor>,
         skin: Option<Skin>,
         mut goes_on: impl FnMut(f32) -> bool,
     ) -> Option<Self> {
@@ -91,7 +93,7 @@ impl Take {
         let before = if of.loops { RUN_UP } else { HANG };
         let all = (before + count) as f32;
         let pose_at = |frame: f32| {
-            let mut pose = of.at(armature, frame)?;
+            let mut pose = of.at(armature, floor, frame)?;
             pose.run(frame.max(0.0) / Move::RATE);
             Some(pose)
         };
@@ -127,15 +129,16 @@ impl Take {
         }
         Some(Self {
             of: of.clone(),
+            floor: floor.copied(),
             body: body_key(armature),
             frames,
             skin,
         })
     }
 
-    /// Whether it is still what comes out for this move.
-    pub fn is_of(&self, of: &Move) -> bool {
-        self.of == *of
+    /// Whether it is still what comes out for this move on this floor.
+    pub fn is_of(&self, of: &Move, floor: Option<&Floor>) -> bool {
+        self.of == *of && self.floor.as_ref() == floor
     }
 
     /// Whether it is still what comes out for this body. That takes a moment to find out.
