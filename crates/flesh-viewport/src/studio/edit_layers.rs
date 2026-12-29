@@ -421,6 +421,40 @@ mod tests {
     }
 
     #[test]
+    fn a_plate_is_not_in_hand_while_it_is_hidden() {
+        let (_, _, path) = beast("plate");
+        let plate = "    plate shield {
+      parent = body.points[1]
+      outline = [(0.05, -0.05, 0.2), (-0.05, -0.05, 0.2), (0, 0.05, 0.2)]
+      thickness = 0.01
+      edit = edits_1
+    }
+";
+        let layer = "  sliders {
+    edits_1 {
+      layer = true
+      value = 1
+      range = [0, 1]
+    }
+  }
+";
+        let text = BEAST.replace("  anatomy {\n", &format!("{layer}  anatomy {{\n{plate}"));
+        std::fs::write(&path, text).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        studio.pick_plate("shield".into());
+        assert!(studio.can_row(None));
+        let state = |is_hidden| EditLayer {
+            is_hidden,
+            is_locked: false,
+        };
+        assert!(studio.set_layer("edits_1", state(true)));
+        assert!(studio.picked().is_none() && !studio.can_row(None));
+        assert!(studio.set_layer("edits_1", state(false)));
+        assert_eq!(studio.picked().map(|name| &**name), Some("shield"));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn the_plain_creature_can_be_worked_on_under_a_layer() {
         let (mut studio, camera, path) = beast("under");
         assert!(studio.add_layer());
