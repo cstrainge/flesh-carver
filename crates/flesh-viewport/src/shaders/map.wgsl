@@ -18,18 +18,23 @@ const MAP_BOX = 12u;
 // are together.
 const MAP_FRESH = 15u;
 const MAP_FOLDS = 16u;
+// How far from its skin a part can still pull on others, and the least that anything counts as
+// steep.
+const MAP_PULL = 17u;
+const MAP_LEAST_SLOPE = 18u;
 const MAP_HEAD = 20u;
 
 // The words of one cell or block: how far from its middle there is nothing, how far from the
 // skin clay can matter, the distance at its middle, and how steep that gets inside of it as far as `solid` shows.
-// Then whether `solid` is filled in here, a bit for each segment, and a bit for each plate.
+// Then whether `solid` is filled in here, how steep the flesh is at most around a block, a bit for each segment, and a bit for each plate.
 const CELL_ROOM = 0u;
 const CELL_CLAY = 1u;
 const CELL_DISTANCE = 2u;
 const CELL_STEEP = 3u;
 const CELL_NEAR = 4u;
-const CELL_MASKS = 5u;
-// A block has these in place of the last two: whether anything in it has changed, and whether
+const CELL_SLOPE = 5u;
+const CELL_MASKS = 6u;
+// A block has these in place of the third and the fourth: whether anything in it has changed, and whether
 // anything has in it or next to it.
 const BLOCK_CHANGED = 3u;
 const BLOCK_TOUCHED = 4u;
