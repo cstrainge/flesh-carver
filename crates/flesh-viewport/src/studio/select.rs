@@ -279,7 +279,7 @@ impl Studio {
         let mut marks = self.group_marks();
         marks.extend(self.muscles().iter().map(|muscle| self.strap_line(muscle)));
         if marks.is_empty() {
-            let plate = || Some(self.flesh.plate(self.picked()?)?.origin);
+            let plate = || Some(self.flesh().plate(self.picked()?)?.origin);
             let strap = || Some(self.strap_line(&self.picked_strap()?.name));
             marks.extend(plate().map(|at| vec![at]).or_else(strap));
         }
@@ -295,10 +295,10 @@ impl Studio {
         let ray = camera.ray(0.0, 0.0);
         let front = self.seen().closest_on_ray(camera.eye(), ray);
         // On to the far side, or not at all if this is beside the creature.
-        let (_, radius) = self.flesh.bounding_sphere();
+        let (_, radius) = self.flesh().bounding_sphere();
         let mut deep = 0.0;
         for _ in 0..256 {
-            let distance = self.flesh.distance(front + ray * (deep + 1e-3 * radius));
+            let distance = self.flesh().distance(front + ray * (deep + 1e-3 * radius));
             if distance.value > 0.0 || deep > 2.0 * radius {
                 break;
             }
@@ -338,8 +338,8 @@ impl Studio {
 
     fn picked_pattern(&self) -> Option<(&Plate, &PosedPlate, Pattern)> {
         let plate = self.picked_plate()?;
-        let posed = self.flesh.plate(&plate.name)?;
-        let pattern = Pattern::of(&self.armature, &self.flesh, plate)?;
+        let posed = self.flesh().plate(&plate.name)?;
+        let pattern = Pattern::of(&self.armature, self.flesh(), plate)?;
         Some((plate, posed, pattern))
     }
 
@@ -354,13 +354,13 @@ impl Studio {
         let middle = camera.locate(origin);
         let long = ARROW * height_at(camera, origin);
         // It starts on the plate, wherever that is above or under the skin.
-        let lift = origin - self.flesh.in_pose(pattern.middle());
+        let lift = origin - self.flesh().in_pose(pattern.middle());
         let over_skin = |way: Vec3| {
-            let path = pattern.path(&self.flesh, way * long, BENDS);
-            let points = path.iter().map(|p| self.flesh.in_pose(*p) + lift);
+            let path = pattern.path(self.flesh(), way * long, BENDS);
+            let points = path.iter().map(|p| self.flesh().in_pose(*p) + lift);
             points.map(|p| camera.locate(p)).collect()
         };
-        let [along, around] = pattern.ways(&self.flesh);
+        let [along, around] = pattern.ways(self.flesh());
         let out = minus(camera.locate(origin + posed.out() * long), middle);
         // Seen from straight above it would only be a dot.
         let out = if length(out) < FLATTEST * ARROW {
@@ -394,7 +394,7 @@ impl Studio {
         let Some(plate) = self.picked_plate() else {
             return Vec::new();
         };
-        let Some(posed) = self.flesh.plate(&plate.name) else {
+        let Some(posed) = self.flesh().plate(&plate.name) else {
             return Vec::new();
         };
         let sharp = &plate.sharp;
@@ -479,7 +479,7 @@ impl Studio {
     /// The hole of the selected plate that a point of the image is in.
     pub fn hole_near(&self, camera: &OrbitCamera, at: [f32; 2]) -> Option<usize> {
         let plate = self.picked_plate()?;
-        let posed = self.flesh.plate(&plate.name)?;
+        let posed = self.flesh().plate(&plate.name)?;
         // From behind there is only the body to see.
         if posed.holes.is_empty() || posed.out().dot(camera.eye() - posed.origin) < 0.0 {
             return None;
@@ -507,7 +507,7 @@ impl Studio {
         if self.picked() != Some(&name) {
             return false;
         }
-        let Some(at) = self.flesh.plate(&name).map(|plate| plate.inside(hit)) else {
+        let Some(at) = self.flesh().plate(&name).map(|plate| plate.inside(hit)) else {
             return false;
         };
         self.reshape(|pattern| pattern.punch(at))
@@ -552,8 +552,8 @@ impl Studio {
                 .unwrap_or_default()
         };
         let middle = camera.locate(posed.origin);
-        let [along, around] = pattern.ways(&self.flesh);
-        let mut held = self.flesh.in_pose(pattern.middle());
+        let [along, around] = pattern.ways(self.flesh());
+        let mut held = self.flesh().in_pose(pattern.middle());
         let work = match grip {
             None | Some(Grip::Aim | Grip::Thick | Grip::Hook | Grip::Middle | Grip::End(_)) => {
                 Work::Slide
@@ -580,11 +580,11 @@ impl Studio {
                 let [last, next] = beside(plate, index);
                 let last = if is_new { index } else { last };
                 held = if is_new {
-                    let place = self.flesh.at_rest(between[index]);
-                    self.flesh.in_pose(place)
+                    let place = self.flesh().at_rest(between[index]);
+                    self.flesh().in_pose(place)
                 } else {
-                    let corner = pattern.corner(&self.flesh, index).unwrap_or_default();
-                    self.flesh.in_pose(corner)
+                    let corner = pattern.corner(self.flesh(), index).unwrap_or_default();
+                    self.flesh().in_pose(corner)
                 };
                 Work::Corner {
                     index: index + usize::from(is_new),
@@ -608,7 +608,7 @@ impl Studio {
         self.take_hold(SelectGrab {
             name: plate.name.clone(),
             work,
-            skin: self.flesh.bare(),
+            skin: self.flesh().bare(),
             from: at,
             hold: minus(camera.locate(held), at),
             has_moved: false,
@@ -651,7 +651,7 @@ impl Studio {
         };
         let old = self.plate_named(&grab.name)?;
         let middle = || {
-            let posed = self.flesh.plate(&grab.name)?;
+            let posed = self.flesh().plate(&grab.name)?;
             Some(camera.locate(posed.origin))
         };
         let mut pattern = grab.pattern.clone();
@@ -725,7 +725,7 @@ impl Studio {
                 }
             }
             Work::Hole { index, from } => {
-                let posed = self.flesh.plate(&grab.name)?;
+                let posed = self.flesh().plate(&grab.name)?;
                 pattern.move_hole(*index, on_plane(posed, camera, at) - *from);
                 if !pattern.has_sound_holes() {
                     return None;
@@ -792,7 +792,7 @@ impl Studio {
         if !change(&mut pattern) {
             return false;
         }
-        let Some(plate) = pattern.laid(&self.armature, &self.flesh) else {
+        let Some(plate) = pattern.laid(&self.armature, self.flesh()) else {
             return false;
         };
         let before = self.body();
@@ -821,7 +821,7 @@ mod tests {
             let (sin, cos) = (i as f32 * 0.063).sin_cos();
             [0.06 * cos, 0.05 * sin]
         };
-        assert!(studio.plate_press(&camera, at(0)));
+        assert!(studio.plate_draw(&camera, at(0)));
         (1..100).for_each(|i| studio.plate_drag(&camera, at(i)));
         studio.plate_release();
         let middle = studio.gizmo(&camera).unwrap().middle;

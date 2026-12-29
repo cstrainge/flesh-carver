@@ -286,6 +286,7 @@ mod tests {
             is_muscle: false,
             continues: false,
             is_secondary: false,
+            rooting: crate::Rooting::GoesOn,
         }])
     }
 

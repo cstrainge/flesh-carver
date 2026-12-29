@@ -38,6 +38,7 @@ pub use across::lone;
 pub(crate) use across::{NO_PARTS, parts_in};
 pub use cleave::{Cleave, Cleft};
 pub use duplicates::{NewPart, Work};
+pub use edit_layers::Refill;
 pub use grafts::{Given, Graft, Grafted, alike, alike_with};
 pub use points::Renumbered;
 pub use row::{LimbCopy, New, Twin};
@@ -58,6 +59,8 @@ pub struct Document {
     settled: Settled,
     /// The creature as the kernel sees it, from when someone asks until the file changes.
     built: OnceCell<Body>,
+    /// What shows of it, if some is on a hidden edit layer.
+    shown: OnceCell<Option<Armature>>,
     shaping: Option<Shaping>,
     /// The edit layer that all changes go into.
     in_hand: Option<String>,
@@ -260,6 +263,7 @@ impl Document {
             name,
             settled: Settled::new(),
             built: OnceCell::new(),
+            shown: OnceCell::new(),
             shaping: None,
             in_hand: None,
             astray: None,
@@ -446,6 +450,13 @@ impl Document {
         self.built.get_or_init(|| self.creature().build())
     }
 
+    /// The body without what is on hidden edit layers, or `None` if all of it shows. Its
+    /// joints have the same names as in the whole [`body`](Self::body).
+    pub fn shown(&self) -> Option<&Armature> {
+        let shown = self.shown.get_or_init(|| self.creature().build_shown());
+        shown.as_ref()
+    }
+
     fn creature(&self) -> crate::Creature<'_> {
         sliders::on_table(&self.library, &self.name)
     }
@@ -462,6 +473,7 @@ impl Document {
 
     fn set_tree(&mut self, tree: Tree) -> Tree {
         self.built.take();
+        self.shown.take();
         std::mem::replace(&mut self.library.files[0].1, tree)
     }
 
@@ -2182,8 +2194,7 @@ impl Document {
             let layered = self.put_on_layer(&file);
             self.undo.push(before);
             self.redo.clear();
-            if let Some(file) = layered {
-                self.put_on_table(file);
+            if layered.is_some_and(|file| self.try_on_table(file)) {
                 return true;
             }
             if !self.settled.is_empty() {
@@ -2201,6 +2212,16 @@ impl Document {
             self.set_tree(drag.before);
             self.settled = drag.settled;
         }
+    }
+
+    /// How many steps there are to undo.
+    pub fn steps(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Makes one step to undo of all since there were this many.
+    pub fn as_one_step(&mut self, steps: usize) {
+        self.undo.truncate(steps + 1);
     }
 
     /// Takes back the last finished drag. Returns false if there is none.

@@ -31,7 +31,7 @@ impl Studio {
         } else if self.sculpting.is_none() {
             self.find_solid();
         }
-        self.flesh.set_stiff(self.solid.stiff.clone());
+        self.put_on_stiff();
     }
 
     fn find_solid(&mut self) {

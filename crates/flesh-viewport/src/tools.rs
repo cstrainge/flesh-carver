@@ -106,21 +106,42 @@ pub enum Markers {
     None,
 }
 
-const MUSCLE_HINT: &str = if cfg!(target_os = "macos") {
-    "Hold Cmd and drag to make a muscle. Without it, dots move its ends and slide its bulge, \
-     the diamond bends it, the square makes it thicker, and arrows move all of it."
-} else {
-    "Hold Ctrl and drag to make a muscle. Without it, dots move its ends and slide its bulge, \
-     the diamond bends it, the square makes it thicker, and arrows move all of it."
-};
+/// A hint that starts with the key that makes something new.
+macro_rules! hold_hint {
+    ($rest:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("Hold Cmd and ", $rest)
+        } else {
+            concat!("Hold Ctrl and ", $rest)
+        }
+    };
+}
 
-const WEB_HINT: &str = if cfg!(target_os = "macos") {
-    "Hold Cmd and draw a line on the skin. Then drag the line and a web comes out of it. Let go \
-     on another limb to hang it there, or in the open for a fin."
-} else {
-    "Hold Ctrl and draw a line on the skin. Then drag the line and a web comes out of it. Let go \
-     on another limb to hang it there, or in the open for a fin."
-};
+const MUSCLE_HINT: &str = hold_hint!(
+    "drag to make a muscle. Without it, dots move its ends and slide its bulge, the diamond \
+     bends it, the square makes it thicker, and arrows move all of it."
+);
+
+const WEB_HINT: &str = hold_hint!(
+    "draw a line on the skin. Then drag the line and a web comes out of it. Let go on another \
+     limb to hang it there, or in the open for a fin."
+);
+
+const GROW_HINT: &str = hold_hint!(
+    "drag out of the body to pull a new limb from it, or from the end of a limb to add to it. \
+     Space leaves a joint on the way. Without it, a drag moves the joint it starts on."
+);
+
+const PLATE_HINT: &str = hold_hint!(
+    "draw a shape on the skin, and it fills in with bone. Without it, drag a plate down to push \
+     it under the skin, or up to pull it out. Its dots reshape it."
+);
+
+const STRING_HINT: &str = hold_hint!(
+    "drag from a joint or a heart across plates, and they move with it. Without it, slide the \
+     bead for how much. Past the middle they do the opposite. To show a plate where it belongs, \
+     pose the creature or click the heart, and drag the plate there."
+);
 
 impl Tool {
     /// In the order of the bar.
@@ -254,8 +275,7 @@ impl Tool {
             },
             Self::Grow => Card {
                 label: "Grow",
-                hint: "Drag out of the body to pull a new limb from it. Drag the end of a \
-                       limb to make it longer. Space leaves a joint on the way.",
+                hint: GROW_HINT,
                 icon: Icon {
                     lines: &[
                         &[
@@ -351,8 +371,7 @@ impl Tool {
             },
             Self::Plate => Card {
                 label: "Plate",
-                hint: "Draw a shape on the skin, and it fills in with bone. Then drag it down \
-                       to push it under the skin, or up to pull it out. Its dots reshape it.",
+                hint: PLATE_HINT,
                 icon: Icon {
                     lines: &[
                         &[
@@ -371,9 +390,7 @@ impl Tool {
             },
             Self::String => Card {
                 label: "String",
-                hint: "Drag from a joint or a heart across plates, and they move with it. Slide \
-                       the bead for how much. Past the middle they do the opposite. Then pose \
-                       the creature, or click the heart, and drag a plate to where it belongs.",
+                hint: STRING_HINT,
                 icon: Icon {
                     lines: &[&[
                         [4.0, 5.0],

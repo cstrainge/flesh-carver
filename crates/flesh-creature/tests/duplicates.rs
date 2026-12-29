@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use flesh_creature::Document;
-use flesh_kernel::{Vec3, mirrored};
+use flesh_kernel::{Armature, Vec3, mirrored};
 
 fn open(file: &str, text: &str) -> Document {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("duplicates");
@@ -256,4 +256,41 @@ fn doing_it_again_brings_what_is_new_and_doubles_nothing() {
         .iter()
         .filter(|strap| strap.thickness > 0.009 && strap.thickness < 0.011);
     assert_eq!(thick.count(), 2 + 2);
+}
+
+/// The insect with its claw and shield on an edit layer.
+fn layered(is_hidden: bool) -> String {
+    let edit = "\n      edit = edits_1";
+    let things = THINGS
+        .replace("claw_left {", &format!("claw_left {{{edit}"))
+        .replace("shield {", &format!("shield {{{edit}"));
+    let layer = format!(
+        "creature insect {{\n  sliders {{\n    edits_1 {{\n      layer = true\n      value = 1\n      range = [0, 1]\n      hidden = {is_hidden}\n    }}\n  }}\n"
+    );
+    insect(&things).replacen("creature insect {\n", &layer, 1)
+}
+
+#[test]
+fn copies_of_parts_on_a_layer_are_on_it_too_and_hide_with_it() {
+    for is_hidden in [false, true] {
+        let mut document = open("layered.flesh", &layered(is_hidden));
+        let works = document.duplicate("front_left", &["mid_left"], false);
+        let works = works.expect("nothing is in the way");
+        document.release();
+        let new = |kind: &str| {
+            let mut parts = works[0].parts.iter();
+            &parts.find(|part| part.kind == kind).unwrap().name
+        };
+        let [claw, shield] = ["bone", "plate"].map(new);
+        let has_both = |body: &Armature| {
+            let has_shield = body.plates().iter().any(|plate| *plate.name == **shield);
+            [body.find(&format!("{claw}.1")).is_some(), has_shield]
+        };
+        let body = document.build();
+        assert!(body.notices.is_empty(), "{:?}", body.notices);
+        let whole = body.armature.unwrap();
+        assert_eq!(has_both(&whole), [true; 2]);
+        let shown = document.shown().unwrap_or(&whole);
+        assert_eq!(has_both(shown), [!is_hidden; 2]);
+    }
 }

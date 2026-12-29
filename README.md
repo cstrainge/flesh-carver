@@ -61,7 +61,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   set how close they are and how big the last one is.
   *Split in two* cuts the limb of the picked joint in two along its length, from that joint
   on. A hand shares out its fingers, and muscles, plates and clay go with the half that they
-  are on. Its dials then set how far apart the halves are and turn the cut.
+  are on. Its dials then set how far apart the halves are and turn the cut. With *Mirror* on,
+  a tail in the middle becomes a left and a right one.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Drag the flesh, and that part swings from the
@@ -140,8 +141,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   any limb, or push it in: the ball of a thumb, a calf, a brow or a snout. *Reach* sets how
   much comes along. Where limbs run into each other, select one first and the pull goes to
   that one. Heads always work this way. Skin that faces you comes out with a pull up.
-- **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
-  on the way to leave a joint there and keep pulling.
+- **Grow** pulls out new limbs. Hold `Ctrl` (`Cmd` on a Mac) and drag out of the body, or
+  from the end of a limb to add to it. Press `Space` on the way to leave a joint there and
+  keep pulling. Without the key, a drag moves the joint it starts on.
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
   `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
   piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, sculpting
@@ -203,20 +205,21 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   to brush it on in patches: scales get smaller, flatter and rarer toward the edge of a
   patch until only skin is left. `Alt` takes them off again. *Missing* leaves single ones
   out anywhere.
-- **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
-  the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
-  it down and it goes under the skin, which closes over it. Drag it up
+- **Plate** puts something hard in the body. Hold `Ctrl` or `Cmd`, draw a shape and it
+  fills in with bone; the end joins the start by itself. Pick *Rib* to draw along a line instead. Then let
+  go of the key and drag it down, and it goes under the skin, which closes over it. Drag it up
   again and the skin stretches over it like a tent, or pick *Tears* and it breaks out. *Swollen skin* sets how much the skin
   inflates around it. The dots on its edge reshape it here too. A plate drawn on
   a joint rides it like a kneecap: it stays in front of the joint however far that bends.
   *Goes with the joint* sets which bone it follows more, *Sinks in the bend* lets it
   settle in or push out, and *Rides the joint* switches it off.
-- **String** makes a plate move when something else does. Drag from a joint to a plate, or
+- **String** makes a plate move when something else does. Hold `Ctrl` or `Cmd` and drag
+  from a joint to a plate, or
   from one plate to another that it should go along with. Slide the bead for how much;
   past the middle the plate does the opposite. To show it what you want, pose the
   creature and drag the plate to where it belongs, or turn it by its rim. It works out
   the way there and beyond. A plate can hang on as many strings as you like.
-  Drag from a heart at the top and across a row of ribs, and they all breathe, one after
+  With the key, drag from a heart at the top and across a row of ribs, and they all breathe, one after
   the other. A click on the heart holds the breath, to show a rib where it belongs when
   full; the rest copy it, mirrored on the other side. *Play* sets everything going.
   *Nerves* makes it twitch.
@@ -252,8 +255,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   right. With no fill at all it is a single hair. Pick *Paint* to grow a whole patch, or a whole
   head: drag over the skin and hair grows there, lying the way you drag and thinner toward the
   edge. It leaves claws, plates, scales and scars bare, unless you start on one. Hold Alt to
-  take hair off. Hair goes along when you pose or reshape
-  the body and stays out of its way. It does not swing yet, and exports leave it out.
+  take hair off. Pick *Style* for waves, curls, clumps, frizz, flyaways and the colors at the
+  roots and the tips: set them and drag over hair to give it that look, or style all of it at
+  once. Hair goes along when you pose or reshape the body and stays out of its way. It does not swing yet, and exports leave it out.
 - **Mask** marks places for other programs: where mist leaks out, what glows, what is wet.
   What a mask means is up to you. Make as many as you like, name them, and paint each one on
   the creature with a soft brush. Hold Alt to wipe. A mask changes nothing about the shape,
@@ -401,7 +405,7 @@ Everything has a button. These are quicker:
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string, scar or lock of hair under the pointer, with any tool. A limb closes up around a joint that goes |
-| Ctrl or Cmd and drag, with Muscle | Make a new one. Without the key a drag only changes what is there |
+| Ctrl or Cmd and drag, with Muscle, Plate, Grow, String or Web | Make a new one. Without the key a drag only changes what is there |
 | Ctrl or Cmd during a drag of a muscle | Put it on whatever is under the pointer, also on another limb |
 | Ctrl or Cmd while stretching | Move only this one point, or the rest of the limb too if you turned that off |
 | `M` | Turn mirroring on or off |
@@ -448,15 +452,18 @@ The sample arm that the app starts with is a creature like any other. It comes f
 ### Edit layers
 
 Press *+ New edit layer* on the right and do whatever you like, with any tool. All of it goes on
-that edit layer: what you reshape, sculpt, scar and paint. *Hide* takes it all away, *Show* brings it
+that edit layer: what you reshape, sculpt, scar and paint, and new parts such as horns. *Hide* takes it all away, *Show* brings it
 back, and *How much shows* sets its strength. Click another edit layer to work on that, or
 *Plain creature* for what lies under all of them. You can come back to any of them whenever you
 want. *Lock* keeps one from changing. The *...* next to that renames, duplicates or
 deletes it, merges it into the one below, or makes a slider of it.
 
 What is hidden is not exported either. Smooth and Move only work on the clay of the edit layer
-that you are on. New parts, joints and colors can't be on an edit layer yet. They go on
-the plain creature, and the app tells you when that happens. Poses don't belong to any of them.
+that you are on. A new part hides with its edit layer, together with everything that sits on it.
+What you did to that part elsewhere comes back with it. A part is there or not, so *How much
+shows* does nothing to it. More joints in a limb that is already there, new colors and parts that
+you take off can't be on an edit layer yet. They go on the plain creature, and the app tells you
+when that happens. Poses don't belong to any of them.
 
 ### Sliders of its own
 

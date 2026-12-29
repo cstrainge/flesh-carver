@@ -101,6 +101,7 @@ enum Edit {
     CutLock,
     Comb,
     PaintHair,
+    StyleHair,
     PullWeb,
     MoveWeb,
     TuneWeb,
@@ -174,7 +175,8 @@ const ALL: [Edit; 50] = [
 
 /// These come on top, now and then, so that every creature gets some.
 const ON_MASKS: [Edit; 3] = [Edit::Paint, Edit::Paint, Edit::Mask];
-const ON_HAIR: [Edit; 8] = [
+const ON_HAIR: [Edit; 9] = [
+    Edit::StyleHair,
     Edit::PaintHair,
     Edit::PaintHair,
     Edit::Comb,
@@ -315,10 +317,12 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
     let ray = |at: [f32; 2]| camera.ray(at[0], at[1]);
     // On the body, but anywhere.
     let place = [at[0] + 0.05 * by[0], at[1] + 0.05 * by[1]];
+    // Nobody can take hold of one that is hidden, or that was sliced off.
     let plates: Vec<_> = studio
-        .armature
+        .shown_armature()
         .plates()
         .iter()
+        .filter(|p| studio.flesh().plate(&p.name).is_some())
         .map(|p| p.name.clone())
         .collect();
     let plate = dice.pick(&plates);
@@ -354,6 +358,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             studio.drop_joint();
             studio.stand("move1", dice.below(48) as u32);
             studio.blink();
+            studio.tend_take();
             studio.perform("move1", dice.between(0.0, 48.0), 0.3);
             studio.stop_playing();
         }
@@ -802,6 +807,8 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let limbs = limbs.filter(|joint| studio.armature.name(*joint).ends_with(".0"));
             let limbs: Vec<_> = limbs.collect();
             let [from, onto] = [0; 2].map(|_| limbs[dice.below(limbs.len())]);
+            // Right after another one, both would be one step.
+            studio.duplicated = None;
             studio.set_finished(Some(from));
             studio.duplicate_more(&[onto]);
         }
@@ -873,6 +880,19 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
             studio.set_hair_way(HairWay::Pull);
         }
+        Edit::StyleHair => {
+            studio.set_hair_way(HairWay::Style);
+            for dial in 0..6 {
+                studio.set_lock_dial(dial, dice.between(0.0, 1.0));
+            }
+            let mut color = || Vec3::from([0; 3].map(|_| dice.between(0.0, 1.0)));
+            studio.set_hair_colors([color(), color()]);
+            if studio.style_press(&camera, place) {
+                studio.lock_drag(&camera, to);
+                studio.lock_release();
+            }
+            studio.set_hair_way(HairWay::Pull);
+        }
         Edit::Comb => {
             studio.set_hair_way(HairWay::Comb);
             studio.set_lock_dial(0, dice.between(0.0, 1.0));
@@ -908,7 +928,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                     studio.lock_release();
                 }
                 Edit::TuneLock => {
-                    let dial = dice.below(3);
+                    let dial = dice.below(8);
                     studio.set_lock_dial(dial, dice.between(0.0, 1.0));
                     studio.lock_release();
                 }
@@ -1197,7 +1217,8 @@ impl Places {
             let both = was
                 .iter()
                 .filter_map(|(name, was)| Some((name, was, now.get(name)?)));
-            let far = both.filter(|(_, was, now)| was.distance(**now) > 1e-3);
+            // With an edit layer the file is read again, and has rounded what is on it.
+            let far = both.filter(|(_, was, now)| was.distance(**now) > 2e-3);
             far.map(|(name, was, now)| format!("{name} moved by {}", *now - *was))
                 .collect()
         };
@@ -1233,6 +1254,7 @@ impl Places {
                 | Edit::CutLock
                 | Edit::Comb
                 | Edit::PaintHair
+                | Edit::StyleHair
                 | Edit::PullWeb
                 | Edit::MoveWeb
                 | Edit::TuneWeb
@@ -1495,12 +1517,18 @@ fn beating(seed: u64) -> Result<(), String> {
                 .filter_map(|name| Some((name.clone(), before_it(name)?)))
                 .collect();
             // The root of a limb takes along what it is on, and what lies beside that gives a
-            // little.
+            // little. A limb that was slid onto a bone rides along when either end of it goes.
             let with_it = |name: &str| {
                 let body = &studio.armature;
                 let lead = reshape::attached(body, body.find(name)?);
                 let others = reshape::neighbors(body, lead).into_iter();
-                let all = others.map(|(joint, _)| joint).chain([lead]);
+                let pulled: Vec<_> = others.map(|(joint, _)| joint).chain([lead]).collect();
+                let joints = body.joints(&Pose::default());
+                let riding = joints.iter().map(|(joint, _)| *joint).filter(|joint| {
+                    let [_, end] = body.bone_under(*joint);
+                    end.is_some_and(|end| pulled.contains(&end))
+                });
+                let all = pulled.iter().copied().chain(riding);
                 let all = all.flat_map(|joint| beyond(&studio, body.name(joint)));
                 Some(all.collect::<BTreeSet<_>>())
             };
@@ -1585,7 +1613,11 @@ fn beating(seed: u64) -> Result<(), String> {
             let done = match edit {
                 // It is one step, with all the strokes in it. A file can also come back with
                 // fewer strokes, because it has none of limbs that were cut off.
-                Edit::MakeSlider | Edit::Layers | Edit::Reread | Edit::PaintHair => 1,
+                Edit::MakeSlider
+                | Edit::Layers
+                | Edit::Reread
+                | Edit::PaintHair
+                | Edit::Duplicate => 1,
                 _ => match steps(&studio).checked_sub(then) {
                     Some(done) => done,
                     None => return Err("an edit took back earlier ones".to_owned()),

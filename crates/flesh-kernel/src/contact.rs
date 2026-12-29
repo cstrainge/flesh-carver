@@ -19,7 +19,7 @@ use glam::Vec3;
 use rayon::prelude::*;
 
 use crate::{
-    Fold, Part, TaperedCapsule,
+    Fold, Part, Rooting, TaperedCapsule,
     memo::{Digest, Key, Memo},
 };
 
@@ -454,7 +454,11 @@ impl Layout {
         };
         let bounds = Bounds::new(parts);
         let close = bounds.close();
-        let groups = Sorter::new(&kin, &bounds, &close).sort();
+        let mut groups = Sorter::new(&kin, &bounds, &close).sort();
+        for group in &mut groups {
+            group.retain(|member| parts[member.part].rooting != Rooting::Hidden);
+        }
+        groups.retain(|group| !group.is_empty());
         let contacts = if groups.len() > 1 {
             contacts(&kin, &bounds, &close, parts)
         } else {
