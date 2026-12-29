@@ -23,6 +23,7 @@ impl App {
         self.hovered = None;
         self.grip = None;
         self.limit = None;
+        self.face = None;
         self.splits = None;
         self.stroke_under = None;
         self.doomed.clear();
@@ -275,6 +276,13 @@ impl App {
             return;
         }
         self.hovered = self.joint_under_cursor();
+        let pulls_skin = self.studio.shaped().is_some() && self.studio.pulls_skin();
+        if self.tool == Tool::Pose && self.hovered.is_none() && !pulls_skin {
+            let ray = self.ray(self.cursor);
+            if !self.studio.is_on_tug(&self.camera, ray) {
+                self.face = self.studio.face_kind(&self.camera, ray);
+            }
+        }
         if let (Tool::Cut, Some(handle)) = (self.tool, self.hovered) {
             self.doomed = self.studio.beyond(handle);
         }

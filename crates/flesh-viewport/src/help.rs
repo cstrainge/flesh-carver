@@ -5,7 +5,7 @@
 use flesh_kernel::Brush;
 
 use crate::{
-    Feature, Growth, Pull, Tool,
+    FacePart, Feature, Growth, Pull, Tool,
     deed::Deed,
     desk::{Desk, command},
     hand::Modifiers,
@@ -234,6 +234,14 @@ fn words(desk: &Desk<'_>) -> (String, String, &'static str) {
         ),
         Tool::Pose if desk.stop.is_some_and(|stop| stop.is_limit) => (
             "The joint is at its limit. On the right you can let it go further.",
+            "",
+        ),
+        Tool::Pose if desk.face.is_some() => (
+            match desk.face.as_ref().map(|face| &face.part) {
+                Some(FacePart::Jaw(_)) => "Drag the lower jaw to open or shut the mouth.",
+                Some(FacePart::Lids(_)) => "Drag the lid to open or shut the eye.",
+                _ => "Drag the eye to turn it.",
+            },
             "",
         ),
         Tool::Pose => (

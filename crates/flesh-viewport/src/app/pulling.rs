@@ -658,6 +658,19 @@ impl App {
             Some((_, Drag::Face)) => {
                 self.pull_face();
                 self.studio.face_release();
+                // The panel has the slider that it speaks of.
+                if !self.is_dragged {
+                    match &self.face {
+                        Some(FacePart::Jaw(_)) => {
+                            self.say("Drag the jaw to open it, or use the Jaw slider on the right.")
+                        }
+                        Some(FacePart::Lids(_)) => self.say(
+                            "Drag the lid to open or shut it, or use the Eyelids slider on the right.",
+                        ),
+                        Some(FacePart::Ball(_)) => self.say("Drag the eye to turn it."),
+                        None => {}
+                    }
+                }
             }
             Some((_, Drag::Tug)) => {
                 self.pull_tug();
