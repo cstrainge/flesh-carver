@@ -356,6 +356,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             studio.drop_joint();
             studio.stand("move1", dice.below(48) as u32);
             studio.blink();
+            studio.tend_take();
             studio.perform("move1", dice.between(0.0, 48.0), 0.3);
             studio.stop_playing();
         }
