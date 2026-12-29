@@ -90,6 +90,8 @@ pub struct Prefab {
     pub action: Action,
     /// Its file, if it has one that the artist could look for.
     pub path: Option<PathBuf>,
+    /// The file that its picture is of.
+    pub(crate) drawn_from: Option<PathBuf>,
 }
 
 impl Prefab {
@@ -123,6 +125,7 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
         problem: None,
         action,
         path: None,
+        drawn_from: None,
     };
     let mut all = vec![
         made("Ball of clay", Action::New(Clay::Ball)),
@@ -139,6 +142,7 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
         problem: shelf::problem(&path),
         action: Action::StartFrom(name.clone()),
         name: nice(&name),
+        drawn_from: Some(path.clone()),
         path: Some(path),
     }));
     let own = pieces::own_folder().unwrap_or_default();
@@ -153,6 +157,8 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
     parts.sort_by(|a, b| a.0.cmp(&b.0));
     all.extend(parts.into_iter().map(|(name, path, text)| {
         let read = text.clone().and_then(|text| pieces::read(&name, &text));
+        // Only a file can be drawn.
+        let drawn_from = path.clone().or_else(|| lay_out(&name, text.as_ref().ok()?));
         let called = text.ok().and_then(|text| pieces::called(&text));
         // A fan has no shape before it is pulled out.
         let has_shape = matches!(read, Ok(pieces::What::Parts(_)));
@@ -163,8 +169,7 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
                 .as_deref()
                 .map_or(Tab::Parts, |path| tab(path, &own, Tab::Parts)),
             does: Does::Adds,
-            // Only a file can be drawn.
-            picture: match path.as_deref().map_or(Picture::Missing, picture) {
+            picture: match drawn_from.as_deref().map_or(Picture::Missing, picture) {
                 Picture::Soon if !has_shape => Picture::Missing,
                 picture => picture,
             },
@@ -172,6 +177,7 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
             action: Action::Piece(name.clone()),
             name: nice(called.as_deref().unwrap_or(&name)),
             path,
+            drawn_from,
         }
     }));
     all.extend(shelf::creatures().into_iter().map(|path| Prefab {
@@ -181,6 +187,7 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
         picture: picture(&path),
         problem: shelf::problem(&path),
         action: Action::Open(path.clone()),
+        drawn_from: Some(path.clone()),
         path: Some(path),
     }));
     for prefab in &mut all {
@@ -199,6 +206,17 @@ fn tab(path: &Path, own: &Path, otherwise: Tab) -> Tab {
     } else {
         otherwise
     }
+}
+
+/// Makes a file out of a piece that is only in the program, so that it can be drawn.
+fn lay_out(name: &str, text: &str) -> Option<PathBuf> {
+    let folder = recovery::data()?.join("Pieces");
+    let file = folder.join(format!("{name}.flesh"));
+    if fs::read_to_string(&file).ok().as_deref() != Some(text) {
+        fs::create_dir_all(folder).ok()?;
+        fs::write(&file, text).ok()?;
+    }
+    Some(file)
 }
 
 /// The picture with the name of a file, next to it, or the one that was drawn of the file as

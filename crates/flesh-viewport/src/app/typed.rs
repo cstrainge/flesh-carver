@@ -98,7 +98,7 @@ fn with_extras(text: &str) -> String {
 /// The creatures to try, with the names of some of their limbs.
 fn creatures(test: &str) -> Vec<(std::path::PathBuf, Vec<String>)> {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let arm = here.join("../../samples/arm.flesh");
+    let arm = here.join("samples/arm.flesh");
     let beast = here.join("tests/fixtures/beast.flesh");
     let other = std::env::var_os("FLESH_STEADY").map(Into::into);
     let folder = std::env::temp_dir().join(format!("typed-{test}-{}", std::process::id()));

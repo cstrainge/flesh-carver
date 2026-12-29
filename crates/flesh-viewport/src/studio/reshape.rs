@@ -220,7 +220,7 @@ mod tests {
     fn arm(name: &str) -> Studio {
         let name = format!("flesh-carver-reshape-{name}-{}.flesh", std::process::id());
         let path = std::env::temp_dir().join(name);
-        std::fs::write(&path, include_str!("../../../../samples/arm.flesh")).unwrap();
+        std::fs::write(&path, include_str!("../../samples/arm.flesh")).unwrap();
         Studio::open(Document::open(&path).unwrap()).unwrap()
     }
 

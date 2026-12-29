@@ -2,7 +2,7 @@
 //!
 //! A creature goes into `Saved/FleshCarver/NAME` of the project, with a file called `ready`
 //! after everything else is there. A small plugin in the project, which is put there the first
-//! time, brings it into the editor from then on. See `unreal/FleshCarver` in the repository.
+//! time, brings it into the editor from then on. See `unreal/FleshCarver` next to `src`.
 
 use std::{
     env,
@@ -20,15 +20,15 @@ use crate::engines::{READY, hold, install, name};
 const PLUGIN: [(&str, &str); 3] = [
     (
         "FleshCarver.uplugin",
-        include_str!("../../../unreal/FleshCarver/FleshCarver.uplugin"),
+        include_str!("../unreal/FleshCarver/FleshCarver.uplugin"),
     ),
     (
         "Content/Python/init_unreal.py",
-        include_str!("../../../unreal/FleshCarver/Content/Python/init_unreal.py"),
+        include_str!("../unreal/FleshCarver/Content/Python/init_unreal.py"),
     ),
     (
         "Content/Python/flesh_carver.py",
-        include_str!("../../../unreal/FleshCarver/Content/Python/flesh_carver.py"),
+        include_str!("../unreal/FleshCarver/Content/Python/flesh_carver.py"),
     ),
 ];
 /// How to tell our plugin from one of the same name.
