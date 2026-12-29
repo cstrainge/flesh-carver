@@ -71,6 +71,10 @@ pub enum Look {
     Point,
     /// A place for one more.
     Between,
+    /// Steers a muscle around things.
+    Bend,
+    /// The same, where it is still straight.
+    BendMore,
     /// Makes a muscle thicker here.
     Thick,
     /// Letting go removes it.
