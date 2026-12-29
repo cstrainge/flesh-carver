@@ -298,7 +298,7 @@ impl App {
     pub fn pick_up(&mut self, picked: Picked) {
         if let Picked::Drawn(path, picture) = picked {
             for prefab in &mut self.prefabs {
-                if prefab.path.as_ref() == Some(&path) {
+                if prefab.drawn_from.as_ref() == Some(&path) {
                     prefab.picture = picture.clone();
                 }
             }
