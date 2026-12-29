@@ -31,12 +31,14 @@ mod covers;
 mod depth;
 pub use depth::BoneDial;
 mod drags;
+mod duplicates;
 mod expressions;
 mod eyes;
 mod faces;
 mod fan;
 mod fuse;
 mod group;
+mod growing_hair;
 mod hide;
 mod isolate;
 mod jiggle;
@@ -88,7 +90,7 @@ use limbs::LimbGrab;
 use limits::TurnGrab;
 pub use limits::{Kind, Room, Stop, TurnDial, TurnGrip};
 use locks::Hair;
-pub use locks::Pulled;
+pub use locks::{HairWay, Pulled};
 pub use masks::MaskBrush;
 use masks::Masks;
 use mirror::{held_in_middle, stretch_twin};
@@ -276,6 +278,10 @@ pub struct Studio {
     bundles: Vec<Range<usize>>,
     /// The limbs that get what is sculpted on any of them, by their names.
     linked: Vec<Arc<str>>,
+    /// The limb that others are to be made like, by the joint that it starts at.
+    finished: Option<Arc<str>>,
+    /// The limbs that were made like it since, which are one step to undo together.
+    duplicated: Option<duplicates::Run>,
     /// How everything was before the slider that is being made.
     mark: Option<Mark>,
     handles: Vec<Handle>,
@@ -472,6 +478,8 @@ impl Studio {
             undone: Vec::new(),
             bundles: Vec::new(),
             linked: Vec::new(),
+            finished: None,
+            duplicated: None,
             mark: None,
             handles: Vec::new(),
             grab: None,
@@ -1126,7 +1134,7 @@ impl Studio {
         let [_, _, facing] = camera.axes();
         // It comes out level with the bone, so the limb is as long as it looks. But one
         // that is pulled out of a flank comes out level with that.
-        let flank = self.flank(end, &bone, from, hit, facing);
+        let flank = self.flank(end, bone, from, hit, facing);
         let flank = flank.filter(|_| !bud.extend);
         let from = from + flank.map_or(Vec3::ZERO, |thick| inside(thick, bud.radius));
         if flank.is_some() {
@@ -1138,7 +1146,7 @@ impl Studio {
             && let Some(under) = grab.under(camera.eye(), ray)
         {
             let way = (under - from).normalize_or_zero();
-            let thick = reach(&bone, from, way);
+            let thick = reach(bone, from, way);
             let aside = (under - from).clamp_length_max((thick - bud.radius).max(0.0));
             if aside.length() > 0.2 * thick {
                 bud.base = Some(from + aside);
@@ -1954,7 +1962,7 @@ impl Studio {
             .sway
             .advance(&self.armature, &self.pose, &self.flesh, held, seconds);
         // Playing puts it in the next pose anyway.
-        let plays = self.stage.as_ref().map_or(true, |stage| stage.plays);
+        let plays = self.stage.as_ref().is_none_or(|stage| stage.plays);
         if is_moving && (self.resting.is_none() || !plays) {
             self.repose();
         }

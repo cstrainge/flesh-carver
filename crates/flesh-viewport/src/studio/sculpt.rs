@@ -23,6 +23,8 @@ pub struct Brushes {
     /// Relative to the size of the whole creature.
     widths: [f32; 11],
     strengths: [f32; 11],
+    /// Whether a pen that presses less makes them narrower too.
+    pub tapers: bool,
 }
 
 impl Brushes {
@@ -84,6 +86,7 @@ impl Default for Brushes {
                 0.07, 0.03, 0.06, 0.08, 0.07, 0.05, 0.12, 0.08, 0.05, 0.07, 0.05,
             ],
             strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.7, 1.0, 0.5, 0.6],
+            tapers: false,
         }
     }
 }
@@ -218,7 +221,8 @@ impl Studio {
             Deed::new(self.brushes.picked, digs != (own < 0.0))
         };
         let strength = self.brushes.strengths[deed.brush as usize];
-        let blank = Scar::sculpting(deed.brush, self.sculpt_width(), deed.signed(strength));
+        let blank = Scar::sculpting(deed.brush, self.sculpt_width(), deed.signed(strength))
+            .with_taper(self.brushes.tapers);
         self.sculpt_with(blank, camera, ray)
     }
 
@@ -517,13 +521,17 @@ impl Studio {
         let Some(sculpting) = &self.sculpting else {
             return;
         };
-        let spacing = Clay::spacing(sculpting.blank.width());
+        let blank = &sculpting.blank;
         let mut press = sculpting.press;
+        let spacing_for = |blank: &Scar, press| Clay::spacing(blank.width_for(press));
+        let mut spacing = spacing_for(blank, press);
+        let blank = blank.clone();
         while end.distance(tip) >= spacing {
             // As even as the path, or it would come out in steps.
             press += (self.press - press) * (spacing / end.distance(tip));
             end += (tip - end).normalize() * spacing;
             self.sculpt_point(end, press);
+            spacing = spacing_for(&blank, press);
         }
         if let Some(sculpting) = &mut self.sculpting {
             sculpting.touch = Some([hit, tip, end]);
@@ -903,6 +911,8 @@ impl Studio {
         self.seen.take();
         let worn = self.worn_clay();
         self.flesh.set_clay(Some(worn));
+        // The skin under the hair may have moved.
+        self.comb();
     }
 
     /// Where the clay of this creature is kept, if it has a file.

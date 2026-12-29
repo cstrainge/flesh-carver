@@ -192,7 +192,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
   a limb first to dress only that one. The back, the sides and the belly can each look
   different, and the dials take it from fish scales to armor or tree bark. Spots and their
-  colors come with it, and *Speckle* breaks them up into fine specks.
+  colors come with it, and *Speckle* breaks them up into fine specks. Pick *Where I paint*
+  to brush it on in patches: scales get smaller, flatter and rarer toward the edge of a
+  patch until only skin is left. `Alt` takes them off again. *Missing* leaves single ones
+  out anywhere.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
   it down and it goes under the skin, which closes over it. Drag it up
@@ -215,6 +218,13 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Scar** leaves an old scar where you drag. It knows which way the limb runs: a cut
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
+- **Anatomy**, at the top of the panel, says how deep you work. *Bones* takes the flesh off, so
+  that you can sculpt the hard bones inside like anything else, and Pose, Select and Stretch
+  go on working. Every bone is a plain pole until you do something to it. Select a joint for
+  *Bone thickness*, *Bone width* (wide and flat like a shoulder blade) and *Segments*, which
+  divides a bone evenly, like a spine. The flesh comes back with *All*. Sculpted bones do not
+  press through the skin yet, and changing the number of segments hides what was sculpted on
+  them until you set it back.
 - **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Inflate*
   swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold, *Pinch* draws the skin together to sharpen folds and rims, *Smooth* irons out lumps and
   creases, in the body too, and *Move* pulls a whole lump along. *Folds* wrinkles the skin
@@ -224,7 +234,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   skin. Alt buries them again. *Edge* finds the rim next to the
   pointer and sharpens it into a blade; Alt cuts it flat. Most brushes have an opposite next
   to them, such as Inflate and Deflate. Hold Alt for the opposite of the one in hand, and
-  Shift to smooth. With a pen, press harder for more (so far on Windows, and on a Mac only in the new window, `flesh-desk`). The ring shows the size, and has the color of what the brush will do. What you sculpt
+  Shift to smooth. With a pen, press harder to go deeper, and with *Pen changes size* wider too (so far on Windows, and on a Mac only in the new window, `flesh-desk`). The ring shows the size, and has the color of what the brush will do. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds and bones. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
@@ -239,7 +249,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   hangs free where it does not. Hold Shift, or pick *Comb* on the right, and drag over hair
   to lay it the way your hand goes. Click a lock to pick it. Then drag its first dot to move it
   over the skin and the others to bend it, and set how thick, full and long it is on the
-  right. With no fill at all it is a single hair. Hair goes along when you pose or reshape
+  right. With no fill at all it is a single hair. Pick *Paint* to grow a whole patch, or a whole
+  head: drag over the skin and hair grows there, lying the way you drag and thinner toward the
+  edge. It leaves claws, plates, scales and scars bare, unless you start on one. Hold Alt to
+  take hair off. Hair goes along when you pose or reshape
   the body and stays out of its way. It does not swing yet, and exports leave it out.
 - **Mask** marks places for other programs: where mist leaks out, what glows, what is wet.
   What a mask means is up to you. Make as many as you like, name them, and paint each one on
@@ -262,6 +275,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. It cuts a lock of
   hair right where you click, like scissors. What would go is
   crossed out before you click.
+- **Duplicate** saves you from doing the same limb six times. Click the limb that is done, then
+  Shift-click the others, or press *Do all others like it*. They get its claws, plates, muscles and
+  sculpting, each at its own size, and keep their own length, thickness and pose. With the mirror
+  on, the limbs across get it too. One undo takes all of it back. Then change each one as you like.
+  Do it again later and they get what is new on the first one. What you added to the others stays,
+  but their settings for muscles, creases and the like are set to those of the first again.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
   thighs press flat against each other, with a crease between them. With this tool in hand
   there is a mark wherever two parts touch. Click it and they run into one, click again and
@@ -358,10 +377,11 @@ Everything has a button. These are quicker:
 | `C` held, and move or drag | Sideways for the size of the brush, up and down for its strength |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair or Web |
+| `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W`, `E` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair, Web or Duplicate |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
+| `Page Down`, `Page Up` | Go one deeper into the body, or one out: hair, skin, flesh, bones, rig |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string, scar or lock of hair under the pointer, with any tool. A limb closes up around a joint that goes |
 | Ctrl or Cmd and drag, with Muscle | Make a new one. Without the key a drag only changes what is there |
@@ -705,7 +725,7 @@ From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out
 - `flesh-carver`: the program itself, with its window and its panels.
 - `flesh-desk`: the next window, made with GPUI, which gets the new layout. Start it with
   `cargo run --release -p flesh-desk`. On Linux it needs
-  `libxkbcommon-x11-dev` to build.
+  `libfontconfig-dev` and `libxkbcommon-x11-dev` to build.
   Do not run it on a Mac for now: it made the graphics card of one restart.
 
 ## License

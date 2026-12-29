@@ -43,6 +43,8 @@ pub struct Scar {
     /// How hard the pen pressed at each point, up to 1. Empty if that was all the way
     /// everywhere, as with a mouse.
     presses: Vec<f32>,
+    /// Whether the brush is narrower too where the pen pressed less.
+    tapers: bool,
 }
 
 /// One bone's say in where a point goes.
@@ -225,11 +227,32 @@ impl Scar {
             && self.hair == other.hair
             && self.points == other.points
             && self.presses == other.presses
+            && self.tapers == other.tapers
     }
 
     /// What it was sculpted with and how strongly, or `None` for a scar.
     pub fn brush(&self) -> Option<(Brush, f32)> {
         self.brush
+    }
+
+    /// The same stroke, narrower where the pen presses less, or as wide everywhere.
+    pub fn with_taper(&self, tapers: bool) -> Self {
+        Self {
+            tapers,
+            ..self.clone()
+        }
+    }
+
+    /// Whether it is narrower where the pen presses less.
+    pub fn tapers(&self) -> bool {
+        self.tapers
+    }
+
+    /// How wide the brush is where a pen presses this hard.
+    pub fn width_for(&self, press: f32) -> f32 {
+        // Something always stays, or a line would have holes.
+        let part = if self.tapers { 0.2 + 0.8 * press } else { 1.0 };
+        self.width * part
     }
 
     /// The same stroke with a wider or narrower brush. Its points stay as far apart.
@@ -289,6 +312,7 @@ impl Scar {
             dose: self.dose,
             points,
             presses,
+            tapers: self.tapers,
         }
     }
 
@@ -340,6 +364,7 @@ impl Scar {
             dose: 1.0,
             points,
             presses: Vec::new(),
+            tapers: false,
         }
     }
 

@@ -86,6 +86,7 @@ enum Edit {
     TuneSkin,
     Fan,
     Row,
+    Duplicate,
     Hide,
     Sculpt,
     MoveStroke,
@@ -97,6 +98,7 @@ enum Edit {
     TuneLock,
     CutLock,
     Comb,
+    PaintHair,
     PullWeb,
     MoveWeb,
     TuneWeb,
@@ -112,7 +114,7 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 47] = [
+const ALL: [Edit; 48] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Key,
@@ -150,6 +152,7 @@ const ALL: [Edit; 47] = [
     Edit::TuneSkin,
     Edit::Fan,
     Edit::Row,
+    Edit::Duplicate,
     Edit::Hide,
     Edit::Sculpt,
     Edit::MoveStroke,
@@ -164,7 +167,9 @@ const ALL: [Edit; 47] = [
 
 /// These come on top, now and then, so that every creature gets some.
 const ON_MASKS: [Edit; 3] = [Edit::Paint, Edit::Paint, Edit::Mask];
-const ON_HAIR: [Edit; 6] = [
+const ON_HAIR: [Edit; 8] = [
+    Edit::PaintHair,
+    Edit::PaintHair,
     Edit::Comb,
     Edit::PullLock,
     Edit::PullLock,
@@ -459,7 +464,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::Shape => {
             let is_spot = dice.between(0.0, 1.0) < 0.5;
             studio.shape_spot(is_spot);
-            let chosen = Some(handle).filter(|_| dice.between(0.0, 1.0) < 0.5);
+            let chosen = (dice.between(0.0, 1.0) < 0.5).then_some(handle);
             if studio.press_shape(&camera, ray(place), chosen) {
                 for at in on_way(place, to, 4) {
                     studio.pull_shape(camera.eye(), ray(at));
@@ -577,7 +582,22 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let low = if index == 0 { 0.05 } else { low };
             studio.set_hide_dial(index, dice.between(low, high));
             studio.hide_release();
-            return format!("{:?} {}", studio.dressed_limb(), dials[index].label);
+            let is_painted = dice.below(2) == 0;
+            studio.paint_hide(is_painted);
+            let mut wipes = false;
+            while studio.hide_press(&camera, ray(at), wipes) {
+                for at in on_way(at, to, 6) {
+                    studio.sculpt_drag(camera.eye(), ray(at));
+                }
+                studio.sculpt_release();
+                wipes = true;
+                if dice.below(3) > 0 {
+                    break;
+                }
+            }
+            studio.show_masks(false);
+            let label = &dials[index].label;
+            return format!("{:?} {label}, painted {is_painted}", studio.dressed_limb());
         }
         Edit::StringMuscle => {
             if studio.strap_press(&camera, at, REACH, true) {
@@ -728,6 +748,15 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             studio.pull_row(false);
             return plate.to_string();
         }
+        Edit::Duplicate => {
+            let joints = studio.armature.joints(&studio.pose).into_iter();
+            let limbs = joints.map(|(joint, _)| joint);
+            let limbs = limbs.filter(|joint| studio.armature.name(*joint).ends_with(".0"));
+            let limbs: Vec<_> = limbs.collect();
+            let [from, onto] = [0; 2].map(|_| limbs[dice.below(limbs.len())]);
+            studio.set_finished(Some(from));
+            studio.duplicate_more(&[onto]);
+        }
         Edit::Sculpt => {
             let brush = dice.below(Brushes::ALL.len());
             let mut brushes = studio.brushes();
@@ -776,10 +805,25 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 studio.lock_release();
             }
         }
+        Edit::PaintHair => {
+            studio.set_hair_way(HairWay::Paint);
+            for dial in 0..5 {
+                // Little enough of it to be fast.
+                let most = if dial == 2 { 0.5 } else { 1.0 };
+                studio.set_lock_dial(dial, dice.between(0.0, most));
+            }
+            if studio.hair_press(&camera, place, dice.below(4) == 0) {
+                for at in on_way(place, to, 3) {
+                    studio.lock_drag(&camera, at);
+                }
+                studio.lock_release();
+            }
+            studio.set_hair_way(HairWay::Pull);
+        }
         Edit::Comb => {
-            studio.set_combs(true);
+            studio.set_hair_way(HairWay::Comb);
             studio.set_lock_dial(0, dice.between(0.0, 1.0));
-            studio.set_combs(false);
+            studio.set_hair_way(HairWay::Pull);
             if studio.comb_press(&camera, place) {
                 for at in on_way(place, to, 6) {
                     studio.lock_drag(&camera, at);
@@ -1068,6 +1112,7 @@ impl Places {
                 | Edit::TuneLock
                 | Edit::CutLock
                 | Edit::Comb
+                | Edit::PaintHair
                 | Edit::PullWeb
                 | Edit::MoveWeb
                 | Edit::TuneWeb
@@ -1387,7 +1432,7 @@ fn beating(seed: u64) -> Result<(), String> {
             let done = match edit {
                 // It is one step, with all the strokes in it. A file can also come back with
                 // fewer strokes, because it has none of limbs that were cut off.
-                Edit::MakeSlider | Edit::Reread => 1,
+                Edit::MakeSlider | Edit::Reread | Edit::PaintHair => 1,
                 _ => match steps(&studio).checked_sub(then) {
                     Some(done) => done,
                     None => return Err("an edit took back earlier ones".to_owned()),
@@ -1406,6 +1451,8 @@ fn beating(seed: u64) -> Result<(), String> {
                 return Err("redo does not do it again".to_owned());
             }
         }
+        // Clay may still lie as it did before the last edits. The file has it as it will be.
+        studio.finish_clay();
         check(&studio, &path, true)?;
         // Wiped strokes come back when reading a file again is undone, so this can go up too.
         let mut left = 10 * steps(&studio);

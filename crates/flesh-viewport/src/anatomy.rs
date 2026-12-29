@@ -95,7 +95,7 @@ impl Tool {
     /// [`Sculpt`](Self::Sculpt), which has nothing to do on the rig.
     fn reaches(self) -> [Anatomy; 2] {
         let from = match self {
-            Self::Select | Self::Pose | Self::Stretch => Anatomy::Rig,
+            Self::Duplicate | Self::Select | Self::Pose | Self::Stretch => Anatomy::Rig,
             Self::Sculpt => Anatomy::Bones,
             Self::Muscle => Anatomy::Muscles,
             Self::Fat => Anatomy::Fat,

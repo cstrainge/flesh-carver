@@ -786,6 +786,36 @@ fn a_pen_that_presses_harder_leaves_more() {
         assert!(sculpted(&|_| 0.0)[2] < 0.05 * full[2], "{brush:?}");
     }
 
+    // One that tapers is narrower at its light end too, also after it was made wider.
+    let clay = Clay::new(body.clone());
+    let tapered = stroke(&clay, Brush::Inflate, &|t| t).with_taper(true);
+    let wider = clay.resized(&tapered, 0.03);
+    assert!(wider.tapers() && wider.press(0) < 0.05);
+    let count = wider.points().len();
+    assert!(wider.press(count - 1) > 0.9, "{}", wider.press(count - 1));
+    let sides = |scar: &Scar| {
+        let mut clay = Clay::new(body.clone());
+        clay.begin();
+        clay.redo(std::slice::from_ref(scar));
+        clay.finish(std::slice::from_ref(scar));
+        let mut sculpted = body.clone();
+        sculpted.set_clay(Some(Arc::new(clay)));
+        // How far to the side of the stroke it reaches.
+        [-0.06, 0.08].map(|x| {
+            let is_changed = |y: &f32| {
+                let ray = |body: &Field| body.raycast(Vec3::new(x, *y, 1.0), -Vec3::Z);
+                (ray(&sculpted).unwrap().z - ray(&body).unwrap().z).abs() > 1e-4
+            };
+            let steps = (0..50).map(|i| 0.001 * i as f32);
+            steps.filter(is_changed).fold(0.0, f32::max)
+        })
+    };
+    for scar in [&tapered, &wider] {
+        let [light, hard] = sides(scar);
+        println!("{light} {hard}");
+        assert!(light < 0.7 * hard && light > 0.0, "{light} {hard}");
+    }
+
     // Whoever loses points keeps the others as they were pressed.
     let clay = Clay::new(body.clone());
     let stroke = stroke(&clay, Brush::Clay, &|t| t);
