@@ -51,6 +51,9 @@ pub struct Scar {
     presses: Vec<f32>,
     /// Whether the brush is narrower too where the pen pressed less.
     tapers: bool,
+    /// Whether a [`Brush::Edge`] leaves what bulges beside it alone, see
+    /// [`spares`](Self::spares).
+    spares: bool,
     /// Whether it opens the skin, so that what is inside shows. See [`Cuts`](crate::Cuts).
     cuts: bool,
     gash: Gash,
@@ -101,6 +104,7 @@ impl Scar {
     pub fn sculpting(brush: Brush, width: f32, strength: f32) -> Self {
         Self {
             brush: Some((brush, strength)),
+            spares: brush == Brush::Edge,
             ..Self::new(width)
         }
     }
@@ -294,6 +298,7 @@ impl Scar {
             && self.points == other.points
             && self.presses == other.presses
             && self.tapers == other.tapers
+            && self.spares == other.spares
     }
 
     /// The mask that all [veins](Brush::Vein) are on by themselves, for programs that color them
@@ -321,6 +326,20 @@ impl Scar {
     /// Whether it is narrower where the pen presses less.
     pub fn tapers(&self) -> bool {
         self.tapers
+    }
+
+    /// Whether a stroke of [`Brush::Edge`] hardly cuts into what bulges beside it. New ones do
+    /// that. Those from before planed it all off, and have to stay the way they were.
+    pub fn spares(&self) -> bool {
+        self.spares
+    }
+
+    /// The same stroke with that or without.
+    pub fn with_spares(&self, spares: bool) -> Self {
+        Self {
+            spares: spares && matches!(self.brush, Some((Brush::Edge, _))),
+            ..self.clone()
+        }
     }
 
     /// The same stroke as a cut that opens the skin, or as one that only dents it.
@@ -434,6 +453,7 @@ impl Scar {
             points,
             presses,
             tapers: self.tapers,
+            spares: self.spares,
             cuts: self.cuts,
             gash: self.gash,
         }
@@ -496,6 +516,7 @@ impl Scar {
             points,
             presses: Vec::new(),
             tapers: false,
+            spares: false,
             cuts: false,
             gash: Gash::default(),
         }

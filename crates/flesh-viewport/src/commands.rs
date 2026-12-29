@@ -5,16 +5,19 @@
 //! [`settings`](crate::settings), and a new [`Tool`] does too. Anything else needs a line in
 //! [`all`]. Two commands must not have the same keys, which a test checks.
 
+use std::borrow::Cow;
+
 use flesh_creature::Clay;
 use flesh_kernel::CAPTURED;
 
 use crate::{
     Face, Kind, Tab, Tool,
-    desk::{Action, Desk, Saved, Timeline, command},
+    desk::{Action, Desk, Saved, Timeline},
     expressions,
     hand::{Key, Modifiers},
+    keymap::{self, Keymap, Role},
     page,
-    settings::{self, Press, Setting},
+    settings::{self, About, Press, Setting},
     shelf,
 };
 
@@ -23,6 +26,10 @@ pub struct Command {
     pub label: String,
     /// What it does, in a sentence.
     pub more: String,
+    /// What it is called where its keys are kept. See [`Command::id`].
+    id: Option<Cow<'static, str>>,
+    /// Whether it is about something that only this creature has, so that it cannot have keys.
+    is_passing: bool,
     /// What else someone may call it, with commas between. Ours are in `help/find.txt`.
     pub(crate) words: String,
     pub keys: Vec<Keys>,
@@ -37,6 +44,8 @@ pub struct Command {
     /// right shows is in none.
     menu: Option<(Menu, usize)>,
 }
+
+pub use crate::keymap::Keys;
 
 /// The menus along the top.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +104,7 @@ pub enum Sight {
     /// One of the settings there, such as "Sculpt: Size".
     Setting(String),
     About,
+    Preferences,
 }
 
 impl Command {
@@ -102,6 +112,8 @@ impl Command {
         Self {
             label: label.into(),
             more: more.into(),
+            id: None,
+            is_passing: false,
             words: String::new(),
             keys: Vec::new(),
             is_on: false,
@@ -159,6 +171,41 @@ impl Command {
         Self { keys, ..self }
     }
 
+    /// For one whose label changes, or that others ask for by name.
+    fn id(self, id: impl Into<Cow<'static, str>>) -> Self {
+        let id = Some(id.into());
+        Self { id, ..self }
+    }
+
+    fn passing(self) -> Self {
+        Self {
+            is_passing: true,
+            ..self
+        }
+    }
+
+    /// Its name for as long as there is this command, whatever its label says right now. The
+    /// keys that somebody gave it are kept under this.
+    pub fn key_id(&self) -> String {
+        if let Some(id) = &self.id {
+            return id.to_string();
+        }
+        // What is only there with something selected is the same command for all of that.
+        let own = self.label.split_once(": ").map(|(_, own)| own);
+        let own = own.filter(|_| self.is_in_needs());
+        let letters = own.unwrap_or(&self.label).to_lowercase();
+        let words = letters.split(|c: char| !c.is_alphanumeric());
+        words
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+    }
+
+    fn is_in_needs(&self) -> bool {
+        let own = self.label.split_once(": ").map(|(_, own)| own);
+        own.is_some_and(|own| NEEDS.iter().any(|(name, ..)| *name == own))
+    }
+
     pub fn on(self, is_on: bool) -> Self {
         Self { is_on, ..self }
     }
@@ -171,8 +218,8 @@ impl Command {
     }
 
     /// Whether this is what the key does.
-    pub fn answers_to(&self, key: &Key, held: Modifiers) -> bool {
-        self.keys.iter().any(|keys| keys.are(key, held))
+    pub fn answers_to(&self, keymap: &Keymap, key: &Key, held: Modifiers) -> bool {
+        keymap.fits(&self.keys, &Keys::pressed(key, held))
     }
 
     /// Whether it also works while something is held or dragged.
@@ -181,80 +228,29 @@ impl Command {
     }
 }
 
-/// A key, and what to hold down with it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Keys {
-    /// Ctrl or Cmd.
-    has_command: bool,
-    has_shift: bool,
-    key: Key,
-}
-
 fn plain(key: impl Into<String>) -> Keys {
-    Keys {
-        has_command: false,
-        has_shift: false,
-        key: Key::Character(key.into()),
-    }
+    // Capitals are what is printed on the key. What arrives when it is pressed is small.
+    Keys::plain(key.into().to_lowercase())
 }
 
 fn bare(key: Key) -> Keys {
-    Keys {
-        key,
-        ..plain(String::new())
-    }
+    Keys::new(key)
 }
 
 fn with_command(key: &str) -> Keys {
-    Keys {
-        has_command: true,
-        ..plain(key)
-    }
+    Keys::with_command(key)
 }
 
 fn with_both(key: &str) -> Keys {
-    Keys {
-        has_shift: true,
-        ..with_command(key)
-    }
-}
-
-impl Keys {
-    fn are(&self, key: &Key, held: Modifiers) -> bool {
-        let has_command = held.control_key() || held.super_key();
-        // Without Ctrl or Cmd, capitals do the same as small letters.
-        let has_shift = held.shift_key() && has_command;
-        let is_key = match (&self.key, key) {
-            (Key::Character(own), Key::Character(key)) => own.eq_ignore_ascii_case(key),
-            (own, key) => own == key,
-        };
-        is_key && (self.has_command, self.has_shift) == (has_command, has_shift)
-    }
-
-    pub fn label(&self) -> String {
-        let key = match &self.key {
-            Key::Character(key) => key.to_uppercase(),
-            Key::Enter => "Enter".to_owned(),
-            Key::Escape => "Esc".to_owned(),
-            Key::Space => "Space".to_owned(),
-            Key::Delete => "Delete".to_owned(),
-            Key::Backspace => "Backspace".to_owned(),
-            Key::PageUp => "Page Up".to_owned(),
-            Key::PageDown => "Page Down".to_owned(),
-            Key::F1 => "F1".to_owned(),
-        };
-        let held = [(self.has_command, command()), (self.has_shift, "Shift")];
-        let held = held.iter().filter(|(is_held, _)| *is_held);
-        held.map(|(_, name)| format!("{name}+")).collect::<String>() + &key
-    }
+    Keys::with_both(key)
 }
 
 /// The key for a moment that sucks.
 const MARK: &str = "t";
 
 /// Whether this key marks a moment, which works whatever else is going on.
-pub fn marks(key: &Key, held: Modifiers) -> bool {
-    plain(MARK).are(key, held)
+pub fn marks(keymap: &Keymap, key: &Key, held: Modifiers) -> bool {
+    keymap.does(keymap::MARK, &[plain(MARK)], key, held)
 }
 
 /// What a drag does while a key is down. For pens, which have no wheel.
@@ -267,39 +263,333 @@ pub enum Hold {
     Tune,
 }
 
-/// The keys for those.
-const HOLDS: [(&str, Hold); 3] = [("v", Hold::Slide), ("z", Hold::Zoom), ("c", Hold::Tune)];
+/// The ids and the keys for those.
+const HOLDS: [(&str, &str, Hold); 3] = [
+    ("slide-the-view", "v", Hold::Slide),
+    ("zoom-the-view", "z", Hold::Zoom),
+    ("tune-the-brush", "c", Hold::Tune),
+];
 
 /// What this key does for as long as it is down.
-pub fn hold(key: &Key, held: Modifiers) -> Option<Hold> {
-    let own = HOLDS.iter().find(|(own, _)| plain(*own).are(key, held));
-    own.map(|(_, hold)| *hold)
+pub fn hold(keymap: &Keymap, key: &Key, held: Modifiers) -> Option<Hold> {
+    let mut holds = HOLDS.iter();
+    let own = holds.find(|(id, own, _)| keymap.does(id, &[plain(*own)], key, held));
+    own.map(|(_, _, hold)| *hold)
 }
 
-/// What opens the search, and closes it again. The first one is shown.
-pub fn search_keys() -> [Keys; 2] {
+/// Whether this key leaves a joint while a limb is pulled.
+pub fn plants(keymap: &Keymap, key: &Key, held: Modifiers) -> bool {
+    keymap.does(keymap::PLANT, &[bare(Key::Space)], key, held)
+}
+
+/// What the keys to hold for the view are called, such as "V and Z". None if one has no key.
+pub fn turning_keys(keymap: &Keymap) -> Option<String> {
+    let label = |i: usize| {
+        let (id, own, _) = HOLDS[i];
+        Some(keymap.keys(id, &[plain(own)]).first()?.label())
+    };
+    Some(format!("{} and {}", label(0)?, label(1)?))
+}
+
+/// The first key of a tool, as it is printed on the keyboard.
+pub fn tool_key(keymap: &Keymap, tool: Tool) -> Option<String> {
+    let at_first = [plain(tool.key())];
+    Some(keymap.keys(&tool_id(tool), &at_first).first()?.label())
+}
+
+fn tool_id(tool: Tool) -> String {
+    let name = tool.card().label.to_lowercase();
+    let words = name.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    format!("tool-{}", words.join("-"))
+}
+
+/// The first key of the command with this id, whichever it is.
+pub fn help_key(keymap: &Keymap) -> Option<String> {
+    let keys = keymap.keys("help-on-this-tool", &[bare(Key::F1)]);
+    Some(keys.first()?.label())
+}
+
+/// The first key that steps back from the creature, and in again.
+pub fn step_key(keymap: &Keymap) -> Option<String> {
+    let keys = keymap.keys("step-back-or-in-again", &[bare(Key::Space)]);
+    Some(keys.first()?.label())
+}
+
+/// How to size a brush without its slider, such as "Ctrl+wheel, or [ and ]".
+pub fn size_keys(keymap: &Keymap) -> String {
+    let label = |id: &str, key: &str| {
+        let keys = keymap.keys(id, &[plain(key)]);
+        keys.first().map(Keys::label)
+    };
+    let wheel = format!("{}+wheel", keymap.make());
+    match (label("narrower", "["), label("wider", "]")) {
+        (Some(less), Some(more)) => format!("{wheel}, or {less} and {more}"),
+        _ => wheel,
+    }
+}
+
+/// The keys of the light, which can stay down while it moves.
+pub fn light_keys(keymap: &Keymap) -> Vec<Keys> {
+    let [moves, parks] = lights();
+    let mut keys = keymap.keys(moves.0, &[moves.1]);
+    keys.extend(keymap.keys(parks.0, &[parks.1]));
+    keys
+}
+
+fn lights() -> [(&'static str, Keys); 2] {
+    [
+        ("move-the-light", with_command("l")),
+        ("park-the-light", plain("l")),
+    ]
+}
+
+/// The first key of one of them, as it is printed on the keyboard.
+pub fn light_key(keymap: &Keymap, id: &str) -> Option<String> {
+    let mut lights = lights().into_iter();
+    let (_, at_first) = lights.find(|(own, _)| *own == id)?;
+    Some(keymap.keys(id, &[at_first]).first()?.label())
+}
+
+/// The few that also work while something is being typed, or waits for an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Always {
+    Save,
+    SaveAs,
+    Quit,
+}
+
+pub fn always(keymap: &Keymap, key: &Key, held: Modifiers) -> Option<Always> {
+    let all = [
+        ("save-as", with_both("s"), Always::SaveAs),
+        ("save", with_command("s"), Always::Save),
+        ("quit", with_command("q"), Always::Quit),
+    ];
+    // Anything without it types something.
+    if !Keys::pressed(key, held).has_command() {
+        return None;
+    }
+    let mut all = all.into_iter();
+    let own = all.find(|(id, own, _)| keymap.does(id, std::slice::from_ref(own), key, held));
+    own.map(|(_, _, does)| does)
+}
+
+/// What opens the search, and closes it again.
+fn search_keys_at_first() -> [Keys; 2] {
     [with_command("k"), with_both("p")]
 }
 
-pub fn opens_search(key: &Key, held: Modifiers) -> bool {
-    search_keys().iter().any(|keys| keys.are(key, held))
+/// The same, as the artist has them. The first is the one to show.
+pub fn search_keys(keymap: &Keymap) -> Vec<Keys> {
+    keymap.keys(keymap::FIND, &search_keys_at_first())
+}
+
+pub fn opens_search(keymap: &Keymap, key: &Key, held: Modifiers) -> bool {
+    keymap.does(keymap::FIND, &search_keys_at_first(), key, held)
+}
+
+/// What can have another key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Changes {
+    Shortcut,
+    /// A key that is held, so nothing can go with it.
+    Bare,
+    /// Ctrl, Shift or Alt.
+    Cap(Role),
+}
+
+/// A line on the page with the keys.
+pub struct Entry {
+    pub id: String,
+    pub command: Command,
+    /// The keys that it has unless somebody changes them.
+    pub at_first: Vec<Keys>,
+    pub changes: Changes,
+    /// What it stands under.
+    pub part: &'static str,
+    /// Whether it only has a key, and there is no such command right now.
+    pub is_missing: bool,
+}
+
+impl Entry {
+    pub fn is_changed(&self, keymap: &Keymap) -> bool {
+        match self.changes {
+            Changes::Cap(role) => keymap.cap(role) != Keymap::default().cap(role),
+            _ => keymap.is_changed(&self.id),
+        }
+    }
+
+    /// Its keys as they are printed on the keyboard.
+    pub fn labels(&self, keymap: &Keymap) -> Vec<String> {
+        match self.changes {
+            Changes::Cap(role) => vec![keymap.cap(role).label().to_owned()],
+            _ => self.command.keys.iter().map(Keys::label).collect(),
+        }
+    }
+}
+
+/// Everything that can have a key, whatever is on the table, with the keys of this keymap.
+pub fn entries(desk: &Desk<'_>, keymap: &Keymap) -> Vec<Entry> {
+    let mut entries = to_hold();
+    let find = Command::new(
+        "Find",
+        "Searches everything that the app can do",
+        Action::Undo,
+    )
+    .id(keymap::FIND)
+    .words("search command palette menu")
+    .keys(search_keys_at_first());
+    let mut list = vec![find];
+    list.extend(everything(desk));
+    if !desk.can_animate {
+        list.push(animate(desk));
+    }
+    if desk.timeline.is_none() {
+        list.extend(moves(&Timeline::default()));
+    }
+    for command in list {
+        let id = command.key_id();
+        if command.is_passing || entries.iter().any(|entry| entry.id == id) {
+            continue;
+        }
+        entries.push(Entry {
+            id,
+            at_first: command.keys.clone(),
+            changes: Changes::Shortcut,
+            part: command
+                .menu
+                .map_or("Brushes and settings", |(menu, _)| menu.label()),
+            is_missing: false,
+            command,
+        });
+    }
+    // Some only show with something selected, and can have got a key then.
+    for id in keymap.own().keys() {
+        if !entries.iter().any(|entry| entry.id == *id) {
+            let mut label = id.replace('-', " ");
+            if let Some(first) = label.get(..1).map(str::to_uppercase) {
+                label.replace_range(..1, &first);
+            }
+            entries.push(Entry {
+                id: id.clone(),
+                command: Command::new(label, "Not there right now", Action::Undo),
+                at_first: Vec::new(),
+                changes: Changes::Shortcut,
+                part: "Brushes and settings",
+                is_missing: true,
+            });
+        }
+    }
+    let place = |part: &str| {
+        let menus = Menu::ALL.iter().position(|menu| menu.label() == part);
+        menus.unwrap_or(if part == HELD { 0 } else { Menu::ALL.len() }) + usize::from(part != HELD)
+    };
+    entries.sort_by_key(|entry| place(entry.part));
+    for entry in &mut entries {
+        entry.command.keys = keymap.keys(&entry.id, &entry.at_first);
+        entry.command.why_not = None;
+        entry.command.is_on = false;
+    }
+    entries
+}
+
+const HELD: &str = "Hold while you drag";
+
+fn to_hold() -> Vec<Entry> {
+    let caps = Role::ALL.map(|role| {
+        let (label, more, words) = match role {
+            Role::Make => (
+                "Make something new",
+                "Drag for a new limb, muscle or plate. With a brush, the wheel changes its size",
+                "create add modifier ctrl cmd command control",
+            ),
+            Role::Smooth => (
+                "Smooth, or pick several",
+                "Smooths with any brush, adds to what is selected, slides the view",
+                "modifier shift select more comb pan",
+            ),
+            Role::Opposite => (
+                "The opposite",
+                "Digs instead of adding, wipes instead of painting, copies a key pose",
+                "modifier alt option dig erase invert",
+            ),
+        };
+        Entry {
+            id: role.id().to_owned(),
+            command: Command::new(label, more, Action::Undo).words(words),
+            at_first: Vec::new(),
+            changes: Changes::Cap(role),
+            part: HELD,
+            is_missing: false,
+        }
+    });
+    let holds = HOLDS.map(|(id, key, hold)| {
+        let (label, more) = match hold {
+            Hold::Slide => ("Slide the view", "Drag anywhere, also on the creature"),
+            Hold::Zoom => (
+                "Zoom the view",
+                "Drag up and down. Together with the one for sliding it turns the view",
+            ),
+            Hold::Tune => (
+                "Size the brush",
+                "Move sideways for its size, up and down for its strength",
+            ),
+        };
+        (id, label, more, plain(key))
+    });
+    let plant = (
+        keymap::PLANT,
+        "Leave a joint",
+        "While you pull a limb out with Grow",
+        bare(Key::Space),
+    );
+    let holds = holds.into_iter().chain([plant]);
+    let holds = holds.map(|(id, label, more, key)| Entry {
+        id: id.to_owned(),
+        command: Command::new(label, more, Action::Undo).words("pan turn pen tablet wheel joint"),
+        at_first: vec![key],
+        changes: Changes::Bare,
+        part: HELD,
+        is_missing: false,
+    });
+    caps.into_iter().chain(holds).collect()
 }
 
 /// All commands for what is on the table right now.
 pub fn all(desk: &Desk<'_>) -> Vec<Command> {
-    let mut list = files(desk);
-    if desk.choices.is_some() {
+    let mut list = if desk.choices.is_some() {
         // There may be no creature yet.
-        return list;
+        files(desk)
+    } else {
+        everything(desk)
+    };
+    if !desk.keymap.own().is_empty() {
+        for command in list.iter_mut().filter(|command| !command.is_passing) {
+            command.keys = desk.keymap.keys(&command.key_id(), &command.keys);
+        }
     }
-    list.extend(Tool::ALL.map(|tool| pick(tool, tool == desk.tool)));
+    list
+}
+
+fn everything(desk: &Desk<'_>) -> Vec<Command> {
+    let mut list = files(desk);
+    list.extend(Tool::ALL.map(|tool| pick(desk, tool)));
     list.extend(edits(desk));
     list.extend(views(desk));
     // Before the settings of all tools, because it is what the artist has in hand.
     list.extend(joints_and_masks(desk));
     list.extend(expressions(desk));
     for group in settings::groups(desk) {
+        let start = list.len();
         add(&mut list, &group.title, &[], group.settings);
+        // The rest comes and goes with what is selected, or has names that the artist gave.
+        // Those must not get into a file that they share.
+        const ALWAYS: [&str; 3] = ["Bones", "Ground", "Anatomy"];
+        if group.about != About::Tool && !ALWAYS.contains(&&*group.title) {
+            for command in &mut list[start..] {
+                command.is_passing |= !command.is_in_needs();
+            }
+        }
     }
     if desk.picks_strokes && !desk.has_stroke {
         let fresh = [Action::Pick(Tool::Sculpt)];
@@ -374,11 +664,22 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         Command::new("Quit", "Asks first if something is not saved", Action::Quit)
             .under(Menu::File, 3)
             .keys([with_command("q")]),
+        Command {
+            run: Vec::new(),
+            shows: Some(Sight::Preferences),
+            ..Command::new(
+                "Preferences",
+                "Change any key, or turn off the hints at the bottom",
+                Action::Undo,
+            )
+        }
+        .under(Menu::Edit, 4)
+        .keys([with_command(",")]),
     ];
     if let Some(choices) = desk.choices {
         list.extend(choices.iter().map(|path| {
             let label = format!("Open {}", shelf::name(path));
-            Command::new(label, "Carries on with it", Action::Open(path.clone()))
+            Command::new(label, "Carries on with it", Action::Open(path.clone())).passing()
         }));
         return list;
     }
@@ -460,12 +761,13 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
     list
 }
 
-fn pick(tool: Tool, is_in_hand: bool) -> Command {
+fn pick(desk: &Desk<'_>, tool: Tool) -> Command {
     let card = tool.card();
     let label = format!("Tool: {}", card.label);
-    Command::new(label, page::purpose(tool), Action::Pick(tool))
+    let purpose = desk.keymap.say(&page::purpose(tool));
+    Command::new(label, purpose, Action::Pick(tool))
         .under(Menu::Tools, tool.tab() as usize)
-        .on(is_in_hand)
+        .on(tool == desk.tool)
         .words(tool.tab().label())
         .keys([plain(tool.key())])
 }
@@ -572,6 +874,7 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             .unless(!desk.can_isolate, "Pick a limb with Select first"),
         }
         .under(Menu::View, 2)
+        .id("isolate")
         .keys([plain("o")]),
         Command::new(
             "Show ground",
@@ -648,16 +951,7 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .unless(!desk.has_gaze, "Give it an eye first"),
     ];
     if desk.can_animate {
-        list.push(
-            Command::new(
-                "Animate",
-                "Opens the timeline, to make the creature move from key pose to key pose",
-                Action::Animate(desk.timeline.is_none()),
-            )
-            .under(Menu::Pose, 0)
-            .keys([plain("n")])
-            .on(desk.timeline.is_some()),
-        );
+        list.push(animate(desk));
     }
     if let Some(timeline) = &desk.timeline {
         list.extend(moves(timeline));
@@ -667,6 +961,17 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         Command::new(label, "Of the creature", Action::Face(face)).under(Menu::View, 1)
     }));
     list
+}
+
+fn animate(desk: &Desk<'_>) -> Command {
+    Command::new(
+        "Animate",
+        "Opens the timeline, to make the creature move from key pose to key pose",
+        Action::Animate(desk.timeline.is_none()),
+    )
+    .under(Menu::Pose, 0)
+    .keys([plain("n")])
+    .on(desk.timeline.is_some())
 }
 
 /// What can be done on the timeline.
@@ -690,7 +995,8 @@ fn moves(timeline: &Timeline) -> Vec<Command> {
             },
             "Where the weight is, and a ghost where it wants the body to go",
             Action::ShowWeight(!timeline.shows_weight),
-        ),
+        )
+        .id("move-show-the-weight"),
         Command::new(
             "Move: Go where the weight wants",
             "Puts the keys where the ghost is. Undo brings them back",
@@ -724,6 +1030,7 @@ fn moves(timeline: &Timeline) -> Vec<Command> {
             "Puts it on the timeline",
             Action::PickMove(name.to_string()),
         )
+        .passing()
     }));
     let shown = list.into_iter();
     shown.map(|command| command.under(Menu::Pose, 1)).collect()
@@ -744,7 +1051,11 @@ fn joints_and_masks(desk: &Desk<'_>) -> Vec<Command> {
         list.push(Command::new("These parts: Lock together", more, act).on(is_locked));
     }
     let mut mask = |label: String, more, act| {
-        let mut command = Command::new(label, more, act);
+        let is_passing = matches!(act, Action::PickMask(_));
+        let mut command = Command {
+            is_passing,
+            ..Command::new(label, more, act)
+        };
         if desk.tool != Tool::Mask {
             command.run.insert(0, Action::Pick(Tool::Mask));
         }
@@ -875,6 +1186,8 @@ fn depth(desk: &Desk<'_>, inward: bool) -> Command {
 fn press(press: Press) -> Command {
     Command {
         why_not: press.why_not,
+        // Pieces are files, and the artist's own ones have names that are nobody's business.
+        is_passing: matches!(press.act, Action::Piece(_) | Action::PickMask(_)),
         ..Command::new(press.label, press.more, press.act).on(press.is_on)
     }
 }
@@ -995,6 +1308,7 @@ mod tests {
     use super::*;
     use crate::app::{App, tests::table};
     use crate::find::{find, has_tags};
+    use crate::prefs::Preference;
 
     fn best(app: &App, text: &str) -> String {
         let list = all(&app.desk());
@@ -1012,7 +1326,7 @@ mod tests {
         assert!(menus.iter().all(|parts| !parts.is_empty()));
         let shown = menus.iter().flatten().flatten().count();
         let mut own = files(&desk);
-        own.extend(Tool::ALL.map(|tool| pick(tool, false)));
+        own.extend(Tool::ALL.map(|tool| pick(&desk, tool)));
         own.extend(edits(&desk));
         own.extend(views(&desk));
         let missing: Vec<_> = own.iter().filter(|one| one.menu.is_none()).collect();
@@ -1029,9 +1343,10 @@ mod tests {
             .iter()
             .flat_map(|command| command.keys.iter().map(|keys| (keys, &*command.label)))
             .collect();
-        let search = search_keys();
+        let desk = app.desk();
+        let search = search_keys(desk.keymap);
         keys.extend(search.iter().map(|keys| (keys, "the search")));
-        let held = HOLDS.map(|(key, _)| plain(key));
+        let held = HOLDS.map(|(_, key, _)| plain(key));
         keys.extend(held.iter().map(|keys| (keys, "a key to hold")));
         for (i, (own, label)) in keys.iter().enumerate() {
             for (other, other_label) in &keys[..i] {
@@ -1237,5 +1552,89 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn the_page_with_the_keys_is_the_same_whatever_is_in_hand() {
+        let mut app = table();
+        let ids = |app: &App| -> Vec<String> {
+            let mut ids: Vec<_> = app.entries().into_iter().map(|one| one.id).collect();
+            ids.sort();
+            ids
+        };
+        let first = ids(&app);
+        assert!(first.windows(2).all(|pair| pair[0] != pair[1]));
+        for tool in Tool::ALL {
+            app.act(Action::Pick(tool));
+            let now = ids(&app);
+            let gone: Vec<_> = first.iter().filter(|id| !now.contains(id)).collect();
+            let new: Vec<_> = now.iter().filter(|id| !first.contains(id)).collect();
+            assert!(
+                gone.is_empty() && new.is_empty(),
+                "{tool:?}: {gone:?} {new:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_two_things_on_the_page_share_a_key_at_first() {
+        let entries = table().entries();
+        let all = || entries.iter().map(|one| (&*one.id, &*one.at_first));
+        for entry in &entries {
+            for keys in &entry.at_first {
+                let rivals = Keymap::rivals(&entry.id, keys, all());
+                assert!(rivals.is_empty(), "{}: {rivals:?}", entry.id);
+            }
+        }
+    }
+
+    /// Texts and buttons ask for keys by these names.
+    #[test]
+    fn keys_in_texts_are_those_of_their_commands() {
+        let entries = table().entries();
+        let has = |id: &str, keys: &Keys| {
+            let entry = entries.iter().find(|entry| entry.id == id);
+            entry.is_some_and(|entry| entry.at_first.contains(keys))
+        };
+        for (key, id) in keymap::IN_TEXTS {
+            assert!(has(id, &Keys::parse(key).unwrap()), "{key} for {id}");
+        }
+        for (id, keys) in lights() {
+            assert!(has(id, &keys), "{id}");
+        }
+        assert!(has("step-back-or-in-again", &bare(Key::Space)));
+        for tool in Tool::ALL {
+            assert!(has(&tool_id(tool), &plain(tool.key())), "{tool:?}");
+        }
+        for (id, key, _) in HOLDS {
+            assert!(has(id, &plain(key)), "{id}");
+        }
+        for (id, keys) in [("save-as", with_both("s")), ("save", with_command("s"))] {
+            assert!(has(id, &keys), "{id}");
+        }
+        assert!(has("quit", &with_command("q")));
+    }
+
+    /// Every key on the page can go to something else, and then it does that.
+    #[test]
+    fn a_changed_key_does_the_new_thing_and_not_the_old_one() {
+        let mut app = table();
+        let give = |app: &mut App, id: &str, keys: &str| {
+            let keys = vec![Keys::parse(keys).unwrap()];
+            app.act(Action::Prefer(Preference::Keys(id.to_owned(), keys)));
+        };
+        give(&mut app, "tool-pose", "S");
+        app.key(Key::Character("s".into()));
+        assert_eq!(app.desk().tool, Tool::Pose);
+        let labels = |app: &App, tool| tool_key(app.desk().keymap, tool);
+        assert_eq!(labels(&app, Tool::Pose).as_deref(), Some("S"));
+        assert_ne!(labels(&app, Tool::Sculpt).as_deref(), Some("S"));
+        app.act(Action::Prefer(Preference::Undo));
+        app.key(Key::Character("s".into()));
+        assert_eq!(app.desk().tool, Tool::Sculpt);
+        // And the search.
+        give(&mut app, keymap::FIND, "F9");
+        app.key(Key::Other("f9".into()));
+        assert!(app.searches());
     }
 }

@@ -72,6 +72,7 @@ pub(super) fn keeps_stage(action: &Action) -> bool {
             | Action::ShowGround(_)
             | Action::ShowHelp(_)
             | Action::OpenHelp(_)
+            | Action::Prefer(_)
             | Action::Latch(_)
             | Action::ParkLight(_)
             | Action::MoveLight
