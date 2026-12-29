@@ -45,13 +45,18 @@ impl App {
             && !self.is_bare
             && !self.is_unseen
             && !self.is_opening();
+        // Paint belongs to the creature, but not the color that only shows where a mask is.
+        let shows_mask = studio.shown_mask().is_some()
+            && !studio
+                .picked_mask()
+                .is_some_and(|mask| studio.shows_look_of(mask));
         // Only the creature as it is, and all of it.
         let is_plain = self.notices.is_empty()
             && !self.is_busy()
             && !studio.is_remaking()
             && !studio.is_laying()
             && !studio.shows_take()
-            && studio.shown_mask().is_none()
+            && !shows_mask
             && studio.isolated().is_none()
             && studio.hidden_groups().is_empty();
         let is_soon = !self.is_unsaved || self.next.is_some();
