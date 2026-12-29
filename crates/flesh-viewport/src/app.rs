@@ -2795,6 +2795,7 @@ impl App {
         self.studio.finish_clay();
         let flesh = self.studio.resting_flesh();
         let moves = self.studio.moves().to_vec();
+        let floor = self.studio.standing_on();
         let scars = self.studio.strokes().to_vec();
         let masks = self.studio.masks().to_vec();
         self.errands.push(Errand::Work(Box::new(move || {
@@ -2810,6 +2811,7 @@ impl App {
                 original.as_ref(),
                 &flesh,
                 &moves,
+                Some(&floor),
                 &scars,
                 &masks,
                 &path,

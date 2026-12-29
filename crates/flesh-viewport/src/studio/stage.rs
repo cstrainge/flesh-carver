@@ -46,9 +46,10 @@ impl Studio {
     }
 
     fn show_frame(&mut self, name: &str, frame: f32, seconds: f32, plays: bool) {
+        let floor = self.standing_on();
         let still = self.resting.get_or_insert_with(|| self.pose.clone());
         let it = self.moves.iter().find(|it| *it.name == *name);
-        let pose = it.and_then(|it| it.at(&self.armature, frame));
+        let pose = it.and_then(|it| it.at(&self.armature, Some(&floor), frame));
         let mut pose = pose.unwrap_or_else(|| still.clone());
         pose.run(seconds);
         self.pose = pose;
@@ -75,6 +76,7 @@ impl Studio {
             return false;
         };
         let (name, frame) = (name.clone(), *frame);
+        let floor = self.standing_on();
         let mut moves = self.moves.to_vec();
         let known = moves.iter().position(|it| it.name == name);
         let i = known.unwrap_or_else(|| {
@@ -84,7 +86,7 @@ impl Studio {
         if moves[i].keys().is_empty() {
             moves[i].set_key(0, Stance::of(&self.armature, &self.pose));
         }
-        let blinks = moves[i].blink(&self.armature, frame);
+        let blinks = moves[i].blink(&self.armature, Some(&floor), frame);
         if blinks {
             self.note_moves(moves);
             self.stand(&name, frame);

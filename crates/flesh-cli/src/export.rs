@@ -327,7 +327,8 @@ fn one(job: &Job, run: &Run) -> Result<(Option<String>, Skeleton), Failure> {
     {
         return Ok((None, entry.skeleton));
     }
-    let studio = ready(document, &job.changes)?;
+    let mut studio = ready(document, &job.changes)?;
+    let floor = studio.standing_on();
     if let Some(folder) = job.to.parent() {
         fs::create_dir_all(folder)
             .map_err(|error| format!("cannot make {}: {error}", folder.display()))?;
@@ -338,6 +339,7 @@ fn one(job: &Job, run: &Run) -> Result<(Option<String>, Skeleton), Failure> {
         original.original().as_ref(),
         &studio.resting_flesh(),
         studio.moves(),
+        Some(&floor),
         studio.strokes(),
         studio.masks(),
         &job.to,
