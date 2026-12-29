@@ -103,7 +103,44 @@ fn cube_corner(i: u32) -> vec3f {
 
 // `skin` is how far from the skin `p` is. This goes round and round because drivers copy the
 // whole of `field_distance` to each place that calls it, and take a minute over a few of them.
+// The way out of the skin by the samples in the map, measured over the corners of a cube that
+// reaches `h` to each side. It costs next to nothing.
+fn sampled_slope(p: vec3f, h: f32) -> vec3f {
+    var slope = vec3f(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let way = cube_corner(i);
+        let there = textureSampleLevel(solid, solid_sampler, (p + way * h - map_low()) / map_box(), 0.0).x;
+        let across = textureSampleLevel(solid, solid_sampler, (p - way * h - map_low()) / map_box(), 0.0).x;
+        slope += way * (there - across);
+    }
+    return slope / (8.0 * h);
+}
+
+// The same from two cubes, or 0 where they do not agree: there is a crease then, or something
+// finer than the samples.
+fn smooth_normal(p: vec3f) -> vec3f {
+    let gap = map_number(MAP_EDGE) / f32(CELL_SAMPLES);
+    let fine = sampled_slope(p, 0.5 * gap);
+    let broad = sampled_slope(p, gap);
+    let most = select(SMOOTH, SMOOTH_MOVING, view.share < 1.0);
+    if distance(fine, broad) > most * length(fine) {
+        return vec3f(0.0);
+    }
+    return normalize(fine + (fine - broad) / 3.0);
+}
+// How far apart the two may be, for each unit of slope. While something moves faster than the card
+// can follow, a little more is better than fewer pixels.
+const SMOOTH = 0.01;
+const SMOOTH_MOVING = 0.03;
+
 fn surface_normal(p: vec3f, h: f32, skin: f32) -> vec3f {
+    // The samples know nothing of scars.
+    if view.scar_height == 0.0 {
+        let smoothed = smooth_normal(p);
+        if any(smoothed != vec3f(0.0)) {
+            return smoothed;
+        }
+    }
     clay_measure(p, h * sqrt(3.0), skin);
     var slope = vec3f(0.0);
     for (var i = 0u; i < 4u; i++) {
