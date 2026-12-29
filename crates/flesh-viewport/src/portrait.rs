@@ -16,7 +16,8 @@ use std::{
 
 use crate::{Gpu, Light, OrbitCamera, Renderer, Small, Studio, larder, snapshot::png};
 
-/// In the folder for everything that is kept only to save time.
+/// In the folder for everything that is kept only to save time. The Mac app looks in there for
+/// Finder: packaging/mac/preview.
 const FOLDER: &str = "Portraits/v1";
 /// How many pixels the longer side of one has.
 const SIDE: u32 = 512;
