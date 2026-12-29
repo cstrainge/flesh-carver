@@ -107,6 +107,7 @@ impl Tool {
             | Self::Web
             | Self::String
             | Self::Scar
+            | Self::Vein
             | Self::Skin
             | Self::Mask
             | Self::Plate

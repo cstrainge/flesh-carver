@@ -348,7 +348,8 @@ impl Mask {
         }
         let painted = rest.plates().iter().filter(|plate| {
             let scars = strokes.iter().flatten();
-            let mut scars = scars.filter(|scar| scar.mask() == Some(&self.name));
+            let mut scars =
+                scars.filter(|scar| scar.mask() == Some(&self.name) || scar.is_vein_on(&self.name));
             scars.any(|scar| {
                 let first = scar.points().first().and_then(|anchors| anchors.first());
                 first.is_some_and(|anchor| anchor.bone == plate.name)
