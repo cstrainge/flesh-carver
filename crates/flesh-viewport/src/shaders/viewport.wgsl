@@ -67,6 +67,8 @@ const TILE_JOINT = 0x80000000u;
 
 // Palette from the design specification, converted from sRGB to linear.
 const OXBLOOD = vec3f(0.0685, 0.0075, 0.0110); // #4A151B
+// The color of the lamp, and how strong it is.
+const LAMP = vec3f(3.4, 3.196, 2.924);
 const SLATE = vec3f(0.0130, 0.0160, 0.0222); // #1E2229
 const BONE = vec3f(0.9301, 0.9131, 0.8714); // #F7F5F0
 const HELPER = vec3f(0.1590, 0.4735, 0.8070); // #6FB7E8
@@ -84,6 +86,9 @@ const STAIN = vec3f(0.09, 0.018, 0.012);
 
 // How much darker an iris is at its edge.
 const IRIS_EDGE = vec3f(0.333, 0.183, 0.229);
+// Flesh thicker than this, in meters, lets no light through, and what gets through is red.
+const SHEER = 0.012;
+const BACKLIT = vec3f(1.0, 0.30, 0.16);
 const PUPIL = vec3f(0.003);
 
 const MAX_STEPS = 256;
@@ -259,6 +264,20 @@ fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32
     return color + vec3f(0.85) * glint + vec3f(0.16, 0.19, 0.25) * sheen * occlusion;
 }
 
+// How much of the lamp behind thin flesh gets through it at `p`, from 0 to 1.
+fn shining_through(p: vec3f, n: vec3f, facing: f32) -> f32 {
+    if facing > -0.02 {
+        return 0.0;
+    }
+    let there = p - n * SHEER;
+    // Out on the other side again, if it is thin enough.
+    let thin = clamp(flesh_in(there, 1.0, cell_at(there).at).skin / SHEER, 0.0, 1.0);
+    if thin <= 0.0 {
+        return 0.0;
+    }
+    return thin * sqrt(thin) * min(-facing, 1.0) * soft_shadow(there + SHEER * view.lamp, view.lamp);
+}
+
 fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let key = view.lamp;
     let facing = dot(n, key);
@@ -267,7 +286,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
 
     // Wrapped, so light creeps past the edge the way it does in flesh.
     let wrapped = pow(max((facing + 0.35) / 1.35, 0.0), 1.5);
-    let direct = wrapped * mix(0.12, 1.0, shadow) * vec3f(1.0, 0.94, 0.86) * 3.4;
+    let direct = wrapped * mix(0.12, 1.0, shadow) * LAMP;
     let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(n, view.sky)) * vec3f(0.80, 0.90, 1.1) * occlusion;
     let scar = skin_scarring(p);
     let healed = smoothstep(0.05, 1.0, scar.swelling);
@@ -305,6 +324,8 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     }
     let plate = mix(solid, STAIN, clamp(stain, 0.0, 1.0) * 0.85);
     var color = mix(tissue * mix(1.0, 0.6, cut), plate, bare) * (direct + sky);
+    let through = shining_through(p, n, facing) * (1.0 - bare) * (1.0 - inside);
+    color += (tissue + 0.02) * BACKLIT * (LAMP * 1.6 * through);
     // Teeth are hard but no plate, and take no paint.
     let is_tooth = bare > 0.5 && layers.plate == NO_PLATE;
     if clay_data[CLAY_MASK] != 0u && !is_tooth {
