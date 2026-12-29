@@ -164,11 +164,13 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Muscle** strings muscles between any two places. Hold Ctrl (Cmd on a Mac) and drag from one
   place to the other to make one. Without the key a drag never makes anything: it selects and
   changes what is there. Drag its flesh or its arrows to move all of it. Drag its dots to
-  move the ends, and the one in its middle to move the bulge or steer it around things.
-  Drag the square beside the bulge to make it thicker there. They all stay on the skin that
+  move the ends, and the one in its middle to slide the bulge along it. That never bends it:
+  drag its diamond to steer it around things, and back to make it straight again. Drag the
+  square beside the bulge to make it thicker there. They all stay on the skin that
   they are on, and never jump to what is behind it or next to it. Press Ctrl (Cmd on a Mac)
   during a drag to put them on whatever is under the pointer. With the key held, small dots
-  show where a drag makes another bulge, and one that is dragged into the next melts into it. *Swell* makes the whole flesh of a limb thicker or thinner instead.
+  show where a drag makes another bulge, and small diamonds where one makes another bend. A
+  bulge that is dragged into the next melts into it. *Swell* makes the whole flesh of a limb thicker or thinner instead.
   *Fan*, *Sheet* and *Row* make several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and

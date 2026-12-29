@@ -48,11 +48,12 @@ const SIZES: [&str; 11] = [
 /// Directions. What is left of one must not be nothing.
 const WAYS: [&str; 3] = ["front", "up", "toward"];
 /// Lists of points and pairs.
-const LISTS_OF_TUPLES: [&str; 7] = [
+const LISTS_OF_TUPLES: [&str; 8] = [
     "points",
     "outline",
     "rim",
     "shape",
+    "bends",
     "from_offsets",
     "to_offsets",
     "edge",

@@ -55,6 +55,8 @@ const CUT: f32 = 0.8;
 const WIDEST_CUT: f32 = 0.4;
 /// Bulges closer together than this, along the strap, become one.
 const APART: f32 = 0.1;
+/// Closer than this two places are the same.
+const HAIR: f32 = 0.02;
 
 /// How much harder than usual flesh of some tone bunches up.
 pub(crate) fn bunching(tone: f32) -> f32 {
@@ -129,15 +131,22 @@ pub struct Bulge {
     pub at: f32,
     /// In meters, for the resting body.
     pub radius: f32,
-    /// How far to the side of the straight way between the ends the strap runs here,
-    /// relative to how long that is.
+}
+
+/// Where a strap runs to the side of the straight way between its ends. What it does in
+/// between is straight, so that nothing about its thickness changes its way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bend {
+    /// How far along the straight way, from 0 to 1.
+    pub at: f32,
+    /// How far to the side, relative to how long the straight way is.
     pub aside: f32,
 }
 
 /// A muscle strung between any two places on the body.
 ///
 /// It lies on the skin and runs straight from one end to the other, or as far to the side
-/// as its bulges say, around whatever is in the way. It thickens when its ends come closer.
+/// as its bends say, around whatever is in the way. It thickens when its ends come closer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Strap {
     /// Unique among everything in a creature that has a name.
@@ -147,6 +156,8 @@ pub struct Strap {
     pub thickness: f32,
     /// How thick it is in between, in order. Bulges, or pinches if they are thinner.
     pub bulges: Vec<Bulge>,
+    /// Where it is steered around things, in order.
+    pub bends: Vec<Bend>,
     /// 0 is a round cord and 1 a broad band.
     pub flat: f32,
     /// How much wider each end is than `flat` makes it, without getting any thicker. A
@@ -184,7 +195,7 @@ pub(crate) struct StrapBed<'a> {
     /// straps under it.
     pub flesh: [&'a [&'a TaperedCapsule]; 2],
     pub under: [&'a [&'a TaperedCapsule]; 2],
-    pub bends: &'a [Bend<'a>],
+    pub bends: &'a [JointBend<'a>],
     /// Whether it goes from the body to a limb that comes out of the side of it.
     pub is_off_body: bool,
 }
@@ -221,7 +232,7 @@ impl<'a> StrapBed<'a> {
         }
         digest.put(bends.len()).put(is_off_body);
         for bend in *bends {
-            let Bend {
+            let JointBend {
                 joint,
                 radius,
                 ways,
@@ -248,7 +259,7 @@ impl<'a> StrapBed<'a> {
 }
 
 /// A joint between two of those bones.
-pub(crate) struct Bend<'a> {
+pub(crate) struct JointBend<'a> {
     /// Where it is at rest and in the pose.
     pub joint: [Vec3; 2],
     pub radius: f32,
@@ -260,7 +271,7 @@ pub(crate) struct Bend<'a> {
     pub flesh: [[&'a [&'a TaperedCapsule]; 2]; 2],
 }
 
-impl Bend<'_> {
+impl JointBend<'_> {
     /// How much a point on the resting body belongs to the bone after the joint. The
     /// rest of it belongs to the one before.
     fn share(&self, p: Vec3) -> f32 {
@@ -296,8 +307,8 @@ impl Strap {
             bulges: vec![Bulge {
                 at: 0.5,
                 radius: 1.6 * thickness,
-                aside: 0.0,
             }],
+            bends: Vec::new(),
             flat: 0.0,
             wide: [1.0; 2],
             tone: 0.5,
@@ -324,9 +335,24 @@ impl Strap {
         self.between_bulges(at, self.thickness, |bulge| bulge.radius)
     }
 
-    /// How far to the side of the straight way it runs there, see [`Bulge::aside`].
-    fn aside(&self, at: f32) -> f32 {
-        self.between_bulges(at, 0.0, |bulge| bulge.aside)
+    /// How far to the side of the straight way it runs there, see [`Bend::aside`].
+    pub fn aside(&self, at: f32) -> f32 {
+        let mut before = Bend {
+            at: 0.0,
+            aside: 0.0,
+        };
+        let last = Bend {
+            at: 1.0,
+            aside: 0.0,
+        };
+        for bend in self.bends.iter().chain([&last]) {
+            if at <= bend.at {
+                let t = (at - before.at) / (bend.at - before.at).max(1e-6);
+                return before.aside + (bend.aside - before.aside) * t.clamp(0.0, 1.0);
+            }
+            before = *bend;
+        }
+        0.0
     }
 
     /// Something about its bulges, eased from one to the next. It is `end` at both ends.
@@ -363,14 +389,15 @@ impl Strap {
             + to * (t3 - t2)
     }
 
-    /// Steers it over a place on the resting skin of `flesh`, by one of its bulges.
+    /// Steers it over the resting skin of `flesh` by one of its bends, as far as from one
+    /// place to another.
     pub fn steer(&mut self, index: usize, flesh: &Field, from: Vec3, to: Vec3) -> bool {
         let [Some(start), Some(end)] = [0, 1].map(|end| self.ends[end].place(flesh)) else {
             return false;
         };
         let chord = end - start;
         let long = chord.length();
-        if long < 1e-4 || index >= self.bulges.len() {
+        if long < 1e-4 || index >= self.bends.len() {
             return false;
         }
         let along = |p: Vec3| (p - start).dot(chord) / (long * long);
@@ -380,14 +407,26 @@ impl Strap {
             let side = chord.cross(square(out, chord)) / long;
             (p - start).dot(side) / long
         };
-        let bulge = self.bulges[index];
-        let to = Bulge {
-            at: bulge.at + along(to) - along(from),
-            aside: bulge.aside + aside(to) - aside(from),
-            ..bulge
+        let bend = self.bends[index];
+        let low = index.checked_sub(1).map_or(0.0, |i| self.bends[i].at);
+        let high = self.bends.get(index + 1).map_or(1.0, |next| next.at);
+        let at = bend.at + along(to) - along(from);
+        let aside = bend.aside + aside(to) - aside(from);
+        self.bends[index] = Bend {
+            at: at.clamp(low + APART, (high - APART).max(low + APART)),
+            aside: aside.clamp(-ASIDE, ASIDE),
         };
-        self.set_bulge(index, to);
         true
+    }
+
+    /// Makes a place to steer it by that does not change its way yet. Returns its place in
+    /// the list.
+    pub fn add_bend(&mut self, at: f32) -> usize {
+        let next = self.bends.iter().position(|bend| bend.at > at);
+        let next = next.unwrap_or(self.bends.len());
+        let aside = self.aside(at);
+        self.bends.insert(next, Bend { at, aside });
+        next
     }
 
     /// Takes hold of the bulge that is here, or makes one. Returns its place in the
@@ -403,8 +442,7 @@ impl Strap {
         let radius = self.profile(at);
         let next = self.bulges.iter().position(|bulge| bulge.at > at);
         let next = next.unwrap_or(self.bulges.len());
-        let aside = self.aside(at);
-        self.bulges.insert(next, Bulge { at, radius, aside });
+        self.bulges.insert(next, Bulge { at, radius });
         next
     }
 
@@ -419,7 +457,6 @@ impl Strap {
         self.bulges[index] = Bulge {
             at: to.at.clamp(low + APART, (high - APART).max(low + APART)),
             radius: to.radius.clamp(thin, thick),
-            aside: to.aside.clamp(-ASIDE, ASIDE),
         };
     }
 
@@ -429,7 +466,7 @@ impl Strap {
         let is_ordered = self.bulges.iter().all(|bulge| {
             let is_after = bulge.at > at && bulge.at < 1.0;
             at = bulge.at;
-            is_after && bulge.radius.is_finite() && bulge.radius > 0.0 && bulge.aside.is_finite()
+            is_after && bulge.radius.is_finite() && bulge.radius > 0.0
         });
         if !self.ends.iter().all(finite) {
             Some("ends must be finite")
@@ -518,36 +555,32 @@ impl Strap {
         let passed = bed.bends.iter().map(|bend| {
             let at = (bend.joint[0] - from).dot(chord) / chord.length_squared().max(1e-12);
             let radius = self.profile(at);
-            Bulge {
-                at,
-                radius,
-                aside: 0.0,
-            }
+            Bulge { at, radius }
         });
         let mut stations = vec![Bulge {
             at: 0.0,
             radius: self.thickness,
-            aside: 0.0,
         }];
         stations.extend(&self.bulges);
         stations.push(Bulge {
             at: 1.0,
             radius: self.thickness,
-            aside: 0.0,
+        });
+        let steered = self.bends.iter().map(|bend| Bulge {
+            at: bend.at,
+            radius: self.profile(bend.at),
         });
         // A tendon is held down to the skin all along. In the air it would be a string.
         let held = (1..HELD).map(|i| {
             let at = i as f32 / HELD as f32;
             let radius = self.profile(at);
-            Bulge {
-                at,
-                radius,
-                aside: 0.0,
-            }
+            Bulge { at, radius }
         });
         let held = held.filter(|_| self.taut > 0.0);
-        for more in passed.chain(held) {
-            let is_free = |other: &Bulge| (other.at - more.at).abs() > APART;
+        // It turns right where it is steered, however close a bulge comes.
+        let steered = steered.map(|more| (more, HAIR));
+        for (more, apart) in steered.chain(passed.chain(held).map(|more| (more, APART))) {
+            let is_free = |other: &Bulge| (other.at - more.at).abs() > apart;
             if (0.0..1.0).contains(&more.at) && stations.iter().all(is_free) {
                 stations.push(more);
             }
@@ -566,11 +599,7 @@ impl Strap {
             let cut = (CUT * radius / length.max(1e-6)).min(WIDEST_CUT * long);
             let start = i as f32 * long;
             let ends = [start + cut, start + long - cut];
-            stations.extend(ends.map(|at| Bulge {
-                at,
-                radius,
-                aside: 0.0,
-            }));
+            stations.extend(ends.map(|at| Bulge { at, radius }));
         }
         let [first, last] = [stations[0], stations[stations.len() - 1]];
         stations.insert(0, Bulge { at: 0.0, ..first });
@@ -916,7 +945,7 @@ fn length(line: &[(Vec3, Vec3)]) -> f32 {
 /// Where the bones of a strap take a point on the resting body, and how they turn it.
 fn carried(p: Vec3, out: Vec3, bed: &StrapBed<'_>) -> (Vec3, Quat) {
     let nearest = bed.bends.iter().min_by(|a, b| {
-        let away = |bend: &Bend<'_>| bend.joint[0].distance(p);
+        let away = |bend: &JointBend<'_>| bend.joint[0].distance(p);
         away(a).total_cmp(&away(b))
     });
     let Some(bend) = nearest else {

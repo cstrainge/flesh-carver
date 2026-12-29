@@ -10,11 +10,13 @@
 //!
 //! [`Clay`]: crate::Clay
 
+use std::sync::Arc;
+
 use glam::Vec3;
 use rayon::prelude::*;
 
 use crate::{
-    Field, TaperedCapsule,
+    Field, PosedPlate, TaperedCapsule,
     memo::{Digest, Key},
     skin::{Buckets, spread},
 };
@@ -24,8 +26,9 @@ const MOST: usize = 12_000;
 const FINEST: f32 = 0.006;
 /// How far the tightest skin spans, relative to how thick the limb is.
 const SPAN: f32 = 1.0;
-/// How thick a bone is in the flesh around it, and how much of a muscle does not give.
-const CORE: f32 = 0.35;
+/// How thick a bone is in the flesh around it if nobody knows, and how much of a muscle does
+/// not give.
+const CORE: f32 = 0.4;
 const LEAN: f32 = 0.92;
 /// How thick the skin itself is, relative to the limb.
 const SKIN: f32 = 0.05;
@@ -66,6 +69,20 @@ impl Tight {
         digest.number(amount);
         for key in body.rest_keys() {
             digest.put(key);
+        }
+        if let Some(skeleton) = body.skeleton() {
+            for key in skeleton.bones.rest_keys() {
+                digest.put(key);
+            }
+            digest.put(&skeleton.solid);
+        }
+        for plate in body.plates() {
+            digest.put(&plate.name);
+            let turn = plate.turn.to_array().into_iter();
+            for number in plate.origin.to_array().into_iter().chain(turn) {
+                digest.number(number);
+            }
+            digest.number(plate.radius);
         }
         let key = digest.key();
         Some(Self { amount, key })
@@ -357,29 +374,55 @@ impl Net {
     }
 }
 
-/// What does not give when skin is pulled tight over it.
-struct Inside {
-    flesh: Vec<TaperedCapsule>,
-    hard: Vec<Hard>,
+/// The hard things inside of a creature at rest.
+#[derive(Clone, Debug)]
+pub(crate) struct Skeleton {
+    /// Its [bones](crate::Armature::compile_bones).
+    pub bones: Field,
+    /// Limbs that are hard all the way through, like a claw.
+    pub solid: Vec<Arc<str>>,
 }
 
-impl Inside {
-    fn new(body: &Field) -> Self {
+/// What does not give when skin is pulled tight over it.
+struct Inside<'a> {
+    flesh: Vec<TaperedCapsule>,
+    /// Muscles, and limbs that are solid.
+    hard: Vec<Hard>,
+    bones: Option<&'a Field>,
+    plates: &'a [PosedPlate],
+}
+
+impl<'a> Inside<'a> {
+    fn new(body: &'a Field) -> Self {
+        let skeleton = body.skeleton();
         let mut hard = Vec::new();
         let mut flesh = Vec::new();
         for part in body.parts() {
-            let share = if part.is_muscle { LEAN } else { CORE };
-            let radii = part.rest.radii().map(|radius| share * radius);
-            hard.push(Hard {
-                start: part.rest.start(),
-                end: part.rest.end(),
-                radii,
-            });
+            let is_solid = skeleton.is_some_and(|skeleton| skeleton.solid.contains(&part.name));
+            let share = match (part.is_muscle, is_solid, skeleton) {
+                (true, ..) => Some(LEAN),
+                (false, true, _) => Some(1.0),
+                // Poles, where nobody knows better.
+                (false, false, None) => Some(CORE),
+                (false, false, Some(_)) => None,
+            };
+            if let Some(share) = share {
+                hard.push(Hard {
+                    start: part.rest.start(),
+                    end: part.rest.end(),
+                    radii: part.rest.radii().map(|radius| share * radius),
+                });
+            }
             if !part.is_muscle {
                 flesh.push(part.rest.clone());
             }
         }
-        Self { flesh, hard }
+        Self {
+            flesh,
+            hard,
+            bones: skeleton.map(|skeleton| &skeleton.bones),
+            plates: body.plates(),
+        }
     }
 
     /// How thick the limb is that has its skin here. Where limbs meet it goes from one to the
@@ -410,15 +453,22 @@ impl Inside {
             .iter()
             .filter(|hard| hard.distance(at) < reach)
             .collect();
+        let plates = self.plates.iter();
+        let plates: Vec<_> = plates
+            .filter(|plate| at.distance(plate.center) < plate.reach() + reach)
+            .collect();
         // Skin spans what lies close together, so that it does not show one by one.
         let distance = |p: Vec3| {
+            let bones = self.bones.iter().map(|bones| bones.body_at_rest(p));
+            let plates = plates.iter().map(|plate| plate.distance(p));
             let all = hard.iter().map(|hard| hard.distance(p));
+            let all = all.chain(bones).chain(plates);
             let nearest = all.clone().fold(f32::INFINITY, f32::min);
             let sum: f32 = all.map(|away| ((nearest - away) / melt).exp()).sum();
             nearest - melt * sum.max(1.0).ln()
         };
         let mut gone = 0.0;
-        for _ in 0..32 {
+        for _ in 0..24 {
             let left = distance(at - out * gone) - SKIN * radius;
             if left < 1e-3 * radius {
                 break;
