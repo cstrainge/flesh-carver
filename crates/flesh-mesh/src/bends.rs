@@ -1,4 +1,4 @@
-use flesh_kernel::{Armature, Field, JointId, Pose, Quat, Vec2, Vec3};
+use flesh_kernel::{Armature, Field, JointId, Panel, Pose, Quat, Vec2, Vec3, WebPanel};
 use rayon::prelude::*;
 
 use crate::{
@@ -114,8 +114,7 @@ pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
         Some(original) => (original.armature, &*original.joints),
         None => (armature, joints),
     };
-    let skin = pieces.iter().filter(|piece| piece.kind == Kind::Skin);
-    let skin = skin.flat_map(|piece| &piece.versions);
+    let skin = skin_of(pieces);
     let still = Surface::skin(rest);
     let near = skin.map(|shape| {
         let points = shape.mesh.points.par_iter();
@@ -205,7 +204,113 @@ pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
         bent.bend(name, carried, shifts, pieces, &near, is_whole)
     });
     bends.extend(glides.collect::<Vec<_>>());
+    let skins: Vec<&Shape> = skin_of(pieces).collect();
+    bends.extend(folds(rest).into_iter().filter_map(|fold| {
+        let moves: Vec<Moves> = skins.iter().map(|shape| fold.moves(rest, shape)).collect();
+        // Fleshy skin has no points of its own.
+        moves.first().is_some_and(|moves| !moves.is_empty()).then(|| Bend {
+            name: fold.name,
+            joints: Vec::new(),
+            turn: Quat::IDENTITY,
+            shifts: Vec::new(),
+            moves,
+            plates: Vec::new(),
+        })
+    }));
     bends
+}
+
+fn skin_of(pieces: &[Piece]) -> impl Iterator<Item = &Shape> {
+    let skin = pieces.iter().filter(|piece| piece.kind == Kind::Skin);
+    skin.flat_map(|piece| &piece.versions)
+}
+
+/// How a strip of thin skin falls into pleats when the limbs beside it close, in one place on
+/// the way out. That depends on all the joints around it, so it has shapes of its own.
+pub(crate) struct Fold {
+    pub name: String,
+    /// Its panels, as places in [`Field::webs`].
+    panels: std::ops::Range<usize>,
+    /// How deep the pleats get at both ends of each.
+    deepest: Vec<[f32; 2]>,
+    /// Where on the way out it is, from 0 to 1. The shape fades out toward the next.
+    at: f32,
+}
+
+/// Where thin skin has shapes, on the way from where the limbs beside it part to its edge.
+const FOLDS: [(&str, f32); 3] = [("root", 0.0), ("middle", 0.5), ("edge", 1.0)];
+
+/// The folds of all thin skin of a creature at rest.
+pub(crate) fn folds(rest: &Field) -> Vec<Fold> {
+    let webs = rest.webs();
+    let mut all = Vec::new();
+    let mut first = 0;
+    let is_same = |a: &WebPanel, b: &WebPanel| a.web == b.web && a.strip == b.strip;
+    for strip in webs.chunk_by(is_same) {
+        let from = first;
+        first += strip.len();
+        if strip[0].is_frill {
+            // Nothing beside it closes, only what it stands on bends.
+            continue;
+        }
+        let strips = webs.iter().filter(|web| web.web == strip[0].web);
+        let hangs = strips.clone().any(|web| web.strip > 0);
+        let number = match hangs {
+            true => strip[0].strip.to_string(),
+            false => String::new(),
+        };
+        let deepest = strip.iter().map(|web| {
+            let [a0, a1, b0, b1] = web.panel.corners;
+            [(a0, b0), (a1, b1)].map(|(a, b)| Panel::deepest(a.distance(b), web.panel.pleats))
+        });
+        let deepest: Vec<[f32; 2]> = deepest.collect();
+        for (place, at) in FOLDS {
+            // Where it comes out of one bone, that holds it open.
+            let is_held = hangs || deepest[0][0] < strip[0].panel.thick[0];
+            if at == 0.0 && is_held {
+                continue;
+            }
+            all.push(Fold {
+                name: format!("{}_fold{number}_{place}", strip[0].web),
+                panels: from..first,
+                deepest: deepest.clone(),
+                at,
+            });
+        }
+    }
+    all
+}
+
+impl Fold {
+    /// How far it is shut in a pose of the same creature, from 0 to 1.
+    pub(crate) fn shut(&self, posed: &Field) -> f32 {
+        let Some(panels) = posed.webs().get(self.panels.clone()) else {
+            return 0.0;
+        };
+        let along = self.at * panels.len() as f32;
+        let row = (along as usize).min(panels.len() - 1);
+        let [from, to] = [0, 1]
+            .map(|end| panels[row].panel.pleat[end] / self.deepest[row][end].max(1e-9));
+        (from + (to - from) * (along - row as f32)).clamp(0.0, 1.0)
+    }
+
+    fn moves(&self, rest: &Field, shape: &Shape) -> Moves {
+        let own = shape.mesh.hung.iter();
+        let own = own.filter(|hung| self.panels.contains(&hung.panel));
+        let moves = own.filter_map(|hung| {
+            let [front, on] = hung.facing;
+            let row = hung.panel - self.panels.start;
+            let along = (row as f32 + hung.along) / self.panels.len() as f32;
+            let share = 1.0 - 2.0 * (along - self.at).abs();
+            let [from, to] = self.deepest[row];
+            let (high, slope) = rest.webs()[hung.panel].panel.shut(hung.across);
+            let deep = (from + (to - from) * hung.along) * share;
+            let leaning = (front - on * (slope * share)).normalize_or(front);
+            let normal = (leaning - front) * hung.side;
+            (share > 0.0).then_some((hung.point, front * (high * deep), normal))
+        });
+        moves.collect()
+    }
 }
 
 /// How thick the body is under a limb that glides over it.
@@ -527,6 +632,11 @@ impl Bent<'_> {
         is_open: &[bool],
     ) -> (Moves, Vec<bool>) {
         let points = &shape.mesh.points;
+        // Thin skin stays between what holds it, and has shapes of its own.
+        let mut is_open = is_open.to_vec();
+        for hung in &shape.mesh.hung {
+            is_open[hung.point as usize] = false;
+        }
         let shares = self.shares(shape);
         let bent = |i: usize| {
             let turned = self.pivot + self.shift + self.turn * (points[i] - self.pivot);

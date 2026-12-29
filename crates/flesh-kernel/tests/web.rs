@@ -1,6 +1,6 @@
 //! Thin skin between bones.
 
-use flesh_kernel::{Armature, Bone, Field, Joint, Pose, Quat, Root, Scar, Vec3, Web};
+use flesh_kernel::{Armature, Bone, Field, Joint, Pose, Quat, Root, Scar, Vec3, Web, WebPanel};
 
 const RAYS: usize = 4;
 
@@ -214,7 +214,7 @@ fn wing() -> Armature {
             sides,
             thickness: 0.0025,
             hollow: 0.35,
-            hangs: false,
+            hangs: name == "arm",
         })
     };
     let finger = |i: usize| {
@@ -228,8 +228,8 @@ fn wing() -> Armature {
     add(
         "arm",
         [
-            vec![Root::on("arm.1", 0.2), Root::on("finger2.3", 0.97)],
-            vec![Root::on("chest", 0.85), Root::on("chest", 0.1)],
+            vec![Root::on("arm.2", 1.0), Root::on("arm.1", 0.0)],
+            vec![Root::on("finger2.3", 0.97), Root::on("chest", 0.1)],
         ],
     );
     body
@@ -241,9 +241,9 @@ fn folding(body: &Armature, shut: f32) -> Field {
     for (joint, turn) in [
         ("arm.0", -57.0_f32),
         ("arm.1", 110.0),
-        ("finger0.0", -153.0),
+        ("finger0.0", -147.0),
         ("finger1.0", -105.0),
-        ("finger2.0", -62.0),
+        ("finger2.0", -69.0),
     ] {
         let turn = Quat::from_rotation_z((turn * shut).to_radians());
         pose.bend(body.find(joint).unwrap(), turn);
@@ -251,32 +251,71 @@ fn folding(body: &Armature, shut: f32) -> Field {
     body.compile_posed(&pose).unwrap()
 }
 
+/// All skin of the wing, as places in the middle of it: panel, `u`, `v` and where.
+fn skin(flesh: &Field, steps: usize) -> Vec<(usize, f32, f32, Vec3)> {
+    let mut all = Vec::new();
+    for (i, web) in flesh.webs().iter().enumerate() {
+        for k in 0..=steps * steps {
+            let [u, v] = [k / steps, k % steps].map(|x| x as f32 / steps as f32);
+            all.push((i, u, v, web.panel.point(u, v)));
+        }
+    }
+    all
+}
+
 #[test]
-fn look_at_the_wing() {
+fn a_wing_folds_without_a_jump() {
     let body = wing();
-    let flesh = body.compile().unwrap();
-    println!("{} panels", flesh.webs().len());
+    const STEPS: usize = 200;
+    let mut before: Vec<Vec<Vec3>> = Vec::new();
+    let mut worst = (0.0, 0);
+    for step in 0..=STEPS {
+        let flesh = folding(&body, step as f32 / STEPS as f32);
+        let now: Vec<Vec3> = skin(&flesh, 12).into_iter().map(|(.., p)| p).collect();
+        if let [.., first, second] = &before[..] {
+            // How much faster or slower it suddenly gets.
+            for ((a, b), c) in first.iter().zip(second).zip(&now) {
+                let jerk = (*a + *c - 2.0 * *b).length();
+                if jerk > worst.0 {
+                    worst = (jerk, step);
+                }
+            }
+        }
+        before.push(now);
+    }
+    // The tip of the longest finger goes some 2 cm in a step.
+    assert!(worst.0 < 0.004, "{worst:?}");
+}
+
+#[test]
+fn a_folded_wing_keeps_its_skin_and_never_goes_through_itself() {
+    let body = wing();
+    let spread = folding(&body, 0.0);
+    let wide = |web: &WebPanel| {
+        let [_, a, _, b] = web.panel.corners;
+        a.distance(b)
+    };
     for step in 0..=10 {
         let flesh = folding(&body, step as f32 / 10.0);
-        let mut told = String::new();
-        for web in flesh.webs() {
-            let panel = &web.panel;
-            // How much skin there is across the free end.
-            let mut long = 0.0;
-            for i in 0..2000 {
-                let [a, b] = [i, i + 1].map(|i| panel.point(i as f32 / 2000.0, 0.99));
-                long += a.distance(b);
-            }
-            let [_, a, _, b] = panel.corners;
-            told += &format!(
-                " {}:{:.2}/{:.2} n{} d{:.3}",
-                &web.web[..1],
-                long,
-                a.distance(b),
-                panel.pleats,
-                panel.pleat[1]
-            );
+        let bones = flesh.without_webs(|_| true);
+        let webs = flesh.webs();
+        for (web, before) in webs.iter().zip(spread.webs()) {
+            let at = |i| web.panel.point(i as f32 / 2000.0, 1.0);
+            let long: f32 = (0..2000).map(|i| at(i).distance(at(i + 1))).sum();
+            // It draws itself together to a third, and the rest is in the pleats.
+            let (now, rest) = (wide(web), wide(before));
+            assert!(long > 0.95 * now.max(0.3 * rest), "{step}: {long}, {now} of {rest}");
         }
-        println!("{step}{told}");
+        for (i, u, v, p) in skin(&flesh, 24) {
+            // Between closed fingers it is hidden in them.
+            if !(0.1..0.9).contains(&u) || v < 0.1 || bones.distance(p).value < 0.0 {
+                continue;
+            }
+            for web in webs {
+                let is_other = webs[i].web != web.web || webs[i].strip != web.strip;
+                let goes_through = is_other && web.panel.distance(p) < 0.0;
+                assert!(!goes_through, "{step}: {} goes through {}", webs[i].web, web.web);
+            }
+        }
     }
 }

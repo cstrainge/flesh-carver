@@ -8,7 +8,7 @@
 use flesh_kernel::{Field, Vec3};
 use rayon::prelude::*;
 
-use crate::{Mesh, model::Skeleton};
+use crate::{Mesh, maps::HashMap, model::Skeleton};
 
 /// The joints that a point follows, with their shares.
 pub(crate) type Shares = Vec<(usize, f32)>;
@@ -29,11 +29,14 @@ impl Skeleton {
         let (mut limbs, thick): (Vec<Shares>, Vec<f32>) =
             points.map(|p| self.limb_shares(field, *p)).unzip();
         // Skin stretches evenly from limb to limb.
+        let mut known: HashMap<[u32; 3], Shares> = HashMap::default();
         for hung in &mesh.hung {
             let mut all = Shares::new();
-            let parts = [1.0 - hung.across, hung.across];
-            for (place, part) in hung.between.into_iter().zip(parts) {
-                mix(&mut all, &self.limb_shares(field, place).0, part);
+            for (place, part) in &hung.holds {
+                let shares = known
+                    .entry(place.to_array().map(f32::to_bits))
+                    .or_insert_with(|| self.limb_shares(field, *place).0);
+                mix(&mut all, shares, *part);
             }
             limbs[hung.point as usize] = all;
         }

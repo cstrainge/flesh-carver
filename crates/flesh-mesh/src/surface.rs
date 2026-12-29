@@ -115,8 +115,9 @@ impl<'a> Surface<'a> {
         }
     }
 
-    /// The thin skin between limbs. A fleshy palm is a part of the body like any other.
-    pub(crate) fn webs(self) -> Vec<&'a WebPanel> {
+    /// The thin skin between limbs, by its place in the field. A fleshy palm is a part of the
+    /// body like any other.
+    pub(crate) fn webs(self) -> Vec<(usize, &'a WebPanel)> {
         let Some(field) = self.field() else {
             return Vec::new();
         };
@@ -130,8 +131,8 @@ impl<'a> Surface<'a> {
         };
         // All panels of a web go together.
         let fleshy: Vec<_> = field.webs().iter().filter(|web| is_fleshy(web)).collect();
-        let webs = field.webs().iter();
-        webs.filter(|web| fleshy.iter().all(|other| other.web != web.web))
+        let webs = field.webs().iter().enumerate();
+        webs.filter(|(_, web)| fleshy.iter().all(|other| other.web != web.web))
             .collect()
     }
 
@@ -139,7 +140,7 @@ impl<'a> Surface<'a> {
     pub(crate) fn without_webs(self) -> Option<Field> {
         let webs = self.webs();
         let field = self.field().filter(|_| !webs.is_empty());
-        field.map(|field| field.without_webs(|web| webs.iter().any(|gone| gone.web == web.web)))
+        field.map(|field| field.without_webs(|web| webs.iter().any(|(_, gone)| gone.web == web.web)))
     }
 
     pub(crate) fn heads(self) -> &'a [PosedHead] {

@@ -210,6 +210,7 @@ impl Web {
             WebPanel {
                 web: self.name.clone(),
                 panel: Panel::new(corners, thick, hollow, widths, pleats),
+                strip: 0,
                 bones: [on[0][0], on[1][0], on[0][1], on[1][1]],
                 softness,
                 is_frill: false,
@@ -266,6 +267,7 @@ impl Web {
                 panels.push(WebPanel {
                     web: self.name.clone(),
                     panel: Panel::new(corners, thick, hang, [widths(k), widths(k + 1)], pleats),
+                    strip,
                     bones: [bones[0], bones[1], limb[strip + 1].bones[0], bones[1]],
                     softness: radius * SOFTNESS,
                     is_frill: false,
@@ -303,6 +305,7 @@ impl Web {
             WebPanel {
                 web: self.name.clone(),
                 panel: Panel::new(corners, thick, self.hollow * SCOOP - curve, widths, pleats),
+                strip: 0,
                 bones: [bones[0], bones[1], bones[0], bones[1]],
                 softness,
                 is_frill: true,
@@ -460,6 +463,8 @@ fn stop_at(side: &[Stop], on: &[f32], at: f32) -> [Vec3; 2] {
 pub struct WebPanel {
     pub web: Arc<str>,
     pub panel: Panel,
+    /// Skin that [hangs](Web::hangs) has strips side by side, one for each bone of its limb.
+    pub strip: usize,
     /// The flesh that it melts into, as places in [`Field::parts`](crate::Field::parts).
     /// The first two are the bones on either side of it.
     pub bones: [usize; 4],
@@ -544,6 +549,24 @@ impl Panel {
             deep: self.pleat[0] + (self.pleat[1] - self.pleat[0]) * v,
         };
         (zigzag, wide)
+    }
+
+    /// How deep the pleats of skin get that was made this wide, when it is shut.
+    pub fn deepest(width: f32, pleats: f32) -> f32 {
+        cloth(width, 0.0) / (2.0 * pleats)
+    }
+
+    /// How high shut skin is at `u`, and how steep, in depths of its pleats.
+    pub fn shut(&self, u: f32) -> (f32, f32) {
+        const NARROW: f32 = 0.4;
+        const STEP: f32 = 0.02;
+        let zigzag = Zigzag {
+            half: NARROW,
+            deep: 1.0,
+        };
+        let s = u * 2.0 * NARROW * self.pleats;
+        let slope = zigzag.height(s + STEP) - zigzag.height(s - STEP);
+        (zigzag.height(s), slope / (2.0 * STEP))
     }
 
     /// How far out the skin goes at `u`, and how fast that changes.

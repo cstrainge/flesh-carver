@@ -42,14 +42,21 @@ pub struct Mesh {
     pub(crate) hung: Vec<Hung>,
 }
 
-/// A point of thin skin between two limbs.
-#[derive(Clone, Copy, Debug)]
+/// A point of thin skin between limbs.
+#[derive(Clone, Debug)]
 pub(crate) struct Hung {
     pub point: u32,
-    /// Places in the limbs at the same height.
-    pub between: [Vec3; 2],
-    /// How far it is from the first to the second, from 0 to 1.
+    /// The places in the limbs that hold it, and how much each of them does.
+    pub holds: Vec<(Vec3, f32)>,
+    /// The panel it is on, as a place in [`Field::webs`](flesh_kernel::Field::webs).
+    pub panel: usize,
+    /// How far it is across that and along it, from 0 to 1.
     pub across: f32,
+    pub along: f32,
+    /// Which way the front of the panel faces, and the way across.
+    pub facing: [Vec3; 2],
+    /// 1 on the front, -1 on the back and 0 at the rim.
+    pub side: f32,
 }
 
 /// Why there are no quads yet.
@@ -1537,7 +1544,7 @@ impl Mesh {
         self.rims.extend(other.rims.iter().map(|i| i + first));
         self.hung.extend(other.hung.iter().map(|hung| Hung {
             point: hung.point + first,
-            ..*hung
+            ..hung.clone()
         }));
     }
 

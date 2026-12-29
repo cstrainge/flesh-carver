@@ -4,10 +4,11 @@
 use std::f32::consts::PI;
 
 use flesh_kernel::{Armature, Field, JointId, Move, Pose, Quat, Vec3};
+use rayon::prelude::*;
 
 use crate::{
     Bend, Model,
-    bends::GLIDES,
+    bends::{Fold, GLIDES, folds},
     expressions::{is_sided, own_turns},
     model::{Original, Skeleton, secondary},
 };
@@ -57,6 +58,7 @@ impl Model {
         let mover = Mover {
             armature,
             rest,
+            folds: folds(rest),
             skeleton: Skeleton::new([armature, first], rest, &secondary),
             secondary,
         };
@@ -68,6 +70,7 @@ impl Model {
 struct Mover<'a> {
     armature: &'a Armature,
     rest: &'a Field,
+    folds: Vec<Fold>,
     /// Has the same joints as the model.
     skeleton: Skeleton,
     secondary: Vec<JointId>,
@@ -102,7 +105,18 @@ impl Mover<'_> {
             })
         });
         let shown = |strengths: &Vec<f32>| strengths.iter().any(|share| *share > STILL);
+        let is_fold = |bend: &Bend| self.folds.iter().any(|fold| fold.name == bend.name);
+        let posed = model.bends.iter().any(is_fold).then(|| {
+            let fields = poses.par_iter();
+            let fields = fields.map(|[_, bare]| self.armature.compile_posed(bare).ok());
+            fields.collect::<Vec<_>>()
+        });
         let bends = model.bends.iter().enumerate().map(|(i, bend)| {
+            let fold = self.folds.iter().find(|fold| fold.name == bend.name);
+            if let (Some(fold), Some(posed)) = (fold, &posed) {
+                let shut = |field: &Option<Field>| field.as_ref().map_or(0.0, |f| fold.shut(f));
+                return (i, posed.iter().map(shut).collect());
+            }
             let strengths = poses.iter().map(|[_, bare]| self.bent(bend, bare));
             (i, strengths.collect())
         });
