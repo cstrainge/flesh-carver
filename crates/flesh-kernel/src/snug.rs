@@ -522,7 +522,7 @@ impl<'a> Inside<'a> {
     /// How far the bones are away at rest, with what was sculpted on them.
     fn to_bones(&self, p: Vec3) -> f32 {
         self.bones.map_or(f32::INFINITY, |bones| {
-            bones.coated(p, bones.body_at_rest(p))
+            sculpted(bones, p, bones.body_at_rest(p))
         })
     }
 
@@ -577,7 +577,7 @@ impl<'a> Inside<'a> {
         };
         let radius = self.thickness(at);
         let bare = bones.body_at_rest(at);
-        let bone = bones.coated(at, bare);
+        let bone = sculpted(bones, at, bare);
         let share = self.shaped(bare, bone, radius);
         let blend = BLEND * radius;
         let skin = base - height;
@@ -627,6 +627,22 @@ impl<'a> Inside<'a> {
         }
         gone
     }
+}
+
+/// How far bones are away with what was sculpted on them, where they are `bare` away without.
+///
+/// Clay is only known up to some way off, and ending there would be a step that tears the
+/// skin. Further out, that on the way to the bone counts.
+fn sculpted(bones: &Field, p: Vec3, bare: f32) -> f32 {
+    let Some(coat) = bones.coat() else {
+        return bare;
+    };
+    let high = coat.clay().high();
+    if bare <= high {
+        return bones.coated(p, bare);
+    }
+    let foot = bones.settle_at_rest(p);
+    bare - coat.height(foot + (p - foot) * (high / bare), high)
 }
 
 /// A line with how thick it is at both ends.
