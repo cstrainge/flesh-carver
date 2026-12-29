@@ -51,8 +51,9 @@ function Msi($arguments, $log) {
 }
 
 function Listed {
-    @(Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\* -ErrorAction Ignore |
-        Where-Object DisplayName -eq 'Flesh Carver')
+    # Windows may keep it under either, also when only one person has it.
+    $places = 'HKCU:', 'HKLM:' | ForEach-Object { "$_\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" }
+    Get-ItemProperty $places -ErrorAction Ignore | Where-Object DisplayName -eq 'Flesh Carver'
 }
 
 # By hand, page by page.
@@ -70,11 +71,9 @@ $setup.WaitForExit(30000) | Out-Null
 
 Assert 'it is in the Start menu' (Test-Path $menu)
 Assert 'the list of libraries is there' (Test-Path "$folder\LIBRARIES.txt")
-$listed = Listed
-foreach ($root in 'HKCU:\Software', 'HKLM:\Software', 'HKCU:\Software\WOW6432Node', 'HKLM:\Software\WOW6432Node') { Get-ItemProperty "$root\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction Ignore | Where-Object { "$_" -match 'Flesh' } | Format-List * }
-Get-Content target/logs/by-hand.txt | Select-String 'Uninstall|ALLUSERS|MSIINSTALLPERUSER|RegisterProduct|Privileged|ARP' | Select-Object -First 40
+$listed = @(Listed)
 Assert 'Windows lists it once' ($listed.Count -eq 1)
-$listed | Format-List DisplayName, DisplayVersion, Publisher, DisplayIcon, URLInfoAbout, EstimatedSize
+$listed | Format-List DisplayName, DisplayVersion, Publisher, URLInfoAbout, EstimatedSize
 
 # Opened once more, it offers to repair or uninstall.
 $again = Start-Process msiexec "/i `"$msi`"" -PassThru
@@ -114,6 +113,6 @@ Msi "/i `"$msi`" /qn" 'installing it over itself'
 Msi "/x `"$msi`" /qn" 'uninstalling'
 Assert 'the folder is gone' (-not (Test-Path $folder))
 Assert 'the menu entry is gone' (-not (Test-Path $menu))
-Assert 'Windows no longer lists it' ((Listed).Count -eq 0)
+Assert 'Windows no longer lists it' (@(Listed).Count -eq 0)
 Assert 'creatures are no longer its files' (-not (Test-Path HKCU:\Software\Classes\FleshCarver.Creature))
 Assert 'the path is as before' ([Environment]::GetEnvironmentVariable('Path', 'User') -notlike '*Flesh Carver*')

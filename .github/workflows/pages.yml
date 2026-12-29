@@ -14,7 +14,7 @@ jobs:
           $t = 'target/x86_64-pc-windows-msvc/release'
           New-Item -ItemType Directory -Force $t, target/staged | Out-Null
           Set-Content target/staged/LIBRARIES.txt test
-          Set-Content fake.rs '#![windows_subsystem="windows"] fn main(){}'
+          Set-Content fake.rs '#![windows_subsystem="windows"] fn main(){ let a: Vec<String> = std::env::args().collect(); println!("Usage: flesh-carver"); if a.iter().any(|x| x.contains("no-such")) { std::process::exit(1) } }'
           rustc -o $t/flesh-carver.exe fake.rs
           $s = Get-Content -Raw packaging/windows/build.ps1
           $s = $s -replace '(?s)cargo rustc.*?mainCRTStartup', ''
