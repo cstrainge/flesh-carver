@@ -121,12 +121,16 @@ impl Studio {
 
     /// Makes another mask and takes it in hand.
     pub fn add_mask(&mut self) {
-        let mut labels = self.masks.labels.clone();
-        labels.push(MaskLabel {
+        self.add_label(MaskLabel {
             name: self.free_name("mask", None),
             exports: true,
             finish: None,
         });
+    }
+
+    pub(super) fn add_label(&mut self, label: MaskLabel) {
+        let mut labels = self.masks.labels.clone();
+        labels.push(label);
         self.masks.picked = labels.len() - 1;
         self.change_masks(labels, |scar| Some(scar.clone()));
     }
@@ -160,11 +164,10 @@ impl Studio {
         if *old == *name {
             return true;
         }
-        if self.is_solid_mask(mask) {
+        if self.is_solid_mask(mask) || self.is_hide_mask(mask) {
             return false;
         }
         let name = self.free_name(&name, Some(mask));
-        self.rename_patches(&old, &name);
         let mut labels = self.masks.labels.clone();
         labels[mask].name = name.clone();
         self.change_masks(labels, |scar| match scar.mask() {
@@ -265,9 +268,14 @@ impl Studio {
     }
 
     /// A name that no other mask has, also for those who do not tell capitals apart.
-    fn free_name(&self, wanted: &str, own: Option<usize>) -> Arc<str> {
+    pub(super) fn free_name(&self, wanted: &str, own: Option<usize>) -> Arc<str> {
         let is_free = |name: &str| {
             if name.eq_ignore_ascii_case(MaskLabel::SOLID) {
+                return false;
+            }
+            // Those that scales wait for come with their first stroke.
+            let mut worn = self.armature.hides().iter().flat_map(|hide| &hide.painted);
+            if worn.any(|mask| mask.eq_ignore_ascii_case(name)) {
                 return false;
             }
             let mut others = self.masks.labels.iter().enumerate();

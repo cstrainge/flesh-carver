@@ -734,20 +734,6 @@ fn dress(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         Some(limb) => format!("Only {}", limb.replace('_', " ")),
         None => "The whole creature. Click a limb to dress only that one.".to_owned(),
     }));
-    // Clay that is solid is no place to dress.
-    let masks = desk.masks.iter().enumerate();
-    let masks = masks.filter(|(_, mask)| !mask.is_solid()).map(|(i, mask)| {
-        let more = "Only where this mask is painted. Soft edges thin out to bare skin";
-        Press::new(&*mask.name, more, Action::HideMask(Some(i))).picked(desk.hide_mask == Some(i))
-    });
-    let all = "Paint a mask with the Mask tool to dress only patches";
-    let all = Press::new("Everywhere", all, Action::HideMask(None));
-    let mut places = vec![all.picked(desk.hide_mask.is_none())];
-    places.extend(masks);
-    list.push(Setting::Choice {
-        label: "On",
-        options: places,
-    });
     let looks = HideLook::ALL.map(|look| {
         let more = "Start from this one, then set it with the sliders";
         Press::new(look.label(), more, Action::HideLook(look))
@@ -759,6 +745,27 @@ fn dress(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let Some([color, spots]) = desk.hide_colors else {
         return;
     };
+    let places = [
+        (false, "Everywhere", "All of the skin wears it"),
+        (
+            true,
+            "Where I paint",
+            "Drag over the skin to put it on in patches",
+        ),
+    ];
+    let places = places.map(|(paints, label, more)| {
+        Press::new(label, more, Action::PaintHide(paints)).picked(desk.is_hide_painted == paints)
+    });
+    list.push(Setting::Choice {
+        label: "Worn",
+        options: places.into(),
+    });
+    if desk.is_hide_painted {
+        list.push(hint("Drag to paint them on. Alt takes them off."));
+        list.push(paint_size(desk.mask_brush));
+        let more = "Below full strength they are smaller, flatter and further apart";
+        list.push(paint_strength(desk.mask_brush, more.to_owned()));
+    }
     let zones = HideZone::ALL.map(|zone| {
         let more = "What the sliders and colors change";
         Press::new(zone.label(), more, Action::HideZone(zone)).picked(desk.hide_zone == zone)
@@ -779,19 +786,29 @@ fn dress(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     )]));
 }
 
-fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
-    list.push(Setting::Own(Own::Masks));
-    let brush = desk.mask_brush;
+/// How broad the brush for masks is.
+fn paint_size(brush: MaskBrush) -> Setting {
     let size = Slide::new("Size", brush.width, Brushes::WIDTHS, move |width| {
         Action::MaskBrush(MaskBrush { width, ..brush })
     });
     let keys = format!("{}+wheel, or [ and ]", command());
-    list.push(Setting::Slide(size.logarithmic().more(keys)));
-    let picked = desk.picked_mask.and_then(|picked| desk.masks.get(picked));
-    let is_solid = picked.is_some_and(MaskLabel::is_solid);
+    Setting::Slide(size.logarithmic().more(keys))
+}
+
+/// How much paint a stroke leaves.
+fn paint_strength(brush: MaskBrush, more: String) -> Setting {
     let strength = Slide::new("Strength", brush.strength, [0.05, 1.0], move |strength| {
         Action::MaskBrush(MaskBrush { strength, ..brush })
     });
+    Setting::Slide(strength.more(more))
+}
+
+fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
+    list.push(Setting::Own(Own::Masks));
+    let brush = desk.mask_brush;
+    list.push(paint_size(brush));
+    let picked = desk.picked_mask.and_then(|picked| desk.masks.get(picked));
+    let is_solid = picked.is_some_and(MaskLabel::is_solid);
     let more = format!(
         "How much one stroke leaves. Go over it again for more. {}+Shift+wheel",
         command()
@@ -802,7 +819,7 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
              soft again.",
         ));
     } else {
-        list.push(Setting::Slide(strength.more(more)));
+        list.push(paint_strength(brush, more));
     }
     let Some(picked) = desk.picked_mask else {
         return;

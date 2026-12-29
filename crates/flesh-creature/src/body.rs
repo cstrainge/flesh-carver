@@ -1011,29 +1011,27 @@ fn hide(part: &Part<'_>, properties: &Properties<'_>) -> Result<Hide, Notice> {
         }
         Some(_) => return Err(fail("needs two numbers for `edges`")),
     }
-    match properties.get("mask") {
-        None => {}
-        Some(Value::Path(mask) | Value::Text(mask)) => hide.mask = Some(mask.as_str().into()),
-        Some(_) => return Err(fail("needs the name of a mask for `mask`")),
-    }
-    match properties.get("on") {
-        None => {}
-        Some(Value::List(limbs)) => {
-            for limb in limbs {
-                let Value::Path(limb) = limb else {
-                    return Err(fail("needs a list of limbs for `on`"));
-                };
-                hide.on.push(limb.as_str().into());
-            }
-        }
-        Some(_) => return Err(fail("needs a list of limbs for `on`")),
-    }
+    let names = |property: &str, what: &str| {
+        let problem = || fail(&format!("needs a list of {what} for `{property}`"));
+        let names = match properties.get(property) {
+            None => return Ok(Vec::new()),
+            Some(Value::List(names)) => names,
+            Some(_) => return Err(problem()),
+        };
+        let names = names.iter().map(|name| match name {
+            Value::Path(name) => Ok(name.as_str().into()),
+            _ => Err(problem()),
+        });
+        names.collect::<Result<Vec<Arc<str>>, _>>()
+    };
+    hide.on = names("on", "limbs")?;
+    hide.painted = names("painted", "masks")?;
     Ok(hide)
 }
 
 /// The numbers of a [`Grain`], and the least and the most that they can be.
 pub(crate) type GrainNumber = (&'static str, [f32; 2], fn(&mut Grain) -> &mut f32);
-pub(crate) const GRAIN: [GrainNumber; 15] = [
+pub(crate) const GRAIN: [GrainNumber; 14] = [
     ("size", [0.0, 1.0], |grain| &mut grain.size),
     ("long", [0.2, 5.0], |grain| &mut grain.long),
     ("square", [0.0, 1.0], |grain| &mut grain.square),
@@ -1048,7 +1046,6 @@ pub(crate) const GRAIN: [GrainNumber; 15] = [
     ("marks", [0.0, 1.0], |grain| &mut grain.marks),
     ("speckle", [0.0, 1.0], |grain| &mut grain.speckle),
     ("dirt", [0.0, 1.0], |grain| &mut grain.dirt),
-    ("missing", [0.0, 1.0], |grain| &mut grain.missing),
 ];
 pub(crate) type GrainColor = (&'static str, fn(&mut Grain) -> &mut Vec3);
 pub(crate) const GRAIN_COLORS: [GrainColor; 2] = [

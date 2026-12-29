@@ -207,8 +207,8 @@ pub struct Desk<'a> {
     /// The limb that is dressed alone.
     pub dressed: Option<&'a str>,
     pub hide_zone: HideZone,
-    /// The number of the mask whose patches are dressed.
-    pub hide_mask: Option<usize>,
+    /// Whether what the creature wears is only where it is painted.
+    pub is_hide_painted: bool,
     /// The colors of the skin and of its spots, if it wears anything.
     pub hide_colors: Option<[Vec3; 2]>,
     /// The colors inside of the mouth that was in hand last, and of its teeth.
@@ -560,8 +560,8 @@ pub enum Action {
     Pupil(Pupil),
     HideLook(HideLook),
     HideZone(HideZone),
-    /// Dresses only the patches on the mask of this number.
-    HideMask(Option<usize>),
+    /// Wears scales and the like only where they are painted.
+    PaintHide(bool),
     HideColors([Vec3; 2]),
     Undress,
     Ball(bool),
