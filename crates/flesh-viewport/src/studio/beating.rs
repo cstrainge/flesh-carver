@@ -1511,7 +1511,11 @@ fn beating(seed: u64) -> Result<(), String> {
             let done = match edit {
                 // It is one step, with all the strokes in it. A file can also come back with
                 // fewer strokes, because it has none of limbs that were cut off.
-                Edit::MakeSlider | Edit::Layers | Edit::Reread | Edit::PaintHair => 1,
+                Edit::MakeSlider
+                | Edit::Layers
+                | Edit::Reread
+                | Edit::PaintHair
+                | Edit::Duplicate => 1,
                 _ => match steps(&studio).checked_sub(then) {
                     Some(done) => done,
                     None => return Err("an edit took back earlier ones".to_owned()),
