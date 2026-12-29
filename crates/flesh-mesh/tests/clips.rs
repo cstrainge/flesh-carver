@@ -411,8 +411,8 @@ fn nodes(file: &[u8], mut at: usize, end: usize) -> Vec<(String, usize, usize, u
 fn unreal_can_read_the_file() {
     let joint = |y| Joint::new(Vec3::Y * y, 0.05, 0.01);
     let mut armature = Armature::new("root", joint(0.0));
-    let tip = armature.grow(Armature::ROOT, "tip", joint(0.4), Bone::default());
-    armature.grow(tip, "end", joint(0.8), Bone::default());
+    let tip = armature.grow(Armature::ROOT, "arm.1", joint(0.4), Bone::default());
+    armature.grow(tip, "arm.2", joint(0.8), Bone::default());
     let field = armature.compile().unwrap();
     let mut wave = Move::new("wave", 10, false);
     let mut pose = Pose::default();
@@ -439,6 +439,13 @@ fn unreal_can_read_the_file() {
     let footer = top.last().unwrap().3 + 13;
     let seal = b"\xfa\xbc\xab\x09\xd0\xc8\xd4\x66\xb1\x76\xfb\x83\x1c\xf7\x26\x7e";
     assert_eq!(&file[footer..footer + 16], seal);
+    // Unreal renames shapes with dots in their names, and warns about each.
+    let bends: Vec<&str> = model.bends.iter().map(|bend| &*bend.name).collect();
+    assert!(
+        !bends.is_empty() && bends.iter().all(|name| !name.contains('.')),
+        "{bends:?}"
+    );
+    assert!(file.windows(8).any(|part| part == b"LOD2_imp"));
     // Everything needs its end mark, or Unreal leaves it out and says nothing.
     let objects = top.iter().find(|node| node.0 == "Objects").unwrap();
     let objects = nodes(&file, objects.2, objects.3);
