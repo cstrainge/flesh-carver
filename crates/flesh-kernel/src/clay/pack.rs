@@ -5,7 +5,7 @@
 //! That says nothing in fewer bytes yet, but anything that compresses likes it.
 
 use super::{
-    Arc, CHILDREN, Cell, Clay, EMPTY, Field, MOST_BRICKS, NODES, PAGE, STRIDES, Scar, spread,
+    Arc, CHILDREN, Cell, Clay, EMPTY, Field, MOST_BRICKS, NODES, PAGE, STRIDES, Scar, Vec3, spread,
     steepest,
 };
 
@@ -13,7 +13,7 @@ use super::{
 const PAGES: usize = 1024;
 /// Parts of a voxel that the mold's distance is kept in.
 const PARTS: f32 = 4096.0;
-const HEAD: usize = 10;
+const HEAD: usize = 13;
 /// Numbers for a cell: where it is, its margin and its pages.
 const CELL: usize = 5 + CHILDREN;
 
@@ -65,6 +65,8 @@ impl Clay {
         if voxel != clay.voxel {
             clay = Self::with_voxel(clay.mask, clay.mold, voxel);
         }
+        // It is not where a new one would be if the body changed under it.
+        clay.low = Vec3::from_array([number()?, number()?, number()?].map(f32::from_bits));
         let size = [number()?, number()?, number()?].map(|n| n as usize);
         let [cells, tables, pages] = [number()?, number()?, number()?].map(|n| n as usize);
         let bricks = size.iter().try_fold(1usize, |all, n| all.checked_mul(*n))?;
@@ -179,7 +181,9 @@ impl Clay {
         let [x, y, z] = self.size.map(|n| n as u32);
         let count = [self.cells.len(), self.tables.len(), self.pages.len()].map(|n| n as u32);
         let mut numbers = Vec::with_capacity(HEAD + CELL * self.cells.len());
-        numbers.extend([self.voxel.to_bits(), x, y, z]);
+        numbers.push(self.voxel.to_bits());
+        numbers.extend(self.low.to_array().map(f32::to_bits));
+        numbers.extend([x, y, z]);
         numbers.extend(count);
         numbers.extend(self.first.map(|n| n as u32));
         let mut slots = vec![0; self.cells.len()];

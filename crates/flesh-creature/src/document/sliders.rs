@@ -714,7 +714,7 @@ pub(super) fn mirrored_value(
     let flips: [bool; 3] = match property {
         "turn" => [false, true, true],
         "start" | "outline" | "front" | "lift" | "toward" | "hook" | "up" | "from_offset"
-        | "to_offset" => [true, false, false],
+        | "to_offset" | "from_offsets" | "to_offsets" | "edge" => [true, false, false],
         _ => return Some(value.text()),
     };
     let flipped = |tuple: flesh_syntax::Node<'_>| {
