@@ -232,7 +232,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   hangs free where it does not. Hold Shift, or pick *Comb* on the right, and drag over hair
   to lay it the way your hand goes. Click a lock to pick it. Then drag its first dot to move it
   over the skin and the others to bend it, and set how thick, full and long it is on the
-  right. With no fill at all it is a single hair. Hair goes along when you pose or reshape
+  right. With no fill at all it is a single hair. Pick *Paint* to grow a whole patch, or a whole
+  head: drag over the skin and hair grows there, lying the way you drag and thinner toward the
+  edge. It leaves claws, plates, scales and scars bare, unless you start on one. Hold Alt to
+  take hair off. Hair goes along when you pose or reshape
   the body and stays out of its way. It does not swing yet, and exports leave it out.
 - **Mask** marks places for other programs: where mist leaks out, what glows, what is wet.
   What a mask means is up to you. Make as many as you like, name them, and paint each one on

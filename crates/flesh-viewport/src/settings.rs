@@ -8,8 +8,8 @@ use flesh_creature::MaskLabel;
 use flesh_kernel::{Brush, Floor, Pupil};
 
 use crate::{
-    Brushes, Deed, Dial, Feature, HideLook, HideZone, MaskBrush, MuscleKind, Pull, Stop, Studio,
-    Tool, TurnGrip,
+    Brushes, Deed, Dial, Feature, HairWay, HideLook, HideZone, MaskBrush, MuscleKind, Pull, Stop,
+    Studio, Tool, TurnGrip,
     app::Tunes,
     colors::Color,
     desk::{Action, Desk, command},
@@ -375,7 +375,8 @@ fn selected_title(desk: &Desk<'_>) -> &'static str {
         Tunes::Fan => "This piece",
         Tunes::Eye => "This eye",
         Tunes::Mouth => "This mouth",
-        Tunes::Lock if desk.combs => "The comb",
+        Tunes::Lock if desk.hair_way == HairWay::Comb => "The comb",
+        Tunes::Lock if desk.hair_way == HairWay::Paint => "The brush",
         Tunes::Lock if desk.has_lock => "This lock",
         Tunes::Lock => "The next lock",
         Tunes::Web => "This skin",
@@ -599,19 +600,23 @@ fn release(desk: &Desk<'_>) -> Option<Press> {
 }
 
 fn hair(desk: &Desk<'_>, list: &mut Vec<Setting>) {
-    let does = |combs, label: &str, more: &str| {
-        Press::new(label, more, Action::Comb(combs)).picked(desk.combs == combs)
+    let does = |way, label: &str, more: &str| {
+        Press::new(label, more, Action::Hair(way)).picked(desk.hair_way == way)
     };
     let more = "Every drag lays the hair along the way of your hand. Shift does it too.";
     list.push(Setting::Choice {
         label: "Drag to",
         options: vec![
-            does(false, "Pull hair", "Out of the skin."),
-            does(true, "Comb", more),
+            does(HairWay::Pull, "Pull", "One lock out of the skin."),
+            does(HairWay::Paint, "Paint", "Hair grows wherever you go."),
+            does(HairWay::Comb, "Comb", more),
         ],
     });
-    list.push(hint(if desk.combs {
+    list.push(hint(if desk.hair_way == HairWay::Comb {
         "Hair keeps its length and stays out of the body."
+    } else if desk.hair_way == HairWay::Paint {
+        "It lies the way you drag, and leaves claws, plates, scales and scars bare unless you \
+         start on one. Alt takes hair off, and Shift combs it."
     } else if desk.has_lock {
         "The next lock you pull comes out just as thick and as full."
     } else {
