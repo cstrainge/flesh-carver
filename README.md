@@ -267,7 +267,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   and *Lock* keeps brushes off it.
   *+ Layer inside* says what the creature is made of below its surface: any number of layers, each
   with a name, a thickness and a look. They show where you dig with *Cut open* on in the Sculpt
-  tool, the next one the deeper you go. Any other groove or dent keeps the skin it had. For now cuts
+  tool, the next one the deeper you go. A layer can also have the shape of the creature's bones or
+  muscles, so that a cut lays bare the very ones that are there. Any other groove or dent keeps the skin it had. For now cuts
   show in exported textures only.
   *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
   moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
