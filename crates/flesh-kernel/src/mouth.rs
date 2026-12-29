@@ -118,6 +118,10 @@ const ROOM_ROUND: f32 = 0.009;
 const HOOK: f32 = 0.1;
 /// Keeps the distance to a curved cone from changing faster than one goes.
 const TOOTH_STEP: f32 = 0.7;
+/// The flesh around a tooth goes along with its jaw this far from it, and fades over as much.
+const WITH_TOOTH: f32 = 0.004;
+/// Jaws have to be this far open for that, or the other lip would go along as well.
+const LIPS_PART: f32 = 0.1;
 /// The mouth ends this far in front of the skin. What melts into the head bulges out a little.
 /// Between open jaws no place counts as further from the skin than half of this, so clay
 /// that is thicker than that would hang between them in strings.
@@ -944,6 +948,11 @@ impl Mouth {
         open
     }
 
+    /// The most that [`cheeks`](Self::cheeks) can be, with the corner and the hinge there.
+    pub fn widest_cheeks(&self) -> f32 {
+        self.corner - self.hinge.x - LEAST_CHEEK
+    }
+
     /// How round the lips are, relative to the length of the head.
     pub(crate) fn round(&self) -> f32 {
         LIP * (THIN + (1.0 - THIN) * self.full)
@@ -1009,6 +1018,26 @@ impl Mouth {
             self.open.max(0.3)
         };
         (below / cheek).clamp(0.0, 1.0) * (1.0 - throat.clamp(0.0, 1.0))
+    }
+
+    /// How much of the way a point goes along with the jaw, if skin there goes `share` of it.
+    /// What stands up around a tooth goes along with that tooth, however far it reaches.
+    pub(crate) fn along_with_teeth(&self, q: Vec3, share: f32, teeth: &[Tooth]) -> f32 {
+        if self.sockets <= 0.0 || self.open <= 0.0 {
+            return share;
+        }
+        let on_jaw = self.on_jaw(q);
+        let away = teeth.iter().map(|tooth| {
+            let q = if tooth.is_lower { on_jaw } else { q };
+            let q = Vec3::new(q.x.abs(), q.y, q.z);
+            (tooth.socket(q, self.sockets), tooth.is_lower)
+        });
+        let Some((away, is_lower)) = away.min_by(|a, b| a.0.total_cmp(&b.0)) else {
+            return share;
+        };
+        let with = 1.0 - smooth((away / WITH_TOOTH - 1.0).clamp(0.0, 1.0));
+        let with = with * smooth((self.open / LIPS_PART).clamp(0.0, 1.0));
+        share + with * (f32::from(u8::from(is_lower)) - share)
     }
 
     /// The place in the open mouth of what is at `q` when it is shut, on the lower jaw.

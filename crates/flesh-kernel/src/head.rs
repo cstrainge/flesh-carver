@@ -727,7 +727,9 @@ impl PosedHead {
         };
         // Other flesh may lie under the jaw.
         let away = self.distance(p).value / (NEAR_JAW * self.posed.length);
-        (1.0 - away).clamp(0.0, 1.0) * mouth.jaw_share(self.inside(p))
+        let q = self.inside(p);
+        let share = (1.0 - away).clamp(0.0, 1.0) * mouth.jaw_share(q);
+        mouth.along_with_teeth(q, share, &self.teeth)
     }
 
     /// Whether it has a mouth that is filled with flesh.
@@ -859,6 +861,19 @@ impl PosedHead {
         let turn = mouth.relaxing(q, self.rest_open) * self.owns(mouth.shut(q));
         let to = mouth.turned(q, turn);
         self.posed.origin + self.posed.turn * to * self.posed.length
+    }
+
+    /// Like [`relaxed`](Self::relaxed), for the flesh around the teeth too: that goes along
+    /// with its tooth, as [`jaw_share`](Self::jaw_share) says.
+    pub(crate) fn relaxed_lips(&self, p: Vec3) -> Vec3 {
+        let Some(mouth) = self.mouth.filter(|_| !self.is_jaw_at_rest()) else {
+            return p;
+        };
+        let q = self.posed.inside(p);
+        let far = mouth.open - self.rest_open;
+        let share = mouth.relaxing(q, self.rest_open) / far * self.owns(mouth.shut(q));
+        let turn = mouth.along_with_teeth(q, share, &self.teeth) * far;
+        self.posed.outside(mouth.turned(q, turn))
     }
 
     /// The other way: where a point of the skin goes that is given with the jaw as at rest,

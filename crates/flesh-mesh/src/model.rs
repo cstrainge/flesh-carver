@@ -323,7 +323,7 @@ impl Model {
         };
         let shut = field.without_openings();
         for shape in &mut skin {
-            let closed = shape.mesh.points.iter().map(|p| ajar.closed(*p));
+            let closed = shape.mesh.points.iter().map(|p| ajar.closed_lips(*p));
             let mut closed: Vec<Vec3> = closed.collect();
             for head in field.heads() {
                 let open = head.mouth.map_or(0.0, |mouth| mouth.open);

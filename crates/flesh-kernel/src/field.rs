@@ -612,6 +612,12 @@ impl Field {
         self.heads.iter().fold(p, |p, head| head.relaxed(p))
     }
 
+    /// The same for a mesh, where nothing may be left behind between the lips.
+    pub fn closed_lips(&self, p: Vec3) -> Vec3 {
+        let heads = self.heads.iter();
+        heads.fold(p, |p, head| head.relaxed_lips(p))
+    }
+
     /// The other way: where a point of the skin goes that is given with the jaws as they are
     /// at rest, and how it turns.
     pub(crate) fn opened(&self, p: Vec3) -> (Vec3, Quat) {

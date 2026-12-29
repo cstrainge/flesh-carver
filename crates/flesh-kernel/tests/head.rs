@@ -1534,3 +1534,63 @@ fn what_swells_the_lips_stays_out_of_the_mouth() {
     let most = risen.iter().copied().fold(0.0, f32::max);
     assert!(most > 0.002, "{risen:?}");
 }
+
+#[test]
+fn flesh_around_a_tooth_goes_all_the_way_along_with_its_jaw() {
+    let mut armature = neck();
+    armature.head_mut("head").unwrap().mouth = Some(Mouth {
+        open: 0.3,
+        sockets: 1.0,
+        long: 0.1,
+        thick: 1.8,
+        teeth: 8,
+        ..Mouth::default()
+    });
+    let field = armature.compile().unwrap();
+    let head = &field.heads()[0];
+    let mouth = head.mouth.unwrap();
+    let hinge = mouth.hinge();
+    for tooth in &head.teeth {
+        let along = tooth.tip - tooth.root;
+        let side = along.any_orthonormal_vector();
+        for i in 0..24 {
+            let around = Quat::from_axis_angle(along.normalize(), i as f32) * side;
+            let up = along * 0.16 * (i % 4) as f32 / 3.0;
+            let q = tooth.root + up + around * 1.4 * tooth.radius;
+            let (q, all) = match tooth.is_lower {
+                true => (hinge + Quat::from_rotation_x(mouth.open) * (q - hinge), 1.0),
+                false => (q, 0.0),
+            };
+            let share = head.jaw_share(head.posed.outside(q));
+            assert!((share - all).abs() < 0.02, "{share} not {all} at {q}");
+        }
+    }
+}
+
+#[test]
+fn an_eye_keeps_its_place_wherever_the_mouth_goes() {
+    let eye_with = |mouth: Option<Mouth>| {
+        let mut armature = neck();
+        let bare = armature.compile().unwrap();
+        armature.head_mut("head").unwrap().mouth = mouth;
+        armature.add_eye(Eye {
+            home: "nose".into(),
+            along: 0.55,
+            toward: Vec3::new(0.7, 0.0, 0.7),
+            ..Eye::on("eye", &bare, Vec3::new(0.03, 0.3, 0.2), 0.01).unwrap()
+        });
+        armature.compile().unwrap().eyes()[0].center
+    };
+    let still = eye_with(None);
+    for line in [-0.4, -0.2, 0.0, 0.2, 0.4] {
+        for corner in [0.1, 0.2, 0.3, 0.4, 0.5] {
+            let mouth = Mouth {
+                line,
+                corner,
+                ..Mouth::default()
+            };
+            let moved = eye_with(Some(mouth)).distance(still);
+            assert!(moved < 1e-4, "{moved} at {line} {corner}");
+        }
+    }
+}
