@@ -2169,7 +2169,7 @@ impl Document {
         let file = self.file_of(&drag.before, &drag.settled);
         let before = file.text();
         if before != self.text() {
-            let layered = self.into_layer(&file);
+            let layered = self.put_on_layer(&file);
             self.undo.push(before);
             self.redo.clear();
             if let Some(file) = layered {

@@ -228,7 +228,7 @@ impl Document {
 
     /// The file with what has changed since `before` in the layer in hand. `None` if that
     /// stays on the plain creature.
-    pub(super) fn into_layer(&mut self, before: &Tree) -> Option<Tree> {
+    pub(super) fn put_on_layer(&mut self, before: &Tree) -> Option<Tree> {
         if self.shaping.is_some() {
             return None;
         }
