@@ -1465,6 +1465,48 @@ pub mod tests {
     }
 
     #[test]
+    fn only_with_the_key_does_a_drag_pull_out_a_piece() {
+        let mut app = table();
+        app.act(Action::Pick(Tool::Fan));
+        app.studio.set_piece("claw");
+        let texts = |app: &App| app.studio.contents().unwrap();
+        let before = texts(&app);
+        let chest = joint(&app, 1);
+        let skin = Point::new(chest.x - 60.0, chest.y - 40.0);
+        let out = Point::new(skin.x - 160.0, skin.y - 120.0);
+        for to in [out, skin] {
+            drag(&mut app, skin, to);
+            assert_eq!(texts(&app), before);
+            assert!(
+                app.message
+                    .take()
+                    .is_some_and(|(text, _)| text.contains("claw"))
+            );
+        }
+        assert_eq!(app.pointer, CursorIcon::Default);
+        let joints = app.studio.handles().len();
+        drag_new(&mut app, skin, out);
+        let made = app.studio.handles().len();
+        assert!(made > joints);
+        // On that claw a drag without the key only bends or moves it.
+        let on_it = joint(&app, made - 1);
+        drag(&mut app, on_it, Point::new(on_it.x, on_it.y - 30.0));
+        assert_eq!(app.studio.handles().len(), made);
+
+        for feature in [Feature::Eye, Feature::Mouth] {
+            app.act(Action::Feature(feature));
+            let before = texts(&app);
+            drag(&mut app, skin, skin);
+            assert_eq!(texts(&app), before);
+            assert!(app.message.take().is_some());
+        }
+        app.act(Action::Feature(Feature::Eye));
+        let eyes = app.studio.armature().eyes().len();
+        drag_new(&mut app, skin, skin);
+        assert!(app.studio.armature().eyes().len() > eyes);
+    }
+
+    #[test]
     fn a_drag_from_a_spare_dot_makes_another_bulge() {
         let mut app = table();
         app.act(Action::Pick(Tool::Muscle));
