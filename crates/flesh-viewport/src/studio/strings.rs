@@ -4,7 +4,7 @@ use flesh_creature::Called;
 use flesh_kernel::{Beat, Plate, PosedPlate, Shift, Tie, Vec3};
 
 use super::{Body, Change, Studio};
-use crate::{Dial, OrbitCamera};
+use crate::{Dial, OrbitCamera, settings::FLOPPY};
 
 /// How far a string sags, relative to its length.
 const SAG: f32 = 0.12;
@@ -620,7 +620,7 @@ impl Studio {
             }
         }
         if let Some(plate) = picked.and_then(|name| self.plate_named(name)) {
-            knobs.push((Knob::Loose, dial("Loose", plate.loose, [0.0, 1.0])));
+            knobs.push((Knob::Loose, dial(FLOPPY, plate.loose, [0.0, 1.0])));
         }
         knobs
     }
@@ -1083,7 +1083,7 @@ mod tests {
         let heart = studio.beats()[0].at;
         drag(&mut studio, &camera, heart, last);
         let dials = studio.string_dials();
-        assert_eq!(dials.last().unwrap().label, "Loose");
+        assert_eq!(dials.last().unwrap().label, FLOPPY);
         studio.set_string_dial(dials.len() - 1, 0.6);
         studio.finish_string_dial();
         studio.rest_beats();

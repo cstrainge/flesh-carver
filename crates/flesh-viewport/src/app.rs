@@ -10,6 +10,7 @@ use std::{
 
 use flesh_mesh::{Print, Size};
 
+use crate::settings::FLOPPY;
 use crate::studio::{WHOLE, Webbed};
 use crate::{
     Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, KnotKind,
@@ -1285,6 +1286,7 @@ impl App {
             draws_ribs: self.studio.draws_ribs(),
             has_line: self.studio.has_line(),
             skin_stretches: self.studio.skin_stretches(),
+            rides: self.studio.rides(),
             sketch: self.studio.plate_edge().iter().map(pixels).collect(),
             strings: strings.collect(),
             tool: self.tool,
@@ -1456,6 +1458,22 @@ impl App {
     fn name(&self) -> &str {
         let stem = self.path.as_ref().and_then(|path| path.file_stem());
         stem.map_or("Demo arm", |stem| stem.to_str().unwrap_or("?"))
+    }
+
+    /// What stands in the title bar: the program, what it was built from, and the file.
+    pub fn title(&self) -> String {
+        let build = match &self.travel.build {
+            build if build.is_empty() => String::new(),
+            build => format!(" ({build})"),
+        };
+        let file = match &self.path {
+            Some(path) if self.studio.can_save() && !self.is_new => path
+                .file_name()
+                .map_or_else(|| "?".into(), |name| name.to_string_lossy()),
+            _ => format!("{}, no file yet", self.name()).into(),
+        };
+        let version = env!("CARGO_PKG_VERSION");
+        format!("Flesh Carver {version}{build} \u{b7} {file}")
     }
 
     pub fn act(&mut self, action: Action) {
@@ -1819,6 +1837,10 @@ impl App {
             Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
             Action::StretchSkin(stretches) => {
                 self.studio.stretch_skin(stretches);
+                self.studio.finish_dial();
+            }
+            Action::Ride(rides) => {
+                self.studio.ride(rides);
                 self.studio.finish_dial();
             }
             Action::Muscles(kind) => self.studio.set_muscle_kind(kind),
@@ -2622,7 +2644,7 @@ impl App {
 
     fn loose_dial(&self, limb: usize) -> Dial {
         Dial {
-            label: "Loose limb".to_owned(),
+            label: FLOPPY.to_owned(),
             value: self.studio.loose(limb),
             range: [0.0, 1.0],
         }
@@ -5445,6 +5467,19 @@ pub mod tests {
         });
         app.key(Key::Character(key.into()));
         app.set_modifiers(Modifiers::default());
+    }
+
+    #[test]
+    fn the_title_tells_the_version_and_the_file() {
+        let mut app = table();
+        app.set_build("abc123");
+        let title = app.title();
+        assert!(title.starts_with("Flesh Carver "), "{title}");
+        assert!(title.contains("(abc123)"), "{title}");
+        assert!(title.ends_with("no file yet"), "{title}");
+        app.path = Some("/somewhere/shambler.flesh".into());
+        app.is_new = false;
+        assert!(app.title().ends_with(" shambler.flesh"));
     }
 
     #[test]

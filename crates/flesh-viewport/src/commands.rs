@@ -318,7 +318,7 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             run: Vec::new(),
             shows: Some(Sight::About),
             ..Command::new(
-                "About FleshCarver",
+                "About Flesh Carver",
                 "Its version, license and source",
                 Action::Undo,
             )

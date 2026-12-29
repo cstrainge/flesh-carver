@@ -27,7 +27,7 @@ pub(super) struct Travel {
     trip: Option<Trip>,
     /// Where trips go, and what the program was built from.
     folder: PathBuf,
-    build: String,
+    pub(super) build: String,
     /// The moment that it is, if that is not up to the clock.
     clock: Option<Instant>,
     /// Whether this is a trip that somebody else made. Then nothing outside changes.

@@ -38,8 +38,10 @@ mod between;
 mod pack;
 mod shift;
 mod slide;
+mod stack;
 
 pub use between::Between;
+pub use stack::Stack;
 
 /// Voxels along each side of a brick.
 const SIDE: usize = 8;
@@ -302,6 +304,8 @@ pub struct Clay {
     /// The mask that this is, if it is paint. The heights are then how much of it there is,
     /// from 0 to 1.
     mask: Option<Arc<str>>,
+    /// The slider or layer whose sculpting this is, and no other. See [`Stack`].
+    sheet: Option<Arc<str>>,
     mold: Arc<Mold>,
     bones: Vec<Bone>,
     voxel: f32,
@@ -580,6 +584,38 @@ impl Clay {
         Self::with_voxel(Some(mask), self.mold.clone(), self.voxel)
     }
 
+    /// Bare skin on the very body that this clay is on, for the sculpting that comes and goes
+    /// with a slider of this name. Only strokes of that slider are [under](Self::is_under) it,
+    /// and they are in it in full however the slider stands: a [`Stack`] shows as much of it
+    /// as that says.
+    pub fn sheet(&self, name: Arc<str>) -> Self {
+        let mut clay = Self::with_voxel(None, self.mold.clone(), self.voxel);
+        clay.sheet = Some(name);
+        clay
+    }
+
+    /// The same sheet for a slider of another name.
+    pub fn rename_sheet(&mut self, name: Arc<str>) {
+        if self.sheet.is_some() {
+            self.sheet = Some(name);
+        }
+    }
+
+    /// The slider whose sculpting this is, or `None` for what is always there.
+    pub fn sheet_name(&self) -> Option<&Arc<str>> {
+        self.sheet.as_ref()
+    }
+
+    /// Whether this is on the very body that other clay is on, and as fine.
+    pub fn is_sheet_of(&self, other: &Self) -> bool {
+        self.shares_mold(other) && self.voxel == other.voxel
+    }
+
+    /// Whether the skin is all that it is on: no plate, and no paint.
+    fn is_skin(&self) -> bool {
+        self.mask.is_none() && self.plate().is_none()
+    }
+
     /// Whether both are on the very same body.
     pub(crate) fn shares_mold(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.mold, &other.mold)
@@ -621,6 +657,7 @@ impl Clay {
         let made = MADE.fetch_add(1 << 32, Ordering::Relaxed);
         Self {
             mask,
+            sheet: None,
             bones: body,
             mold,
             voxel,
@@ -671,7 +708,8 @@ impl Clay {
             let anchors = scar.points().iter().flatten();
             let is_kind = match &self.mask {
                 Some(_) => scar.mask() == self.mask.as_ref(),
-                None => scar.is_clay(),
+                // Sculpting on the skin that comes and goes with a slider has clay to itself.
+                None => scar.is_clay() && (!self.is_skin() || scar.slider() == self.sheet.as_ref()),
             };
             is_kind && anchors.into_iter().any(|a| self.mold.has(&a.bone))
         };
@@ -699,7 +737,7 @@ impl Clay {
     }
 
     fn has_creases(&self) -> bool {
-        self.mask.is_none() && self.plate().is_none()
+        self.is_skin() && self.sheet.is_none()
     }
 
     /// Whether there is anything to put on this body: tight skin, creases, or strokes that belong here.
@@ -790,6 +828,12 @@ impl Clay {
         self.catch_up(Some(rest), strokes, &|| false);
     }
 
+    /// Like [`follow`](Self::follow) on the body that it is on already, whatever has become
+    /// of that. Returns false if `stop` says so before it is done, which leaves it in pieces.
+    pub fn follow_here(&mut self, strokes: &[Vec<Scar>], stop: &dyn Fn() -> bool) -> bool {
+        self.catch_up(None, strokes, stop)
+    }
+
     /// Like [`follow`](Self::follow), but gives up when `stop` says so.
     pub fn followed(
         mut self,
@@ -810,21 +854,11 @@ impl Clay {
     ) -> bool {
         let creases = match rest {
             Some(rest) => rest.creases().to_vec(),
-            None => {
-                let deeds = self.strokes.iter().map(|(deed, _)| deed);
-                let creases = deeds.filter_map(|deed| match deed {
-                    Deed::Crease(crease) => Some(crease.clone()),
-                    Deed::Tight(_) | Deed::Stroke(_) => None,
-                });
-                creases.collect()
-            }
+            None => self.own_creases(),
         };
         let tight = match rest {
             Some(rest) => rest.tight(),
-            None => self.strokes.iter().find_map(|(deed, _)| match deed {
-                Deed::Tight(tight) => Some(tight.clone()),
-                _ => None,
-            }),
+            None => self.own_tight(),
         };
         let all = self.tasks(tight.as_ref(), &creases, strokes);
         let [old, new] = self.compare(&all);
@@ -855,6 +889,39 @@ impl Clay {
             self.carry_out(*task);
         }
         self.fill_in(stop)
+    }
+
+    /// The creases that are in it.
+    fn own_creases(&self) -> Vec<Crease> {
+        let deeds = self.strokes.iter().map(|(deed, _)| deed);
+        let creases = deeds.filter_map(|deed| match deed {
+            Deed::Crease(crease) => Some(crease.clone()),
+            Deed::Tight(_) | Deed::Stroke(_) => None,
+        });
+        creases.collect()
+    }
+
+    fn own_tight(&self) -> Option<Tight> {
+        self.strokes.iter().find_map(|(deed, _)| match deed {
+            Deed::Tight(tight) => Some(tight.clone()),
+            _ => None,
+        })
+    }
+
+    /// Like [`is_behind`](Self::is_behind) on the body that it is on already.
+    pub fn is_behind_here(&self, strokes: &[Vec<Scar>]) -> Option<usize> {
+        let (tight, creases) = (self.own_tight(), self.own_creases());
+        let all = self.tasks(tight.as_ref(), &creases, strokes);
+        let [old, new] = self.compare(&all);
+        if !self.remembers(old.start) {
+            return None;
+        }
+        if old.is_empty() && new.is_empty() {
+            return Some(0);
+        }
+        let marks = Self::marks_of(&self.strokes[old.clone()]);
+        let top = Self::on_top(&self.strokes, old.end, marks, |_| false);
+        Some(new.len() + top.len())
     }
 
     /// Whether all strokes from this one on can be taken back.
@@ -993,6 +1060,7 @@ impl Clay {
     fn renew(&mut self, rest: Option<&Field>) {
         let made = self.clock + 1;
         let mask = self.mask.take();
+        let sheet = self.sheet.take();
         let coarser = rest.map_or(self.coarser, |_| 1.0);
         *self = match (&*self.mold, rest) {
             (_, None) => Self::with_voxel(None, self.mold.clone(), self.voxel),
@@ -1006,6 +1074,7 @@ impl Clay {
             }
         };
         (self.mask, self.coarser) = (mask, coarser);
+        self.sheet = sheet;
         (self.clock, self.made) = (made, made);
     }
 
@@ -1187,8 +1256,9 @@ impl Clay {
             let deeds: Vec<_> = self.strokes.drain(..).map(|(deed, _)| deed).collect();
             let made = self.clock + 1;
             let (voxel, coarser) = (self.voxel * 1.5, self.coarser * 1.5);
+            let sheet = self.sheet.take();
             *self = Self::with_voxel(self.mask.clone(), self.mold.clone(), voxel);
-            self.coarser = coarser;
+            (self.coarser, self.sheet) = (coarser, sheet);
             (self.clock, self.made) = (made, made);
             for deed in deeds {
                 self.carry_out(deed.task());
