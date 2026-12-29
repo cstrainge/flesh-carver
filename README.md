@@ -630,7 +630,7 @@ color and the normals by itself. For the skin these are:
 
 | File | What it shows |
 | --- | --- |
-| `skin_color` | flesh, redder over muscle and in folds, and paler over buried bone, or what the Skin tool put on it, with its scars |
+| `skin_color` | the same skin as in the window, a little redder in folds, with its scars. To tint it over muscle or bone, use `skin_muscle` and `skin_bone` |
 | `skin_normal` | everything finer than the quads, scars included; green points up (OpenGL) |
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it. Shade is only in here and not in the color |
 | `skin_height` | how far scales and the like stand out, to push the surface out with |
