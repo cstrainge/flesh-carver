@@ -14,6 +14,7 @@ pub use flesh_viewport::desk::{Action, Desk};
 use flesh_viewport::{
     Icon, Print, Pull, Tool, colors, commands,
     desk::{Saved, WHICH, command},
+    export::{HERO, NORMAL, Parcel, SMALLER, TEXTURES},
     hand::CursorIcon,
     marks,
     recovery::{Answer, Leftover},
@@ -100,6 +101,9 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     side::show(&context, desk, actions);
     if let Some(choices) = desk.choices {
         chooser(&context, desk, choices, actions);
+    }
+    if let Some(order) = desk.order {
+        exporting(&context, order, actions);
     }
     if let Some(print) = desk.print {
         printing(&context, print, actions);
@@ -193,7 +197,7 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                             ),
                         ] {
                             if ui.button(name).on_hover_text(more).clicked() {
-                                actions.push(Action::Export { in_layers });
+                                actions.push(Action::AskToExport { in_layers });
                                 ui.close();
                             }
                         }
@@ -555,6 +559,49 @@ fn which(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     });
 }
 
+/// Asks how fine the textures of an export should be.
+fn exporting(context: &Context, mut order: Parcel, actions: &mut Vec<Action>) {
+    let before = order;
+    let modal = egui::Modal::new(Id::unique("exporting"))
+        .frame(panel().inner_margin(Margin::same(24)))
+        .backdrop_color(Color32::from_black_alpha(140));
+    modal.show(context, |ui| {
+        ui.set_width(380.0);
+        let title = match order.in_layers {
+            true => "Export bones and flesh apart",
+            false => "Export whole creature",
+        };
+        ui.label(RichText::new(title).size(22.0).strong());
+        ui.label(RichText::new(TEXTURES).color(DIM));
+        ui.add_space(10.0);
+        ui.radio_value(&mut order.side, NORMAL, "4K textures, for most creatures");
+        ui.radio_value(&mut order.side, HERO, "8K hero textures, for close-ups");
+        let smaller =
+            egui::CollapsingHeader::new("Smaller").default_open(SMALLER.contains(&before.side));
+        smaller.show(ui, |ui| {
+            for side in SMALLER {
+                let text = format!("{}K textures, for crowds and small devices", side / 1024);
+                ui.radio_value(&mut order.side, side, text);
+            }
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let save = Button::new("Export").fill(OXBLOOD);
+            if ui.add(save.min_size(vec2(0.0, 36.0))).clicked() {
+                actions.push(Action::Export(true));
+            }
+            let stop = Button::new("Keep working");
+            if ui.add(stop.min_size(vec2(0.0, 36.0))).clicked() {
+                actions.push(Action::Export(false));
+            }
+        });
+    });
+    if order != before {
+        // Before anything that was pressed.
+        actions.insert(0, Action::SetExport(order));
+    }
+}
+
 /// Asks how large and how hollow a print should be.
 fn printing(context: &Context, mut print: Print, actions: &mut Vec<Action>) {
     let before = print;
@@ -711,7 +758,9 @@ mod tests {
 
     #[test]
     fn the_tools_stand_in_more_columns_in_a_low_window() {
-        assert_eq!(tools_abreast(860.0), 1);
+        assert_eq!(tools_abreast(900.0), 1);
+        // One column of 18 tools needs 870.
+        assert_eq!(tools_abreast(800.0), 2);
         // Full HD at 150%, less the title and task bars.
         assert_eq!(tools_abreast(640.0), 2);
         assert_eq!(tools_abreast(560.0), 2);

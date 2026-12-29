@@ -358,14 +358,14 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         Command::new(
             "Export whole creature",
             "Quads and bones in one file, for Blender and game engines",
-            Action::Export { in_layers: false },
+            Action::AskToExport { in_layers: false },
         )
         .under(Menu::File, 2)
         .words("fbx mesh unreal unity game rig topology"),
         Command::new(
             "Export bones and flesh apart",
             "Two files on the same skeleton",
-            Action::Export { in_layers: true },
+            Action::AskToExport { in_layers: true },
         )
         .under(Menu::File, 2)
         .words("fbx mesh unreal unity game rig layers"),
@@ -389,6 +389,7 @@ fn pick(tool: Tool, is_in_hand: bool) -> Command {
         Tool::Shape => "wide deep narrow torso head width",
         Tool::Grow => "limb arm leg neck tail extrude bone joint add",
         Tool::Fan => "hand claw horn finger fin wing paw hoof eye mouth teeth add library",
+        Tool::Web => "webbing skin membrane fin wing frill crest fold bat draw line add",
         Tool::Muscle => "abs chest tendon strap flesh add",
         Tool::Fat => "belly plump skinny weight jiggle wobble loose skin",
         Tool::Plate => "armor bone rib shell scale add",

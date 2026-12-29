@@ -4,7 +4,7 @@ use crate::carving::{Carved, older_file};
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
 use flesh_kernel::{
-    Armature, Beat, Bulge, Field, Form, Hook, Plate, Quat, Root, Side, Strap, Tie, Turning, Vec3,
+    Armature, Beat, Bulge, Field, Form, Plate, Quat, Root, Side, Strap, Tie, Turning, Vec3,
     twin_name,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
@@ -1967,12 +1967,10 @@ impl Document {
                 continue;
             };
             let sides = web.kept(before, &after).and_then(|web| {
-                let side = |[from, to]: &[Hook; 2]| {
-                    Some(format!("[{}, {}]", self.spot(from)?, self.spot(to)?))
-                };
-                let [from, to] = [side(&web.sides[0])?, side(&web.sides[1])?];
-                let from = Edit::set_property(block, "from", from)?;
-                Some([from, Edit::set_property(block, "to", to)?])
+                let lines = self.web_lines(&web)?.into_iter();
+                let edits = lines.filter(|(name, _)| !matches!(*name, "thickness" | "hollow"));
+                let edits = edits.map(|(name, text)| Edit::set_property(block, name, text));
+                edits.collect::<Option<Vec<_>>>()
             });
             match sides {
                 Some(sides) => edits.extend(sides),

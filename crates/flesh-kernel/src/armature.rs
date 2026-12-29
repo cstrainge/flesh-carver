@@ -8,8 +8,8 @@ use std::{
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Expression, Eye, Field, Fold, Form, Head, Hide, Hook, Miter, Part, Plate,
-    PosedPlate, PosedTug, Shaped, Side, Strap, Sway, TaperedCapsule, Tie, Tug, Turning, Web,
+    Beat, CrossSection, Expression, Eye, Field, Fold, Form, Head, Hide, Miter, Part, Plate,
+    PosedPlate, PosedTug, Root, Shaped, Side, Strap, Sway, TaperedCapsule, Tie, Tug, Turning, Web,
     WebPanel,
     beat::Rhythm,
     capsule::square_front,
@@ -2172,7 +2172,7 @@ impl Armature {
     }
 
     /// The bones from one spot to another, and which piece of each the way takes.
-    fn way(&self, [from, to]: &[Hook; 2]) -> Option<Vec<(usize, [f32; 2])>> {
+    pub(crate) fn way(&self, from: &Root, to: &Root) -> Option<Vec<(usize, [f32; 2])>> {
         let (a, b) = (self.find(&from.home)?.0, self.find(&to.home)?.0);
         let line = |from: usize| {
             let line = std::iter::successors(Some(from), |joint| self.parent(*joint));
@@ -2200,15 +2200,61 @@ impl Armature {
         Some(way)
     }
 
+    /// The bones from one place to another, by the joints they lead to, and which piece of
+    /// each the way takes. It goes backward where that is from 1 to 0.
+    pub fn way_between(&self, from: &Root, to: &Root) -> Option<Vec<(Arc<str>, [f32; 2])>> {
+        let way = self.way(from, to)?.into_iter();
+        Some(
+            way.map(|(bone, piece)| (self.joint(bone).0.clone(), piece))
+                .collect(),
+        )
+    }
+
     /// The pieces of a web, or nothing if a bone it hangs on is gone.
-    fn lay_web(&self, web: &Web, parts: &[Part]) -> Vec<WebPanel> {
+    fn lay_web(&self, web: &Web, parts: &[Part], frames: &[(Vec3, Quat)]) -> Vec<WebPanel> {
         let part_of = |bone: usize| {
             let name = self.joint(bone).0;
             parts.iter().position(|part| part.name == *name)
         };
         let mut thick = (0.0, 0.0);
-        let mut side = |spots: &[Hook; 2]| {
-            let way = self.way(spots)?;
+        let mut side = |spots: &[Root]| {
+            if !Web::follows(spots) {
+                let mut stops: Vec<Stop> = Vec::new();
+                for spot in spots {
+                    let index = parts.iter().position(|part| part.name == spot.home);
+                    if index.is_none() && self.find(&spot.home) != Some(Self::ROOT) {
+                        return None;
+                    }
+                    let seats = match index {
+                        Some(index) => {
+                            let part = &parts[index];
+                            [&part.rest, &part.posed].map(|bone| Seat::on(bone, spot.along))
+                        }
+                        // The root is a ball of its own only until something grows from it.
+                        None => {
+                            let (at, turn) = frames[0];
+                            let rest = Seat {
+                                at: self.root.position,
+                                turn: Quat::IDENTITY,
+                            };
+                            [rest, Seat { at, turn }]
+                        }
+                    };
+                    let index = index.unwrap_or(0);
+                    let [r0, r1] = parts[index].rest.radii();
+                    thick.0 += r0 + (r1 - r0) * spot.along;
+                    thick.1 += 1.0;
+                    let before = stops.last().map_or(index, |last| last.bones[0]);
+                    let [rest, posed] = seats.map(|seat| seat.outside(spot.offset));
+                    stops.push(Stop {
+                        rest,
+                        posed,
+                        bones: [index, before],
+                    });
+                }
+                return Some(stops);
+            }
+            let way = self.way(&spots[0], &spots[1])?;
             // What it comes out of: the bone that a limb sprouts from, or grows on.
             let first = way[0].0;
             let hip = match self.sprout_at(first) {
@@ -2527,7 +2573,7 @@ impl Armature {
         field.set_folds(folds);
         field.set_anatomy(fleshed.anatomy(&owners, field.parts(), &frames));
         let webs = self.webs.iter();
-        let webs = webs.flat_map(|web| self.lay_web(web, field.parts()));
+        let webs = webs.flat_map(|web| self.lay_web(web, field.parts(), &frames));
         let webs = webs.collect();
         field.set_webs(webs);
         let heads = self.heads.iter().filter_map(|head| {

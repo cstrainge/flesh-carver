@@ -227,6 +227,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
   moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
   back, and the skin between the patches does the stretching. Leave gaps where it should bend.
+- **Web** pulls skin out of a line. Hold Ctrl (Cmd on a Mac) and draw a line on the skin, then
+  drag the line. Let go on another limb and the web hangs between the two, like a bat's wing.
+  Let go in the open for a fin or crest. A line that dips from one limb into the
+  next, such as from the thumb to the first finger, fills the gap between them. Scroll while
+  you pull for anything from bat skin to a meaty fold. Click a web later to tune it, or drag it
+  to pull its edge.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. It cuts a lock of
   hair right where you click, like scissors. What would go is
   crossed out before you click.
@@ -319,7 +325,7 @@ Everything has a button. These are quicker:
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `D`, `K`, `A` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask or Hair |
+| `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair or Web |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
@@ -508,6 +514,10 @@ color and the normals by itself. For the skin these are:
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
 | `skin_mask_NAME`, `plate_mask_NAME` | your own masks: white where you painted, black elsewhere. They are plain amounts, so turn sRGB off for them in Unreal |
 
+You pick the size when you export: 4K for most creatures, 8K for a hero that is seen up close,
+and 2K or 1K for crowds and small devices. One set is enough for all levels of detail. Engines
+make smaller copies of it (mipmaps) for creatures that are far away.
+
 In Unreal, turn on Flip Green Channel for the normals. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
@@ -528,7 +538,7 @@ flesh-carver info imp.flesh                                  # its sliders and j
 flesh-carver check creatures                                 # can all of it be read?
 ```
 
-- `export` never changes a creature. `--texture-size 512` is quicker for a trial build,
+- `export` never changes a creature. `--texture-size 8k` is for a hero, `512` is quicker for a trial build,
   `--layers` splits bones and flesh, and `--format obj --lod 2` gives the lightest quads.
 - All variants of a creature have the same bones, turned the same way at rest, and shapes with
   the same names. Only where the bones are differs, so one set of animations fits all of them.
