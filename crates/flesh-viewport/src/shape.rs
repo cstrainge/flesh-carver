@@ -74,6 +74,10 @@ const STRAIGHT: f32 = 0.85;
 const IS_END: f32 = 0.6;
 /// How far a neck that covers the skin of a head can be from that, relative to its length.
 const COVERED: f32 = 0.25;
+/// How far a bone inside a head reaches at most, relative to how deep it is under the skin, and
+/// how thin it can get, in meters.
+const BURIED: f32 = 0.8;
+const THINNEST: f32 = 0.001;
 /// The most that the skin of a head jumps out to a neck that covers it.
 const MOST_COVERED: f32 = 4.0;
 
@@ -332,7 +336,35 @@ impl Studio {
         self.armature = armature;
         self.keep_hold(&body, tugs);
         self.reshaped();
+        self.cover_bone(&name);
         true
+    }
+
+    /// Makes the end of the bone inside a head thinner, and that of its twin, where it would
+    /// stick out of skin that is pushed in.
+    fn cover_bone(&mut self, name: &str) {
+        let heads = self.flesh().heads();
+        let twin = twin_name(name).filter(|_| self.is_mirrored());
+        let names = [Some(name), twin.as_deref()];
+        let sticks_out = |name: &str| -> Option<(String, f32)> {
+            let head = heads.iter().find(|head| *head.name == *name)?;
+            let joint = self.armature.find(&head.home)?;
+            let radius = self.armature.joint_at_rest(joint).radius;
+            let tip = self.flesh().part(&head.home)?.posed.end();
+            let room = (-BURIED * head.distance(tip).value).max(THINNEST);
+            (radius > room).then(|| (head.home.to_string(), room))
+        };
+        let thinner: Vec<_> = names.into_iter().flatten().filter_map(sticks_out).collect();
+        let Some(document) = self.document.as_mut().filter(|_| !thinner.is_empty()) else {
+            return;
+        };
+        for (joint, radius) in &thinner {
+            document.also(|document| document.set_radius(joint, *radius));
+        }
+        if let Some(armature) = document.build().armature {
+            self.armature = armature;
+            self.reshaped();
+        }
     }
 
     /// Lets the pulls of expressions hold the skin that they held in `before`, as a part of
@@ -669,6 +701,45 @@ mod tests {
         studio.undo();
         assert_eq!(text_of(&studio), before);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_bone_does_not_come_out_of_a_head_that_is_pushed_in() {
+        let (_, path) = torso("brows");
+        let beast = "
+            creature Beast { anatomy {
+              spline neck {
+                points = [(0, 0, 0), (0, 0.3, 0)]
+                radius = [0.05, 0.04]
+              }
+              bone snout {
+                parent = neck.points[1]
+                points = [(0, 0, 0), (0, 0, 0.3)]
+                radius = 0.035
+              }
+              head face { parent = snout.points[1] }
+            } }";
+        std::fs::write(&path, beast).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        let before = text(&studio);
+        let side = look(&studio, std::f32::consts::FRAC_PI_2);
+        studio.shape_spot(true);
+        let above = Vec3::new(0.0, 0.3, 0.29);
+        let from = above + Vec3::Y * (skin(&studio, above, Vec3::Y) - 0.003);
+        for _ in 0..4 {
+            let at = above + Vec3::Y * (skin(&studio, above, Vec3::Y) - 0.003);
+            drag(&mut studio, &side, at, at - Vec3::Y * 0.03);
+        }
+        let now = skin(&studio, above, Vec3::Y);
+        assert!(now < from.y - above.y - 0.01, "{now}");
+        // All that is there is the head's own skin.
+        let top = above + Vec3::Y * now;
+        let own = studio.flesh().heads()[0].distance(top).value;
+        assert!(own.abs() < 0.004, "{own}");
+        for _ in 0..4 {
+            studio.undo();
+        }
+        assert_eq!(text(&studio), before);
     }
 
     #[test]
