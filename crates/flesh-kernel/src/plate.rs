@@ -7,7 +7,7 @@ use std::{
 use glam::{IVec3, Mat3, Quat, Vec2, Vec3, Vec4};
 
 use crate::{
-    Coords, Field, Form, Part, Shift, TaperedCapsule,
+    Coords, Drift, Field, Form, Part, Shift, TaperedCapsule,
     capsule::square_front,
     fat::Fat,
     field::descend,
@@ -495,6 +495,7 @@ impl Plate {
             height: r * tent,
             torn,
             home,
+            ridden: Vec3::ZERO,
             is_limb: false,
             color: Form::BONE,
             tip_color: Form::DARK,
@@ -805,6 +806,8 @@ pub struct PosedPlate {
     pub torn: f32,
     /// Where it would be if it did not swing. Only for a loose one.
     pub(crate) home: Bed,
+    /// How far the flesh under it has carried it along.
+    ridden: Vec3,
     /// Whether it is a solid piece of a limb, by the name of its first joint, and not a
     /// plate that was drawn.
     pub is_limb: bool,
@@ -830,6 +833,20 @@ pub struct PosedPlate {
 }
 
 impl PosedPlate {
+    /// Goes along with the flesh under its middle, or back to where the bones have it. What
+    /// grows out of a bone stays there.
+    pub(crate) fn ride(&mut self, drift: Option<&Drift>) {
+        if self.is_limb {
+            return;
+        }
+        let home = self.origin - self.ridden;
+        let ridden = drift.map_or(Vec3::ZERO, |drift| drift.carried(home) - home);
+        let step = ridden - self.ridden;
+        self.origin = home + ridden;
+        self.center += step;
+        self.ridden = ridden;
+    }
+
     /// A rod that is as thick at every point of its path as `radii` say.
     pub(crate) fn tapered(
         name: Arc<str>,
@@ -868,6 +885,7 @@ impl PosedPlate {
                 middle: origin,
                 frame: turn,
             },
+            ridden: Vec3::ZERO,
             is_limb: true,
             color: Form::BONE,
             tip_color: Form::DARK,

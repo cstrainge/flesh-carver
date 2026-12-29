@@ -236,3 +236,31 @@ fn harmful_edits_are_refused() {
     ];
     assert!(matches!(old.apply(twice), Err(EditError::Overlap)));
 }
+
+#[test]
+fn numbers_change_like_in_a_file_that_is_read_again() {
+    let source = "creature c {\n  anatomy {\n    bone b {\n      x = [(0, -0.25, 1), (2cm, - 3, 4)] // é\n      \
+                  y = 1 + 2 * -0.5\n      z = f(0.5, 2)\n    }\n  }\n}\n";
+    let old = tree(source);
+    let rows = items(property(&old, "b", "x"));
+    let numbers: Vec<Node<'_>> = rows.into_iter().flat_map(items).collect();
+    for (first, second) in [
+        ("0.125", "-7"),
+        ("-1", "2"),
+        ("3cm", "-0.5"),
+        ("a", "1"),
+        ("1.", "1e3"),
+        ("12", "(1)"),
+    ] {
+        let edits = [(0, first), (1, second), (4, second)];
+        let edits = edits.map(|(i, text)| Edit::replace(numbers[i], text).unwrap());
+        let new = old.apply(edits.to_vec()).unwrap();
+        let read = tree(&new.text());
+        assert_eq!(format!("{new:?}"), format!("{read:?}"), "{first} {second}");
+        // Again on top of that.
+        let numbers = items(items(property(&new, "b", "x"))[0]);
+        let more = new.apply(vec![Edit::replace(numbers[2], "1.75").unwrap()]);
+        let more = more.unwrap();
+        assert_eq!(format!("{more:?}"), format!("{:?}", tree(&more.text())));
+    }
+}

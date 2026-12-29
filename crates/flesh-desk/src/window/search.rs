@@ -76,7 +76,8 @@ impl Shell {
             return Vec::new();
         };
         let desk = self.app.desk();
-        let all = commands::all(&desk);
+        let all = commands::all(&desk).into_iter();
+        let all: Vec<_> = all.map(|command| self.marked(command)).collect();
         let text = search.field.read(cx).value();
         let found = commands::find(&all, &text, desk.recent);
         let place = |one: &&Command| all.iter().position(|other| std::ptr::eq(other, *one));

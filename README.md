@@ -50,7 +50,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   A joint has arrows too, along its bone, sideways and out of its front, and the square
   makes it thicker.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
-  held. Then drag one and they all go: a row of plates, or two whole fingers.
+  held. Then drag one and they all go: a row of plates, two whole fingers, or a joint and a
+  muscle. A muscle that holds on to what moves comes along by itself.
   They get one gizmo together: an arrow moves all of them one way, up, sideways or to the
   front. The ring turns, the dot swings and the square sizes each limb and plate on its own
   place, so fingers stay on the hand. Picked joints turn around their middle.
@@ -151,8 +152,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   can be pulled straight out of a neck that is thicker than it.
 - **Grow** pulls out new limbs. Hold `Ctrl` (`Cmd` on a Mac) and drag out of the body, or
   from the end of a limb to add to it. Press `Space` on the way to leave a joint there and
-  keep pulling. Without the key, a drag moves the joint it starts on.
-- **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
+  keep pulling. Without the key, a drag moves the joint it starts on. Pick *Drawn* and the
+  limb grows along the line you draw: a curled horn, a tentacle, a vine. Zigzag across a leg
+  and it winds around it. Scroll on the way for a thicker or thinner one.
+- **Pieces** pulls out a whole hand, claw, fin or head in one drag. Hold `Ctrl` (`Cmd` on a
+  Mac) for that, and for a new eye or mouth. Without it, a drag only changes what is there.
+  Pieces are ordinary
   `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
   piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, sculpting
   and scars too, and every creature can use it. Only paint on masks stays behind.
@@ -212,7 +217,14 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
   big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
   waterbed. It hangs, ripples and slides over the bones while you pose or play.
+  *Squish* is how much it gives way where it meets the ground: feet go flat and spread, and
+  the bone stops it. Drag a foot down onto the ground with *Pose* to see it.
   *Skin* pulls the skin tight until bones and muscles stop it, for something gaunt.
+  *Guts* puts soft insides in, for a belly, a throat or a hump: click the creature, drag
+  them where they belong and set how full they are. Empty ones let tight skin cave in.
+  *Paint on* puts fat only where you brush it: *Firm* padding, *Soft* rolls, *Hanging* flesh,
+  *Lumpy* or *Full of air*. Hold Alt to wipe. Set how thick and loose each one is, how far it
+  hangs and how lumpy it gets, and use as many kinds on one creature as you like.
 - **Skin** dresses the creature. Pick *Pebbles*, *Tiles*, *Shingles*, *Studs*, *Cobbles* or
   *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
   a limb first to dress only that one. The back, the sides and the belly can each look
@@ -669,8 +681,31 @@ make smaller copies of it (mipmaps) for creatures that are far away.
 In Blender, turn off rendering (the camera icon) for the parts that end in `LOD1` and `LOD2`. Blender hides
 them only in the viewport, and rendered on top of each other they leave dark blotches.
 
-In Unreal, turn on Flip Green Channel for the normals. How it works is in
-[`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
+How it works is in [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
+
+### Into Unreal
+
+**Export**, then **For Unreal** (`export --unreal` without the window), writes an `.fbx` that is
+made to be dropped into the Content Browser with nothing to set:
+
+- The creature is a single mesh with a material for its flesh, its bone, its eyes and its teeth,
+  and with all its levels of detail.
+- It stands on the floor, on a bone called `root` that you can move it by.
+- z is up in the file already, so nothing gets turned on the way in.
+- Normal maps have green pointing down, as Unreal wants it.
+- Materials, textures and moves start with the creature's name. Two creatures in one folder do
+  not take each other's.
+- The clip that bends every joint is left out, and only your own moves come along.
+- If the flesh jiggles, soft parts get bones of their own, with names that end in `_jiggle`.
+  Your moves shift them as the flesh wobbles on the timeline. All other exports have them too.
+
+Color and normals are hooked up in the file. Roughness and light through the skin are not,
+because an `.fbx` has no place for them that Unreal reads: put `skin_orm` and `skin_subsurface`
+into the material yourself for now. We have checked all this in Blender, but not in Unreal yet.
+[`tests/unreal`](tests/unreal/check_import.py) has a creature and a script that will.
+
+An export of the whole creature goes into Unreal as well, but then turn on Flip Green Channel for
+the normals.
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
 
@@ -709,7 +744,7 @@ flesh-carver check creatures                                 # can all of it be 
 ```
 
 - `export` never changes a creature. `--texture-size 8k` is for a hero, `512` is quicker for a trial build,
-  `--layers` splits bones and flesh, and `--format obj --lod 2` gives the lightest quads.
+  `--layers` splits bones and flesh, `--unreal` is for Unreal, and `--format obj --lod 2` gives the lightest quads.
 - All variants of a creature have the same bones, turned the same way at rest, and shapes with
   the same names. Only where the bones are differs, so one set of animations fits all of them.
   Keep the lengths of each variant when you put a clip on it. In Unreal that is **Skeleton**

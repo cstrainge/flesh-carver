@@ -2,7 +2,10 @@
 
 use flesh_kernel::Brush;
 
-use crate::colors::{self, Color};
+use crate::{
+    Brushes,
+    colors::{self, Color},
+};
 
 /// What a brush is about to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +50,16 @@ impl Deed {
             brush,
             is_other: digs && has_other,
         }
+    }
+
+    pub fn in_hand(brushes: Brushes) -> Self {
+        Self::new(brushes.picked, brushes.strength() < 0.0)
+    }
+
+    /// What Alt makes of it, if it has an opposite.
+    pub fn other(self) -> Option<Self> {
+        let other = Self::new(self.brush, !self.is_other);
+        (other != self).then_some(other)
     }
 
     /// Strokes of one brush can be done with another if this is the same for both.

@@ -118,6 +118,7 @@ macro_rules! hold_hint {
         }
     };
 }
+pub(crate) use hold_hint;
 
 const MUSCLE_HINT: &str = hold_hint!(
     "drag to make a muscle. Without it, dots move its ends and slide its bulge, the diamond \
@@ -143,6 +144,11 @@ const HAIR_HINT: &str = hold_hint!(
     "drag out of the skin to pull a lock of hair from it: a mane, a beard, a whisker. Without it, \
      click a lock to pick it, then drag its dots to move or bend it. Hold Shift and drag over hair \
      to comb it, or choose Paint on the right to grow whole patches."
+);
+
+const PIECE_HINT: &str = hold_hint!(
+    "drag a hand, a claw or any piece you kept out of the body. Scroll while you pull for more \
+     bones, or to turn a claw. Without it, pull one finger aside, or the skin out for more web."
 );
 
 const STRING_HINT: &str = hold_hint!(
@@ -311,9 +317,7 @@ impl Tool {
             },
             Self::Fan => Card {
                 label: "Pieces",
-                hint: "Drag a hand, a claw or any piece you kept out of the body. Scroll while you \
-                       pull for more bones, or to turn a claw. Then pull one finger aside, or the \
-                       skin out for more web.",
+                hint: PIECE_HINT,
                 icon: Icon {
                     lines: &[
                         &[[12.0, 21.0], [2.5, 11.0]],
