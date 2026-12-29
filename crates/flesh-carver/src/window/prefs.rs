@@ -17,6 +17,7 @@ use flesh_viewport::{
     find,
     hand::{Key, Modifiers},
     keymap::{Cap, Keymap, Role},
+    portrait,
     prefs::{Import, Preference},
 };
 use gpui::{
@@ -68,6 +69,8 @@ pub struct Preferences {
     shows_clay: bool,
     /// Where the rows of buttons are, for the tests.
     places: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    /// How many bytes the small pictures of creatures take up, once the disk has said so.
+    pictures: Option<u64>,
     /// What just happened.
     told: Option<String>,
     _typed: Subscription,
@@ -127,6 +130,15 @@ fn lines(entries: Vec<Entry>, text: &str, only_changed: bool, keymap: &Keymap) -
     found.map(Line::Entry).collect()
 }
 
+/// How much of the disk that is, for people.
+fn amount(bytes: u64) -> String {
+    match bytes as f64 / 1e6 {
+        0.0 => "0 MB".to_owned(),
+        few if few < 1.0 => "less than 1 MB".to_owned(),
+        many => format!("{many:.0} MB"),
+    }
+}
+
 impl Shell {
     pub fn open_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preferences.is_some() {
@@ -155,10 +167,12 @@ impl Shell {
             exports: false,
             shows_clay: false,
             places: Rc::default(),
+            pictures: None,
             told: None,
             _typed: typed,
         });
         self.app.set_panels(true, true);
+        self.weigh_pictures(cx);
         cx.notify();
     }
 
@@ -459,43 +473,38 @@ impl Shell {
         .flex_1()
         .min_h_0();
         let shows = desk.shows_help;
-        let hints = div()
+        let hints = look::button("hints", shows)
+            .child(if shows { "On" } else { "Off" })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.act(Action::ShowHelp(!shows), window, cx);
+            }));
+        let hints = with_tip(hints, "What the tool does, and which keys to hold");
+        let [red, green, blue] = desk.clay;
+        let dot = div()
+            .size(px(16.0))
+            .rounded_full()
+            .border_1()
+            .border_color(tint(BONE))
+            .bg(gpui::rgb(u32::from_be_bytes([0, red, green, blue])));
+        let clay = look::button("base clay", false)
+            .child(dot)
+            .child(base_clay::name(desk.clay))
+            .on_click(cx.listener(|this, _, window, cx| this.open_base_clay(window, cx)));
+        let clay = with_tip(clay, "The color of everything you haven't painted yet");
+        let named = |button: gpui::Stateful<gpui::Div>, what: String| {
+            let row = div().flex().flex_none().items_center().gap_2();
+            row.child(button).child(what)
+        };
+        let switches = div()
             .flex()
             .flex_none()
+            .flex_wrap()
             .items_center()
-            .gap_3()
-            .child(
-                look::button("hints", shows)
-                    .child(if shows { "On" } else { "Off" })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.act(Action::ShowHelp(!shows), window, cx);
-                    })),
-            )
-            .child("Hints at the bottom: what the tool does, and which keys to hold");
-        let clay = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_3()
-            .child(
-                look::button("base clay", false)
-                    .child(
-                        div()
-                            .size(px(16.0))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(tint(BONE))
-                            .bg(gpui::rgb(u32::from_be_bytes([
-                                0,
-                                desk.clay[0],
-                                desk.clay[1],
-                                desk.clay[2],
-                            ]))),
-                    )
-                    .child(base_clay::name(desk.clay))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_base_clay(window, cx))),
-            )
-            .child("Base clay color: everything you haven't painted yet");
+            .gap_x_5()
+            .gap_y_2()
+            .child(named(hints, "Hints at the bottom".to_owned()))
+            .child(named(clay, "Base clay color".to_owned()))
+            .child(self.pictures(page, named, cx));
         let only = page.only_changed;
         let search = div()
             .flex()
@@ -585,8 +594,7 @@ impl Shell {
             .flex_1()
             .min_h_0()
             .gap_3()
-            .child(hints)
-            .child(clay)
+            .child(switches)
             .child(search)
             .children(nothing)
             .children((count > 0).then_some(rows))
@@ -594,6 +602,62 @@ impl Shell {
             .children(told)
             .child(ends)
             .into_any_element()
+    }
+
+    /// Asks the disk on the side how much the small pictures take up.
+    fn weigh_pictures(&self, cx: &mut Context<Self>) {
+        let size = cx.background_spawn(async { portrait::size() });
+        cx.spawn(async move |this, cx| {
+            let size = size.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(page) = &mut this.preferences {
+                    page.pictures = Some(size);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn empty_pictures(&mut self, cx: &mut Context<Self>) {
+        let emptied = cx.background_spawn(async { portrait::empty() });
+        cx.spawn(async move |this, cx| {
+            let told = match emptied.await {
+                Ok(freed) => format!(
+                    "Freed {}. Your creatures are untouched, and the pictures come back as you \
+                     open them.",
+                    amount(freed)
+                ),
+                Err(error) => format!("Some of the small pictures are still there: {error}"),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.tell(told, cx);
+                this.weigh_pictures(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Throws out the small pictures, and says how much they take up.
+    fn pictures(
+        &self,
+        page: &Preferences,
+        named: impl Fn(gpui::Stateful<gpui::Div>, String) -> gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let empty = match page.pictures {
+            Some(1..) => {
+                let button = look::button("empty pictures", false)
+                    .child("Empty")
+                    .on_click(cx.listener(|this, _, _, cx| this.empty_pictures(cx)));
+                let more = "Throws out the pictures in Open recent and Prefabs to free the \
+                            space. Your creatures stay, and the pictures are made again";
+                with_tip(button, more)
+            }
+            _ => look::dead_button("empty pictures", "There are none").child("Empty"),
+        };
+        let size = page.pictures.map(|size| format!(", {}", amount(size)));
+        named(empty, format!("Small pictures{}", size.unwrap_or_default()))
     }
 
     /// Beside the creature, which shows the color at once.

@@ -37,7 +37,7 @@ with "~ " are words that mean the same everywhere. A test fails if a command has
 New creature = start over, start from scratch, new file, new project, new model, new scene, fresh, blank, begin, make a creature, base mesh, torso, body, human, start with a body
 New from a ball of clay = start from scratch, blank, sphere, dynamesh sphere, lump, blob, empty, just clay, new file, start with a ball, zsphere
 Open a file = where are my files, my saved file, load, import, browse, find my file, open my creature, open project, load from disk, open from folder
-Preferences = settings, options, shortcuts, hotkeys, keybindings, change a key, rebind, remap, keymap, customize keyboard, config, turn off hints, import settings, export settings, toml
+Preferences = settings, options, shortcuts, hotkeys, keybindings, change a key, rebind, remap, keymap, customize keyboard, config, turn off hints, import settings, export settings, toml, clear cache, empty cache, delete thumbnails, free disk space
 Base clay color = change the red, gray clay, green clay, black clay, unpainted color, default color, starting color, material color, matcap, background color of the model, too red
 Try the sample arm = demo, example, tutorial, practice, play around, test, arm to try things on
 About Flesh Carver = version, which version, license, who made this, credits, source code, github, website
