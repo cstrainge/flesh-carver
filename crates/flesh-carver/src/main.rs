@@ -1,28 +1,60 @@
-use std::process::ExitCode;
+//! Flesh Carver in its window, which is made with GPUI.
+//!
+//! Not tried on a Mac since 28 December 2026, when the graphics card of a MacBook with an A18 Pro
+//! restarted 7 times in two runs of it, which took other programs down too. The likely cause, not
+//! proven, was one sharp image that took the card too long. Images are drawn in strips since
+//! then. Once it has run well there, take this out, and the warnings in `window::run` and in the
+//! README.
 
-use flesh_viewport::launch;
-
-mod about;
-mod ball;
-mod expressions;
-mod icon;
-mod limits;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod bar;
+#[cfg(all(feature = "check", target_os = "macos"))]
+mod check;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod colors;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod copied;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod forms;
+#[cfg(target_os = "macos")]
+mod live;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod look;
 #[cfg(target_os = "macos")]
 mod mac;
-mod masks;
-mod naming;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod menus;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod outline;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod over;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod paint;
-mod palette;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod path;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod pen;
-mod screen;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod rooms;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod side;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod stack;
+mod start;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod timeline;
-mod ui;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod view;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod window;
 
-fn main() -> ExitCode {
-    if let Some(ended) = flesh_cli::run(std::env::args().skip(1)) {
-        return ended;
-    }
-    launch::run(std::env::args().skip(1), flesh_cli::USAGE, window::run)
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn main() -> std::process::ExitCode {
+    window::main()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn main() -> std::process::ExitCode {
+    eprintln!("Flesh Carver only runs on Windows, macOS and Linux.");
+    std::process::ExitCode::FAILURE
 }

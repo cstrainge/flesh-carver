@@ -361,6 +361,13 @@ impl App {
                 self.changed = true;
                 Some(Drag::Done)
             }
+            Tool::Fat if self.studio.stuffs() => {
+                self.stop_playing();
+                self.changed = true;
+                self.studio
+                    .sac_press(&self.camera, ray)
+                    .then_some(Drag::Sac)
+            }
             Tool::Fat => self
                 .studio
                 .press_fat(&self.camera, ray)
@@ -481,7 +488,14 @@ impl App {
                 Some(Drag::Done)
             }
             Tool::Duplicate => {
-                let limb = self.limb_to_duplicate().first().copied()?;
+                let Some(limb) = self.limb_to_duplicate().first().copied() else {
+                    self.studio
+                        .seen()
+                        .raycast(eye, ray)
+                        .filter(|_| !self.modifiers.alt_key())?;
+                    self.say("This is the body itself. Click a limb that grows out of it.");
+                    return Some(Drag::Done);
+                };
                 self.studio.set_finished(Some(limb));
                 self.changed = true;
                 Some(Drag::Done)
@@ -535,6 +549,10 @@ impl App {
                 self.studio.lock_cut(lock, along);
                 (true, "")
             }
+            Target::Sac => (
+                self.studio.delete_sac(),
+                "This comes from another creature.",
+            ),
             Target::Tug => (
                 self.studio.delete_tug(),
                 "This comes from another creature.",
@@ -587,6 +605,9 @@ impl App {
     pub(super) fn target_of_delete(&self) -> Option<Target> {
         if self.tool == Tool::Pose && self.studio.picked_tug().is_some() {
             return Some(Target::Tug);
+        }
+        if self.tool == Tool::Fat && self.studio.stuffs() && self.studio.picked_sac().is_some() {
+            return Some(Target::Sac);
         }
         let shows_joints = self.tool.markers() != Markers::None;
         if !self.is_over_panel() {

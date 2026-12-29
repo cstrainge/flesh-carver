@@ -428,11 +428,14 @@ is strung. It bunches up when its ends come closer, and thins when they part.
    around it and is the default, to 1, which only shows as form.
 8. `taut` makes it work like a tendon, from 0 to 1. It lies deeper in the skin, stands out
    where its joints bend toward it, and fades where they bend away. Without it that is 0.
-9. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
-10. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
+9. `deep` sinks it into what it lies on, from 0, which lies on top and is the default, to 1,
+   where it does not stand out at rest. It still pushes the skin out as it bunches up. So a
+   body can have all its muscles without looking flayed.
+10. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
+11. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
    be 8 layers.
-11. Muscles with the same `group`, which can be any name, are selected and moved together.
-12. Cutting off a limb takes the muscles on it away too.
+12. Muscles with the same `group`, which can be any name, are selected and moved together.
+13. Cutting off a limb takes the muscles on it away too.
 
 ## Fusing
 
@@ -722,6 +725,20 @@ while the creature moves. The file keeps the shape that it has at rest.
 `tight` in the same `layer` pulls the skin in, from 0, which leaves it as it was shaped, to 1:
 `layer fat { tight = 0.5 }`. Skin gets as small as it can until a bone or a muscle stops it.
 What is sculpted lies on top of that.
+
+`squish` in the same `layer` is how much the flesh gives way where it meets the floor, from 0
+for not at all to 1: `layer fat { squish = 0.8 }`. It is 0.5 if it is left out. Flesh on the
+floor lies flat and bulges out beside that, and bone does not give way. In a move, what
+stands on the floor settles into it by that much and by how much weight is on it.
+
+A `sac` is something soft inside of a limb that holds the skin out, like guts or a throat full
+of air. The skin lies over it and never goes in.
+
+1. `parent` is the place on a limb that it is on, such as `spine.points[0.44]`.
+2. `at` is where its middle is from there, and `size` how far it goes each way: side, along and
+   front of the bone. Both are relative to how thick the limb is there.
+3. `full` goes from 0, which is empty, to 2. At 1, or without it, it is as big as `size` says.
+   A slider can drive it: `guts.full += feast`. With an empty one, `tight` skin caves in.
 
 No other kind of `layer` can be drawn yet.
 

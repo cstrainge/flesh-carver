@@ -304,6 +304,11 @@ impl Mask {
         })
     }
 
+    /// Whether it shows those of the strokes that are for it, and no others.
+    pub fn holds(&self, strokes: &[Vec<Scar>]) -> bool {
+        self.skin.holds(strokes)
+    }
+
     /// Whether it is what [`over`](Self::over) would make of these.
     pub fn is_over(&self, clay: &Clay, strokes: &[Vec<Scar>]) -> bool {
         self.skin.shares_mold(clay) && self.skin.holds(strokes)

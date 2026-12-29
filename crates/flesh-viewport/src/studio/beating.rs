@@ -618,13 +618,27 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::Fat => {
             studio.set_fat(dice.between(-1.0, 1.0));
             studio.set_jiggle(dice.between(0.0, 1.0));
+            studio.set_squish(dice.between(0.0, 1.0));
             studio.set_tight(dice.between(-0.5, 1.0));
             studio.slap();
             for _ in 0..3 {
                 studio.wobble(1.0 / 60.0);
+                studio.press_flat();
             }
             studio.lay_flat();
             studio.drop_joint();
+            if studio.sac_press(&camera, ray(place)) {
+                studio.sac_drag(camera.eye(), ray(to));
+                studio.sac_release();
+            }
+            if let Some(sac) = studio.picked_sac().cloned() {
+                let full = dice.between(-0.3, 2.0).max(0.0);
+                studio.set_sac(flesh_kernel::Sac { full, ..sac });
+                studio.sac_release();
+                if dice.between(0.0, 1.0) < 0.3 {
+                    studio.delete_sac();
+                }
+            }
         }
         Edit::Muscle => {
             if studio.limb_muscle_dial(handle).is_some() {
@@ -1240,7 +1254,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::Mask => {
             let mask = dice.below(studio.masks().len());
             studio.show_masks(dice.below(2) == 0);
-            match dice.below(11) {
+            match dice.below(13) {
                 _ if studio.masks().is_empty() => studio.add_mask(),
                 0 => studio.add_mask(),
                 1 => studio.remove_mask(mask),
@@ -1273,6 +1287,16 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                     studio.finish_release();
                 }
                 6 => studio.move_mask(mask, dice.below(2) == 0),
+                10 => {
+                    let (name, _, kind) = crate::studio::READY_FAT[dice.below(5)];
+                    studio.add_fat(name, kind);
+                }
+                11 => {
+                    let mut kind = crate::studio::READY_FAT[dice.below(5)].2;
+                    kind.thick = dice.between(0.0, 1.0);
+                    studio.set_fat_kind(kind);
+                    studio.finish_release();
+                }
                 8 => {
                     studio.add_inside();
                     let thick = flesh_kernel::Within::Depth(dice.between(0.0, 0.1));

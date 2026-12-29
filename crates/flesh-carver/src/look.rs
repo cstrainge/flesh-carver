@@ -29,7 +29,7 @@ pub fn load_fonts(cx: &App) {
         include_bytes!("../fonts/SchibstedGrotesk_700Bold.ttf"),
     ];
     if let Err(error) = cx.text_system().add_fonts(fonts.map(Cow::Borrowed).into()) {
-        eprintln!("flesh-desk: {error}");
+        eprintln!("flesh-carver: {error}");
     }
 }
 
@@ -206,6 +206,26 @@ fn relief(name: &str) -> Option<fn(f32, f32) -> f32> {
         "Bury" => |x, y| {
             let knob = |at: f32| bell((x - at).hypot(y) / 0.3);
             0.1 * (knob(-0.42) + knob(0.42))
+        },
+        // A lump dragged to the right, thin where it came from.
+        "Tug" => |x, y| {
+            let along = ((x + 0.7) / 1.1).clamp(0.0, 1.0);
+            let head = ((x - 0.4) / 0.22).max(0.0);
+            0.5 * along * bell(y / (0.07 + 0.22 * along)) * bell(head)
+        },
+        "Twist" => |x, y| {
+            let far = x.hypot(y);
+            let arms = (3.0 * (y.atan2(x) + 3.2 * far)).sin();
+            0.16 * arms * (far / 0.25).min(1.0) * bell((far / 0.75).powi(3))
+        },
+        // A whole lump that stands off its surroundings, and the same one gone small in its place.
+        "Swell" => |x, y| {
+            let far = x.hypot(y);
+            0.42 * bell((far / 0.55).powi(3)) - 0.12 * bell((far - 0.68) / 0.1)
+        },
+        "Shrink" => |x, y| {
+            let far = x.hypot(y);
+            0.42 * bell((far / 0.22).powi(2)) - 0.3 * bell((far / 0.6).powi(3))
         },
         "Blunt" => |x, y| -0.5 * ((0.3 * x + y + 0.35) * -4.0).clamp(0.0, 1.0) * 0.4,
         _ => return None,

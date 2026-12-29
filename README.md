@@ -15,6 +15,13 @@ field, and no vertices exist until export.
 cargo run --release
 ```
 
+On Linux it needs `libfontconfig-dev` and `libxkbcommon-x11-dev` to build.
+
+**On a Mac, save your work in other programs before you open the window.** In two runs on
+28 December 2026 it made the graphics card of a MacBook restart. That has been worked on since, but
+nobody has tried it on a Mac again yet. Commands such as `flesh-carver export` don't use the
+graphics card, so they are safe.
+
 On a Mac, `./mac-app.sh` makes `Flesh Carver.app`, to drag into Applications and double-click.
 [For other people's Macs](#a-mac-app-to-hand-out), it needs signing.
 
@@ -22,12 +29,10 @@ Pick **New creature** to get a torso to pull limbs out of, or start from a bare 
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
 `.flesh` file on the window.
 
-![A creature with bone plates and unsaved changes, in the app as it was before the settings moved to the right](docs/tools.png)
-
-Pick a tool from the bar, then drag on the creature. The same tools work on every
+Pick a tool from the bar on the left, where tabs sort them by what they do, then drag on the creature. The same tools work on every
 creature, and any part of it will do: you do not have to hit a joint. What
 you can set about the tool and about the part that is selected is in the panel on the right,
-and only that. *Hide* folds it away, and *Settings* brings it back.
+and only that. *Hide settings* at the top folds it away, and *Settings* brings it back.
 
 - **Select** picks up anything: a plate, rib, muscle, joint, eye, mouth, or the skin of a fin.
   A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone. The
@@ -218,7 +223,14 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
   big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
   waterbed. It hangs, ripples and slides over the bones while you pose or play.
+  *Squish* is how much it gives way where it meets the ground: feet go flat and spread, and
+  the bone stops it. Drag a foot down onto the ground with *Pose* to see it.
   *Skin* pulls the skin tight until bones and muscles stop it, for something gaunt.
+  *Guts* puts soft insides in, for a belly, a throat or a hump: click the creature, drag
+  them where they belong and set how full they are. Empty ones let tight skin cave in.
+  *Paint on* puts fat only where you brush it: *Firm* padding, *Soft* rolls, *Hanging* flesh,
+  *Lumpy* or *Full of air*. Hold Alt to wipe. Set how thick and loose each one is, how far it
+  hangs and how lumpy it gets, and use as many kinds on one creature as you like.
 - **Skin** dresses the creature. Pick *Pebbles*, *Tiles*, *Shingles*, *Studs*, *Cobbles* or
   *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
   a limb first to dress only that one. The back, the sides and the belly can each look
@@ -271,7 +283,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   out. Pull the skin tight (*Skin* in the Fat tool) and knuckles and ribs stand out clearly. That
   shows a moment after you come back up. Changing the number of segments hides what was
   sculpted on them until you set it back.
-- **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Inflate*
+- **Sculpt** works the skin like clay. *Clay* builds it up, *Inflate*
   swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold,
   *Pinch* draws the skin together to sharpen folds and rims, *Trim* slices off what is past a
   line you draw across it (*Alt* takes the other side), and *Smooth* irons out lumps and
@@ -285,7 +297,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   skin. Alt buries them again. *Edge* finds the rim next to the
   pointer and sharpens it into a blade; Alt cuts it flat. Most brushes have an opposite next
   to them, such as Inflate and Deflate. Hold Alt for the opposite of the one in hand, and
-  Shift to smooth. With a pen, press harder to go deeper, and with *Pen changes size* wider too (so far on Windows, and on a Mac only in the new window, `flesh-desk`). The ring shows the size, and has the color of what the brush will do. What you sculpt
+  Shift to smooth. With a pen, press harder to go deeper, and with *Pen changes size* wider too (so far on Windows, and on a Mac). The ring shows the size, and has the color of what the brush will do. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds and bones. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
@@ -687,6 +699,8 @@ made to be dropped into the Content Browser with nothing to set:
 - Materials, textures and moves start with the creature's name. Two creatures in one folder do
   not take each other's.
 - The clip that bends every joint is left out, and only your own moves come along.
+- If the flesh jiggles, soft parts get bones of their own, with names that end in `_jiggle`.
+  Your moves shift them as the flesh wobbles on the timeline. All other exports have them too.
 
 Color and normals are hooked up in the file. Roughness and light through the skin are not,
 because an `.fbx` has no place for them that Unreal reads: put `skin_orm` and `skin_subsurface`
@@ -839,11 +853,7 @@ From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out
   `src/commands.rs` lists all that the search finds. `src/shaders/map.wgsl` explains the map
   that keeps rays from looking at every part. `src/trip.rs` describes recordings.
 - `flesh-cli`: the commands for scripts and build processes.
-- `flesh-carver`: the program itself, with its window and its panels.
-- `flesh-desk`: the next window, made with GPUI, which gets the new layout. Start it with
-  `cargo run --release -p flesh-desk`. On Linux it needs
-  `libfontconfig-dev` and `libxkbcommon-x11-dev` to build.
-  Do not run it on a Mac for now: it made the graphics card of one restart.
+- `flesh-carver`: the program itself, with its window and its panels, made with GPUI.
 
 ## License
 

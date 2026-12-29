@@ -308,13 +308,27 @@ impl View {
         engine.creature.expect_hair(&engine.gpu);
     }
 
-    pub fn waits_for_hair(&self) -> bool {
-        self.engine().creature.waits_for_hair()
+    /// What is not to be seen yet, because the card is getting ready for it.
+    pub fn awaits(&self) -> Option<&'static str> {
+        let creature = &self.engine().creature;
+        if self.is_rough() {
+            Some("Still rough. The details are on their way.")
+        } else if creature.waits_for_press() {
+            Some("Working out where the floor presses the flesh. The first time can take a while.")
+        } else if creature.waits_for_more() {
+            Some("The hair is on its way. The first time can take a while.")
+        } else {
+            None
+        }
     }
 
-    /// Whether hair can be drawn now that could not before, once the creature is loaded again.
-    pub fn has_hair_come(&self) -> bool {
-        self.engine().creature.has_hair_come()
+    pub fn waits_for_more(&self) -> bool {
+        self.engine().creature.waits_for_more()
+    }
+
+    /// Whether more can be drawn now than before, once the creature is loaded again.
+    pub fn has_more_come(&self) -> bool {
+        self.engine().creature.has_more_come()
     }
 
     /// Whether to leave the creature as it is for now. See [`Gpu::is_busy`].

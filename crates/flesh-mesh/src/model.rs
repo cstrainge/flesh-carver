@@ -12,7 +12,9 @@ use crate::{
     Bend, Clip, Density, Face, Mesh, MeshError, Surface,
     bends::{Bending, Moves, bends, plate_shares},
     bits::{ball, limb, teeth},
+    clips::JIGGLE,
     expressions::faces,
+    iron::soften,
     mesh,
     pack::pack,
     unwrap::{Flat, unwrap},
@@ -26,6 +28,9 @@ const EDGE: f32 = 0.055;
 const CUTS: usize = 2;
 /// How wide a tiny solid limb is at most, from its middle and for the size of the creature.
 const TINY: f32 = 0.012;
+/// A solid limb thicker than this, in radii of the creature, gets four times the quads, or
+/// the edge where it lies over the next one is ragged.
+const STOUT: f32 = 0.04;
 /// How broadly skin stretches over a joint, relative to how thick the limb is.
 const STRETCH: f32 = 1.5;
 /// Lips that touch would grow together. So a mouth is open while its skin is made, and closes
@@ -120,6 +125,8 @@ pub enum Role {
     Eye,
     /// Turns a part of the way along when the end of its limb twists. See [`Twist`].
     Twist,
+    /// Shifts the soft flesh around the middle of a bone, for it to jiggle.
+    Jiggle,
 }
 
 /// How a long limb wrings when what is at its end twists, like a forearm with its hand. The
@@ -333,13 +340,17 @@ impl Model {
             if plate.is_limb {
                 // A spine as thin as this, unlike a thin wing, looks the same with a quarter of the quads.
                 let widest = plate.thickness * (1.0 / plate.narrow).max(1.0);
-                let is_tiny = widest < TINY * field.bounding_sphere().1;
-                let spared = usize::from(is_tiny);
+                let size = field.bounding_sphere().1;
+                let most = match () {
+                    () if widest < TINY * size => CUTS - 1,
+                    () if plate.thickness > STOUT * size => CUTS + 1,
+                    () => CUTS,
+                };
                 let versions = (0..=CUTS).map(|cut| {
-                    let cuts = (CUTS - cut).saturating_sub(spared);
+                    let cuts = most.saturating_sub(cut);
                     let distance = |p: Vec3| field.plate_distance(i, p);
                     let shares = |p: Vec3| skeleton.on_solid(armature, &plate.name, p);
-                    limb(plate, [cuts, CUTS - spared], distance, shares)
+                    limb(plate, [cuts, most], distance, shares)
                 });
                 return (plate, Ok(versions.collect()));
             }
@@ -681,19 +692,18 @@ fn versions(
     let meshes = mesh(surface, density)?.into_iter().rev();
     let shape = |mesh: Mesh| {
         let points = mesh.points.par_iter();
+        let normals = points.map(|p| light.gradient(*p).normalize_or(Vec3::Y));
+        let mut normals: Vec<Vec3> = normals.collect();
+        soften(light, &mesh, &mut normals);
         // Where skin was stretched over a gap, the surface under it faces another way.
-        let flat = mesh.normals();
-        let normals = points.clone().zip(&flat).map(|(p, flat)| {
-            let normal = light.gradient(*p).normalize_or(Vec3::Y);
-            if normal.dot(*flat) < ASKEW {
-                *flat
-            } else {
-                normal
+        for (normal, flat) in normals.iter_mut().zip(mesh.normals()) {
+            if normal.dot(flat) < ASKEW {
+                *normal = flat;
             }
-        });
+        }
         let weights = weigh(&mesh);
         Shape {
-            normals: normals.collect(),
+            normals,
             weights,
             uvs: Vec::new(),
             open: Vec::new(),
@@ -727,8 +737,16 @@ fn lay_out(pieces: &mut [Piece], joints: &[Joint], field: &Field) {
                 most.unwrap_or(0) as u32
             };
             let parts: Vec<u32> = coarsest.mesh.quads.iter().map(limb).collect();
-            let shown = shown(coarsest, field);
-            let meshes = versions.iter().rev().map(|shape| shape.mesh.clone());
+            // With mouths open, or cheeks would get too few pixels for when they stretch.
+            let laid = |shape: &Shape| {
+                let mut mesh = shape.mesh.clone();
+                if !shape.open.is_empty() {
+                    mesh.points.clone_from(&shape.open);
+                }
+                mesh
+            };
+            let shown = shown(&laid(coarsest), &coarsest.normals, field);
+            let meshes = versions.iter().rev().map(laid);
             let mut flats = unwrap(&meshes.collect::<Vec<_>>(), &parts, &shown);
             flats.reverse();
             flats
@@ -751,7 +769,7 @@ pub(crate) fn limbs(joints: &[Joint]) -> Vec<usize> {
     for (i, joint) in joints.iter().enumerate() {
         let on = joint.parent.filter(|parent| {
             let children = (0..joints.len()).filter(|j| joints[*j].parent == Some(*parent));
-            matches!(joint.role, Role::Eye | Role::Twist)
+            matches!(joint.role, Role::Eye | Role::Twist | Role::Jiggle)
                 || is_bone(i) && children.filter(|j| is_bone(*j)).count() == 1
         });
         limbs.push(on.map_or(i, |parent| limbs[parent]));
@@ -761,11 +779,11 @@ pub(crate) fn limbs(joints: &[Joint]) -> Vec<usize> {
 
 /// How much each point of the skin is seen, for seams to go where it is little: in creases,
 /// underneath, behind, and on the inside of limbs.
-fn shown(shape: &Shape, field: &Field) -> Vec<f32> {
+fn shown(mesh: &Mesh, normals: &[Vec3], field: &Field) -> Vec<f32> {
     let surface = Surface::skin(field);
     let (_, size) = field.bounding_sphere();
     let middle = field.parts()[0].posed.start().x;
-    let points = shape.mesh.points.par_iter().zip(&shape.normals);
+    let points = mesh.points.par_iter().zip(normals);
     let shown = points.map(|(p, out)| {
         let free = [0.02, 0.05, 0.12, 0.25].map(|far| {
             let far = far * size;
@@ -800,6 +818,9 @@ pub(crate) struct Skeleton {
     /// The limbs that wring, and which of them each part of the field is in.
     pub(crate) limbs: Vec<Wrung>,
     wrings: Vec<Option<usize>>,
+    /// The flesh that jiggles, and which of it is around each part of the field.
+    soft: Vec<Soft>,
+    jiggles: Vec<Option<usize>>,
     /// The joint of the jaw in each head of the field that has a mouth.
     pub(crate) jaws: Vec<Option<usize>>,
     /// The joints of each eye of the field: the ball, the upper and the lower lid.
@@ -849,6 +870,16 @@ impl Wrung {
     }
 }
 
+/// The flesh around a bone that has a joint of its own to jiggle with.
+struct Soft {
+    /// What it is made of. A muscle on the bone divides it.
+    bones: Vec<JointId>,
+    joint: usize,
+    /// What it hangs on. It moves all skin around the bone that this would move otherwise, up
+    /// to where the next flesh takes over, because skin does not jiggle less at a joint.
+    parent: usize,
+}
+
 /// What the variants of a creature come from.
 pub(crate) struct Original<'a> {
     pub(crate) armature: &'a Armature,
@@ -894,6 +925,7 @@ impl Skeleton {
         Self {
             movers: movers.collect(),
             wrings: wrings(&self.limbs, armature, field),
+            jiggles: jiggles(&self.soft, armature, field),
             ..self
         }
     }
@@ -929,6 +961,8 @@ impl Skeleton {
             movers: Vec::new(),
             limbs: Vec::new(),
             wrings: Vec::new(),
+            soft: Vec::new(),
+            jiggles: Vec::new(),
             jaws: Vec::new(),
             eyes: Vec::new(),
         };
@@ -1006,7 +1040,62 @@ impl Skeleton {
             skeleton.eyes.push(EyeJoints { ball, lids });
         }
         skeleton.add_twists([armature, original], field, secondary);
+        skeleton.add_jiggles([armature, original], field);
         skeleton
+    }
+
+    /// Adds the joints that move soft flesh, after all others, if the creature jiggles.
+    fn add_jiggles(&mut self, [armature, original]: [&Armature; 2], field: &Field) {
+        // Of the original, or some variants would have more joints.
+        let lumps = match original.jiggle() > 0.0 {
+            true => original.lumps(),
+            false => Vec::new(),
+        };
+        for lump in lumps {
+            let name = original.name(lump.joint);
+            let Some(joint) = armature.find(name) else {
+                continue;
+            };
+            let mut bones = vec![joint];
+            let mut start = armature.parent_of(joint);
+            while let Some(belly) = start.filter(|start| armature.is_belly(*start)) {
+                bones.push(belly);
+                start = armature.parent_of(belly);
+            }
+            let Some(start) = start else {
+                continue;
+            };
+            let mover = self.mover(armature, name);
+            // On a limb that wrings it goes along with what wrings the most like its middle.
+            let limb = self.limbs.iter().find(|limb| limb.bones.contains(&joint));
+            let parent = limb.map_or(mover, |limb| {
+                let ends = original
+                    .wrung_before(limb.id)
+                    .map_or(limb.ends, |(_, from)| {
+                        [from, original.joint_at_rest(limb.id).position]
+                    });
+                let way = ends[1] - ends[0];
+                let t = (lump.at - ends[0]).dot(way) / way.length_squared().max(1e-12);
+                match (t.clamp(0.0, 1.0) * TWISTS as f32).round() as usize {
+                    0 => mover,
+                    i => limb.first + i - 1,
+                }
+            });
+            let ends = [start, joint].map(|id| armature.joint_at_rest(id).position);
+            self.soft.push(Soft {
+                bones,
+                joint: self.joints.len(),
+                parent,
+            });
+            self.joints.push(Joint {
+                name: format!("{name}{JIGGLE}"),
+                role: Role::Jiggle,
+                parent: Some(parent),
+                position: 0.5 * (ends[0] + ends[1]),
+                turn: self.joints[parent].turn,
+            });
+        }
+        self.jiggles = jiggles(&self.soft, armature, field);
     }
 
     /// Adds the joints that spread a twist along long limbs, after all others.
@@ -1208,14 +1297,15 @@ impl Skeleton {
                 Some((_, sum)) => *sum += share,
                 None => shares.push((joint, share)),
             };
-            match self.wrings[index].map(|limb| &self.limbs[limb]) {
-                Some(limb) => {
-                    let split = limb.split(self.movers[index], share, limb.along(p));
-                    split
-                        .into_iter()
-                        .for_each(|(joint, share)| add(joint, share));
-                }
-                None => add(self.movers[index], share),
+            let own = self.movers[index];
+            let split = match self.wrings[index].map(|limb| &self.limbs[limb]) {
+                Some(limb) => limb.split(own, share, limb.along(p)),
+                None => [(own, share), (own, 0.0)],
+            };
+            let soft = self.jiggles[index].map(|soft| &self.soft[soft]);
+            for (joint, own) in split {
+                let soft = soft.filter(|soft| soft.parent == joint);
+                add(soft.map_or(joint, |soft| soft.joint), own);
             }
         }
         (shares, thick)
@@ -1263,6 +1353,15 @@ impl Skeleton {
         }
         shares
     }
+}
+
+/// Which soft flesh is around each part of a field.
+fn jiggles(soft: &[Soft], armature: &Armature, field: &Field) -> Vec<Option<usize>> {
+    let parts = field.parts().iter().map(|part| {
+        let bone = armature.find(&part.name)?;
+        soft.iter().position(|soft| soft.bones.contains(&bone))
+    });
+    parts.collect()
 }
 
 /// Which of the limbs that wring each part of a field is in.
