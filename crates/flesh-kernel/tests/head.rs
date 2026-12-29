@@ -1356,6 +1356,46 @@ fn teeth_in_gums_stand_in_an_arch_and_meet_behind_shut_lips() {
     assert!(sides.windows(2).all(|two| two[0] > two[1]), "{sides:?}");
 }
 
+/// A snout that was pulled out of a face can be pinched anywhere around its lips, and the
+/// teeth in there keep skin over their sides.
+#[test]
+fn teeth_stay_inside_of_a_pinched_snout() {
+    let mut face = face();
+    face.mouth = Some(Mouth {
+        teeth: 14,
+        long: 0.042,
+        fangs: 0.6,
+        gums: 0.02,
+        cheeks: 0.15,
+        blunt: 0.0,
+        flat: 0.0,
+        thick: 1.0,
+        ..face.mouth.unwrap()
+    });
+    let snout = face.pulled(0.39, 1.0, 2.0, 0.15);
+    for along in [0.34, 0.44, 0.47] {
+        for (around, by) in [(0.75, 0.6), (0.85, 0.75), (0.85, 0.6), (0.92, 0.6)] {
+            let mut armature = neck();
+            *armature.head_mut(&face.name).unwrap() = snout.pulled(along, around, by, 0.06);
+            let field = armature.compile().unwrap();
+            let head = &field.heads()[0];
+            let skin = |q: Vec3| {
+                let around = q.x.abs().atan2(q.y) / std::f32::consts::PI;
+                q.x.hypot(q.y) - head.map.radius(q.z, around)
+            };
+            for tooth in &head.teeth {
+                for i in 0..=16 {
+                    let (middle, wide) = tooth.at(i as f32 / 16.0);
+                    let step = |e: Vec3| (skin(middle + e * 2e-3) - skin(middle - e * 2e-3)) / 4e-3;
+                    let slope = Vec3::new(step(Vec3::X), step(Vec3::Y), step(Vec3::Z));
+                    let cover = -skin(middle) / slope.length().max(1.0) - wide;
+                    assert!(cover > 0.0, "{along} {around} {by}: {cover} {tooth:?}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_mouth_on_the_way_does_not_swallow_a_hole() {
     for (mouth, bare) in mouths() {
