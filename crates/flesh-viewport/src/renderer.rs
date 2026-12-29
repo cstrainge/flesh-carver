@@ -1582,13 +1582,39 @@ fn net_find(position: vec2f) {
     if size.x == 1 || view.is_outline != 0u { return; }
     let at = vec2i(position);
     var least = 1e30;
+    var most = 0.0;
+    var hits = 0;
     for (var i = 0; i < 9; i++) {
         let t = textureLoad(net, clamp(at + vec2i(i % 3, i / 3) - 1, vec2i(0), size - 1), 0).x;
-        if t > 0.0 { least = min(least, t); }
+        if t > 0.0 { least = min(least, t); most = max(most, t); hits += 1; }
     }
     net_start = select(least - 0.5 * bitcast<f32>(view.sky_pad), -1.0, least == 1e30);
+    let cell = bitcast<f32>(view.sky_pad);
+    net_near = select(0.0, textureLoad(net, at, 0).x, hits == 9 && most - least < 4.0 * max(cell, view.pixel * most));
+}
+var<private> net_near: f32 = 0.0;
+fn net_away(p: vec3f) -> f32 {
+    let flesh = flesh_near(p, 1.0);
+    let scar = skin_scarring(p);
+    return min(flesh.skin - scar.raised + scar.carved, flesh.hard + scar.gouged);
 }
 fn march(origin: vec3f, ray: vec3f) -> f32 {
     if net_start < 0.0 { return -1.0; }
+    if net_near > 0.0 {
+        // The skin is right here, so look for where the distance is 0 by its slope.
+        let fine = 0.25 * view.pixel * net_near;
+        var a = vec2f(net_near, 0.0);
+        a.y = net_away(origin + ray * a.x);
+        if abs(a.y) < fine { return a.x; }
+        var b = vec2f(a.x + 1.5 * a.y, 0.0);
+        for (var i = 0; i < 4; i++) {
+            b.y = net_away(origin + ray * b.x);
+            if abs(b.y) < fine { return b.x; }
+            let next = b.x - b.y * (b.x - a.x) / (b.y - a.y);
+            if a.y == b.y || abs(next - net_near) > 2.0 * bitcast<f32>(view.sky_pad) { break; }
+            a = b;
+            b.x = next;
+        }
+    }
     var span = bounds_span(origin, ray);
     span.x = max(span.x, net_start);";

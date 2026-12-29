@@ -135,6 +135,9 @@ pub fn bench(
         }
     };
     rows.push(stage.time("turning", studio, |_, i| turned(i))?);
+    if std::env::var_os("FLESH_ONLY").is_some() {
+        return Ok(Report { card: String::new(), size, rows });
+    }
     let smooth = |i| Frame {
         samples: 2,
         ..turned(i)
