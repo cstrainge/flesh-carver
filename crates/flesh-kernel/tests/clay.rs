@@ -755,6 +755,7 @@ fn a_pen_that_presses_harder_leaves_more() {
         is_muscle: false,
         continues: false,
         is_secondary: false,
+        rooting: Rooting::GoesOn,
     }]);
     // It hardly touches where it starts and presses fully where it ends.
     let stroke = |clay: &Clay, brush, press: &dyn Fn(f32) -> f32| {
