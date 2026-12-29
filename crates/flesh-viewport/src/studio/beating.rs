@@ -51,6 +51,7 @@ impl Dice {
 enum Edit {
     Stretch,
     Pose,
+    Key,
     Thicken,
     Crease,
     Wring,
@@ -110,9 +111,10 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 46] = [
+const ALL: [Edit; 47] = [
     Edit::Stretch,
     Edit::Pose,
+    Edit::Key,
     Edit::Thicken,
     Edit::Crease,
     Edit::Wring,
@@ -326,6 +328,18 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 studio.pull(camera.eye(), ray(at), follow);
             }
             studio.drop_joint();
+        }
+        Edit::Key => {
+            studio.stand("move1", dice.below(48) as u32);
+            let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+            let from = studio.handles()[handle].position;
+            let to = from + Vec3::new(dice.between(-0.2, 0.2), dice.between(-0.2, 0.2), 0.0);
+            let ray = |p: Vec3| p - camera.eye();
+            studio.grab(handle, &camera, ray(from), Tool::Pose);
+            studio.pull(camera.eye(), ray(to), Follow::Limb);
+            studio.drop_joint();
+            studio.perform("move1", dice.between(0.0, 48.0), 0.3);
+            studio.stop_playing();
         }
         Edit::Thicken => {
             let thick = studio.thickness(handle);
@@ -1105,6 +1119,21 @@ fn beyond(studio: &Studio, joint: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The joints that a tie may move to bring its ends together: those that lead to only one of
+/// them, and what is beyond those.
+fn between_ties(studio: &Studio) -> BTreeSet<String> {
+    let body = &studio.armature;
+    let ends = body.bonds().iter();
+    let ends = ends.filter_map(|[a, b]| Some([body.end_of_limb(a)?, body.end_of_limb(b)?]));
+    let ends: Vec<_> = ends.collect();
+    let joints = || studio.handles().iter().map(|h| h.joint);
+    let leads = |from, to| studio.leads_to(from, to);
+    let bends = joints().filter(|at| ends.iter().any(|[a, b]| leads(*at, *a) != leads(*at, *b)));
+    let bends: Vec<_> = bends.collect();
+    let moves = joints().filter(|to| bends.iter().any(|at| leads(*at, *to)));
+    moves.map(|joint| body.name(joint).to_owned()).collect()
+}
+
 /// What has to be true of any creature.
 fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
     let is_finite = |p: Vec3| p.is_finite() && p.length() < 100.0;
@@ -1311,7 +1340,10 @@ fn beating(seed: u64) -> Result<(), String> {
                 Edit::Thicken => beside.get(&on),
                 _ => near.get(&on),
             };
-            let near = near.cloned().unwrap_or_default();
+            let mut near = near.cloned().unwrap_or_default();
+            if edit == Edit::Tie {
+                near.extend(between_ties(&studio));
+            }
             let wrong = places.compare(&Places::of(&studio), edit, &on, &near);
             if !wrong.is_empty() {
                 troubles.push(format!("{edit:?} {on}: {}", wrong.join("\n    ")));
