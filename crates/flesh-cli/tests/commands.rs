@@ -414,3 +414,35 @@ fn an_export_is_as_large_as_the_real_creature() {
     ends_with(2, &["set", &imp, "--height", "120", "--out", &big]);
     ends_with(2, &["export", &imp, "--unit", "yards"]);
 }
+
+#[test]
+fn a_creature_goes_straight_into_an_unreal_project() {
+    let folder = Folder::new("unreal");
+    let imp = folder.write("my imp.flesh", IMP);
+    let project = folder.write("Game.uproject", "{}");
+    let send = [
+        "export",
+        &imp,
+        "--send-to",
+        &project,
+        "--texture-size",
+        "64",
+    ];
+    ends_with(0, &send);
+    let there = |file: &str| folder.0.join("Saved/FleshCarver/my_imp").join(file);
+    for file in [
+        "ready",
+        "my_imp.fbx",
+        "my_imp_textures/my_imp_skin_color.png",
+    ] {
+        assert!(there(file).is_file(), "{file}");
+    }
+    assert!(
+        folder
+            .0
+            .join("Plugins/FleshCarver/FleshCarver.uplugin")
+            .is_file()
+    );
+    let out = folder.at("out.fbx");
+    ends_with(2, &["export", &imp, "--send-to", &project, "--out", &out]);
+}

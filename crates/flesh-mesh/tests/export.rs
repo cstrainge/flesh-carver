@@ -464,6 +464,57 @@ fn opens_on_its_jaw(mouth: Mouth) {
         sum(true),
         sum(false)
     );
+
+    // Blender keeps normals as they are to the skin. Engines turn them with the joints, so
+    // for those it takes others to look right with an open mouth.
+    let normals = |points: &[Vec3]| {
+        let mut normals = vec![Vec3::ZERO; points.len()];
+        for quad in &shape.mesh.quads {
+            let [a, b, c, d] = quad.map(|i| points[i as usize]);
+            for i in quad {
+                normals[*i as usize] += (c - a).cross(d - b);
+            }
+        }
+        normals
+    };
+    let (shut, wide) = (normals(&shape.mesh.points), normals(&open));
+    let engine = model.for_unreal(None);
+    let engine = &engine.pieces[0].versions[0].normals;
+    let jaw_share = |i: usize| {
+        let share = shape.weights[i].iter().find(|(joint, _)| *joint == jaw);
+        share.map_or(0.0, |s| s.1)
+    };
+    let mixed = (0..open.len()).filter(|i| (0.1..0.9).contains(&jaw_share(*i)));
+    let off = mixed.map(|i| {
+        let turned = |n: Vec3| n.lerp(turn * n, jaw_share(i)).normalize();
+        let up = engine[i];
+        let up = Vec3::new(up.x, up.z, -up.y);
+        Vec3::new(
+            shape.normals[i].angle_between(shut[i]),
+            turned(up).angle_between(wide[i]),
+            turned(shape.normals[i]).angle_between(wide[i]),
+        )
+    });
+    let off: Vec<Vec3> = off.collect();
+    let off = off.iter().sum::<Vec3>() / off.len() as f32;
+    assert!(off.x < 0.02 && off.y < 0.8 * off.z, "{off}");
+
+    // Textures are made with an open mouth, and the jaw must not end up crooked for that.
+    const SIDE: usize = 256;
+    let textures = baked(&model, [], &[], SIDE);
+    let is_normal = |t: &&Texture| t.kind == flesh_mesh::Kind::Skin && t.shows == "normal";
+    let normals = textures.iter().find(is_normal).unwrap();
+    let mut tilts = Vec::new();
+    for (quad, corners) in shape.mesh.quads.iter().zip(&shape.uvs) {
+        if quad.iter().all(|i| jaw_share(*i as usize) > 0.98) {
+            let at = SIDE as f32 * corners.iter().sum::<Vec2>() / 4.0;
+            let at = 3 * ((SIDE - 1 - at.y as usize) * SIDE + at.x as usize);
+            let way = [0, 1, 2].map(|k| f32::from(normals.pixels[at + k]) / 127.5 - 1.0);
+            tilts.push(Vec3::from(way).angle_between(Vec3::Z));
+        }
+    }
+    tilts.sort_by(f32::total_cmp);
+    assert!(tilts[tilts.len() / 2] < 0.15);
 }
 
 /// The jaw of a head without a neck was opened into the chest for its mesh, and shutting it
