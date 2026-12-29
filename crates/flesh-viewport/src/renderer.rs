@@ -804,6 +804,8 @@ pub struct Frame {
 pub struct Renderer {
     format: wgpu::TextureFormat,
     strips: Strips,
+    /// Those of outlines, which are drawn in between.
+    outlines: Strips,
     /// How far the camera was from what it looks at.
     distance: Cell<f32>,
     /// How many segments the creature has.
@@ -887,6 +889,7 @@ impl Renderer {
             shape,
             format,
             strips: Strips::new(),
+            outlines: Strips::new(),
             distance: Cell::new(0.0),
             parts: studio.flesh().parts().len(),
             hair,
@@ -1087,8 +1090,7 @@ impl Renderer {
         }
         let is_done = *done >= frame.size[0] * frame.size[1];
         if is_done {
-            self.strips
-                .finish((frame.size[0] * frame.size[1] * samples * samples) as f32);
+            self.strips.finish();
         }
         is_done
     }
@@ -1169,7 +1171,7 @@ impl Renderer {
         };
         self.look(gpu, &frame, 1.0, true);
         let mut done = 0;
-        while let Some(piece) = self.strips.next(&mut done, frame.size, 1) {
+        while let Some(piece) = self.outlines.next(&mut done, frame.size, 1) {
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             self.draw_piece(
                 gpu,

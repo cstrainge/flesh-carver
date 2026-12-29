@@ -149,7 +149,7 @@ impl Studio {
     /// the one with the joint `chosen`, if that is one of them.
     pub fn press_shape(&mut self, camera: &OrbitCamera, ray: Vec3, chosen: Option<usize>) -> bool {
         let hit = self.seen().raycast(camera.eye(), ray);
-        let head = hit.and_then(|hit| self.flesh.head_at(hit));
+        let head = hit.and_then(|hit| self.flesh().head_at(hit));
         self.pinch = head.and_then(|head| self.pinch(camera, hit?, head));
         self.side_pull = None;
         if self.pinch.is_none() && self.shapes_spot {
@@ -158,7 +158,7 @@ impl Studio {
                 return true;
             }
             // Where a head grows out of a thick neck, the back of it is inside of that.
-            let mut heads = self.flesh.heads().iter();
+            let mut heads = self.flesh().heads().iter();
             let covered = heads.find(|head| {
                 let away = hit.map_or(f32::INFINITY, |hit| head.distance(hit).value);
                 away < COVERED * head.posed.length
@@ -172,7 +172,7 @@ impl Studio {
                 return false;
             }
             let hit = self.seen().raycast(camera.eye(), ray);
-            let head = hit.and_then(|hit| self.flesh.head_at(hit));
+            let head = hit.and_then(|hit| self.flesh().head_at(hit));
             self.pinch = head.and_then(|head| self.pinch(camera, hit?, head));
         }
         if self.pinch.is_none() {
@@ -375,7 +375,7 @@ impl Studio {
 
     fn mold(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Molding> {
         let hit = self.seen().raycast(camera.eye(), ray)?;
-        let weights = self.flesh.weights(hit, 0.0);
+        let weights = self.flesh().weights(hit, 0.0);
         let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
         let bone = &part.posed;
         let along = bone.start().lerp(bone.end(), bone.coords(hit).t);

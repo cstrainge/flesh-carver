@@ -22,17 +22,17 @@ impl Studio {
     /// [`isolated`](Self::isolated).
     pub fn seen(&self) -> &Field {
         if self.isolated.is_none() {
-            return &self.flesh;
+            return self.flesh();
         }
         let only = self.seen.get_or_init(|| {
-            self.flesh.only(|name| {
+            self.flesh().only(|name| {
                 // A plate goes with the bone that it lies on.
                 let plate = self.plate_named(name);
                 let joint = self.armature.find(plate.map_or(name, |plate| &plate.home));
                 joint.is_some_and(|joint| self.shows_bone(joint))
             })
         });
-        only.as_ref().unwrap_or(&self.flesh)
+        only.as_ref().unwrap_or(self.flesh())
     }
 
     /// Where each limb starts that shows while the rest of the creature is hidden. `None` if

@@ -6,7 +6,7 @@ use fbxcel::{
 };
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
-use crate::{Kind, Model, Moves, Piece, Shape, Size, bake::file};
+use crate::{Clip, Kind, Model, Moves, Piece, Shape, Size, bake::file};
 
 /// FBX files are in centimeters, unless somebody wants something else.
 const UNIT: f32 = 0.01;
@@ -52,6 +52,8 @@ struct Scene<W: Write + Seek> {
     drives: Vec<(i64, i64, &'static str)>,
     /// The strength of each bend, for every version of the pieces that it shapes.
     channels: Vec<Vec<i64>>,
+    /// The same for each expression.
+    faces: Vec<Vec<i64>>,
     /// How many units of the file a meter of the model is.
     scale: f32,
     /// In meters.
@@ -69,6 +71,7 @@ impl<W: Write + Seek> Scene<W> {
             links: Vec::new(),
             drives: Vec::new(),
             channels: vec![],
+            faces: vec![],
         })
     }
 
@@ -144,12 +147,16 @@ impl<W: Write + Seek> Scene<W> {
         let joints = self.skeleton(model)?;
         let mut meshes = Vec::new();
         self.channels = vec![Vec::new(); model.bends.len()];
+        self.faces = vec![Vec::new(); model.faces.len()];
         for (index, piece) in model.pieces.iter().enumerate() {
             meshes.extend(self.piece(model, index, &joints, materials[piece.kind as usize])?);
         }
         self.bind_pose(model, &joints, &meshes)?;
         if clip_length(model) > 0 {
             self.clip(model, &joints)?;
+        }
+        for clip in &model.clips {
+            self.play(clip, &joints)?;
         }
         self.close()?;
 
@@ -189,6 +196,9 @@ impl<W: Write + Seek> Scene<W> {
         ] {
             self.integer(name, value)?;
         }
+        // 30 frames a second, as moves have.
+        const THIRTY: i32 = 6;
+        self.property("TimeMode", ["enum", "", ""], vec![Int(THIRTY)])?;
         let centimeters = (f64::from(self.unit) * 1e4).round() / 100.0;
         for name in ["UnitScaleFactor", "OriginalUnitScaleFactor"] {
             self.property(name, ["double", "Number", ""], vec![Double(centimeters)])?;
@@ -223,7 +233,24 @@ impl<W: Write + Seek> Scene<W> {
         let shifted = shifted.flat_map(|bend| bend.joints.iter().copied());
         let shifted = shifted.collect::<std::collections::BTreeSet<usize>>().len();
         let bending = bending_joints(model).len() + shifted;
-        let clips = usize::from(clip_length(model) > 0);
+        let clips = usize::from(clip_length(model) > 0) + model.clips.len();
+        let shapes_in = |has: &dyn Fn(usize) -> bool| -> usize {
+            let pieces = model.pieces.iter().enumerate();
+            let pieces = pieces.filter(|(i, _)| has(*i));
+            pieces.map(|(_, piece)| piece.versions.len()).sum()
+        };
+        let mut tracks = 0;
+        let mut shown = 0;
+        for clip in &model.clips {
+            let places = clip.tracks.iter().filter(|track| !track.places.is_empty());
+            tracks += clip.tracks.len() + places.count();
+            for (bend, _) in &clip.bends {
+                shown += shapes_in(&|i| shapes_of(model, i).any(|(which, ..)| which == *bend));
+            }
+            for (face, _) in &clip.faces {
+                shown += shapes_in(&|i| faces_of(model, i).any(|(which, ..)| which == *face));
+            }
+        }
         let pictures = used_kinds(model).map(|kind| match kind {
             Kind::Skin | Kind::Plate => 2,
             Kind::Eye | Kind::Tooth => 1,
@@ -241,8 +268,8 @@ impl<W: Write + Seek> Scene<W> {
             ("Pose", 1),
             ("AnimationStack", clips),
             ("AnimationLayer", clips),
-            ("AnimationCurveNode", bending + played),
-            ("AnimationCurve", 3 * bending + played),
+            ("AnimationCurveNode", bending + played + tracks + shown),
+            ("AnimationCurve", 3 * (bending + tracks) + played + shown),
         ];
         self.open("Definitions", &[])?;
         self.node("Version", &[Int(100)])?;
@@ -405,9 +432,10 @@ impl<W: Write + Seek> Scene<W> {
                     self.links.push((channel, shapes));
                     self.channels[which].push(channel);
                 }
-                for (name, versions) in faces_of(model, index) {
+                for (which, name, versions) in faces_of(model, index) {
                     let channel = self.bend(name, &versions[i])?;
                     self.links.push((channel, shapes));
+                    self.faces[which].push(channel);
                 }
             }
             // The first piece knows every joint, and the others only those that move them. With
@@ -542,18 +570,7 @@ impl<W: Write + Seek> Scene<W> {
     /// Then all eyes blink, and in the end the limbs that can wring do.
     fn clip(&mut self, model: &Model, joints: &[i64]) -> Result<(), Error> {
         let end = SECOND * clip_length(model) as i64;
-        let name = "Bend every joint";
-        let stack = self.object("AnimationStack", name, ["AnimStack", ""])?;
-        self.open("Properties70", &[])?;
-        for (property, time) in [("LocalStop", end), ("ReferenceStop", end)] {
-            self.property(property, ["KTime", "Time", ""], vec![Long(time)])?;
-        }
-        self.close()?;
-        self.close()?;
-        let layer = self.object("AnimationLayer", name, ["AnimLayer", ""])?;
-        self.close()?;
-        self.links.push((layer, stack));
-
+        let layer = self.layer("Bend every joint", end)?;
         let time = |which: usize, key: usize| {
             let at = which as f64 + BENDING * key as f64 / KEYS as f64;
             (at * SECOND as f64) as i64
@@ -563,21 +580,10 @@ impl<W: Write + Seek> Scene<W> {
             let turn = std::f32::consts::TAU * key as f32 / KEYS as f32;
             0.5 - 0.5 * turn.cos()
         };
-        for (which, channels) in std::mem::take(&mut self.channels).into_iter().enumerate() {
+        for (which, channels) in self.channels.clone().into_iter().enumerate() {
             let keys = (0..=KEYS).map(|key| (time(which, key), 100.0 * strength(key)));
             let keys: Vec<_> = keys.collect();
-            for channel in channels {
-                let node =
-                    self.object("AnimationCurveNode", "DeformPercent", ["AnimCurveNode", ""])?;
-                self.open("Properties70", &[])?;
-                self.property("d|DeformPercent", ["Number", "", "A"], vec![Double(0.0)])?;
-                self.close()?;
-                self.close()?;
-                self.links.push((node, layer));
-                self.drives.push((node, channel, "DeformPercent"));
-                let curve = self.curve(&keys)?;
-                self.drives.push((curve, node, "d|DeformPercent"));
-            }
+            self.strengthen(layer, &channels, &keys)?;
         }
         for joint in bending_joints(model) {
             let here = &model.joints[joint];
@@ -626,6 +632,78 @@ impl<W: Write + Seek> Scene<W> {
             if places.iter().any(|(_, place)| *place != places[0].1) {
                 self.track(layer, joints[joint], ["T", "Lcl Translation"], &places)?;
             }
+        }
+        Ok(())
+    }
+
+    /// A move of the creature as a clip of its own, with a key for every frame.
+    fn play(&mut self, clip: &Clip, joints: &[i64]) -> Result<(), Error> {
+        let time = |frame: usize| {
+            let seconds = frame as f64 / f64::from(flesh_kernel::Move::RATE);
+            (seconds * SECOND as f64).round() as i64
+        };
+        let layer = self.layer(&clip.name, time(clip.frames as usize))?;
+        for track in &clip.tracks {
+            let mut turns: Vec<(i64, Vec3)> = Vec::new();
+            for (frame, turn) in track.turns.iter().enumerate() {
+                let last = turns.last().map(|(_, angles)| *angles);
+                turns.push((time(frame), euler(*turn, last)));
+            }
+            let joint = joints[track.joint];
+            self.track(layer, joint, ["R", "Lcl Rotation"], &turns)?;
+            if !track.places.is_empty() {
+                let places = track.places.iter().enumerate();
+                let places = places.map(|(frame, at)| (time(frame), *at * self.scale));
+                let places: Vec<_> = places.collect();
+                self.track(layer, joint, ["T", "Lcl Translation"], &places)?;
+            }
+        }
+        let keys = |strengths: &[f32]| -> Vec<(i64, f32)> {
+            let strengths = strengths.iter().enumerate();
+            let keys = strengths.map(|(frame, share)| (time(frame), 100.0 * share));
+            keys.collect()
+        };
+        for (which, strengths) in &clip.bends {
+            self.strengthen(layer, &self.channels[*which].clone(), &keys(strengths))?;
+        }
+        for (which, strengths) in &clip.faces {
+            self.strengthen(layer, &self.faces[*which].clone(), &keys(strengths))?;
+        }
+        Ok(())
+    }
+
+    /// Starts a clip, and returns where its curves go.
+    fn layer(&mut self, name: &str, end: i64) -> Result<i64, Error> {
+        let stack = self.object("AnimationStack", name, ["AnimStack", ""])?;
+        self.open("Properties70", &[])?;
+        for (property, time) in [("LocalStop", end), ("ReferenceStop", end)] {
+            self.property(property, ["KTime", "Time", ""], vec![Long(time)])?;
+        }
+        self.close()?;
+        self.close()?;
+        let layer = self.object("AnimationLayer", name, ["AnimLayer", ""])?;
+        self.close()?;
+        self.links.push((layer, stack));
+        Ok(layer)
+    }
+
+    /// How strong some shapes are over time, in percent.
+    fn strengthen(
+        &mut self,
+        layer: i64,
+        channels: &[i64],
+        keys: &[(i64, f32)],
+    ) -> Result<(), Error> {
+        for channel in channels {
+            let node = self.object("AnimationCurveNode", "DeformPercent", ["AnimCurveNode", ""])?;
+            self.open("Properties70", &[])?;
+            self.property("d|DeformPercent", ["Number", "", "A"], vec![Double(0.0)])?;
+            self.close()?;
+            self.close()?;
+            self.links.push((node, layer));
+            self.drives.push((node, *channel, "DeformPercent"));
+            let curve = self.curve(keys)?;
+            self.drives.push((curve, node, "d|DeformPercent"));
         }
         Ok(())
     }
@@ -756,12 +834,13 @@ fn shapes_of(model: &Model, piece: usize) -> impl Iterator<Item = (usize, &str, 
     })
 }
 
-/// The expressions that move a piece, with what they do to every version. The clip leaves them
-/// alone.
-fn faces_of(model: &Model, piece: usize) -> impl Iterator<Item = (&str, &[Moves])> {
-    model.faces.iter().filter_map(move |face| {
+/// The expressions that move a piece, with what they do to every version. The clip that bends
+/// every joint leaves them alone.
+fn faces_of(model: &Model, piece: usize) -> impl Iterator<Item = (usize, &str, &[Moves])> {
+    let faces = model.faces.iter().enumerate();
+    faces.filter_map(move |(which, face)| {
         let (_, versions) = face.moves.iter().find(|(own, _)| *own == piece)?;
-        Some((face.name.as_str(), versions.as_slice()))
+        Some((which, face.name.as_str(), versions.as_slice()))
     })
 }
 

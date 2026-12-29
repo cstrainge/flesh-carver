@@ -1047,11 +1047,14 @@ fn compare(gpu: &Gpu, mut field: Field, scars: ScarRelief) {
             .value;
         // Under a jaw, looking for the place on the mold rounds a little differently.
         let is_carried = field.coat().is_some() && !field.heads().is_empty();
-        let slack = if is_carried { 2e-4 } else { 1e-4 };
+        // So does it over a bend, more so where a joint holds on to what is sculpted on it.
+        let is_bent = field.coat().is_some_and(|coat| !coat.is_still());
+        let slack = if is_carried || is_bent { 2e-4 } else { 1e-4 };
         // Off the skin, looking for the place under clay rounds a little differently too.
         // Next to solid clay places go by faster there, and so does what is rounded.
         let coat = field.coat().map_or(0.0, |coat| match coat.stiff() {
             Some(_) => coat.stretch() / 1.3,
+            None if is_bent => 1.5,
             None => 1.0,
         });
         let slack = slack + 0.01 * coat * kernel.abs();
@@ -1077,8 +1080,21 @@ fn compare(gpu: &Gpu, mut field: Field, scars: ScarRelief) {
                 near.fold((kernel, kernel), |(low, high), d| (low.min(d), high.max(d)));
             is_solid && kernel < -0.005 && (low - slack..high + slack).contains(&shader)
         };
+        // Where a limb folds shut, clay belongs to whichever side is nearer on the mold. Right
+        // on the crease rounding picks one of them.
+        let is_on_crease = || {
+            let ways = [Vec3::X, Vec3::Y, Vec3::Z].map(|way| [way, -way]);
+            let near = ways.as_flattened().iter().map(|way| {
+                let p = Vec3::new(point[0], point[1], point[2]) + 1e-4 * way;
+                field.distance(p).value
+            });
+            let (low, high) =
+                near.fold((kernel, kernel), |(low, high), d| (low.min(d), high.max(d)));
+            let jumps = high - low > 1e-3;
+            field.coat().is_some() && jumps && (low - slack..high + slack).contains(&shader)
+        };
         assert!(
-            is_left_out || (kernel - shader).abs() < slack || is_torn(),
+            is_left_out || (kernel - shader).abs() < slack || is_torn() || is_on_crease(),
             "at {point:?} the kernel says {kernel} and the shader says {shader}"
         );
     }

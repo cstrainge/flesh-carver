@@ -233,7 +233,7 @@ impl Studio {
         };
         let has = |names: &[String], name: &str| names.iter().any(|own| own == name);
         let mut fans = self.fans.iter().flat_map(|made| [&made.names, &made.twins]);
-        if let Some(web) = self.flesh.web_at(hit) {
+        if let Some(web) = self.flesh().web_at(hit) {
             return fans.any(|names| has(&names.webs, &web.web));
         }
         let limb = self.limb_at(hit);
@@ -243,7 +243,7 @@ impl Studio {
     /// The limb whose flesh is nearest.
     fn limb_at(&self, p: Vec3) -> Option<String> {
         let away = |part: &flesh_kernel::Part| part.posed.distance(p).value;
-        let parts = self.flesh.parts().iter();
+        let parts = self.flesh().parts().iter();
         let nearest = parts.min_by(|a, b| away(a).total_cmp(&away(b)))?;
         Some(nearest.name.split_once('.')?.0.to_owned())
     }
@@ -275,7 +275,7 @@ impl Studio {
         };
         let [_, _, facing] = camera.axes();
         // On a head that is there, anything but another head is something new.
-        let is_new = !self.pulls_head() && self.flesh.head_at(hit).is_some();
+        let is_new = !self.pulls_head() && self.flesh().head_at(hit).is_some();
         let is_new = is_new || self.piece_to_copy().is_some();
         let grabbed = (!is_new)
             .then(|| self.grab_fan(hit, facing))
@@ -292,7 +292,7 @@ impl Studio {
     /// be made anew. That is so once it has eyes, or when it comes from a file.
     pub fn nose_under(&self, origin: Vec3, ray: Vec3) -> Option<usize> {
         let hit = self.seen().raycast(origin, ray)?;
-        let head = self.flesh.head_at(hit)?;
+        let head = self.flesh().head_at(hit)?;
         let is_as_made = || {
             let limb = self.limb_at(hit);
             limb.is_some_and(|limb| self.made_of(&limb, false).is_some())
@@ -311,7 +311,7 @@ impl Studio {
     /// if something else has changed it since it was made.
     pub fn pick_fan(&mut self, origin: Vec3, ray: Vec3) -> bool {
         let made = self.seen().raycast(origin, ray).and_then(|hit| {
-            let web = self.flesh.web_at(hit);
+            let web = self.flesh().web_at(hit);
             let (made, ..) = match web {
                 Some(web) => self.made_of(&web.web, true)?,
                 None => self.made_of(&self.limb_at(hit)?, false)?,
@@ -332,7 +332,7 @@ impl Studio {
             true => Some((made.clone(), is_twin)),
             false => Some((made.alone(&self.armature, is_twin)?, false)),
         };
-        let (made, work) = if let Some(web) = self.flesh.web_at(hit) {
+        let (made, work) = if let Some(web) = self.flesh().web_at(hit) {
             let (made, i, is_twin) = self.made_of(&web.web, true)?;
             let (made, is_twin) = own(made, is_twin)?;
             let names = if is_twin { &made.twins } else { &made.names };
@@ -392,7 +392,7 @@ impl Studio {
     }
 
     fn start_fan(&self, hit: Vec3, facing: Vec3) -> Option<FanGrab> {
-        let weights = self.flesh.weights(hit, 0.0);
+        let weights = self.flesh().weights(hit, 0.0);
         let bones = weights
             .into_iter()
             .filter_map(|(part, weight)| Some((part, self.armature.find(&part.name)?, weight)));
@@ -750,14 +750,14 @@ impl Studio {
     /// The skin between limbs that a ray hits first.
     pub fn web_under(&self, origin: Vec3, ray: Vec3) -> Option<Arc<str>> {
         let hit = self.seen().raycast(origin, ray)?;
-        self.flesh.web_at(hit).map(|web| web.web.clone())
+        self.flesh().web_at(hit).map(|web| web.web.clone())
     }
 
     /// Points around the edge of some skin and of its twin.
     pub fn web_edge(&self, name: &str) -> Vec<Vec3> {
         let twin = self.other(name);
         let is_it = |web: &&WebPanel| *web.web == *name || twin.as_deref() == Some(&*web.web);
-        let edge = self.flesh.webs().iter().filter(is_it).flat_map(|web| {
+        let edge = self.flesh().webs().iter().filter(is_it).flat_map(|web| {
             (0..=6)
                 .map(|i| i as f32 / 6.0)
                 .flat_map(|t| [[t, 1.0], [0.5, t]].map(|[u, v]| web.panel.point(u, v)))

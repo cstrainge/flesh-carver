@@ -23,7 +23,7 @@ use crate::value::Value;
 use flesh_syntax::ast::AssignOp;
 
 /// What a limb is, and not what was made of it.
-const ITS_OWN: [&str; 9] = [
+const ITS_OWN: [&str; 10] = [
     "parent",
     "points",
     "radius",
@@ -32,6 +32,7 @@ const ITS_OWN: [&str; 9] = [
     "glide",
     "secondary",
     "export",
+    "edit",
     "material",
 ];
 /// Lists with a number for each point of the limb.
