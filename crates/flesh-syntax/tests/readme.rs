@@ -8,6 +8,13 @@ use std::{
 const MOST_LINES: usize = 110;
 const MOST_WORDS: usize = 750;
 
+/// Where our own files are on the web: pictures at the first, pages and folders at the others.
+const OURS: [&str; 3] = [
+    "https://raw.githubusercontent.com/cstrainge/flesh-carver/main/",
+    "https://github.com/cstrainge/flesh-carver/blob/main/",
+    "https://github.com/cstrainge/flesh-carver/tree/main/",
+];
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -28,7 +35,8 @@ fn the_readme_is_no_bag_of_holding() {
 
 #[test]
 fn links_and_pictures_are_there() {
-    let mut pages = vec![root().join("README.md")];
+    let readme = root().join("README.md");
+    let mut pages = vec![readme.clone()];
     for folder in ["docs", "docs/manual"] {
         let files = fs::read_dir(root().join(folder)).unwrap();
         let files = files.map(|file| file.unwrap().path());
@@ -47,8 +55,21 @@ fn links_and_pictures_are_there() {
             .filter_map(|rest| rest.split_once('"'));
         for (link, _) in in_markdown.chain(in_html) {
             let file = link.split('#').next().unwrap();
-            let is_here = !file.is_empty() && !link.contains("://");
-            if is_here && !page.parent().unwrap().join(file).exists() {
+            let ours = OURS.iter().find_map(|start| file.strip_prefix(start));
+            let target = match ours {
+                Some(path) => root().join(path),
+                None if file.is_empty() || link.contains("://") => continue,
+                // crates.io looks for these in another folder than GitHub does.
+                None if page == readme => {
+                    lost.push(format!(
+                        "README.md needs the whole address of {link}, starting with one of\n{}",
+                        OURS.join("\n")
+                    ));
+                    continue;
+                }
+                None => page.parent().unwrap().join(file),
+            };
+            if !target.exists() {
                 lost.push(format!("{} links to {link}", page.display()));
             }
         }

@@ -57,7 +57,7 @@ Export bones and flesh apart = separate files, two meshes, skeleton only, bones 
 Export for resin printing = 3d print, stl, printer, miniature, figurine, slicer, chitubox, lychee, print it, hollow, drain holes, statue
 
 Tool: Select = rotate this, turn it around, move this part, scale it, make it bigger, make this smaller, turn the head, click on things, proportional editing, move the horn, drag it somewhere else, move it over there, put it somewhere else, shift it, pick, choose, grab, click on something, move an object, move a part, transform, gizmo, arrows, scale, rotate a part, turn a muscle, select several, box select, multi select, handles, grab g, resize a part, edit what is there, adjust a part, slide a leg over
-Tool: Pose = close the eyes, open the mouth, stand up straight, sit down, kneel, hold the arms up, arms down, bend it, wave, bend, bend the arm, bend the knee, move the arm, raise the leg, posing, articulate, transpose, ik, rig, swing, make a fist, sit, crouch, stand, twist the wrist, rotate a joint, position, open the jaw, close the eyes, turn the head
+Tool: Pose = stand up straight, sit down, kneel, hold the arms up, arms down, bend it, wave, bend, bend the arm, bend the knee, move the arm, raise the leg, posing, articulate, transpose, ik, rig, swing, make a fist, sit, crouch, stand, twist the wrist, rotate a joint, position, turn the head
 Tool: Stretch = make the legs shorter, make the neck longer, resize the arm, too long, too short, small arms, bone length, longer, shorter, longer legs, long neck, short arms, lengthen, make the arm longer, proportions, move a joint, move a bone, taller, resize a bone, edit bones, reshape the skeleton, add a joint, change the size of a limb
 Tool: Shape = bigger head, make it bigger, wide hips, narrow hips, chest, waist, bigger belly, shape the torso, big shoulders, wider, broad shoulders, narrow waist, flat, deep chest, width, body shape, make the body wider, slimmer torso, hips, silhouette, outline, proportions, bulk, make the head bigger, snout longer, tube man, barrel chest, thicker body
 Tool: Grow = more arms, six legs, tentacles, tails, horns, antlers, spike, spikes, long tail, add a neck, trunk, an arm, a leg, arm, leg, limb, add a limb, add an arm, add a leg, add a tail, extrude, new arm, more legs, extra arms, tentacle, horn, neck, pull out a limb, snake hook, zspheres, insert, sprout, make a leg, antler, add a bone, add a finger, tail
@@ -109,6 +109,10 @@ Look from the bottom = bottom view, from below, underneath, under, camera
 
 Play = preview the movement, see it move, run the animation, test the motion, watch it move, stop the movement, pause
 Relax = reset the pose, t-pose, a-pose, rest pose, clear the pose, back to normal, straighten, default pose, neutral, undo the pose, bind pose
+Open the jaw = open the mouth, open mouth, jaw, mouth, gape, bite, chew, roar, scream, yawn, show the teeth, jaw bone, talk
+Shut the jaw = close the mouth, close the jaw, shut the mouth, jaw, mouth, bite, clench
+Open the eyelids = open the eyes, eyelid, lids, wake up, wide eyes
+Shut the eyelids = close the eyes, blink, wink, sleep, eyelid, lids, squint
 Look at me = eyes follow, gaze, stare, make the eyes look at the camera, aim the eyes, eye contact, cross-eyed
 Animate = timeline, keyframes, make it walk, walk cycle, make it move, animation, clip, motion, action, dance, attack animation, idle animation, dope sheet
 Move: * = keyframe, timeline, frame, animation, clip, action
