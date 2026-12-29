@@ -192,7 +192,7 @@ impl Move {
     pub fn at(&self, armature: &Armature, frame: f32) -> Option<Pose> {
         let frame = self.wrap(frame);
         let around = self.around(frame)?;
-        let [before, from, to, after] = around.map(|key| key.map(|(at, i)| (at, i)));
+        let [before, from, to, after] = around;
         let ((start, from), (end, to)) = (from?, to?);
         let pose = |i: usize| self.keys[i].stance.pose(armature);
         if from == to || end <= start {

@@ -107,7 +107,9 @@ impl Outline {
         let [red, green, blue] = BONE.rgb;
         // Blue comes first, whatever the type says. That is how GPUI wants it.
         let pixels = covers
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|pixel| [blue, green, red, pixel[3]])
             .collect();
         let pixels = image::RgbaImage::from_raw(SIDE, SIDE, pixels)?;

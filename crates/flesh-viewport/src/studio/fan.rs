@@ -407,7 +407,7 @@ impl Studio {
                 let aside = hit - on_bone;
                 let aside = aside - facing * aside.dot(facing);
                 let aside = aside.clamp_length_max(0.6 * thick);
-                let aside = aside + self.fan_flank(end, &bone, on_bone, hit, facing);
+                let aside = aside + self.fan_flank(end, bone, on_bone, hit, facing);
                 // Wings and fins lie on the skin. From the side they belong in the middle or
                 // on the flank, and that is settled already.
                 let lies = self.fan_shape.skin > PALM && facing.x.abs() < 0.7;
@@ -417,7 +417,7 @@ impl Studio {
             // The end of a tail or a limb. A ball of clay has nothing but its root.
             _ if end != Armature::ROOT => (end, None, bone.end()),
             _ => {
-                let aside = self.fan_flank(end, &bone, bone.end(), hit, facing);
+                let aside = self.fan_flank(end, bone, bone.end(), hit, facing);
                 (end, None, bone.end() + aside)
             }
         };

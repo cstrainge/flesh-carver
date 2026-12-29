@@ -1132,7 +1132,7 @@ impl Clay {
         let old = old.map(|(page, before)| (*page, Some(before.clone())));
         let pages: Vec<_> = new.chain(old).collect();
         let mixed = pages.into_par_iter().map(|(page, before)| {
-            let mut values = Page::clone(&self.pages[page as usize - 1]);
+            let mut values = *self.pages[page as usize - 1];
             let before = before.as_deref().unwrap_or(&EMPTY);
             for (value, before) in values.iter_mut().zip(before) {
                 *value = before + dose * (*value - before);
@@ -3305,7 +3305,7 @@ impl Coat {
             return;
         };
         self.held = spread(stiff.patches(), |patch| {
-            let (mut center, turn) = self.from_mold(patch.center);
+            let (mut center, turn) = self.out_of_mold(patch.center);
             // Up or down onto the skin as it is now.
             let out = turn * patch.out;
             if self.jaws.is_empty() {
@@ -3316,7 +3316,7 @@ impl Coat {
             StiffNow { center, turn }
         });
         let both = || stiff.patches().iter().zip(&self.held);
-        let most = both().map(|(patch, now)| now.stretch(patch, |q| self.from_mold(q).0));
+        let most = both().map(|(patch, now)| now.stretch(patch, |q| self.out_of_mold(q).0));
         self.stretch += most.fold(0.0, f32::max);
         self.stretch = self.stretch.min(MOST_STRETCHED);
         // A bone only has to know those that can reach where it is the nearest.
@@ -3363,7 +3363,7 @@ impl Coat {
     }
 
     /// Where a place on the mold is now, if its clay is soft, and how it is turned.
-    fn from_mold(&self, q: Vec3) -> (Vec3, Quat) {
+    fn out_of_mold(&self, q: Vec3) -> (Vec3, Quat) {
         let near = |bone: &CoatBone| {
             let (t, away) = axis(&bone.mold, q);
             away - radius(&bone.mold, t)
@@ -3385,7 +3385,7 @@ impl Coat {
             } else {
                 weight
             };
-            turn = turn + turned * side;
+            turn += turned * side;
             total += weight;
         }
         (at / total, turn.normalize())
