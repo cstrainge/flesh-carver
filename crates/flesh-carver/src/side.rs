@@ -115,6 +115,10 @@ impl Side {
                 About::Tool
             };
         }
+        // Other settings are read from their beginning.
+        if has_other_tool {
+            self.list.set_offset(Point::default());
+        }
         // Nothing is ever hidden behind an empty tab.
         if !has(self.tab)
             && let Some((tab, _)) = TABS.iter().find(|(tab, _)| has(*tab))
@@ -135,6 +139,19 @@ impl Side {
     #[cfg(test)]
     pub fn open(&mut self, tab: About) {
         self.tab = tab;
+    }
+
+    #[cfg(test)]
+    pub fn scrolled(&self) -> Pixels {
+        self.list.offset().y
+    }
+
+    #[cfg(test)]
+    pub fn scroll_to(&self, y: Pixels) {
+        self.list.set_offset(Point {
+            y,
+            ..Point::default()
+        });
     }
 
     /// The field that has the keyboard.
