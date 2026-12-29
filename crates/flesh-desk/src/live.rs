@@ -69,7 +69,7 @@ pub fn engine(
     // Every image that waits for the screen is one more that the hand is ahead of it.
     config.desired_maximum_frame_latency = 1;
     config.usage |= wgpu::TextureUsages::COPY_DST;
-    let engine = Engine::warm_up(gpu, config.format);
+    let engine = Engine::warm_up(gpu, config.format)?;
     Ok((engine, Canvas { surface, config }))
 }
 
@@ -87,6 +87,11 @@ impl Live {
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, studio: &Studio) {
         self.engine.load(studio);
+        self.forget();
+    }
+
+    /// Draws the next one, even if it is the same.
+    pub fn forget(&mut self) {
         self.shown = None;
     }
 

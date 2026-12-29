@@ -268,7 +268,7 @@ pub fn all(desk: &Desk<'_>) -> Vec<Command> {
         add(&mut list, &group.title, &[], group.settings);
     }
     if desk.picks_strokes && !desk.has_stroke {
-        let fresh = [Action::PickStrokes(false)];
+        let fresh = [Action::Pick(Tool::Sculpt)];
         add(&mut list, "Sculpt", &fresh, settings::brushes(desk));
     }
     for tool in Tool::ALL.into_iter().filter(|tool| *tool != desk.tool) {
@@ -386,14 +386,30 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         Command::new(
             "Export whole creature",
             "Quads and bones in one file, for Blender and game engines",
-            Action::AskToExport { in_layers: false },
+            Action::AskToExport {
+                in_layers: false,
+                for_unreal: false,
+            },
         )
         .under(Menu::File, 2)
-        .words("fbx mesh unreal unity game rig topology"),
+        .words("fbx mesh unity godot game rig topology"),
+        Command::new(
+            "Export for Unreal",
+            "One file to drop into Unreal, with nothing to set",
+            Action::AskToExport {
+                in_layers: false,
+                for_unreal: true,
+            },
+        )
+        .under(Menu::File, 2)
+        .words("fbx mesh game engine rig ue5 epic"),
         Command::new(
             "Export bones and flesh apart",
             "Two files on the same skeleton",
-            Action::AskToExport { in_layers: true },
+            Action::AskToExport {
+                in_layers: true,
+                for_unreal: false,
+            },
         )
         .under(Menu::File, 2)
         .words("fbx mesh unreal unity game rig layers"),
@@ -423,6 +439,7 @@ fn pick(tool: Tool, is_in_hand: bool) -> Command {
         Tool::Plate => "armor bone rib shell scale add",
         Tool::String => "drive rig heart beat move plates",
         Tool::Scar => "wound gash cut skin",
+        Tool::Vein => "blood vessel network random root crack bulge grow",
         Tool::Mask => "paint texture glow",
         Tool::Skin => "scales hide armor bark cobbles shingles pattern cover dress",
         Tool::Hair => "fur mane beard whisker lash tendril strand lock comb brush",
@@ -662,6 +679,21 @@ fn moves(timeline: &Timeline) -> Vec<Command> {
             Action::Blink,
         )
         .words("eyes lids wink shut close"),
+        Command::new(
+            match timeline.shows_weight {
+                true => "Move: Hide the weight",
+                false => "Move: Show the weight",
+            },
+            "Where the weight is, and a ghost where it wants the body to go",
+            Action::ShowWeight(!timeline.shows_weight),
+        )
+        .words("physics balance gravity heavy ghost mass"),
+        Command::new(
+            "Move: Go where the weight wants",
+            "Puts the keys where the ghost is. Undo brings them back",
+            Action::TakeWeight,
+        )
+        .words("physics balance gravity ghost jump fall take"),
         Command::new(
             "Move: Next key",
             "Goes to the next key pose",

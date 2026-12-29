@@ -46,8 +46,10 @@ mod force;
 mod glide;
 mod hair_look;
 mod head;
+mod heft;
 mod hide;
 mod lay;
+mod lump;
 mod mask;
 mod memo;
 mod mouth;
@@ -71,6 +73,7 @@ mod take;
 mod tie;
 mod tug;
 mod turning;
+mod veins;
 mod web;
 mod wound;
 mod wring;
@@ -97,7 +100,9 @@ pub use fold::Fold;
 pub use glam::{Mat3, Quat, Vec2, Vec3};
 pub use hair_look::HairLook;
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
+pub use heft::{Heft, Lean, Moment};
 pub use hide::{Grain, Hide, Look, MOST_NEAR, Pelt, PosedPelt, Tile, Worn};
+pub use lump::Lump;
 pub use mask::{
     Cuts, Finish, Mask, PlaceNumber, Places, PosedCuts, PosedMask, Site, Spread, SpreadNumber,
     Within,
@@ -119,4 +124,5 @@ pub use take::Take;
 pub use tie::{Lesson, Shift, Tie};
 pub use tug::{Expression, Lip, PosedTug, Tug};
 pub use turning::{Hinge, Turning};
+pub use veins::{Ground, Veins};
 pub use web::{Panel, Web, WebPanel};

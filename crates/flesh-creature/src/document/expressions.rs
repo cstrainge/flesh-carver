@@ -138,6 +138,19 @@ impl Document {
         self.set_lines("tug", &tug.name, lines)
     }
 
+    /// Moves pulls to where the skin that they hold went, as a part of the drag that moved
+    /// it. They stay on their bones.
+    pub fn carry_tugs(&mut self, tugs: &[Tug]) -> bool {
+        tugs.iter().all(|tug| {
+            let lines = vec![
+                ("at", tuple(tug.at)),
+                ("reach", to_nearest(tug.reach, 1e3)),
+                ("pull", tuple(tug.pull)),
+            ];
+            self.write_lines("tug", &tug.name, Some(lines))
+        })
+    }
+
     /// Takes out a pull, as a drag that can still be cancelled. Returns false if there is none
     /// by that name, or if it is inherited.
     pub fn delete_tug(&mut self, name: &str) -> bool {

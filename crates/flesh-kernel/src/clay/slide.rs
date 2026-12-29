@@ -90,7 +90,7 @@ impl Clay {
         dense.extend_pressed(self.bind(end), now);
         for (i, next) in course.iter().enumerate().skip(1) {
             loop {
-                let spacing = Self::spacing(resized.width_for(now));
+                let spacing = Self::spacing_for(&resized, now);
                 let far = end.distance(*next);
                 if far < spacing {
                     break;

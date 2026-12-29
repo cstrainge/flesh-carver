@@ -6,7 +6,7 @@ use flesh_kernel::{
     Armature, Bone, Expression, Eye, Floor, Head, HeadMap, Joint, Mouth, Move, Pose, Quat, Stance,
     Vec3,
 };
-use flesh_mesh::{Clip, Model, Surface, write_fbx};
+use flesh_mesh::{Clip, Model, Surface, write_fbx, write_unreal_fbx};
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
@@ -170,6 +170,35 @@ fn it_looks_cocks_its_head_and_blinks_once_as_a_clip() {
 
     let mut file = Cursor::new(Vec::new());
     write_fbx(&model.joined(), None, &mut file).unwrap();
+
+    // Unreal gets the same moves with one mesh, z up and the ground at 0.
+    let one = model.for_unreal(Some(-0.1));
+    assert!(one.pieces.len() == 1 && model.pieces.len() == 4);
+    let sizes = |model: &Model| model.sizes();
+    assert_eq!(sizes(&one), sizes(&model));
+    for frame in [0, 20, 30] {
+        let ours = played(&model, clip, frame);
+        let theirs = played(&one, &one.clips[0], frame);
+        for (a, b) in ours.iter().zip(theirs) {
+            let a = Vec3::new(a.x, -a.z, a.y + 0.1);
+            assert!(a.distance(b) < 1e-4, "{a} against {b} at {frame}");
+        }
+    }
+    let mut file = Cursor::new(Vec::new());
+    write_unreal_fbx(&one, Some("skins"), &mut file).unwrap();
+    let file = file.into_inner();
+    let has = |text: &str| file.windows(text.len()).any(|part| part == text.as_bytes());
+    for name in [
+        "root",
+        "creature_look",
+        "creature_flesh",
+        "creature_skin_normal.png",
+        "creature_eye_color.png",
+        "creature_tooth_color.png",
+    ] {
+        assert!(has(name), "no {name}");
+    }
+    assert!(!has("Bend every joint"));
 }
 
 #[test]
@@ -203,4 +232,50 @@ fn a_foot_on_the_floor_stays_put_in_a_clip() {
     };
     let [free, stands] = [slips(None), slips(Some(&Floor::level(0.0)))];
     assert!(stands < 0.5 * free, "{stands} against {free}");
+}
+
+#[test]
+fn a_loose_tail_trails_behind_in_a_clip() {
+    let joint = |x, y| Joint::new(Vec3::new(x, y, 0.0), 0.05, 0.01);
+    let tail = |loose: f32| {
+        let mut armature = Armature::new("body", joint(0.0, 0.0));
+        let mut last = armature.grow(Armature::ROOT, "hip", joint(0.0, 0.4), Bone::default());
+        for (i, name) in ["tail1", "tail2", "tail3"].into_iter().enumerate() {
+            let at = Joint {
+                loose,
+                ..joint(0.3 * (i + 1) as f32, 0.4)
+            };
+            last = armature.grow(last, name, at, Bone::default());
+        }
+        armature
+    };
+    let clip = |loose: f32| {
+        let armature = tail(loose);
+        let field = armature.compile().unwrap();
+        let mut wag = Move::new("wag", 24, true);
+        for (frame, angle) in [(0, -0.6), (12, 0.6)] {
+            let mut pose = Pose::default();
+            let hip = armature.find("hip").unwrap();
+            pose.bend(hip, Quat::from_rotation_z(angle));
+            wag.set_key(frame, Stance::of(&armature, &pose));
+        }
+        let mut model = Model::new("rat", &armature, &field).unwrap();
+        model.add_moves(&armature, None, &field, &[wag], None);
+        let track = |name: &str| {
+            let mut tracks = model.clips[0].tracks.iter();
+            let track = tracks.find(|track| model.joints[track.joint].name == name);
+            track.map(|track| track.turns.clone())
+        };
+        (track("hip"), track("tail1"))
+    };
+    let (stiff_hip, stiff) = clip(0.0);
+    let (hip, loose) = clip(0.6);
+    assert!(stiff.is_none(), "it goes with the hip");
+    let loose = loose.expect("it swings");
+    // What the artist posed stays, and the loop still closes.
+    let same = stiff_hip.unwrap().into_iter().zip(hip.unwrap());
+    assert!(same.into_iter().all(|(a, b)| a.angle_between(b) < 1e-3));
+    assert!(loose[0].angle_between(loose[24]) < 1e-3);
+    let far = loose.iter().map(|turn| turn.angle_between(loose[0]));
+    assert!(far.fold(0.0, f32::max) > 0.05);
 }
