@@ -778,6 +778,16 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         ],
     });
     if !desk.picks_strokes {
+        if let Some(is_on) = desk.all_segments {
+            list.push(Setting::Switch {
+                label: "All segments at once",
+                more: "What you sculpt on one segment of a bone goes on all of them, each at its \
+                       own size. Switch it off to rough up single ones."
+                    .to_owned(),
+                is_on,
+                act: Action::AllSegments,
+            });
+        }
         if desk.linked > 1 {
             let text = "What you sculpt on one linked limb goes on all of them.";
             list.push(hint(text));

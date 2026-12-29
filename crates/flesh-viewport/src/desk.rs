@@ -312,6 +312,8 @@ pub struct Desk<'a> {
     /// The export group that what is selected is in, if anything is: no name if it is in
     /// none, or if there are several.
     pub export_group: Option<Option<String>>,
+    /// Whether a stroke on one segment of a bone goes on all of them, if there are any.
+    pub all_segments: Option<bool>,
     /// All of them, with how many parts are in each.
     pub export_groups: Vec<(String, usize)>,
     /// Whether the limits of joints are being set, and not poses.
@@ -552,6 +554,8 @@ pub enum Action {
     ExportGroup(String),
     /// Selects all that is in one.
     PickExportGroup(String),
+    /// Whether what is sculpted on one segment of a bone goes on all of them.
+    AllSegments(bool),
     Turning(Kind),
     /// Shows the limits of joints to change them, or puts them away.
     SetLimits(bool),

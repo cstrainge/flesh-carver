@@ -232,7 +232,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   go on working. Every bone is a plain pole until you do something to it. Select a joint for
   *Bone thickness*, *Bone width* (wide and flat like a shoulder blade) and *Segments*, which
   divides a bone evenly, like a spine. With *Stretch* you drag
-  one segment longer or shorter, and the ones around it give way. The flesh comes back with *All*. What you sculpt
+  one segment longer or shorter, and the ones around it give way. Turn on *All segments at
+  once* in Sculpt and what you do to one vertebra lands on every other, as big as each of
+  them is. Turn it off to rough up a single one. The flesh comes back with *All*. What you sculpt
   on a bone lifts the thin flesh over it a little, and a bone that gets to the skin pushes it
   out. Pull the skin tight (*Skin* in the Fat tool) and knuckles and ribs stand out clearly. That
   shows a moment after you come back up. Changing the number of segments hides what was

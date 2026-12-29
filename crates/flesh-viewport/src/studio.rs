@@ -273,6 +273,8 @@ pub struct Studio {
     bundles: Vec<Range<usize>>,
     /// The limbs that get what is sculpted on any of them, by their names.
     linked: Vec<Arc<str>>,
+    /// Whether a stroke on one segment of a bone goes on the others too.
+    all_segments: bool,
     /// The limb that others are to be made like, by the joint that it starts at.
     finished: Option<Arc<str>>,
     /// The limbs that were made like it since, which are one step to undo together.
@@ -459,6 +461,7 @@ impl Studio {
             undone: Vec::new(),
             bundles: Vec::new(),
             linked: Vec::new(),
+            all_segments: false,
             finished: None,
             duplicated: None,
             mark: None,

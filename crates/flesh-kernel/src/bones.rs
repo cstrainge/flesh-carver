@@ -132,6 +132,29 @@ impl Armature {
             .collect()
     }
 
+    /// How big each segment of a limb is at rest, and which way it lies.
+    pub fn segment_boxes(&self, limb: &str) -> Vec<SegmentBox> {
+        let frames = self.frames(&Pose::default());
+        let rest = self.bone_places(&frames);
+        let Some(row) = self.row_of(limb, [&rest, &rest], &frames) else {
+            return Vec::new();
+        };
+        let front = self.front_of(limb);
+        let whole = row.length();
+        let boxes = spans(self.segments(limb)).into_iter().map(|[from, to]| {
+            let spot = row.at(0.5 * (from + to) * whole);
+            let front = crate::capsule::square_front(front, spot.way);
+            let w = spot.aspect.max(0.01).sqrt();
+            SegmentBox {
+                middle: spot.rest,
+                axes: [spot.way.cross(front), front, spot.way],
+                half: [spot.radius * w, spot.radius / w, 0.5 * (to - from) * whole]
+                    .map(|half| half.max(1e-6)),
+            }
+        });
+        boxes.collect()
+    }
+
     /// Only the hard bones, in a pose. `flesh` is the same creature in the same pose, whose
     /// plates and solid limbs are in it too.
     ///
@@ -288,6 +311,32 @@ impl Armature {
         }
         let row = Row { places };
         (row.places.len() > 1 && row.length() > 1e-6).then_some(row)
+    }
+}
+
+/// The room that a segment of a bone takes: across, from front to back, and along the limb.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SegmentBox {
+    pub middle: Vec3,
+    pub axes: [Vec3; 3],
+    /// Half as long as it is along each of those.
+    pub half: [f32; 3],
+}
+
+impl SegmentBox {
+    /// The same place in another one.
+    pub fn across(&self, other: &Self, p: Vec3) -> Vec3 {
+        let way = p - self.middle;
+        let parts = (0..3).map(|i| {
+            let share = way.dot(self.axes[i]) / self.half[i];
+            other.axes[i] * (share * other.half[i])
+        });
+        other.middle + parts.sum::<Vec3>()
+    }
+
+    /// How big it is, whatever its shape.
+    pub fn size(&self) -> f32 {
+        self.half.iter().product::<f32>().cbrt()
     }
 }
 

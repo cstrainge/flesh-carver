@@ -1389,6 +1389,8 @@ impl App {
             export_group: (self.tool == Tool::Select)
                 .then(|| self.studio.export_group(selected))
                 .flatten(),
+            all_segments: (self.tool == Tool::Sculpt && self.studio.has_segments())
+                .then(|| self.studio.sculpts_all_segments()),
             export_groups: match self.tool {
                 Tool::Select => self.studio.export_groups(),
                 _ => Vec::new(),
@@ -1757,6 +1759,7 @@ impl App {
                     self.tuning = Some(Tuning::Joint);
                 }
             }
+            Action::AllSegments(all) => self.studio.sculpt_all_segments(all),
             Action::ExportGroup(name) => {
                 self.stop_playing();
                 let selected = self.selected();
