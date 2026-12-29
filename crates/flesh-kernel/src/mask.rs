@@ -115,7 +115,8 @@ pub struct Places {
     pub below: u8,
     /// Along the edge of that one.
     pub around: u8,
-    /// How much of all that is missing, in blotches.
+    /// How much of all that is missing, in blotches. If there is nothing else, how much is missing
+    /// from everywhere.
     pub patchy: u8,
 }
 
@@ -167,6 +168,11 @@ impl Places {
 
     /// Whether it goes nowhere by itself.
     pub fn is_nowhere(&self) -> bool {
+        self.patchy == 0 && self.has_no_reason()
+    }
+
+    /// Whether nothing about a place draws it there. With blotches it is all over then.
+    fn has_no_reason(&self) -> bool {
         let all = [
             self.folds,
             self.seams,
@@ -196,7 +202,10 @@ impl Places {
         ];
         // Two reasons to be somewhere are better than one, but there is no more than all.
         let missing = all.map(|(much, there)| 1.0 - 0.01 * f32::from(much) * there);
-        let there = 1.0 - missing.iter().product::<f32>();
+        let there = match self.has_no_reason() {
+            true if self.patchy > 0 => 1.0,
+            _ => 1.0 - missing.iter().product::<f32>(),
+        };
         let patchy = 0.01 * f32::from(self.patchy);
         let edge = (site.blotch - 0.8 * patchy) / 0.2;
         let edge = edge.clamp(0.0, 1.0);
