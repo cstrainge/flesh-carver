@@ -37,7 +37,7 @@ fn relief(flesh: &Field, claw: &str) -> Vec<f32> {
         let along = 0.5 + 0.025 * i as f32;
         let piece = (along * (plate.path.len() - 1) as f32) as usize;
         for j in 0..12 {
-            let out = Vec2::from_angle(j as f32 * 0.5236);
+            let out = Vec2::from_angle(j as f32 * std::f32::consts::FRAC_PI_6);
             let p = plate.limb_spot(along, out, 0.0);
             found.push(-flesh.distance(p).value / plate.radius_at(piece));
         }
@@ -284,7 +284,7 @@ fn both_claws_of_a_pair_are_sculpted() {
         for i in 0..24 {
             for j in 0..12 {
                 let plate = studio.flesh().plate("horn_left.0").unwrap();
-                let out = Vec2::from_angle(j as f32 * 0.5236);
+                let out = Vec2::from_angle(j as f32 * std::f32::consts::FRAC_PI_6);
                 let p = plate.limb_spot(0.4 + 0.024 * i as f32, out, 0.0);
                 let [a, b] = [p, mirrored(p)].map(|p| studio.flesh().distance(p).value);
                 assert!((a - b).abs() < 3e-4, "{a} {b}");

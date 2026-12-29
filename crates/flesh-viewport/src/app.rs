@@ -3266,6 +3266,8 @@ impl App {
                 if let Some(hold) = self.muscle_hold(at, reach) {
                     return self.take_muscle(hold, at, reach);
                 }
+                // All arms look alike this way, and none takes hold of something in its guard.
+                #[expect(clippy::collapsible_match)]
                 match self.gizmo_under(at, reach).map(|(of, _)| of) {
                     Some(GizmoOf::Plate) => {
                         if self.studio.select_press(&self.camera, at, reach) {

@@ -459,7 +459,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::Shape => {
             let is_spot = dice.between(0.0, 1.0) < 0.5;
             studio.shape_spot(is_spot);
-            let chosen = Some(handle).filter(|_| dice.between(0.0, 1.0) < 0.5);
+            let chosen = (dice.between(0.0, 1.0) < 0.5).then_some(handle);
             if studio.press_shape(&camera, ray(place), chosen) {
                 for at in on_way(place, to, 4) {
                     studio.pull_shape(camera.eye(), ray(at));

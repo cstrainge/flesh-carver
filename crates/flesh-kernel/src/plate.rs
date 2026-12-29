@@ -295,6 +295,7 @@ impl Plate {
     /// Puts it in the body. `near` are the parts whose flesh carries it. It is shifted
     /// for good, and then some more while it swings. `bedded` stands for itself, the resting
     /// flesh and which of that is `near`.
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn placed(
         &self,
         bedded: Key,

@@ -108,6 +108,7 @@ impl Skeleton {
 /// Writes a creature for Blender, a game engine or a cloth tool. The ending of the file
 /// picks the format. `original` is what it is a [variant](crate::Studio::original) of. An
 /// `.fbx` gets a folder with textures next to it. A new one in the same place replaces it.
+#[expect(clippy::too_many_arguments)]
 pub fn export(
     name: &str,
     armature: &Armature,
