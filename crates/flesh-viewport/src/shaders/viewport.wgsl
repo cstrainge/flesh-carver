@@ -189,6 +189,11 @@ fn solid_distance(p: vec3f, cell: Cell) -> f32 {
     return textureSampleLevel(rough, solid_sampler, at, 0.0).x;
 }
 
+// Steeper than this, distances are not those of plain flesh.
+const STEEP = 1.6;
+// How often a ray that has to look closer goes back to begin outside of the skin.
+const MOST_RETREATS = 8;
+
 // Distance to the surface along the ray, or -1 for a miss.
 //
 // The samples in the map say where the skin is to within a fraction of the space between them,
@@ -217,6 +222,9 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     // How far to look at the flesh all along.
     var until = 0.0;
     var tries = 0;
+    // The first place that turned out to be inside, so the skin is before that.
+    var inside = 1e30;
+    var retreats = 0;
     for (var i = 0; i < MAX_STEPS && t < span.y && steps_left > 0u; i++) {
         let p = origin + ray * t;
         let cell = cell_at(p);
@@ -233,6 +241,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                 if d <= 0.0 && before.y < 1e30 && before.y > 0.0 {
                     state = SEEKS;
                     tries = 0;
+                    inside = 1e30;
                     until = t + gap;
                     t = mix(before.x, t, before.y / (before.y - d));
                     if close < 0.0 {
@@ -249,7 +258,10 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                     last = vec2f(t, -1.0);
                     continue;
                 }
-                if d < band && close < 0.0 {
+                // Skin in front of a hollow can be so thin that no sample is in it, but around
+                // there the distance is steep.
+                let thin = select(0.0, (steep - 1.0) * gap, steep > STEEP);
+                if d < band + thin && close < 0.0 {
                     close = t;
                 }
                 before = vec2f(t, d);
@@ -268,6 +280,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                 continue;
             }
         }
+        under_skin = 0.0;
         let flesh = flesh_in(p, view.flesh_slope, cell.at);
         found = flesh;
         let slope = min(flesh.slope, 1.15 * steep);
@@ -278,6 +291,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
             t += min(clear, flesh.horizon);
             continue;
         }
+        let is_deep = under_skin > 0.1 * gap;
         let scar = skin_scarring(p);
         let away = min(flesh.skin - scar.raised + scar.carved, flesh.hard + scar.gouged);
         let step = away / (slope + view.scar_slope);
@@ -293,15 +307,23 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
             continue;
         }
         if state == SEEKS {
-            if abs(step) < 0.25 * view.pixel * t {
+            let blink = 0.25 * view.pixel * t;
+            // Behind thin skin is the wall of a mouth or a socket, where a ray comes out again.
+            let moved = t - last.x;
+            let is_leaving = tries > 0 && abs(moved) > blink && (away - last.y) * moved > 0.0;
+            let is_behind = t > inside || is_leaving || (abs(step) < blink && is_deep);
+            if abs(step) < blink && !is_behind {
                 return t;
+            }
+            if away < 0.0 {
+                inside = min(inside, t);
             }
             var next = t + 1.2 * away;
             if tries > 0 && away != last.y {
                 next = t - away * (t - last.x) / (away - last.y);
             }
             tries++;
-            if tries > 5 || abs(next - until) > 3.0 * gap {
+            if is_behind || tries > 5 || abs(next - until) > 3.0 * gap {
                 // Not as the samples say.
                 state = WALKS;
                 t = max(close - gap, span.x);
@@ -310,6 +332,12 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
             }
             last = vec2f(t, away);
             t = next;
+            continue;
+        }
+        // It has to come from outside, or it would find the wall of a mouth from within.
+        if last.y < 0.0 && (is_deep || away < 0.0) && retreats < MOST_RETREATS && t > span.x {
+            retreats++;
+            t = max(t - 2.0 * gap, span.x);
             continue;
         }
         if step < 0.25 * view.pixel * t {

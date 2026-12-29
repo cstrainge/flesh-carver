@@ -2274,6 +2274,10 @@ struct Melted {
     horizon: f32,
 }
 
+// How far under the skin of a head with a mouth the last place was. `with_heads` only makes it
+// more, so set it to 0 before.
+var<private> under_skin: f32;
+
 // Melts heads into the flesh, `count` of them from the one numbered `first` on. The skin comes
 // from where `pulled` says, but teeth stay.
 fn with_heads(
@@ -2318,6 +2322,7 @@ fn with_heads(
         let near = max(softness - abs(melted.distance - head), 0.0);
         melted.distance = min(melted.distance, head) - near * near / (4.0 * softness);
         if has_mouth {
+            under_skin = max(under_skin, -head);
             // Teeth stay this close to the skin.
             let overbite = head_data[at + 26u];
             var bitten = q / size;

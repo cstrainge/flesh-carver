@@ -316,3 +316,78 @@ fn flesh_goes_flat_as_soon_as_the_card_can_draw_it() {
     assert!(!pair.old.waits_for_more());
     pair.check(&studio, "putting it down");
 }
+
+/// The cheeks of a big creature are thinner than what is between two samples of the map. No ray
+/// may end on the far side of them, or show the teeth behind shut lips.
+#[test]
+fn nothing_shows_through_shut_lips() {
+    let rows = (0..12).map(|i| {
+        let along = i as f32 / 11.0;
+        let wide = 0.3 - 0.17 * along;
+        let row = (0..9).map(|k| {
+            // Flat on both sides, like a snout that was pinched.
+            let around = k as f32 / 8.0 * std::f32::consts::PI;
+            format!("{:.4}", wide * (1.0 - 0.35 * around.sin().powi(2)))
+        });
+        format!("[{}]", row.collect::<Vec<_>>().join(", "))
+    });
+    let text = format!(
+        "creature big {{
+  anatomy {{
+    bone body {{
+      points = [(0, -1, 0), (0, 0.8, 0), (0, 1.5, 0)]
+      radius = [0.2, 0.14, 0.06]
+    }}
+    bone snout {{
+      parent = body.points[2]
+      points = [(0, 0, 0), (0, 0, 0.17)]
+      radius = [0.02, 0.01]
+    }}
+    head face {{
+      parent = snout.points[1]
+      skin = [{}]
+      ends = [0.2, 0.1]
+      mouth_hinge = [0.2, -0.02]
+      mouth_line = 0
+      mouth_corner = 0.4
+      mouth_cheeks = 0.2
+      mouth_gums = 0.018
+      mouth_folds = 0.6
+      mouth_throat = 1
+      mouth_gullet = 1
+      mouth_open = 0
+      mouth_color = #00ff00
+      teeth_count = 14
+      teeth_length = 0.035
+      teeth_fangs = 0
+      teeth_color = #00ff00
+    }}
+  }}
+}}
+",
+        rows.collect::<Vec<_>>().join(", ")
+    );
+    let document = Document::create_with(Path::new("big.flesh"), &text).unwrap();
+    let studio = Studio::open(document).unwrap();
+    let head = &studio.flesh().heads()[0];
+    let mut pair = Pair::new(&studio);
+    pair.frame.size = [240, 180];
+    pair.frame.camera = OrbitCamera::framing((Vec3::new(0.0, 1.5, 0.1), 0.09));
+    for yaw in [1.2, 1.4, 1.6, 1.8] {
+        pair.frame.camera.yaw = yaw;
+        let seen = pixels(&pair.gpu, &pair.old, &pair.frame).unwrap();
+        let colors = seen.as_chunks::<4>().0;
+        let flesh = colors.iter().filter(|c| c[0] > c[2].saturating_add(14));
+        assert!(flesh.count() > 10_000);
+        let green = colors.iter().enumerate().filter(|(i, c)| {
+            let x = ((i % 240) as f32 + 0.5) / 180.0 - 240.0 / 360.0;
+            let y = 0.5 - ((i / 240) as f32 + 0.5) / 180.0;
+            let eye = pair.frame.camera.eye();
+            let hit = studio.flesh().raycast(eye, pair.frame.camera.ray(x, y));
+            // Between the lips it may show.
+            let is_lip = |p| (head.inside(p).y + 0.02).abs() < 0.03;
+            c[1] > c[0].max(c[2]).saturating_add(10) && !hit.is_some_and(is_lip)
+        });
+        assert!(green.count() < 5, "from {yaw}");
+    }
+}
