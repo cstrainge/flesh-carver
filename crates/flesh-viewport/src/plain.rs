@@ -168,14 +168,18 @@ fn limits(desk: &Desk<'_>) -> Vec<Setting> {
         "Side to side",
         SWAY,
         |locks| Action::LockWay(TurnGrip::Sway, locks),
-        &[(Room::Aside, "To the side"), (Room::Around, "All around")],
+        &[
+            (Room::Aside, "One side"),
+            (Room::OtherSide, "Other side"),
+            (Room::Around, "All around"),
+        ],
     );
     let twists = way(
         2,
         "Twist",
         TWIST,
         |locks| Action::LockWay(TurnGrip::Twist, locks),
-        &[(Room::Twist, "Either way")],
+        &[(Room::Twist, "One way"), (Room::OtherTwist, "Other way")],
     );
     if let Some(is_on) = desk.bend_follows.filter(|_| twists) {
         list.push(Setting::Switch {

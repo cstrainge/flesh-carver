@@ -82,11 +82,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   turns until its limit, even past the end of the curve, and dragging back undoes it. Joints
   that are locked show a faint red lock, which stands out when you point at one or pick it.
   To give a joint a limit, turn it as far as it should go and press *Stop bending here*, or
-  the same for leaning and twisting. Then turn it the other way and do that again. At a limit
+  the same for leaning and twisting. Then turn it the other way and do that again, because
+  each side has its own limit: a wrist leans further away from the thumb. At a limit
   a lock shows up beside the dot, and the button lets the joint go further instead.
   *Set limits* shows how far the joint goes, and is the same for every joint. *Forward and
-  back*, *Side to side* and *Twist* each have a *Lock* and a slider, and a dot of the same
-  color to drag on the creature. A bend turns along with the twist, so a hand that is turned
+  back*, *Side to side* and *Twist* each have a *Lock*, a slider for either side, and dots of
+  the same color to drag on the creature. A bend turns along with the twist, so a hand that is turned
   over still bends toward its palm. Switch *The bend turns with it* off for an elbow. The blue dot turns which way a joint bends. *Hinge* and
   *Ball* are good places to start from. Click another joint to go on with that one, and press
   *Done* or Esc to go back to posing. The limits stay on, and their dots are out of the way.

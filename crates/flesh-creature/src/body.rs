@@ -1747,14 +1747,24 @@ fn turns(value: Option<&Value>, count: usize) -> Option<Vec<Turning>> {
             let (Value::Path(name), numbers) = items.split_first()? else {
                 return None;
             };
-            let numbers = numbers.iter().map(|n| Some(n.number()? as f32));
-            let numbers: Vec<_> = numbers.collect::<Option<_>>()?;
-            let turning = match (&**name, &numbers[..]) {
-                ("hinge", &[way, open, closed, ref room @ ..]) => {
-                    let ([give, twist], follows) = match *room {
-                        [] => ([0.0; 2], true),
-                        [give, twist] => ([give, twist], true),
-                        [give, twist, follows] => ([give, twist], follows > 0.5),
+            let angle = |value: &Value| Some(value.number()? as f32);
+            // Either as far both ways, or how far each way.
+            let both = |value: &Value| match value {
+                Value::List(ends) => match &ends[..] {
+                    [least, most] => Some([angle(least)?, angle(most)?]),
+                    _ => None,
+                },
+                _ => Some(Turning::even(angle(value)?)),
+            };
+            let turning = match (&**name, numbers) {
+                ("hinge", [way, open, closed, room @ ..]) => {
+                    let [way, open, closed] = [angle(way)?, angle(open)?, angle(closed)?];
+                    let ([give, twist], follows) = match room {
+                        [] => ([[0.0; 2]; 2], true),
+                        [give, twist] => ([both(give)?, both(twist)?], true),
+                        [give, twist, follows] => {
+                            ([both(give)?, both(twist)?], angle(follows)? > 0.5)
+                        }
                         _ => return None,
                     };
                     Turning::Hinge {
@@ -1765,11 +1775,13 @@ fn turns(value: Option<&Value>, count: usize) -> Option<Vec<Turning>> {
                         follows,
                     }
                 }
-                ("cone", &[width, ref lean @ ..]) => {
-                    let [way, lean, twist] = match *lean {
-                        [] => [0.0, 0.0, PI],
-                        [way, lean] => [way, lean, PI],
-                        [way, lean, twist] => [way, lean, twist],
+                ("cone", [width, lean @ ..]) => {
+                    let width = angle(width)?;
+                    let all = Turning::even(PI);
+                    let (way, lean, twist) = match lean {
+                        [] => (0.0, 0.0, all),
+                        [way, lean] => (angle(way)?, angle(lean)?, all),
+                        [way, lean, twist] => (angle(way)?, angle(lean)?, both(twist)?),
                         _ => return None,
                     };
                     Turning::Cone {
