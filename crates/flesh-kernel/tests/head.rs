@@ -714,6 +714,12 @@ fn lower_teeth_stand_outside_where_the_upper_lip_is_pinched() {
         teeth.iter().filter(|(_, by)| *by > 0.0).count()
     };
     assert!(out(mouth) == 0 && out(crossed) >= 2);
+    // Short ones stay where they were, behind the lip.
+    let short = Mouth {
+        longer: [crossed.longer[0], [0.6; Mouth::MOST_TEETH]],
+        ..crossed
+    };
+    assert_eq!(out(short), 0);
     let at = 0.72;
     let snout = map.pull(at, 0.5, 0.45, 0.07).pull(at, 0.7, 1.3, 0.07);
     let teeth = outside(snout, mouth);

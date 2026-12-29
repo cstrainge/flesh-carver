@@ -556,7 +556,8 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     from the corner to the front. The last number goes for all that are left.
 16. `teeth_cross` is how far the lower teeth stand outside the upper lip, in the gaps between
     the upper ones, from 0 to 1. Then both rows show in a shut mouth, if the lower jaw is
-    about as wide as the upper one. Under a wider snout they stay hidden.
+    about as wide as the upper one. Under a wider snout they stay hidden, and so do those
+    that `teeth_lower` makes shorter than 0.65.
 17. `teeth_blunt` is how blunt the teeth are, from 0 for points to 1 for pegs with round
     ends, and `teeth_flat` is how flat they are, from 0 for round to 1 for chisels. The
     front ones get the flattest. Both are 0 unless it says so.

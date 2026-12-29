@@ -50,6 +50,9 @@ const BEHIND: f32 = 0.03;
 const LEAST_JAW: f32 = 0.13;
 /// A jaw can always open this far.
 const LEAST_STOP: f32 = 0.02;
+/// How long a lower tooth is, next to what is usual there, from where it starts to cross the
+/// upper lip to where it does so in full.
+const CROSSING: [f32; 2] = [0.65, 0.85];
 const GUM_STEPS: usize = 48;
 /// How far a tooth curves back, relative to how long it is.
 const HOOK: f32 = 0.1;
@@ -548,6 +551,13 @@ impl Mouth {
             let mut gum: Vec<Vec3> = Vec::new();
             let start = self.corner - self.hinge.x + BEHIND;
             for i in 0..=GUM_STEPS {
+                // Short lower teeth stay behind the lip, where they do not run into the others.
+                let part = i as f32 / GUM_STEPS as f32 * (count as f32 - 1.0).max(0.0);
+                let after = (part as usize + 1).min(longer.len() - 1);
+                let here =
+                    longer[part as usize] + (longer[after] - longer[part as usize]) * part.fract();
+                let cross = self.cross
+                    * ((here - CROSSING[0]) / (CROSSING[1] - CROSSING[0])).clamp(0.0, 1.0);
                 let along = start + (1.0 - self.hinge.x - start) * i as f32 / GUM_STEPS as f32;
                 let wide = |lip: Vec3, inset: f32| {
                     if skin(place(along, 0.0) + lip) > -inset {
@@ -568,7 +578,7 @@ impl Mouth {
                 let [upper, lower] = [LIP, -LIP].map(|off| wide(off * up, 0.0).unwrap_or(0.0));
                 let mut pinch = ((lower - upper) / PINCH).clamp(0.0, 1.0);
                 if is_lower {
-                    pinch = pinch.max(self.cross);
+                    pinch = pinch.max(cross);
                 }
                 let mut bite = OVERBITE[jaw];
                 if !is_lower {
@@ -583,7 +593,7 @@ impl Mouth {
                     break;
                 };
                 if is_lower {
-                    side += self.cross * (upper - PINCHED[1] - side).max(0.0);
+                    side += cross * (upper - PINCHED[1] - side).max(0.0);
                 }
                 gum.push(place(along, side));
             }
