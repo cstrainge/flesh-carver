@@ -1618,10 +1618,13 @@ impl App {
             Action::Row(pulls) => self.studio.pull_row(pulls),
             Action::Split => {
                 self.stop_playing();
-                if let Some(joint) = self.selected()
-                    && let Err(why) = self.studio.cleave(joint)
-                {
-                    self.say(why);
+                if let Some(joint) = self.selected() {
+                    match self.studio.cleave(joint) {
+                        Ok(()) => {
+                            self.selected = self.studio.split_joint().or(self.selected.take())
+                        }
+                        Err(why) => self.say(why),
+                    }
                 }
             }
             Action::Isolate => {

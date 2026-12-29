@@ -137,7 +137,7 @@ enum Change {
     Stroke(usize, Vec<Scar>),
     /// A mask was added, renamed, cleared or taken off.
     Masks(Vec<MaskLabel>, Vec<Vec<Scar>>),
-    /// A slider was made, with all that was done for it.
+    /// Many things changed in one step, such as all that was done for a slider.
     Slider(Box<Whole>),
     /// The floor was moved.
     Floor(Option<Floor>),
