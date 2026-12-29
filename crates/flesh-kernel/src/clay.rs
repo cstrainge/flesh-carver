@@ -1328,6 +1328,20 @@ impl Clay {
         of(cell.height) + most(&cell.fine) + finest.fold(0.0, f32::max)
     }
 
+    /// Whether a page has any clay. An even layer of it is not steep, but still there.
+    fn holds_any(&self, page: u32) -> bool {
+        let i = page as usize - 1;
+        self.highs[i] > 0.0 || self.lows[i] < 0.0
+    }
+
+    /// Whether any page of a coarse brick has clay.
+    fn has_any(&self, cell: &Cell) -> bool {
+        let holds = |page: &u32| *page > 0 && self.holds_any(*page);
+        let finest = self.table(cell.finest).into_iter().flatten();
+        let mut finest = finest.filter_map(|table| self.table(*table)).flatten();
+        holds(&cell.height) || cell.fine.iter().any(holds) || finest.any(holds)
+    }
+
     fn table(&self, number: u32) -> Option<&Table> {
         self.tables.get(number.checked_sub(1)? as usize)
     }
@@ -1361,7 +1375,7 @@ impl Clay {
         let cells = self.index.iter().enumerate();
         let sculpted = cells.filter(|(_, cell)| {
             let cell = cell.checked_sub(1).map(|cell| &self.cells[cell as usize]);
-            cell.is_some_and(|cell| self.most(cell, &self.slopes) > 0.0)
+            cell.is_some_and(|cell| self.has_any(cell))
         });
         let middle = |slot: usize| self.brick_of(slot).map(|i| i as f32 + 0.5);
         sculpted
@@ -2221,7 +2235,7 @@ impl Clay {
             // Most of those get nothing, because it was not pulled exactly there.
             let has_clay = |at: [i32; 3]| {
                 let page = self.page_at(at, grid);
-                page.is_some_and(|page| self.slopes[page as usize - 1] > 0.0)
+                page.is_some_and(|page| self.holds_any(page))
             };
             bricks.retain(|at| self.is_brought(&dab, *at, grid, has_clay));
         }
@@ -3202,7 +3216,7 @@ impl Clay {
         let has_clay = |i: usize| {
             let at = [0, 1, 2].map(|axis| low[axis] + (i / strides[axis] % size[axis]) as i32);
             let page = self.page_at(at, grid);
-            page.is_some_and(|page| self.slopes[page as usize - 1] > 0.0)
+            page.is_some_and(|page| self.holds_any(page))
         };
         let mut near: Vec<bool> = (0..count).map(has_clay).collect();
         if !near.contains(&true) {

@@ -591,6 +591,49 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn an_even_patch_of_paint_is_there_all_over() {
+        let (mut studio, camera, path) = beast("mask-even");
+        let hard = Tip {
+            hardness: 100,
+            stamp: Stamp::Square,
+            ..Tip::default()
+        };
+        let brush = studio.mask_brush();
+        let hard = MaskBrush {
+            width: 0.09,
+            tip: hard,
+            ..brush
+        };
+        studio.set_mask_brush(hard);
+        for y in [-0.03, -0.015, 0.0, 0.015, 0.03] {
+            let [from, to] = [0.03, 0.09].map(|x| Vec3::new(x, y, 0.0));
+            stroke(&mut studio, &camera, from, to, false);
+        }
+        let mask = studio.shown_mask().unwrap();
+        let (spots, reach) = mask.spots(None);
+        for i in 0..40 {
+            let x = 0.04 + 0.001 * i as f32;
+            assert!(paint(&studio, x, 0.0) > 0.99);
+            let hit = studio.flesh().raycast(Vec3::new(x, 0.0, 5.0), -Vec3::Z);
+            let hit = hit.unwrap();
+            assert!(
+                spots.iter().any(|spot| spot.distance(hit) < reach),
+                "nothing at {x}"
+            );
+        }
+        studio.set_mask_brush(MaskBrush {
+            width: 0.2,
+            ..brush
+        });
+        stroke(&mut studio, &camera, Vec3::X * 0.03, Vec3::X * 0.09, true);
+        for i in 0..40 {
+            let left = paint(&studio, 0.04 + 0.001 * i as f32, 0.0);
+            assert!(left < 0.01, "{i}: {left}");
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn stamps_are_the_same_on_both_sides_and_after_saving() {
         let (mut studio, camera, path) = beast("mask-stamps");
         let look = |studio: &Studio, side: f32| -> Vec<f32> {
