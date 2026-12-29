@@ -55,13 +55,32 @@ const CUT: f32 = 0.8;
 const WIDEST_CUT: f32 = 0.4;
 /// Bulges closer together than this, along the strap, become one.
 const APART: f32 = 0.1;
+/// How far a place that it only passes is from the next one, relative to how thick it is, to
+/// count at all and to count fully.
+const CLOSE: [f32; 2] = [1.2, 1.5];
 /// Closer than this two places are the same.
 const HAIR: f32 = 0.02;
+
+/// How much of its length a muscle can lose at most by pulling.
+const SHORTEST: f32 = 0.3;
 
 /// How much harder than usual flesh of some tone bunches up.
 pub(crate) fn bunching(tone: f32) -> f32 {
     // Half as much without tone, and half as much again with all of it.
     0.5 + tone
+}
+
+/// How many times thicker flesh gets when it is `length` as long as at rest. `power` says how
+/// hard it bunches up, and with 1 it keeps its volume.
+pub(crate) fn fuller(length: f32, power: f32) -> f32 {
+    shortened(length).powf(-0.5 * power)
+}
+
+/// The length that a muscle goes by, relative to the one at rest. The shorter it already is,
+/// the less there is left to shorten.
+pub(crate) fn shortened(length: f32) -> f32 {
+    let shorter = (1.0 - length).max(0.0);
+    length.max(1.0) - SHORTEST * (1.0 - (-shorter / SHORTEST).exp())
 }
 
 /// Where one end of a strap holds on.
@@ -545,7 +564,6 @@ impl Strap {
     /// The places that its pieces run between, and how thick it is there: its ends and
     /// bulges, and the joints that it passes.
     ///
-    /// It is level at each of them. Pieces that met on a slope would show a ring.
     fn stations(&self, bed: &StrapBed<'_>) -> Vec<Bulge> {
         let [(from, _), (to, _)] = [0, 1].map(|end| self.hold(end, bed.ends[0][end]));
         let chord = to - from;
@@ -579,7 +597,11 @@ impl Strap {
         let held = held.filter(|_| self.taut > 0.0);
         // It turns right where it is steered, however close a bulge comes.
         let steered = steered.map(|more| (more, HAIR));
-        for (more, apart) in steered.chain(passed.chain(held).map(|more| (more, APART))) {
+        let long = chord.length().max(1e-6);
+        let passed = passed.chain(held);
+        let close = if self.is_eased() { CLOSE[0] } else { 0.0 };
+        let passed = passed.map(|more| (more, APART.max(close * more.radius / long)));
+        for (more, apart) in steered.chain(passed) {
             let is_free = |other: &Bulge| (other.at - more.at).abs() > apart;
             if (0.0..1.0).contains(&more.at) && stations.iter().all(is_free) {
                 stations.push(more);
@@ -587,6 +609,56 @@ impl Strap {
         }
         stations.sort_by(|a, b| a.at.total_cmp(&b.at));
         stations
+    }
+
+    /// Whether it may leave out places that it passes. A tendon is held to the skin at every
+    /// one.
+    fn is_eased(&self) -> bool {
+        self.blocks == 1 && self.taut == 0.0
+    }
+
+    /// Draws the places that it only passes onto the curve through the others, the more so the
+    /// closer they are to one of those, for how thick it is. Two places so close together would
+    /// put a corner in it. Those still closer are not there at all, so nothing jumps as they
+    /// come and go.
+    ///
+    /// `long` is how far apart its ends are at rest, so that a pose changes nothing about that.
+    fn eased(&self, stations: &[Bulge], mut line: Line, long: f32) -> Line {
+        let is_own = |at: f32| {
+            let own = self.bulges.iter().map(|bulge| bulge.at);
+            let mut own = own.chain(self.bends.iter().map(|bend| bend.at));
+            at <= 0.0 || at >= 1.0 || own.any(|own| (own - at).abs() < 1e-6)
+        };
+        for i in 1..line.len() - 1 {
+            let Bulge { at, radius } = stations[i];
+            if is_own(at) {
+                continue;
+            }
+            let near = (at - stations[i - 1].at).min(stations[i + 1].at - at) * long;
+            let apart = [APART * long, CLOSE[0] * radius];
+            let from = apart[0].max(apart[1]);
+            let to = from * CLOSE[1] / CLOSE[0];
+            let firm = ((near - from) / (to - from).max(1e-6)).clamp(0.0, 1.0);
+            let firm = firm * firm * (3.0 - 2.0 * firm);
+            if firm >= 1.0 {
+                continue;
+            }
+            let mut others = line.clone();
+            others.remove(i);
+            let ways = ways(&others);
+            let ((a, out_a), (b, out_b)) = (others[i - 1], others[i]);
+            let t = (at - stations[i - 1].at) / (stations[i + 1].at - stations[i - 1].at);
+            let span = a.distance(b);
+            let on = a.lerp(b, t * t * (3.0 - 2.0 * t))
+                + ways[i - 1] * (span * t * (1.0 - t) * (1.0 - t))
+                - ways[i] * (span * t * t * (1.0 - t));
+            let out = out_a.lerp(out_b, t);
+            line[i] = (
+                on.lerp(line[i].0, firm),
+                out.lerp(line[i].1, firm).normalize_or(line[i].1),
+            );
+        }
+        line
     }
 
     /// Where its blocks start and end, and its own ends around them. Each block is as
@@ -793,16 +865,23 @@ impl Strap {
 
     fn shaped(&self, bed: &StrapBed<'_>) -> Vec<[TaperedCapsule; 2]> {
         let stations = self.stations(bed);
-        let rest = self.laid(&stations, bed);
-        let (posed, long) = match bed.is_off_body && self.taut == 0.0 {
+        let mut rest = self.laid(&stations, bed);
+        let across = rest[0].0.distance(rest[rest.len() - 1].0);
+        if self.is_eased() {
+            rest = self.eased(&stations, rest, across);
+        }
+        let (mut posed, long) = match bed.is_off_body && self.taut == 0.0 {
             true => self.wrapped(&stations, &rest, bed),
             false => self.posed(&stations, &rest, bed),
         };
+        if self.is_eased() {
+            posed = self.eased(&stations, posed, across);
+        }
         let [least, most] = STRETCH;
         let shorter = length(&rest) - long;
         let springs = [0.0, shorter].map(|shorter| self.springs(shorter));
         let stretch = (long / length(&rest).max(1e-6)).clamp(least, most);
-        let swell = stretch.powf(-0.5 * bunching(self.tone));
+        let swell = fuller(stretch, bunching(self.tone));
         // Strands that swing around where they hold on lie closer together there, like the
         // slats of a blind.
         let swung = [0, 1].map(|end| {
@@ -859,6 +938,10 @@ impl Strap {
             for (fat, wide) in fat.iter_mut().zip(&widths) {
                 *fat *= wide.sqrt();
             }
+            let rises = match self.blocks {
+                1 => rises(&line, &fat),
+                _ => vec![0.0; fat.len()],
+            };
             let ways = ways(&line);
             let line: Vec<_> = line.into_iter().zip(ways).collect();
             let pairs = line.windows(2).zip(fat.windows(2));
@@ -869,11 +952,11 @@ impl Strap {
                 let [a, b] = [line[0], line[1]];
                 let front = a.0.1 + b.0.1;
                 let bow = bow([a, b], front);
-                let radii = [fat[0], fat[1]];
                 TaperedCapsule::bowed(
                     a.0.0,
                     b.0.0,
-                    radii,
+                    [fat[0], fat[1]],
+                    [rises[i], rises[i + 1]],
                     front,
                     [sections[i], sections[i + 1]],
                     bow,
@@ -884,6 +967,28 @@ impl Strap {
         let [rest, posed] = pieces;
         rest.into_iter().zip(posed).map(|(a, b)| [a, b]).collect()
     }
+}
+
+/// How steeply the thickness changes at each point of a line, so that it gets thicker and
+/// thinner in one sweep. It is level at the ends and wherever it is thickest or thinnest, and
+/// never overshoots.
+fn rises(line: &Line, fat: &[f32]) -> Vec<f32> {
+    let steps = line.windows(2).zip(fat.windows(2));
+    let steps = steps.map(|(line, fat)| {
+        let long = line[0].0.distance(line[1].0).max(1e-9);
+        (long, (fat[1] - fat[0]) / long)
+    });
+    let steps: Vec<(f32, f32)> = steps.collect();
+    let mut rises = vec![0.0; fat.len()];
+    for (rise, pair) in rises[1..].iter_mut().zip(steps.windows(2)) {
+        let [(long, before), (short, after)] = [pair[0], pair[1]];
+        if before * after > 0.0 {
+            // The mean of Fritsch and Butland, which leans toward the gentler side.
+            let [a, b] = [2.0 * short + long, short + 2.0 * long];
+            *rise = (a + b) / (a / before + b / after);
+        }
+    }
+    rises
 }
 
 /// Which way a line goes at each of its points, per unit along it, if it goes smoothly

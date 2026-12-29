@@ -6172,7 +6172,13 @@ pub mod tests {
                     assert!(is_sizing || thick(&new) == thick(&old), "{what}");
                     // Pulled along itself a straight one stays straight.
                     let is_none = hold == MuscleHold::Knot(KnotKind::SpareBend(0)) && new == old;
-                    assert!(!is_seen || is_none || missed < 5.0, "{what}: {:?}", went(i));
+                    // Around the thumb a bend goes a little faster than the hand.
+                    let most = if steers { 9.0 } else { 5.0 };
+                    assert!(
+                        !is_seen || is_none || missed < most,
+                        "{what}: {:?}",
+                        went(i)
+                    );
                     // Nothing else runs off either.
                     let most = (0..after.len()).map(|k| size(went(k))).fold(0.0, f32::max);
                     assert!(most < 40.0, "{what}: {most}");
