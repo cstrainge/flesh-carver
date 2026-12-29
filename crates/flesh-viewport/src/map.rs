@@ -23,7 +23,7 @@ const MOST_WORDS: usize = 16 << 20;
 const BLOCK: usize = 4;
 /// The words of the head, and those of a cell before its marks. The same as in `map.wgsl`.
 const HEAD: usize = 20;
-const CELL: usize = 5;
+const CELL: usize = 6;
 /// The same as `CELL_SAMPLES` there.
 const SAMPLES: usize = 4;
 /// The words of the list of cells before the cells. The first of them say how many workgroups
@@ -252,7 +252,13 @@ impl SpaceMap {
     /// were no floor.
     pub fn prepare_press(&mut self, device: &wgpu::Device) {
         if !self.can_press() {
-            self.set_pressing(MapPrograms::new(device, Abilities { presses: true }));
+            self.set_pressing(MapPrograms::new(
+                device,
+                Abilities {
+                    presses: true,
+                    ..Abilities::default()
+                },
+            ));
         }
     }
 
@@ -330,6 +336,12 @@ impl SpaceMap {
         let folds: f32 = field.folds().iter().flatten().map(|fold| fold.height).sum();
         let creases = field.contacts().iter().map(|fold| fold.height.powi(4));
         head[16] = (folds + creases.sum::<f32>().sqrt().sqrt()).to_bits();
+        let (pull, least) = match field.slopes_apart() {
+            Some((_, pull)) => (pull, 1.0),
+            None => (0.0, grid.slope),
+        };
+        head[17] = pull.to_bits();
+        head[18] = f32::to_bits(least);
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&head));
 
         let mut changes = vec![u32::from(is_all), change.spheres.len() as u32, 0, 0];
