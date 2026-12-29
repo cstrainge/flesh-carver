@@ -266,29 +266,42 @@ impl Snug {
         if total > 0.0 { sum / total } else { 0.0 }
     }
 
-    /// How far a place is from where the skin went, and how much there is to go by, from 0 to 1.
-    /// Looking for the place it came from would make much of every unevenness on the way.
-    pub fn away_from(&self, at: Vec3, out: Vec3) -> (f32, f32) {
-        let (mut sum, mut total) = (0.0, 0.0);
+    /// How far out the skin went near a place that is `away` from where it was, and how much
+    /// there is to go by, from 0 to 1. Looking for the place it came from would make much of
+    /// every unevenness on the way.
+    pub fn height_there(&self, at: Vec3, away: f32, out: Vec3) -> (f32, f32) {
+        let (mut left, mut height, mut moved) = (0.0, 0.0, 0.0);
+        let mut total = 0.0;
         self.gone.around(at, |i| {
             let point = &self.points[i];
             let off = at - point.gone();
             let reach = self.gap * point.apart;
             let faces = point.out.dot(out).max(0.0);
             let share = near(off.length_squared() / (reach * reach)) * faces * point.area;
-            sum += share * off.dot(point.way);
+            left += share * off.dot(point.way);
+            height += share * point.level;
+            moved += share * point.level.abs();
             total += share;
         });
         if total <= 0.0 {
             return (0.0, 0.0);
         }
+        // The planes are off by how much the skin curves between the points, also where it did
+        // not move at all. Where it moved far, only they tell where it is.
+        let far = (moved / total / (FAR * self.gap)).min(1.0);
+        let far = far * far * (3.0 - 2.0 * far);
+        let height = height / total;
+        let height = height + (away - left / total - height) * far;
         let known = (total / KNOWN).min(1.0);
-        (sum / total, known * known * (3.0 - 2.0 * known))
+        (height, known * known * (3.0 - 2.0 * known))
     }
 }
 
 /// How much has to be around a place where the skin went to go by nothing else.
 const KNOWN: f32 = 0.3;
+
+/// How far skin has to move to go by where it went alone, in gaps.
+const FAR: f32 = 0.5;
 
 /// The furthest apart that points can get, relative to before, and still count as far.
 const APART: f32 = 3.0;

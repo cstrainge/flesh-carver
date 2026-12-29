@@ -2004,8 +2004,7 @@ impl Clay {
     /// How far out tight skin went, seen from a point near it.
     fn height_of(&self, snug: &Snug, at: Vec3) -> f32 {
         let (away, slope) = self.below(at);
-        let (left, known) = snug.away_from(at, slope.normalize_or(Vec3::Y));
-        let there = away - left;
+        let (there, known) = snug.height_there(at, away, slope.normalize_or(Vec3::Y));
         if known >= 1.0 {
             return there;
         }
