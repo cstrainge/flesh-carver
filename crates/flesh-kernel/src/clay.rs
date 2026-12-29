@@ -1596,7 +1596,7 @@ impl Clay {
             };
             let flanks = match brush {
                 Brush::Vein => [next(i.checked_sub(1)), next(Some(i + 1))],
-                Brush::Flat => [self.level(spot, width); 2],
+                Brush::Flat => [self.level(spot, width, strength < 0.0); 2],
                 _ => [(spot.at, spot.out); 2],
             };
             self.dab(Dab {
@@ -1882,7 +1882,7 @@ impl Clay {
 
     /// The plane that the skin under a brush was nearest to before the stroke, as a place on it
     /// and its direction.
-    fn level(&self, spot: Spot, width: f32) -> (Vec3, Vec3) {
+    fn level(&self, spot: Spot, width: f32, is_filling: bool) -> (Vec3, Vec3) {
         // As many places all around, near and far.
         const RINGS: [f32; 2] = [0.35, 0.7];
         const AROUND: usize = 6;
@@ -1896,8 +1896,11 @@ impl Clay {
             let place = Vec3::new(x, y, 0.0) * RINGS[i / AROUND];
             let q = spot.at + (across * place.x + ahead * place.y) * width;
             let height = (self.lookup(q, true) - self.mold.distance(q)) / width;
-            // What is far below, behind a rim, is no part of it.
-            let share = fade(((height.abs() - 0.3) / 0.25).max(0.0));
+            // What is far below, behind a rim, is no part of it. A wall beside it is, or the
+            // brush would dig into that. Filling is the other way around.
+            let off = if is_filling { height } else { -height };
+            let share = fade(((off - 0.3) / 0.25).max(0.0));
+            let height = height.clamp(-0.7, 0.7);
             let place = place.with_z(1.0);
             squares += Mat3::from_cols(place * place.x, place * place.y, place * place.z) * share;
             sums += place * height * share;
@@ -1906,7 +1909,7 @@ impl Clay {
         squares += Mat3::from_diagonal(Vec3::new(0.2, 0.2, 0.05));
         let plane = squares.inverse() * sums;
         // Beside something else, what is there is no reason to dig a hole here.
-        let tilt = plane.with_z(0.0).clamp_length_max(0.6);
+        let tilt = plane.with_z(0.0).clamp_length_max(1.0);
         let out = spot.out - across * tilt.x - ahead * tilt.y;
         let at = spot.at + spot.out * plane.z.max(-0.2) * width;
         (at, out.normalize_or(spot.out))
