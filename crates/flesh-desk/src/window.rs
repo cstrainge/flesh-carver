@@ -44,6 +44,7 @@ use crate::{
     pen::Pen,
     rooms::{Folds, Rooms},
     side::Side,
+    stack::Stack,
     timeline::Time,
     view::{Sharpness, View},
 };
@@ -222,6 +223,7 @@ pub struct Shell {
     pub shows_about: bool,
     icon: Arc<gpui::Image>,
     pub ball: over::Ball,
+    pub stack: Stack,
     /// The file that is held over the window, to be dropped on it.
     held: Option<PathBuf>,
     pub focus: FocusHandle,
@@ -269,6 +271,7 @@ impl Shell {
                 include_bytes!("../../flesh-carver/icon/window.png").to_vec(),
             )),
             ball: over::Ball::default(),
+            stack: Stack::default(),
             held: None,
             focus,
             alarm: None,
@@ -459,6 +462,7 @@ impl Shell {
         self.rooms = Rooms::new([room.width, room.height].map(f32::from), self.folds);
         self.rooms.brush = over::brush_width(&self.app.desk());
         self.rooms.sign = over::sign_width(&self.app.desk());
+        self.rooms.opens_stack = self.stack.is_open();
         if self.app.desk().timeline.is_some() {
             self.rooms.time = Rooms::TIMELINE;
         } else {
@@ -615,6 +619,7 @@ impl Shell {
         if self.drop_slider(window, cx)
             || self.drop_color(window, cx)
             || self.drop_ball(window, cx)
+            || self.drop_stack(event.position, cx)
             || self.drop_time(event.modifiers.alt, window, cx)
         {
             return;
@@ -663,6 +668,7 @@ impl Shell {
         if self.pull_slider(event.position, window, cx)
             || self.pull_color(event.position, window, cx)
             || self.pull_ball(event.position, window, cx)
+            || self.pull_stack(event.position, window, cx)
             || self.pull_time(event.position, window, cx)
         {
             return;
@@ -1068,6 +1074,7 @@ impl Shell {
         let desk = self.app.desk();
         let told = desk.message.map(str::to_owned);
         let hint = match &desk.timeline {
+            _ if let Some(what) = self.stack.hot => what.hint(),
             Some(_) if desk.is_playing => "Playing. Stop it, or click the line, to work on a frame.",
             Some(line) if line.keys.is_empty() => {
                 "Pose the creature to make the first key. Then click further along and pose it again."

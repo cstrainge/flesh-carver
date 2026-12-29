@@ -2,7 +2,7 @@ use gpui::{Entity, FileDropEvent, TestAppContext, TouchPhase, VisualTestContext,
 use gpui_component::input::InputState;
 
 use flesh_creature::Clay;
-use flesh_viewport::{Tool, settings::About};
+use flesh_viewport::{Anatomy, Tool, settings::About};
 
 use super::*;
 
@@ -722,4 +722,31 @@ fn a_sign_says_which_edit_layer_is_in_hand(cx: &mut TestAppContext) {
     );
     act(&shell, Action::PickLayer(None), cx);
     assert_eq!(sign(cx), None);
+}
+
+#[gpui::test]
+fn a_drag_along_the_stack_goes_down_to_the_bones_and_back(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    let depth = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.app.desk().depth);
+    let row = |what: Anatomy, cx: &mut VisualTestContext| {
+        let [left, top, _, height] = shell.read_with(cx, |shell, _| shell.rooms.stack());
+        let from_top = (Anatomy::ALL.len() - 1 - what as usize) as f32 + 0.5;
+        point(px(left + 8.0), px(top + height * from_top / 9.0))
+    };
+    assert_eq!(depth(cx), Anatomy::Clothes);
+    let none = gpui::Modifiers::default();
+    let left = gpui::MouseButton::Left;
+    let [skin, bones] = [Anatomy::Skin, Anatomy::Bones].map(|what| row(what, cx));
+    cx.simulate_mouse_down(skin, left, none);
+    assert_eq!(depth(cx), Anatomy::Skin);
+    // It may slip off to the side.
+    let beside = point(bones.x + px(300.0), bones.y);
+    cx.simulate_mouse_move(beside, left, none);
+    cx.simulate_mouse_up(beside, left, none);
+    assert_eq!(depth(cx), Anatomy::Bones);
+    cx.simulate_mouse_move(skin, None, none);
+    assert_eq!(depth(cx), Anatomy::Bones);
+    // A tool for the skin comes back up by itself, so no depth has to be picked first.
+    act(&shell, Action::Pick(Tool::Hair), cx);
+    assert!(Tool::Hair.works_at(depth(cx)));
 }
