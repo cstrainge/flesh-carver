@@ -130,6 +130,20 @@ impl Tug {
         })
     }
 
+    /// The same tug on the skin of `now`, as high above the flesh as `old` is in `was`. Both
+    /// bodies are at rest. `None` if its bone is gone.
+    pub fn settled(&self, now: &Field, old: &Self, was: &Field) -> Option<Self> {
+        let height = was.body(old.center(was)?);
+        let at = self.center(now)?;
+        if (now.body(at) - height).abs() < 1e-3 * self.reach * Footing::of(now, self)?.0.size {
+            return Some(self.clone());
+        }
+        let skin = now.settle(at);
+        let (footing, _) = Footing::of(now, self)?;
+        let at = footing.inside(skin + now.normal(skin) * height);
+        at.is_finite().then(|| Self { at, ..self.clone() })
+    }
+
     /// The same on the other side of `body`. `None` if it is in the middle, or if its bone
     /// has no twin. Name it before use.
     pub fn twin(&self, body: &Armature) -> Option<Self> {
@@ -402,6 +416,13 @@ impl Armature {
 
     pub fn add_tug(&mut self, tug: Tug) {
         self.tugs.push(tug);
+    }
+
+    /// Changes the pull that has the same name to `tug`.
+    pub fn set_tug(&mut self, tug: Tug) {
+        if let Some(own) = self.tugs.iter_mut().find(|own| own.name == tug.name) {
+            *own = tug;
+        }
     }
 
     /// How far a jaw, a lid or a look is open at rest, by the name that [`Pose::open`] takes.

@@ -66,8 +66,6 @@ struct Look {
 
 /// The same colors as in the window.
 const FLESH: Vec3 = Vec3::new(0.0685, 0.0075, 0.0110);
-const MEAT: Vec3 = Vec3::new(0.16, 0.013, 0.014);
-const TAUT: Vec3 = Vec3::new(0.21, 0.085, 0.062);
 const WOUND: Vec3 = Vec3::new(0.10, 0.002, 0.004);
 const RAW: Vec3 = Vec3::new(0.27, 0.012, 0.012);
 const PLATE: Vec3 = Vec3::new(0.27, 0.21, 0.135);
@@ -111,7 +109,8 @@ pub fn bake<'a, E>(
     side: usize,
     mut done: impl FnMut(Texture) -> Result<(), E>,
 ) -> Result<(), E> {
-    let field = &model.open;
+    // Somebody may take the eyeballs out, and then the sockets show.
+    let field = &model.open.without_balls();
     // What was sculpted is in the clay already.
     let scars = scars.into_iter().filter(|scar| scar.brush().is_none());
     let strands: Vec<_> = scars.map(|scar| scar.strand(field)).collect();
@@ -1030,10 +1029,12 @@ impl Ground<'_> {
         });
         let deepest = mouths.max_by(|a, b| a.0.total_cmp(&b.0));
         let (inside, gum) = deepest.unwrap_or((0.0, Mouth::GUM));
+        let sockets = field.eyes().iter().map(|eye| eye.in_socket(p));
+        let socket = sockets.fold(0.0, f32::max);
 
         let [open, thick, red, green, blue, below] = spot.light;
-        let color = FLESH.lerp(MEAT, 0.8 * muscle).lerp(TAUT, 0.75 * bone);
-        let color = worn.map_or(color, |worn| color.lerp(worn.color, worn.cover));
+        // What lies under it is in masks of its own, and does not show in the window.
+        let color = worn.map_or(FLESH, |worn| FLESH.lerp(worn.color, worn.cover));
         let rough = 0.52 - 0.08 * muscle - 0.1 * bone + 0.14 * (1.0 - open);
         // Taut skin shines, and dry folds do not.
         let rough = rough + 0.36 * (self.patches(p) - 0.5);
@@ -1052,11 +1053,11 @@ impl Ground<'_> {
         };
         let coated = self.coated(p, normal, None, site, |p| self.surface(piece, p), old);
         let (color, rough, left) = (coated.color, coated.rough, coated.pores);
-        let metal = coated.metal * (1.0 - inside.max(cut).max(healed));
+        let metal = coated.metal * (1.0 - inside.max(socket).max(cut).max(healed));
         let color = color.lerp(HOLLOW, field.in_hollow(p));
-        let color = color.lerp(gum, inside);
+        let color = color.lerp(gum, inside).lerp(Mouth::GUM, socket);
         let color = color.lerp(Finish::SCAR.light(), healed).lerp(WOUND, cut) * (1.0 - 0.4 * cut);
-        let wet = inside.max(cut);
+        let wet = inside.max(socket).max(cut);
         // Scales and the like have neither pores nor blood.
         let bare = worn.map_or(1.0, |worn| 1.0 - worn.cover);
         let rough = rough + 0.16 * bare * left * self.pores(p, spot.pixel);

@@ -701,7 +701,7 @@ impl Document {
     }
 
     /// Writes down what a limb got.
-    fn take_work(&mut self, work: &Work) -> Option<()> {
+    pub(super) fn take_work(&mut self, work: &Work) -> Option<()> {
         for part in &work.parts {
             let lines = part.lines.iter();
             let lines: Vec<_> = lines.map(|[name, text]| (&**name, text.clone())).collect();

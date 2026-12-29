@@ -25,9 +25,10 @@ const CUTS: usize = 2;
 const TINY: f32 = 0.012;
 /// How broadly skin stretches over a joint, relative to how thick the limb is.
 const STRETCH: f32 = 1.5;
-/// Lips that touch would grow together. So a mouth is at least this far open while its skin
-/// is made, in radians, and closes again afterwards.
-const AJAR: f32 = 0.5;
+/// Lips that touch would grow together. So a mouth is open while its skin is made, and closes
+/// again afterwards. How far at least, and how far where the jaw does not run into the chest,
+/// in radians.
+const AJAR: [f32; 2] = [0.1, 0.5];
 /// A limb that wrings when its end twists gets joints for that if it is this many times as
 /// long as it is thick. In shorter ones the skin hardly pinches.
 const LONG: f32 = 3.5;
@@ -276,11 +277,14 @@ impl Model {
             cuts: CUTS,
         };
 
-        let ajar = field.with_mouths_open(AJAR);
+        let ajar = field.with_mouths_ajar(AJAR[0], AJAR[1]);
         let weigh = |mesh: &Mesh| skeleton.weights(&ajar, mesh);
+        // Lids are thin, so nothing that looks for their outside may find the hollow behind.
+        // How they are made knows that shape, and only the normals need it.
+        let [full, empty] = [ajar.with_full_sockets(), ajar.without_balls()];
         let mut skin = match layer {
             Layer::Bones => Vec::new(),
-            _ => versions(Surface::skin(&ajar), density, weigh)?,
+            _ => versions([&full, &empty].map(Surface::skin), density, weigh)?,
         };
         let shut = field.without_openings();
         for shape in &mut skin {
@@ -327,7 +331,7 @@ impl Model {
             let shares = skeleton.wrung(shares, plate.center);
             (
                 plate,
-                versions(Surface::plate(field, i), density, |mesh| {
+                versions([Surface::plate(field, i); 2], density, |mesh| {
                     vec![shares.clone(); mesh.points.len()]
                 }),
             )
@@ -572,8 +576,9 @@ fn close_normals(shape: &mut Shape, open: &[Vec3], ajar: &Field) {
     }
 }
 
+/// `light` is the surface that the normals are from.
 fn versions(
-    surface: Surface,
+    [surface, light]: [Surface; 2],
     density: Density,
     weigh: impl Fn(&Mesh) -> Vec<Shares>,
 ) -> Result<Vec<Shape>, MeshError> {
@@ -582,7 +587,7 @@ fn versions(
         let points = mesh.points.par_iter();
         let normals = points
             .clone()
-            .map(|p| surface.gradient(*p).normalize_or(Vec3::Y));
+            .map(|p| light.gradient(*p).normalize_or(Vec3::Y));
         let weights = weigh(&mesh);
         Shape {
             normals: normals.collect(),
