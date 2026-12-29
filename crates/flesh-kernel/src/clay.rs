@@ -39,6 +39,7 @@ mod pack;
 mod shift;
 mod slide;
 mod stack;
+mod trim;
 
 pub use between::Between;
 pub use stack::Stack;
@@ -136,6 +137,9 @@ pub enum Brush {
     Paint,
     /// Pulls a lock of hair out of the skin and leaves the shape alone. Clay never sees it.
     Hair,
+    /// Slices off what hangs past a line. It has four points: the ends of the line on the skin,
+    /// how deep it goes, and one on the side that comes off.
+    Trim,
 }
 
 type Page = [f32; PAGE];
@@ -1381,6 +1385,15 @@ impl Clay {
             }
             return;
         }
+        if brush == Brush::Trim {
+            // Half a cut is none.
+            if let ([Some(a), Some(b), Some(deep), Some(gone)], true) =
+                (&points[..], which.end == 4)
+            {
+                self.trim([*a, *b, *deep, *gone]);
+            }
+            return;
+        }
         // Paint does not pull thin limbs out of shape, and knuckles are in a row of them.
         let spared = match brush {
             Brush::Paint | Brush::Bone | Brush::Hair => vec![(Vec::new(), false); points.len()],
@@ -1792,7 +1805,7 @@ impl Clay {
                     self.work(dab, 0);
                 }
             }
-            Brush::Hair => {}
+            Brush::Hair | Brush::Trim => {}
             Brush::Move | Brush::Pinch => {
                 // All have to see the clay as it was before another one moved.
                 for outcome in [2, 1, 0].map(|grid| self.outcome(dab, grid)) {
@@ -2516,7 +2529,7 @@ impl Clay {
                     before + (around / 6.0 - (before - under)) * weight
                 }
                 // See `paint`.
-                Brush::Paint | Brush::Hair => before,
+                Brush::Paint | Brush::Hair | Brush::Trim => before,
                 Brush::Move => {
                     // Back through all steps at once. Taking the clay from where each step
                     // left it would blur it every time.

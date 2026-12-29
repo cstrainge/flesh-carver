@@ -251,9 +251,13 @@ impl Scar {
         });
         let scar = self.with_each_point(points);
         // Half of a pull goes somewhere else.
-        let is_torn =
-            matches!(self.brush, Some((Brush::Move, _))) && scar.points.len() != self.points.len();
+        let is_torn = self.is_whole_only() && scar.points.len() != self.points.len();
         (scar.is_visible() && !is_torn).then_some(scar)
+    }
+
+    /// Whether each of its points means something else, so that none can be left out or added.
+    pub fn is_whole_only(&self) -> bool {
+        matches!(self.brush, Some((Brush::Move | Brush::Trim, _)))
     }
 
     /// The same stroke with another brush.
@@ -409,6 +413,7 @@ impl Scar {
     pub fn is_visible(&self) -> bool {
         match self.brush {
             Some((Brush::Move, _)) | None => self.points.len() > 1,
+            Some((Brush::Trim, _)) => self.points.len() == 4,
             Some((Brush::Hair, _)) => {
                 let is_long = |hair: &Arc<[Vec3]>| hair.iter().any(|p| *p != Vec3::ZERO);
                 !self.points.is_empty() && self.hair.as_ref().is_some_and(is_long)
@@ -438,6 +443,20 @@ impl Scar {
     pub fn moved_over(&self, old: &Field, new: &Field) -> Vec<Self> {
         if self.hair.is_some() {
             return self.moved_lock(old, new).into_iter().collect();
+        }
+        if matches!(self.brush, Some((Brush::Trim, _))) {
+            let points = self
+                .points
+                .iter()
+                .filter_map(|anchors| place_freely(old, anchors));
+            let points = points.map(|p| match self.points[0].first() {
+                Some(anchor) if let Some(plate) = new.plate(&anchor.bone) => {
+                    vec![bind_to_plate(plate, p)]
+                }
+                _ => bind(new, p),
+            });
+            let cut = self.with_points(points.collect());
+            return cut.is_visible().then_some(cut).into_iter().collect();
         }
         let is_pull = matches!(self.brush, Some((Brush::Move, _)));
         let mut pieces: Vec<Self> = Vec::new();

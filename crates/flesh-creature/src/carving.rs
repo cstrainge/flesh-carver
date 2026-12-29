@@ -46,6 +46,8 @@
 //!   the plate's middle. `press` at the end is how hard the pen pressed there, from 0 to 1,
 //!   and is left out where it is 1. A stroke with `tapers` at the end of its first line is
 //!   narrower too where the pen pressed less.
+//! - `trim` slices off what hangs past a line. Its four points are the ends of the line, how
+//!   deep it goes, and one on the side that comes off.
 //! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony`, `flat`, `pinch` and `wound` are
 //!   strokes of sculpting, written like a scar. A `wound` is what the Scar tool leaves in
 //!   skin, and `scar` is
@@ -767,7 +769,7 @@ type Stretch = (Scar, Vec<Pressed>);
 /// What holds a point, and how hard the pen pressed there.
 type Pressed = (Vec<Anchor>, f32);
 
-const BRUSHES: [Brush; 12] = [
+const BRUSHES: [Brush; 13] = [
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
@@ -779,6 +781,7 @@ const BRUSHES: [Brush; 12] = [
     Brush::Scar,
     Brush::Flat,
     Brush::Pinch,
+    Brush::Trim,
     Brush::Hair,
 ];
 
@@ -795,6 +798,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Scar => "wound",
         Brush::Flat => "flat",
         Brush::Pinch => "pinch",
+        Brush::Trim => "trim",
         Brush::Paint => "paint",
         Brush::Hair => "hair",
     }
