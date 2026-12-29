@@ -823,7 +823,7 @@ impl Studio {
     }
 
     /// What saving would write, or `None` for the demo arm.
-    pub(crate) fn contents(&self) -> Option<[String; 2]> {
+    pub fn contents(&self) -> Option<[String; 2]> {
         let document = self.document.as_ref()?;
         Some(document.contents(&self.carving()))
     }

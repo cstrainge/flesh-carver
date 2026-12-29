@@ -4,7 +4,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::plugged::{Plugged, Plugs, Transaction};
+use crate::plugged::{On, Plugged, Plugs, Transaction};
 
 /// The most time that plugins get of an image.
 const SHARE: Duration = Duration::from_millis(4);
@@ -16,6 +16,10 @@ pub(super) struct Plugins {
     /// The command whose panel is open, or the tool in hand.
     pub open: Option<String>,
     at_work: Option<Work>,
+    /// What the one at work was told about, by number.
+    met: Vec<Meeting>,
+    /// Each with the pointer as it was on it.
+    found: Vec<(Target, Point)>,
 }
 
 struct Work {
@@ -112,6 +116,8 @@ impl App {
             self.say(format!("{label} did not start: {why}"));
             return false;
         }
+        self.plugins.met.clear();
+        self.plugins.found.clear();
         self.plugins.at_work = Some(Work {
             id,
             label,
@@ -126,28 +132,58 @@ impl App {
 
     fn pointer_for_plug(&self) -> serde_json::Value {
         let [_, _, facing] = self.camera.axes();
-        json!({ "eye": self.camera.eye(), "ray": self.ray(self.cursor), "facing": facing })
+        json!({
+            "eye": self.camera.eye(),
+            "ray": self.ray(self.cursor),
+            "facing": facing,
+            "at": [self.cursor.x, self.cursor.y],
+        })
     }
 
     /// Whether the tool in hand comes from a plugin.
     pub(super) fn plug_in_hand(&self) -> Option<&Plugged> {
-        let Tool::Plug(tool) = self.tool else {
+        if self.tool == Tool::Fat && self.studio.stuffs() {
+            // Guts are not in there.
             return None;
+        }
+        let is_it = |one: &&Plugged| match self.tool {
+            Tool::Plug(tool) => one.tool == Some(tool),
+            tool => one.drives == Some(tool),
         };
-        self.plugins.list.iter().find(|p| p.tool == Some(tool))
+        self.plugins.list.iter().find(is_it)
+    }
+
+    /// Starts the plugin of the tool in hand, if it has one, before anybody needs it.
+    pub(super) fn warm_plug(&mut self) {
+        let id = self.plug_in_hand().map(|plugged| plugged.id.clone());
+        if let (Some(id), Some(runs)) = (id, &mut self.plugins.runs) {
+            runs.warm(&id);
+        }
     }
 
     pub(super) fn press_plug(&mut self) -> bool {
         let Some(tool) = self.plug_in_hand() else {
             return false;
         };
+        let has_hold = match tool.on {
+            On::Skin => self.is_on_skin(),
+            On::Meeting => self.meeting_under_cursor().is_some(),
+            On::Part => self.part_to_cut().is_some(),
+        };
+        if !has_hold {
+            return false;
+        }
+        let mut inputs = tool.inputs();
+        if tool.drives == Some(Tool::Fat) {
+            inputs["spot"] = json!(self.studio.fattens_spot());
+        }
         let id = tool.id.clone();
         let own = id.split_once('.').map_or("", |(_, own)| own);
         let what = json!({
             "is": "press",
             "tool": own,
             "pointer": self.pointer_for_plug(),
-            "inputs": tool.inputs(),
+            "inputs": inputs,
         });
         self.set_to_work(id, &what, false)
     }
@@ -183,9 +219,17 @@ impl App {
                 (work.is_free, work.heard) = (false, self.cursor);
             }
             let left = until.saturating_duration_since(Instant::now());
-            let went = runs.go_on(&work.id, &mut self.studio, left);
-            let says = runs.progress(&work.id);
+            let id = work.id.clone();
+            let Some(mut runs) = self.plugins.runs.take() else {
+                return;
+            };
+            let went = runs.go_on(&id, left, &mut |ask| self.answer_plug(ask));
+            let says = runs.progress(&id);
+            self.plugins.runs = Some(runs);
             self.changed = true;
+            let Some(work) = &mut self.plugins.at_work else {
+                return;
+            };
             match went {
                 Some(Ok(())) => {
                     work.is_free = true;
@@ -208,6 +252,61 @@ impl App {
         }
     }
 
+    /// Does what a plugin asks. What is about the picture and the pointer is in here, and the
+    /// rest in [`Studio::answer_plugin`].
+    fn answer_plug(&mut self, ask: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let gone = "That is not there any more.";
+        let id = ask["id"].as_u64().unwrap_or(u64::MAX) as usize;
+        match ask["op"].as_str() {
+            Some("meeting") => {
+                let meeting = self.with_pointer(ask, |app| app.meeting_under_cursor());
+                Ok(meeting.map_or(json!(null), |meeting| {
+                    self.plugins.met.push(meeting);
+                    let id = self.plugins.met.len() - 1;
+                    json!({ "id": id, "isFused": self.plugins.met[id].is_fused })
+                }))
+            }
+            Some("fuse") => {
+                let meeting = self.plugins.met.get(id).ok_or(gone)?;
+                let is_same = ask["fuses"] == json!(meeting.is_fused);
+                let meeting = meeting.clone();
+                Ok(json!(is_same || self.studio.toggle_fuse(&meeting)))
+            }
+            Some("under") => {
+                let kind = ask["kind"].as_str().unwrap_or_default().to_owned();
+                let part = self.with_pointer(ask, |app| {
+                    app.part_under_cursor(&kind).map(|part| (part, app.cursor))
+                });
+                Ok(part.map_or(json!(null), |part| {
+                    self.plugins.found.push(part);
+                    json!({ "id": self.plugins.found.len() - 1, "kind": kind })
+                }))
+            }
+            Some("remove") => {
+                let (part, at) = self.plugins.found.get(id).ok_or(gone)?.clone();
+                let now = std::mem::replace(&mut self.cursor, at);
+                let why_not = self.take_off(part);
+                self.cursor = now;
+                match why_not {
+                    Some(why_not) => Err(why_not.to_owned()),
+                    None => Ok(json!(null)),
+                }
+            }
+            _ => self.studio.answer_plugin(ask),
+        }
+    }
+
+    /// The pointer may have gone on since, so this looks where it was then.
+    fn with_pointer<T>(&mut self, ask: &serde_json::Value, does: impl FnOnce(&mut Self) -> T) -> T {
+        let now = self.cursor;
+        if let [Some(x), Some(y)] = [0, 1].map(|i| ask["pointer"][i].as_f64()) {
+            self.cursor = Point::new(x as _, y as _);
+        }
+        let result = does(self);
+        self.cursor = now;
+        result
+    }
+
     /// Stops the plugin at work, and takes back all that it did.
     pub(super) fn stop_plug(&mut self) {
         let (Some(work), Some(runs)) = (self.plugins.at_work.take(), &mut self.plugins.runs) else {
@@ -226,13 +325,19 @@ impl App {
         let Some(work) = self.plugins.at_work.take() else {
             return;
         };
+        let before = self.studio.edits();
+        let has_done = before != work.transaction.edits();
         self.studio.end_transaction(work.transaction, went.is_ok());
         self.changed = true;
         self.message = None;
         if let Err(why) = went {
             let why = why.lines().next().unwrap_or_default();
             let why = why.strip_prefix("Error: ").unwrap_or(why);
-            self.say(format!("{}: {why} The creature is as it was.", work.label));
+            if has_done {
+                self.say(format!("{}: {why} The creature is as it was.", work.label));
+            } else {
+                self.say(why.to_owned());
+            }
         }
         self.redraw();
     }
@@ -243,7 +348,11 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::{app::tests::table, commands, plugged::PlugDial};
+    use crate::{
+        app::tests::table,
+        commands,
+        plugged::{Answer, PlugDial},
+    };
 
     /// Makes it plumper in five steps, and then does what it is asked to.
     struct Fake {
@@ -260,6 +369,8 @@ mod tests {
                 words: "zeppelin".into(),
                 from: "Fake 1.0.0, Standard extensions".into(),
                 tool: None,
+                drives: None,
+                on: On::Skin,
                 dials: vec![PlugDial {
                     id: "by".into(),
                     label: "How much".into(),
@@ -279,20 +390,16 @@ mod tests {
         fn go_on(
             &mut self,
             _: &str,
-            studio: &mut Studio,
             _: Duration,
+            answer: Answer<'_>,
         ) -> Option<Result<(), String>> {
             if self.steps == 5 {
                 return self.ends.clone();
             }
             self.steps += 1;
             let to = 0.1 * self.steps as f32;
-            Some(
-                studio
-                    .answer_plugin(&json!({ "op": "setFat", "to": to }))
-                    .map(|_| ()),
-            )
-            .filter(|went| went.is_err())
+            Some(answer(&json!({ "op": "setFat", "to": to })).map(|_| ()))
+                .filter(|went| went.is_err())
         }
 
         fn progress(&self, _: &str) -> Option<String> {
@@ -300,6 +407,8 @@ mod tests {
         }
 
         fn stop(&mut self, _: &str) {}
+
+        fn warm(&mut self, _: &str) {}
     }
 
     fn app(ends: Option<Result<(), String>>) -> App {

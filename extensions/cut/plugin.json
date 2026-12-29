@@ -1,0 +1,15 @@
+{
+  "id": "cut",
+  "name": "Cut",
+  "version": "1.0.0",
+  "app": "0.1",
+  "tools": [
+    {
+      "id": "cut",
+      "label": "Cut",
+      "more": "Click a part to take it off",
+      "drives": "Cut",
+      "on": "part"
+    }
+  ]
+}

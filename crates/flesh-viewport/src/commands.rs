@@ -530,7 +530,10 @@ fn plugged(desk: &Desk<'_>) -> Vec<Command> {
             .on(open == Some(&one.id))
             .under(Menu::Tools, 99)
     };
-    let commands = desk.plugged.iter().filter(|one| one.tool.is_none());
+    let commands = desk
+        .plugged
+        .iter()
+        .filter(|one| one.tool.is_none() && one.drives.is_none());
     commands.map(command).collect()
 }
 

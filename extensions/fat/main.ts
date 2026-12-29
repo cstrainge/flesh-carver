@@ -1,4 +1,5 @@
-// The Fat tool of Flesh Carver, as in crates/flesh-viewport/src/fat.rs.
+// The Fat tool of Flesh Carver: pulls the flesh out for a plumper creature, or in for a
+// bonier one.
 import { creature, type Plugin, type Pointer, type Tool, type Vec3 } from "flesh-carver";
 import { away } from "./math.ts";
 
@@ -54,11 +55,4 @@ const fat: Tool<Kneading, { spot: boolean }> = {
   },
 };
 
-export default {
-  commands: {
-    starve: ({ by }: { by: number }) => {
-      creature.fat = clamp(creature.fat - by);
-    },
-  },
-  tools: { fat },
-} satisfies Plugin;
+export default { tools: { fat } } satisfies Plugin;

@@ -49,7 +49,13 @@ pub struct Offer {
     pub menu: Option<String>,
     #[serde(default)]
     pub inputs: Vec<Input>,
-    /// Only for a tool.
+    /// The tool of the program that this one does the work of. It looks like that one then.
+    #[serde(default)]
+    pub drives: Option<String>,
+    /// What a drag with a tool has to start on. Anywhere else it turns the view.
+    #[serde(default)]
+    pub on: Option<String>,
+    /// Only for a tool that does not drive one of the program.
     #[serde(default)]
     pub look: Option<Look>,
 }

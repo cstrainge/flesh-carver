@@ -834,6 +834,7 @@ impl App {
         }
         self.stop_playing();
         self.studio.rest_beats();
+        self.warm_plug();
         self.changed = true;
     }
 

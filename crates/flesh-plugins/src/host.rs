@@ -149,6 +149,14 @@ impl Plugin {
         Ok(Running { mouth, ears })
     }
 
+    /// Starts it ahead of time, so that the first drag does not have to wait for that.
+    pub fn warm(&mut self) {
+        if self.running.is_none() {
+            // What is wrong comes up again when it is needed.
+            self.running = self.start().ok();
+        }
+    }
+
     /// Tells it something. What it does about that comes with [`go_on`](Self::go_on).
     pub fn tell(&mut self, what: &Value) -> Result<(), String> {
         if self.running.is_none() {

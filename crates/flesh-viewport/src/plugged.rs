@@ -8,7 +8,7 @@ use flesh_kernel::Vec3;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Studio, tools::PlugTool};
+use crate::{Studio, Tool, tools::PlugTool};
 
 /// Whatever runs plugins.
 pub trait Plugs {
@@ -17,16 +17,29 @@ pub trait Plugs {
     /// Tells the plugin with this command or tool something.
     fn tell(&mut self, id: &str, what: &Value) -> Result<(), String>;
     /// Lets it work for at most this long. `None` if it is still at it.
-    fn go_on(
-        &mut self,
-        id: &str,
-        studio: &mut Studio,
-        most: Duration,
-    ) -> Option<Result<(), String>>;
+    fn go_on(&mut self, id: &str, most: Duration, answer: Answer<'_>)
+    -> Option<Result<(), String>>;
     /// How far it says it is.
     fn progress(&self, id: &str) -> Option<String>;
     fn stop(&mut self, id: &str);
+    /// Gets it ready, because it is about to be needed.
+    fn warm(&mut self, id: &str);
 }
+
+/// What a drag with a tool has to start on. Anywhere else it turns the view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum On {
+    #[default]
+    Skin,
+    /// A mark where two parts touch.
+    Meeting,
+    /// Anything that can be cut off.
+    Part,
+}
+
+/// Does what a plugin asks for, or says why not.
+pub type Answer<'a> = &'a mut dyn FnMut(&Value) -> Result<Value, String>;
 
 /// A command or a tool of a plugin.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +53,9 @@ pub struct Plugged {
     pub from: String,
     /// `None` for a command.
     pub tool: Option<PlugTool>,
+    /// The tool of the program that it does the work of.
+    pub drives: Option<Tool>,
+    pub on: On,
     pub dials: Vec<PlugDial>,
 }
 
@@ -103,6 +119,13 @@ pub struct Transaction {
     undone: Vec<crate::studio::Undone>,
     /// The same for the creature's file.
     redo: Vec<String>,
+}
+
+impl Transaction {
+    /// Where the creature was when it started.
+    pub(crate) fn edits(&self) -> [usize; 2] {
+        self.edits
+    }
 }
 
 const KEPT: &str = "Something else in the creature's file keeps this from changing.";

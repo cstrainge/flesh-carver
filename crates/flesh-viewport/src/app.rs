@@ -454,6 +454,7 @@ struct Aim {
 }
 
 /// Something that can be taken off the creature.
+#[derive(Clone)]
 enum Target {
     String(Arc<str>),
     /// The one under the cursor.

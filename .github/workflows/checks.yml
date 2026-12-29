@@ -24,11 +24,16 @@ jobs:
       - run: cargo +1.100.1 test --release --locked -p flesh-plugins -- --nocapture
       - if: always()
         run: cargo +1.100.1 build --release --locked -p flesh-carver
-      - run: ls -l target/release/flesh-carver*
-      - run: target/release/flesh-carver run spikes.grow samples/arm.flesh --count 5 --out spiky.flesh
-      - run: target/release/flesh-carver time-plugins samples/arm.flesh
+      - if: always()
+        run: ls -l target/release/flesh-carver*
+      - if: always()
+        env:
+          FLESH_EXTENSIONS: examples/extensions
+        run: target/release/flesh-carver run spikes.grow models/clawed-arm.flesh --count 5 --out spiky.flesh
+      - if: always()
+        run: target/release/flesh-carver time-plugins models/clawed-arm.flesh
       - if: always() && runner.os == 'macOS'
         run: |
           ./mac-app.sh || true
           codesign -d --entitlements - "target/Flesh Carver.app"
-          "target/Flesh Carver.app/Contents/MacOS/flesh-carver" run spikes.grow samples/arm.flesh --count 5
+          FLESH_EXTENSIONS=examples/extensions "target/Flesh Carver.app/Contents/MacOS/flesh-carver" run spikes.grow models/clawed-arm.flesh --count 5

@@ -22,6 +22,23 @@ export interface Pointer {
   ray: Vec3;
   /** The way that the view faces. */
   facing: Vec3;
+  /** Where it is on the picture. */
+  at: [number, number];
+}
+
+/** What can be under the pointer. */
+export type Kind = "string" | "lock" | "scar" | "eye" | "plate" | "muscle" | "web" | "joint";
+
+/** Something that a drag or a click can take hold of. It is only good until the next press. */
+export interface Part {
+  kind: Kind;
+  id: number;
+}
+
+/** A mark where two parts touch. */
+export interface Meeting {
+  isFused: boolean;
+  id: number;
 }
 
 /** A place on the skin. */
@@ -59,6 +76,15 @@ export const creature = {
   setFatAt: (spots: { point: string; fat: number }[]): void => {
     ask({ op: "setFatAt", spots: spots.map((s) => [s.point, s.fat]) });
   },
+  /** The mark under the pointer where two parts touch. */
+  meeting: (pointer: Pointer): Meeting | undefined => ask({ op: "meeting", pointer: pointer.at }) ?? undefined,
+  /** Melts them together, or lets them come apart. False if the creature's file keeps that from changing. */
+  fuse: (meeting: Meeting, fuses: boolean): boolean => ask({ op: "fuse", id: meeting.id, fuses }),
+  /** What of this kind is under the pointer. */
+  under: (pointer: Pointer, kind: Kind): Part | undefined =>
+    ask({ op: "under", pointer: pointer.at, kind }) ?? undefined,
+  /** Takes it off the creature. */
+  remove: (part: Part): void => { ask({ op: "remove", id: part.id }); },
   /** Grows a new limb out of the bone between two points. Returns the name of its tip. */
   grow: (limb: { from: string; toward: string; along: number; tip: Vec3; radii: [number, number] }): string =>
     ask({ op: "grow", ...limb }),
@@ -83,7 +109,8 @@ export function progress(share: number, says: string): void {
 export interface Tool<Held, Inputs> {
   /** Returns what the drag needs to remember, or nothing if there is nothing to take hold of. */
   press(pointer: Pointer, inputs: Inputs): Held | undefined;
-  move(held: Held, pointer: Pointer, inputs: Inputs): void;
+  /** A tool that only clicks has none. */
+  move?(held: Held, pointer: Pointer, inputs: Inputs): void;
 }
 
 export interface Plugin {
@@ -114,7 +141,7 @@ export function serve(plugin: Plugin): never {
           break;
         }
         case "move":
-          if (held) held.tool.move(held.what, told.pointer, held.inputs);
+          held?.tool.move?.(held.what, told.pointer, held.inputs);
           break;
       }
       op_send(JSON.stringify({ is: "done", value: value ?? null }));

@@ -11,8 +11,8 @@ use std::{
 use flesh_kernel::Vec3;
 use flesh_plugins::{Kind, Manifest, Offer, Plugin, Step, Way};
 use flesh_viewport::{
-    Anatomy, Icon, Markers, OrbitCamera, Outside, PlugTool, Studio,
-    plugged::{PlugDial, Plugged, Plugs},
+    Anatomy, Icon, Markers, OrbitCamera, Outside, PlugTool, Studio, Tool,
+    plugged::{Answer, On, PlugDial, Plugged, Plugs},
 };
 use serde_json::{Value, json};
 
@@ -129,8 +129,8 @@ impl Plugs for Shelf {
     fn go_on(
         &mut self,
         id: &str,
-        studio: &mut Studio,
         most: Duration,
+        answer: Answer<'_>,
     ) -> Option<Result<(), String>> {
         let mut says = None;
         let (picked, creature) = (self.picked.clone(), self.creature.clone());
@@ -143,7 +143,7 @@ impl Plugs for Shelf {
                 return Ok(Value::Null);
             }
             let outside = outside(ask, &picked, &creature);
-            outside.unwrap_or_else(|| studio.answer_plugin(ask))
+            outside.unwrap_or_else(|| answer(ask))
         });
         if let Some(says) = says {
             self.progress.insert(id.to_owned(), says);
@@ -165,6 +165,12 @@ impl Plugs for Shelf {
         self.progress.get(id).cloned()
     }
 
+    fn warm(&mut self, id: &str) {
+        if let Some(plugin) = self.find(id) {
+            plugin.warm();
+        }
+    }
+
     fn stop(&mut self, id: &str) {
         if let Some(plugin) = self.find(id) {
             plugin.stop();
@@ -178,30 +184,46 @@ fn plugged(folder: &Path, manifest: &Manifest) -> Result<Vec<Plugged>, String> {
         "{} {}, Standard extensions",
         manifest.name, manifest.version
     );
-    let one = |offer: &Offer, tool| Plugged {
+    let one = |offer: &Offer, tool, drives, on| Plugged {
         id: format!("{}.{}", manifest.id, offer.id),
         label: offer.label.clone(),
         more: offer.more.clone(),
         words: offer.tags.join(" "),
         from: from.clone(),
         tool,
+        drives,
+        on,
         dials: offer.inputs.iter().filter_map(dial).collect(),
     };
-    let commands = manifest.commands.iter().map(|offer| Ok(one(offer, None)));
+    let commands = manifest
+        .commands
+        .iter()
+        .map(|offer| Ok(one(offer, None, None, On::Skin)));
     let tools = manifest.tools.iter().map(|offer| {
         let id = format!("{}.{}", manifest.id, offer.id);
-        let about = tool(folder, id, offer).map_err(|why| format!("{}: {why}", manifest.id))?;
-        Ok(one(offer, Some(about)))
+        let wrong = |why| format!("{}: {why}", manifest.id);
+        let on = offer
+            .on
+            .as_deref()
+            .map_or(Ok(On::Skin), named)
+            .map_err(wrong)?;
+        if let Some(drives) = &offer.drives {
+            let drives: Tool = named(drives).map_err(wrong)?;
+            return Ok(one(offer, None, Some(drives), on));
+        }
+        let about = tool(folder, id, offer).map_err(wrong)?;
+        Ok(one(offer, Some(about), None, on))
     });
     commands.chain(tools).collect()
+}
+
+fn named<T: serde::de::DeserializeOwned>(name: &str) -> Result<T, String> {
+    serde_json::from_value(Value::from(name)).map_err(|error| error.to_string())
 }
 
 fn tool(folder: &Path, id: String, offer: &Offer) -> Result<PlugTool, String> {
     let look = offer.look.as_ref();
     let look = look.ok_or(format!("the tool {} has no \"look\"", offer.id))?;
-    fn named<T: serde::de::DeserializeOwned>(name: &str) -> Result<T, String> {
-        serde_json::from_value(Value::from(name)).map_err(|error| error.to_string())
-    }
     if look.help.contains("..") || Path::new(&look.help).is_absolute() {
         return Err(format!("{} is not in its folder", look.help));
     }
@@ -239,6 +261,10 @@ fn dial(input: &flesh_plugins::Input) -> Option<PlugDial> {
     })
 }
 
+fn is_command(one: &Plugged) -> bool {
+    one.tool.is_none() && one.drives.is_none()
+}
+
 /// `flesh-carver run PLUGIN.COMMAND CREATURE.flesh [options]`
 pub fn run(args: Vec<String>) -> ExitCode {
     match try_run(args) {
@@ -255,12 +281,12 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
     let mut args = args.into_iter();
     let Some(id) = args.next().filter(|id| !id.starts_with('-')) else {
         println!("Usage: flesh-carver run PLUGIN.COMMAND CREATURE.flesh [options]\n");
-        for plugged in shelf.list().iter().filter(|plugged| plugged.tool.is_none()) {
+        for plugged in shelf.list().iter().filter(|one| is_command(one)) {
             println!("  {:<18} {}. {}", plugged.id, plugged.more, plugged.from);
         }
         return Ok(ExitCode::SUCCESS);
     };
-    let is_tool = |plugged: &Plugged| plugged.tool.is_some() && plugged.id == id;
+    let is_tool = |plugged: &Plugged| !is_command(plugged) && plugged.id == id;
     if shelf.list().iter().any(is_tool) {
         return Err(format!(
             "{id} is a tool for the hand, so it only works in the window"
@@ -323,7 +349,9 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
     let whole = studio.start_transaction();
     let mut said = None;
     let result = loop {
-        let result = shelf.go_on(&id, &mut studio, Duration::from_millis(50));
+        let result = shelf.go_on(&id, Duration::from_millis(50), &mut |ask| {
+            studio.answer_plugin(ask)
+        });
         let says = shelf.progress(&id);
         if says != said {
             eprintln!("{}", says.as_deref().unwrap_or_default());
@@ -419,13 +447,13 @@ pub fn time(args: Vec<String>) -> ExitCode {
         }
         for way in [Way::Process, Way::Thread] {
             let mut shelf = Shelf::standard(way);
-            let id = "plump.fat";
+            let id = "fat.fat";
             let start = Instant::now();
             let whole = studio.start_transaction();
             let press = json!({ "is": "press", "tool": "fat", "pointer": pointer(ray(0)), "inputs": { "spot": is_spot } });
             shelf.tell(id, &press).expect("starts");
             shelf
-                .go_on(id, &mut studio, long)
+                .go_on(id, long, &mut |ask| studio.answer_plugin(ask))
                 .expect("answers")
                 .expect("works");
             let first = start.elapsed();
@@ -466,11 +494,11 @@ pub fn time(args: Vec<String>) -> ExitCode {
     // The way and the garbage alone, for much longer than a drag.
     for way in [Way::Process, Way::Thread] {
         let mut shelf = Shelf::standard(way);
-        let id = "plump.fat";
+        let id = "fat.fat";
         let press = json!({ "is": "press", "tool": "fat", "pointer": pointer(ray(0)), "inputs": { "spot": true } });
         shelf.tell(id, &press).expect("starts");
         shelf
-            .go_on(id, &mut studio, long)
+            .go_on(id, long, &mut |ask| studio.answer_plugin(ask))
             .expect("answers")
             .expect("works");
         let plugin = shelf.find(id).expect("is there");
