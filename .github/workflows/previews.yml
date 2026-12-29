@@ -26,3 +26,4 @@ jobs:
       - run: packaging/mac/try-previews.sh
       - if: always()
         run: for f in target/pictures/*.png; do echo "PICTURE $(basename $f)"; base64 < $f | tr -d '\n'; echo; done
+# run
