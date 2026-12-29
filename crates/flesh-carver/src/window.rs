@@ -202,6 +202,7 @@ fn first_bounds(screen: Option<Bounds<Pixels>>, cx: &gpui::App) -> WindowBounds 
     }
 }
 
+mod about;
 mod note;
 mod place;
 mod prefs;
@@ -258,6 +259,9 @@ pub struct Shell {
     preferences: Option<Preferences>,
     pub menu: Option<menus::Open>,
     pub shows_about: bool,
+    /// Whether the version was just copied.
+    has_copied: bool,
+    about_picture: Arc<gpui::Image>,
     icon: Arc<gpui::Image>,
     pub ball: over::Ball,
     pub stack: Stack,
@@ -311,6 +315,8 @@ impl Shell {
             preferences: None,
             menu: None,
             shows_about: false,
+            has_copied: false,
+            about_picture: about::picture(),
             icon: Arc::new(gpui::Image::from_bytes(
                 gpui::ImageFormat::Png,
                 include_bytes!("../icon/window.png").to_vec(),
@@ -1015,38 +1021,6 @@ impl Shell {
                         cx.notify();
                     })),
             )
-    }
-
-    pub fn show_about(&mut self, cx: &mut Context<Self>) {
-        self.shows_about = true;
-        cx.notify();
-    }
-
-    /// What this program is.
-    fn about(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let lines = [
-            "An expressive creature design suite, for your dreams as much as your nightmares.",
-            "Open source, under MIT or Apache 2.0.",
-        ];
-        let source = button_like("Source code on GitHub".into(), RAISED)
-            .on_click(|_, _, cx| cx.open_url(env!("CARGO_PKG_REPOSITORY")));
-        let close = button_like("Close".into(), OXBLOOD).on_click(cx.listener(|this, _, _, cx| {
-            this.shows_about = false;
-            cx.notify();
-        }));
-        self.shows_about.then(|| {
-            ask(
-                "Flesh Carver".into(),
-                concat!("Version ", env!("CARGO_PKG_VERSION")).into(),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(gpui::img(self.icon.clone()).size(px(112.0)))
-                    .children(lines)
-                    .child(div().flex().flex_wrap().gap_2().child(close).child(source)),
-            )
-        })
     }
 
     /// What has to be answered before anything else, if there is something.
