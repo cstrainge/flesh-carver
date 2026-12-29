@@ -59,6 +59,6 @@ The sliders set how wide the mouth is, where its jaw hangs, how far the upper te
 lip, the tongue, and all the teeth at once. Pose moves the jaw and the eyelids too, and clay on
 the jaw comes along.
 
-Prefabs. **Keep as prefab** in the search (Ctrl+Shift+P) keeps a whole creature in
+Prefabs. **Keep as prefab** in the search (Ctrl+K) keeps a whole creature in
 Documents/FleshCarver/Bodies, to start others from. A folder called bodies next to the program
 works the same way.

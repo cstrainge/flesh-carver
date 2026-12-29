@@ -10,8 +10,8 @@ creature shows level, and is gone when you look from below.
 With a pen, give the held keys to its side buttons and to those on the tablet, as *Keystroke* in
 Wacom's settings.
 
-Can't find something? Press Ctrl+Shift+P, or Cmd+Shift+P on a Mac, and type what you want to
-do. *Find* at the top opens the same list. It has every tool, brush, setting and command with
+Can't find something? Click the box at the top, or press Ctrl+K (Cmd+K on a Mac), and type
+what you want to do in your own words. It has every tool, brush, setting and command with
 its shortcut, and knows other words for them, such as "horn" or "symmetry". What cannot be
 done yet says what to click first.
 
@@ -56,4 +56,4 @@ Everything has a button. These are quicker:
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
 | Ctrl+S or Cmd+S | Save, or with Shift, save under another name |
 | Ctrl or Cmd with `N`, `O`, `Q` | New creature, open one, quit |
-| Ctrl+Shift+P or Cmd+Shift+P, or Ctrl or Cmd with `K` | Find any tool or command and run it |
+| Ctrl+K or Cmd+K, or Ctrl or Cmd with Shift and `P` | Find any tool or command and run it |

@@ -68,9 +68,9 @@ your work in other programs before the first start.
 
 Now poke at everything. The bottom of the window always says what the tool in your hand does.
 Hold a key and it lights up and tells you what a drag would do now. The **•••** button opens a
-card with the steps and the tricks. Can't find something? Press `Ctrl+Shift+P` and type what
-you want in your own words. "Horn" works. Nothing you break is permanent: undo goes all the way
-back, and no file changes until you save.
+card with the steps and the tricks. Can't find something? Click the box at the top, or press
+`Ctrl+K`, and type what you want in your own words. "Horn" works. Nothing you break is
+permanent: undo goes all the way back, and no file changes until you save.
 
 ## Dig deeper
 
