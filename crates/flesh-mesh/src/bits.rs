@@ -102,6 +102,7 @@ pub(crate) fn ball(eye: &PosedEye, cuts: usize, joint: usize) -> Shape {
         uvs: Vec::new(),
         open: Vec::new(),
         depths: Vec::new(),
+        kinds: Vec::new(),
         mesh: Mesh {
             flats,
             points: points.collect(),
@@ -122,6 +123,7 @@ pub(crate) fn teeth(head: &PosedHead, count: usize, joints: [usize; 2]) -> Shape
         uvs: Vec::new(),
         open: Vec::new(),
         depths: Vec::new(),
+        kinds: Vec::new(),
         normals: Vec::new(),
         weights: Vec::new(),
     };
@@ -325,6 +327,7 @@ pub(crate) fn limb(
         uvs: Vec::new(),
         open: Vec::new(),
         depths: Vec::new(),
+        kinds: Vec::new(),
         normals: mesh.normals(),
         weights: mesh.points.iter().map(|p| shares(*p)).collect(),
         mesh,

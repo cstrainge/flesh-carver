@@ -6,7 +6,7 @@ use flesh_kernel::{
     Armature, Bone, Expression, Eye, Floor, Head, HeadMap, Joint, Mouth, Move, Pose, Quat, Stance,
     Vec3,
 };
-use flesh_mesh::{Clip, Model, Surface, write_fbx};
+use flesh_mesh::{Clip, Model, Surface, write_fbx, write_unreal_fbx};
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
@@ -170,6 +170,35 @@ fn it_looks_cocks_its_head_and_blinks_once_as_a_clip() {
 
     let mut file = Cursor::new(Vec::new());
     write_fbx(&model.joined(), None, &mut file).unwrap();
+
+    // Unreal gets the same moves with one mesh, z up and the ground at 0.
+    let one = model.for_unreal(Some(-0.1));
+    assert!(one.pieces.len() == 1 && model.pieces.len() == 4);
+    let sizes = |model: &Model| model.sizes();
+    assert_eq!(sizes(&one), sizes(&model));
+    for frame in [0, 20, 30] {
+        let ours = played(&model, clip, frame);
+        let theirs = played(&one, &one.clips[0], frame);
+        for (a, b) in ours.iter().zip(theirs) {
+            let a = Vec3::new(a.x, -a.z, a.y + 0.1);
+            assert!(a.distance(b) < 1e-4, "{a} against {b} at {frame}");
+        }
+    }
+    let mut file = Cursor::new(Vec::new());
+    write_unreal_fbx(&one, Some("skins"), &mut file).unwrap();
+    let file = file.into_inner();
+    let has = |text: &str| file.windows(text.len()).any(|part| part == text.as_bytes());
+    for name in [
+        "root",
+        "creature_look",
+        "creature_flesh",
+        "creature_skin_normal.png",
+        "creature_eye_color.png",
+        "creature_tooth_color.png",
+    ] {
+        assert!(has(name), "no {name}");
+    }
+    assert!(!has("Bend every joint"));
 }
 
 #[test]
