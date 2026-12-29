@@ -1015,3 +1015,87 @@ fn trim_slices_off_what_hangs_past_the_line() {
         assert!(is_there(&back, 0.25, 0.0));
     }
 }
+
+/// A thin finger along x with a lump on top, on a body much bigger than that.
+fn lumpy() -> Field {
+    let part = |name: &str, capsule: TaperedCapsule, softness: f32| Part {
+        name: name.into(),
+        rest: capsule.clone(),
+        posed: capsule,
+        softness,
+        detail: None,
+        is_muscle: false,
+        continues: false,
+        is_secondary: false,
+        rooting: Rooting::GoesOn,
+    };
+    let [far, from, to] = [-0.8, -0.05, 0.1].map(|x| Vec3::new(x, 0.0, 0.0));
+    let lump = [
+        Vec3::new(0.0, 0.012, 0.002),
+        Vec3::new(0.022, 0.014, -0.001),
+    ];
+    Field::new(vec![
+        part("arm", limb([far, from], 0.05), 0.0),
+        part("finger", limb([from, to], 0.022), 0.01),
+        part("lump", limb(lump, 0.017), 0.002),
+    ])
+}
+
+/// How much the slope of the top of the finger changes at most from one half of a millimeter to
+/// the next, and how much higher the lump is than the finger beside it.
+fn bumps(clay: &Clay) -> (f32, f32) {
+    let body = wearing(&lumpy(), clay);
+    let mut worst: f32 = 0.0;
+    let step = 0.0005;
+    let height = |x: f32, z: f32| {
+        let p = body.raycast(Vec3::new(x, 0.2, z), -Vec3::Y);
+        p.expect("the finger is below").y
+    };
+    for row in -4..=4 {
+        let z = row as f32 * 0.002;
+        let line: Vec<_> = (0..80).map(|i| height(i as f32 * step - 0.01, z)).collect();
+        for at in line.windows(3) {
+            worst = worst.max((at[0] + at[2] - 2.0 * at[1]).abs() / step);
+        }
+    }
+    (worst, height(0.011, 0.0) - height(0.06, 0.0))
+}
+
+fn rubbed(brush: Brush, width: f32, passes: usize) -> Clay {
+    let mut clay = Clay::new(lumpy());
+    for _ in 0..passes {
+        for row in -3..=3 {
+            let body = wearing(&lumpy(), &clay);
+            let mut stroke = Scar::sculpting(brush, width, 0.5);
+            for i in 0..40 {
+                let from = Vec3::new(i as f32 * 0.002 - 0.02, 0.2, row as f32 * 0.005);
+                let p = body.raycast(from, -Vec3::Y).expect("the finger is below");
+                let q = body
+                    .coat()
+                    .and_then(|coat| coat.to_mold(p, body.bare_skin(p)));
+                stroke.extend(clay.bind(q.unwrap_or(p)));
+            }
+            clay.add(&[stroke]);
+        }
+    }
+    clay
+}
+
+#[test]
+fn smooth_and_flatten_leave_no_grid_on_a_lumpy_finger() {
+    let (sharp, before) = bumps(&Clay::new(lumpy()));
+    for (brush, width) in [
+        (Brush::Smooth, 0.012),
+        (Brush::Smooth, 0.025),
+        (Brush::Flat, 0.012),
+        (Brush::Flat, 0.025),
+    ] {
+        let (worst, high) = bumps(&rubbed(brush, width, 2));
+        assert!(worst < 0.4 * sharp, "{brush:?} {width}: {worst} {sharp}");
+        if width > 0.02 {
+            // The lump goes, and no dent comes instead.
+            assert!(high > 0.0, "{brush:?}: {high}");
+            assert!(high < 0.6 * before, "{brush:?}: {high} {before}");
+        }
+    }
+}
