@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use flesh_creature::pieces::{self, What};
-use flesh_creature::{Document, Fit, Graft};
+use flesh_creature::{Document, Fit, Graft, arc};
 use flesh_kernel::{Brush, Clay, Field, Vec2, Vec3, mirrored};
 
 use super::select::{Grip, plus};
@@ -74,20 +74,16 @@ fn carve(studio: &mut Studio, camera: &OrbitCamera, claw: &str) {
     with(Brush::Move, 0.008, [(0.95, 0.0), (0.93, 0.9)], false);
 }
 
-/// Drags a handle of a whole limb. Returns how long the longest step took.
-fn drag(studio: &mut Studio, camera: &OrbitCamera, claw: &str, grip: Grip, by: [f32; 2]) -> f32 {
+/// Drags a handle of a whole limb.
+fn drag(studio: &mut Studio, camera: &OrbitCamera, claw: &str, grip: Grip, by: [f32; 2]) {
     let first = studio.armature.find(claw).unwrap();
     let from = studio.limb_gizmo(first, camera).unwrap();
     let from = from.place(grip).unwrap();
     assert!(studio.limb_grip_press(first, camera, from, 0.013));
-    let mut longest = 0f32;
     for i in 1..=5 {
-        let start = std::time::Instant::now();
         studio.limb_drag(camera, plus(from, by.map(|b| b * i as f32 / 5.0)));
-        longest = longest.max(start.elapsed().as_secs_f32());
     }
     studio.limb_release();
-    longest
 }
 
 const DRAGS: [(Grip, [f32; 2]); 5] = [
@@ -113,21 +109,15 @@ fn sculpting_goes_along_with_a_claw() {
     };
     for (grip, by) in DRAGS {
         drag(&mut studio, &camera, claw, grip, by);
-        check(&studio, claw, 0.9, &format!("{grip:?}"));
+        check(&studio, claw, 0.95, &format!("{grip:?}"));
         studio.undo();
         check(&studio, claw, 0.999, "undone");
     }
     // Fingers move, and claws with them.
     let joint = studio.armature.find("index.2").unwrap();
-    let turned = studio.armature.joints(&studio.pose);
-    let at = turned.iter().find(|(other, _)| *other == joint).unwrap().1;
-    let bent = studio.armature.drag(
-        &studio.pose,
-        joint,
-        at + Vec3::Y * 0.03,
-        flesh_kernel::Follow::Limb,
-    );
-    studio.pose = bent;
+    studio
+        .pose
+        .bend(joint, flesh_kernel::Quat::from_rotation_z(0.5));
     studio.repose();
     check(&studio, claw, 0.99, "posed");
     studio.save().unwrap();
@@ -195,10 +185,10 @@ fn a_piece_keeps_what_is_sculpted_into_it() {
     let to = Graft {
         from: "arm.0",
         toward: None,
-        at: Vec3::new(-0.46, 0.22, -0.04),
+        at: Vec3::new(-0.56, 0.22, -0.04),
         fit: Fit {
             size: 2.0,
-            ..Fit::default()
+            turn: arc(piece.arm.normalize(), -Vec3::X),
         },
         side: None,
     };
@@ -237,11 +227,10 @@ fn a_sculpted_claw_does_not_hold_up_the_hand() {
     let claw = "claw_index.0";
     carve(&mut studio, &camera, claw);
     let carved = relief(studio.flesh(), claw);
-    let longest = drag(&mut studio, &camera, claw, Grip::Aim, [0.05, 0.05]);
-    // It is about 5 ms, and was 180 when every step waited for the clay.
-    println!("{longest}");
-    assert!(longest < 0.1, "{longest}");
-    assert!(studio.is_remaking());
+    let before = studio.shells.clone();
+    drag(&mut studio, &camera, claw, Grip::Aim, [0.05, 0.05]);
+    // It still has the clay from before, which would take 30 times as long as all the rest.
+    assert!(studio.is_remaking() && Arc::ptr_eq(&before[0], &studio.shells[0]));
     let start = std::time::Instant::now();
     while studio.plates_remake.is_some() {
         assert!(start.elapsed().as_secs() < 60, "it never came");
@@ -298,7 +287,7 @@ fn both_claws_of_a_pair_are_sculpted() {
                 let out = Vec2::from_angle(j as f32 * 0.5236);
                 let p = plate.limb_spot(0.4 + 0.024 * i as f32, out, 0.0);
                 let [a, b] = [p, mirrored(p)].map(|p| studio.flesh().distance(p).value);
-                assert!((a - b).abs() < 1e-3, "{a} {b}");
+                assert!((a - b).abs() < 3e-4, "{a} {b}");
                 most = most.max(a.abs());
             }
         }
@@ -307,7 +296,7 @@ fn both_claws_of_a_pair_are_sculpted() {
     assert!(across(&studio) > 2e-3);
     for (grip, by) in DRAGS {
         drag(&mut studio, &camera, "horn_left.0", grip, by);
-        across(&studio);
+        assert!(across(&studio) > 1e-3, "{grip:?}");
     }
     std::fs::remove_dir_all(folder).unwrap();
 }

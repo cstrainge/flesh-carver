@@ -59,8 +59,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   are on. Its dials then set how far apart the halves are and turn the cut.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
-- **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
-  turn to follow. Pull a fingertip and only that finger does. *Drag* sets what a pull does.
+- **Pose** moves a limb without stretching it. Drag the flesh, and that part swings from the
+  joint where it starts: the palm bends the wrist, and the arm stays. Drag the ring of a
+  joint, and the limb follows: pull the wrist, and the elbow and shoulder turn. *Drag* sets what a pull does.
   *Draws* lays a whole limb along the line you draw: press where the bend should start. Zigzag
   across a leg and it winds around it, and a line that crosses itself coils. *Stretches*
   makes a neck or spine longer in this pose only. *Cracks* bends one joint past its limits,
@@ -70,7 +71,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
   and whips, like a tail or a tentacle.
   The orange dot bends the limb forward and back, the teal one bends it to the side, and the
-  purple one twists it about itself. A lock takes the place of a dot that cannot go anywhere.
+  purple one twists it about itself. Point at one and it says so, with a faint hint of where
+  the limb would go. A lock takes the place of a dot that cannot go anywhere.
   To give a joint a limit, turn it as far as it should go and press *Stop bending here*, or
   the same for leaning and twisting. Then turn it the other way and do that again. At a limit
   a lock shows up beside the dot, and the button lets the joint go further instead.
@@ -124,6 +126,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, apart from
   sculpted clay and scars, and every creature can use it.
   Pull a claw out of one toe, select it and click *Copy to the rest*, and every toe gets one.
+  What you sculpted into it goes along, and stays on when you change the claw later.
   Change it and click again, and they all follow.
   Hands, paws, hoofs, fins and wings are a kind that can be tuned. They are all
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
@@ -166,6 +169,11 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
   big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
   waterbed. It hangs, ripples and slides over the bones while you pose or play.
+- **Skin** dresses the creature. Pick *Pebbles*, *Tiles*, *Shingles*, *Studs*, *Cobbles* or
+  *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
+  a limb first to dress only that one. The back, the sides and the belly can each look
+  different, and the dials take it from fish scales to armor or tree bark. Spots and their
+  colors come with it, and *Speckle* breaks them up into fine specks.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
   it down and it goes under the skin, which closes over it. Drag it up
@@ -303,13 +311,13 @@ Everything has a button. These are quicker:
 | Drag the ball in the corner | Turn freely. The bars at its rim turn one way only |
 | Click `F`, `B`, `L`, `R`, `T` or `U` on the ball | Look from the front, back, left, right, top or under. Again for the opposite side |
 | `,` | Back to the view before |
-| `G` | Show or hide the ground |
+| `G` | Show or hide the ground. It stays where it is while the creature moves. The *Ground* settings raise, lower and tilt it |
 | `L` | Park the light where it is, to turn the creature under it. Again and it follows your view |
 | Ctrl+L or Cmd+L held, and move the mouse | Swing the light around the creature. It stays parked there |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `K`, `A` | Pick Hand and head, Cut, Fuse, Sculpt, Mask or Hair |
+| `H`, `X`, `F`, `S`, `D`, `K`, `A` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask or Hair |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
@@ -450,9 +458,10 @@ color and the normals by itself. For the skin these are:
 
 | File | What it shows |
 | --- | --- |
-| `skin_color` | flesh, redder over muscle and paler over buried bone, with its scars |
+| `skin_color` | flesh, redder over muscle and paler over buried bone, or what the Skin tool put on it, with its scars |
 | `skin_normal` | everything finer than the quads, scars included; green points up (OpenGL) |
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it |
+| `skin_height` | how far scales and the like stand out, to push the surface out with |
 | `skin_id` | a color for each limb |
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
 | `skin_mask_NAME`, `plate_mask_NAME` | your own masks: white where you painted, black elsewhere. They are plain amounts, so turn sRGB off for them in Unreal |

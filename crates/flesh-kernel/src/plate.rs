@@ -984,6 +984,11 @@ impl PosedPlate {
         (spot.truncate(), frame, unit)
     }
 
+    /// How thick a solid limb is at a place of its curve, or not much thinner than elsewhere.
+    pub(crate) fn thickness_at(&self, along: f32) -> f32 {
+        self.section(along).2.y
+    }
+
     /// What keeps hold of a point near it, given in its own frame. On a solid limb that is told
     /// by how far along it is and how thick the limb is there, so that what is carved into it
     /// goes along when it is made longer, thicker or more bent.
@@ -1109,13 +1114,16 @@ impl PosedPlate {
     /// Whether it is cut and curved the same, wherever it is, give or take what a different
     /// pose does to it.
     pub(crate) fn has_shape_of(&self, other: &Self) -> bool {
-        let near = 0.02 * self.radius;
-        let is_near =
-            |(a, b): (&Vec3, &Vec3)| self.on_sheet(*a).distance(other.on_sheet(*b)) < near;
+        let is_near = |(i, (a, b)): (usize, (&Vec3, &Vec3))| {
+            // Fine lines in a solid limb would no longer be on its surface. Only where it leads
+            // out of the body does it change with the pose.
+            let near = if self.is_limb && i > 0 { 0.002 } else { 0.02 };
+            self.on_sheet(*a).distance(other.on_sheet(*b)) < near * self.radius
+        };
         self.is_rod == other.is_rod
             && self.holes == other.holes
             && self.path.len() == other.path.len()
-            && self.path.iter().zip(&other.path).all(is_near)
+            && self.path.iter().zip(&other.path).enumerate().all(is_near)
             && (self.thickness - other.thickness).abs() < 0.1 * self.thickness
             && self.radii == other.radii
             && self.narrow == other.narrow

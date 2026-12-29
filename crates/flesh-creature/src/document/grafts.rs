@@ -67,7 +67,8 @@ fn carried(scar: &Scar, names: &Names, size: f32, flesh: &Field) -> Option<Scar>
             weight: anchor.weight,
         })
     })?;
-    let scar = scar.with_width(scar.width() * size);
+    let girth = scar.girth().map(|girth| girth * size);
+    let scar = scar.with_width(scar.width() * size).with_girth(girth);
     let hair = scar.hair().map(|hair| hair.iter().map(|p| *p * size));
     let hair = hair.map(|hair| hair.collect());
     Some(hair.map_or(scar.clone(), |hair| scar.with_hair(hair)))
