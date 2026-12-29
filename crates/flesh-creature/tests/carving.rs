@@ -3,7 +3,7 @@
 
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{
-    Brush, Field, Finish, Move, Places, Pose, Quat, Scar, Spread, Stance, Vec2, Vec3, Within,
+    Brush, Field, Finish, Gash, Move, Places, Pose, Quat, Scar, Spread, Stance, Vec2, Vec3, Within,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -466,6 +466,12 @@ fn cuts_and_what_they_show_are_kept() {
     carving
         .strokes
         .push(vec![slit.with_taper(true), slit.clone()]);
+    let charred = Gash {
+        ragged: 40,
+        burnt: 100,
+        ..Gash::default()
+    };
+    carving.strokes.push(vec![slit.with_gash(charred)]);
     carving
         .strokes
         .push(vec![slit.on_slider(Some("scabs".into()))]);
@@ -484,6 +490,7 @@ fn cuts_and_what_they_show_are_kept() {
     for line in [
         "clay 0.02 -0.5 tapers cuts",
         "lift 0.02 -0.5 cuts",
+        "clay 0.02 -0.5 cuts ragged 0.4 burnt 1",
         "clay 0.02 -0.5 cuts slider scabs",
         "mask fat kept inside 0.0125 look #955F57 0.64 0",
         "mask skull inside bones",
@@ -496,8 +503,9 @@ fn cuts_and_what_they_show_are_kept() {
     let read = &again.carving().strokes;
     assert!(read[..count].iter().flatten().all(|scar| !scar.cuts()));
     let cut = read[count..].iter().flatten();
-    assert!(cut.clone().count() == 3 && cut.clone().all(Scar::cuts));
-    assert_eq!(cut.filter(|scar| scar.tapers()).count(), 1);
+    assert!(cut.clone().count() == 4 && cut.clone().all(Scar::cuts));
+    assert_eq!(cut.clone().filter(|scar| scar.tapers()).count(), 1);
+    assert_eq!(cut.filter(|scar| scar.gash() == charred).count(), 1);
 }
 
 #[test]
