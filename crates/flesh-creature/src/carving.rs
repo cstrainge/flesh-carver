@@ -57,7 +57,9 @@
 //!   much.
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
 //!   the name keeps it out of exports. After that can come `hidden`, which leaves its look
-//!   out, `locked`, and `strength` with how much of its look shows. The look of a later mask
+//!   out, `locked`, and `strength` with how much of its look shows. `inside` and a thickness
+//!   make it a layer inside the creature, which shows where a stroke with `cuts` at the end of
+//!   its line went that deep. The look of a later mask
 //!   lies on top of those of earlier ones. `look #955F57 0.64 0` at the end is what the creature
 //!   looks like there: a color, how much it shines from 0 to 1, and how much is left of the
 //!   pores. `metal` and a number from 0 to 1 can follow, and then where it goes by itself:
@@ -109,6 +111,9 @@ const PRESS: &str = "press";
 
 /// Says of a stroke that it is narrower where the pen pressed less.
 const TAPERS: &str = "tapers";
+
+/// Ends the line of a stroke that opens the skin.
+const CUTS: &str = "cuts";
 
 /// Stands for the pose of a key where everything is at rest.
 const AT_REST: &str = "rest";
@@ -182,7 +187,7 @@ impl Carving {
 /// A mask that the artist has made.
 ///
 /// Those with a look are the paint layers of the creature: a later one lies on top.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MaskLabel {
     pub name: Arc<str>,
     /// Whether it comes out as a texture.
@@ -195,6 +200,9 @@ pub struct MaskLabel {
     pub is_hidden: bool,
     /// Whether it is safe from brushes and other changes.
     pub is_locked: bool,
+    /// How thick it is if it is no mask, but a layer inside the creature that shows in cuts. A
+    /// later one is closer to the surface.
+    pub inside: Option<f32>,
 }
 
 impl MaskLabel {
@@ -207,6 +215,7 @@ impl MaskLabel {
             strength: 100,
             is_hidden: false,
             is_locked: false,
+            inside: None,
         }
     }
 
@@ -557,6 +566,9 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
         if mask.strength < 100 {
             let _ = write!(text, " strength {}", f32::from(mask.strength) / 100.0);
         }
+        if let Some(thick) = mask.inside {
+            let _ = write!(text, " inside {}", number(thick, 1e5));
+        }
         entries.push(Entry {
             kind: Kind::Mask,
             text: text + &look(mask.finish),
@@ -701,6 +713,9 @@ fn stroke_text(stroke: &[Scar]) -> String {
         }
         if scar.tapers() {
             let _ = write!(text, " {TAPERS}");
+        }
+        if scar.cuts() {
+            let _ = write!(text, " {CUTS}");
         }
         if let (0, Some(slider)) = (i, scar.slider()) {
             let _ = write!(text, " {ON_SLIDER} {slider}");
@@ -1076,13 +1091,19 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         *scar = scar.on_slider(Some(slider.into()));
         return Some(());
     }
-    let plain = line
-        .strip_suffix(TAPERS)
-        .and_then(|line| line.strip_suffix(' '));
-    if let Some(line) = plain.filter(|line| (is_stroke || first == "lift") && line.contains(' ')) {
+    for word in [CUTS, TAPERS] {
+        let plain = line.strip_suffix(word);
+        let plain = plain.and_then(|line| line.strip_suffix(' '));
+        let plain = plain.filter(|line| (is_stroke || first == "lift") && line.contains(' '));
+        let Some(line) = plain else {
+            continue;
+        };
         read_line(line, contents, strokes)?;
         let (scar, _) = last_of(strokes)?;
-        *scar = scar.with_taper(true);
+        *scar = match word {
+            CUTS => scar.with_cut(true),
+            _ => scar.with_taper(true),
+        };
         return Some(());
     }
     let (word, rest) = line.split_once(' ')?;
@@ -1137,6 +1158,10 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 Some(_) => read_number(words.next()?)?.clamp(0.0, 1.0),
                 None => 1.0,
             };
+            let inside = match words.next_if_eq(&"inside") {
+                Some(_) => Some(read_number(words.next()?)?.max(0.0)),
+                None => None,
+            };
             let finish = match words.next() {
                 None => None,
                 Some("look") => Some(read_finish(&mut words)?),
@@ -1153,6 +1178,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 strength: (100.0 * strength).round() as u8,
                 is_hidden,
                 is_locked,
+                inside,
             };
         }
         "action" => {

@@ -262,6 +262,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   Masks with a look stack like paint. The one at the top of the list covers those below, and *Move
   up* and *Move down* change that. *How much shows* makes one fainter, *Hide* leaves its look out,
   and *Lock* keeps brushes off it.
+  *+ Layer inside* says what the creature is made of below its surface: any number of layers, each
+  with a name, a thickness and a look. They show where you dig with *Cut open* on in the Sculpt
+  tool, the next one the deeper you go. Any other groove or dent keeps the skin it had. For now cuts
+  show in exported textures only.
   *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
   moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
   back, and the skin between the patches does the stretching. Leave gaps where it should bend.
@@ -280,6 +284,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   on, the limbs across get it too. One undo takes all of it back. Then change each one as you like.
   Do it again later and they get what is new on the first one. What you added to the others stays,
   but their settings for muscles, creases and the like are set to those of the first again.
+  With an edit layer in hand, the sculpting goes on that layer and hides with it.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
   thighs press flat against each other, with a crease between them. With this tool in hand
   there is a mark wherever two parts touch. Click it and they run into one, click again and

@@ -736,6 +736,23 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             "Hold Shift to smooth with any brush. Hold Alt for the opposite of the one in hand.",
         ));
     }
+    if !desk.has_stroke {
+        list.push(Setting::Switch {
+            label: "Cut open",
+            more: "Digs through the skin and shows the layers inside. They are in the Mask tool"
+                .to_owned(),
+            is_on: brushes.cuts,
+            act: Action::Cuts,
+        });
+        if brushes.cuts {
+            list.push(hint(if Brushes::can_cut(brushes.picked) {
+                "It cuts as deep as you dig. The view does not show the layers yet, but exported \
+                 textures do."
+            } else {
+                "Only Clay, Inflate, Crease and their opposites cut."
+            }));
+        }
+    }
     let size = Slide::new("Size", brushes.width(), Brushes::WIDTHS, move |width| {
         let mut brushes = brushes;
         brushes.set_width(width);
@@ -841,6 +858,18 @@ fn paint_strength(brush: MaskBrush, more: String) -> Setting {
 
 fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     list.push(Setting::Own(Own::Masks));
+    let more = "What the inside of the creature is made of. It shows where you cut it open.";
+    list.push(Setting::Buttons(vec![Press::new(
+        "+ Layer inside",
+        more,
+        Action::AddInside,
+    )]));
+    let in_hand = desk.picked_mask.and_then(|i| Some((i, desk.masks.get(i)?)));
+    if let Some((picked, mask, thick)) = in_hand.and_then(|(i, mask)| Some((i, mask, mask.inside?)))
+    {
+        inside(desk, picked, mask, thick, list);
+        return;
+    }
     let brush = desk.mask_brush;
     list.push(paint_size(brush));
     let picked = desk.picked_mask.and_then(|picked| desk.masks.get(picked));
@@ -892,6 +921,42 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     ]));
 }
 
+/// One of the layers that the creature has inside.
+fn inside(desk: &Desk<'_>, picked: usize, mask: &MaskLabel, thick: f32, list: &mut Vec<Setting>) {
+    list.push(hint(
+        "It shows where you cut with Cut open on in the Sculpt tool. The top one is right under \
+         the surface, and the lowest has no end.",
+    ));
+    if let Some(look) = mask.finish.filter(|_| !mask.is_locked) {
+        let slide = Slide::new(
+            "Thickness",
+            thick / desk.girth,
+            [0.0005, 0.2],
+            Action::InsideThick,
+        );
+        list.push(Setting::Slide(
+            slide
+                .logarithmic()
+                .more("How deep you dig before the next one shows"),
+        ));
+        surface(look, list);
+    }
+    layer(picked, mask, desk.masks.len(), list);
+    list.push(Setting::Switch {
+        label: "Lock",
+        more: "Keeps changes off it".to_owned(),
+        is_on: mask.is_locked,
+        act: Action::LockMask,
+    });
+    if !mask.is_locked {
+        list.push(Setting::Buttons(vec![Press::new(
+            "Delete layer",
+            "Undo brings it back",
+            Action::RemoveMask(picked),
+        )]));
+    }
+}
+
 /// How the look of a mask goes with those of the others.
 fn layer(picked: usize, mask: &MaskLabel, count: usize, list: &mut Vec<Setting>) {
     list.push(Setting::Switch {
@@ -900,7 +965,7 @@ fn layer(picked: usize, mask: &MaskLabel, count: usize, list: &mut Vec<Setting>)
         is_on: mask.is_hidden,
         act: Action::HideMask,
     });
-    if !mask.is_locked {
+    if !mask.is_locked && mask.inside.is_none() {
         let strength = f32::from(mask.strength) / 100.0;
         let slide = Slide::new("How much shows", strength, [0.0, 1.0], Action::MaskStrength);
         list.push(Setting::Slide(
@@ -1043,6 +1108,24 @@ fn finish(finish: Option<Finish>, list: &mut Vec<Setting>) {
         label: "Material",
         options: materials.into(),
     });
+    surface(look, list);
+    list.push(hint(
+        "Where it goes by itself. Paint for more of it, and Alt wipes it off.",
+    ));
+    for (label, more, field) in PLACES {
+        let mut now = look;
+        let value = f32::from(*field(&mut now.places)) / 100.0;
+        let slide = Slide::new(label, value, [0.0, 1.0], move |v| {
+            let mut look = look;
+            *field(&mut look.places) = (100.0 * v).round() as u8;
+            Action::MaskFinish(Some(look))
+        });
+        list.push(Setting::Slide(slide.more(more)));
+    }
+}
+
+/// The color of a look, and how it shines.
+fn surface(look: Finish, list: &mut Vec<Setting>) {
     list.push(Setting::Colors {
         colors: vec![("Color", look.light().to_array())],
         act: |colors| Action::MaskColor(colors[0]),
@@ -1061,19 +1144,6 @@ fn finish(finish: Option<Finish>, list: &mut Vec<Setting>) {
     let pores = "How much is left of them. Scars have none";
     slide("Pores", pores, |look| &mut look.pores);
     slide("Metal", "From skin to bare metal", |look| &mut look.metal);
-    list.push(hint(
-        "Where it goes by itself. Paint for more of it, and Alt wipes it off.",
-    ));
-    for (label, more, field) in PLACES {
-        let mut now = look;
-        let value = f32::from(*field(&mut now.places)) / 100.0;
-        let slide = Slide::new(label, value, [0.0, 1.0], move |v| {
-            let mut look = look;
-            *field(&mut look.places) = (100.0 * v).round() as u8;
-            Action::MaskFinish(Some(look))
-        });
-        list.push(Setting::Slide(slide.more(more)));
-    }
 }
 
 fn fan(desk: &Desk<'_>, list: &mut Vec<Setting>) {
