@@ -6,7 +6,14 @@
 //! the skin then belongs to the nearest piece, so they always meet edge to edge: they fan
 //! out where skin stretches and crowd where it is squeezed.
 
-use std::{collections::HashMap, f32::consts::TAU, sync::Arc};
+use std::{
+    collections::HashMap,
+    f32::consts::TAU,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use glam::{Quat, Vec2, Vec3};
 
@@ -829,7 +836,9 @@ impl Pelt {
         let mut body = open.with_jaws_at_rest();
         // It looks at where the jaws are.
         body.set_clay(clay);
-        let body = &body;
+        // Thousands of pieces look for the skin, most of them close to each other.
+        let [whole, open, body] = [whole.clone(), open, body].map(Field::with_shortcuts);
+        let [whole, open, body] = [&whole, &open, &body];
         let parts: HashMap<&str, &Part> = body
             .parts()
             .iter()
@@ -882,7 +891,7 @@ impl Pelt {
             if to != at {
                 at = to;
                 [out, along] = [out, along].map(|way| turn * way);
-                settle(&open, &mut at, &mut out, &mut along, &piece.look);
+                settle(open, &mut at, &mut out, &mut along, &piece.look);
             }
             if let Some(lid) = onto_lids(whole, at, out) {
                 [at, out] = lid;
@@ -1488,46 +1497,69 @@ impl PosedPelt {
         let low = low - 2.0 * REACH * largest;
         let span = (top + 2.0 * REACH * largest - low).max_element();
         let cell = (1.2 * usual).max(1.01 * span / SIDE as f32);
-        let mut cells: HashMap<u32, Vec<(u32, f32)>> = HashMap::new();
-        for (i, tile) in tiles.iter().enumerate() {
+        // The cells that each piece may reach, and the pieces that reach each layer of cells.
+        let mut layers: Vec<Vec<u32>> = Vec::new();
+        let reached = |tile: &Tile| {
             let [wide, long] = tile.look.half;
             let around = Vec3::splat(REACH * wide.hypot(long));
-            let [from, to] =
-                [tile.at - around, tile.at + around].map(|p| ((p - low) / cell).floor().as_ivec3());
-            for z in from.z..=to.z {
+            [tile.at - around, tile.at + around].map(|p| ((p - low) / cell).floor().as_ivec3())
+        };
+        for (i, tile) in tiles.iter().enumerate() {
+            let [from, to] = reached(tile);
+            layers.resize_with(layers.len().max(to.z as usize + 1), Vec::new);
+            for layer in &mut layers[from.z as usize..=to.z as usize] {
+                layer.push(i as u32);
+            }
+        }
+        let layers: Vec<(usize, Vec<u32>)> = layers.into_iter().enumerate().collect();
+        // Keys go up from layer to layer. Each holds the nearest pieces, the first one first.
+        let layers = spread(&layers, |(z, near)| {
+            let mut found: Vec<(u32, f32, u32)> = Vec::new();
+            for i in near {
+                let tile = &tiles[*i as usize];
+                let [wide, long] = tile.look.half;
+                // As far as its corners are.
+                let slack = 0.87 * cell / wide.min(long);
+                let [from, to] = reached(tile);
                 for y in from.y..=to.y {
                     for x in from.x..=to.x {
-                        let at = Vec3::new(x as f32, y as f32, z as f32) + 0.5;
+                        let at = Vec3::new(x as f32, y as f32, *z as f32) + 0.5;
                         let inside = tile.inside(low + at * cell);
-                        // As far as its corners are.
-                        let slack = 0.87 * cell / wide.min(long);
                         let [x0, y0, z0] = inside.map(|v| (v.abs() - slack).max(0.0));
                         if tile.away([x0, y0, z0]) < REACH {
-                            let key = cell_key([x, y, z]);
-                            cells
-                                .entry(key)
-                                .or_default()
-                                .push((i as u32, tile.away(inside)));
+                            found.push((cell_key([x, y, *z as i32]), tile.away(inside), *i));
                         }
                     }
                 }
             }
-        }
-        let size = (2 * cells.len()).next_power_of_two().max(2);
+            found.sort_unstable_by(|a, b| {
+                let nearer = a.1.total_cmp(&b.1).then(a.2.cmp(&b.2));
+                a.0.cmp(&b.0).then(nearer)
+            });
+            let mut cells: Vec<(u32, u32)> = Vec::new();
+            let mut list: Vec<u32> = Vec::new();
+            for all in found.chunk_by(|a, b| a.0 == b.0) {
+                let near = &all[..all.len().min(MOST_NEAR)];
+                cells.push((all[0].0, near.len() as u32));
+                list.extend(near.iter().map(|(_, _, i)| i));
+            }
+            (cells, list)
+        });
+        let count: usize = layers.iter().map(|(cells, _)| cells.len()).sum();
+        let size = (2 * count).next_power_of_two().max(2);
         let mut table = vec![[0; 2]; size];
         let mut lists = Vec::new();
-        let mut keys: Vec<_> = cells.into_iter().collect();
-        keys.sort_by_key(|(key, _)| *key);
-        for (key, mut near) in keys {
-            near.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-            near.truncate(MOST_NEAR);
-            let first = lists.len() as u32;
-            lists.extend(near.iter().map(|(i, _)| *i));
-            let mut at = home(key, size);
-            while table[at][0] != 0 {
-                at = (at + 1) % size;
+        for (cells, list) in layers {
+            let mut first = lists.len() as u32;
+            lists.extend(list);
+            for (key, many) in cells {
+                let mut at = home(key, size);
+                while table[at][0] != 0 {
+                    at = (at + 1) % size;
+                }
+                table[at] = [key, first << 8 | many];
+                first += many;
             }
-            table[at] = [key, first << 8 | near.len() as u32];
         }
         let high = tiles
             .iter()
@@ -1673,20 +1705,31 @@ fn ease(x: f32) -> f32 {
 /// Does the same to every item, on all cores.
 fn spread<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let share = items.len().div_ceil(cores).max(1);
     if items.len() < 64 {
         return items.iter().map(work).collect();
     }
-    std::thread::scope(|scope| {
-        let work = &work;
-        let threads: Vec<_> = items
-            .chunks(share)
-            .map(|items| scope.spawn(move || items.iter().map(work).collect::<Vec<_>>()))
-            .collect();
+    // Some places take much longer than others, so whoever is done takes the next few.
+    let share = items.len().div_ceil(16 * cores);
+    let next = AtomicUsize::new(0);
+    let mut done: Vec<(usize, Vec<R>)> = std::thread::scope(|scope| {
+        let take = || {
+            let mut own = Vec::new();
+            loop {
+                let from = next.fetch_add(share, Ordering::Relaxed);
+                let Some(rest) = items.get(from..).filter(|rest| !rest.is_empty()) else {
+                    return own;
+                };
+                let some = &rest[..share.min(rest.len())];
+                own.push((from, some.iter().map(&work).collect()));
+            }
+        };
+        let threads: Vec<_> = (0..cores).map(|_| scope.spawn(take)).collect();
         let done = threads.into_iter();
         done.flat_map(|thread| thread.join().expect("the work does not panic"))
             .collect()
-    })
+    });
+    done.sort_unstable_by_key(|(from, _)| *from);
+    done.into_iter().flat_map(|(_, made)| made).collect()
 }
 
 /// The nearest of the 16 steps from 0 to 1 that are all the shader gets.
