@@ -306,7 +306,9 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     let gloss = pow(max(dot(n, halfway), 0.0), 42.0) * mix(0.16, 0.5, max(max(healed * 0.6, max(cut, max(inside, 1.6 * layers.raw))) * (1.0 - bare), shine * bare));
     color += BONE * gloss * shadow * max(facing, 0.0);
 
-    let rim = pow(clamp(1.0 - dot(n, -ray), 0.0, 1.0), 3.5);
+    // A thin line at the outline. If it were wider, all of a palm that is seen at a shallow angle
+    // would turn pale, with an edge where a finger bends away.
+    let rim = pow(clamp(1.0 - dot(n, -ray), 0.0, 1.0), 12.0);
     color += vec3f(0.16, 0.19, 0.25) * rim * occlusion * (0.35 + 0.65 * max(dot(n, view.sky), 0.0));
     return color;
 }

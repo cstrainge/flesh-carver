@@ -3,7 +3,7 @@ use std::{
     error::Error,
     ops::Range,
     sync::Arc,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Instant,
 };
 
@@ -47,6 +47,8 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     is_lost: Arc<AtomicBool>,
+    /// How many images are under way.
+    images: Arc<AtomicUsize>,
 }
 
 /// What to tell the artist when nothing else helps.
@@ -112,7 +114,16 @@ impl Gpu {
             device,
             queue,
             is_lost,
+            images: Arc::default(),
         })
+    }
+
+    /// Whether the card is still at the last image that nobody waited for. Until it is done,
+    /// leave the creature as it is: whatever the hand does by then goes into the next one. Any
+    /// more images would only queue up, and go on moving long after the hand has stopped.
+    pub fn is_busy(&self) -> bool {
+        let is_there = self.device.poll(wgpu::PollType::Poll).is_ok();
+        is_there && !self.is_lost() && self.images.load(Ordering::Acquire) > 0
     }
 
     /// Whether the graphics card has given up. Everything on it is gone then, and only opening
@@ -1277,6 +1288,11 @@ impl Renderer {
             // By itself, so that other programs get a turn as well.
             gpu.queue.submit([encoder.finish()]);
         }
+        gpu.images.fetch_add(1, Ordering::AcqRel);
+        let images = gpu.images.clone();
+        gpu.queue.on_submitted_work_done(move || {
+            images.fetch_sub(1, Ordering::AcqRel);
+        });
         let count = whole.samples(samples);
         pace.submitted(share, count);
     }
