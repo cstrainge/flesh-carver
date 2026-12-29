@@ -1,0 +1,259 @@
+//! Making limbs like another one.
+
+use std::fs;
+use std::path::PathBuf;
+
+use flesh_creature::Document;
+use flesh_kernel::{Vec3, mirrored};
+
+fn open(file: &str, text: &str) -> Document {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("duplicates");
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(file);
+    fs::write(&path, text).unwrap();
+    Document::open(&path).unwrap()
+}
+
+/// A body with six legs. All that was done is on the first one on the left.
+fn insect(extra: &str) -> String {
+    let leg = |name: &str, seat: usize, x: f32, size: f32, more: &str| {
+        let [a, b, c] = [0.2, 0.6, 1.0].map(|out| x * out * size);
+        let [knee, low] = [0.1 * size, -0.8 * size];
+        format!(
+            "    bone {name} {{
+      parent = trunk.points[{seat}]
+      points = [({a}, 0, 0), ({b}, {knee}, 0), ({c}, {low}, 0)]
+      radius = [{}, {}, {}]
+{more}    }}\n",
+            0.08 * size,
+            0.06 * size,
+            0.04 * size,
+        )
+    };
+    let made = "      aspect = [1, 1.5, 1.2]\n      muscle = [1.4, 0.5]\n      softness = 0.03\n";
+    let mut text = String::from(
+        "creature insect {\n  anatomy {\n    bone trunk {
+      points = [(0, 0, 1), (0, 0, 0), (0, 0, -1)]
+      radius = 0.2
+    }\n",
+    );
+    text += &leg("front_left", 0, 1.0, 1.0, made);
+    text += &leg("front_right", 0, -1.0, 1.0, "");
+    text += &leg("mid_left", 1, 1.0, 0.5, "");
+    text += &leg("mid_right", 1, -1.0, 0.5, "");
+    text += &leg("back_left", 2, 1.0, 2.0, "");
+    text += &leg("back_right", 2, -1.0, 2.0, "");
+    text += extra;
+    text + "  }\n}\n"
+}
+
+const THINGS: &str = "    bone claw_left {
+      parent = front_left.points[2]
+      points = [(0, 0, 0), (0.05, -0.1, 0.02)]
+      radius = [0.03, 0.01]
+      solid = 1
+      turns = lock
+      hook = (0.2, 0, 0.1)
+    }
+    plate shield {
+      parent = front_left.points[0.5]
+      outline = [(0.02, -0.03, 0.05), (-0.02, -0.03, 0.05), (0, 0.03, 0.05)]
+      thickness = 0.01
+      depth = 1.5
+    }
+    muscle calf {
+      from = front_left.points[0.2]
+      from_offset = (0.01, 0, 0.07)
+      to = front_left.points[1.5]
+      to_offset = (0.01, 0, 0.05)
+      thickness = 0.01
+      shape = [(0.5, 0.03)]
+    }
+    muscle hip {
+      from = trunk.points[0.25]
+      from_offset = (0.1, 0, 0.15)
+      to = front_left.points[0.5]
+      to_offset = (0, 0, 0.07)
+      thickness = 0.02
+    }
+";
+
+#[test]
+fn a_leg_gets_what_was_made_of_another_and_keeps_its_own_size() {
+    let mut document = open("legs.flesh", &insect(THINGS));
+    let before = document.build();
+    let works = document
+        .duplicate("front_left", &["mid_left", "back_left"], true)
+        .unwrap();
+    document.release();
+    let after = document.build();
+    assert!(after.notices.is_empty(), "{:?}", after.notices);
+    let limbs: Vec<_> = works.iter().map(|work| &*work.limbs[0][1]).collect();
+    assert_eq!(limbs, ["mid_left", "mid_right", "back_left", "back_right"]);
+
+    // Where the legs are and how thick they are is as before.
+    for old in &before.points {
+        let new = after.points.iter().find(|new| new.joint == old.joint);
+        let new = new.unwrap();
+        assert_eq!((new.position, new.radius), (old.position, old.radius));
+        let is_done = ["mid", "back"].iter().any(|leg| old.joint.starts_with(leg));
+        if is_done && old.joint.ends_with(".1") {
+            assert_eq!((new.aspect, new.muscle), (1.5, Some(1.4)), "{}", old.joint);
+        }
+    }
+
+    // Everything on them is there for each, to scale.
+    let body = after.armature.unwrap();
+    assert_eq!(body.plates().len(), 5);
+    assert_eq!(body.straps().len(), 10);
+    let thick = |i: usize| works[i].parts.len();
+    assert_eq!([0, 1, 2, 3].map(thick), [4; 4]);
+    let claw = |work: usize| {
+        let claw = works[work]
+            .parts
+            .iter()
+            .find(|part| part.kind == "bone")
+            .unwrap();
+        let place = |i: usize| {
+            let joint = body.find(&format!("{}.{i}", claw.name)).unwrap();
+            body.joint_at_rest(joint).position
+        };
+        place(1) - place(0)
+    };
+    let own = Vec3::new(0.05, -0.1, 0.02);
+    assert!((claw(0) - 0.5 * own).length() < 1e-3, "{}", claw(0));
+    assert!(
+        (claw(1) - 0.5 * mirrored(own)).length() < 1e-3,
+        "{}",
+        claw(1)
+    );
+    assert!((claw(2) - 2.0 * own).length() < 1e-3, "{}", claw(2));
+    assert!(
+        (claw(3) - 2.0 * mirrored(own)).length() < 1e-3,
+        "{}",
+        claw(3)
+    );
+}
+
+#[test]
+fn the_muscle_of_the_hip_holds_on_beside_the_other_leg() {
+    let mut document = open("hip.flesh", &insect(THINGS));
+    let works = document
+        .duplicate("front_left", &["mid_left"], true)
+        .unwrap();
+    let ends: Vec<_> = works
+        .iter()
+        .flat_map(|work| &work.parts)
+        .flat_map(|part| &part.lines)
+        .filter(|[_, text]| text.starts_with("trunk"))
+        .map(|[_, text]| &**text)
+        .collect();
+    assert_eq!(ends, ["trunk.points[1.25]"; 2]);
+}
+
+#[test]
+fn a_leg_with_more_joints_gets_it_as_far_along() {
+    let text = insect(THINGS).replace(
+        "    bone claw_left",
+        "    bone tail {
+      parent = trunk.points[2]
+      points = [(0, 0, -0.1), (0, 0, -0.4), (0, 0, -0.7), (0, 0, -1), (0, 0, -1.3)]
+      radius = [0.1, 0.09, 0.08, 0.07, 0.06]
+    }
+    bone claw_left",
+    );
+    let mut document = open("tail.flesh", &text);
+    let works = document.duplicate("front_left", &["tail"], true).unwrap();
+    assert_eq!(works.len(), 1);
+    let after = document.build();
+    let aspects = after.points.iter().filter(|p| p.joint.starts_with("tail."));
+    let aspects: Vec<_> = aspects.map(|point| point.aspect).collect();
+    assert_eq!(aspects, [1.0, 1.25, 1.5, 1.35, 1.2]);
+    let claw = works[0]
+        .parts
+        .iter()
+        .find(|part| part.kind == "bone")
+        .unwrap();
+    assert_eq!(claw.lines[0], ["parent", "tail.points[4]"]);
+}
+
+#[test]
+fn a_claw_that_is_there_is_changed_and_not_doubled() {
+    let there = "    bone claw_mid_left {
+      parent = mid_left.points[2]
+      points = [(0, 0, 0), (0.02, -0.08, 0)]
+      radius = [0.02, 0.01]
+    }\n";
+    let text = insect(&(THINGS.to_owned() + there)).replace("claw_left", "claw1_left");
+    let text = text.replace("claw_mid_left", "claw2_left");
+    let mut document = open("claws.flesh", &text);
+    let works = document
+        .duplicate("front_left", &["mid_left"], false)
+        .unwrap();
+    assert_eq!(works[0].limbs[1], ["claw1_left", "claw2_left"]);
+    assert!(works[0].parts.iter().all(|part| part.kind != "bone"));
+    let after = document.build();
+    let claw = after.points.iter().find(|p| p.joint == "claw2_left.1");
+    let claw = claw.unwrap();
+    assert_eq!((claw.solid, claw.radius), (1.0, 0.01));
+}
+
+#[test]
+fn a_limb_on_the_other_cannot_be_made_like_it() {
+    let mut document = open("nested.flesh", &insect(THINGS));
+    let before = document.text();
+    assert!(
+        document
+            .duplicate("front_left", &["claw_left"], true)
+            .is_none()
+    );
+    assert!(
+        document
+            .duplicate("front_left", &["nothing"], true)
+            .is_none()
+    );
+    assert!(
+        document
+            .duplicate("front_left", &["front_right"], true)
+            .is_none()
+    );
+    assert_eq!(document.text(), before);
+}
+
+#[test]
+fn doing_it_again_brings_what_is_new_and_doubles_nothing() {
+    let mut document = open("again.flesh", &insect(THINGS));
+    document
+        .duplicate("front_left", &["mid_left"], true)
+        .unwrap();
+    document.release();
+    let first = document.text();
+    let works = document
+        .duplicate("front_left", &["mid_left"], true)
+        .unwrap();
+    document.release();
+    assert!(works.iter().all(|work| work.parts.is_empty()));
+    assert_eq!(document.text(), first);
+
+    // The calf gets thicker, and so do the copies.
+    let calf = document.build().armature.unwrap();
+    let calf = calf
+        .straps()
+        .iter()
+        .find(|strap| &*strap.name == "calf")
+        .unwrap();
+    let mut thicker = calf.clone();
+    thicker.thickness *= 2.0;
+    assert!(document.set_strap(&thicker));
+    document.release();
+    document
+        .duplicate("front_left", &["mid_left"], true)
+        .unwrap();
+    let body = document.build().armature.unwrap();
+    assert_eq!(body.straps().len(), 6);
+    let thick = body
+        .straps()
+        .iter()
+        .filter(|strap| strap.thickness > 0.009 && strap.thickness < 0.011);
+    assert_eq!(thick.count(), 2 + 2);
+}

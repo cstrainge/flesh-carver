@@ -171,7 +171,7 @@ impl Studio {
                 }
             }
         };
-        self.string_grab = Some(StringGrab {
+        self.take_hold(StringGrab {
             before: self.body(),
             work,
         });
@@ -218,7 +218,7 @@ impl Studio {
 
     /// Goes on with what [`string_press`](Self::string_press) started.
     pub fn string_drag(&mut self, camera: &OrbitCamera, to: [f32; 2]) {
-        let Some(mut grab) = self.string_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<StringGrab>() else {
             return;
         };
         match &mut grab.work {
@@ -271,20 +271,20 @@ impl Studio {
             }
             Work::Tune => {}
         }
-        self.string_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Whether a new string is being pulled. It needs every point of the way, to catch on
     /// the plates there.
     pub fn is_pulling_string(&self) -> bool {
-        let grab = self.string_grab.as_ref();
+        let grab = self.in_hand.get::<StringGrab>();
         grab.is_some_and(|grab| matches!(grab.work, Work::Pull { .. }))
     }
 
     /// Lets go. A new string is tied to the plates that it caught and to what is here,
     /// and a click on a beat holds it.
     pub fn string_release(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Tied {
-        let Some(grab) = self.string_grab.take() else {
+        let Some(grab) = self.in_hand.take::<StringGrab>() else {
             return Tied::Fine;
         };
         let mut tied = Tied::Fine;
@@ -464,7 +464,7 @@ impl Studio {
         if let Some(StringGrab {
             work: Work::Pull { from, to, caught },
             ..
-        }) = &self.string_grab
+        }) = self.in_hand.get::<StringGrab>()
         {
             let mut bunch: Vec<_> = caught.iter().filter_map(plate).collect();
             let points = match (from, bunch.first(), self.end_place(from, camera)) {
@@ -650,8 +650,8 @@ impl Studio {
         let Some((knob, dial)) = self.knobs().into_iter().nth(index) else {
             return;
         };
-        if self.string_grab.is_none() {
-            self.string_grab = Some(StringGrab {
+        if !self.in_hand.has::<StringGrab>() {
+            self.take_hold(StringGrab {
                 before: self.body(),
                 work: Work::Tune,
             });
@@ -691,7 +691,7 @@ impl Studio {
     }
 
     pub fn finish_string_dial(&mut self) {
-        if let Some(grab) = self.string_grab.take() {
+        if let Some(grab) = self.in_hand.take::<StringGrab>() {
             self.finish_strings(grab.before);
         }
     }

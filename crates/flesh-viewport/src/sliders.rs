@@ -1,5 +1,7 @@
 //! The creature's own sliders, as settings.
 
+use flesh_creature::EditLayer;
+
 use crate::{
     OwnSlider,
     desk::{Action, Desk},
@@ -40,7 +42,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         about: About::Creature,
         settings: Vec::new(),
     }];
-    for slider in &desk.sliders {
+    for slider in desk.sliders.iter().filter(|slider| slider.layer.is_none()) {
         let title = slider.group.as_deref().unwrap_or(desk.name);
         let group = match groups.iter_mut().find(|group| group.title == title) {
             Some(group) => group,
@@ -64,7 +66,10 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         "Reshape the creature, give that a name, and you have a slider for it",
         Action::NewSlider,
     )];
-    let mut reshaping = desk.sliders.iter().filter(|slider| slider.reshapes);
+    let mut reshaping = desk
+        .sliders
+        .iter()
+        .filter(|slider| slider.reshapes && slider.layer.is_none());
     if reshaping.clone().next().is_some() {
         let is_reset = reshaping.all(|slider| slider.value == 0.0);
         let more = "Put these sliders back to 0. Your own work on the creature stays.";
@@ -75,6 +80,114 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     }
     groups[0].settings.push(Setting::Buttons(buttons));
     groups
+}
+
+/// The edit layers, the highest first, and what the one in hand is set to.
+pub fn layers(desk: &Desk<'_>) -> Option<Group> {
+    if desk.shaping.is_some() || desk.shaped.is_some() || !desk.can_make_sliders {
+        return None;
+    }
+    let layers = desk.sliders.iter().rev();
+    let layers = layers.filter_map(|slider| Some((slider, slider.layer?)));
+    let mut settings = Vec::new();
+    let in_hand = desk.layer.as_ref().map(|layer| &layer.name);
+    for (slider, state) in layers {
+        let name = &slider.name;
+        let label = &slider.label;
+        let set = |is_hidden, is_locked| {
+            Action::SetLayer(
+                name.clone(),
+                EditLayer {
+                    is_hidden,
+                    is_locked,
+                },
+            )
+        };
+        let (hide, what) = match state.is_hidden {
+            true => ("Show", format!("Brings back all that is on {label}")),
+            false => ("Hide", format!("Hides all that is on {label}")),
+        };
+        let (lock, why) = match state.is_locked {
+            true => ("Unlock", format!("Lets you work on {label} again")),
+            false => ("Lock", format!("Keeps {label} from changing")),
+        };
+        let pick = Press::new(
+            label,
+            "Everything you do goes on this edit layer",
+            Action::PickLayer(Some(name.clone())),
+        );
+        settings.push(Setting::Buttons(vec![
+            pick.picked(in_hand == Some(name)),
+            Press::new(hide, what, set(!state.is_hidden, state.is_locked)),
+            Press::new(lock, why, set(state.is_hidden, !state.is_locked)),
+        ]));
+        if desk.naming == Some(name) {
+            settings.push(Setting::Own(Own::SliderForm));
+        } else if in_hand == Some(name) {
+            settings.push(Setting::Slide(strength(slider)));
+        }
+    }
+    let has_layers = !settings.is_empty();
+    let mut buttons = Vec::new();
+    if has_layers {
+        let plain = Press::new(
+            "Plain creature",
+            "What you do goes on the creature itself, under all edit layers",
+            Action::PickLayer(None),
+        );
+        buttons.push(plain.picked(in_hand.is_none()));
+    }
+    buttons.push(Press::new(
+        "+ New edit layer",
+        "Whatever you do goes on it until you pick another, and you can hide all of that",
+        Action::NewLayer,
+    ));
+    settings.push(Setting::Buttons(buttons));
+    if let Some(why) = &desk.why_not_on_layer {
+        settings.push(Setting::Hint(format!("{why}, so you can't work on it.")));
+    }
+    Some(Group {
+        title: "Edit layers".to_owned(),
+        about: About::Creature,
+        settings,
+    })
+}
+
+fn strength(layer: &OwnSlider) -> Slide {
+    let name = layer.name.clone();
+    let slide = Slide::new("How much shows", layer.value, layer.range, move |value| {
+        Action::Slider(name.clone(), value)
+    });
+    let menu = |label: &str, more: &str, act: fn(String) -> Action| {
+        Press::new(label, more, act(layer.name.clone()))
+    };
+    let menu = vec![
+        menu("Rename", "Another name", Action::NameSlider),
+        menu(
+            "Duplicate",
+            "Another edit layer that does the same",
+            Action::CopyLayer,
+        ),
+        menu(
+            "Merge down",
+            "Puts all of it on the edit layer below",
+            Action::MergeLayer,
+        ),
+        menu(
+            "Make it a slider",
+            "Goes with the creature's sliders, and below 0 it does the opposite",
+            |name| Action::TurnLayer(name, false),
+        ),
+        menu(
+            "Delete",
+            "Takes out the edit layer and all that is on it",
+            Action::DeleteSlider,
+        ),
+    ];
+    Slide {
+        menu,
+        ..slide.more("The strength of this edit layer")
+    }
 }
 
 fn slide(slider: &OwnSlider) -> Slide {
@@ -95,6 +208,11 @@ fn slide(slider: &OwnSlider) -> Slide {
             "Rename",
             "Another name, or another title to go under",
             Action::NameSlider,
+        ),
+        menu(
+            "Make it an edit layer",
+            "Then you can hide it, and go on working on it any time",
+            |name| Action::TurnLayer(name, true),
         ),
         menu(
             "Delete",

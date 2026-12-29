@@ -95,7 +95,7 @@ pub use fold::Fold;
 pub use glam::{Mat3, Quat, Vec2, Vec3};
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
 pub use hide::{Grain, Hide, Look, MOST_NEAR, Pelt, PosedPelt, Tile, Worn};
-pub use mask::{Finish, Mask, PosedMask};
+pub use mask::{Cuts, Finish, Mask, PlaceNumber, Places, PosedCuts, PosedMask, Site, Within};
 pub use mouth::{Mouth, Tooth};
 pub use moves::{Key, Move, Stance};
 pub use pattern::Pattern;

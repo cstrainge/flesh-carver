@@ -1981,7 +1981,9 @@ version = "0.0.0"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
+ "flesh-cli",
  "flesh-creature",
+ "flesh-kernel",
  "flesh-viewport",
  "gpui",
  "gpui-component",
@@ -1998,6 +2000,7 @@ dependencies = [
  "url",
  "wgpu 30.0.2",
  "windows 0.62.2",
+ "winresource",
 ]
 
 [[package]]

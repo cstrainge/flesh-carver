@@ -38,6 +38,13 @@ pub struct Scar {
     slider: Option<Arc<str>>,
     dose: f32,
     points: Vec<Vec<Anchor>>,
+    /// How hard the pen pressed at each point, up to 1. Empty if that was all the way
+    /// everywhere, as with a mouse.
+    presses: Vec<f32>,
+    /// Whether the brush is narrower too where the pen pressed less.
+    tapers: bool,
+    /// Whether it opens the skin, so that what is inside shows. See [`Cuts`](crate::Cuts).
+    cuts: bool,
 }
 
 /// One bone's say in where a point goes.
@@ -199,11 +206,46 @@ impl Scar {
             && self.mask == other.mask
             && self.hair == other.hair
             && self.points == other.points
+            && self.presses == other.presses
+            && self.tapers == other.tapers
     }
 
     /// What it was sculpted with and how strongly, or `None` for a scar.
     pub fn brush(&self) -> Option<(Brush, f32)> {
         self.brush
+    }
+
+    /// The same stroke, narrower where the pen presses less, or as wide everywhere.
+    pub fn with_taper(&self, tapers: bool) -> Self {
+        Self {
+            tapers,
+            ..self.clone()
+        }
+    }
+
+    /// Whether it is narrower where the pen presses less.
+    pub fn tapers(&self) -> bool {
+        self.tapers
+    }
+
+    /// The same stroke as a cut that opens the skin, or as one that only dents it.
+    pub fn with_cut(&self, cuts: bool) -> Self {
+        Self {
+            cuts,
+            ..self.clone()
+        }
+    }
+
+    /// Whether what is inside shows where it dug.
+    pub fn cuts(&self) -> bool {
+        self.cuts
+    }
+
+    /// How wide the brush is where a pen presses this hard.
+    pub fn width_for(&self, press: f32) -> f32 {
+        // Something always stays, or a line would have holes.
+        let part = if self.tapers { 0.2 + 0.8 * press } else { 1.0 };
+        self.width * part
     }
 
     /// The same stroke with a wider or narrower brush. Its points stay as far apart.
@@ -218,11 +260,11 @@ impl Scar {
     /// lose most of what holds them are left out. `None` if that leaves nothing to see.
     pub fn rehung(&self, mut on: impl FnMut(&Anchor) -> Option<Anchor>) -> Option<Self> {
         let weight = |anchors: &[Anchor]| anchors.iter().map(|a| a.weight).sum::<f32>();
-        let points = self.points.iter().filter_map(|anchors| {
+        let points = self.points.iter().map(|anchors| {
             let there: Vec<_> = anchors.iter().filter_map(&mut on).collect();
             (weight(&there) > 0.5 * weight(anchors)).then_some(there)
         });
-        let scar = self.with_points(points.collect());
+        let scar = self.with_each_point(points);
         // Half of a pull goes somewhere else.
         let is_torn =
             matches!(self.brush, Some((Brush::Move, _))) && scar.points.len() != self.points.len();
@@ -237,8 +279,21 @@ impl Scar {
         }
     }
 
-    /// The same stroke somewhere else.
+    /// The same stroke somewhere else. With another number of points, the pen presses as hard
+    /// as it did that far along the stroke.
     pub fn with_points(&self, points: Vec<Vec<Anchor>>) -> Self {
+        let last = |count: usize| count.saturating_sub(1) as f32;
+        let step = last(self.points.len()) / last(points.len()).max(1.0);
+        let press = |i: usize| {
+            let at = i as f32 * step;
+            let (a, b) = (self.press(at as usize), self.press(at.ceil() as usize));
+            a + (b - a) * at.fract()
+        };
+        let presses = match self.presses.len() {
+            0 => Vec::new(),
+            count if count == points.len() => self.presses.clone(),
+            _ => (0..points.len()).map(press).collect(),
+        };
         Self {
             width: self.width,
             brush: self.brush,
@@ -248,13 +303,45 @@ impl Scar {
             slider: self.slider.clone(),
             dose: self.dose,
             points,
+            presses,
+            tapers: self.tapers,
+            cuts: self.cuts,
         }
+    }
+
+    /// The same stroke with what each of its points becomes, or without those that are `None`.
+    pub fn with_each_point(&self, points: impl IntoIterator<Item = Option<Vec<Anchor>>>) -> Self {
+        let mut scar = self.with_points(Vec::new());
+        for (i, anchors) in points.into_iter().enumerate() {
+            if let Some(anchors) = anchors {
+                scar.extend_pressed(anchors, self.press(i));
+            }
+        }
+        scar
     }
 
     /// Continues some sculpting to a point that [`Clay::bind`](crate::Clay::bind) gave.
     /// All that [`Brush::Move`] needs is where it took hold and where it let go.
     pub fn extend(&mut self, anchors: Vec<Anchor>) {
+        self.extend_pressed(anchors, 1.0);
+    }
+
+    /// The same for a pen that presses this hard, from 0 to 1. The brush is that much weaker.
+    pub fn extend_pressed(&mut self, anchors: Vec<Anchor>, press: f32) {
+        // As a file has it, so that a stroke is the same after it was saved.
+        let press = (press.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        if press != 1.0 && self.presses.is_empty() {
+            self.presses = vec![1.0; self.points.len()];
+        }
+        if press != 1.0 || !self.presses.is_empty() {
+            self.presses.push(press);
+        }
         self.points.push(anchors);
+    }
+
+    /// How hard the pen pressed at the `i`th point, from 0 to 1. A mouse always does fully.
+    pub fn press(&self, i: usize) -> f32 {
+        self.presses.get(i).copied().unwrap_or(1.0)
     }
 
     /// A scar that was painted before, from what [`points`](Self::points) gave.
@@ -268,6 +355,9 @@ impl Scar {
             slider: None,
             dose: 1.0,
             points,
+            presses: Vec::new(),
+            tapers: false,
+            cuts: false,
         }
     }
 
@@ -326,7 +416,7 @@ impl Scar {
         };
         let fits = last.is_none_or(|last| plate(last) == plate(&anchors) && is_whole(last));
         if fits {
-            self.points.push(anchors);
+            self.extend(anchors);
         }
         fits
     }
@@ -347,12 +437,16 @@ impl Scar {
     /// Forgets bones and plates that no longer exist, and points that were mostly on those. A
     /// new bone with an old name then does not bring back old scars.
     pub fn prune(&mut self, flesh: &Field) {
-        self.points.retain_mut(|anchors| {
-            anchors.retain(|anchor| {
-                flesh.part(&anchor.bone).is_some() || flesh.plate(&anchor.bone).is_some()
-            });
-            anchors.iter().map(|anchor| anchor.weight).sum::<f32>() > 0.5
+        let is_there = |anchor: &Anchor| {
+            flesh.part(&anchor.bone).is_some() || flesh.plate(&anchor.bone).is_some()
+        };
+        let points = std::mem::take(&mut self.points).into_iter();
+        let points = points.map(|mut anchors| {
+            anchors.retain(is_there);
+            let weight: f32 = anchors.iter().map(|anchor| anchor.weight).sum();
+            (weight > 0.5).then_some(anchors)
         });
+        *self = self.with_each_point(points);
     }
 
     /// The same sculpting on a body whose bones or plates have changed, where it was on the
@@ -393,7 +487,7 @@ impl Scar {
                 last = plate;
             }
             if let Some(piece) = pieces.last_mut() {
-                piece.points.push(anchors);
+                piece.extend_pressed(anchors, self.press(i));
             }
         }
         pieces.retain(Self::is_visible);

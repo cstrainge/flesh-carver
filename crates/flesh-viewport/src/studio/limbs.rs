@@ -8,6 +8,7 @@ use flesh_kernel::{Armature, Field, JointId, Pose, Quat, Scar, Vec3, mirrored, m
 use super::{
     Body, Studio, own_points,
     select::{SHAKE, length, minus, plus},
+    solid_gizmo::SolidGrab,
     whole_limb::LimbWork,
 };
 use crate::OrbitCamera;
@@ -201,7 +202,7 @@ impl Studio {
         };
         let place = grab.skin.in_pose(grab.start);
         grab.hold = minus(camera.locate(place), at);
-        self.limb_grab = Some(grab);
+        self.take_hold(grab);
         true
     }
 
@@ -334,7 +335,7 @@ impl Studio {
         if self.solid_drag(camera, at) {
             return true;
         }
-        let Some(mut grab) = self.limb_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<LimbGrab>() else {
             return false;
         };
         grab.has_moved |= length(minus(at, grab.from)) > SHAKE;
@@ -347,7 +348,7 @@ impl Studio {
             let hit = grab.skin.closest_on_ray(camera.eye(), camera.ray(x, y));
             self.slide_limb(&mut grab, hit);
         }
-        self.limb_grab = Some(grab);
+        self.take_hold(grab);
         true
     }
 
@@ -489,11 +490,11 @@ impl Studio {
 
     /// Lets go. Returns false if no limb was in hand.
     pub fn limb_release(&mut self) -> bool {
-        if self.solid_grab.take().is_some() {
+        if self.in_hand.take::<SolidGrab>().is_some() {
             self.drop_joint();
             return true;
         }
-        let Some(grab) = self.limb_grab.take() else {
+        let Some(grab) = self.in_hand.take::<LimbGrab>() else {
             return false;
         };
         if let Some(document) = &mut self.document {
@@ -611,7 +612,7 @@ fn seat_of_limb(
         && host.is_some()
         && body.parent_of(parent(&home)?) == host
         && hooks.any(|hook| hook.home == home);
-    Some((Some(home).filter(|_| !is_palm), along))
+    Some(((!is_palm).then_some(home), along))
 }
 
 #[cfg(test)]
