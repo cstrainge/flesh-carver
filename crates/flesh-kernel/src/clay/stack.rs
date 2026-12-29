@@ -59,7 +59,6 @@ impl Stack {
     pub fn new(plain: &Clay) -> Self {
         let mut mix = plain.clone();
         // Nothing is sculpted on it.
-        mix.cuts = plain.cuts();
         mix.strokes.clear();
         mix.patch = Patch::default();
         mix.others.clear();
@@ -120,6 +119,8 @@ impl Stack {
         }
         let mix = Arc::make_mut(&mut self.mix);
         mix.clock += 1;
+        let worn = all.iter().filter(|(_, _, weight)| *weight > 0.0);
+        mix.cuts = worn.flat_map(|(_, clay, _)| clay.cuts()).collect();
         for (name, clay, weight) in all {
             let known = self.seen.iter().position(|seen| seen.name == name);
             let known = known.unwrap_or_else(|| {
