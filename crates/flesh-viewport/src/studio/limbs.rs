@@ -173,22 +173,25 @@ enum Piece {
 }
 
 impl Studio {
-    /// Whether a joint starts a limb that can slide over the body.
+    /// Whether a joint starts a limb that slides over the body when that joint is pulled. One
+    /// that is locked to what it is on takes that along instead.
     pub fn starts_limb(&self, handle: usize) -> bool {
-        self.is_start(self.handles[handle].joint)
+        let joint = self.handles[handle].joint;
+        let host = self.armature.parent_of(joint);
+        self.is_start(joint) && host.is_some_and(|host| !self.armature.is_locked(host))
     }
 
-    /// The same for a joint, which has no handle if it is right on another one.
+    /// Whether a joint starts a limb that can be picked and moved as a whole. A lock is about
+    /// posing, so it does not matter here. The joint has no handle if it is right on another.
     pub(super) fn is_start(&self, joint: JointId) -> bool {
-        let host = self.armature.parent_of(joint);
         self.document.is_some()
-            && host.is_some_and(|host| !self.armature.is_locked(host))
+            && self.armature.parent_of(joint).is_some()
             && self.armature.name(joint).ends_with(".0")
     }
 
     /// Takes hold of a limb by its first joint. Returns false if it is not one.
     pub fn limb_press(&mut self, handle: usize, camera: &OrbitCamera, at: [f32; 2]) -> bool {
-        self.limb_press_at(self.handles[handle].joint, camera, at)
+        self.starts_limb(handle) && self.limb_press_at(self.handles[handle].joint, camera, at)
     }
 
     pub(super) fn limb_press_at(
