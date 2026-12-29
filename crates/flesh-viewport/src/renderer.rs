@@ -1283,7 +1283,9 @@ impl Renderer {
                 draw_body,
             );
             if is_last {
-                self.hair.draw(encoder, target, size, is_soft, clock[1]);
+                let eye = frame.camera.eye();
+                self.hair
+                    .draw(encoder, target, size, eye, is_soft, clock[1]);
             }
             return;
         }
