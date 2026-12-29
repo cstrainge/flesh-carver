@@ -502,7 +502,7 @@ mod tests {
         assert_eq!(text(&studio), wide);
 
         // The dials change both, as one step.
-        assert_eq!(studio.mouth_dials().len(), 25);
+        assert_eq!(studio.mouth_dials().len(), 26);
         for value in [3.0, 7.4, 12.2] {
             studio.set_mouth_dial(4, value);
         }
