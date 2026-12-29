@@ -229,6 +229,7 @@ impl App {
             Action::Taper(self.studio.brushes().tapers),
             Action::ShowBones(self.show_bones),
             Action::ShowGround(self.shows_ground),
+            Action::Latch(self.latched),
             Action::BoneStrength(self.bone_strength),
         ]);
         let linked = studio.linked().into_iter();
@@ -274,7 +275,7 @@ impl App {
             Err(error) => return self.say(format!("It cannot be recorded: {error}")),
         }
         // What the window said before.
-        let (sheet, held, pen, cursor) = (self.sheet, self.modifiers, self.pen, self.cursor);
+        let (sheet, held, pen, cursor) = (self.sheet, self.pressed_keys, self.pen, self.cursor);
         let (is_covered, is_typing) = (self.is_covered, self.is_typing);
         self.hear(|| Step::Sheet(sheet));
         self.hear(|| Step::Panels {

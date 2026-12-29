@@ -34,6 +34,12 @@ A tab also hands you the tool you last took from it. The same tools work on ever
 you can set about the tool and about the part that is selected is in the panel on the right,
 and only that. *Hide settings* at the top folds it away, and *Settings* brings it back.
 
+The bottom of the window says what the tool does and what each key changes. Hold a key and it
+lights up, with what a drag would do now. Click a key there and it stays held until you click it
+again. The button with the three dots, or `F1`, opens a card with steps and tricks for the tool.
+The cards are the files in [crates/flesh-viewport/help](crates/flesh-viewport/help). *Show hints* in the *View* menu turns
+the text off.
+
 - **Select** picks up anything: a plate, rib, muscle, joint, eye, mouth, or the skin of a fin.
   A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone. The
   gizmo then has the whole limb, be it a leg or a finger: drag its flesh or its arrows to
@@ -166,7 +172,8 @@ and only that. *Hide settings* at the top folds it away, and *Settings* brings i
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Hold `Ctrl` (`Cmd` on a
   Mac) for that, and for a new eye or mouth. Without it, a drag only changes what is there.
   Pieces are ordinary
-  `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
+  `.flesh` files in the folder `pieces`, and the program has a copy of them inside for when
+  that folder is missing. To add your own, select a limb and click *Keep as
   piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, sculpting
   and scars too, and every creature can use it. Only paint on masks stays behind.
   Pull a claw out of one toe, select it and click *Copy to the rest*, and every toe gets one.
@@ -623,8 +630,7 @@ SIGN_AS="Developer ID Application: YOUR NAME (TEAMID)" NOTARY_PROFILE=notary ./m
 Neither the certificate nor the password belongs in this repository. For another program, change
 the names at the top of the script.
 
-The [commands for a build](#use-it-in-a-build) work from inside the app as well. Use an alias, not
-a link, or it does not find its ready-made pieces:
+The [commands for a build](#use-it-in-a-build) work from inside the app as well:
 
 ```sh
 alias flesh-carver='"/Applications/Flesh Carver.app/Contents/MacOS/flesh-carver"'

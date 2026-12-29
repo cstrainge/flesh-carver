@@ -4232,11 +4232,15 @@ impl Clay {
 
     /// The mold's distance at a place and how it changes, if there is clay around there.
     pub(crate) fn base(&self, q: Vec3) -> Option<(f32, Vec3)> {
+        self.base_as(q, |x| x)
+    }
+
+    fn base_as(&self, q: Vec3, read: impl Fn(f32) -> f32) -> Option<(f32, Vec3)> {
         let from = (q - self.low) / (self.voxel * SIDE as f32);
         let at = from.floor();
         let cell = self.cell_at(at.to_array().map(|x| x as i32))?;
         let page = &self.pages[cell.base as usize - 1];
-        let (value, slope) = interpolate(page, (from - at) * SIDE as f32);
+        let (value, slope) = interpolate_as(page, (from - at) * SIDE as f32, read);
         Some((value, slope / self.voxel))
     }
 
@@ -4706,9 +4710,10 @@ impl Coat {
             }
             q += off / total.max(1.0);
         }
-        // The flesh may be fuller here than it was there.
+        // The flesh may be fuller here than it was there. Deep in a fold this can go a long
+        // way, and then the card's coarser numbers end up somewhere else. So these are the same.
         for _ in 0..2 {
-            let Some((base, slope)) = self.clay.base(q) else {
+            let Some((base, slope)) = self.clay.base_as(q, as_drawn) else {
                 break;
             };
             q -= slope * ((base - skin) / slope.length_squared().max(0.25));
@@ -4975,16 +4980,27 @@ fn parent(at: [i32; 3]) -> ([i32; 3], usize) {
 
 /// The value at a place in a page, in voxels, and how it changes per voxel.
 fn interpolate(page: &Page, at: Vec3) -> (f32, Vec3) {
+    interpolate_as(page, at, |x| x)
+}
+
+/// A number of a page as the graphics card has it, which gets half the bits.
+fn as_drawn(x: f32) -> f32 {
+    let split = x * 8193.0;
+    split - (split - x)
+}
+
+/// The same with every number looked at through `read`.
+fn interpolate_as(page: &Page, at: Vec3, read: impl Fn(f32) -> f32) -> (f32, Vec3) {
     let corner = at.floor().clamp(Vec3::ZERO, Vec3::splat(SIDE as f32 - 1.0));
     let t = at - corner;
     let [x, y, z] = corner.to_array().map(|x| x as usize);
     let i = x + NODES * (y + NODES * z);
     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
     let (up, back) = (NODES, NODES * NODES);
-    let [a, b] = [page[i], page[i + 1]];
-    let [c, d] = [page[i + up], page[i + up + 1]];
-    let [e, f] = [page[i + back], page[i + back + 1]];
-    let [g, h] = [page[i + back + up], page[i + back + up + 1]];
+    let [a, b] = [page[i], page[i + 1]].map(&read);
+    let [c, d] = [page[i + up], page[i + up + 1]].map(&read);
+    let [e, f] = [page[i + back], page[i + back + 1]].map(&read);
+    let [g, h] = [page[i + back + up], page[i + back + up + 1]].map(&read);
     let [ab, cd, ef, gh] = [
         lerp(a, b, t.x),
         lerp(c, d, t.x),

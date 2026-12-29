@@ -75,12 +75,15 @@ impl App {
                         self.keeper.take_over(leftover);
                         // Letting go of the others means they are offered the next time.
                         let others = std::mem::take(&mut self.crashed);
-                        self.say(if others.is_empty() {
-                            "It's back. Press Save to keep it."
-                        } else {
-                            "It's back. Press Save to keep it. There is more from other \
-                             windows, and you are asked about that at the next start."
-                        });
+                        let mut back = "It's back. Press Save to keep it.".to_owned();
+                        if !others.is_empty() {
+                            back += " There is more from other windows, and you are asked \
+                                     about that at the next start.";
+                        }
+                        if let Some(missing) = missing(&self.notices) {
+                            back = format!("{back} {missing}");
+                        }
+                        self.say(back);
                     }
                     Err(error) => {
                         self.say(format!("It could not be brought back: {error}"));
@@ -126,6 +129,9 @@ impl App {
         // Even the same file may have changed.
         self.reload = Reload::default();
         self.message = None;
+        if let Some(missing) = missing(&self.notices) {
+            self.say(missing);
+        }
         self.changed = true;
         self.redraw();
         self.hear_shown();
@@ -265,7 +271,7 @@ impl App {
     pub(super) fn draw_next(&mut self) {
         let is_soon = |prefab: &&Prefab| matches!(prefab.picture, Picture::Soon);
         let next = self.prefabs.iter().find(is_soon);
-        if let Some(path) = next.and_then(|prefab| prefab.path.clone())
+        if let Some(path) = next.and_then(|prefab| prefab.drawn_from.clone())
             && !self.is_drawing
         {
             self.is_drawing = true;
@@ -592,6 +598,18 @@ impl App {
             }
         }
     }
+}
+
+/// What to say about parts of a creature that cannot be shown. `None` if there are none.
+pub(super) fn missing(notices: &[String]) -> Option<String> {
+    let first = notices.first()?;
+    // Where in the file that is says nothing to an artist.
+    let first = first.find('`').map_or(&**first, |start| &first[start..]);
+    Some(match notices.len() - 1 {
+        0 => format!("{first}."),
+        1 => format!("{first}. 1 more thing is missing."),
+        more => format!("{first}. {more} more things are missing."),
+    })
 }
 
 #[cfg(test)]
