@@ -36,10 +36,14 @@ pub struct Rooms {
     pub opens_stack: bool,
     /// Whether to save height.
     pub is_low: bool,
+    /// How wide the help card is, if it is open.
+    pub help: f32,
+    /// Whether it lies over the creature, because there is no room beside it.
+    pub is_help_over: bool,
 }
 
 /// The ball with its buttons.
-const BALL: [f32; 2] = [ball::ROOM[0], ball::ROOM[1] + 30.0];
+const BALL: [f32; 2] = [ball::ROOM[0], ball::ROOM[1] + 60.0];
 
 /// Less than this is not enough to work on a creature.
 const VIEW: f32 = 300.0;
@@ -59,7 +63,7 @@ impl Rooms {
         Self {
             window,
             top: 44.0,
-            bottom: 30.0,
+            bottom: 0.0,
             tools,
             tabs,
             side: if is_folded { 0.0 } else { side.min(width) },
@@ -70,17 +74,49 @@ impl Rooms {
             time: 0.0,
             opens_stack: false,
             is_low: height < 640.0,
+            help: 0.0,
+            is_help_over: false,
         }
+    }
+
+    /// Makes room for what the tool does and what each key does with it, or for neither.
+    pub fn lay_hints(&mut self, shows: bool) {
+        self.bottom = match (shows, self.is_low) {
+            (false, _) => 0.0,
+            (true, true) => 30.0,
+            (true, false) => 58.0,
+        };
+    }
+
+    /// Whether the keys have a row of their own.
+    pub fn has_hint_rows(&self) -> bool {
+        !self.is_low
+    }
+
+    /// Makes room for the help card.
+    pub fn lay_help(&mut self, is_open: bool) {
+        let [_, _, width, _] = self.view();
+        let help = if is_open { 320.0 } else { 0.0 };
+        self.is_help_over = width - help < VIEW;
+        self.help = f32::min(help, self.window[0]);
+    }
+
+    pub fn help(&self) -> Option<[f32; 4]> {
+        let left = self.tools.min(self.window[0] - self.help);
+        let height = (self.window[1] - self.top - self.bottom).max(1.0);
+        (self.help > 0.0).then_some([left, self.top, self.help, height])
     }
 
     /// Where the creature is: its left, its top, its width and its height.
     pub fn view(&self) -> [f32; 4] {
         let [width, height] = self.window;
         let side = if self.is_drawer { 0.0 } else { self.side };
+        let help = if self.is_help_over { 0.0 } else { self.help };
+        let left = self.tools + help;
         [
-            self.tools,
+            left,
             self.top,
-            (width - self.tools - side).max(1.0),
+            (width - left - side).max(1.0),
             (height - self.top - self.bottom - self.time).max(1.0),
         ]
     }
@@ -196,6 +232,7 @@ impl Rooms {
             self.ball(),
             self.outline(),
             Some(self.stack()),
+            self.help(),
         ];
         is_in(self.free()) && !over.into_iter().flatten().any(is_in)
     }

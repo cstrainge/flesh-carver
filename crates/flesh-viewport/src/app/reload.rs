@@ -347,7 +347,7 @@ creature worm {
 
     #[test]
     fn sculpting_from_the_file_is_the_same_as_after_opening_it() {
-        let arm = include_str!("../../../../samples/arm.flesh");
+        let arm = include_str!("../../samples/arm.flesh");
         let mut table = Table::new("sculpting");
         fs::write(&table.path, arm).unwrap();
         table.touch();

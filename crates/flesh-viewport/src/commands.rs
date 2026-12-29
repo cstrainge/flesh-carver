@@ -208,6 +208,7 @@ impl Keys {
             Key::Backspace => "Backspace".to_owned(),
             Key::PageUp => "Page Up".to_owned(),
             Key::PageDown => "Page Down".to_owned(),
+            Key::F1 => "F1".to_owned(),
         };
         let held = [(self.has_command, command()), (self.has_shift, "Shift")];
         let held = held.iter().filter(|(is_held, _)| *is_held);
@@ -603,6 +604,23 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .words("hide grid floor plane")
         .keys([plain("g")])
         .on(desk.shows_ground),
+        Command::new(
+            "Help on this tool",
+            "How it is done, step by step, and tricks you may not know",
+            Action::OpenHelp(!desk.has_help_open),
+        )
+        .under(Menu::View, 2)
+        .words("how to manual tutorial guide explain learn docs instructions what is this")
+        .keys([bare(Key::F1)])
+        .on(desk.has_help_open),
+        Command::new(
+            "Show hints",
+            "The text at the bottom, with what the tool does and what each key changes",
+            Action::ShowHelp(!desk.shows_help),
+        )
+        .under(Menu::View, 2)
+        .words("help tooltip tip status bar keys modifiers shift ctrl cmd alt hide")
+        .on(desk.shows_help),
         Command::new(
             "Put the ground under the creature",
             "Level, and right under it as it stands now",

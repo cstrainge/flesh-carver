@@ -126,7 +126,7 @@ mod tests {
         let folder: PathBuf = std::env::temp_dir().join("flesh-floor");
         fs::create_dir_all(&folder).unwrap();
         let path = folder.join("arm.flesh");
-        fs::write(&path, include_str!("../../../../samples/arm.flesh")).unwrap();
+        fs::write(&path, include_str!("../../samples/arm.flesh")).unwrap();
         let open = || Studio::open(flesh_creature::Document::open(&path).unwrap()).unwrap();
 
         let mut studio = open();

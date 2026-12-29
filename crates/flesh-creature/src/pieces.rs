@@ -19,7 +19,7 @@ use crate::{Library, library::creatures};
 
 /// Where pieces can be. The first folder that has one wins: the one in `FLESH_PIECES`, then
 /// `pieces` next to the program and in the folders above it, then the artist's own. A Mac app
-/// has its own in `Resources`.
+/// has its own in `Resources`, and the repository has them in this crate.
 pub fn folders() -> Vec<PathBuf> {
     folders_of("pieces", own_folder())
 }
@@ -32,7 +32,9 @@ pub fn folders_of(name: &str, own: Option<PathBuf>) -> Vec<PathBuf> {
     let source = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
     let source = source.iter().flat_map(|source| source.ancestors());
     let above = program.ancestors().skip(1).chain(source);
-    let shipped = above.flat_map(|up| [up.join(name), up.join("Resources").join(name)]);
+    let shipped = above.flat_map(|up| {
+        ["", "Resources", "crates/flesh-creature"].map(|folder| up.join(folder).join(name))
+    });
     let all = chosen.into_iter().chain(shipped).chain(own);
     let mut folders: Vec<PathBuf> = Vec::new();
     for folder in all.filter(|folder| folder.is_dir()) {
@@ -41,6 +43,20 @@ pub fn folders_of(name: &str, own: Option<PathBuf>) -> Vec<PathBuf> {
         }
     }
     folders
+}
+
+/// The pieces that come with the program, by name, as they were when it was built. They are for
+/// a program that was copied somewhere without its folder, so a file always comes first.
+pub fn built_in() -> &'static [(&'static str, &'static str)] {
+    include!(concat!(env!("OUT_DIR"), "/pieces.rs"))
+}
+
+/// The ones of those that no file was `found` for.
+pub fn without_file(
+    found: &BTreeMap<String, PathBuf>,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let all = built_in().iter().copied();
+    all.filter(|(name, _)| !found.contains_key(*name))
 }
 
 /// Where the artist's own pieces go, whether or not it is there yet.
@@ -92,6 +108,10 @@ pub fn files(folders: Vec<PathBuf>, own: Option<&Path>) -> BTreeMap<String, Path
 pub fn all() -> (Vec<Ready>, Vec<String>) {
     let found = files(folders(), own_folder().as_deref());
     let (mut pieces, mut notices) = (Vec::new(), Vec::new());
+    for (name, text) in without_file(&found) {
+        let (name, what) = (name.to_owned(), read(name, text));
+        pieces.extend(what.ok().map(|what| Ready { name, what }));
+    }
     for (name, file) in found {
         let text = std::fs::read_to_string(&file).map_err(|error| error.to_string());
         match text.and_then(|text| read(&name, &text)) {
@@ -99,6 +119,7 @@ pub fn all() -> (Vec<Ready>, Vec<String>) {
             Err(problem) => notices.push(format!("{}: {problem}", file.display())),
         }
     }
+    pieces.sort_by(|a, b| a.name.cmp(&b.name));
     (pieces, notices)
 }
 
@@ -225,7 +246,7 @@ impl FanShape {
     }
 }
 
-/// The file of the piece with this name. `None` if there is none.
+/// What is in the file of the piece with this name. `None` if there is none.
 pub fn text(name: &str) -> Option<String> {
     let is_plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | ' ');
     if name.is_empty() || !name.chars().all(is_plain) {
@@ -233,7 +254,12 @@ pub fn text(name: &str) -> Option<String> {
     }
     let files = folders().into_iter();
     let mut files = files.map(|folder| folder.join(format!("{name}.flesh")));
-    files.find_map(|file| std::fs::read_to_string(file).ok())
+    let text = files.find_map(|file| std::fs::read_to_string(file).ok());
+    text.or_else(|| {
+        let mut known = built_in().iter();
+        let (_, text) = known.find(|(known, _)| *known == name)?;
+        Some((*text).to_owned())
+    })
 }
 
 /// The skin of the first head in a piece. Files from before heads had their own `skin` name
@@ -268,4 +294,25 @@ fn first_skin(name: &str, text: &str) -> Option<Arc<HeadMap>> {
     let first = creatures(&library.files[0].1).next()?.name()?.to_owned();
     let armature = library.creature(&first).ok()?.build().armature?;
     armature.heads().first().map(|head| head.map.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_without_its_folder_has_all_pieces() {
+        let nothing = BTreeMap::new();
+        let names: Vec<_> = without_file(&nothing).map(|(name, _)| name).collect();
+        assert!(
+            names.contains(&"deer") && names.contains(&"claw"),
+            "{names:?}"
+        );
+        for (name, text) in built_in() {
+            assert!(read(name, text).is_ok(), "{name}");
+        }
+        // One that has a file is not there twice.
+        let found = BTreeMap::from([("deer".to_owned(), PathBuf::new())]);
+        assert!(without_file(&found).all(|(name, _)| name != "deer"));
+    }
 }
