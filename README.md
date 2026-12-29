@@ -141,8 +141,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   any limb, or push it in: the ball of a thumb, a calf, a brow or a snout. *Reach* sets how
   much comes along. Where limbs run into each other, select one first and the pull goes to
   that one. Heads always work this way. Skin that faces you comes out with a pull up.
-- **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
-  on the way to leave a joint there and keep pulling.
+- **Grow** pulls out new limbs. Hold `Ctrl` (`Cmd` on a Mac) and drag out of the body, or
+  from the end of a limb to add to it. Press `Space` on the way to leave a joint there and
+  keep pulling. Without the key, a drag moves the joint it starts on.
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
   `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
   piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, sculpting
@@ -204,20 +205,21 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   to brush it on in patches: scales get smaller, flatter and rarer toward the edge of a
   patch until only skin is left. `Alt` takes them off again. *Missing* leaves single ones
   out anywhere.
-- **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
-  the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
-  it down and it goes under the skin, which closes over it. Drag it up
+- **Plate** puts something hard in the body. Hold `Ctrl` or `Cmd`, draw a shape and it
+  fills in with bone; the end joins the start by itself. Pick *Rib* to draw along a line instead. Then let
+  go of the key and drag it down, and it goes under the skin, which closes over it. Drag it up
   again and the skin stretches over it like a tent, or pick *Tears* and it breaks out. *Swollen skin* sets how much the skin
   inflates around it. The dots on its edge reshape it here too. A plate drawn on
   a joint rides it like a kneecap: it stays in front of the joint however far that bends.
   *Goes with the joint* sets which bone it follows more, *Sinks in the bend* lets it
   settle in or push out, and *Rides the joint* switches it off.
-- **String** makes a plate move when something else does. Drag from a joint to a plate, or
+- **String** makes a plate move when something else does. Hold `Ctrl` or `Cmd` and drag
+  from a joint to a plate, or
   from one plate to another that it should go along with. Slide the bead for how much;
   past the middle the plate does the opposite. To show it what you want, pose the
   creature and drag the plate to where it belongs, or turn it by its rim. It works out
   the way there and beyond. A plate can hang on as many strings as you like.
-  Drag from a heart at the top and across a row of ribs, and they all breathe, one after
+  With the key, drag from a heart at the top and across a row of ribs, and they all breathe, one after
   the other. A click on the heart holds the breath, to show a rib where it belongs when
   full; the rest copy it, mirrored on the other side. *Play* sets everything going.
   *Nerves* makes it twitch.
@@ -402,7 +404,7 @@ Everything has a button. These are quicker:
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string, scar or lock of hair under the pointer, with any tool. A limb closes up around a joint that goes |
-| Ctrl or Cmd and drag, with Muscle | Make a new one. Without the key a drag only changes what is there |
+| Ctrl or Cmd and drag, with Muscle, Plate, Grow, String or Web | Make a new one. Without the key a drag only changes what is there |
 | Ctrl or Cmd during a drag of a muscle | Put it on whatever is under the pointer, also on another limb |
 | Ctrl or Cmd while stretching | Move only this one point, or the rest of the limb too if you turned that off |
 | `M` | Turn mirroring on or off |
