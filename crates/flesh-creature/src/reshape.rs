@@ -378,8 +378,8 @@ impl Change {
         if SPREAD.contains(&property) {
             // Some limbs have more numbers than joints, for a finer shape.
             spread(&value, count.max(length_of(&value)))
-        } else if property == "muscle" {
-            on_bones(&value, count)
+        } else if let Some(usual) = on_each_bone(property) {
+            on_bones(&value, count, usual)
         } else {
             Some(value)
         }
@@ -420,14 +420,24 @@ pub(crate) fn spread(value: &Value, count: usize) -> Option<Value> {
 }
 
 /// One number for each bone. Those that are not there have no muscle.
-fn on_bones(value: &Value, count: usize) -> Option<Value> {
+fn on_bones(value: &Value, count: usize, usual: f64) -> Option<Value> {
     let mut items = match value {
         Value::Number(_) => vec![value.clone(); count - 1],
         Value::List(items) => items.clone(),
         _ => return None,
     };
-    items.resize((count - 1).max(1), Value::Number(0.0));
+    items.resize((count - 1).max(1), Value::Number(usual));
     Some(Value::List(items))
+}
+
+/// What a list with one number for each bone has for those past its end. `None` if the
+/// property is not such a list.
+pub(crate) fn on_each_bone(property: &str) -> Option<f64> {
+    match property {
+        "muscle" => Some(0.0),
+        "bulge_at" => Some(0.5),
+        _ => None,
+    }
 }
 
 /// What a property is without a line for it, and its name.
@@ -448,6 +458,7 @@ fn usual(kind: &str, property: &str) -> Option<(Option<&'static str>, Value)> {
         ("spline" | "bone", "solid") => number("solid", 0.0),
         ("spline" | "bone", "softness") => number("softness", 0.0),
         ("spline" | "bone", "glide") => number("glide", 0.0),
+        ("bone", "bulge_at") => number("bulge_at", 0.5),
         ("bone", "muscle") => (Some("muscle"), Value::List(Vec::new())),
         ("spline" | "bone", "front") => (Some("front"), up(0.0, 0.0, 1.0)),
         ("layer", "amount") => number("amount", 0.0),
@@ -533,7 +544,7 @@ fn fit(
             join(value, &spread(change, items.len())?, None, of)
         }
         (Value::List(items), Value::List(by))
-            if items.len() != by.len() && property == "muscle" =>
+            if items.len() != by.len() && on_each_bone(property).is_some() =>
         {
             let mut by = by.clone();
             by.resize(items.len(), Value::Number(neutral));
@@ -896,8 +907,8 @@ fn compare(
     let even = |value: &Value| {
         if is_limb(kind) && is_list && SPREAD.contains(&property) {
             spread(value, dense)
-        } else if is_limb(kind) && property == "muscle" {
-            on_bones(value, count)
+        } else if let Some(usual) = on_each_bone(property).filter(|_| is_limb(kind)) {
+            on_bones(value, count, usual)
         } else {
             Some(value.clone())
         }

@@ -277,6 +277,8 @@ The specification's example leaves these open:
    limb: `[1.25, 0]` is a bulky first bone and a plain second one. Bones past the end of
    the list have none, and one number goes for all. Each muscle pulls on the bone after
    its own, and bunches up when that one closes. Curves cannot have any yet.
+   `bulge_at = [0.3, 0.5]` is where along each bone the muscle is thickest, from 0.2 to
+   0.8, and 0.5 without it.
 7. `tone` is how firm the flesh is that folds at each point, from 0 to 1. One number
    goes for all, and a list is spread along the limb like `radius`. Soft flesh squashes
    into rolls. Past 0.5, which is the default, it also stops the bend.

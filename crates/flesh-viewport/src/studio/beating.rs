@@ -541,6 +541,15 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 studio.set_limb_muscle(handle, dice.between(0.0, 3.0));
                 studio.release_muscle();
             }
+            if let Some(place) = studio.bulge_place(handle) {
+                let from = camera.locate(place);
+                if studio.bulge_press(handle, &camera, from) {
+                    let by = [0; 2].map(|_| dice.between(-0.2, 0.2));
+                    let to = [from[0] + by[0], from[1] + by[1]];
+                    on_way(from, to, 4).for_each(|at| studio.bulge_drag(at));
+                    studio.release_muscle();
+                }
+            }
         }
         Edit::MovePlate | Edit::ReshapePlate => {
             let Some(plate) = plate else { return name };
@@ -595,7 +604,9 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             if dice.below(2) == 0 {
                 studio.pick_muscle(&strap);
             }
-            let from = camera.locate(on);
+            let knots = studio.muscle_knots(&camera, REACH);
+            let knot = dice.pick(&knots).filter(|_| dice.below(2) == 0);
+            let from = camera.locate(knot.map_or(on, |knot| knot.at));
             let hold = studio.muscle_hold(&camera, from, REACH, dice.below(4) == 0);
             let is_held = match hold {
                 Some(MuscleHold::Knot(kind)) => studio.knot_press(kind, &camera, from, REACH),

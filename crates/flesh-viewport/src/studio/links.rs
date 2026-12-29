@@ -278,7 +278,7 @@ mod tests {
     }
 
     /// Pulls a lump straight out of the middle of a bone.
-    fn pull_out(studio: &mut Studio, bone: &str) {
+    fn pull_out(studio: &mut Studio, bone: &str, brush: Brush) {
         let part = studio.armature.compile().unwrap().part(bone).cloned();
         let rest = part.expect("it is there").rest;
         let middle = rest.start().midpoint(rest.end());
@@ -286,7 +286,7 @@ mod tests {
         let (at, out) = studio
             .clay
             .surface(middle + rest.frame()[2] * rest.radii()[0], 0.0);
-        let mut scar = Scar::sculpting(Brush::Move, width, 1.0);
+        let mut scar = Scar::sculpting(brush, width, 1.0);
         for q in [at, at + 0.5 * width * out] {
             scar.extend(studio.clay.bind(q));
         }
@@ -314,7 +314,7 @@ mod tests {
         assert_eq!(studio.linked().len(), 4);
 
         let count = studio.strokes.len();
-        for brush in [Brush::Inflate, Brush::Move] {
+        for brush in [Brush::Inflate, Brush::Move, Brush::Tug] {
             let before = studio.strokes.len();
             stroke_on(&mut studio, "index", 2, brush);
             assert_eq!(studio.strokes.len(), before + 4);
@@ -517,9 +517,9 @@ mod tests {
             swell(studio, &bare, "ray3_left")
         };
         let peak = |profile: &[f32]| profile.iter().copied().fold(0.0, f32::max);
-        for brush in [Brush::Inflate, Brush::Clay, Brush::Move] {
-            if brush == Brush::Move {
-                pull_out(&mut studio, "ray3_left.2");
+        for brush in [Brush::Inflate, Brush::Clay, Brush::Move, Brush::Tug] {
+            if brush.grabs() {
+                pull_out(&mut studio, "ray3_left.2", brush);
             } else {
                 stroke_on(&mut studio, "ray3_left", 2, brush);
             }

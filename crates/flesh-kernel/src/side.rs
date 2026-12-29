@@ -300,6 +300,10 @@ impl Scar {
     /// The same scar on the other side of `body`. Points on parts that have no twin are
     /// left out. `None` if that leaves nothing to see.
     pub fn twin(&self, body: &Armature) -> Option<Self> {
+        self.on_other_side(body).map(Self::turned_over)
+    }
+
+    fn on_other_side(&self, body: &Armature) -> Option<Self> {
         // A plate across the middle is its own twin, but need not lie straight.
         let holder = self.points().first().and_then(|anchors| anchors.first());
         let across = holder.map(|anchor| &anchor.bone).filter(|name| {
