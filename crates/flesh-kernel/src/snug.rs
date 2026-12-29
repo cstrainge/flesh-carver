@@ -3,7 +3,8 @@
 //! A net of points lies on the resting skin, and each can only go in or out. Tension pulls
 //! every point to where its neighbors are, so that round places shrink and grooves are
 //! spanned. The fat under it pushes back like a spring. Bones and muscles do not give at
-//! all: skin that gets down to them stays there.
+//! all: skin that gets down to them stays there. Bones that were made to stand out further than
+//! the flesh over them push the skin out, however loose it is.
 //!
 //! What comes out is a height for every place on the skin, which goes in the [`Clay`] below
 //! all sculpting.
@@ -16,7 +17,8 @@ use glam::{Vec2, Vec3};
 use rayon::prelude::*;
 
 use crate::{
-    Field, Lump, Pad, PosedPlate, TaperedCapsule,
+    Clay, Field, Lump, Pad, PosedPlate, Scar, TaperedCapsule,
+    clay::do_same,
     memo::{Digest, Key},
     pad::stamp,
     skin::{Buckets, spread},
@@ -63,6 +65,15 @@ const FACED: usize = 3;
 const UPHILL: f32 = 1.0;
 /// It is done when nothing goes further than this in a round, relative to the gaps.
 const DONE: f32 = 2e-3;
+/// How deep a bone is, relative to the limb, where half of what was sculpted on it still shows
+/// in the flesh on top.
+const FELT: f32 = 0.5;
+/// How broadly skin goes over into what pushes it out, relative to the limb.
+const BLEND: f32 = 0.25;
+/// How far a bone has to stand out more than usual to count in full, relative to the limb.
+const SHAPED: f32 = 0.03;
+/// How far out bones can push the skin, relative to the limb.
+const FURTHEST: f32 = 1.0;
 
 /// How tight the skin of a creature is, and over what.
 #[derive(Clone, Debug)]
@@ -75,19 +86,31 @@ pub(crate) struct Tight {
     pads: Arc<[Pad]>,
     plates: Vec<PosedPlate>,
     skeleton: Option<Arc<Skeleton>>,
+    /// What was sculpted on the bones.
+    strokes: Vec<Vec<Scar>>,
+}
+
+/// Those of the strokes that change the shape of the bones now.
+fn on_bones(strokes: &[Vec<Scar>]) -> Vec<Vec<Scar>> {
+    let is_on = |scar: &Scar| scar.is_in_bone() && scar.dose() != 0.0;
+    let strokes = strokes.iter().filter(|stroke| stroke.iter().any(is_on));
+    strokes.cloned().collect()
 }
 
 impl Tight {
-    /// `None` if the skin stays as it is.
-    pub fn new(amount: f32, body: &Field) -> Option<Self> {
+    /// `None` if the skin stays as it is. Of the strokes only those on bones count.
+    pub fn new(amount: f32, body: &Field, strokes: &[Vec<Scar>]) -> Option<Self> {
+        let strokes = on_bones(strokes);
+        let skeleton = body.skeleton();
+        let is_pushed = !strokes.is_empty() || skeleton.is_some_and(|skeleton| skeleton.is_thick);
         let is_padded = body.pads().iter().any(|pad| pad.kind.thick > 0.0);
-        if amount <= 0.0 && body.lumps().is_empty() && !is_padded {
+        if amount <= 0.0 && !is_pushed && !is_padded && body.lumps().is_empty() {
             return None;
         }
         let mut digest = Digest::new();
         digest.number(amount);
         digest.put(stamp(body));
-        if let Some(skeleton) = body.skeleton() {
+        if let Some(skeleton) = skeleton {
             for key in skeleton.bones.rest_keys() {
                 digest.put(key);
             }
@@ -117,11 +140,26 @@ impl Tight {
             pads: body.pads().clone(),
             plates: body.plates().to_vec(),
             skeleton: body.skeleton().cloned(),
+            strokes,
+        })
+    }
+
+    /// The same over bones that have these strokes. `None` if nothing is left of it.
+    pub fn over(&self, strokes: &[Vec<Scar>]) -> Option<Self> {
+        let strokes = on_bones(strokes);
+        let is_held = !self.lumps.is_empty() || self.pads.iter().any(|pad| pad.kind.thick > 0.0);
+        let has_more = self.amount > 0.0 || is_held || self.strokes.is_empty();
+        (has_more || !strokes.is_empty()).then(|| Self {
+            strokes,
+            ..self.clone()
         })
     }
 
     pub fn is_like(&self, other: &Self) -> bool {
+        let both = self.strokes.iter().zip(&other.strokes);
         self.key == other.key
+            && self.strokes.len() == other.strokes.len()
+            && both.into_iter().all(|(a, b)| do_same(a, b))
     }
 
     /// Pulls the skin of this body tight.
@@ -131,9 +169,19 @@ impl Tight {
         body.set_pads(self.pads.clone());
         body.set_plates(self.plates.clone());
         body.set_skeleton(self.skeleton.clone());
-        let mut net = Net::new(&body);
+        let mut bones = body.skeleton().map(|skeleton| skeleton.bones.clone());
+        if let Some(bones) = bones.as_mut().filter(|_| !self.strokes.is_empty()) {
+            let mut clay = Clay::new(bones.clone());
+            clay.follow(bones, &self.strokes);
+            bones.set_clay(Some(Arc::new(clay)));
+        }
+        let is_shaped = !self.strokes.is_empty() || body.skeleton().is_some_and(|all| all.is_thick);
+        let mut net = Net::new(&body, bones.as_ref(), is_shaped);
         net.solve(self.amount);
-        net.finish()
+        Snug {
+            bones: bones.filter(|_| is_shaped).map(|bones| (body, bones)),
+            ..net.finish()
+        }
     }
 }
 
@@ -144,6 +192,8 @@ pub(crate) struct Snug {
     gone: Buckets,
     points: Vec<Place>,
     gap: f32,
+    /// The body as it is now and its bones, if they can push it out.
+    bones: Option<(Field, Field)>,
 }
 
 /// One point of it, on the skin as it was.
@@ -155,6 +205,8 @@ pub(crate) struct Place {
     pub height: f32,
     /// How far the body says that place is from it. On a flat limb that is not the same.
     level: f32,
+    /// How far bones push it out, about. The net is too coarse to go by that.
+    pub pushed: f32,
     /// How much of the skin it stands for.
     area: f32,
     /// The way out of the skin where it went, and how much further apart it got there.
@@ -175,6 +227,14 @@ impl Place {
 }
 
 impl Snug {
+    /// What is inside of the body, to lay it over the bones. `None` if those do
+    /// not push it anywhere.
+    pub fn inside(&self) -> Option<Inside<'_>> {
+        let (body, bones) = self.bones.as_ref()?;
+        let is_pushed = self.points.iter().any(|place| place.pushed > 0.0);
+        is_pushed.then(|| Inside::new(body, Some(bones)))
+    }
+
     pub fn places(&self) -> &[Place] {
         &self.points
     }
@@ -301,6 +361,9 @@ struct Point {
     shoulder: f32,
     /// How much of that lumps add or take.
     lumpy: f32,
+    /// How far bones push it out, and how far the flesh on them is lifted.
+    pushed: f32,
+    lift: f32,
     around: std::ops::Range<usize>,
     /// How much of the skin it stands for. Where there are more points, each has less.
     area: f32,
@@ -311,14 +374,14 @@ struct Point {
 }
 
 impl Net {
-    fn new(body: &Field) -> Self {
+    fn new(body: &Field, bones: Option<&Field>, is_shaped: bool) -> Self {
         let mut gap = FINEST * body.rest_size();
         let mut spots = spread(body, gap);
         while spots.len() > MOST {
             gap *= (spots.len() as f32 / MOST as f32).sqrt() * 1.05;
             spots = spread(body, gap);
         }
-        let inside = Inside::new(body);
+        let inside = Inside::new(body, bones);
         let mut points: Vec<Point> = spots
             .par_iter()
             .map(|at| {
@@ -342,6 +405,14 @@ impl Net {
                     radius,
                     bend: bend.clamp(-most, most),
                     room: inside.room(*at, out, radius),
+                    lift: match is_shaped {
+                        true => inside.lift(*at, radius),
+                        false => 0.0,
+                    },
+                    pushed: match is_shaped {
+                        true => inside.push(*at, out, radius),
+                        false => 0.0,
+                    },
                     deepest,
                     padded: body
                         .pads()
@@ -530,7 +601,10 @@ impl Net {
             .map(|(point, at)| Place {
                 at: *at,
                 out: point.out,
-                height: -point.depth,
+                // Skin that got down to the bone goes by its shape already.
+                height: point.lift * (1.0 - (point.depth / point.room.max(1e-6)).clamp(0.0, 1.0))
+                    - point.depth,
+                pushed: point.pushed,
                 level: -point.depth,
                 area: point.area,
                 way: point.out,
@@ -565,6 +639,7 @@ impl Net {
             gone: Buckets::new(&gone, REACH * APART * net.gap),
             near: Buckets::new(&net.spots, REACH * net.gap),
             gap: net.gap,
+            bones: None,
         }
     }
 }
@@ -607,20 +682,23 @@ pub(crate) struct Skeleton {
     pub bones: Field,
     /// Limbs that are hard all the way through, like a claw.
     pub solid: Vec<Arc<str>>,
+    /// Whether a bone is about as thick as the flesh around it, or thicker.
+    pub is_thick: bool,
 }
 
 /// What does not give when skin is pulled tight over it.
-struct Inside<'a> {
+pub(crate) struct Inside<'a> {
     flesh: Vec<TaperedCapsule>,
     /// Muscles, and limbs that are solid.
     hard: Vec<Hard>,
     bones: Option<&'a Field>,
+    is_thick: bool,
     plates: &'a [PosedPlate],
     lumps: &'a [Lump],
 }
 
 impl<'a> Inside<'a> {
-    fn new(body: &'a Field) -> Self {
+    fn new(body: &'a Field, bones: Option<&'a Field>) -> Self {
         let skeleton = body.skeleton();
         let mut hard = Vec::new();
         let mut flesh = Vec::new();
@@ -647,7 +725,8 @@ impl<'a> Inside<'a> {
         Self {
             flesh,
             hard,
-            bones: skeleton.map(|skeleton| &skeleton.bones),
+            bones,
+            is_thick: skeleton.is_some_and(|skeleton| skeleton.is_thick),
             plates: body.plates(),
             lumps: body.lumps(),
         }
@@ -668,6 +747,75 @@ impl<'a> Inside<'a> {
             total += share;
         }
         if total > 0.0 { sum / total } else { 1e-3 }
+    }
+
+    /// How far the bones are away at rest, with what was sculpted on them.
+    fn to_bones(&self, p: Vec3) -> f32 {
+        self.bones.map_or(f32::INFINITY, |bones| {
+            bones.coated(p, bones.body_at_rest(p))
+        })
+    }
+
+    /// How much the bone near a place was made to stand out, from 0 for not at all to 1.
+    /// One that nobody touched stays inside, even where the flesh is flat and it is round.
+    fn shaped(&self, bare: f32, bone: f32, radius: f32) -> f32 {
+        if self.is_thick {
+            return 1.0;
+        }
+        ((bare - bone) / (SHAPED * radius)).clamp(0.0, 1.0)
+    }
+
+    /// How far bones push the skin out here. Nothing else can, because muscles, plates and
+    /// solid limbs have their own say in what the skin is like.
+    fn push(&self, at: Vec3, out: Vec3, radius: f32) -> f32 {
+        let Some(bones) = self.bones else {
+            return 0.0;
+        };
+        let mut pushed = 0.0;
+        for _ in 0..24 {
+            let p = at + out * pushed;
+            let bone = self.to_bones(p);
+            let deep = (SKIN + BLEND) * radius - bone;
+            if deep < 1e-3 * radius || self.shaped(bones.body_at_rest(p), bone, radius) == 0.0 {
+                break;
+            }
+            pushed += deep;
+            if pushed >= FURTHEST * radius {
+                return FURTHEST * radius;
+            }
+        }
+        pushed
+    }
+
+    /// How far the flesh is lifted by what was sculpted on the bone under it, or sinks where
+    /// that was dug out. Thin flesh goes along, and a bone deep down is hardly seen.
+    fn lift(&self, at: Vec3, radius: f32) -> f32 {
+        let Some((bones, coat)) = self.bones.and_then(|bones| Some((bones, bones.coat()?))) else {
+            return 0.0;
+        };
+        let foot = bones.settle_at_rest(at);
+        let raised = coat.height(foot, 0.0);
+        let deep = (at.distance(foot) - raised.max(0.0)).max(0.0) / (FELT * radius);
+        raised / (1.0 + deep * deep)
+    }
+
+    /// How far the skin stands out at a point that is `base` away from the resting body, when
+    /// it lies over the bones as well. Without them it stands out by `height`.
+    pub fn over_bones(&self, at: Vec3, base: f32, height: f32) -> f32 {
+        let Some(bones) = self.bones else {
+            return height;
+        };
+        let radius = self.thickness(at);
+        let bare = bones.body_at_rest(at);
+        let bone = bones.coated(at, bare);
+        let share = self.shaped(bare, bone, radius);
+        let blend = BLEND * radius;
+        let skin = base - height;
+        let bone = bone - SKIN * radius;
+        let near = (blend - (skin - bone).abs()).max(0.0) / blend;
+        // Rounded where one goes over into the other.
+        let both = skin.min(bone) - 0.25 * near * near * blend;
+        height + share * (skin - both).min(FURTHEST * radius)
     }
 
     /// How far in from a place on the skin there is something that holds it. Below 0 the skin
@@ -693,7 +841,7 @@ impl<'a> Inside<'a> {
             .collect();
         // Skin spans what lies close together, so that it does not show one by one.
         let distance = |p: Vec3| {
-            let bones = self.bones.iter().map(|bones| bones.body_at_rest(p));
+            let bones = std::iter::once(self.to_bones(p));
             let plates = plates.iter().map(|plate| plate.distance(p));
             let all = hard.iter().map(|hard| hard.distance(p));
             let lumps = self.lumps.iter().map(|lump| lump.distance(p));

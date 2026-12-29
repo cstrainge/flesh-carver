@@ -138,6 +138,8 @@ impl Default for Bone {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JointId(pub(crate) usize);
 
+/// How thick a bone is next to the flesh around it from where on it can show through that.
+const THICK: f32 = 0.85;
 /// The bulk of a muscled limb is a muscle on each side of a thinner core. All of
 /// these are relative to the limb's radius.
 /// How far a knee bends, in radians. A plate that sinks into it has sunk all the way then.
@@ -2820,15 +2822,23 @@ impl Armature {
             Some(sac.at_rest(&part.rest))
         });
         let lumps: Vec<_> = lumps.filter(|lump| !lump.is_empty()).collect();
-        let has_lumps = !lumps.is_empty();
         field.set_lumps(lumps);
-        if self.tight > 0.0 || has_lumps {
+        {
             // What the skin stops at.
             let joints = (0..self.joints_count()).map(JointId);
             let solid = joints.filter(|joint| self.is_solid(*joint));
             let solid = solid.map(|joint| self.name(joint).into()).collect();
             let bones = self.compile_bones(&Pose::default(), &field);
-            field.set_skeleton(Some(Arc::new(Skeleton { bones, solid })));
+            let is_thick = self.joint_ids().any(|joint| {
+                let aspect = self.joint_at_rest(joint).core_aspect;
+                let wide = aspect.max(1.0 / aspect.max(1e-3)).sqrt();
+                !self.is_solid(joint) && self.core(joint) * wide > THICK
+            });
+            field.set_skeleton(Some(Arc::new(Skeleton {
+                bones,
+                solid,
+                is_thick,
+            })));
         }
         Ok(BodyInPose {
             field,

@@ -56,6 +56,17 @@ pub fn hint(desk: &Desk<'_>) -> &'static str {
         Tool::Sculpt if desk.brushes.picked == Brush::Trim => {
             "Drag a line across a part. The shaded side comes off, or the other one with Alt."
         }
+        Tool::Sculpt => match desk.brushes.picked {
+            Brush::Move => "Press on a lump and drag it along.",
+            Brush::Tug => {
+                "Press on flesh and drag it. It gets thin or bulges, and slides over the bones."
+            }
+            Brush::Twist => "Press on flesh, then drag right or left to turn it.",
+            Brush::Swell => {
+                "Press on a lump, then drag any way to blow it up. Hold Alt to shrink it."
+            }
+            _ => Tool::Sculpt.card().hint,
+        },
         tool => tool.card().hint,
     }
 }

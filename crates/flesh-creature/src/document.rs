@@ -26,6 +26,7 @@ mod edit_layers;
 mod expressions;
 mod eyes;
 mod grafts;
+mod groups;
 mod heads;
 mod hides;
 mod points;

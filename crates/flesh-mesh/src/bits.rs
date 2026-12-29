@@ -295,7 +295,11 @@ pub(crate) fn limb(
     unfold(&mut points, &quads, &distance, settle);
     let steps = plate.path.windows(2);
     let long: f32 = steps.map(|step| step[0].distance(step[1])).sum();
-    let wide = 0.25 * std::f32::consts::PI * plate.thickness;
+    // Half of one of its four sides. Round a flat one it is nearly as far as it is wide, or a
+    // wing would get no more texture than a wire.
+    let [deep, broad] = [1.0, 1.0 / plate.narrow].map(|by| plate.thickness * by);
+    let around = (0.5 * (deep * deep + broad * broad)).sqrt();
+    let wide = 0.25 * std::f32::consts::PI * around;
     let flats = quads.iter().map(|quad| {
         let corners = unfolded(quad.map(|i| post[i as usize]));
         Flat {

@@ -8,13 +8,14 @@ use flesh_creature::MaskLabel;
 use flesh_kernel::{Brush, FatKind, Finish, Floor, Gash, Places, Pupil, Sac, Spread, Within};
 
 use crate::{
-    Brushes, Deed, Dial, Feature, HairWay, HideLook, HideZone, MaskBrush, MuscleKind, Pull, Stop,
-    Studio, Tool, TurnGrip,
+    Anatomy, BoneDial, Brushes, Deed, Dial, Feature, HairWay, HideLook, HideZone, MaskBrush,
+    MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
     app::Tunes,
     colors::Color,
     desk::{Action, Desk, command},
     expressions, size, sliders,
     studio::READY_FAT,
+    studio::export_groups::label_of,
 };
 
 /// Settings that belong together, under a title.
@@ -246,7 +247,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         (About::Selected, "Solid shape", shape),
         (About::Selected, "Solid surface", surface),
     ];
-    let bones = [
+    let on_creature = [
         (About::Creature, "Bones", bones(desk)),
         (About::Creature, "Ground", ground(desk)),
     ];
@@ -260,14 +261,61 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     shaping
         .chain([titled((About::Creature, "Hidden parts", hidden(desk)))])
         .chain(expressions::shaping(desk))
+        // All tools work on what this says, so it must never be out of sight.
+        .chain([titled((About::Creature, "Anatomy", anatomy(desk)))])
         .chain(of_tools.into_iter().map(titled))
         .chain(sliders::layers(desk))
         .chain(sliders::groups(desk))
         .chain(expressions::group(desk))
+        .chain([titled((
+            About::Creature,
+            "Export groups",
+            export_groups(desk),
+        ))])
         .chain(size::group(desk))
-        .chain(bones.into_iter().map(titled))
+        .chain(on_creature.into_iter().map(titled))
         .filter(|group| !group.settings.is_empty())
         .collect()
+}
+
+/// Which file the selected parts go in, and what else there is.
+fn export_groups(desk: &Desk<'_>) -> Vec<Setting> {
+    let mut list = Vec::new();
+    let press = |(name, count): &(String, usize)| {
+        let label = label_of(name);
+        let parts = if *count == 1 { "part" } else { "parts" };
+        match &desk.export_group {
+            Some(now) => {
+                let more = format!("Put this with the {count} {parts} there");
+                let is_on = now.as_ref() == Some(name);
+                Press::new(label, more, Action::ExportGroup(name.clone())).picked(is_on)
+            }
+            None => {
+                let more = format!("Select the {count} {parts} in it");
+                Press::new(label, more, Action::PickExportGroup(name.clone()))
+            }
+        }
+    };
+    let mut groups: Vec<_> = desk.export_groups.iter().map(press).collect();
+    if let Some(now) = &desk.export_group {
+        list.push(Setting::Text {
+            label: "Group",
+            more: "Hard parts with the same name here leave in a file of their own with \
+                   *Export bones and flesh apart*. All files have the same skeleton."
+                .to_owned(),
+            value: now.as_deref().map(label_of).unwrap_or_default(),
+            act: Box::new(Action::ExportGroup),
+        });
+        if now.is_some() {
+            let more = "Hard parts without a group go with the bones";
+            let none = Press::new("None", more, Action::ExportGroup(String::new()));
+            groups.push(none);
+        }
+    }
+    if !groups.is_empty() {
+        list.push(Setting::Buttons(groups));
+    }
+    list
 }
 
 /// The way back, with any tool in hand.
@@ -367,6 +415,52 @@ fn bones(desk: &Desk<'_>) -> Vec<Setting> {
         .then_some(Setting::Slide(slide))
         .into_iter()
         .collect()
+}
+
+/// How deep down in the body the work is.
+fn anatomy(desk: &Desk<'_>) -> Vec<Setting> {
+    // The others look like the whole creature so far.
+    let options = [
+        (Anatomy::Clothes, "All"),
+        (Anatomy::Skin, "Skin"),
+        (Anatomy::Bones, "Bones"),
+    ];
+    let is_at = |to: Anatomy| match to {
+        Anatomy::Clothes => desk.depth >= Anatomy::Hair,
+        Anatomy::Skin => !desk.depth.is_bare() && desk.depth < Anatomy::Hair,
+        _ => desk.depth.is_bare(),
+    };
+    let options = options
+        .map(|(to, label)| Press::new(label, to.hint(), Action::Depth(to)).picked(is_at(to)));
+    vec![Setting::Choice {
+        label: "Show and work on",
+        options: options.into(),
+    }]
+}
+
+/// The hard bone at the selected joint.
+fn bone(desk: &Desk<'_>) -> Vec<Setting> {
+    let slides = desk.bone.iter().flatten().map(|dial| match *dial {
+        BoneDial::Thickness(value) => {
+            let act = |to| Action::Bone(BoneDial::Thickness(to));
+            Slide::new("Bone thickness", value, [0.05, 1.5], act)
+                .logarithmic()
+                .more("Next to the flesh around it. Past 1 it is thicker than that.")
+        }
+        BoneDial::Width(value) => {
+            let act = |to| Action::Bone(BoneDial::Width(to));
+            Slide::new("Bone width", value, [0.2, 5.0], act)
+                .logarithmic()
+                .between("deep", "wide")
+                .more("Wide and flat like a shoulder blade, or narrow and deep like a keel.")
+        }
+        BoneDial::Segments(count) => {
+            let act = |to: f32| Action::Bone(BoneDial::Segments(to.round() as usize));
+            Slide::new("Segments", count as f32, [1.0, 40.0], act)
+                .more("Divides the bones of this limb evenly, like a spine. They stay one bone.")
+        }
+    });
+    slides.map(Setting::Slide).collect()
 }
 
 /// Only while it shows.
@@ -496,6 +590,11 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             });
             if desk.thickness.is_none() {
                 list.push(hint("Click a joint to set how thick it is."));
+            }
+            if desk.depth.is_bare() {
+                list.push(hint(
+                    "Drag a segment of a divided bone along it. The ones around it give way.",
+                ));
             }
         }
         Tool::Grow => {
@@ -752,6 +851,16 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         ],
     });
     if !desk.picks_strokes {
+        if let Some(is_on) = desk.all_segments {
+            list.push(Setting::Switch {
+                label: "All segments at once",
+                more: "What you sculpt on one segment of a bone goes on all of them, each at its \
+                       own size. Switch it off to rough up single ones."
+                    .to_owned(),
+                is_on,
+                act: Action::AllSegments,
+            });
+        }
         if desk.linked > 1 {
             let text = "What you sculpt on one linked limb goes on all of them.";
             list.push(hint(text));
@@ -849,7 +958,7 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let keys = format!("{}+wheel, or [ and ]", command());
     list.push(Setting::Slide(size.logarithmic().more(keys)));
     // What moves goes where the hand goes.
-    if brushes.picked != Brush::Move {
+    if !brushes.picked.grabs() {
         let strength = brushes.strength().abs();
         let slide = Slide::new("Strength", strength, [0.0, 1.0], move |to| {
             let mut brushes = brushes;
@@ -1593,7 +1702,10 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         let slide = Slide::new("Thickness", thickness, [0.002, most], Action::Thickness);
         list.push(Setting::Slide(slide.logarithmic().more("[ and ]")));
     }
-    list.extend(creases(desk));
+    list.extend(bone(desk));
+    if !desk.depth.is_bare() {
+        list.extend(creases(desk));
+    }
     if let Some(colors) = desk.solid_colors {
         list.push(Setting::Colors {
             colors: ["Color", "Second"].into_iter().zip(colors).collect(),
