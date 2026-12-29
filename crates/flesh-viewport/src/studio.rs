@@ -13,7 +13,7 @@ use flesh_kernel::{
 };
 
 use crate::{
-    Dial, OrbitCamera, Tool,
+    Anatomy, Dial, OrbitCamera, Tool,
     fat::Kneading,
     larder,
     muscles::Flexing,
@@ -28,9 +28,12 @@ mod carry;
 mod cleave;
 mod combing;
 mod covers;
+mod depth;
+pub use depth::BoneDial;
 mod drags;
 mod duplicates;
 mod edit_layers;
+pub(crate) mod export_groups;
 mod expressions;
 mod eyes;
 mod faces;
@@ -62,6 +65,7 @@ mod reread;
 mod reshape;
 mod rows;
 mod sculpt;
+mod segments;
 mod select;
 mod sheets;
 mod shown;
@@ -71,7 +75,7 @@ mod solid_gizmo;
 mod solids;
 mod stage;
 mod standing;
-mod straps;
+pub(crate) mod straps;
 mod strings;
 mod surveys;
 mod takes;
@@ -272,6 +276,8 @@ pub struct Studio {
     bundles: Vec<Range<usize>>,
     /// The limbs that get what is sculpted on any of them, by their names.
     linked: Vec<Arc<str>>,
+    /// Whether a stroke on one segment of a bone goes on the others too.
+    all_segments: bool,
     /// The limb that others are to be made like, by the joint that it starts at.
     finished: Option<Arc<str>>,
     /// Whether copies replace what was done to the others on their own.
@@ -290,6 +296,10 @@ pub struct Studio {
     brush: f32,
     /// All sculpting, in one layer on the skin.
     clay: Arc<Clay>,
+    /// How deep down in the body the work is.
+    depth: Anatomy,
+    /// The clay on the skin while the work is on the bones, and the other way around.
+    aside: Option<Arc<Clay>>,
     wardrobe: Wardrobe,
     dressing: Dressing,
     /// Clay on its way to where it is kept, and the folder for that.
@@ -459,6 +469,7 @@ impl Studio {
             undone: Vec::new(),
             bundles: Vec::new(),
             linked: Vec::new(),
+            all_segments: false,
             finished: None,
             starts_over: false,
             duplicated: None,
@@ -470,6 +481,8 @@ impl Studio {
             scars: ScarRelief::default(),
             brush: Self::BRUSH,
             clay: Arc::new(Clay::new(flesh.clone())),
+            depth: Anatomy::default(),
+            aside: None,
             wardrobe: Wardrobe::default(),
             dressing: Dressing::default(),
             remake: None,
@@ -627,8 +640,9 @@ impl Studio {
         let shown = self.shown_armature().compile();
         let mut flesh = shown.expect("the armature is valid");
         let pelt = self.right_pelt(&flesh);
+        let clay = self.clay_on_skin();
         flesh.set_stiff(self.stiff());
-        flesh.set_clay(Some(self.clay_on()));
+        flesh.set_clay(Some(clay));
         flesh.set_shells(&self.shells);
         flesh.set_hide(pelt.as_deref());
         flesh
@@ -833,7 +847,7 @@ impl Studio {
         let [_, _, forward] = camera.axes();
         let is_ahead = |p: Vec3| (p - camera.eye()).dot(forward) > 0.0;
         let at = Vec2::from(at);
-        let bones = self.flesh().parts().iter().filter(|part| !part.is_muscle);
+        let bones = self.seen().parts().iter().filter(|part| !part.is_muscle);
         bones
             .map(|part| [part.posed.start(), part.posed.end()])
             .filter(|ends| ends.iter().copied().all(is_ahead))
@@ -2004,6 +2018,9 @@ impl Studio {
             .compile_swaying(&self.pose, &self.sway)
             .expect("moving joints keeps an armature valid");
         let pose = self.sway.pose(&self.armature, &self.pose);
+        if self.is_in_bones() {
+            self.flesh = self.armature.compile_bones(&pose, &self.flesh);
+        }
         self.shown = self.find_shown(&pose);
         self.dose_strokes();
         self.isolate_again();
@@ -2305,6 +2322,8 @@ impl Studio {
         let strand = |scar: &Scar| match scar.brush() {
             // It is in the clay.
             Some(_) => Strand::default(),
+            // It is in the skin.
+            None if self.is_in_bones() && self.plate_of(scar).is_none() => Strand::default(),
             None => scar.strand(self.flesh()),
         };
         stroke.iter().map(strand).collect()

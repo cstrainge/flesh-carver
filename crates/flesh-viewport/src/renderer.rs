@@ -734,7 +734,8 @@ struct View {
     forward: [f32; 3],
     samples: u32,
     lamp: [f32; 3],
-    lamp_pad: u32,
+    /// Whether the creature is only its bones.
+    is_bone: u32,
     sky: [f32; 3],
     sky_pad: u32,
     bounds_center: [f32; 3],
@@ -821,6 +822,7 @@ pub struct Renderer {
     flesh_slope: f32,
     scar_slope: f32,
     scar_height: f32,
+    is_bone: bool,
     bounds: (Vec3, f32),
 }
 
@@ -854,7 +856,7 @@ impl Renderer {
         let device = &gpu.device;
         let is_hairy = matches!(body, Body::Hairy);
         let mut hair = HairLayer::new(gpu, format);
-        hair.set(gpu, studio.locks_of_hair());
+        hair.set(gpu, &studio.seen_hair());
 
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
@@ -869,8 +871,8 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut clay = ClayBuffer::new(device);
-        clay.update(device, &gpu.queue, studio.flesh(), paint(studio));
-        let shape = Shape::new(studio.flesh());
+        clay.update(device, &gpu.queue, studio.seen(), paint(studio));
+        let shape = Shape::new(studio.seen());
         let mut renderer = Self {
             bind_group: bind(
                 gpu,
@@ -884,7 +886,7 @@ impl Renderer {
             strips: Strips::new(),
             outlines: Strips::new(),
             distance: Cell::new(0.0),
-            parts: studio.flesh().parts().len(),
+            parts: studio.seen().parts().len(),
             hair,
             clay,
             map,
@@ -898,6 +900,7 @@ impl Renderer {
             flesh_slope: 1.0,
             scar_slope: 0.0,
             scar_height: 0.0,
+            is_bone: false,
             bounds: (Vec3::ZERO, 0.0),
         };
         renderer.measure(studio);
@@ -942,13 +945,13 @@ impl Renderer {
     }
 
     fn follow_hair(&mut self, gpu: &Gpu, studio: &Studio) {
-        let locks = studio.locks_of_hair();
-        match studio.flesh().drift() {
+        let locks = studio.seen_hair();
+        match studio.seen().drift() {
             Some(drift) => {
                 let carried = locks.iter().map(|lock| lock.carried(drift));
                 self.hair.set(gpu, &carried.collect::<Vec<_>>());
             }
-            None => self.hair.set(gpu, locks),
+            None => self.hair.set(gpu, &locks),
         }
         if let Some(coming) = self.coming.take_if(|coming| coming.is_finished()) {
             self.hairy = coming.join().ok();
@@ -985,8 +988,8 @@ impl Renderer {
     pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
         self.follow_hair(gpu, studio);
         self.clay
-            .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
-        let change = self.shape.update(studio.flesh());
+            .update(&gpu.device, &gpu.queue, studio.seen(), paint(studio));
+        let change = self.shape.update(studio.seen());
         self.show(gpu, studio, &change);
     }
 
@@ -995,13 +998,13 @@ impl Renderer {
         self.follow_hair(gpu, studio);
         self.clay = ClayBuffer::new(&gpu.device);
         self.clay
-            .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
-        self.shape = Shape::new(studio.flesh());
+            .update(&gpu.device, &gpu.queue, studio.seen(), paint(studio));
+        self.shape = Shape::new(studio.seen());
         self.show(gpu, studio, &Change::all());
     }
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
-        let parts = studio.flesh().parts().len();
+        let parts = studio.seen().parts().len();
         if change.is_all || parts > self.parts + self.parts / 4 {
             self.strips.doubt();
         }
@@ -1017,12 +1020,13 @@ impl Renderer {
     }
 
     fn measure(&mut self, studio: &Studio) {
-        let (flesh, scars) = (studio.flesh(), studio.scars());
+        let (flesh, scars) = (studio.seen(), studio.scars());
         self.overlay = Overlay::new(studio);
         let steep = drift::steep(flesh);
         self.flesh_slope = flesh.flesh_slope() * steep;
         self.scar_slope = scars.slope() * steep;
         self.scar_height = scars.max_relief();
+        self.is_bone = flesh.is_bones();
         let (center, radius) = flesh.bounding_sphere();
         self.bounds = (center, radius + self.scar_height);
     }
@@ -1205,7 +1209,7 @@ impl Renderer {
             forward: forward.into(),
             samples: frame.samples.max(1),
             lamp: frame.light.lamp.into(),
-            lamp_pad: 0,
+            is_bone: self.is_bone.into(),
             sky: frame.light.sky.into(),
             sky_pad: 0,
             bounds_center: center.into(),
@@ -1446,7 +1450,7 @@ fn bind(
     let plates = PlateBuffers::of(device, &shape.plates, &shape.corners);
     let webs = storage(device, "webs", bytemuck::cast_slice(&shape.webs));
     let heads = storage(device, "heads", bytemuck::cast_slice(&shape.heads));
-    let hide = hide_buffer(device, studio.flesh());
+    let hide = hide_buffer(device, studio.seen());
     let shape = [
         (0, &segments),
         (2, &scars.chunks),
@@ -1458,15 +1462,15 @@ fn bind(
         (9, &heads),
         (16, &hide),
     ];
-    let drift = match studio.flesh().drift() {
-        Some(_) => drift_texture(device, &gpu.queue, studio.flesh()),
+    let drift = match studio.seen().drift() {
+        Some(_) => drift_texture(device, &gpu.queue, studio.seen()),
         None => map.no_drift().clone(),
     };
     let scar_height = studio.scars().max_relief();
     map.update(
         device,
         &gpu.queue,
-        studio.flesh(),
+        studio.seen(),
         scar_height,
         (&shape, &drift),
         change,

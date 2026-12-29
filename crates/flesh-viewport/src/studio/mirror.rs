@@ -794,6 +794,27 @@ pub(super) mod tests {
         scar(&mut studio, &camera, Vec3::X * 0.08, a.lerp(b, 0.7));
         assert_scars_even(&studio);
         arm_muscle(&mut studio, &camera);
+        // The thickest place slides on both, and the scars stay where they were.
+        let marks = |studio: &Studio| -> Vec<Vec3> {
+            studio.scars().points().iter().map(|p| p.position).collect()
+        };
+        let (marked, end) = (marks(&studio), studio.handle_named("limb_left.2").unwrap());
+        let [from, to] = [0.5, 0.25].map(|t| camera.locate(a.lerp(b, t)));
+        assert!(studio.bulge_press(end, &camera, from));
+        studio.bulge_drag(to);
+        studio.release_muscle();
+        for name in ["limb_left.2", "limb_right.2"] {
+            let points = studio.document.as_ref().unwrap().build().points;
+            let point = points.into_iter().find(|p| p.joint == name).unwrap();
+            assert!((point.bulge_at.unwrap() - 0.25).abs() < 0.03, "{name}");
+        }
+        let now = marks(&studio);
+        for mark in &now {
+            let gaps = marked.iter().map(|old| old.distance(*mark));
+            let gap = gaps.fold(f32::INFINITY, f32::min);
+            // They lie on the skin, which is higher on the bulge.
+            assert!(gap < 0.03, "{gap}");
+        }
         assert_even(&studio);
         assert_scars_even(&studio);
         // They stay even on limbs that are raised.

@@ -421,7 +421,7 @@ mod tests {
         let knuckle = hand.find("finger_left.1").unwrap();
         pose.bend(knuckle, Quat::from_rotation_x(-0.8));
         let (flesh, clay) = creased(&hand, &pose);
-        assert!(clay.is_creased_like(&flesh) && clay.holds(&[]));
+        assert!(clay.is_creased_like(&flesh, &[]) && clay.holds(&[]));
 
         let rest = hand.compile().unwrap();
         let mut stroke = Scar::sculpting(Brush::Clay, 0.02, 0.5);
@@ -436,7 +436,7 @@ mod tests {
         let mut deeper = hand.clone();
         deeper.set_crease(knuckle, 0.5);
         let changed = deeper.compile().unwrap();
-        assert!(!sculpted.is_creased_like(&changed));
+        assert!(!sculpted.is_creased_like(&changed, &[]));
         assert_eq!(sculpted.is_behind(&changed, &strokes), Some(2));
         let mut other = sculpted.clone();
         other.follow(&changed, &strokes);
