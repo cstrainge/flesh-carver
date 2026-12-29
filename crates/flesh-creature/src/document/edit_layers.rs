@@ -3,14 +3,21 @@
 //! While one is in hand, whatever is reshaped goes into it when the drag ends, and the rest of
 //! the file stays as it was. What a slider cannot do, such as a new part, goes on the plain
 //! creature instead, and [`take_astray`](Document::take_astray) tells of that.
+//!
+//! A new part stays among the others, with a line such as `edit = edits_1`. While that layer
+//! is hidden, [`shown`](Document::shown) leaves out the part and all that sits on it. The part
+//! itself is still there, so whatever other layers, strokes and poses do to it comes back
+//! with it.
 
+use flesh_kernel::Vec3;
 use flesh_syntax::ast::Expr;
-use flesh_syntax::{Edit, Tree};
+use flesh_syntax::{Edit, Tree, parse};
 
 use super::sliders::{Settled, quotable, target};
-use super::{Document, SliderSetting};
+use super::{Document, SliderSetting, last_line};
+use crate::body::{ON_LAYER, is_limb};
 use crate::library::creatures;
-use crate::reshape::{Difference, Mismatch, difference_at};
+use crate::reshape::{Changes, Difference, Mismatch, difference_at};
 use crate::{EditLayer, Library};
 
 /// What shows less than this cannot be worked on, because the slightest change to it would
@@ -21,10 +28,34 @@ const FAINT: f64 = 0.02;
 enum Way {
     /// The layer does this from now on.
     Layer(Vec<String>),
+    /// These parts are new and go on the layer. The rest stays as it is.
+    Parts(Vec<String>),
+    /// The layer does this from now on. The first of these parts are new and go on it, and all
+    /// of them keep what was done to them.
+    Both {
+        lines: Vec<String>,
+        added: Vec<String>,
+        direct: Vec<String>,
+    },
     /// It has to go on the plain creature, for this reason.
     Plain(String),
     /// Nothing got another shape.
     Elsewhere,
+}
+
+/// A layer that is being filled anew, from [`Document::open_layer`].
+#[derive(Debug)]
+pub struct Refill {
+    name: String,
+    /// What the file said.
+    text: String,
+    /// How many steps there were to undo, and what could be repeated.
+    undo: usize,
+    redo: Vec<String>,
+    /// The layers that look different until it is full.
+    states: Vec<(String, EditLayer)>,
+    value: f64,
+    in_hand: Option<String>,
 }
 
 impl Document {
@@ -87,6 +118,75 @@ impl Document {
             .then_some(name)
     }
 
+    /// Starts filling a layer anew: takes out what it does and takes it in hand, at full
+    /// strength. The layers in `aside` are hidden until [`close_layer`](Self::close_layer), so
+    /// that what they do is not taken into account and comes on top again afterwards.
+    ///
+    /// Parts on the layer stay, because others may sit on them. Those that are not wanted any
+    /// more have to be deleted before it is closed.
+    pub fn open_layer(&mut self, name: &str, aside: &[&str]) -> Option<Refill> {
+        self.cancel();
+        let layer = self.edit_layer(name)?;
+        let state = layer.layer.filter(|state| !state.is_locked)?;
+        let all = self.edit_layers().into_iter();
+        let others = all.filter(|other| aside.contains(&&*other.name) && other.name != name);
+        let others = others.filter_map(|other| Some((other.name, other.layer?)));
+        let mut refill = Refill {
+            name: name.to_owned(),
+            text: self.text(),
+            undo: self.undo.len(),
+            redo: std::mem::take(&mut self.redo),
+            states: others.collect(),
+            value: layer.value,
+            in_hand: self.in_hand.take(),
+        };
+        let mut is_open = self.edit_file(|document| {
+            let mut lines = document.lines_of(name, |_| true)?;
+            lines.retain(|line| is_setting(line));
+            document.with_lines(name, &lines)
+        });
+        self.release();
+        let hidden = |state: EditLayer| EditLayer {
+            is_hidden: true,
+            ..state
+        };
+        for (other, state) in &refill.states {
+            is_open &= self.set_layer(other, hidden(*state));
+            self.release();
+        }
+        refill.states.push((name.to_owned(), state));
+        is_open &= self.set_layer(name, EditLayer::default());
+        self.release();
+        is_open &= self.set_slider(name, 1.0) && self.pick_layer(Some(name));
+        if !is_open {
+            self.close_layer(refill, false);
+            return None;
+        }
+        Some(refill)
+    }
+
+    /// Ends what [`open_layer`](Self::open_layer) started, as one step to undo. If it is not
+    /// done, the creature is as it was before.
+    pub fn close_layer(&mut self, refill: Refill, is_done: bool) {
+        self.cancel();
+        self.in_hand = None;
+        if is_done {
+            self.set_slider(&refill.name, refill.value);
+            for (name, state) in &refill.states {
+                self.set_layer(name, *state);
+                self.release();
+            }
+            self.undo.truncate(refill.undo);
+            self.undo.push(refill.text);
+            self.redo.clear();
+        } else {
+            self.put_on_table(parse(&refill.text).tree);
+            self.undo.truncate(refill.undo);
+            self.redo = refill.redo;
+        }
+        self.in_hand = refill.in_hand;
+    }
+
     /// Adds a layer above all others that does the same as this one, and returns its name.
     /// Finish with [`release`](Self::release).
     pub fn copy_layer(&mut self, name: &str) -> Option<String> {
@@ -94,7 +194,11 @@ impl Document {
         let new = self.free_slider_name(&label);
         let is_done = self.edit_file(|document| {
             let mut lines = vec![format!("label = \"{label}\"")];
-            lines.extend(document.lines_of(name, |own| own != "label")?);
+            let own = document.parts_on_layer(name);
+            let mut does = document.lines_of(name, |own| own != "label")?;
+            // The parts themselves are not there twice, so nothing may be done to them twice.
+            does.retain(|line| !own.iter().any(|part| is_about(line, part)));
+            lines.extend(does);
             document.with_slider(&new, &lines)
         });
         is_done.then_some(new)
@@ -141,7 +245,9 @@ impl Document {
             lines.push(format!("value = {}", crate::reshape::short(value)));
             lines.push(range.to_owned());
             lines.extend_from_slice(&rest[at..]);
-            document.with_lines(name, &lines)
+            let tree = document.with_lines(name, &lines)?;
+            // A slider has no parts, so they are the creature's own from now on.
+            document.with_parts_on(tree, name, None)
         })
     }
 
@@ -189,7 +295,8 @@ impl Document {
             let view = creatures(&both).find(|c| c.name() == Some(&document.name))?;
             let own = view.sliders().filter(|own| own.name() == Some(name));
             let edits = own.map(|own| Edit::remove(own.node())).collect();
-            both.apply(edits).ok()
+            let both = both.apply(edits).ok()?;
+            document.with_parts_on(both, name, Some(&under.name))
         });
         match is_done {
             true => Ok(under),
@@ -239,14 +346,16 @@ impl Document {
             return None;
         }
         match self.way_into(&layer, before, &now) {
-            Way::Layer(lines) => {
-                let table = self.set_tree(before.clone());
-                let mut all = self.lines_of(&layer.name, |_| true).unwrap_or_default();
-                all.retain(|line| is_setting(line));
-                all.extend(lines);
-                let file = self.with_lines(&layer.name, &all);
-                self.set_tree(table);
-                file
+            Way::Layer(lines) => self.with_work(before.clone(), &layer.name, lines),
+            Way::Parts(parts) => self.with_new_parts(now, &layer.name, &parts),
+            Way::Both {
+                lines,
+                added,
+                direct,
+            } => {
+                let file = self.with_blocks_of(&now, before, |part| !direct.contains(part))?;
+                let file = self.with_work(file, &layer.name, lines)?;
+                self.with_new_parts(file, &layer.name, &added)
             }
             Way::Plain(why) => {
                 self.astray = Some(why);
@@ -256,8 +365,152 @@ impl Document {
         }
     }
 
+    /// A file in which a layer does this and nothing else.
+    fn with_work(&mut self, file: Tree, layer: &str, work: Vec<String>) -> Option<Tree> {
+        let table = self.set_tree(file);
+        let mut all = self.lines_of(layer, |_| true).unwrap_or_default();
+        all.retain(|line| is_setting(line));
+        all.extend(work);
+        let file = self.with_lines(layer, &all);
+        self.set_tree(table);
+        file
+    }
+
+    /// Puts new parts on a layer.
+    fn with_new_parts(&self, file: Tree, layer: &str, parts: &[String]) -> Option<Tree> {
+        parts.iter().try_fold(file, |tree, part| {
+            let view = creatures(&tree).find(|c| c.name() == Some(&self.name))?;
+            let blocks = view.primitives();
+            let block = blocks.filter(|block| block.name() == Some(part)).last()?;
+            if last_line(block, ON_LAYER).is_some() {
+                // The twin of a part on another layer stays with that one.
+                return Some(tree);
+            }
+            let edit = Edit::add_line(block.node(), &format!("{ON_LAYER} = {layer}"))?;
+            tree.apply(vec![edit]).ok()
+        })
+    }
+
+    /// The file with the parts that `which` picks as they are in another one. Those that are
+    /// not in there are taken out.
+    fn with_blocks_of(
+        &self,
+        file: &Tree,
+        other: &Tree,
+        which: impl Fn(&String) -> bool,
+    ) -> Option<Tree> {
+        let others = self.blocks_of(other);
+        let view = creatures(file).find(|c| c.name() == Some(&self.name))?;
+        let edits = view.primitives().filter_map(|block| {
+            let name = block.name()?.to_owned();
+            if !which(&name) {
+                return None;
+            }
+            let text = others.iter().rfind(|(other, _)| *other == name);
+            Some(match text {
+                Some((_, text)) => Edit::rewrite(block.node(), text),
+                None => Edit::remove(block.node()),
+            })
+        });
+        let edits = edits.collect();
+        file.apply(edits).ok()
+    }
+
+    /// Puts a file on the table, where a layer has just taken what the hand did. If anything
+    /// would not be where the hand has left it, everything stays as it is, and the plain creature
+    /// gets that instead.
+    pub(super) fn try_on_table(&mut self, file: Tree) -> bool {
+        let points = |document: &Self| -> Vec<_> {
+            let points = document.body().points.iter();
+            points.map(|p| (p.joint.clone(), p.position)).collect()
+        };
+        let old = points(self);
+        let table = (self.tree().clone(), self.settled.clone());
+        self.put_on_table(file);
+        let new = points(self);
+        let size = old.iter().map(|(_, at)| at.distance(old[0].1));
+        let slack = 2e-3 * size.fold(0.1, f32::max);
+        let is_kept = |((a, there), (b, now)): (&(String, Vec3), &(String, Vec3))| {
+            a == b && there.distance(*now) <= slack
+        };
+        let is_done = old.len() == new.len() && old.iter().zip(&new).all(is_kept);
+        if !is_done {
+            self.set_tree(table.0);
+            self.settled = table.1;
+            let label = self.layer_in_hand().map(|layer| layer.label);
+            let label = label.unwrap_or_else(|| "The edit layer".to_owned());
+            self.astray = Some(format!("{label} can't take something this extreme"));
+        }
+        is_done
+    }
+
     fn way_into(&mut self, layer: &SliderSetting, before: &Tree, now: &Tree) -> Way {
-        let done = self.between(before, now, 1.0);
+        let own = self.parts_on_layer(&layer.name);
+        let [old, new] = [before, now].map(|tree| self.blocks_of(tree));
+        let is_same = |a: &[(String, String)], (name, text): &(String, String)| {
+            a.iter().any(|(other, own)| other == name && own == text)
+        };
+        let mut touched = old.iter().filter(|block| !is_same(&new, block));
+        let mut touched_now = new.iter().filter(|block| !is_same(&old, block));
+        let is_own = |(name, _): &(String, String)| own.contains(name);
+        let is_touched = old != new;
+        if is_touched && touched.all(is_own) && touched_now.all(is_own) {
+            // They hide with the layer, and so does all that is done to them.
+            return Way::Elsewhere;
+        }
+        let is_new = |(name, _): &&(String, String)| !old.iter().any(|(other, _)| other == name);
+        let added: Vec<String> = new.iter().filter(is_new).map(|(n, _)| n.clone()).collect();
+        // What the layer made itself is changed for good, and only the rest by what it does.
+        let direct: Vec<String> = added.iter().chain(&own).cloned().collect();
+        let work = match direct.is_empty() {
+            true => self.work_of(layer, before, now, &direct),
+            false => {
+                let rest = self.with_blocks_of(now, before, |part| direct.contains(part));
+                let Some(rest) = rest else {
+                    return Way::Plain("An edit layer can't do that".to_owned());
+                };
+                self.work_of(layer, before, &rest, &direct)
+            }
+        };
+        if direct.is_empty() {
+            return work;
+        }
+        match work {
+            Way::Layer(lines) => Way::Both {
+                lines,
+                added,
+                direct,
+            },
+            _ if added.is_empty() => work,
+            Way::Plain(why) => {
+                if let Some(why) = Self::why_not_on(layer) {
+                    return Way::Plain(why);
+                }
+                let rest = self.with_blocks_of(now, before, |part| direct.contains(part));
+                let rest = rest.map(|rest| self.between(before, &rest, None, 1.0));
+                if !matches!(rest, Some(Ok(_))) {
+                    // Hiding only what is new would leave a hole.
+                    return Way::Plain("An edit layer can't take parts apart yet".to_owned());
+                }
+                self.astray = Some(why);
+                Way::Parts(added)
+            }
+            _ => match Self::why_not_on(layer) {
+                Some(why) => Way::Plain(why),
+                None => Way::Parts(added),
+            },
+        }
+    }
+
+    /// The same for all but the parts in `direct`, which are the same in both files.
+    fn work_of(
+        &mut self,
+        layer: &SliderSetting,
+        before: &Tree,
+        now: &Tree,
+        direct: &[String],
+    ) -> Way {
+        let done = self.between(before, now, None, 1.0);
         match done {
             Ok(done) if done.lines.is_empty() && done.left_out.is_empty() => return Way::Elsewhere,
             Ok(done) if !done.left_out.is_empty() => {
@@ -267,9 +520,9 @@ impl Document {
             Ok(_) => {}
             Err(why) => {
                 return Way::Plain(match why {
-                    Mismatch::New(_) => "An edit layer can't add parts yet".to_owned(),
                     Mismatch::Gone(_) => "An edit layer can't take parts off yet".to_owned(),
-                    _ => "An edit layer can't add joints or take them out yet".to_owned(),
+                    _ => "An edit layer can't add joints to other parts or take them out yet"
+                        .to_owned(),
                 });
             }
         }
@@ -288,17 +541,90 @@ impl Document {
         });
         self.set_tree(table.0);
         self.settled = table.1;
-        let whole = from.zip(to);
-        let whole = whole.map(|(from, to)| self.between(&from, &to, layer.value));
+        let whole = from.zip(to).and_then(|(from, to)| {
+            let to = match direct.is_empty() {
+                true => to,
+                false => self.with_blocks_of(&to, &from, |part| direct.contains(part))?,
+            };
+            Some((from, to))
+        });
+        let whole = whole.map(|(from, to)| self.between(&from, &to, Some(before), layer.value));
         match whole {
-            Some(Ok(done)) if done.left_out.is_empty() => Way::Layer(done.lines),
+            Some(Ok(done)) if done.left_out.is_empty() && !done.is_extreme => {
+                Way::Layer(done.lines)
+            }
             _ => Way::Plain(format!("{} can't do that", layer.label)),
         }
     }
 
-    /// What it takes to get from one file to the other.
-    fn between(&self, from: &Tree, to: &Tree, at: f64) -> Result<Difference, Mismatch> {
-        let [from, to] = [from, to].map(|tree| {
+    /// The parts that were made on a layer.
+    pub fn parts_on_layer(&self, layer: &str) -> Vec<String> {
+        let view = creatures(self.tree()).find(|c| c.name() == Some(&self.name));
+        let blocks = view.iter().flat_map(|view| view.primitives());
+        let blocks = blocks.filter(|block| {
+            let on = last_line(*block, ON_LAYER).and_then(|line| line.value());
+            on.is_some_and(|on| on.text() == layer)
+        });
+        blocks.filter_map(|b| Some(b.name()?.to_owned())).collect()
+    }
+
+    /// The names of the parts in a file, and what it says about each.
+    fn blocks_of(&self, tree: &Tree) -> Vec<(String, String)> {
+        let view = creatures(tree).find(|c| c.name() == Some(&self.name));
+        let blocks = view.iter().flat_map(|view| view.primitives());
+        let blocks = blocks.filter_map(|b| Some((b.name()?.to_owned(), b.node().text())));
+        blocks.collect()
+    }
+
+    /// Puts the parts of one layer on another, or on the plain creature.
+    fn with_parts_on(&self, tree: Tree, from: &str, to: Option<&str>) -> Option<Tree> {
+        let view = creatures(&tree).find(|c| c.name() == Some(&self.name))?;
+        let mut edits = Vec::new();
+        for block in view.primitives() {
+            let line = last_line(block, ON_LAYER);
+            let Some(line) = line.filter(|l| l.value().is_some_and(|on| on.text() == from)) else {
+                continue;
+            };
+            edits.push(match to {
+                Some(to) => Edit::replace(line.value()?, to.to_owned())?,
+                None => Edit::remove(line.node()),
+            });
+        }
+        tree.apply(edits).ok()
+    }
+
+    /// Takes a part off with all that sits on it, in a drag.
+    pub(super) fn drop_part(&mut self, part: &str) {
+        let points = &self.body().points;
+        let start = points.iter().find(|point| point.spline == part);
+        let start = start.map(|start| start.joint.clone());
+        let is_limb = {
+            let creature = self.creature();
+            let mut parts = creature.parts.iter();
+            parts.any(|own| own.name == part && is_limb(own.kind))
+        };
+        match start {
+            Some(joint) => {
+                self.delete(&joint);
+            }
+            // One that sat on another is gone by now.
+            None if is_limb => {}
+            None => {
+                self.delete_plate(part);
+            }
+        }
+    }
+
+    /// What it takes to get from one file to the other. If a slider has to do it, that comes on
+    /// top of what the others in `from` do, and `last` is the file with what it did before.
+    fn between(
+        &self,
+        from: &Tree,
+        to: &Tree,
+        last: Option<&Tree>,
+        at: f64,
+    ) -> Result<Difference, Mismatch> {
+        let [from, to, last_one] = [from, to, last.unwrap_or(from)].map(|tree| {
             let mut library = Library::default();
             library.files.clone_from(&self.library.files);
             library.files[0].1 = tree.clone();
@@ -310,7 +636,21 @@ impl Document {
             return Err(Mismatch::Same);
         };
         let values = from.slider_values(&mut Vec::new());
-        difference_at(&from.worked_out(&values), &to.worked_out(&values), at)
+        let changes = |creature: Option<&crate::Creature<'_>>| {
+            let creature = creature.filter(|_| last.is_some());
+            creature.map_or(Changes::default(), |creature| {
+                let values = creature.slider_values(&mut Vec::new());
+                creature.changes(&values, &mut Vec::new())
+            })
+        };
+        let last_one = super::sliders::creature_in(&last_one, &self.name);
+        let changes = [changes(Some(&from)), changes(last_one.as_ref())];
+        difference_at(
+            &from.worked_out(&values),
+            &to.worked_out(&values),
+            [&changes[0], &changes[1]],
+            at,
+        )
     }
 
     fn slider_texts(&self, tree: &Tree) -> Vec<String> {
@@ -322,6 +662,12 @@ impl Document {
         let params = view.params().map(|own| own.node().text().to_owned());
         sliders.chain(params).collect()
     }
+}
+
+/// Whether a line of a slider is about this part.
+fn is_about(line: &str, part: &str) -> bool {
+    let rest = line.trim_start().strip_prefix(part);
+    rest.is_some_and(|rest| rest.starts_with('.'))
 }
 
 /// Whether a line of a slider is about the slider, not about what it does.

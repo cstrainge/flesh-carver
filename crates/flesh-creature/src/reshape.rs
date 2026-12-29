@@ -60,6 +60,8 @@ const LISTS_OF_TUPLES: [&str; 8] = [
 ];
 /// Less than this is no difference.
 const HAIR: f64 = 2e-5;
+/// The logarithm of 50 times as long.
+const EXTREME: f64 = 3.9;
 
 /// What all sliders together do, by the name of the part and of the property.
 pub(crate) type Changes = BTreeMap<(String, String), Change>;
@@ -608,6 +610,32 @@ fn turned(way: Triple, turn: Triple) -> Triple {
     plus(plus(times(way, cos), times(cross(axis, way), sin)), along)
 }
 
+/// One turn that does the same as two after each other, and is as close to the first as it can
+/// be.
+fn one_after(first: Triple, second: Triple) -> Triple {
+    if length(second) < 1e-12 {
+        return first;
+    }
+    let half = |turn: Triple| {
+        let angle = length(turn);
+        let (sin, cos) = (0.5 * angle).sin_cos();
+        (times(turn, sin / angle.max(1e-12)), cos)
+    };
+    let ((a, s), (b, t)) = (half(first), half(second));
+    let axis = plus(plus(times(a, t), times(b, s)), cross(b, a));
+    let sin = length(axis);
+    let angle = 2.0 * sin.atan2(s * t - dot(a, b));
+    if sin < 1e-12 {
+        // All the way around is as good as nothing, about any axis.
+        let rounds = (length(first) / std::f64::consts::TAU).round();
+        let way = times(first, 1.0 / length(first).max(1e-12));
+        return times(way, rounds * std::f64::consts::TAU);
+    }
+    let axis = times(axis, 1.0 / sin);
+    let rounds = ((dot(first, axis) - angle) / std::f64::consts::TAU).round();
+    times(axis, angle + rounds * std::f64::consts::TAU)
+}
+
 /// The shortest turn from one way to another.
 fn turn_between(from: Triple, to: Triple) -> Triple {
     let axis = cross(from, to);
@@ -736,14 +764,18 @@ pub(crate) struct Difference {
     pub lines: Vec<String>,
     /// What changed that a slider cannot change, such as a color.
     pub left_out: Vec<String>,
+    /// Whether a bone gets so much longer or shorter that numbers in a file are too coarse to
+    /// find the way back.
+    pub is_extreme: bool,
 }
 
 /// What a slider has to do to get from one shape to another.
 pub(crate) fn difference(
     before: &Worked<'_, '_>,
     after: &Worked<'_, '_>,
+    others: &Changes,
 ) -> Result<Difference, Mismatch> {
-    let all = difference_at(before, after, 1.0)?;
+    let all = difference_at(before, after, [others, others], 1.0)?;
     if all.lines.is_empty() {
         return Err(Mismatch::Same);
     }
@@ -751,9 +783,14 @@ pub(crate) fn difference(
 }
 
 /// The same for a slider that is not at 1 but `at` somewhere else. It can be nothing at all.
+///
+/// Both shapes are without what other sliders do. `others` is what that is, and what those and
+/// this one did together until now. Turns add up as axes, which is not the same as turning one
+/// time after the other, so what this slider has to do depends on where the others are.
 pub(crate) fn difference_at(
     before: &Worked<'_, '_>,
     after: &Worked<'_, '_>,
+    [others, all]: [&Changes; 2],
     at: f64,
 ) -> Result<Difference, Mismatch> {
     let find = |parts: &Worked<'_, '_>, name: &str| parts.iter().any(|(p, _)| p.name == name);
@@ -762,6 +799,7 @@ pub(crate) fn difference_at(
     }
     let mut lines = Vec::new();
     let mut left_out = Vec::new();
+    let mut is_extreme = false;
     for (part, new) in after {
         let name = part.name;
         let old = before.iter().find(|(old, _)| old.name == name);
@@ -777,9 +815,16 @@ pub(crate) fn difference_at(
             let is_rooted = new.contains_key("parent");
             match (old.get("points"), new.get("points")) {
                 (Some(a), Some(b)) => {
-                    let bends = bends_between(a, b, is_rooted);
+                    let key = (name.to_owned(), "points".to_owned());
+                    let bends = [others, all].map(|changes| match changes.get(&key) {
+                        Some(Change::Points(bends)) => bends.clone(),
+                        _ => Bends::default(),
+                    });
+                    let bends = bends_between(a, b, is_rooted, &bends);
                     let bends = bends.ok_or_else(|| Mismatch::Joints(name.to_owned()))?;
-                    lines.extend(bends.whole(at).lines(name));
+                    let bends = bends.whole(at);
+                    is_extreme |= bends.stretch.iter().any(|long| long.abs() > EXTREME);
+                    lines.extend(bends.lines(name));
                 }
                 _ => return Err(Mismatch::Joints(name.to_owned())),
             }
@@ -789,20 +834,37 @@ pub(crate) fn difference_at(
         names.dedup();
         names.retain(|property| *property != "points");
         for property in names {
-            match compare(
-                part.kind,
-                property,
-                old.get(property),
-                new.get(property),
-                (count, at),
-            ) {
+            // Something that is added is added after others have multiplied it.
+            let key = (name.to_owned(), property.to_owned());
+            let factor = match others.get(&key) {
+                Some(Change::Number {
+                    factor: Some(factor),
+                    ..
+                }) if old.get(property) != new.get(property) => Some(Change::Number {
+                    factor: Some(factor.clone()),
+                    plus: None,
+                }),
+                _ => None,
+            };
+            let [a, b] = [old, new].map(|values| {
+                let value = values.get(property);
+                let grown = factor
+                    .as_ref()
+                    .and_then(|factor| factor.apply(part.kind, property, value, count));
+                grown.or_else(|| value.cloned())
+            });
+            match compare(part.kind, property, a.as_ref(), b.as_ref(), (count, at)) {
                 Some(None) => {}
                 Some(Some(line)) => lines.push(format!("{name}.{property} {line}")),
                 None => left_out.push(format!("{name}'s {}", property.replace('_', " "))),
             }
         }
     }
-    Ok(Difference { lines, left_out })
+    Ok(Difference {
+        lines,
+        left_out,
+        is_extreme,
+    })
 }
 
 /// How to get from one value to another, such as `*= 1.2`. `Some(None)` if they are the
@@ -862,7 +924,12 @@ fn compare(
     Some(Some(format!("{op} {}", written(property, &by, &short))))
 }
 
-fn bends_between(old: &Value, new: &Value, is_rooted: bool) -> Option<Bends> {
+fn bends_between(
+    old: &Value,
+    new: &Value,
+    is_rooted: bool,
+    [others, all]: &[Bends; 2],
+) -> Option<Bends> {
     let points = |value: &Value| match value {
         Value::List(items) => items.iter().map(triple).collect::<Option<Vec<_>>>(),
         _ => None,
@@ -889,11 +956,17 @@ fn bends_between(old: &Value, new: &Value, is_rooted: bool) -> Option<Bends> {
         }
         // A limb that starts right on a joint has no way there to be stretched.
         if i == 0 && (!is_rooted || length(from) < 5e-3 || length(to) < 5e-3) {
-            bends.start = minus(to, from);
+            let by = turned(minus(to, from), others.turn_at(0));
+            bends.start = times(by, others.longer(0).exp());
             continue;
         }
         bends.stretch[i] = (length(to).max(1e-6) / length(from).max(1e-6)).ln();
-        bends.turn[i] = turn_between(from, to);
+        // Where the way has to point in the end, and the turn from all sliders together that
+        // takes it there and is closest to what it was.
+        let by = others.turn_at(i);
+        let last = all.turn_at(i);
+        let rest = turn_between(turned(from, last), turned(to, by));
+        bends.turn[i] = minus(one_after(last, rest), by);
     }
     Some(bends)
 }
@@ -914,7 +987,7 @@ impl Bends {
     fn lines(&self, limb: &str) -> Vec<String> {
         let mut lines = Vec::new();
         if self.stretch.iter().any(|long| long.abs() > 1e-5) {
-            let factors: Vec<_> = self.stretch.iter().map(|long| short(long.exp())).collect();
+            let factors: Vec<_> = self.stretch.iter().map(|long| factor(long.exp())).collect();
             lines.push(format!("{limb}.stretch *= [{}]", factors.join(", ")));
         }
         if self.turn.iter().any(|turn| length(*turn) > 1e-5) {
@@ -926,6 +999,18 @@ impl Bends {
             lines.push(format!("{limb}.start += ({x}, {y}, {z})"));
         }
         lines
+    }
+}
+
+/// Another slider may undo most of a small factor, and then all that was rounded off shows.
+fn factor(x: f64) -> String {
+    match x < 0.2 {
+        true => {
+            let digits = (5.0 - x.max(1e-9).log10().floor()) as usize;
+            let text = format!("{x:.digits$}");
+            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        }
+        false => short(x),
     }
 }
 

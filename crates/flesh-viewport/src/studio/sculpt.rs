@@ -32,7 +32,7 @@ pub struct Brushes {
 }
 
 impl Brushes {
-    pub const ALL: [Brush; 10] = [
+    pub const ALL: [Brush; 11] = [
         Brush::Clay,
         Brush::Inflate,
         Brush::Flat,
@@ -43,6 +43,7 @@ impl Brushes {
         Brush::Bone,
         Brush::Folds,
         Brush::Edge,
+        Brush::Trim,
     ];
     /// The narrowest and the widest, relative to the size of the creature.
     pub const WIDTHS: [f32; 2] = [0.0015, 0.2];
@@ -55,34 +56,43 @@ impl Brushes {
     /// The same with this brush in hand.
     pub fn with(mut self, brush: Brush, width: f32, strength: f32) -> Self {
         self.picked = brush;
-        self.widths[brush as usize] = width;
-        self.strengths[brush as usize] = strength;
+        self.widths[Self::slot(brush)] = width;
+        self.strengths[Self::slot(brush)] = strength;
         self
     }
 
+    /// Where its width and strength are kept. A cut has neither, and shares the place of the
+    /// scar tool, which keeps its own elsewhere.
+    fn slot(brush: Brush) -> usize {
+        match brush {
+            Brush::Trim => Brush::Scar as usize,
+            _ => brush as usize,
+        }
+    }
+
     pub fn width(&self) -> f32 {
-        self.widths[self.picked as usize]
+        self.widths[Self::slot(self.picked)]
     }
 
     pub fn set_width(&mut self, width: f32) {
         let [narrow, wide] = Self::WIDTHS;
-        self.widths[self.picked as usize] = width.clamp(narrow, wide);
+        self.widths[Self::slot(self.picked)] = width.clamp(narrow, wide);
     }
 
     pub fn strength(&self) -> f32 {
-        self.strengths[self.picked as usize]
+        self.strengths[Self::slot(self.picked)]
     }
 
     /// How strong a brush looks, from 0 to 1. Moving has no strength.
     pub fn shown(&self, brush: Brush) -> f32 {
         match brush {
-            Brush::Move => 0.0,
-            _ => self.strengths[brush as usize].abs(),
+            Brush::Move | Brush::Trim => 0.0,
+            _ => self.strengths[Self::slot(brush)].abs(),
         }
     }
 
     pub fn set_strength(&mut self, strength: f32) {
-        self.strengths[self.picked as usize] = strength.clamp(-1.0, 1.0);
+        self.strengths[Self::slot(self.picked)] = strength.clamp(-1.0, 1.0);
     }
 }
 
@@ -225,6 +235,10 @@ impl Studio {
         smooths: bool,
         digs: bool,
     ) -> bool {
+        // That takes a whole line, see `trim`.
+        if self.brushes.picked == Brush::Trim && !smooths {
+            return false;
+        }
         let own = self.brushes.strength();
         let picked = self.brushes.picked;
         let cuts = self.brushes.cuts && !smooths && Brushes::can_cut(picked);
@@ -237,7 +251,7 @@ impl Studio {
         } else {
             Deed::new(picked, digs != (own < 0.0))
         };
-        let strength = self.brushes.strengths[deed.brush as usize];
+        let strength = self.brushes.strengths[Brushes::slot(deed.brush)];
         let blank = Scar::sculpting(deed.brush, self.sculpt_width(), deed.signed(strength))
             .with_taper(self.brushes.tapers)
             .with_cut(cuts && !digs)
@@ -271,7 +285,7 @@ impl Studio {
         };
         let plate = self.sculpted_plate(hit);
         let brush = blank.brush().map(|(brush, _)| brush);
-        let is_hard = self.flesh.is_hard_at(hit);
+        let is_hard = self.flesh().is_hard_at(hit);
         // An eye or a tooth, or a plate that is too hard to fold and gets gouges for scars.
         if is_hard
             && (plate.is_none() || matches!(brush, Some(Brush::Folds | Brush::Bone | Brush::Scar)))
@@ -287,7 +301,7 @@ impl Studio {
         } else if plate.is_some() {
             for name in [&plate, &twin].into_iter().flatten() {
                 if !self.shells.iter().any(|clay| clay.plate() == Some(name))
-                    && let Some(plate) = self.flesh.plate(name)
+                    && let Some(plate) = self.flesh().plate(name)
                 {
                     self.shells.push(Arc::new(Clay::on_plate(plate)));
                 }
@@ -397,15 +411,15 @@ impl Studio {
         let plate = sculpting.plate.clone();
         // The clay of this stroke would lift the brush, and that would lift the clay.
         let is_clay = sculpting.blank.mask().is_none();
-        self.flesh.look_back(is_clay);
+        self.look_back(is_clay);
         self.seen.take();
         let hit = self.seen().raycast(origin, ray);
         let is_there = |hit: &Vec3| match &plate {
-            None => !self.flesh.is_hard_at(*hit),
+            None => !self.flesh().is_hard_at(*hit),
             plate => self.sculpted_plate(*hit) == *plate,
         };
         let hit = hit.filter(is_there);
-        self.flesh.look_back(false);
+        self.look_back(false);
         self.seen.take();
         match (hit, touch) {
             (None, _) => self.sculpt_lift(),
@@ -620,8 +634,8 @@ impl Studio {
             return;
         };
         let on = [sculpting.plate.clone(), sculpting.twin.clone()];
-        let way = match on[0].as_ref().map(|plate| self.flesh.plate(plate)) {
-            None => Coat::new(self.clay_on(), &self.flesh).turn_to_mold(q, way),
+        let way = match on[0].as_ref().map(|plate| self.flesh().plate(plate)) {
+            None => Coat::new(self.clay_on(), self.flesh()).turn_to_mold(q, way),
             Some(plate) => plate.map_or(way, |plate| plate.turn.inverse() * way),
         };
         let mut scar = sculpting.blank.clone();
@@ -645,7 +659,7 @@ impl Studio {
 
     /// The plate that shows at a point of the surface.
     pub(super) fn sculpted_plate(&self, p: Vec3) -> Option<Arc<str>> {
-        self.flesh.plate_at(p).map(|plate| plate.name.clone())
+        self.flesh().plate_at(p).map(|plate| plate.name.clone())
     }
 
     /// The clay of a plate, or that on the skin, or the paint of a mask there.
@@ -669,15 +683,15 @@ impl Studio {
         p: Vec3,
     ) -> Option<Vec3> {
         if let Some(plate) = plate {
-            return Some(self.flesh.plate(plate)?.inside(p));
+            return Some(self.flesh().plate(plate)?.inside(p));
         }
         let paint = mask.and(self.shown_mask());
         let clay = paint.and_then(|mask| mask.clay(None));
         let coat = match clay {
-            Some(clay) => Coat::new(clay.clone(), &self.flesh),
-            None => Coat::new(self.clay_on(), &self.flesh),
+            Some(clay) => Coat::new(clay.clone(), self.flesh()),
+            None => Coat::new(self.clay_on(), self.flesh()),
         };
-        coat.to_mold(self.flesh.untugged(p), self.flesh.bare_skin(p))
+        coat.to_mold(self.flesh().untugged(p), self.flesh().bare_skin(p))
     }
 
     /// Changes the clay that a stroke made now goes into: on a plate and on the one on the
@@ -720,19 +734,19 @@ impl Studio {
         // Nobody else may hold it, or all of it would be copied. What shows alone holds it too.
         self.seen.take();
         if plate.is_none() {
-            self.flesh.set_clay(None);
+            self.put_on_clay(None);
             work(Arc::make_mut(&mut self.clay), &self.strokes);
             let worn = self.worn_clay();
-            self.flesh.set_clay(Some(worn));
+            self.put_on_clay(Some(worn));
             return;
         }
-        self.flesh.set_shells(&[]);
+        self.put_on_shells(&[]);
         for clay in &mut self.shells {
             if clay.plate() == plate.as_ref() || clay.plate() == twin.as_ref() {
                 work(Arc::make_mut(clay), &self.strokes);
             }
         }
-        self.flesh.set_shells(&self.shells);
+        self.put_on_shells(&self.shells.clone());
     }
 
     /// Puts the clay on flesh that has just been made, after bringing it up to date with
@@ -745,7 +759,12 @@ impl Studio {
                 let rest = self.armature.compile().expect("the armature is valid");
                 let behind = self.clay.is_behind(&rest, &self.strokes);
                 // Creases take long enough to hold up a slider.
-                let is_quick = is_creased && behind.is_some_and(|behind| behind <= AT_ONCE);
+                let last = self.strokes.last().and_then(|stroke| stroke.first());
+                let is_cut =
+                    last.is_some_and(|scar| matches!(scar.brush(), Some((Brush::Trim, _))));
+                // And so does a cut through something thick.
+                let is_quick =
+                    is_creased && !is_cut && behind.is_some_and(|behind| behind <= AT_ONCE);
                 if !self.in_background || is_quick {
                     self.shape_clay(None, &None, &None, |clay, strokes| {
                         clay.follow(&rest, strokes)
@@ -761,11 +780,11 @@ impl Studio {
         }
         self.follow_solid();
         // Nobody else may hold it, or all of it would be copied.
-        self.flesh.set_clay(None);
+        self.put_on_clay(None);
         self.seen.take();
         let clay = self.worn_clay();
-        self.flesh.set_clay(Some(clay));
-        self.flesh.set_shells(&self.shells);
+        self.put_on_clay(Some(clay));
+        self.put_on_shells(&self.shells.clone());
         self.wear_hide();
     }
 
@@ -928,10 +947,10 @@ impl Studio {
             self.follow_solid();
         }
         self.follow_sheets(true);
-        self.flesh.set_clay(None);
+        self.put_on_clay(None);
         self.seen.take();
         let worn = self.worn_clay();
-        self.flesh.set_clay(Some(worn));
+        self.put_on_clay(Some(worn));
         // The skin under the hair may have moved.
         self.comb();
     }
@@ -1057,19 +1076,19 @@ impl Studio {
             }
         }
         self.follow_plates();
-        self.flesh.set_shells(&self.shells);
+        self.put_on_shells(&self.shells.clone());
         true
     }
 
     /// Waits until the clay on plates goes with their shape.
-    fn finish_plates(&mut self) {
+    pub(super) fn finish_plates(&mut self) {
         if self.plates_remake.take().is_none() {
             return;
         }
         let in_background = std::mem::take(&mut self.in_background);
         self.follow_plates();
         self.in_background = in_background;
-        self.flesh.set_shells(&self.shells);
+        self.put_on_shells(&self.shells.clone());
     }
 }
 
@@ -1200,6 +1219,18 @@ pub(super) mod tests {
             brushes.picked = brush;
             studio.set_brushes(brushes);
             let from = Vec3::new(0.04, 0.02, 0.0);
+            if brush == Brush::Trim {
+                let ends =
+                    [-0.5, 0.5].map(|y| (Vec3::new(0.12, y, 0.0) - camera.eye()).normalize());
+                assert_eq!(
+                    studio.trim(&camera, ends, false),
+                    crate::studio::Trimmed::Fine
+                );
+                let out = studio.flesh().raycast(Vec3::new(0.14, 0.01, 5.0), -Vec3::Z);
+                assert!(out.is_none(), "{out:?}");
+                assert_eq!(studio.strokes.last().unwrap().len(), 2);
+                continue;
+            }
             stroke(
                 &mut studio,
                 &camera,
@@ -1211,6 +1242,7 @@ pub(super) mod tests {
             let stretches = studio.strokes.last().unwrap().len();
             assert!(matches!(stretches, 2 | 4), "{brush:?} {stretches}");
         }
+        studio.set_brushes(Brushes::default());
         // One along the middle is there once.
         stroke(&mut studio, &camera, Vec3::Y * 0.05, Vec3::Y * -0.05, false);
         assert_eq!(studio.strokes.last().unwrap().len(), 1);
@@ -1240,7 +1272,7 @@ pub(super) mod tests {
             let (sin, cos) = (i as f32 * 0.105).sin_cos();
             camera.locate(Vec3::new(0.07 + 0.035 * cos, 0.02 + 0.035 * sin, 0.12))
         };
-        assert!(studio.plate_press(&camera, place(0)));
+        assert!(studio.plate_draw(&camera, place(0)));
         (1..60).for_each(|i| studio.plate_drag(&camera, place(i)));
         studio.plate_release();
         assert_eq!(studio.flesh().plates().len(), 2);
@@ -1293,7 +1325,7 @@ pub(super) mod tests {
             let (x, y) = (0.06 * cos, 0.035 * sin);
             camera.locate(Vec3::new(0.004 + x - 0.3 * y, y + 0.3 * x, 0.13))
         };
-        assert!(studio.plate_press(&camera, place(0)));
+        assert!(studio.plate_draw(&camera, place(0)));
         (1..60).for_each(|i| studio.plate_drag(&camera, place(i)));
         studio.plate_release();
         assert_eq!(studio.flesh().plates().len(), 1);

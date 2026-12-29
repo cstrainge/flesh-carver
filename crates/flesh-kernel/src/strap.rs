@@ -25,6 +25,9 @@ const LOOSE: f32 = 0.7;
 const PULL: f32 = 3.0;
 /// Into how many pieces a taut one is divided, to follow the skin.
 const HELD: usize = 6;
+/// How far to the side of the straight way a joint has to be, relative to how thick it is,
+/// for a tendon to start to follow the bones, and to follow them all the way.
+const OFF: [f32; 2] = [2.6, 4.0];
 /// The farthest that a strap runs to the side of the straight way, relative to how long that
 /// is.
 const ASIDE: f32 = 1.0;
@@ -570,8 +573,12 @@ impl Strap {
         if self.blocks > 1 {
             return self.cut_up(chord.length());
         }
-        let passed = bed.bends.iter().map(|bend| {
+        let route = self.route(bed);
+        let passed = bed.bends.iter().enumerate().map(|(i, bend)| {
             let at = (bend.joint[0] - from).dot(chord) / chord.length_squared().max(1e-12);
+            let at = route
+                .as_ref()
+                .map_or(at, |route| at + (route.joint(i) - at) * route.share);
             let radius = self.profile(at);
             Bulge { at, radius }
         });
@@ -719,6 +726,31 @@ impl Strap {
         CrossSection::new(1.0 + 2.0 * self.flat, 0.0, 0.0)
     }
 
+    /// The way along the bones, for a tendon that would leave the body on the straight way.
+    /// That happens when a joint it passes is far off to the side.
+    fn route(&self, bed: &StrapBed<'_>) -> Option<Route> {
+        if self.taut == 0.0 || bed.bends.is_empty() {
+            return None;
+        }
+        let [(from, out_from), (to, out_to)] = [0, 1].map(|end| self.hold(end, bed.ends[0][end]));
+        let chord = to - from;
+        let out = square(out_from + out_to, chord);
+        let aside = chord.cross(out).normalize_or_zero();
+        let off = bed.bends.iter().map(|bend| {
+            let off = (bend.joint[0] - from).dot(aside).abs();
+            off / bend.radius.max(1e-6)
+        });
+        let share = (off.fold(0.0, f32::max) - OFF[0]) / (OFF[1] - OFF[0]);
+        let share = share.clamp(0.0, 1.0);
+        let mut points = vec![from];
+        points.extend(bed.bends.iter().map(|bend| bend.joint[0]));
+        points.push(to);
+        (share > 0.0).then_some(Route {
+            points,
+            share: share * share * (3.0 - 2.0 * share),
+        })
+    }
+
     /// Where it runs on the resting body, and which way is out there.
     fn laid(&self, stations: &[Bulge], bed: &StrapBed<'_>) -> Line {
         let [from, to] = [0, 1].map(|end| self.hold(end, bed.ends[0][end]));
@@ -730,11 +762,24 @@ impl Strap {
             let out = square(out.unwrap_or(out_from), chord);
             (from + chord * s + chord.cross(out) * self.aside(s), out)
         };
+        let route = self.route(bed);
+        let place = |s: f32| {
+            let (at, out) = place(s);
+            let Some(route) = route.as_ref().filter(|_| s > 0.0 && s < 1.0) else {
+                return (at, out, chord);
+            };
+            let (along, way) = route.at(s);
+            let way = chord.normalize_or_zero().lerp(way, route.share);
+            let way = way.normalize_or_zero() * chord.length();
+            let out = square(out, way);
+            let along = along + way.cross(out) * self.aside(s);
+            (at.lerp(along, route.share), out, way)
+        };
         // How far the straight line passes under a joint that it should go around.
         let under = bed.bends.iter().map(|bend| {
             let [corner, _] = bend.joint;
             let s = (corner - from).dot(chord) / chord.length_squared().max(1e-12);
-            let (at, out) = place(s.clamp(0.0, 1.0));
+            let (at, out, _) = place(s.clamp(0.0, 1.0));
             (corner - at).dot(out)
         });
         let under = under.fold(0.0, f32::max);
@@ -744,7 +789,7 @@ impl Strap {
         let thickest = thickest.fold(0.0, f32::max) + heap.min(chord.length());
         let bed = bed.all(0);
         let laid = stations.iter().map(|station| {
-            let (at, out) = place(station.at);
+            let (at, out, way) = place(station.at);
             if station.at == 0.0 || station.at == 1.0 {
                 return (at, out);
             }
@@ -767,10 +812,10 @@ impl Strap {
             if self.taut > 0.0 {
                 // Where the limb is narrow the straight way misses it, but tendons are
                 // strapped down there.
-                at = held_down(&bed, at, clear, chord);
+                at = held_down(&bed, at, clear, way);
             }
             // It lies flat on what it is on.
-            let up = square(slant(&bed, at), chord);
+            let up = square(slant(&bed, at), way);
             (at, if up.dot(out) > 0.5 { up } else { out })
         });
         laid.collect()
@@ -787,9 +832,10 @@ impl Strap {
         let (rest_from, rest_to) = (rest[0].0, rest[rest.len() - 1].0);
         // Over several limbs, the joints alone do not keep a tendon on the skin.
         let strapped = (self.taut > 0.0).then(|| [0, 1].map(|pose| bed.all(pose)));
+        let has_route = self.route(bed).is_some();
         let mut straight = Vec::new();
         let mut line = Vec::new();
-        for (station, (p, out)) in stations.iter().zip(rest) {
+        for (i, (station, (p, out))) in stations.iter().zip(rest).enumerate() {
             let end = [0.0, 1.0].iter().position(|end| *end == station.at);
             if let Some(end) = end {
                 straight.push(holds[end]);
@@ -800,7 +846,11 @@ impl Strap {
             let out = turn * *out;
             let s = station.at;
             if let Some([flesh, posed]) = &strapped {
-                at = held_down(posed, at, gap(flesh, *p), to - from);
+                let way = match has_route {
+                    true => turn * (rest[i + 1].0 - rest[i - 1].0),
+                    false => to - from,
+                };
+                at = held_down(posed, at, gap(flesh, *p), way);
             }
             let taut = from.lerp(to, s) + turn * (*p - rest_from.lerp(rest_to, s));
             let lift = (taut - at).dot(out);
@@ -842,14 +892,19 @@ impl Strap {
             let clear = gap(&flesh, *p);
             let lowest = -LIFT * station.radius - 0.5 * slack;
             let mut height = 0.0;
+            // Beside a limb too thin to land on, it stays where it came closest.
+            let mut closest = (f32::INFINITY, height);
             for _ in 0..32 {
                 let above = gap(&posed, at + out * height) - clear;
+                if above.abs() < closest.0 {
+                    closest = (above.abs(), height);
+                }
                 if above.abs() < 1e-5 {
                     break;
                 }
                 height = (height - above).max(lowest);
             }
-            (at + out * height, out)
+            (at + out * closest.1, out)
         });
         let line: Line = line.collect();
         let long = length(&line);
@@ -1037,6 +1092,43 @@ pub(crate) fn bow(ends: [((Vec3, Vec3), Vec3); 2], front: Vec3) -> Bow {
             let out = flat(out);
             out.x.atan2(out.y)
         }),
+    }
+}
+
+/// A way along the bones.
+struct Route {
+    /// Its ends, and the joints between them.
+    points: Vec<Vec3>,
+    /// How much of the way there to go from the straight line.
+    share: f32,
+}
+
+impl Route {
+    fn length(&self, points: usize) -> f32 {
+        let spans = self.points[..points].windows(2);
+        spans.map(|ends| ends[0].distance(ends[1])).sum()
+    }
+
+    /// How far along it one of the joints is, from 0 to 1.
+    fn joint(&self, index: usize) -> f32 {
+        self.length(index + 2) / self.length(self.points.len()).max(1e-6)
+    }
+
+    /// The place this far along it, and which way it goes there.
+    fn at(&self, s: f32) -> (Vec3, Vec3) {
+        let mut left = s * self.length(self.points.len());
+        for ends in self.points.windows(2) {
+            let span = ends[1] - ends[0];
+            if left <= span.length() && left > 0.0 {
+                let way = span.normalize_or_zero();
+                return (ends[0] + way * left, way);
+            }
+            left -= span.length();
+        }
+        let [.., before, end] = self.points[..] else {
+            unreachable!("a route has two ends");
+        };
+        (end, (end - before).normalize_or_zero())
     }
 }
 

@@ -119,6 +119,8 @@ impl Stack {
         }
         let mix = Arc::make_mut(&mut self.mix);
         mix.clock += 1;
+        let worn = all.iter().filter(|(_, _, weight)| *weight > 0.0);
+        mix.cuts = worn.flat_map(|(_, clay, _)| clay.cuts()).collect();
         for (name, clay, weight) in all {
             let known = self.seen.iter().position(|seen| seen.name == name);
             let known = known.unwrap_or_else(|| {
@@ -284,6 +286,7 @@ mod tests {
             is_muscle: false,
             continues: false,
             is_secondary: false,
+            rooting: crate::Rooting::GoesOn,
         }])
     }
 

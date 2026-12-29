@@ -45,8 +45,8 @@ impl Armature {
     pub fn can_wring(&self, joint: JointId) -> bool {
         // An elbow does not turn over. What is twisted there is the limb beyond it.
         let stays = match self.turning(joint) {
-            Turning::Hinge { twist, follows, .. } => twist == 0.0 || !follows,
-            Turning::Cone { twist, .. } => twist == 0.0,
+            Turning::Hinge { twist, follows, .. } => twist == [0.0; 2] || !follows,
+            Turning::Cone { twist, .. } => twist == [0.0; 2],
             Turning::Free | Turning::Locked => false,
         };
         joint.0 > 0 && !stays && !self.is_belly(joint) && self.is_soft(joint.0)
