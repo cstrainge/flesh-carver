@@ -1,6 +1,7 @@
 //! What the artist likes: changing it, undoing that, and taking it to another computer.
 
 use super::*;
+use crate::place::{Panels, Place};
 use crate::prefs::{self, Choices, Folders, Preference};
 
 /// How many changes can be undone.
@@ -40,6 +41,29 @@ impl App {
     /// What this computer has that is on no other.
     pub fn folders(&self) -> Folders {
         self.prefs.folders()
+    }
+
+    /// Where the window was the last time.
+    pub fn last_place(&self) -> Option<Place> {
+        self.prefs.place()
+    }
+
+    /// Writes down where the window is, unless that is known.
+    pub fn keep_place(&mut self, place: &Place) {
+        if self.prefs.place().as_ref() != Some(place) {
+            self.prefs.keep_place(place);
+        }
+    }
+
+    /// What was open and folded in the window the last time.
+    pub fn panels(&self) -> Panels {
+        self.prefs.panels()
+    }
+
+    pub fn keep_panels(&mut self, panels: Panels) {
+        if self.prefs.panels() != panels {
+            self.prefs.keep_panels(&panels);
+        }
     }
 
     fn put_choices(&mut self, choices: Choices) {

@@ -116,15 +116,16 @@ pub struct Bar {
 /// How many fit in the strip.
 const STRIP: usize = 6;
 
+/// What is always at hand until the artist changes it.
+const PINS: [&str; 5] = ["Select", "Grow", "Clay", "Smooth", "Pose"];
+
 impl Default for Bar {
     fn default() -> Self {
         Self {
             tab: Tab::Select,
             in_hand: String::new(),
             last: HashMap::new(),
-            pins: ["Select", "Grow", "Clay", "Smooth", "Pose"]
-                .map(str::to_owned)
-                .into(),
+            pins: PINS.map(str::to_owned).into(),
             recent: Vec::new(),
             is_from_strip: false,
             balls: HashMap::new(),
@@ -133,6 +134,17 @@ impl Default for Bar {
 }
 
 impl Bar {
+    /// Pins these, or what it comes with.
+    pub fn pin_all(&mut self, pins: Option<Vec<String>>) {
+        self.pins = pins.unwrap_or(PINS.map(str::to_owned).into());
+        self.pins.truncate(STRIP - 1);
+    }
+
+    /// The pins, if they are not what it comes with.
+    pub fn own_pins(&self) -> Option<Vec<String>> {
+        (self.pins != PINS).then(|| self.pins.clone())
+    }
+
     /// Notices which tool is in hand, however it got there: by a click, a key or the search.
     pub fn follow(&mut self, entries: &[Entry]) {
         let is_from_strip = std::mem::take(&mut self.is_from_strip);

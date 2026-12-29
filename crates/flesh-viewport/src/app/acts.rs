@@ -41,6 +41,7 @@ impl App {
             Action::Choose => {
                 self.choices = Some(shelf::creatures());
                 self.prefabs = prefabs::all(self.has_begun);
+                self.has_looked = false;
             }
             Action::GoBack => self.close_choices(),
             Action::StopOpening => self.leave_opening(),

@@ -158,6 +158,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with: { name: Flesh-Carver-Mac, path: target/downloads }
       - run: packaging/mac/try.sh
+      - run: packaging/mac/try-previews.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:
