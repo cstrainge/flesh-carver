@@ -74,12 +74,21 @@ const LEAST_COIL: f32 = 0.2;
 const PITCH: f32 = 3.0;
 /// The same for a rope, which is laid less steeply.
 const LAY: f32 = 4.0;
-/// How far a limb may cut a corner of the line, relative to its thickness.
+/// How far a limb may cut a corner of the line, relative to its thickness. More than this shows
+/// as corners.
 const OFF: f32 = 0.1;
+/// The same for the strands of a rope, which hide the corners of each other.
+const OFF_IN_ROPE: f32 = 0.2;
 /// How close together its joints can be, and how far apart so that it can still be bent.
 const APART: [f32; 2] = [1.2, 6.0];
-/// How many joints one drag makes at most.
-const MOST_JOINTS: usize = 160;
+/// How many joints one drag makes at most, because each one makes the creature slower. What would
+/// take more is laid more loosely.
+const MOST_JOINTS: usize = 72;
+/// How much more loosely with each try.
+const LOOSER: f32 = 1.12;
+/// How loose coils get before they get corners as well.
+const LOOSE_COIL: f32 = 4.0;
+const TRIES: usize = 24;
 
 /// A limb to grow: where from, and where its joints go without the one that it starts at.
 pub(super) struct NewLimb {
@@ -92,15 +101,34 @@ pub(super) fn strands(grab: &Grab, bud: Bud, drawn: Drawn) -> Option<Vec<NewLimb
     let radius = bud.radius * grab.thicker;
     let places = grab.line.as_ref()?.places();
     let [thick, away] = drawn.strand();
-    let most = MOST_JOINTS / drawn.strands.max(1) as usize;
-    let strand = |i: u32| {
-        let turn = std::f32::consts::TAU * i as f32 / drawn.strands as f32;
-        let line = match drawn.winds() {
-            true => wound(&places, drawn, [thick, away].map(|by| by * radius), turn),
-            false => places.clone(),
-        };
-        let mut joints = spaced(&line, thick * radius);
-        joints.truncate(most);
+    let count = drawn.strands.max(1);
+    let lay = |loose: f32| -> Vec<Vec<Vec3>> {
+        let joints = (0..count).map(|i| {
+            let turn = std::f32::consts::TAU * i as f32 / count as f32;
+            let size = [thick, away].map(|by| by * radius);
+            if drawn.winds() {
+                let is_rope = drawn.coil < LEAST_COIL;
+                let off = if is_rope { OFF_IN_ROPE } else { OFF };
+                let line = wound(&places, drawn, size, turn, loose);
+                spaced(&line, size[0], off * (loose / LOOSE_COIL).max(1.0))
+            } else {
+                spaced(&places, size[0], OFF * loose)
+            }
+        });
+        joints.collect()
+    };
+    let is_light =
+        |limbs: &Vec<Vec<Vec3>>| limbs.iter().map(Vec::len).sum::<usize>() <= MOST_JOINTS;
+    let mut loose = 1.0;
+    let mut limbs = lay(loose);
+    for _ in 0..TRIES {
+        if is_light(&limbs) {
+            break;
+        }
+        loose *= LOOSER;
+        limbs = lay(loose);
+    }
+    let grown = limbs.into_iter().map(|joints| {
         let bud = Bud {
             radius: bud.radius * thick,
             // Several cannot all go on from the end of one.
@@ -108,19 +136,20 @@ pub(super) fn strands(grab: &Grab, bud: Bud, drawn: Drawn) -> Option<Vec<NewLimb
             ..bud
         };
         (!joints.is_empty()).then_some(NewLimb { bud, joints })
-    };
-    (0..drawn.strands.max(1)).map(strand).collect()
+    });
+    grown.collect()
 }
 
-/// A line that goes around another one, a certain distance away.
-fn wound(line: &[Vec3], drawn: Drawn, [thick, away]: [f32; 2], turn: f32) -> Vec<Vec3> {
+/// A line that goes around another one, a certain distance away. It gets further with each turn
+/// the more `loose` it is.
+fn wound(line: &[Vec3], drawn: Drawn, [thick, away]: [f32; 2], turn: f32, loose: f32) -> Vec<Vec3> {
     let steps = line.windows(2).map(|pair| pair[0].distance(pair[1]));
     let long = steps.sum::<f32>().max(1e-6);
     let pitch = match drawn.coil >= LEAST_COIL {
         true => PITCH,
         false => LAY,
     };
-    let pitch = pitch * thick * drawn.strands as f32;
+    let pitch = loose * pitch * thick * drawn.strands as f32;
     let mut out = vec![line[0]];
     let (mut gone, mut turn) = (0.0, turn);
     let mut side: Option<Vec3> = None;
@@ -153,9 +182,11 @@ fn wound(line: &[Vec3], drawn: Drawn, [thick, away]: [f32; 2], turn: f32) -> Vec
     out
 }
 
-/// As few places on a line as it takes to follow it, without the first.
-fn spaced(line: &[Vec3], radius: f32) -> Vec<Vec3> {
-    let [close, far] = APART.map(|apart| apart * radius);
+/// As few places on a line as it takes to follow it, without the first. They may
+/// be `cut` off it, relative to the radius.
+fn spaced(line: &[Vec3], radius: f32, cut: f32) -> Vec<Vec3> {
+    let [close, far] = APART.map(|apart| apart * radius * (cut / OFF).max(1.0));
+    let cut = cut * radius;
     let Some(end) = line.last().copied() else {
         return Vec::new();
     };
@@ -166,7 +197,7 @@ fn spaced(line: &[Vec3], radius: f32) -> Vec<Vec3> {
         let is_near = |to: &usize| {
             let long = line[from].distance(line[*to]);
             let between = &line[from + 1..*to];
-            let is_on = |p: &Vec3| off(*p, line[from], line[*to]) < OFF * radius;
+            let is_on = |p: &Vec3| off(*p, line[from], line[*to]) < cut;
             long < close || long < far && between.iter().all(is_on)
         };
         let next = (from + 1..line.len()).take_while(is_near).last();

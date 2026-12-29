@@ -878,6 +878,27 @@ mod tests {
     }
 
     #[test]
+    fn a_long_rope_is_laid_loosely_and_not_cut_short() {
+        for (strands, coil) in [(5, 0.0), (1, 4.0), (3, 1.5)] {
+            let (mut studio, camera, folder) = beast("long rope");
+            studio.set_drawn(Drawn {
+                strands,
+                coil,
+                tip: 0.3,
+            });
+            let before = studio.handles().len();
+            let line = [0.8, 1.6, 2.4, 3.2].map(|y| Vec3::new(0.0, y, 0.0));
+            draw_limb(&mut studio, &camera, "spine.3", &line);
+            let made = studio.handles().len() - before;
+            assert!((8..=72).contains(&made), "{made} for {strands} strands");
+            let top = studio.handles().iter().map(|h| h.position.y);
+            let top = top.fold(0.0, f32::max);
+            assert!(top > 4.6, "{top} for {strands} strands");
+            std::fs::remove_dir_all(folder).unwrap();
+        }
+    }
+
+    #[test]
     fn a_coil_stays_round_when_the_mirror_is_on() {
         let (mut studio, camera, folder) = beast("spring");
         studio.set_drawn(Drawn {
