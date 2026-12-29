@@ -451,10 +451,13 @@ fn solid(desk: &Desk<'_>, selected: &mut Vec<Setting>) -> [Vec<Setting>; 2] {
     parts
 }
 
+/// How strongly the bones show.
+pub const BONE_STRENGTH: &str = "Bone strength";
+
 /// Only while they show.
 fn bones(desk: &Desk<'_>) -> Vec<Setting> {
     let slide = Slide::new(
-        "Strength",
+        BONE_STRENGTH,
         desk.bone_strength,
         [0.05, 1.0],
         Action::BoneStrength,

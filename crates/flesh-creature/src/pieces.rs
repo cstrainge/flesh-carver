@@ -19,7 +19,7 @@ use crate::{Library, library::creatures};
 
 /// Where pieces can be. The first folder that has one wins: the one in `FLESH_PIECES`, then
 /// `pieces` next to the program and in the folders above it, then the artist's own. A Mac app
-/// has its own in `Resources`.
+/// has its own in `Resources`, and the repository has them in this crate.
 pub fn folders() -> Vec<PathBuf> {
     folders_of("pieces", own_folder())
 }
@@ -32,7 +32,9 @@ pub fn folders_of(name: &str, own: Option<PathBuf>) -> Vec<PathBuf> {
     let source = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
     let source = source.iter().flat_map(|source| source.ancestors());
     let above = program.ancestors().skip(1).chain(source);
-    let shipped = above.flat_map(|up| [up.join(name), up.join("Resources").join(name)]);
+    let shipped = above.flat_map(|up| {
+        ["", "Resources", "crates/flesh-creature"].map(|folder| up.join(folder).join(name))
+    });
     let all = chosen.into_iter().chain(shipped).chain(own);
     let mut folders: Vec<PathBuf> = Vec::new();
     for folder in all.filter(|folder| folder.is_dir()) {
