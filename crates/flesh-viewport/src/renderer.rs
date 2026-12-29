@@ -883,6 +883,7 @@ pub struct Renderer {
     coming: Option<JoinHandle<wgpu::RenderPipeline>>,
     /// Which one the creature is bound to.
     is_hairy: bool,
+    for_what: Use,
     bind_group: wgpu::BindGroup,
     kept: Kept,
     view_buffer: wgpu::Buffer,
@@ -904,6 +905,15 @@ impl Renderer {
     /// The first time ever, a card can take long to get ready for this.
     /// [`Coming`](crate::Coming) does not wait for that.
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
+        Self::for_use(gpu, format, studio, Use::Window)
+    }
+
+    /// The same for pictures in files, where each pixel has many samples.
+    pub fn for_pictures(gpu: &Gpu, studio: &Studio) -> Self {
+        Self::for_use(gpu, crate::SNAPSHOT, studio, Use::Pictures)
+    }
+
+    fn for_use(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio, for_what: Use) -> Self {
         let device = &gpu.device;
         let body = if studio.locks_of_hair().is_empty() {
             Body::Bare
@@ -912,10 +922,12 @@ impl Renderer {
         };
         let (map, pipeline) = std::thread::scope(|scope| {
             let map = scope.spawn(|| SpaceMap::new(device));
-            let pipeline = body_pipeline(device, format, body);
+            let pipeline = body_pipeline(device, format, body, for_what);
             (map.join().expect("the map"), pipeline)
         });
-        Self::with(gpu, format, studio, map, (body, pipeline))
+        let mut renderer = Self::with(gpu, format, studio, map, (body, pipeline));
+        renderer.for_what = for_what;
+        renderer
     }
 
     pub(crate) fn with(
@@ -969,6 +981,7 @@ impl Renderer {
             hairy: is_hairy.then_some(pipeline),
             coming: None,
             is_hairy,
+            for_what: Use::Window,
             view_buffer,
             overlay: Overlay::default(),
             tiles,
@@ -989,7 +1002,8 @@ impl Renderer {
     /// without hair costs no more to draw than before.
     pub fn set_hair(&mut self, gpu: &Gpu, studio: &Studio, locks: &[Lock]) {
         if !locks.is_empty() && self.hairy.is_none() {
-            self.hairy = Some(body_pipeline(&gpu.device, self.format, Body::Hairy));
+            let hairy = body_pipeline(&gpu.device, self.format, Body::Hairy, self.for_what);
+            self.hairy = Some(hairy);
         }
         self.load(gpu, studio);
         self.hair.set(gpu, locks);
@@ -1001,9 +1015,9 @@ impl Renderer {
     /// Gets ready for hair on the side, because that takes a while the first time.
     pub fn expect_hair(&mut self, gpu: &Gpu) {
         if self.hairy.is_none() && self.coming.is_none() {
-            let (device, format) = (gpu.device.clone(), self.format);
+            let (device, format, for_what) = (gpu.device.clone(), self.format, self.for_what);
             self.coming = Some(std::thread::spawn(move || {
-                body_pipeline(&device, format, Body::Hairy)
+                body_pipeline(&device, format, Body::Hairy, for_what)
             }));
         }
     }
@@ -1410,6 +1424,15 @@ fn wait(gpu: &Gpu) {
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
 }
 
+/// What a pipeline is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Use {
+    Window,
+    /// Pictures in files. A few slow rays in one pixel would keep a card busy for too long, so
+    /// its samples share their steps. The window has few samples, and that would slow it down.
+    Pictures,
+}
+
 /// A way to draw the creature without its hair.
 #[derive(Clone, Copy)]
 pub(crate) enum Body {
@@ -1457,10 +1480,14 @@ pub(crate) fn body_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     body: Body,
+    for_what: Use,
 ) -> wgpu::RenderPipeline {
+    let shares = for_what == Use::Pictures;
+    let switches = format!("const SHARES_STEPS: bool = {shares};\n");
+    let source = format!("{switches}{FIELD_SHADER}{VIEWPORT_SHADER}");
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("viewport"),
-        source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{VIEWPORT_SHADER}").into()),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
     });
     let targets = [Some(format.into()), Some(hair::DEPTH.into())];
     let (entry, targets) = match body {
