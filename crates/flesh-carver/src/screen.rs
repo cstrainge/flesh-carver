@@ -86,6 +86,21 @@ impl Screen {
             .with_maximized(is_tight);
         let attributes = icon::on(attributes);
         let window = Arc::new(events.create_window(attributes)?);
+        Self::on(window, events, context)
+    }
+
+    /// Whether the graphics card has given up. Nothing shows any more then, and only another
+    /// screen on the same window helps.
+    pub fn is_lost(&self) -> bool {
+        self.gpu.is_lost()
+    }
+
+    /// Draws to this window from now on. The panels must be new to `context`.
+    pub fn on(
+        window: Arc<Window>,
+        events: &ActiveEventLoop,
+        context: &egui::Context,
+    ) -> Result<Self, Box<dyn Error>> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(events.owned_display_handle()),
         ));

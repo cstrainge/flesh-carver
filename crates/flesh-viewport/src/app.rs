@@ -341,6 +341,7 @@ enum Tuning {
     Expression,
     /// How strongly the bones show.
     Bones,
+    Floor,
 }
 
 /// How often to look whether scales are ready to put on.
@@ -422,7 +423,7 @@ pub struct App {
     turn: Option<Turn>,
     /// Where the view is going by itself, and since when.
     gliding: Option<(Glide, Instant)>,
-    /// Where the ground was when the creature was last still.
+    /// The grid on the floor, sized for the creature as it was when it was last still.
     ground: Option<Ground>,
     /// How tall it was then, at rest and as it is sculpted.
     tall: Option<f32>,
@@ -649,7 +650,7 @@ impl App {
             && self.turn.is_none()
             && self.aim.is_none()
             && self.tuning.is_none();
-        // While a hand is on the creature, the ground stays where it is.
+        // While a hand is on the creature, the squares on the ground keep their size.
         if self.changed && is_still {
             self.ground = None;
             self.tall = None;
@@ -658,7 +659,7 @@ impl App {
             self.tall = Some(self.studio.sculpted_height());
         }
         if self.shows_ground && self.ground.is_none() {
-            self.ground = Some(Ground::under(self.studio.flesh()));
+            self.ground = Some(Ground::on(self.studio.standing_on(), self.studio.flesh()));
         }
         let shows_joints = self.show_bones || self.finds_hidden_bones();
         // Smooth edges cost four times as much. Skip them while things move, and
@@ -1067,6 +1068,11 @@ impl App {
             spindle: self.spindle(pixels),
             can_look_back: !self.looks.is_empty(),
             shows_ground: self.shows_ground,
+            floor: self.ground.map(|ground| ground.floor),
+            floor_range: {
+                let (center, radius) = self.studio.flesh().bounding_sphere();
+                [center.y - 1.5 * radius, center.y + 1.5 * radius]
+            },
             parked: self.parked,
             sun: self.sun(on_window),
             ring,
@@ -1377,6 +1383,17 @@ impl App {
             Action::Spin(spin) => self.spin(spin),
             Action::LookBack => self.look_back(),
             Action::ShowGround(shows) => self.show_ground(shows),
+            Action::Floor(floor) => {
+                self.studio.set_floor(floor);
+                self.ground = None;
+                self.tuning = Some(Tuning::Floor);
+            }
+            Action::FloorToFeet => {
+                self.finish_tuning();
+                self.studio.floor_to_feet();
+                self.show_ground(true);
+                self.changed = true;
+            }
             Action::ParkLight(parks) => self.park_light(parks),
             Action::MoveLight => self.start_aim(),
             Action::Play => self.toggle_playing(),
@@ -1867,6 +1884,7 @@ impl App {
             Some(Tuning::Joint) => self.studio.drop_joint(),
             Some(Tuning::Stroke) => self.studio.stroke_release(),
             Some(Tuning::Expression) => self.studio.face_release(),
+            Some(Tuning::Floor) => self.studio.release_floor(),
             Some(Tuning::Bones) => prefs::set_bone_strength(self.bone_strength),
             Some(Tuning::Dial) => match self.tunes() {
                 Tunes::Row => self.studio.finish_row_dial(),
@@ -2309,7 +2327,12 @@ impl App {
         if self.tool != Tool::Pose || self.playing.is_some() {
             return None;
         }
-        let dial = self.studio.turn_dial(self.turned()?, &self.camera)?;
+        let turned = self.turned()?;
+        let dial = self.studio.turn_dial(turned, &self.camera)?;
+        let hovered = self.limit.filter(|_| self.drag.is_none());
+        let ghosts = hovered.map_or_else(Vec::new, |grip| {
+            self.studio.ghosts(turned, &self.camera, grip)
+        });
         let line = |line: Vec<[f32; 2]>| line.into_iter().map(&on_window).collect();
         let grips = dial.grips.into_iter();
         Some(Limits {
@@ -2327,6 +2350,10 @@ impl App {
             stuck: dial.stuck.into_iter().map(&on_window).collect(),
             grips: grips.map(|(grip, at)| (grip, on_window(at))).collect(),
             hot: self.limit,
+            ghosts: ghosts
+                .into_iter()
+                .map(|bone| bone.map(&on_window))
+                .collect(),
         })
     }
 
@@ -2511,8 +2538,12 @@ impl App {
                     {
                         return None;
                     }
+                    let eye = self.camera.eye();
+                    let swing = (self.tool == Tool::Pose)
+                        .then(|| self.studio.handle_to_swing(eye, ray))
+                        .flatten();
                     let is_cutting = self.tool == Tool::Cut;
-                    self.studio.handle_under(self.camera.eye(), ray, is_cutting)
+                    swing.or_else(|| self.studio.handle_under(eye, ray, is_cutting))
                 })
             }
         }
@@ -3063,7 +3094,12 @@ impl App {
                         self.grabbed_at = self.cursor;
                         return Some(Drag::Part);
                     }
-                    self.studio.grab(handle, &self.camera, ray, self.tool);
+                    let swings = self.tool == Tool::Pose
+                        && self.marker_under_cursor().is_none()
+                        && self.studio.grab_to_swing(&self.camera, ray);
+                    if !swings {
+                        self.studio.grab(handle, &self.camera, ray, self.tool);
+                    }
                 } else if self.tool == Tool::Pose && self.studio.face_press(&self.camera, ray) {
                     self.select(None);
                     self.grabbed_at = self.cursor;

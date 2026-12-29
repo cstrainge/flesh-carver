@@ -32,6 +32,8 @@ struct View {
     ground_middle: vec2f,
     ground_height: f32,
     ground_square: f32,
+    // Straight away from it.
+    ground_up: vec3f,
     ground_reach: f32,
     // How strongly the bones cover what is behind them, from 0 to 1.
     bone_strength: f32,
@@ -152,7 +154,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     var t = span.x;
     // Where it was last, and how far from the skin.
     var last = vec2f(t, -1.0);
-    for (var i = 0; i < MAX_STEPS && t < span.y; i++) {
+    for (var i = 0; i < MAX_STEPS && t < span.y && steps_left > 0u; i++) {
         let p = origin + ray * t;
         let cell = cell_at(p);
         if cell.room > leap {
@@ -195,7 +197,7 @@ fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
     let end = bounds_span(origin, ray).y;
     var light = 1.0;
     var t = 0.01;
-    for (var i = 0; i < 64 && t < end; i++) {
+    for (var i = 0; i < 64 && t < end && steps_left > 0u; i++) {
         let p = origin + ray * t;
         let cell = cell_at(p);
         // Flesh further out than this does not dim the light.
@@ -331,15 +333,29 @@ fn grid_line(off: vec2f, wide: vec2f, thick: f32) -> f32 {
     return max(line.x * clear.x, line.y * clear.y);
 }
 
-// How strongly the grid on the ground covers what is behind it. There is none from below.
-fn ground_cover(ray: vec3f) -> f32 {
-    let above = view.eye.y - view.ground_height;
-    if view.ground_reach <= 0.0 || above <= 0.0 || ray.y > -1e-5 {
+// How strongly the grid on the ground covers what is behind it, which is `behind` away. There
+// is none from below.
+fn ground_cover(ray: vec3f, behind: f32) -> f32 {
+    let normal = view.ground_up;
+    let eye = view.eye - vec3f(0.0, view.ground_height, 0.0);
+    let above = dot(eye, normal);
+    let down = dot(ray, normal);
+    if view.ground_reach <= 0.0 || above <= 0.0 || down > -1e-5 {
         return 0.0;
     }
-    let t = above / -ray.y;
-    let p = view.eye + ray * t;
-    let away = length(p.xz - view.ground_middle) / view.ground_reach;
+    let t = above / -down;
+    if t >= behind {
+        return 0.0;
+    }
+    // Along the floor. These are x and z where it is level.
+    let x = normalize(vec3f(normal.y, -normal.x, 0.0));
+    let along = mat3x2f(
+        vec2f(x.x, cross(x, normal).x),
+        vec2f(x.y, cross(x, normal).y),
+        vec2f(x.z, cross(x, normal).z),
+    );
+    let p = along * (eye + ray * t);
+    let away = length(p - view.ground_middle) / view.ground_reach;
     if away >= 1.0 {
         return 0.0;
     }
@@ -347,10 +363,10 @@ fn ground_cover(ray: vec3f) -> f32 {
     let step = view.pixel * t * dot(ray, view.forward);
     let right = normalize(view.right) * step;
     let up = normalize(view.up) * step;
-    let over = abs(right.xz - ray.xz * (right.y / ray.y));
-    let up_over = abs(up.xz - ray.xz * (up.y / ray.y));
+    let over = abs(along * (right - ray * (dot(right, normal) / down)));
+    let up_over = abs(along * (up - ray * (dot(up, normal) / down)));
     let pixel = max(sqrt(over * over + up_over * up_over), vec2f(1e-9));
-    let small = p.xz / view.ground_square;
+    let small = p / view.ground_square;
     let big = small / 10.0;
     let square = view.ground_square / pixel;
     let thin = grid_line(abs(small - round(small)) * square, square, view.line);
@@ -376,7 +392,7 @@ fn bone_cover(ray: vec3f, at: vec2f) -> vec2f {
     var cover = vec2f(0.0);
     let spot = vec2u(clamp(at, vec2f(0.0), view.size - 1.0)) / view.tile_side;
     let tile = spot.x + spot.y * view.tile_columns;
-    for (var j = tiles[tile]; j < tiles[tile + 1u]; j++) {
+    for (var j = tiles[tile]; j < tiles[tile + 1u] && spend(); j++) {
         let i = tiles[j] & ~TILE_JOINT;
         if tiles[j] != i {
             let kind = u32(handles[i].w);
@@ -452,7 +468,7 @@ fn buried_cover(ray: vec3f, skin: f32) -> f32 {
         return 0.0;
     }
     var cover = 0.0;
-    for (var i = 0u; i < sizes.plates; i++) {
+    for (var i = 0u; i < sizes.plates && spend(); i++) {
         let toward = plates[i].center - view.eye;
         let along = clamp(dot(toward, ray), 0.0, skin + 0.2);
         let near = plates[i].radius + 0.01 + 3.0 * view.pixel * along;
@@ -466,7 +482,7 @@ fn buried_cover(ray: vec3f, skin: f32) -> f32 {
         let deepest = skin + 7.0 * plates[i].thickness;
         var t = max(skin - 2.0 * plates[i].thickness, 0.0);
         var closest = 1e6;
-        for (var step = 0; step < 48 && t < deepest; step++) {
+        for (var step = 0; step < 48 && t < deepest && spend(); step++) {
             let gap = plate_distance(i, in_plate(i, view.eye + ray * t));
             closest = min(closest, gap / (t * view.pixel));
             if closest < 0.5 {
@@ -489,6 +505,7 @@ fn pixels_away(point: vec3f, ray: vec3f) -> f32 {
 
 // The color, and how far straight ahead the body is, or 0 where there is none.
 fn shade(uv: vec2f) -> vec4f {
+    steps_left = MOST_STEPS;
     let ray = normalize(view.forward + view.right * uv.x + view.up * uv.y);
     var color = background(uv);
     let t = march(view.eye, ray);
@@ -500,9 +517,9 @@ fn shade(uv: vec2f) -> vec4f {
         if view.show_plates != 0u && layers.skin < layers.hard {
             color = mix(color, BONE, buried_cover(ray, t));
         }
-    } else {
-        color = mix(color, BONE, ground_cover(ray));
     }
+    // What is below the floor shows through it.
+    color = mix(color, BONE, ground_cover(ray, select(t, 1e30, t < 0.0)));
     var ahead = max(t, 0.0) * dot(ray, view.forward);
     if shows_bones() {
         let cover = bone_cover(ray, pixel_at(uv));
@@ -568,7 +585,7 @@ fn quick_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
         let gloss = pow(max(dot(n, normalize(key - ray)), 0.0), 42.0) * 0.16;
         color = OXBLOOD * light * ambient_occlusion(p, n) + BONE * gloss;
     } else {
-        color = mix(color, BONE, ground_cover(ray));
+        color = mix(color, BONE, ground_cover(ray, 1e30));
     }
     if shows_bones() {
         color = covered(color, bone_cover(ray, pixel_at(uv)));

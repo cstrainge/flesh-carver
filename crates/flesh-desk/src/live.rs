@@ -96,6 +96,9 @@ impl Live {
     /// Draws the creature, if it would look different from last time. Returns whether to try
     /// again soon. `scale` is that of the display.
     pub fn draw(&mut self, want: Want, scale: f32) -> Result<bool, Box<dyn Error>> {
+        if self.engine.gpu.is_lost() {
+            return Err(flesh_viewport::LOST.into());
+        }
         let Some(want) = want.after(self.shown) else {
             return Ok(false);
         };

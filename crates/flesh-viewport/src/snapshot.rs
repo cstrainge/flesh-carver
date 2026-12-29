@@ -1,6 +1,6 @@
 use std::{error::Error, fs::File, io::BufWriter, path::Path};
 
-use crate::{Frame, Gpu, Lock, Renderer, Studio};
+use crate::{Frame, Gpu, LOST, Lock, Renderer, Studio};
 
 /// How [`pixels`] are stored.
 pub const SNAPSHOT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -54,6 +54,9 @@ pub fn pixels(gpu: &Gpu, renderer: &Renderer, frame: &Frame) -> Result<Vec<u8>, 
         view_formats: &[],
     });
     renderer.draw(gpu, &texture.create_view(&Default::default()), frame);
+    if gpu.is_lost() {
+        return Err(LOST.into());
+    }
 
     let row = width * 4;
     let padded_row = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
