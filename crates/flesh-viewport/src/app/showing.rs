@@ -393,6 +393,7 @@ impl App {
             },
             drawn: self.studio.drawn_line().iter().map(pixels).collect(),
             pull: self.studio.pull_kind(),
+            growth: self.studio.growth(),
             is_pinned: self.pinnable().map(|handle| self.studio.is_pinned(handle)),
             is_broken: self
                 .turned()
