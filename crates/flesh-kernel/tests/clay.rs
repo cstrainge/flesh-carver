@@ -1177,3 +1177,43 @@ fn edge_on_a_round_limb_stays_under_the_hand() {
         }
     }
 }
+
+#[test]
+fn smooth_takes_a_lump_off_a_limb_that_stays_as_thick() {
+    let bare = Clay::new(round_limb());
+    let top = |body: &Field, x: f32| {
+        let p = body.raycast(Vec3::new(x, 0.4, 0.01), -Vec3::Y);
+        p.expect("the limb is below")
+    };
+    let along = |body: &Field, clay: &Clay| {
+        let mut stroke = Scar::sculpting(Brush::Smooth, 0.05, 0.5);
+        for i in 0..30 {
+            stroke.extend(clay.bind(top(body, -0.1 + i as f32 * 0.0075)));
+        }
+        stroke
+    };
+    for has_lump in [false, true] {
+        let mut clay = bare.clone();
+        if has_lump {
+            let mut lump = Scar::sculpting(Brush::Clay, 0.02, 0.8);
+            for _ in 0..3 {
+                lump.extend(clay.bind(top(&round_limb(), 0.0)));
+            }
+            clay.add(&[lump]);
+        }
+        let height = |clay: &Clay| {
+            let body = wearing(&round_limb(), clay);
+            top(&body, 0.0).y - top(&round_limb(), 0.0).y
+        };
+        let before = height(&clay);
+        for _ in 0..4 {
+            let stroke = along(&wearing(&round_limb(), &clay), &clay);
+            clay.add(&[stroke]);
+        }
+        let after = height(&clay);
+        if has_lump {
+            assert!(before > 0.003 && after < 0.3 * before, "{before} {after}");
+        }
+        assert!(after > -0.0008, "{before} {after}");
+    }
+}
