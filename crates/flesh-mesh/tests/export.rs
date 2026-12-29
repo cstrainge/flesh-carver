@@ -883,12 +883,13 @@ fn materials_go_where_they_belong_by_themselves() {
     };
     let strokes = [on_arm(-1.0, 0.1), on_arm(1.0, -0.1)];
     let shape = &model.pieces[0].versions[0];
-    let metal = |places: Places, strokes: &[Vec<Scar>]| -> Vec<(Vec3, Vec3, f32)> {
+    let metal = |places: Places, strokes: &[Vec<Scar>], strength: f32| -> Vec<(Vec3, Vec3, f32)> {
         let name = "gold".into();
         let mut paint = Mask::new("gold".into(), &field);
         paint.follow(&field, strokes);
         let coats = Coats {
             painted: vec![Layer {
+                strength,
                 paint,
                 wiped: Mask::of_wiped(&field, &name, strokes),
                 finish: Finish {
@@ -926,7 +927,7 @@ fn materials_go_where_they_belong_by_themselves() {
         top: 100,
         ..Places::default()
     };
-    let snow = metal(top, &strokes);
+    let snow = metal(top, &strokes, 1.0);
     let on_right = |p: Vec3| (-0.31..-0.24).contains(&p.x) && p.y > 0.3;
     let [above, below] = [1.0, -1.0].map(|side: f32| {
         move |p: Vec3, out: Vec3, x: f32| {
@@ -937,6 +938,9 @@ fn materials_go_where_they_belong_by_themselves() {
     assert!(mean(&snow, &left) > 200.0, "{}", mean(&snow, &left));
     let under = |p: Vec3, out: Vec3| below(p, out, -1.0);
     assert!(mean(&snow, &under) < 5.0);
+    let faint = metal(top, &strokes, 0.5);
+    let half = mean(&faint, &left) / mean(&snow, &left);
+    assert!((0.45..0.55).contains(&half), "{half}");
     // Wiped off, and painted on.
     let wiped = |p: Vec3, out: Vec3| above(p, out, 1.0);
     assert!(mean(&snow, &wiped) < 40.0, "{}", mean(&snow, &wiped));
@@ -950,7 +954,7 @@ fn materials_go_where_they_belong_by_themselves() {
             edges,
             ..Places::default()
         };
-        metal(places, &[])
+        metal(places, &[], 1.0)
     });
     let tip = |p: Vec3, _: Vec3| p.x > 0.66 && p.y < 0.1;
     let chest = |p: Vec3, out: Vec3| out.z > 0.95 && p.x.abs() < 0.05 && (0.1..0.4).contains(&p.y);
@@ -983,6 +987,7 @@ fn scar_tissue_is_pale_and_shiny() {
     old.follow(&field, &paint);
     let painted = Coats {
         painted: vec![Layer {
+            strength: 1.0,
             paint: old,
             wiped: None,
             finish: Finish::SCAR,

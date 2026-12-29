@@ -126,6 +126,7 @@ pub fn export(
     };
     let looks = masks
         .iter()
+        .filter(|label| !label.is_hidden && label.strength > 0)
         .filter_map(|label| Some((label, label.finish?)));
     let coats = Coats {
         painted: looks
@@ -133,6 +134,7 @@ pub fn export(
                 paint: painted(label),
                 wiped: Mask::of_wiped(flesh, &label.name, scars),
                 finish,
+                strength: f32::from(label.strength) / 100.0,
             })
             .collect(),
         sculpted: Mask::of_scars(flesh, scars),
