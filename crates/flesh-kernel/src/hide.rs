@@ -17,7 +17,7 @@ use std::{
 
 use glam::{Quat, Vec2, Vec3};
 
-use crate::{Anchor, Field, Part, TaperedCapsule, field::descend, scar::bind};
+use crate::{Anchor, Field, Mask, Part, TaperedCapsule, field::descend, scar::bind};
 
 /// A piece matters up to here, in halves of its size.
 const REACH: f32 = 1.6;
@@ -42,6 +42,10 @@ const SPOKES: usize = 96;
 const MOST: usize = 120_000;
 /// The most pieces that are looked at in one place.
 pub const MOST_NEAR: usize = 24;
+/// With less paint than this, some of the pieces are gone, each at its own amount.
+const STRAGGLE: f32 = 0.6;
+/// How small the pieces get where the paint ends, relative to their usual size.
+const SMALLEST: f32 = 0.55;
 /// How fast the height may change per unit travelled. Steeper edges are drawn less high.
 const STEEPEST: f32 = 1.1;
 
@@ -110,6 +114,8 @@ pub struct Hide {
     pub name: Arc<str>,
     /// The limbs that wear it. If there are none, all do that have no other.
     pub on: Vec<Arc<str>>,
+    /// The [masks](Mask) that it is only worn under. If there are none, it is worn everywhere.
+    pub painted: Vec<Arc<str>>,
     /// On the upper side, on the flanks, and on the underside.
     pub zones: [Grain; 3],
     /// Where the upper side ends and where the underside starts: how far up the skin
@@ -125,6 +131,7 @@ impl Default for Hide {
         Self {
             name: "hide".into(),
             on: Vec::new(),
+            painted: Vec::new(),
             zones: [Grain::default(); 3],
             edges: [0.6, -0.6],
             mark_size: 0.1,
@@ -268,6 +275,8 @@ struct Piece {
     beside: Vec<Beside>,
     /// Whether another limb hides it at rest. It shows when that swings away.
     is_spare: bool,
+    /// Which of the painted hides it is from, counted from 1. 0 for those worn everywhere.
+    coat: u32,
 }
 
 /// A piece that lies next to another one.
@@ -365,6 +374,8 @@ pub struct Pelt {
     pieces: Vec<Piece>,
     /// The color of skin that no piece is on, if all of the body wears something.
     skin: Option<Vec3>,
+    /// The masks that each of the painted hides is worn under.
+    masks: Vec<Vec<Arc<str>>>,
 }
 
 /// A chain of bones that rows run along.
@@ -723,8 +734,91 @@ impl Neighbors {
 
 impl Pelt {
     /// Covers a body, which has to be at rest and without a pelt. `None` if there is
-    /// nothing to lay.
+    /// nothing to lay. What is only worn under paint is everywhere until
+    /// [`painted`](Self::painted) takes away the rest.
     pub fn lay(body: &Field, hides: &[Hide]) -> Option<Self> {
+        let (painted, whole): (Vec<Hide>, Vec<Hide>) = hides
+            .iter()
+            .cloned()
+            .partition(|hide| !hide.painted.is_empty());
+        let mut pelt = Self::lay_coat(body, &whole, MOST).unwrap_or_default();
+        for (coat, hide) in (1..).zip(&painted) {
+            let room = MOST.saturating_sub(pelt.pieces.len());
+            let first = pelt.pieces.len() as u32;
+            let coated = Self::lay_coat(body, std::slice::from_ref(hide), room);
+            for mut piece in coated.into_iter().flat_map(|coated| coated.pieces) {
+                piece.coat = coat;
+                for beside in &mut piece.beside {
+                    beside.index += first;
+                }
+                pelt.pieces.push(piece);
+            }
+            pelt.masks.push(hide.painted.clone());
+        }
+        (!pelt.pieces.is_empty() || pelt.skin.is_some()).then_some(pelt)
+    }
+
+    /// The masks that it has to know to be [`painted`](Self::painted).
+    pub fn masks(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.masks.iter().flatten()
+    }
+
+    /// The same with the painted hides only where these masks have paint. Where that gets
+    /// thin, so do they: pieces are smaller and flatter there, and more and more are missing.
+    pub fn painted(&self, masks: &[Mask]) -> Self {
+        let paint = spread(&self.pieces, |piece| {
+            let paint = |coat: &Vec<Arc<str>>| {
+                let masks = masks.iter().filter(|mask| coat.contains(mask.name()));
+                let skins = masks.filter_map(|mask| mask.clay(None));
+                skins
+                    .map(|clay| clay.paint_at(piece.at))
+                    .fold(0.0, f32::max)
+            };
+            match piece.coat.checked_sub(1) {
+                Some(coat) => {
+                    let paint = paint(&self.masks[coat as usize]);
+                    ease((paint - STRAGGLE * piece.look.seed) / (1.0 - STRAGGLE))
+                }
+                // What is painted on goes on top.
+                None => {
+                    let most = self.masks.iter().map(paint).fold(0.0, f32::max);
+                    f32::from(most < 0.5)
+                }
+            }
+        });
+        let is_left = |paint: f32| paint > 0.1;
+        let mut places = vec![None; paint.len()];
+        let left = paint
+            .iter()
+            .enumerate()
+            .filter(|(_, paint)| is_left(**paint));
+        for (to, (from, _)) in left.enumerate() {
+            places[from] = Some(to as u32);
+        }
+        let pieces = self.pieces.iter().zip(&paint);
+        let pieces = pieces.filter(|(_, paint)| is_left(**paint));
+        let pieces = pieces.map(|(piece, paint)| {
+            let mut piece = piece.clone();
+            piece.look.high *= paint;
+            let size = SMALLEST + (1.0 - SMALLEST) * paint;
+            piece.look.half = piece.look.half.map(|half| half * size);
+            // Those that are gone left bare skin on purpose, and nothing grows to cover that.
+            piece.beside.retain_mut(|beside| {
+                let place = places[beside.index as usize];
+                beside.index = place.unwrap_or_default();
+                place.is_some()
+            });
+            piece
+        });
+        Self {
+            pieces: pieces.collect(),
+            skin: self.skin,
+            masks: self.masks.clone(),
+        }
+    }
+
+    /// Covers a body with hides that are all worn everywhere, with no more than `most` pieces.
+    fn lay_coat(body: &Field, hides: &[Hide], most: usize) -> Option<Self> {
         // Thin skin is slow to measure, and too thin to carry anything. Where a mouth or an eye
         // opens, the pieces lie as if it did not.
         let body = body.without_webs(|_| true).without_openings();
@@ -761,7 +855,7 @@ impl Pelt {
                     look,
                     ..
                 } = &piece;
-                if pieces.len() < MOST && !near.is_crowded(&pieces, *at, *out, *along, look.half) {
+                if pieces.len() < most && !near.is_crowded(&pieces, *at, *out, *along, look.half) {
                     near.add(pieces.len(), *at);
                     pieces.push(piece);
                 }
@@ -771,7 +865,7 @@ impl Pelt {
         for is_own in [true, false] {
             for covering in &coverings {
                 for (seed, at, up, way, radius) in &covering.skin {
-                    if pieces.len() >= MOST
+                    if pieces.len() >= most
                         || near.is_covered(&pieces, *at)
                         || (is_own && !covering.owns(*at))
                     {
@@ -813,14 +907,18 @@ impl Pelt {
             &body,
             &chains,
             wears,
-            MOST.saturating_sub(pieces.len()),
+            most.saturating_sub(pieces.len()),
         ));
         let whole = hides.iter().find(|hide| hide.on.is_empty());
         let skin = whole.map(|hide| {
             let grain = hide.zones[1];
             grain.color * (1.0 - 0.6 * grain.dirt)
         });
-        Some(Self { pieces, skin })
+        Some(Self {
+            pieces,
+            skin,
+            masks: Vec::new(),
+        })
     }
 
     /// How many pieces there are.
@@ -1331,6 +1429,7 @@ impl<'a> Covering<'a> {
             anchors: Vec::new(),
             beside: Vec::new(),
             is_spare: false,
+            coat: 0,
         })
     }
 }

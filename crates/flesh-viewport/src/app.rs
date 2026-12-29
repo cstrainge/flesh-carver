@@ -1093,13 +1093,14 @@ impl App {
         // How wide the brush is on the skin under the pointer.
         let shift = self.modifiers.shift_key();
         let (brushes, paint) = (self.studio.brushes(), self.studio.mask_brush());
+        let paints = self.paints();
         let (width, strength) = match self.tool {
-            Tool::Mask => (self.studio.mask_width(), paint.strength),
+            _ if paints => (self.studio.mask_width(), paint.strength),
             _ => (self.studio.sculpt_width(), brushes.strength().abs()),
         };
         let own = Deed::new(brushes.picked, brushes.strength() < 0.0);
         let own = match self.tool {
-            Tool::Mask => Deed::new(Brush::Paint, false),
+            _ if paints => Deed::new(Brush::Paint, false),
             _ => own,
         };
         // What is being done stays, whatever is held by now.
@@ -1114,7 +1115,7 @@ impl App {
         let look = deed.look();
         let has_ring = match self.tool {
             Tool::Sculpt => !self.picks_strokes,
-            tool => tool == Tool::Mask,
+            _ => paints,
         };
         let comb = || {
             let at = self
@@ -1347,6 +1348,7 @@ impl App {
             pupil: self.studio.tuned_eye().map(|eye| eye.pupil),
             dressed: self.studio.dressed_limb(),
             hide_zone: self.studio.hide_zone(),
+            is_hide_painted: self.studio.is_hide_painted(),
             hide_colors: self.studio.hide_colors(),
             mouth_colors: self.studio.mouth_colors(),
             ball: self.studio.tuned_eye().map(|eye| {
@@ -1767,7 +1769,10 @@ impl App {
             }
             Action::RenameMask(mask, name) => {
                 if !self.studio.rename_mask(mask, &name) {
-                    self.say("A mask needs a name with at least one letter or number.");
+                    self.say(match self.studio.is_hide_mask(mask) {
+                        true => "Scales go by the name of this mask, so it has to stay.",
+                        false => "A mask needs a name with at least one letter or number.",
+                    });
                 }
             }
             Action::ExportMask(exports) => {
@@ -1815,6 +1820,7 @@ impl App {
             Action::Pupil(pupil) => self.studio.set_pupil(pupil),
             Action::HideLook(look) => self.studio.wear_look(look),
             Action::HideZone(zone) => self.studio.set_hide_zone(zone),
+            Action::PaintHide(is_painted) => self.studio.paint_hide(is_painted),
             Action::HideColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
                 self.studio.set_hide_colors(colors);
@@ -2651,6 +2657,11 @@ impl App {
         }
     }
 
+    /// Whether the brush for masks is in hand.
+    fn paints(&self) -> bool {
+        self.tool == Tool::Mask || self.tool == Tool::Skin && self.studio.is_hide_painted()
+    }
+
     /// Whether the tool in hand sets how thick the selected joint is, and not its tone.
     fn sets_thickness(&self) -> bool {
         matches!(self.tool, Tool::Select | Tool::Stretch | Tool::Grow)
@@ -2902,7 +2913,7 @@ impl App {
         self.held_knot = None;
         self.pointer = CursorIcon::Grab;
         // To a brush, Shift and Alt mean something else.
-        let has_brush = matches!(self.tool, Tool::Sculpt | Tool::Mask) && !self.picks_strokes;
+        let has_brush = (self.tool == Tool::Sculpt || self.paints()) && !self.picks_strokes;
         let is_steering = self.is_steering() && !has_brush && !self.combs();
         let is_elsewhere = self.is_over_panel() || self.aim.is_some();
         if is_steering || self.playing.is_some() || is_elsewhere {
@@ -3138,11 +3149,12 @@ impl App {
                     CursorIcon::Move
                 }
                 Tool::Fan if self.studio.is_on_fan(self.camera.eye(), ray) => CursorIcon::Move,
-                Tool::Skin => CursorIcon::PointingHand,
+                Tool::Skin if !self.paints() => CursorIcon::PointingHand,
                 Tool::Grow | Tool::Fan => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
                 Tool::Select
                 | Tool::Web
+                | Tool::Skin
                 | Tool::Plate
                 | Tool::Scar
                 | Tool::Sculpt
@@ -3516,6 +3528,15 @@ impl App {
                     return Some(Drag::Web);
                 }
                 self.is_on_skin().then_some(Drag::Bare)
+            }
+            Tool::Skin if self.paints() => {
+                let wipes = self.digs();
+                if self.studio.hide_press(&self.camera, ray, wipes) {
+                    return Some(Drag::Sculpt);
+                }
+                self.studio.seen().raycast(eye, ray)?;
+                self.say("Plates, eyes and teeth wear no scales.");
+                Some(Drag::Done)
             }
             Tool::Skin => {
                 self.studio.seen().raycast(eye, ray)?;
@@ -4385,7 +4406,7 @@ impl App {
                     // Beside the creature these turn and slide the view as ever.
                     MouseButton::Left
                         if (self.tool == Tool::Sculpt
-                            || matches!(self.tool, Tool::Scar | Tool::Mask)
+                            || (self.tool == Tool::Scar || self.paints())
                                 && self.modifiers.alt_key())
                             && self.is_on_skin() =>
                     {
@@ -4579,6 +4600,8 @@ impl App {
             Some((_, Drag::Sculpt)) => {
                 self.pull_lump();
                 self.studio.sculpt_release();
+                // The scales themselves show where the paint is.
+                self.studio.show_masks(self.tool == Tool::Mask);
             }
             Some((_, Drag::Part)) => {
                 self.pull_part();
@@ -4727,7 +4750,7 @@ impl App {
             let strength = (brushes.strength().abs() + 0.5 * amount).max(0.0);
             brushes.set_strength(deed.signed(strength));
             self.set_brushes(brushes);
-        } else if self.tool == Tool::Mask {
+        } else if self.paints() {
             let brush = self.studio.mask_brush();
             self.studio.set_mask_brush(MaskBrush {
                 strength: brush.strength + 0.5 * amount,
@@ -4774,7 +4797,7 @@ impl App {
             let mut brushes = self.brushes();
             brushes.set_width(brushes.width() * factor);
             self.set_brushes(brushes);
-        } else if self.tool == Tool::Mask {
+        } else if self.paints() {
             let brush = self.studio.mask_brush();
             self.studio.set_mask_brush(MaskBrush {
                 width: brush.width * factor,
@@ -5215,10 +5238,7 @@ impl App {
             return;
         }
         if self.has_command()
-            && matches!(
-                self.tool,
-                Tool::Sculpt | Tool::Scar | Tool::Mask | Tool::Hair
-            )
+            && (self.paints() || matches!(self.tool, Tool::Sculpt | Tool::Scar | Tool::Hair))
         {
             // Some systems turn the wheel sideways while Shift is down.
             self.tune_brush(if y == 0.0 { x } else { y });

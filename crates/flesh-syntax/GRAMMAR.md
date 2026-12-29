@@ -625,7 +625,10 @@ hide hide1 {
      `speckle` turns the spots from whole pieces into fine specks that get denser.
 3. `mark_size` is how large the spots are in meters. `bands` turns them into bands around
    the limb.
-4. `edges = (0.6, -0.6)` says how far up the skin has to face to be the upper side, and
+4. `painted = [scales]` lists masks of the `carving` block, and the hide is only there where
+   one of them has paint. Where the paint is thin, pieces are smaller, flatter and fewer.
+   On top of a hide without it, it takes the place of that. `on` counts as well.
+5. `edges = (0.6, -0.6)` says how far up the skin has to face to be the upper side, and
    below which it is the underside, from 1 for straight up to -1.
 
 ## Expressions

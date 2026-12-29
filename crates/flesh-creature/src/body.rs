@@ -1011,18 +1011,21 @@ fn hide(part: &Part<'_>, properties: &Properties<'_>) -> Result<Hide, Notice> {
         }
         Some(_) => return Err(fail("needs two numbers for `edges`")),
     }
-    match properties.get("on") {
-        None => {}
-        Some(Value::List(limbs)) => {
-            for limb in limbs {
-                let Value::Path(limb) = limb else {
-                    return Err(fail("needs a list of limbs for `on`"));
-                };
-                hide.on.push(limb.as_str().into());
-            }
-        }
-        Some(_) => return Err(fail("needs a list of limbs for `on`")),
-    }
+    let names = |property: &str, what: &str| {
+        let problem = || fail(&format!("needs a list of {what} for `{property}`"));
+        let names = match properties.get(property) {
+            None => return Ok(Vec::new()),
+            Some(Value::List(names)) => names,
+            Some(_) => return Err(problem()),
+        };
+        let names = names.iter().map(|name| match name {
+            Value::Path(name) => Ok(name.as_str().into()),
+            _ => Err(problem()),
+        });
+        names.collect::<Result<Vec<Arc<str>>, _>>()
+    };
+    hide.on = names("on", "limbs")?;
+    hide.painted = names("painted", "masks")?;
     Ok(hide)
 }
 
