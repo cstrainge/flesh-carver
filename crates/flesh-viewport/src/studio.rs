@@ -1522,13 +1522,22 @@ impl Studio {
                     armature = moved.unwrap_or(armature);
                 }
                 let shapes = reshape::filled([&before.armature, &armature], lead, &others);
-                let mut is_wider = false;
+                let mut named: Vec<(String, flesh_creature::Shape)> = Vec::new();
                 for (joint, shape) in &shapes {
                     let name = before.armature.name(*joint);
                     let twin = before.armature.twin(name).filter(|_| self.mirror);
-                    for name in twin.as_deref().into_iter().chain([name]) {
-                        let shape = [(name.to_owned(), *shape)];
-                        is_wider |= document.also(|document| document.set_shape(&shape));
+                    let names = twin.as_deref().into_iter().chain([name]);
+                    for name in names {
+                        // Of both sides of the body, the one that comes last counts.
+                        named.retain(|(other, _)| other != name);
+                        named.push((name.to_owned(), *shape));
+                    }
+                }
+                let mut is_wider = document.also(|document| document.set_shape(&named));
+                if !is_wider {
+                    // One that cannot get wider does not hold up the others.
+                    for shape in named.chunks(1) {
+                        is_wider |= document.also(|document| document.set_shape(shape));
                     }
                 }
                 if is_wider && let Some(built) = document.build().armature {
