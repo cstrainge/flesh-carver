@@ -240,6 +240,14 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Scar** leaves an old scar where you drag. It knows which way the limb runs: a cut
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
+- **Veins** grows a whole network of them with one button. They run along the limbs, branch
+  and get thinner on the way, and stay off claws and plates. *Grow others* gives another
+  pattern, and the same *Pattern* number always grows the same veins on the same body. *How
+  many*, *Thickness* and *Height* change those that are there, and below zero they are cracks.
+  Click bare skin to grow them on that limb only. Every vein is a stroke of its own: click one
+  to change it, drag to bend it, and Delete takes it off with all that branch off it. Hold Ctrl
+  (Cmd on a Mac) and drag to draw one. In the view they are bumps. Exports color them too, by the
+  mask `veins`, whose look you can change with the Mask tool.
 - **Anatomy**, at the top of the panel, says how deep you work. *Bones* takes the flesh off, so
   that you can sculpt the hard bones inside like anything else, and Pose, Select and Stretch
   go on working. Every bone is a plain pole until you do something to it. Select a joint for
@@ -430,7 +438,7 @@ Everything has a button. These are quicker:
 | `C` held, and move or drag | Sideways for the size of the brush, up and down for its strength |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W`, `E` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair, Web or Duplicate |
+| `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W`, `E`, `J` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair, Web, Duplicate or Veins |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |

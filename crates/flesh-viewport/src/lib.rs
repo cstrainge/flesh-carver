@@ -19,6 +19,7 @@ pub mod desk;
 mod drift;
 pub mod export;
 pub mod expressions;
+pub use flesh_kernel::Veins;
 pub use flesh_mesh::{Print, Size};
 mod fat;
 mod ground;
