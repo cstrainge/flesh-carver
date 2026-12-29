@@ -129,6 +129,7 @@ impl Source {
 impl App {
     /// Has a creature made on the side. Whatever was on its way before is given up.
     pub(super) fn bring(&mut self, source: Source, leftover: Option<Leftover>) {
+        self.message = None;
         // The sample is there already, or nearly.
         if matches!(source, Source::Demo) && !self.has_begun {
             if let Some(opening) = self.opening.as_mut().filter(|it| it.asked.is_none()) {
