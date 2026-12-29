@@ -200,6 +200,7 @@ fn value(slide: &Slide, share: f32) -> f32 {
 fn reading(slide: &Slide) -> String {
     match slide.ends {
         Some([low, high]) => format!("{low} to {high}"),
+        None if let Some(says) = &slide.says => says.clone(),
         None if let Some(decimals) = slide.millimeters => {
             format!("{:.decimals$} mm", slide.value)
         }

@@ -624,6 +624,7 @@ impl App {
                 .filter(|_| self.studio.can_save())
                 .map(|tall| f64::from(tall) * f64::from(self.studio.scale())),
             unit: self.studio.unit(),
+            scale: self.studio.scale(),
             can_make_sliders: self.studio.can_save(),
             shaping: self
                 .studio
