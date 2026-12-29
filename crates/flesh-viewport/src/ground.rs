@@ -1,6 +1,6 @@
 //! The grid under the creature, which shows where level is.
 
-use flesh_kernel::{Field, Vec3};
+use flesh_kernel::{Field, Floor, Vec3};
 
 /// About how many squares fit along the creature.
 const ACROSS: f32 = 12.0;
@@ -10,10 +10,11 @@ const GAP: f32 = 0.002;
 /// Where the grid lies and how big its squares are.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ground {
-    pub height: f32,
+    pub floor: Floor,
     /// The side of a square.
     pub square: f32,
-    /// It fades out around here, by `reach` at the latest.
+    /// It fades out around here, by `reach` at the latest. This is how far along the floor from
+    /// its own middle.
     pub middle: [f32; 2],
     pub reach: f32,
 }
@@ -21,15 +22,28 @@ pub struct Ground {
 impl Ground {
     /// Right under the lowest point of a creature.
     pub fn under(flesh: &Field) -> Self {
+        Self::on(floor_under(flesh), flesh)
+    }
+
+    /// On this floor, wherever the creature is.
+    pub fn on(floor: Floor, flesh: &Field) -> Self {
         let (center, radius) = flesh.bounding_sphere();
         let size = 2.0 * radius.max(1e-3);
         Self {
-            height: lowest(flesh) - GAP * size,
+            floor,
             square: rounded(size / ACROSS),
-            middle: [center.x, center.z],
+            middle: floor
+                .along()
+                .map(|along| along.dot(center - floor.middle())),
             reach: 2.5 * size,
         }
     }
+}
+
+/// A level floor right under the lowest point of a creature.
+pub(crate) fn floor_under(flesh: &Field) -> Floor {
+    let (_, radius) = flesh.bounding_sphere();
+    Floor::level(lowest(flesh) - GAP * 2.0 * radius.max(1e-3))
 }
 
 /// The 1, 2 or 5 with zeros that is closest, so that the squares only change size when the
@@ -118,7 +132,7 @@ mod tests {
         for x in -60..=60 {
             for z in -60..=60 {
                 let off = Vec3::new(x as f32, 0.0, z as f32) * radius / 60.0;
-                let at = Vec3::new(center.x, ground.height, center.z) + off;
+                let at = Vec3::new(center.x, ground.floor.height, center.z) + off;
                 closest = closest.min(flesh.distance(at).value);
             }
         }
