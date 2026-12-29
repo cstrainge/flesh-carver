@@ -245,7 +245,10 @@ impl Studio {
         end: usize,
     ) -> Option<Work> {
         let flesh = self.flesh_without(strap)?;
-        let place = flesh.settle(flesh.in_pose(strap.ends[end].place(&flesh)?));
+        let place = match strap.ends[end].place(&flesh) {
+            Some(place) => flesh.settle(flesh.in_pose(place)),
+            None => self.strap_ends(strap)?[end],
+        };
         Some(Work::End {
             end,
             strap: strap.clone(),
@@ -1100,7 +1103,11 @@ impl Studio {
     pub(super) fn strap_ends(&self, strap: &Strap) -> Option<[Vec3; 2]> {
         let end = |end: usize| {
             let root = &strap.ends[end];
-            let home = self.flesh().part(&root.home)?;
+            let Some(home) = self.flesh().part(&root.home) else {
+                // A hard part has no flesh that would tell, but the muscle still ends there.
+                let line = self.strap_line(&strap.name);
+                return [line.first(), line.last()][end].copied();
+            };
             Some(home.to_posed(root.place(self.flesh())?))
         };
         Some([end(0)?, end(1)?])

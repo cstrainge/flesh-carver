@@ -107,7 +107,7 @@ impl Studio {
     }
 
     /// The joints of a limb after the one that it starts at, by that one.
-    fn after_start(&self, first: &str) -> impl Iterator<Item = JointId> {
+    pub(super) fn after_start(&self, first: &str) -> impl Iterator<Item = JointId> {
         let limb = first.rsplit_once('.').map_or(first, |(limb, _)| limb);
         (1..).map_while(move |i| self.armature.find(&format!("{limb}.{i}")))
     }

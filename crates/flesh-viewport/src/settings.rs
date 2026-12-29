@@ -10,7 +10,7 @@ use flesh_kernel::{
 };
 
 use crate::{
-    Anatomy, BoneDial, Brushes, Deed, Dial, Feature, Growth, HairWay, HideLook, HideZone,
+    Anatomy, BoneDial, Brushes, Deed, Dial, Drawn, Feature, Growth, HairWay, HideLook, HideZone,
     MaskBrush, MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
     app::Tunes,
     colors::Color,
@@ -481,8 +481,11 @@ fn bone(desk: &Desk<'_>) -> Vec<Setting> {
         }
         BoneDial::Segments(count) => {
             let act = |to: f32| Action::Bone(BoneDial::Segments(to.round() as usize));
-            Slide::new("Segments", count as f32, [1.0, 40.0], act)
-                .more("Divides the bones of this limb evenly, like a spine. They stay one bone.")
+            let more = "Divides the bones of this limb evenly, like a spine. They stay one bone.";
+            Slide {
+                counts: true,
+                ..Slide::new("Segments", count as f32, [1.0, 40.0], act).more(more)
+            }
         }
     });
     slides.map(Setting::Slide).collect()
@@ -642,6 +645,33 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                     ),
                 ],
             });
+            if desk.growth == Growth::Draw {
+                let now = desk.drawn_limb;
+                let mut strands = Slide::new(
+                    "Strands",
+                    now.strands as f32,
+                    Drawn::STRANDS,
+                    move |strands| {
+                        let strands = strands.round() as u32;
+                        Action::Drawn(Drawn { strands, ..now })
+                    },
+                )
+                .more("Several twist around each other like a rope.");
+                strands.counts = true;
+                list.push(Setting::Slide(strands));
+                let mut coil = Slide::new("Coil", now.coil, Drawn::COIL, move |coil| {
+                    Action::Drawn(Drawn { coil, ..now })
+                })
+                .more("How wide it winds around your line, like a spring.");
+                coil.ends = Some(["None", "Wide"]);
+                list.push(Setting::Slide(coil));
+                let mut tip = Slide::new("Tip", now.tip, Drawn::TIP, move |tip| {
+                    Action::Drawn(Drawn { tip, ..now })
+                })
+                .more("How thick it is where it ends.");
+                tip.ends = Some(["Pointed", "Blunt"]);
+                list.push(Setting::Slide(tip));
+            }
             if desk.thickness.is_none() {
                 list.push(hint("Click a joint to set how thick it is."));
             }

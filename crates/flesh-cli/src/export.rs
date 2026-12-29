@@ -43,7 +43,7 @@ that were exported before are replaced, creatures never are.
                      and names that start with the creature's
   --send-to PROJECT  The same, but straight into an Unreal project on this computer, given as
                      its folder or .uproject file. The first time adds a plugin to it, which
-                     brings creatures into the open editor. Not tried in Unreal yet
+                     brings creatures into the open editor, with materials and moves
   --lod N            For obj: which level of detail, from 0, the finest (default), to 2
   --unit UNIT        mm, cm, m, in or ft, for a tool that expects something else than
                      centimeters in an .fbx, which says so itself, and meters in an .obj
@@ -107,6 +107,7 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
             "--unreal" => settings.for_unreal = true,
             "--send-to" => {
                 settings.for_unreal = true;
+                settings.is_sent = true;
                 let there = Project::open(Path::new(&value()?));
                 project = Some(there.map_err(|error| error.to_string())?);
             }
@@ -247,7 +248,10 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
     if let Some(project) = &project
         && project.prepare().map_err(|error| error.to_string())?
     {
-        println!("Added the Flesh Carver plugin to the project. Restart Unreal if it is open.");
+        println!(
+            "The Flesh Carver plugin in the project is new or has changed. If Unreal is open, \
+             restart it once."
+        );
     }
     let run = Run {
         project,
@@ -391,7 +395,7 @@ fn one(job: &Job, run: &Run) -> Result<(Option<String>, Skeleton), Failure> {
     )
     .map_err(|error| format!("cannot export to {}: {error}", job.to.display()))?;
     if let Some(project) = &run.project {
-        project.release(&job.name)?;
+        project.release(&job.name, &exported.moves)?;
     }
     if run.notes {
         ledger::note(&job.to, key, &exported);
