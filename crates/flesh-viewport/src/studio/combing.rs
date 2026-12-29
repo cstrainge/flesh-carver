@@ -140,7 +140,7 @@ impl Studio {
         let mut threads: Vec<Thread> = Vec::new();
         for (i, which) in self.hair.which.iter().enumerate() {
             let (lock, shown) = (&self.strokes[which.0][which.1], self.hair.shown[i].points());
-            let Some(&root) = lock.run(&self.flesh).first() else {
+            let Some(&root) = lock.run(self.flesh()).first() else {
                 continue;
             };
             // What the artist sees, which can be beside where it would be without the body.
@@ -223,7 +223,7 @@ impl Studio {
             .collect();
         // How far one step goes in the creature.
         let far = self.comb_width() * way.length() / combing.radius.max(1e-9);
-        let flesh = &self.flesh;
+        let flesh = self.flesh();
         let moved: Vec<(f32, Held)> = combing
             .threads
             .par_iter()
@@ -256,7 +256,7 @@ impl Studio {
     /// Puts a lock where the comb took it, and its other side along with it.
     fn lay_thread(&mut self, combing: &mut Combing, i: usize, run: &[Vec3]) {
         let Thread { which, pair, .. } = combing.threads[i];
-        let Some(mut lock) = self.strokes[which.0][which.1].bent(&self.flesh, run) else {
+        let Some(mut lock) = self.strokes[which.0][which.1].bent(self.flesh(), run) else {
             return;
         };
         let rest = combing.rest.as_ref();
@@ -279,10 +279,11 @@ impl Studio {
         }
         for (i, lock) in laid {
             let thread = &mut combing.threads[i];
-            thread.run = lock.run(&self.flesh);
+            thread.run = lock.run(self.flesh());
             let (stroke, side) = thread.which;
             let shown = self.hair.which.iter().position(|it| *it == thread.which);
-            if let (Some(shown), Some(hung)) = (shown, hung(&self.flesh, &lock, seed(stroke, side)))
+            if let (Some(shown), Some(hung)) =
+                (shown, hung(self.flesh(), &lock, seed(stroke, side)))
             {
                 self.hair.shown[shown] = hung;
             }

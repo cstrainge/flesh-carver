@@ -8,7 +8,8 @@ use flesh_viewport::{
     ball::{self, BallPart},
     colors::{ALARM, BONE, DIM, EDGE, OXBLOOD, PANEL},
     desk::{Action, Desk, Spin},
-    settings::Setting,
+    plain,
+    settings::{About, Group, Setting, Slide},
 };
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, FontWeight, MouseButton, MouseDownEvent,
@@ -34,18 +35,34 @@ pub struct Ball {
 /// How far a press may slip and still be a click.
 const SLIP: f32 = 3.0;
 
-/// How many sliders the brush has there.
-fn brush_sliders(tool: Tool) -> usize {
-    match tool {
-        Tool::Sculpt | Tool::Mask => 2,
-        Tool::Scar => 1,
-        _ => 0,
-    }
+/// The sliders that the brush in hand has there, with the group that each comes from.
+fn brush_sliders<'a>(
+    desk: &Desk<'_>,
+    groups: &'a [Group],
+) -> impl Iterator<Item = (&'a Group, &'a Slide)> + use<'a> {
+    let is_brush = matches!(desk.tool, Tool::Sculpt | Tool::Mask | Tool::Scar);
+    let groups = groups
+        .iter()
+        .filter(move |group| is_brush && group.about == About::Tool);
+    groups.flat_map(|group| {
+        group
+            .settings
+            .iter()
+            .filter_map(move |setting| match setting {
+                Setting::Slide(slide)
+                    if ["Size", "Width", "Strength"].contains(&slide.label.as_str()) =>
+                {
+                    Some((group, slide))
+                }
+                _ => None,
+            })
+    })
 }
 
 /// How wide the sliders and the switch are.
 pub fn brush_width(desk: &Desk<'_>) -> f32 {
-    let sliders = 132.0 * brush_sliders(desk.tool) as f32;
+    let groups = plain::groups(desk);
+    let sliders = 132.0 * brush_sliders(desk, &groups).count() as f32;
     let mirror = if desk.can_mirror { 82.0 } else { 0.0 };
     match sliders + mirror {
         0.0 => 0.0,
@@ -112,21 +129,8 @@ impl Shell {
 
     /// The size and the strength of what is in hand, and whether it works on both sides.
     fn brush(&self, desk: &Desk<'_>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let groups = flesh_viewport::plain::groups(desk);
-        let slides = groups
-            .iter()
-            .filter(|_| brush_sliders(desk.tool) > 0)
-            .flat_map(|group| {
-                group.settings.iter().filter_map(move |setting| {
-                    let Setting::Slide(slide) = setting else {
-                        return None;
-                    };
-                    let is_brush = ["Size", "Width", "Strength"].contains(&slide.label.as_str());
-                    (is_brush && group.about == flesh_viewport::settings::About::Tool)
-                        .then_some((group, slide))
-                })
-            });
-        let slides: Vec<_> = slides
+        let groups = plain::groups(desk);
+        let slides: Vec<_> = brush_sliders(desk, &groups)
             .map(|(group, slide)| {
                 let id = format!("over {}", slide.label);
                 div().w(px(118.0)).child(self.slide(&id, group, slide, cx))

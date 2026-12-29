@@ -146,6 +146,8 @@ pub struct Desk<'a> {
     pub can_play: bool,
     pub is_playing: bool,
     pub is_posed: bool,
+    /// Whether there are eyeballs to turn.
+    pub has_gaze: bool,
     /// Whether the window can show a timeline.
     pub can_animate: bool,
     /// The move that is being made, while there is one.
@@ -332,6 +334,9 @@ pub struct Desk<'a> {
     pub can_join: bool,
     /// Where a plate is about to be cut in two.
     pub cut: Option<[[f32; 2]; 2]>,
+    /// Where something is about to be sliced off: the ends of the line, and the way to what
+    /// goes, which is one pixel long.
+    pub trim: Option<[[f32; 2]; 3]>,
     /// The corners of the box that is being dragged.
     pub frame: Option<[[f32; 2]; 2]>,
     /// Whether the plate tool draws ribs.
@@ -380,6 +385,10 @@ pub struct Timeline {
     pub loops: bool,
     /// Where its key poses are.
     pub keys: Vec<u32>,
+    /// Those that only hold some of the face.
+    pub face_keys: Vec<u32>,
+    /// Whether there are eyelids.
+    pub can_blink: bool,
     /// Where the creature is right now.
     pub frame: f32,
 }
@@ -412,6 +421,10 @@ pub enum Action {
     },
     /// Makes a key of how the creature stands now.
     SetKey,
+    /// Turns all eyes to whoever is looking at the creature.
+    LookAtMe,
+    /// Shuts all eyes at this frame and opens them again.
+    Blink,
     DeleteKey(u32),
     /// Puts a key at another frame, or a copy of it.
     SlideKey {

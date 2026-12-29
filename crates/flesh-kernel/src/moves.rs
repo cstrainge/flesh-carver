@@ -25,6 +25,44 @@ pub struct Stance {
     pub openings: Vec<(String, f32)>,
     /// How much of each expression there is on the left and on the right.
     pub expressions: Vec<(String, [f32; 2])>,
+    /// What it says something about as a key of a [`Move`], if that is not everything.
+    pub only: Option<Only>,
+}
+
+/// Some parts of a creature. The body is one, and the face has many: each jaw, the lids of
+/// each eye, where each eye looks and each expression.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Only {
+    pub body: bool,
+    /// By [`face_part`], in order.
+    pub face: Vec<String>,
+}
+
+impl Only {
+    fn is_empty(&self) -> bool {
+        !self.body && self.face.is_empty()
+    }
+
+    pub fn add_face(&mut self, part: &str) {
+        if let Err(i) = self.face.binary_search_by(|known| known.as_str().cmp(part)) {
+            self.face.insert(i, part.to_owned());
+        }
+    }
+
+    fn has_face(&self, part: &str) -> bool {
+        let known = |known: &String| known.as_str().cmp(part);
+        self.face.binary_search_by(known).is_ok()
+    }
+}
+
+/// The part of the face that something that opens belongs to. The lids of an eye go
+/// together, and so do both ways in which it looks.
+pub fn face_part(name: &str) -> &str {
+    match name.split_once('.') {
+        Some((eye, way)) if way.starts_with("look_") => &name[..eye.len() + ".look".len()],
+        Some((eye, _)) => eye,
+        None => name,
+    }
 }
 
 impl Stance {
@@ -49,7 +87,59 @@ impl Stance {
             shift: pose.shifted(),
             openings: openings.map(|(n, to)| (n.to_string(), *to)).collect(),
             expressions: expressions.map(|(n, s)| (n.to_string(), *s)).collect(),
+            only: None,
         }
+    }
+
+    fn holds_body(&self) -> bool {
+        self.only.as_ref().is_none_or(|only| only.body)
+    }
+
+    fn holds_face(&self, part: &str) -> bool {
+        self.only.as_ref().is_none_or(|only| only.has_face(part))
+    }
+
+    /// What is not the same here as in another one.
+    pub fn changes(&self, other: &Self) -> Only {
+        let mut only = Only {
+            body: self.turns != other.turns
+                || self.glides != other.glides
+                || self.stretches != other.stretches
+                || self.broken != other.broken
+                || self.pins != other.pins
+                || self.shift != other.shift,
+            face: Vec::new(),
+        };
+        fn differ<'a, T: PartialEq>(
+            a: &'a [(String, T)],
+            b: &'a [(String, T)],
+        ) -> impl Iterator<Item = &'a str> {
+            let lacks = |list: &'a [(String, T)]| move |one: &&(String, T)| !list.contains(one);
+            let all = a.iter().filter(lacks(b)).chain(b.iter().filter(lacks(a)));
+            all.map(|(name, _)| name.as_str())
+        }
+        for name in differ(&self.openings, &other.openings) {
+            only.add_face(face_part(name));
+        }
+        for name in differ(&self.expressions, &other.expressions) {
+            only.add_face(name);
+        }
+        only
+    }
+
+    /// Forgets all but some parts.
+    fn keep(&mut self, only: Only) {
+        if !only.body {
+            *self = Self {
+                openings: std::mem::take(&mut self.openings),
+                expressions: std::mem::take(&mut self.expressions),
+                ..Self::default()
+            };
+        }
+        self.openings
+            .retain(|(name, _)| only.has_face(face_part(name)));
+        self.expressions.retain(|(name, _)| only.has_face(name));
+        self.only = Some(only);
     }
 
     /// The pose of this body. What the body does not have is left out.
@@ -129,6 +219,10 @@ pub struct Move {
     keys: Vec<Key>,
 }
 
+/// How many frames a blink takes to shut the eyes, and to open them again.
+const CLOSING: u32 = 3;
+const OPENING: u32 = 5;
+
 /// How far a pinned joint may be apart in two keys and still count as standing in one
 /// place, relative to the size of the body.
 const PLANTED: f32 = 0.02;
@@ -165,6 +259,87 @@ impl Move {
         }
     }
 
+    /// Makes a key that holds only some parts of how the creature stands, so that the others
+    /// go on their way through it. A key that is there keeps what it held. The first key of a
+    /// move holds everything.
+    pub fn hold(&mut self, frame: u32, mut stance: Stance, mut only: Only) {
+        let old = self.key(frame).map(|key| &key.only);
+        let is_whole = self.keys.is_empty() || only.is_empty() || old == Some(&None);
+        if !is_whole {
+            if let Some(Some(old)) = old {
+                only.body |= old.body;
+                for part in &old.face {
+                    only.add_face(part);
+                }
+            }
+            stance.keep(only);
+        }
+        self.set_key(frame, stance);
+    }
+
+    /// Puts a key that was somewhere else at a frame. If it only holds some parts, a key that
+    /// is there already keeps the others.
+    pub fn lay_key(&mut self, frame: u32, stance: Stance) {
+        let mut stance = stance;
+        if let (Some(only), Some(under)) = (stance.only.clone(), self.key(frame)) {
+            let mut all = under.clone();
+            if only.body {
+                all = Stance {
+                    openings: all.openings,
+                    expressions: all.expressions,
+                    only: all.only,
+                    ..stance.clone()
+                };
+            }
+            all.openings
+                .retain(|(name, _)| !only.has_face(face_part(name)));
+            all.openings.append(&mut stance.openings);
+            all.expressions.retain(|(name, _)| !only.has_face(name));
+            all.expressions.append(&mut stance.expressions);
+            if let Some(held) = &mut all.only {
+                held.body |= only.body;
+                for part in &only.face {
+                    held.add_face(part);
+                }
+            }
+            stance = all;
+        }
+        self.set_key(frame, stance);
+    }
+
+    /// Shuts all eyes at a frame, and has them open again soon after. They close faster than
+    /// they open. Returns false if the creature has no lids, or no key says how it stands.
+    pub fn blink(&mut self, armature: &Armature, frame: u32) -> bool {
+        let mut eyes = Only::default();
+        for eye in armature.eyes().iter().filter(|eye| eye.lids > 0) {
+            eyes.add_face(&eye.name);
+        }
+        let last = self.frames - u32::from(self.loops);
+        let around = [
+            frame.saturating_sub(CLOSING),
+            frame,
+            (frame + OPENING).min(last),
+        ];
+        let poses = around.map(|at| self.at(armature, at as f32));
+        let [Some(before), Some(mut shut), Some(after)] = poses else {
+            return false;
+        };
+        if eyes.is_empty() {
+            return false;
+        }
+        for eye in armature.eyes().iter().filter(|eye| eye.lids > 0) {
+            shut.open(&eye.name, Some(0.0));
+            for i in 1..=eye.lids {
+                shut.open(&format!("{}.lid{i}", eye.name), None);
+            }
+        }
+        // At the very start or end, being shut counts.
+        for (at, pose) in [(around[0], &before), (around[2], &after), (frame, &shut)] {
+            self.hold(at, Stance::of(armature, pose), eyes.clone());
+        }
+        true
+    }
+
     pub fn take_key(&mut self, frame: u32) -> Option<Stance> {
         let at = self.keys.binary_search_by_key(&frame, |key| key.frame);
         at.ok().map(|i| self.keys.remove(i).stance)
@@ -190,55 +365,80 @@ impl Move {
     /// goes further than the keys say. What is pinned in two keys in a row, and in the same
     /// place, stays there on the way.
     pub fn at(&self, armature: &Armature, frame: f32) -> Option<Pose> {
-        let frame = self.wrap(frame);
-        let around = self.around(frame)?;
-        let [before, from, to, after] = around;
-        let ((start, from), (end, to)) = (from?, to?);
-        let pose = |i: usize| self.keys[i].stance.pose(armature);
-        if from == to || end <= start {
-            return Some(armature.closed(&pose(from), None));
+        if self.keys.is_empty() {
+            return None;
         }
-        let span = Span {
-            times: [
-                before.map(|k| k.0),
-                Some(start),
-                Some(end),
-                after.map(|k| k.0),
-            ],
-            at: frame,
+        let frame = self.wrap(frame);
+        let mut pose = match self.around(frame, Stance::holds_body) {
+            Some((keys, span)) => {
+                let poses = keys.map(|key| key.pose(armature));
+                let between = between(armature, &poses, &span);
+                planted(armature, &between, [&poses[1], &poses[2]])
+            }
+            None => Pose::default(),
         };
-        let from_pose = pose(from);
-        let to_pose = pose(to);
-        let poses = [
-            before.map_or_else(|| from_pose.clone(), |(_, i)| pose(i)),
-            from_pose,
-            to_pose.clone(),
-            after.map_or(to_pose, |(_, i)| pose(i)),
-        ];
-        let between = self.between(armature, &poses, &span);
-        let planted = planted(armature, &between, [&poses[1], &poses[2]]);
-        Some(armature.closed(&planted, None))
+        self.pose_face(armature, &mut pose, frame);
+        Some(armature.closed(&pose, None))
     }
 
-    /// The two keys before a frame and the two after it, with the frame that each is at. That
-    /// can be before the start or after the end of a move that loops.
-    fn around(&self, frame: f32) -> Option<[Option<(f32, usize)>; 4]> {
-        let mut keys: Vec<(f32, usize)> = Vec::new();
-        for (i, key) in self.keys.iter().enumerate() {
-            // The end of a loop is its start.
-            if key.frame < self.frames || !self.loops && key.frame == self.frames {
-                keys.push((key.frame as f32, i));
+    /// Each part of the face goes from one key that holds it to the next.
+    fn pose_face(&self, armature: &Armature, pose: &mut Pose, frame: f32) {
+        let mut names: Vec<&str> = Vec::new();
+        let openings = self.keys.iter().flat_map(|key| &key.stance.openings);
+        for (name, _) in openings.filter(|(name, _)| armature.opens(name)) {
+            if !names.contains(&name.as_str()) {
+                names.push(name);
             }
         }
+        for name in names {
+            let part = face_part(name);
+            if let Some((keys, span)) = self.around(frame, |key| key.holds_face(part)) {
+                let [to] = span.mix(keys.map(|key| [opening(armature, key, name)]));
+                pose.open(name, Some(to));
+            }
+        }
+        // They add up in this order, so it is the same all through the move.
+        let mut names: Vec<&str> = Vec::new();
+        for (name, _) in self.keys.iter().flat_map(|key| &key.stance.expressions) {
+            if !names.contains(&name.as_str()) && armature.expression(name).is_some() {
+                names.push(name);
+            }
+        }
+        for name in names {
+            let sides = |key: &Stance| {
+                let mut all = key.expressions.iter();
+                let own = all.find(|(known, _)| known == name);
+                own.map_or([0.0; 2], |(_, sides)| *sides)
+            };
+            if let Some((keys, span)) = self.around(frame, |key| key.holds_face(name)) {
+                pose.express_sides(name, span.mix(keys.map(sides)));
+            }
+        }
+    }
+
+    /// The two keys before a frame and the two after it, of those that hold something. At the
+    /// ends some of them are the same.
+    fn around(&self, frame: f32, holds: impl Fn(&Stance) -> bool) -> Option<([&Stance; 4], Span)> {
+        let all = || self.keys.iter().filter(|key| holds(&key.stance));
+        // The end of a loop is its start.
+        let is_within =
+            |key: &&Key| key.frame < self.frames || !self.loops && key.frame == self.frames;
+        let keys: Vec<(f32, &Stance)> = all()
+            .filter(is_within)
+            .map(|key| (key.frame as f32, &key.stance))
+            .collect();
         if keys.is_empty() {
             // Those beyond the end still count if there is nothing else.
-            return (!self.keys.is_empty()).then_some([None, Some((0.0, 0)), Some((0.0, 0)), None]);
+            let only = &all().next()?.stance;
+            let times = [None, Some(0.0), Some(0.0), None];
+            return Some(([only; 4], Span { times, at: 0.0 }));
         }
         let count = keys.len() as isize;
         let long = self.frames as f32;
         let next = keys.partition_point(|(at, _)| *at <= frame) as isize;
         let key = |i: isize| {
             if self.loops {
+                // They can be before the start or after the end.
                 let (at, key) = keys[i.rem_euclid(count) as usize];
                 Some((at + i.div_euclid(count) as f32 * long, key))
             } else {
@@ -250,68 +450,64 @@ impl Move {
             (None, Some(to)) => (to, to),
             (None, None) => return None,
         };
-        Some([key(next - 2), Some(from), Some(to), key(next + 1)])
-    }
-
-    fn between(&self, armature: &Armature, poses: &[Pose; 4], span: &Span) -> Pose {
-        let mut pose = Pose::default();
-        for (joint, _) in armature.joints(&poses[1]) {
-            let mut turns = poses.each_ref().map(|pose| pose.rotation(joint));
-            // Both signs are the same rotation. The short way is between those that are close.
-            for (i, near) in [(0, 1), (2, 1), (3, 2)] {
-                if turns[i].dot(turns[near]) < 0.0 {
-                    turns[i] = -turns[i];
-                }
-            }
-            let turn = span.mix(turns.map(|turn| Vec4::from(turn).to_array()));
-            let turn = Quat::from_array(turn);
-            if turn.length_squared() > 1e-6 {
-                pose.bend(joint, turn.normalize());
-            }
-            let [long] = span.mix(poses.each_ref().map(|pose| [pose.stretched(joint)]));
-            pose.stretch(joint, long);
-            let by = span.mix(poses.each_ref().map(|pose| pose.glided(joint).to_array()));
-            pose.glide(joint, by.into());
-        }
-        let shift = span.mix(poses.each_ref().map(|pose| pose.shifted().to_array()));
-        pose.shift(shift.into());
-        for i in [1, 2] {
-            for (joint, _) in armature.joints(&poses[i]) {
-                if poses[i].is_broken(joint) {
-                    pose.set_broken(joint, true);
-                }
-            }
-        }
-        for pin in poses[1].pins() {
-            pose.set_pin(*pin, true);
-        }
-        let mut names: Vec<&Arc<str>> = Vec::new();
-        for (name, _) in poses.iter().flat_map(|pose| pose.openings()) {
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-        for name in names {
-            let open = |pose: &Pose| [opening(armature, pose, name)];
-            let [to] = span.mix(poses.each_ref().map(open));
-            pose.open(name, Some(to));
-        }
-        // They add up in this order, so it is the same all through the move.
-        for key in &self.keys {
-            for (name, _) in &key.stance.expressions {
-                let sides = span.mix(poses.each_ref().map(|pose| pose.expressed(name)));
-                if armature.expression(name).is_some() {
-                    pose.express_sides(name, sides);
-                }
-            }
-        }
-        pose
+        let [before, after] = [key(next - 2), key(next + 1)];
+        let span = Span {
+            times: [
+                before.map(|k| k.0),
+                Some(from.0),
+                Some(to.0),
+                after.map(|k| k.0),
+            ],
+            at: frame,
+        };
+        let stances = [before.unwrap_or(from), from, to, after.unwrap_or(to)];
+        Some((stances.map(|(_, stance)| stance), span))
     }
 }
 
+/// The body on its way from the second of four poses to the third.
+fn between(armature: &Armature, poses: &[Pose; 4], span: &Span) -> Pose {
+    let mut pose = Pose::default();
+    for (joint, _) in armature.joints(&poses[1]) {
+        let mut turns = poses.each_ref().map(|pose| pose.rotation(joint));
+        // Both signs are the same rotation. The short way is between those that are close.
+        for (i, near) in [(0, 1), (2, 1), (3, 2)] {
+            if turns[i].dot(turns[near]) < 0.0 {
+                turns[i] = -turns[i];
+            }
+        }
+        let turn = span.mix(turns.map(|turn| Vec4::from(turn).to_array()));
+        let turn = Quat::from_array(turn);
+        if turn.length_squared() > 1e-6 {
+            pose.bend(joint, turn.normalize());
+        }
+        let [long] = span.mix(poses.each_ref().map(|pose| [pose.stretched(joint)]));
+        pose.stretch(joint, long);
+        let by = span.mix(poses.each_ref().map(|pose| pose.glided(joint).to_array()));
+        pose.glide(joint, by.into());
+    }
+    let shift = span.mix(poses.each_ref().map(|pose| pose.shifted().to_array()));
+    pose.shift(shift.into());
+    for i in [1, 2] {
+        for (joint, _) in armature.joints(&poses[i]) {
+            if poses[i].is_broken(joint) {
+                pose.set_broken(joint, true);
+            }
+        }
+    }
+    for pin in poses[1].pins() {
+        pose.set_pin(*pin, true);
+    }
+    pose
+}
+
 /// How far a jaw or an eyelid is open, or an eye turned, also if it is at rest.
-fn opening(armature: &Armature, pose: &Pose, name: &str) -> f32 {
-    if let Some(to) = pose.opening(name) {
+fn opening(armature: &Armature, key: &Stance, name: &str) -> f32 {
+    let posed = |name: &str| {
+        let mut all = key.openings.iter();
+        all.find(|(known, _)| known == name).map(|(_, to)| *to)
+    };
+    if let Some(to) = posed(name) {
         return to;
     }
     if let Some(head) = armature.heads().iter().find(|head| *head.name == *name) {
@@ -323,7 +519,7 @@ fn opening(armature: &Armature, pose: &Pose, name: &str) -> f32 {
         Some((eye, ".look_front")) => eye.look.x,
         Some((eye, ".look_up")) => eye.look.y,
         // One lid goes with all of them, unless it has its own.
-        Some((eye, _)) => pose.opening(&eye.name).unwrap_or(eye.open),
+        Some((eye, _)) => posed(&eye.name).unwrap_or(eye.open),
         None => 0.0,
     }
 }
@@ -374,6 +570,9 @@ impl Span {
             return from;
         };
         let long = end - start;
+        if long <= 0.0 {
+            return from;
+        }
         let slope = (to - from) / long;
         let [leave, arrive] = [
             self.times[0].map(|at| (start - at, before, from)),

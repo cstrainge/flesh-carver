@@ -890,7 +890,7 @@ const MOST_PATCHES = 512u;
 const CLAY_HEAD = 22u;
 const PATCH_WORDS = 20u;
 // The words of one bone, of one cell and of one page.
-const BONE_WORDS = 34u;
+const BONE_WORDS = 35u;
 const CELL_WORDS = 67u;
 const PAGE_WORDS = 365u;
 // The same as in clay.rs of the kernel.
@@ -1175,7 +1175,8 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
             let mold = clay_bone(word + 16u);
             let from_axis = clay_away(mold, q);
             let away = from_axis.y / max(clay_radius(mold, from_axis.x), 1e-6);
-            let weight = exp(-CLAY_PULL * away * away) + 1e-12;
+            let hold = clay_number(word + 34u);
+            let weight = hold * (exp(-CLAY_PULL * away * away) + 1e-12);
             let off = p - clay_carry(mold, now, q);
             var seen = vec3f(dot(off, now.side.xyz), dot(off, now.axis.xyz), dot(off, now.front.xyz));
             let wrung = mix(now.wring.x, now.wring.y, from_axis.x);

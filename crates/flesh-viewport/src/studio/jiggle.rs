@@ -94,7 +94,8 @@ impl Studio {
         }
         let is_moving = skin.advance(&self.flesh, seconds);
         if is_moving || self.flesh.drift().is_none() {
-            self.flesh.set_drift(skin.drift().map(Arc::new));
+            let drift = skin.drift().map(Arc::new);
+            self.put_on_drift(drift.as_ref());
             // Other flesh is down there now.
             self.stood = None;
         }
@@ -121,7 +122,7 @@ impl Studio {
         let was_pressed = self.stand_up();
         let has_moved = self.flesh.drift().is_some();
         if has_moved {
-            self.flesh.set_drift(None);
+            self.put_on_drift(None);
         }
         has_moved || was_pressed
     }
