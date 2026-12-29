@@ -1112,7 +1112,8 @@ impl Shell {
             .text_color(tint(if told.is_some() { ALARM } else { BONE }))
             .child(div().min_w_0().truncate().child(told.unwrap_or(hint)))
             .child(div().flex_1())
-            .when(self.rooms.window[0] >= 1040.0, |line| {
+            // What the tool does comes first, so this only shows where there is room for both.
+            .when(self.rooms.window[0] >= 1400.0, |line| {
                 let view = flesh_viewport::plain::view_hint(&desk);
                 line.child(div().flex_none().text_color(tint(DIM)).child(view))
             })
