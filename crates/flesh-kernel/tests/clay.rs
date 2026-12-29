@@ -1157,6 +1157,54 @@ fn round_limb() -> Field {
 }
 
 #[test]
+fn dragged_flesh_shows_no_grid_once_the_hand_lets_go() {
+    let bare = Clay::new(round_limb());
+    let top = round_limb().raycast(Vec3::new(0.03, 0.4, 0.01), -Vec3::Y);
+    let top = top.expect("the limb is below");
+    for (brush, width, way, most) in [
+        (Brush::Move, 0.05, Vec3::new(0.005, 0.02, 0.0), 0.035),
+        (Brush::Tug, 0.05, Vec3::new(0.005, 0.02, 0.0), 0.015),
+        (Brush::Swell, 0.05, Vec3::new(0.0, 0.03, 0.0), 0.008),
+        (Brush::Twist, 0.05, Vec3::new(0.02, 0.01, 0.0), 0.05),
+    ] {
+        let mut stroke = Scar::sculpting(brush, width, 0.5);
+        stroke.extend(bare.bind(top));
+        stroke.extend(bare.bind(top + way));
+        let step = 0.001;
+        let worst = |clay: &Clay| {
+            let body = wearing(&round_limb(), clay);
+            let height = |x: f32, z: f32| {
+                let mut p = body.raycast(Vec3::new(x, 0.5, z), -Vec3::Y).unwrap();
+                for _ in 0..8 {
+                    p.y -= body.distance(p).value;
+                }
+                p.y
+            };
+            let mut worst = 0.0_f32;
+            for z in [-0.0131, 0.0, 0.0087] {
+                let line: Vec<_> = (0..80).map(|i| height(i as f32 * step, z)).collect();
+                let bends = line
+                    .windows(3)
+                    .map(|at| (at[0] + at[2] - 2.0 * at[1]) / step);
+                let bends: Vec<_> = bends.collect();
+                for pair in bends.windows(2) {
+                    worst = worst.max((pair[1] - pair[0]).abs());
+                }
+            }
+            worst
+        };
+        let mut clay = bare.clone();
+        clay.begin();
+        clay.sketch(std::slice::from_ref(&stroke));
+        let sketch = worst(&clay);
+        clay.redo(std::slice::from_ref(&stroke));
+        clay.finish(std::slice::from_ref(&stroke));
+        let done = worst(&clay);
+        assert!(done < most, "{brush:?}: {sketch} as a sketch, {done} done");
+    }
+}
+
+#[test]
 fn edge_on_a_round_limb_stays_under_the_hand() {
     let bare = Clay::new(round_limb());
     for width in [0.03, 0.05] {
@@ -1221,4 +1269,16 @@ fn smooth_takes_a_lump_off_a_limb_that_stays_as_thick() {
         }
         assert!(after > -0.0008, "{before} {after}");
     }
+}
+
+#[test]
+fn a_twist_resists_more_the_further_it_goes() {
+    let width = 0.2;
+    let far = |by: f32| Clay::resisted_twist(by * width, width) / width;
+    // At first it follows the hand.
+    assert!((far(0.05) - 0.05).abs() < 0.001);
+    assert!(far(0.3) < 0.3 && far(0.6) > far(0.3));
+    // A bit more than a quarter turn, at three radians for each width.
+    assert!((1.55..=1.6001).contains(&(3.0 * far(5.0))));
+    assert_eq!(far(-0.4), -far(0.4));
 }
