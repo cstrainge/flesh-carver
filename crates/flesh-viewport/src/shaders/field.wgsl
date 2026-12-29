@@ -2066,6 +2066,7 @@ const TILE_WORDS = 18u;
 const HIDE_REACH = 1.6;
 const HIDE_END = 1.3;
 const HIDE_THINNEST = 0.2;
+const HIDE_BLADE = 0.6;
 const HIDE_SIDE = 1023.0;
 
 struct Worn {
@@ -2182,7 +2183,8 @@ fn hide_at(p: vec3f) -> Worn {
     // Sharp on top. It climbs from the far edge and drops off behind its peak.
     let run = unpack4x8snorm(hide_data[best + 17u]);
     let side = max(1.0 - abs(spot.x) / (1.0 - (1.0 - HIDE_THINNEST) * run.w), 0.0);
-    let climb = max(min((1.0 - y) / 1.4, (1.0 + y) / 0.6), 0.0);
+    var climb = max(min((1.0 - y) / 1.4, (1.0 + y) / 0.6), 0.0);
+    climb += HIDE_BLADE * run.w * clamp(4.0 - 4.0 * abs(y), 0.0, 1.0) * (1.0 - climb);
     let keel = side * (0.35 + 0.65 * side) * climb;
     let last = hide_data[best + 15u];
     let rough = f32((last >> 24u) & 15u) / 15.0;

@@ -645,11 +645,13 @@ hide hide1 {
      along the limb relative to that, from 0.2 to 5.
    - `square` goes from round to cornered, and `stagger` up to 0.5 shifts every other row,
      like bricks. `uneven` lets them stray and differ in size. With `rails = 1` each row has
-     as many as the next, so that their ridges line up along the limb.
+     as many as the next, so that their ridges line up along the limb. `uneven` then makes
+     whole lines wider or narrower and bends the rows.
    - `gap` is how broad the grooves are, and `dirt` how dark.
    - `relief` is how high a piece stands relative to its size, `dome` how round its top is,
-     `ridge` up to 8 how high its keel is, `keel` how thin that is, and `rough` how cracked it is. `lean` raises the
-     far edge, so that it seems to lie over the next.
+     `ridge` up to 8 how high its keel is, and `rough` how cracked it is. `keel` makes the
+     keel thin, from a peak in the middle to a blade that runs the length of the piece.
+     `lean` raises the far edge, so that it seems to lie over the next.
    - `color` is that of the skin, `mark` that of its spots, and `marks` how many there are.
      Spots run on from one piece to the next. `speckle` breaks them up into fine specks that
      get denser.

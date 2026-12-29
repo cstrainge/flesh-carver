@@ -624,3 +624,19 @@ fn a_mouth_that_is_opened_for_an_export_wears_as_much_as_in_a_pose() {
         "{moved} instead of {posed}"
     );
 }
+
+#[test]
+fn only_ridges_make_a_hide_steeper_for_rays() {
+    let slope = |ridge: f32| {
+        let mut bumpy = hide(0.05);
+        for grain in &mut bumpy.zones {
+            (grain.relief, grain.ridge) = (0.4, ridge);
+        }
+        dressed_limb(bumpy, 0.1).0.hide().unwrap().slope()
+    };
+    let [flat, ridged] = [0.0, 3.0].map(slope);
+    assert!(
+        flat < 1.11 && ridged > 1.4,
+        "{flat} without and {ridged} with"
+    );
+}

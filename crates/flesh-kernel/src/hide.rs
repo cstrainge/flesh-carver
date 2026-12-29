@@ -51,7 +51,9 @@ const NARROW: f32 = 0.55;
 /// How small the pieces get where the paint ends, relative to their usual size.
 const SMALLEST: f32 = 0.55;
 /// How fast the height may change per unit travelled. Steeper edges are drawn less high.
-const STEEPEST: f32 = 1.5;
+const STEEPEST: f32 = 1.1;
+/// The same for one with a ridge, which would be too flat to see.
+const STEEPEST_RIDGE: f32 = 2.0;
 
 /// What the pieces of one zone look like.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,7 +69,7 @@ pub struct Grain {
     /// How far each row is shifted against the one before. 0.5 is like bricks.
     pub stagger: f32,
     /// From 0.5 on, each row has as many as the next, so that they line up along the limb
-    /// and get narrower where it does.
+    /// and get narrower where it does. `uneven` then goes for whole lines and rows.
     pub rails: f32,
     /// How broad the groove between them is, from 0 to 1.
     pub gap: f32,
@@ -79,7 +81,8 @@ pub struct Grain {
     pub dome: f32,
     /// How high a ridge along the middle is.
     pub ridge: f32,
-    /// How narrow that is: as wide as the piece at 0, and a thin crest at 1.
+    /// How narrow that is: a peak as wide as the piece at 0, and at 1 a thin blade that runs
+    /// from one end of it to the other.
     pub keel: f32,
     /// How much the far edge is raised, so that each seems to lie over the next.
     pub lean: f32,
@@ -308,6 +311,9 @@ const ROOM: f32 = 0.45;
 
 /// How wide the ridge of a piece is at least, relative to the piece.
 const THINNEST: f32 = 0.2;
+/// How high the ridge still is close to the ends of a piece where it is thinnest. `field.wgsl` has
+/// the same.
+const BLADE: f32 = 0.6;
 
 /// One piece on the resting skin.
 #[derive(Clone, Debug)]
@@ -389,11 +395,22 @@ impl Look {
         // Sharp on top. It climbs from the far edge and drops off behind its peak.
         let side = (1.0 - x.abs() / self.crest()).max(0.0);
         let climb = ((1.0 - y) / 1.4).min((1.0 + y) / 0.6).max(0.0);
+        let climb = climb + self.blade(1.0 - y.abs()) * (1.0 - climb);
         let keel = side * (0.35 + 0.65 * side) * climb;
         let top = 1.0 - 0.6 * self.dome * away + self.ridge * keel
             - self.lean * 0.45 * (1.0 + y.clamp(-1.0, 1.0))
             - 0.3 * self.rough * self.pits([x, y]);
         self.high * rise * top.max(0.05)
+    }
+
+    /// How high a thin ridge is at least, this far from an end of the piece in halves of it.
+    fn blade(&self, from_end: f32) -> f32 {
+        BLADE * self.keel * (4.0 * from_end).clamp(0.0, 1.0)
+    }
+
+    /// How steep it can get. Rays take smaller steps where that is more.
+    fn steepest(&self) -> f32 {
+        STEEPEST + (STEEPEST_RIDGE - STEEPEST) * self.ridge.clamp(0.0, 1.0)
     }
 
     /// How wide the ridge is, relative to the piece.
@@ -1420,7 +1437,7 @@ fn mend(whole: &Field, open: &Field, tiles: &mut Vec<Tile>, mut torn: Vec<usize>
                     look.run = [0.0; 2];
                 }
                 let steep = steepness(&look);
-                look.high *= (STEEPEST / steep.max(1e-6)).min(1.0);
+                look.high *= (look.steepest() / steep.max(1e-6)).min(1.0);
                 look.seed = sixteenth(dice(seed, 14));
                 let (mut at, mut out, mut along) = (at, out, along);
                 settle(whole, &mut at, &mut out, &mut along, &look);
@@ -1696,8 +1713,9 @@ impl<'a> Covering<'a> {
             if pitch < 5e-4 {
                 continue;
             }
-            let stray = 0.76 * grain.uneven;
-            let count = (grain.rails >= 0.5).then(|| self.usual_count(zone));
+            let is_lined = grain.rails >= 0.5;
+            let stray = if is_lined { 0.0 } else { 0.76 * grain.uneven };
+            let count = is_lined.then(|| self.usual_count(zone));
             for row in 0..(whole / pitch).ceil() as usize {
                 let Some(ring) = self.ring(self.low + (row as f32 + 0.5) * pitch) else {
                     continue;
@@ -1707,6 +1725,16 @@ impl<'a> Covering<'a> {
                     let (width, middles) = ring.split(stretch, grain.size, shift, count.flatten());
                     let last = middles.len();
                     let is_round = stretch[1] - stretch[0] == SPOKES;
+                    let lines = match is_lined && !is_round {
+                        true => lines(last, grain.uneven, zone),
+                        false => vec![[1.0, 0.0]; last],
+                    };
+                    let ways: Vec<Vec3> = (0..last)
+                        .map(|i| {
+                            let [a, b] = [i.saturating_sub(1), (i + 1).min(last - 1)];
+                            (middles[b] - middles[a]).normalize_or_zero()
+                        })
+                        .collect();
                     for (i, at) in middles.into_iter().enumerate() {
                         // The same on both sides of the body.
                         let from_end = match is_round || at.x.abs() < 0.2 * width {
@@ -1714,7 +1742,16 @@ impl<'a> Covering<'a> {
                             false => i.min(last - 1 - i),
                         };
                         let seed = [row as u32, from_end as u32, zone as u32];
-                        let piece = self.piece(at, ring.way, zone, [width, pitch], seed, stray);
+                        let [wide, aside] = lines[i];
+                        // Rows bend as one.
+                        let from_middle = (i as f32 + 0.5 - 0.5 * last as f32).abs();
+                        let bend = noise(Vec3::new(0.45 * from_middle, 0.4 * row as f32, 3.5));
+                        let bend = if is_lined { bend - 0.5 } else { 0.0 };
+                        let at = at
+                            + ways[i] * (aside * width)
+                            + ring.way * (0.8 * bend * grain.uneven * pitch);
+                        let size = [wide * width, pitch];
+                        let piece = self.piece(at, ring.way, zone, size, seed, stray);
                         pieces.extend(piece.filter(|piece| self.owns(piece.at)));
                     }
                 }
@@ -1776,7 +1813,7 @@ impl<'a> Covering<'a> {
             speckle: (127.0 * grain.speckle.min(1.0)).round() / 127.0,
         };
         let steep = steepness(&look);
-        look.high *= (STEEPEST / steep.max(1e-6)).min(1.0);
+        look.high *= (look.steepest() / steep.max(1e-6)).min(1.0);
         Some(Piece {
             at,
             out,
@@ -1791,6 +1828,28 @@ impl<'a> Covering<'a> {
             coat: 0,
         })
     }
+}
+
+/// How wide each of the lines along a limb is, and how far aside from where it would be if all
+/// were the same, both relative to that. It is the same on both sides, and widest in the middle.
+fn lines(count: usize, uneven: f32, zone: usize) -> Vec<[f32; 2]> {
+    let mut wide: Vec<f32> = (0..count)
+        .map(|i| {
+            let from_end = i.min(count - 1 - i);
+            let inward = 2.0 * from_end as f32 / count as f32;
+            let odd = dice([from_end as u32, count as u32, zone as u32], 6) - 0.5;
+            (1.0 + uneven * (0.9 * odd + 0.5 * inward)).max(0.4)
+        })
+        .collect();
+    let share = count as f32 / wide.iter().sum::<f32>();
+    wide.iter_mut().for_each(|wide| *wide *= share);
+    let mut from = 0.0;
+    let place = |(i, wide): (usize, f32)| {
+        let middle = from + 0.5 * wide;
+        from += wide;
+        [wide, middle - (i as f32 + 0.5)]
+    };
+    wide.into_iter().enumerate().map(place).collect()
 }
 
 fn s_of(chain: &Chain, p: Vec3) -> f32 {
@@ -1822,9 +1881,16 @@ fn steepness(look: &Look) -> f32 {
     };
     let side = |x: f32| (1.0 - (1.0 - x) / crest).max(0.0);
     let wall = wall(look.half[0], &|x| side(x) * (0.35 + 0.65 * side(x)))
-        .max(wall(look.half[1], &|y| (y / 0.6).min(1.0)))
+        .max(wall(look.half[1], &|y| {
+            let climb = (y / 0.6).min(1.0);
+            climb + look.blade(y) * (1.0 - climb)
+        }))
         .max(1.5 / (look.gap * short));
-    let ridge = Vec2::new(1.65 / (crest * look.half[0]), 1.67 / look.half[1]).length();
+    let ridge = Vec2::new(
+        1.65 / (crest * look.half[0]),
+        (1.67 + 4.0 * BLADE * look.keel) / look.half[1],
+    )
+    .length();
     let rough = 1.6 * look.rough / short;
     look.high * wall.max(look.ridge * ridge + rough)
 }
