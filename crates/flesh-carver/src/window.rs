@@ -49,7 +49,7 @@ use crate::{
     start::Grid,
     timeline::Time,
     view::{Sharpness, View},
-    wheel::Wheel,
+    wheel,
 };
 
 /// How often to look whether hair can be drawn.
@@ -239,7 +239,6 @@ pub struct Shell {
     path: Path,
     pen: Option<Pen>,
     search: Option<Search>,
-    wheel: Wheel,
     note: Option<Note>,
     pub menu: Option<menus::Open>,
     pub shows_about: bool,
@@ -289,7 +288,6 @@ impl Shell {
             path: Path::default(),
             pen: None,
             search: None,
-            wheel: Wheel::default(),
             note: None,
             menu: None,
             shows_about: false,
@@ -1286,7 +1284,7 @@ impl Render for Shell {
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 this.app.set_modifiers(modifiers(event.modifiers));
                 this.app.wheel(match event.delta {
-                    ScrollDelta::Lines(by) => this.wheel.turn([by.x, by.y], Instant::now()),
+                    ScrollDelta::Lines(by) => wheel::turned([by.x, by.y]),
                     // GPUI counts points, and the app wants pixels.
                     ScrollDelta::Pixels(by) => {
                         [by.x, by.y].map(|by| f32::from(by) * window.scale_factor() * 0.003)

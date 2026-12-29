@@ -1768,6 +1768,44 @@ impl Field {
             .with(near.map(|(_, slope)| *slope).fold(1.0, f32::max))
     }
 
+    /// Where a ray that misses comes closest, if that is within `spread` times as far away as
+    /// the place itself, so within so many pixels of an image. Much faster than
+    /// [`Flesh::closest_on_ray`] for a ray that is nowhere near.
+    pub fn beside_ray(&self, origin: Vec3, ray: Vec3, spread: f32) -> Option<Vec3> {
+        let from_center = origin - self.center;
+        let middle = -from_center.dot(ray);
+        let radius = self.radius + spread * from_center.length();
+        let half = middle * middle - from_center.length_squared() + radius * radius;
+        if half <= 0.0 {
+            return None;
+        }
+        let end = middle + half.sqrt();
+        let mut t = (middle - half.sqrt()).max(1e-3);
+        let mut best: Option<(f32, f32)> = None;
+        for _ in 0..256 {
+            if t >= end {
+                break;
+            }
+            let p = origin + ray * t;
+            let away = self.distance(p).value;
+            let ratio = away / t;
+            let sure = away / self.slope_within(p, away);
+            if ratio <= spread {
+                if best.is_none_or(|(least, _)| ratio < least) {
+                    best = Some((ratio, t));
+                }
+                // Past the first edge that is this close.
+                t += (0.5 * sure).max(1e-4);
+            } else if best.is_some() {
+                break;
+            } else {
+                // Nothing in between can be close enough.
+                t += ((sure - spread * t) / (1.0 + spread)).max(0.1 * sure);
+            }
+        }
+        best.map(|(_, t)| origin + ray * t)
+    }
+
     /// The point of a ray that comes closest to the surface, or where it meets it.
     /// `ray` must have unit length.
     pub fn closest_on_ray(&self, origin: Vec3, ray: Vec3) -> Vec3 {
