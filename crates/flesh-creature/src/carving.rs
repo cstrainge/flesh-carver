@@ -276,6 +276,7 @@ impl MaskLabel {
 }
 
 /// The `carving` block of a creature's file.
+#[derive(Clone)]
 pub(crate) struct Carved {
     /// The block as it is in the file, or as it would be if it came from an older one.
     kept: String,

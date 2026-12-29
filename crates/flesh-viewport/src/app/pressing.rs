@@ -920,13 +920,14 @@ impl App {
             let is_on_limb =
                 self.tool == Tool::Duplicate && self.studio.limb_under(&self.camera, at).is_some();
             if is_on_limb {
-                self.say(match self.studio.finished() {
+                let why = match self.studio.finished() {
                     None => "Click the limb that is done first, without Shift.",
                     Some(first) if self.studio.is_hard(first) => {
                         "Shift-click another hard part, or a limb that has one."
                     }
                     Some(_) => "This is the limb that is done. Shift-click another one.",
-                });
+                };
+                self.say(self.keymap.tell(why));
             }
             return is_on_limb;
         }
