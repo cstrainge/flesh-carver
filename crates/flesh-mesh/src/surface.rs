@@ -13,6 +13,8 @@ pub struct Surface<'a> {
     middle: Option<f32>,
     /// The same creature without eyes and mouths, if it has any.
     smooth: Option<&'a Field>,
+    /// The same creature with its mouths, if they are full here.
+    hollow: Option<&'a Field>,
     /// What was measured before, if it does not have to be exact.
     quick: Option<&'a Quick>,
 }
@@ -52,6 +54,7 @@ impl<'a> Surface<'a> {
             swell: 0.0,
             middle: None,
             smooth: None,
+            hollow: None,
             quick: None,
         };
         if surface.is_mirrored(middle) {
@@ -67,6 +70,27 @@ impl<'a> Surface<'a> {
             .field()
             .filter(|_| has_mouths || !self.eyes().is_empty());
         field.map(Field::without_openings)
+    }
+
+    /// The creature with flesh in its mouths.
+    pub(crate) fn with_full_mouths(self) -> Field {
+        let field = self.field().expect("only skin has mouths");
+        field.with_full_mouths()
+    }
+
+    /// That one, which knows where the mouths were. The outside of thin lips is easily
+    /// mistaken for the inside without it.
+    pub(crate) fn full(self, full: &'a Field) -> Self {
+        let hollow = self.field();
+        Self {
+            hollow,
+            ..self.on(full)
+        }
+    }
+
+    /// The same with the mouths it had.
+    pub(crate) fn hollow(self) -> Self {
+        self.hollow.map_or(self, |field| self.on(field))
     }
 
     pub(crate) fn without_eyes(self) -> Field {
@@ -101,6 +125,7 @@ impl<'a> Surface<'a> {
             Some(field) => Self {
                 of: Of::Skin(field),
                 smooth: None,
+                hollow: None,
                 quick: None,
                 ..self
             },
@@ -108,7 +133,7 @@ impl<'a> Surface<'a> {
         }
     }
 
-    fn field(self) -> Option<&'a Field> {
+    pub(crate) fn field(self) -> Option<&'a Field> {
         match self.of {
             Of::Skin(field) => Some(field),
             Of::Plate(..) => None,

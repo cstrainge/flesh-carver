@@ -10,7 +10,10 @@ use std::{
 use flesh_kernel::{Brush, Clay, Coat, Field, Gash, Scar, Vec3};
 use rayon::prelude::*;
 
-use super::{Studio, limbs::LimbGrab, links::Follower, surveys::fill_in};
+use super::{
+    Studio, limbs::LimbGrab, links::Follower, muscle_groups::MusclesGrab, straps::StrapGrab,
+    surveys::fill_in, webs::WebGrab,
+};
 use crate::{Deed, OrbitCamera, larder::Shelf};
 
 /// The puckered skin around a scar reaches this much further than the scar.
@@ -786,7 +789,7 @@ impl Studio {
         self.surveys.is_clay_ready = false;
         if self.sculpting.is_none() && !self.wear_in_one() {
             let is_creased = self.clay.is_creased_like(&self.flesh, &self.strokes);
-            if !self.clay.holds(&self.strokes) || !is_creased {
+            if !self.clay.holds_all_of(&self.flesh, &self.strokes) || !is_creased {
                 let rest = self.resting_shape();
                 let behind = self.clay.is_behind(&rest, &self.strokes);
                 // Creases take long enough to hold up a slider.
@@ -835,7 +838,7 @@ impl Studio {
                 None => strokes.push(stroke.clone()),
             }
         }
-        if self.clay.holds(&strokes) {
+        if self.clay.holds_all_of(&self.flesh, &strokes) {
             return true;
         }
         let rest = self.resting_shape();
@@ -870,7 +873,12 @@ impl Studio {
     }
 
     fn tend_skin(&mut self) -> bool {
-        let is_held = self.grab.is_some() || self.in_hand.has::<LimbGrab>();
+        let is_held = self.grab.is_some()
+            || self.in_hand.has::<LimbGrab>()
+            || self.in_hand.has::<WebGrab>()
+            || self.in_hand.has::<StrapGrab>()
+            || self.in_hand.has::<MusclesGrab>()
+            || self.is_pulling_web();
         if !self.in_background || self.sculpting.is_some() || is_held {
             return false;
         }
@@ -956,7 +964,8 @@ impl Studio {
     /// Whether a change to an old stroke is on its way and does not show yet.
     pub fn is_catching_up(&self) -> bool {
         let is_current = || {
-            self.clay.holds(&self.strokes) && self.clay.is_creased_like(&self.flesh, &self.strokes)
+            self.clay.holds_all_of(&self.flesh, &self.strokes)
+                && self.clay.is_creased_like(&self.flesh, &self.strokes)
         };
         self.remake.is_some() && !is_current()
     }

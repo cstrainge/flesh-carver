@@ -14,6 +14,7 @@ use crate::{
         WHITE,
     },
     desk::{Desk, Dot, Ghost, Handles, Heart, Limits, Line, Look, Ring, Spindle, Sun},
+    studio::shaft,
 };
 
 /// How wide a line is, and its color.
@@ -337,7 +338,7 @@ impl Sheet {
                 _ => OUT,
             };
             let (width, color) = paint(*grip, color);
-            let points = self.places(line);
+            let points = self.places(&shaft(line));
             let [.., before, tip] = points[..] else {
                 continue;
             };

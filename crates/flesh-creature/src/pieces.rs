@@ -24,14 +24,23 @@ pub fn folders() -> Vec<PathBuf> {
     folders_of("pieces", own_folder())
 }
 
-/// The folders called `name` next to the program or above it, and then `own`.
+/// The folders called `name` next to the program or above it, and then `own`. Cargo can put the
+/// program anywhere, but tells it where its source is.
 pub fn folders_of(name: &str, own: Option<PathBuf>) -> Vec<PathBuf> {
     let chosen = std::env::var_os(format!("FLESH_{}", name.to_uppercase())).map(PathBuf::from);
     let program = std::env::current_exe().unwrap_or_default();
-    let above = program.ancestors().skip(1);
+    let source = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
+    let source = source.iter().flat_map(|source| source.ancestors());
+    let above = program.ancestors().skip(1).chain(source);
     let shipped = above.flat_map(|up| [up.join(name), up.join("Resources").join(name)]);
     let all = chosen.into_iter().chain(shipped).chain(own);
-    all.filter(|folder| folder.is_dir()).collect()
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for folder in all.filter(|folder| folder.is_dir()) {
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    folders
 }
 
 /// Where the artist's own pieces go, whether or not it is there yet.

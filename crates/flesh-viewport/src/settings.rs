@@ -4,13 +4,13 @@
 //! no layout. Leave out what does not apply right now: the panel shows what helps, not all
 //! there is.
 
-use flesh_creature::MaskLabel;
+use flesh_creature::{MaskLabel, Unit};
 use flesh_kernel::{
     Brush, FatKind, Finish, Floor, Gash, Places, Pupil, Sac, Spread, Veins, Within,
 };
 
 use crate::{
-    Anatomy, BoneDial, Brushes, Deed, Dial, Feature, Growth, HairWay, HideLook, HideZone,
+    Anatomy, BoneDial, Brushes, Deed, Dial, Drawn, Feature, Growth, HairWay, HideLook, HideZone,
     MaskBrush, MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
     app::Tunes,
     colors::Color,
@@ -105,12 +105,17 @@ pub struct Slide {
     pub is_angle: bool,
     /// Whether it is a length in millimeters, and with how many decimals.
     pub millimeters: Option<usize>,
+    /// What stands beside its name instead of a share of its range, such as a length.
+    pub says: Option<String>,
     /// What its two ends mean.
     pub ends: Option<[&'static str; 2]>,
     pub act: Box<dyn Fn(f32) -> Action>,
     /// What else can be done with it.
     pub menu: Vec<Press>,
 }
+
+/// How the label of a dial ends whose value is a length in centimeters.
+const CENTIMETERS: &str = " (cm)";
 
 /// Something to click.
 pub struct Press {
@@ -168,6 +173,7 @@ impl Slide {
             counts: false,
             is_angle: false,
             millimeters: None,
+            says: None,
             ends: None,
             act: Box::new(act),
             menu: Vec::new(),
@@ -191,6 +197,17 @@ impl Slide {
             is_logarithmic: true,
             ..self
         }
+    }
+
+    /// Shows a length on the creature, in meters, in the unit and at the size that it has in
+    /// the end.
+    fn sized(self, meters: f32, desk: &Desk<'_>) -> Self {
+        let meters = f64::from(meters) * f64::from(desk.scale);
+        let unit = desk.unit.unwrap_or_else(|| Unit::fitting(meters));
+        // Three digits are plenty here.
+        let digits = 10_f64.powi(2 - meters.abs().max(1e-9).log10().floor() as i32);
+        let says = Some(unit.show((meters * digits).round() / digits));
+        Self { says, ..self }
     }
 
     fn between(self, low: &'static str, high: &'static str) -> Self {
@@ -231,8 +248,16 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     }
     let mut selected = selected(desk);
     let dials = desk.dials.iter().enumerate();
-    let dials = dials
-        .map(|(i, dial)| Setting::Slide(Slide::dial(dial, move |value| Action::Dial(i, value))));
+    let dials = dials.map(|(i, dial)| {
+        let slide = Slide::dial(dial, move |value| Action::Dial(i, value));
+        Setting::Slide(match dial.label.strip_suffix(CENTIMETERS) {
+            Some(label) => Slide {
+                label: label.to_owned(),
+                ..slide.sized(0.01 * dial.value, desk)
+            },
+            None => slide,
+        })
+    });
     // After the first one, which says how big or how firm it is. What puts a muscle right
     // comes before them too, because there are many.
     let is_first = |setting: &&Setting| match setting {
@@ -315,19 +340,42 @@ fn export_groups(desk: &Desk<'_>) -> Vec<Setting> {
         }
     }
     if !groups.is_empty() {
-        list.push(Setting::Buttons(groups));
+        let label = match desk.export_group {
+            Some(_) => "Put it in",
+            None => "Select all in",
+        };
+        list.push(Setting::Choice {
+            label,
+            options: groups,
+        });
+    }
+    if !desk.export_groups.is_empty() {
+        let eye = |(name, _): &(String, usize)| {
+            let is_hidden = desk.hidden_groups.contains(name);
+            let more = if is_hidden {
+                "Bring it back"
+            } else {
+                "Hide it"
+            };
+            let act = Action::HideExportGroup(name.clone(), !is_hidden);
+            Press::new(label_of(name), more, act).picked(!is_hidden)
+        };
+        list.push(Setting::Choice {
+            label: "Show",
+            options: desk.export_groups.iter().map(eye).collect(),
+        });
     }
     list
 }
 
 /// The way back, with any tool in hand.
 fn hidden(desk: &Desk<'_>) -> Vec<Setting> {
-    let Some(count) = desk.isolated else {
-        return Vec::new();
-    };
-    let what = match count {
-        1 => "Only one part shows.".to_owned(),
-        _ => format!("Only {count} parts show."),
+    let groups: Vec<_> = desk.hidden_groups.iter().map(|g| label_of(g)).collect();
+    let what = match (desk.isolated, groups.is_empty()) {
+        (None, true) => return Vec::new(),
+        (None, false) => format!("Out of sight: {}.", groups.join(", ")),
+        (Some(1), _) => "Only one part shows.".to_owned(),
+        (Some(count), _) => format!("Only {count} parts show."),
     };
     let more = "Brings back the rest of the creature";
     vec![
@@ -458,8 +506,11 @@ fn bone(desk: &Desk<'_>) -> Vec<Setting> {
         }
         BoneDial::Segments(count) => {
             let act = |to: f32| Action::Bone(BoneDial::Segments(to.round() as usize));
-            Slide::new("Segments", count as f32, [1.0, 40.0], act)
-                .more("Divides the bones of this limb evenly, like a spine. They stay one bone.")
+            let more = "Divides the bones of this limb evenly, like a spine. They stay one bone.";
+            Slide {
+                counts: true,
+                ..Slide::new("Segments", count as f32, [1.0, 40.0], act).more(more)
+            }
         }
     });
     slides.map(Setting::Slide).collect()
@@ -619,6 +670,33 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                     ),
                 ],
             });
+            if desk.growth == Growth::Draw {
+                let now = desk.drawn_limb;
+                let mut strands = Slide::new(
+                    "Strands",
+                    now.strands as f32,
+                    Drawn::STRANDS,
+                    move |strands| {
+                        let strands = strands.round() as u32;
+                        Action::Drawn(Drawn { strands, ..now })
+                    },
+                )
+                .more("Several twist around each other like a rope.");
+                strands.counts = true;
+                list.push(Setting::Slide(strands));
+                let mut coil = Slide::new("Coil", now.coil, Drawn::COIL, move |coil| {
+                    Action::Drawn(Drawn { coil, ..now })
+                })
+                .more("How wide it winds around your line, like a spring.");
+                coil.ends = Some(["None", "Wide"]);
+                list.push(Setting::Slide(coil));
+                let mut tip = Slide::new("Tip", now.tip, Drawn::TIP, move |tip| {
+                    Action::Drawn(Drawn { tip, ..now })
+                })
+                .more("How thick it is where it ends.");
+                tip.ends = Some(["Pointed", "Blunt"]);
+                list.push(Setting::Slide(tip));
+            }
             if desk.thickness.is_none() {
                 list.push(hint("Click a joint to set how thick it is."));
             }
@@ -1851,7 +1929,8 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     if let Some(thickness) = desk.thickness {
         let most = thickness.max(0.2);
         let slide = Slide::new("Thickness", thickness, [0.002, most], Action::Thickness);
-        list.push(Setting::Slide(slide.logarithmic().more("[ and ]")));
+        let slide = slide.logarithmic().more("[ and ]");
+        list.push(Setting::Slide(slide.sized(2.0 * thickness, desk)));
     }
     list.extend(bone(desk));
     if !desk.depth.is_bare() {

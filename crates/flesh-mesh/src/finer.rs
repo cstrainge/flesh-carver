@@ -1,5 +1,5 @@
 use crate::maps::HashMap;
-use flesh_kernel::Vec3;
+use flesh_kernel::{PosedEye, Vec3};
 use rayon::prelude::*;
 
 use crate::{Surface, cage::Mesh};
@@ -8,10 +8,14 @@ use crate::{Surface, cage::Mesh};
 const OFF: f32 = 1.2e-3;
 /// The same, relative to the length of the edges it has then.
 const BENT: f32 = 0.08;
+/// The first on a head, relative to its length. Nothing is looked at as closely as a face.
+const OFF_HEAD: f32 = 1.4e-3;
+/// How far around an eye that does not hold, relative to its size.
+const AROUND_EYE: f32 = 2.2;
 /// How often a quad may be cut in nine.
 pub(crate) const ROUNDS: usize = 2;
 /// How many quads there may be after that, next to how many there were.
-const MOST: f32 = 2.0;
+const MOST: f32 = 2.6;
 
 /// How much more of a quad may be folded over after it was cut.
 const CRUMPLED: f32 = 0.12;
@@ -34,7 +38,15 @@ impl Mesh {
         cuts: usize,
         spared: &[bool],
     ) -> Option<Vec<usize>> {
-        let least = OFF * surface.bounds().1;
+        let least = |quad: &[u32; 4]| {
+            let middle = quad.iter().map(|i| self.points[*i as usize]).sum::<Vec3>() * 0.25;
+            let is_eye = |eye: &PosedEye| eye.center.distance(middle) < AROUND_EYE * eye.size;
+            // Lids are sewn in with quads of their own, and ears are fine as they are.
+            let head = surface.field().and_then(|field| field.head_at(middle));
+            let head = head.filter(|_| !surface.eyes().iter().any(is_eye));
+            let usual = OFF * surface.bounds().1;
+            head.map_or(usual, |head| usual.min(OFF_HEAD * head.posed.length))
+        };
         let sheets = Sheets::new(finest, cuts);
         let off = (0..self.quads.len()).into_par_iter().map(|quad| {
             let small = quad * sheets.count()..(quad + 1) * sheets.count();
@@ -56,7 +68,7 @@ impl Mesh {
             most
         });
         let off: Vec<(f32, f32)> = off.collect();
-        let is_off = |i: &usize| off[*i].0 > least && off[*i].1 > BENT;
+        let is_off = |i: &usize| off[*i].0 > least(&self.quads[*i]) && off[*i].1 > BENT;
         let mut worst: Vec<usize> = (0..off.len()).filter(is_off).collect();
         worst.sort_by(|a, b| off[*b].1.total_cmp(&off[*a].1));
         let most = (MOST - 1.0) * self.quads.len() as f32 / 9.0;

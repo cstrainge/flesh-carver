@@ -777,12 +777,39 @@ impl PosedHead {
         };
         // Other flesh may lie under the jaw.
         let away = self.distance(p).value / (NEAR_JAW * self.posed.length);
-        (1.0 - away).clamp(0.0, 1.0) * mouth.jaw_share(self.inside(p))
+        let q = self.inside(p);
+        // The floor of the mouth is on the jaw as a whole, also between the cheeks.
+        let [cheek, floor] = [mouth.jaw_share(q), mouth.floor_share(q)];
+        (1.0 - away).clamp(0.0, 1.0) * (cheek + self.in_mouth(p) * (floor - cheek))
+    }
+
+    /// Where the edge of a lip behind the corner meets the other one, if the mouth is shut at
+    /// rest.
+    pub fn joined_lips(&self, p: Vec3) -> Vec3 {
+        let mouth = self.mouth.filter(|_| self.rest_open == 0.0);
+        mouth.map_or(p, |mouth| {
+            self.posed.outside(mouth.on_lips(self.posed.inside(p)))
+        })
+    }
+
+    /// Whether a point is behind the corners of a mouth that is shut at rest, where the skin
+    /// has no opening then. From 0 in front of them to 1. A snout has long folds there instead.
+    pub fn behind_corners(&self, p: Vec3) -> f32 {
+        let mouth = self.mouth.filter(|_| self.rest_open == 0.0);
+        mouth.map_or(0.0, |mouth| {
+            self.flat() * mouth.is_behind(self.posed.inside(p))
+        })
     }
 
     /// Whether it has a mouth that is filled with flesh.
     pub fn is_filled(&self) -> bool {
         self.is_filled && self.mouth.is_some()
+    }
+
+    /// How much its mouth is that of a flat face with tight corners, and not of a snout,
+    /// from 0 to 1.
+    pub fn flat(&self) -> f32 {
+        self.mouth.map_or(0.0, |mouth| mouth.tightness())
     }
 
     /// How round the lips are, in meters.

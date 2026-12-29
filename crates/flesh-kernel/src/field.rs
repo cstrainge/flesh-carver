@@ -549,16 +549,19 @@ impl Field {
         const TRIES: usize = 5;
         let shut = self.without_openings();
         let chins: Vec<Vec<Vec3>> = self.heads.iter().map(|head| shut.chin(head)).collect();
-        let mut wide = vec![most; self.heads.len()];
+        let ajar = |head: &PosedHead| head.mouth.map_or(most, |mouth| mouth.ajar(least, most));
+        let most: Vec<f32> = self.heads.iter().map(ajar).collect();
+        let mut wide = most.clone();
         for k in 1..TRIES {
             let open = shut.with_each_mouth_open(&wide);
-            let less = most + (least - most) * k as f32 / (TRIES - 1) as f32;
-            for ((wide, head), chin) in wide.iter_mut().zip(&open.heads).zip(&chins) {
+            let part = k as f32 / (TRIES - 1) as f32;
+            let heads = open.heads.iter().zip(&chins).zip(&most);
+            for (wide, ((head, chin), most)) in wide.iter_mut().zip(heads) {
                 let deep = BURIED * head.posed.length;
                 let is_buried = |p: &&Vec3| open.distance(head.opened(**p).0).value < -deep;
                 // Some skin at the throat always folds into the neck.
                 if chin.par_iter().filter(is_buried).count() * 10 > chin.len() {
-                    *wide = less;
+                    *wide = most + (least - most) * part;
                 }
             }
         }
@@ -774,6 +777,15 @@ impl Field {
         field
     }
 
+    /// The same creature with flesh in its mouths, and its eyes as they are.
+    pub fn with_full_mouths(&self) -> Self {
+        let mut field = self.clone();
+        let heads = field.heads.iter_mut();
+        heads.for_each(|head| head.is_filled = true);
+        field.measure();
+        field
+    }
+
     /// Whether the surface at a point is a plate, an eye or a tooth, and not skin.
     pub fn is_hard_at(&self, p: Vec3) -> bool {
         self.hard(p) < self.skin(p, self.undrifted(p))
@@ -800,8 +812,8 @@ impl Field {
     }
 
     /// Only some bones of the creature, with all that is on them, and the sculpting there.
-    /// The names are those of [`Part`]s and of [plates](PosedPlate). Returns `None` if no
-    /// flesh is left.
+    /// The names are those of [`Part`]s, [plates](PosedPlate) and [heads](PosedHead). Returns
+    /// `None` if no flesh is left.
     ///
     /// What is left looks as it did, except where it ran into what is gone.
     pub fn only(&self, is_kept: impl Fn(&str) -> bool) -> Option<Self> {
@@ -863,16 +875,31 @@ impl Field {
             .filter(|crease| crease.is_on(is_kept))
             .cloned()
             .collect();
-        let heads = self.heads.iter().filter(|head| is_kept(&head.home));
-        field.heads = heads.cloned().collect();
-        let eyes = self.eyes.iter().filter(|eye| is_kept(&eye.home));
+        let shows = |head: &PosedHead| is_kept(&head.home) && is_kept(&head.name);
+        let heads: Vec<usize> = (0..self.heads.len())
+            .filter(|i| shows(&self.heads[*i]))
+            .collect();
+        field.heads = heads.iter().map(|i| self.heads[*i].clone()).collect();
+        // They are in the skin of a head if there is one.
+        let has_skin = |home: &str| {
+            let mut own = self.heads.iter().filter(|head| *head.home == *home);
+            is_kept(home) && own.all(shows)
+        };
+        let eyes = self.eyes.iter().filter(|eye| has_skin(&eye.home));
         field.eyes = eyes.cloned().collect();
         let plates = self.plates.iter().zip(&self.shells);
         let plates = plates.filter(|(plate, _)| is_kept(&plate.name));
         (field.plates, field.shells) = plates.map(|(p, shell)| (p.clone(), shell.clone())).unzip();
         field.drift = self.drift.clone();
         field.press = self.press.clone();
-        field.tugs = self.tugs.clone();
+        let tugs = self.tugs.iter().filter_map(|tug| {
+            let mut tug = *tug;
+            if let Some(lip) = &mut tug.lip {
+                lip.head = heads.binary_search(&lip.head).ok()?;
+            }
+            Some(tug)
+        });
+        field.tugs = tugs.collect();
         field.stiff = self.stiff.clone();
         field.joint_detail = self.joint_detail.clone();
         field.is_looking_back = self.is_looking_back;
@@ -1890,6 +1917,14 @@ impl Field {
     /// The slope away from any [`Fold`], without detail that spans joints.
     pub fn flesh_slope(&self) -> f32 {
         self.flesh_slope
+    }
+
+    /// The most that the distance to each part changes per unit travelled, and how far away
+    /// from its skin one can still pull on others. `None` where that says too little, because
+    /// something else stretches the flesh as well.
+    pub fn slopes_apart(&self) -> Option<(&[f32], f32)> {
+        let is_plain = self.drift.is_none() && self.tugs.is_empty() && self.one_skin().is_none();
+        is_plain.then_some((&self.steepness.parts, PULL * self.softest))
     }
 
     /// The slope that [`distance`](Self::distance) reports everywhere.

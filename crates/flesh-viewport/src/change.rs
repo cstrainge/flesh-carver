@@ -21,6 +21,8 @@ const MOST_SPHERES: usize = 64;
 pub struct Change {
     /// Everything may be.
     pub is_all: bool,
+    /// It may be another creature altogether.
+    pub is_other: bool,
     /// A bit for each segment, and for each plate.
     pub segments: Vec<u32>,
     pub plates: Vec<u32>,
@@ -33,6 +35,7 @@ impl Change {
     pub fn all() -> Self {
         Self {
             is_all: true,
+            is_other: true,
             segments: Vec::new(),
             plates: Vec::new(),
             spheres: Vec::new(),
@@ -132,9 +135,16 @@ impl Shape {
             slots,
         };
         let change = self.compare(&next);
+        let is_other = self.segments.len() != next.segments.len()
+            || self.plates.len() != next.plates.len()
+            || self.webs.len() != next.webs.len()
+            || self.heads.len() != next.heads.len();
         *self = next;
         let (Some(mut change), Some(moved)) = (change, moved) else {
-            return Change::all();
+            return Change {
+                is_other,
+                ..Change::all()
+            };
         };
         for (center, radius) in moved {
             change.sphere(center, radius);
@@ -146,6 +156,7 @@ impl Shape {
     fn compare(&self, next: &Self) -> Option<Change> {
         let mut change = Change {
             is_all: false,
+            is_other: false,
             segments: vec![0; next.segments.len().div_ceil(32)],
             plates: vec![0; next.plates.len().div_ceil(32)],
             spheres: Vec::new(),

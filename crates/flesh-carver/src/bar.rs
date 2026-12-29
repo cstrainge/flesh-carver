@@ -1,6 +1,7 @@
 //! The tool bar on the left: a tab for each kind of tool, and a strip that stays in every tab.
 //!
-//! A tab only changes what is listed. The tool in hand and what is selected stay as they are.
+//! A tab gives back the tool that was last taken from it, so what it says is what the hand does.
+//! What is selected stays selected.
 //! Tools and brushes come from the app's own lists, so a new one needs nothing here.
 
 use std::{collections::HashMap, sync::Arc};
@@ -148,6 +149,24 @@ impl Bar {
         }
     }
 
+    /// Lists the tools of a tab, and says what takes the one that belongs in the hand now.
+    fn open(&mut self, tab: Tab, entries: &[Entry]) -> Vec<Action> {
+        self.tab = tab;
+        // Whoever clicks Select wants to select, and not to go on cutting things off.
+        let last = self.last.get(tab.label()).filter(|_| tab != Tab::Select);
+        let mut listed = entries.iter().filter(|entry| entry.tab == tab);
+        let entry = match last {
+            Some(last) => listed.find(|entry| entry.name == *last),
+            // Of the brushes, the one with the key.
+            None => listed.find(|entry| entry.tool == sign(tab) && entry.key.is_some()),
+        };
+        match entry {
+            // Looking through the tabs does not take the flesh off, or put it back on.
+            Some(entry) if !entry.is_on && entry.goes_to.is_none() => entry.actions.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Keeps a tool in the strip, or lets it go. The strip always has a place left for what was
     /// used last.
     fn pin(&mut self, name: &str) {
@@ -270,9 +289,13 @@ impl Shell {
                     })
                     .child(look::icon(sign(tab).card().icon, 22.0, color))
                     .child(tab.label())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.bar.tab = tab;
-                        cx.notify();
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let actions = this.bar.open(tab, &self::entries(&this.app.desk()));
+                        if actions.is_empty() {
+                            cx.notify();
+                        } else {
+                            this.act_all(actions, window, cx);
+                        }
                     }))
             }))
     }
@@ -501,6 +524,17 @@ mod tests {
         bar.follow(&super::entries(&app.desk()));
     }
 
+    /// Without its line in `look::relief` a brush falls back to the icon that Sculpt has.
+    #[test]
+    fn every_brush_has_a_ball_of_its_own() {
+        let bare: Vec<_> = brushes(&table().desk())
+            .into_iter()
+            .filter(|brush| look::clay_ball(&brush.name, brush.color).is_none())
+            .map(|brush| brush.name)
+            .collect();
+        assert!(bare.is_empty(), "draw these in look::relief: {bare:?}");
+    }
+
     #[test]
     fn every_tool_is_listed_once_and_can_be_taken() {
         let (mut app, mut bar) = (table(), Bar::default());
@@ -527,15 +561,56 @@ mod tests {
         assert_eq!((bar.tab, &*bar.in_hand), (Tab::Sculpt, "Pose"));
     }
 
-    #[test]
-    fn looking_through_the_tabs_changes_nothing_in_hand() {
-        let (mut app, mut bar) = (table(), Bar::default());
-        take(&mut app, &mut bar, "Plate");
-        bar.tab = Tab::Move;
+    fn open(app: &mut App, bar: &mut Bar, tab: Tab) {
+        for action in bar.open(tab, &entries(&app.desk())) {
+            app.act(action);
+        }
         bar.follow(&entries(&app.desk()));
-        assert_eq!(bar.tab, Tab::Move);
-        assert_eq!(app.desk().tool, Tool::Plate);
-        assert_eq!(bar.last[Tab::Grow.label()], "Plate");
+        assert_eq!(bar.tab, tab);
+    }
+
+    #[test]
+    fn a_tab_gives_back_its_last_tool() {
+        let (mut app, mut bar) = (table(), Bar::default());
+        app.act(Action::Pick(Tool::Pose));
+        bar.follow(&entries(&app.desk()));
+        for (tab, tool) in [
+            (Tab::Select, "Select"),
+            (Tab::Grow, "Grow"),
+            (Tab::Shape, "Shape"),
+            (Tab::Sculpt, "Clay"),
+            (Tab::Move, "Pose"),
+        ] {
+            open(&mut app, &mut bar, tab);
+            assert_eq!(bar.in_hand, tool);
+        }
+        take(&mut app, &mut bar, "Crease");
+        take(&mut app, &mut bar, "Plate");
+        open(&mut app, &mut bar, Tab::Sculpt);
+        assert_eq!(bar.in_hand, "Crease");
+        open(&mut app, &mut bar, Tab::Grow);
+        assert_eq!(bar.in_hand, "Plate");
+    }
+
+    #[test]
+    fn the_select_tab_never_goes_on_cutting() {
+        let (mut app, mut bar) = (table(), Bar::default());
+        take(&mut app, &mut bar, "Cut");
+        open(&mut app, &mut bar, Tab::Select);
+        assert_eq!(app.desk().tool, Tool::Select);
+    }
+
+    #[test]
+    fn a_tab_leaves_the_anatomy_as_it_is() {
+        let (mut app, mut bar) = (table(), Bar::default());
+        for depth in Anatomy::ALL {
+            app.act(Action::Depth(depth));
+            bar.follow(&entries(&app.desk()));
+            for tab in Tab::ALL {
+                open(&mut app, &mut bar, tab);
+                assert_eq!(app.desk().depth, depth, "{tab:?}");
+            }
+        }
     }
 
     #[test]

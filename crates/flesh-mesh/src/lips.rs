@@ -6,6 +6,7 @@
 
 use crate::maps::{HashMap, HashSet};
 use flesh_kernel::{PosedHead, Vec3};
+use rayon::prelude::*;
 
 use crate::{
     Mesh, Surface,
@@ -18,15 +19,27 @@ use crate::{
 const OUTSIDE: f32 = 0.0;
 const INSIDE: f32 = 1.0;
 const GUMS: f32 = 2.2;
+/// Points this far around or further stay on the wall of the hollow instead. In a flat face the
+/// nearest skin to them may be the outside of a lip.
+const HOLLOW: f32 = 1.6;
+const DEEPEST: f32 = 3.0;
+/// How far behind the front of the gums their middle is at least, relative to half of how wide
+/// they are there.
+const DEEP: f32 = 0.8;
 /// The most steps around the lips, each a fraction of how round they are.
 const STEPS: usize = 4000;
 const STEP: f32 = 0.7;
 /// No mouth has fewer steps around it.
 const SHORTEST: usize = 12;
+/// How far the hole reaches past the edge of the mouth, relative to how round that is.
+const ROOM: f32 = 1.0;
 /// Rounds of making the hole one patch.
 const ROUNDS: usize = 12;
 
-/// A point that stays on the rounded edge of a lip.
+/// How many points along the hole are tried on each side of the one nearest to a corner.
+const NUDGE: usize = 3;
+
+/// A point that stays on the rounded edge of a lip, or inside the mouth.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Lip {
     pub point: u32,
@@ -45,6 +58,7 @@ struct Rim<'a> {
 
 impl<'a> Rim<'a> {
     fn new(surface: Surface<'a>, head: usize) -> Self {
+        let surface = surface.hollow();
         Self {
             skin: surface,
             full: surface.smooth(),
@@ -68,6 +82,15 @@ impl<'a> Rim<'a> {
         [slope(&|p| self.skin.distance(p)), slope(&|p| self.side(p))]
     }
 
+    /// Puts a point back where it belongs.
+    fn place(&self, p: Vec3, over: f32) -> Vec3 {
+        if over < HOLLOW {
+            self.settle(p, over)
+        } else {
+            self.skin.settle(self.hollow(p))
+        }
+    }
+
     /// The nearest point of the skin that is `over` of the way around the edge.
     fn settle(&self, mut p: Vec3, over: f32) -> Vec3 {
         let most = 2.0 * self.head.lip();
@@ -83,6 +106,30 @@ impl<'a> Rim<'a> {
             let det = (uu * vv - uv * uv).max(0.05 * uu * vv).max(1e-9);
             let step = u * ((a * vv - b * uv) / det) + v * ((b * uu - a * uv) / det);
             p -= step.clamp_length_max(most);
+        }
+        p
+    }
+
+    fn hinge(&self) -> Vec3 {
+        let hinge = self.head.mouth.map_or(Vec3::ZERO, |mouth| mouth.hinge());
+        self.head.posed.outside(hinge)
+    }
+
+    /// The nearest point on the wall of the hollow. Behind the lips of a flat face the nearest
+    /// skin is the outside of the lip.
+    fn hollow(&self, mut p: Vec3) -> Vec3 {
+        let long = self.head.posed.length;
+        let away = |p: Vec3| self.head.from_mouth(p) * long;
+        let h = (0.1 * self.head.lip()).min(4e-4);
+        for _ in 0..16 {
+            let here = away(p);
+            if here.abs() < 1e-5 {
+                break;
+            }
+            let along = |way: Vec3| (away(p + way * h) - away(p - way * h)) / (2.0 * h);
+            let slope = Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z));
+            let step = slope * (here / slope.length_squared().max(0.05));
+            p -= step.clamp_length_max(2.0 * self.head.lip());
         }
         p
     }
@@ -123,7 +170,20 @@ impl<'a> Rim<'a> {
 pub(crate) fn place(surface: Surface, mesh: &mut Mesh) {
     for lip in &mesh.lips {
         let p = &mut mesh.points[lip.point as usize];
-        *p = Rim::new(surface, lip.head).settle(*p, lip.over);
+        *p = Rim::new(surface, lip.head).place(*p, lip.over);
+    }
+}
+
+/// Brings the edges of the lips behind the corners together after a mouth was shut, on the
+/// `shut` skin, which goes on there as if there was no mouth.
+pub(crate) fn join(heads: &[PosedHead], shut: Surface, mesh: &mut Mesh) {
+    for lip in &mesh.lips {
+        let head = &heads[lip.head];
+        let p = &mut mesh.points[lip.point as usize];
+        *p = p.lerp(head.joined_lips(*p), (lip.over / INSIDE).min(1.0));
+        if lip.over <= INSIDE {
+            *p = p.lerp(shut.settle(*p), head.behind_corners(*p));
+        }
     }
 }
 
@@ -180,7 +240,9 @@ pub(crate) fn sew(surface: Surface, mesh: &mut Mesh) -> bool {
         };
         let is_middle = twin == Some(i);
         let rim = Rim::new(surface, i);
-        let Some((quads, line)) = hole(mesh, &rim, &faces, &other_quads, is_middle) else {
+        // With room around the lips, the skin beside them is stretched to them and not folded.
+        let cut = |room: f32| hole(mesh, &rim, &faces, &other_quads, is_middle, room);
+        let Some((quads, line)) = cut(ROOM).or_else(|| cut(0.0)) else {
             return false;
         };
         let is_free = |quad: &usize| {
@@ -197,7 +259,7 @@ pub(crate) fn sew(surface: Surface, mesh: &mut Mesh) -> bool {
             line,
             places,
             upper,
-        }) = shape(mesh, &rim, line, is_middle)
+        }) = shape(mesh, &rim, &quads, line, is_middle)
         else {
             return false;
         };
@@ -250,12 +312,15 @@ fn hole(
     faces: &[Vec<usize>],
     other_quads: &[usize],
     is_middle: bool,
+    room: f32,
 ) -> Option<(HashSet<usize>, Vec<u32>)> {
+    let (middle, reach) = rim.head.bounding_sphere();
+    let room = room * rim.head.lip() / rim.head.posed.length;
+    let is_over = |p: Vec3| p.distance(middle) < reach && rim.head.from_mouth(p) < room;
     let is_in = |quad: &[u32; 4]| {
-        let center = quad.iter().map(|p| mesh.points[*p as usize]).sum::<Vec3>() * 0.25;
-        let center = rim.full.settle(center);
-        let (_, reach) = rim.head.bounding_sphere();
-        center.distance(rim.head.bounding_sphere().0) < reach && rim.head.from_mouth(center) < 0.0
+        let corners = quad.map(|p| mesh.points[p as usize]);
+        let center = rim.full.settle(corners.iter().sum::<Vec3>() * 0.25);
+        is_over(center) || room > 0.0 && corners.into_iter().any(is_over)
     };
     let quads = mesh.quads.iter().enumerate();
     let mut quads: HashSet<usize> = quads
@@ -305,7 +370,13 @@ struct Lips {
 }
 
 /// Spreads the points around a hole along the lips.
-fn shape(mesh: &Mesh, rim: &Rim, line: Vec<u32>, is_middle: bool) -> Option<Lips> {
+fn shape(
+    mesh: &Mesh,
+    rim: &Rim,
+    quads: &HashSet<usize>,
+    line: Vec<u32>,
+    is_middle: bool,
+) -> Option<Lips> {
     let count = line.len();
     let place = |k: usize| mesh.points[line[k % count] as usize];
     let mut track = rim.trace(place(0))?;
@@ -322,41 +393,65 @@ fn shape(mesh: &Mesh, rim: &Rim, line: Vec<u32>, is_middle: bool) -> Option<Lips
         let away = |k: &usize| place(*k).distance_squared(p);
         (0..count).min_by(|a, b| away(a).total_cmp(&away(b)))
     };
-    let start = nearest(track[0])?;
-    let mut end = if is_middle {
-        let twin = mesh.twin[line[start] as usize];
-        line.iter().position(|p| *p == twin)?
-    } else {
-        nearest(track[last])?
-    };
-    // Both sides need an even number of edges.
-    if (end + count - start) % 2 == 1 {
-        end = (end + 1) % count;
-    }
-    let upper = (end + count - start) % count;
-    if upper < 2 || count - upper < 2 || count % 2 == 1 {
-        return None;
-    }
-    // Along the track in the way that fits the hole better.
-    let spread = |track: &[Vec3], last: usize| -> Vec<Vec3> {
-        let mut round = track.to_vec();
-        round.push(track[0]);
-        let mut places = even(&round[..=last], upper);
-        places.extend(even(&round[last..], count - upper));
-        places
-    };
-    let ahead = spread(&track, last);
-    track[1..].reverse();
-    let back = spread(&track, track.len() - last);
-    let far = |places: &[Vec3]| -> f32 {
-        let far = places.iter().enumerate();
-        far.map(|(k, p)| p.distance(place(start + k))).sum()
-    };
-    let places = if far(&ahead) < far(&back) {
-        ahead
-    } else {
-        back
-    };
+    let [near_start, near_end] = [nearest(track[0])?, nearest(track[last])?];
+    let mut back = track.clone();
+    back[1..].reverse();
+    let ways = [(&track, last), (&back, track.len() - last)];
+    let slots: HashMap<u32, usize> = line.iter().enumerate().map(|(k, p)| (*p, k)).collect();
+    let around: Vec<&[u32; 4]> = (mesh.quads.iter().enumerate())
+        .filter(|(i, quad)| !quads.contains(i) && quad.iter().any(|p| slots.contains_key(p)))
+        .map(|(_, quad)| quad)
+        .collect();
+    // From which point on the hole is laid along the lips, so that the skin next to it folds the
+    // least. What is nearest to a corner of the mouth is often off by one.
+    let tries = (0..=2 * NUDGE).flat_map(|s| (0..=2 * NUDGE).map(move |e| [s, e]));
+    let tries = tries.filter_map(|[s, e]| {
+        let start = (near_start + count + s - NUDGE) % count;
+        let end = if is_middle {
+            if e != NUDGE {
+                return None;
+            }
+            let twin = mesh.twin[line[start] as usize];
+            line.iter().position(|p| *p == twin)?
+        } else {
+            (near_end + count + e - NUDGE) % count
+        };
+        let upper = (end + count - start) % count;
+        // Both sides need an even number of edges.
+        let fits =
+            upper >= 2 && count - upper >= 2 && upper.is_multiple_of(2) && count.is_multiple_of(2);
+        fits.then_some((start, upper))
+    });
+    let tries: Vec<(usize, usize)> = tries.collect();
+    let laid = tries.into_par_iter().flat_map_iter(|(start, upper)| {
+        let slots = &slots;
+        let around = &around;
+        ways.into_iter().map(move |(track, last)| {
+            let mut round = track.clone();
+            round.push(track[0]);
+            let mut places = even(&round[..=last], upper);
+            places.extend(even(&round[last..], count - upper));
+            let moved = |p: u32| match slots.get(&p) {
+                Some(k) => places[(k + count - start) % count],
+                None => mesh.points[p as usize],
+            };
+            let folded = around.iter().map(|quad| {
+                let corners = quad.map(moved);
+                let out = rim.full.gradient(corners.iter().sum::<Vec3>() * 0.25);
+                let turned = |k: &usize| {
+                    let [p, next, last] = [0, 1, 3].map(|n| corners[(k + n) % 4]);
+                    (next - p).cross(last - p).dot(out) <= 0.0
+                };
+                (0..4).filter(turned).count()
+            });
+            let folded: usize = folded.sum();
+            let far = places.iter().enumerate();
+            let far = far.map(|(k, p)| p.distance(place(start + k))).sum::<f32>();
+            (folded, far, start, upper, places)
+        })
+    });
+    let best = laid.min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let (_, _, start, upper, places) = best?;
     let mut line = line;
     line.rotate_left(start);
     Some(Lips {
@@ -412,9 +507,8 @@ impl Patch {
         for over in [INSIDE, GUMS] {
             let ring = (0..count).map(|k| {
                 let point = push(mesh, rim.settle(places[k], over));
-                if over == INSIDE {
-                    mesh.lips.push(Lip { point, head, over });
-                }
+                let over = if over == INSIDE { over } else { DEEPEST };
+                mesh.lips.push(Lip { point, head, over });
                 point
             });
             let ring: Vec<u32> = ring.collect();
@@ -431,8 +525,17 @@ impl Patch {
         let mut center = |mesh: &mut Mesh, [a, b]: [u32; 2], front: u32| {
             // On from the gums, up or down into the hollow.
             let [a, b, front] = [a, b, front].map(|i| mesh.points[i as usize]);
-            let p = rim.skin.settle(a.midpoint(b).lerp(front, 0.03));
+            let middle = a.midpoint(b);
+            // A wide, short mouth needs its palate further back than its corners are, toward
+            // the hinge, where both jaws meet.
+            let back = rim.hinge() - middle;
+            let deep = DEEP * 0.5 * a.distance(b) - middle.distance(front);
+            let deep = deep.clamp(0.0, 0.5 * back.length());
+            let start = middle.lerp(front, 0.03) + back.normalize_or_zero() * deep;
+            let p = rim.place(start, DEEPEST);
             let point = push(mesh, p);
+            let over = DEEPEST;
+            mesh.lips.push(Lip { point, head, over });
             inside.push([point, point]);
             point
         };

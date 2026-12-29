@@ -18,21 +18,30 @@ const MAP_BOX = 12u;
 // are together.
 const MAP_FRESH = 15u;
 const MAP_FOLDS = 16u;
+// How far from its skin a part can still pull on others, and the least that anything counts as
+// steep.
+const MAP_PULL = 17u;
+const MAP_LEAST_SLOPE = 18u;
 // Where the pages about bent skin start, and how many fit.
-const MAP_WARPS = 17u;
-const MAP_PAGES = 18u;
-const MAP_HEAD = 20u;
+const MAP_WARPS = 19u;
+const MAP_PAGES = 20u;
+const MAP_HEAD = 24u;
 
 // The words of one cell or block: how far from its middle there is nothing, how far from the
 // skin clay can matter, the distance at its middle, and how steep that gets inside of it as far as `solid` shows.
-// Then whether `solid` is filled in here, a bit for each segment, and a bit for each plate.
+// Then whether `solid` is filled in here, how steep the flesh is at most around a block, a bit for each segment, and a bit for each plate.
 const CELL_ROOM = 0u;
 const CELL_CLAY = 1u;
 const CELL_DISTANCE = 2u;
 const CELL_STEEP = 3u;
 const CELL_NEAR = 4u;
-const CELL_MASKS = 5u;
-// A block has these in place of the last two: whether anything in it has changed, and whether
+// Set in that word where there are thin parts, which the samples in `solid` can miss.
+const CELL_THIN = 2u;
+// The rest of that word is where its page about bent skin starts, or 0 if it has none.
+const CELL_PAGE = 4u;
+const CELL_SLOPE = 5u;
+const CELL_MASKS = 6u;
+// A block has these in place of the third and the fourth: whether anything in it has changed, and whether
 // anything has in it or next to it.
 const BLOCK_CHANGED = 3u;
 const BLOCK_TOUCHED = 4u;
@@ -41,7 +50,7 @@ const BLOCK_TOUCHED = 4u;
 const CELL_SAMPLES = 4u;
 
 // A page says where the places in a cell that has skin in it were on the resting body, if that
-// bends as one piece. `CELL_NEAR` of the cell is where it starts then. There are this many
+// bends as one piece. `CELL_NEAR` of the cell says where it starts then. There are this many
 // places along each side, from one face to the other. Each takes 4 words: the place, and the
 // number of the bone that holds it with how much room the skin has there.
 const CELL_WARPS = 2u;

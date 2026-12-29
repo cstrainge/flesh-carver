@@ -149,6 +149,12 @@ impl Knob {
 }
 
 impl Studio {
+    /// Takes one in hand by name, or by that of its head.
+    #[cfg(test)]
+    pub(crate) fn tune_this_eye(&mut self, name: &str) {
+        self.eye_in_hand = Some(name.into());
+    }
+
     fn eye_named(&self, name: &str) -> Option<&Eye> {
         self.armature.eyes().iter().find(|eye| *eye.name == *name)
     }

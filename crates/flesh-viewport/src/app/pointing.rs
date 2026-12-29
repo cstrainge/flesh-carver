@@ -115,6 +115,9 @@ impl App {
                     true => CursorIcon::Copy,
                     false => CursorIcon::PointingHand,
                 };
+            } else if !self.modifiers.shift_key() && !self.modifiers.alt_key() && self.is_on_skin()
+            {
+                self.pointer = CursorIcon::Default;
             }
             return;
         }
@@ -277,13 +280,11 @@ impl App {
         }
         let ray = self.ray(self.cursor);
         if self.tool == Tool::Select {
-            let eye = self.camera.eye();
-            let is_on_part = || {
-                self.studio.strap_under(eye, ray).is_some()
-                    || self.studio.eye_under(eye, ray).is_some()
-                    || self.studio.web_under(eye, ray).is_some()
-            };
-            if self.hovered.is_some() || is_on_part() {
+            if self.hovered.is_some()
+                || self.is_on_loose_part()
+                || self.held_limb_under_cursor().is_some()
+                || self.held_joint_under_cursor().is_some()
+            {
                 self.pointer = CursorIcon::Move;
             }
             return;

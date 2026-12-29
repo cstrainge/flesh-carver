@@ -1151,12 +1151,13 @@ fn compare(card: &Card, mut field: Field, scars: ScarRelief) {
                 near.fold((kernel, kernel), |(low, high), d| (low.min(d), high.max(d)));
             is_solid && kernel < -0.005 && (low - slack..high + slack).contains(&shader)
         };
-        // Where a limb folds shut, clay belongs to whichever side is nearer on the mold. Right
-        // on the crease rounding picks one of them.
+        // Where a limb folds shut, clay belongs to whichever side is nearer on the mold. Within
+        // a fraction of a millimeter of the crease rounding picks one of them.
         let is_on_crease = || {
             let ways = [Vec3::X, Vec3::Y, Vec3::Z].map(|way| [way, -way]);
-            let near = ways.as_flattened().iter().map(|way| {
-                let p = Vec3::new(point[0], point[1], point[2]) + 1e-4 * way;
+            let ways = ways.as_flattened().iter().copied();
+            let near = ways.flat_map(|way| [1e-4 * way, 3e-4 * way]).map(|away| {
+                let p = Vec3::new(point[0], point[1], point[2]) + away;
                 field.distance(p).value
             });
             let (low, high) =

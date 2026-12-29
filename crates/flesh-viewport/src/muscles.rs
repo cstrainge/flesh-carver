@@ -8,8 +8,8 @@ use crate::{Dial, OrbitCamera, Studio};
 /// What a limb without one starts from, which is about as thick as it was.
 const FLAT: f32 = 0.9;
 /// Pushing a muscle in below this takes it off.
-const GONE: f32 = 0.7;
-const LARGEST: f32 = 3.0;
+pub(crate) const GONE: f32 = 0.7;
+pub(crate) const LARGEST: f32 = 3.0;
 
 /// A muscle in the hand.
 pub(crate) struct Flexing {

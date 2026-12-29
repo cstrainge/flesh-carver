@@ -18,11 +18,76 @@ pub(super) struct Isolated {
     joints: Vec<JointId>,
 }
 
+/// The export groups that are out of sight, and the limbs and plates in them.
+#[derive(Clone, Default)]
+pub(super) struct HiddenGroups {
+    groups: Vec<String>,
+    parts: Vec<Arc<str>>,
+}
+
+/// The limb that a joint or a segment of a bone belongs to.
+fn limb_of(part: &str) -> &str {
+    part.split_once(['.', '/']).map_or(part, |(limb, _)| limb)
+}
+
 impl Studio {
-    /// What to draw, and what the pointer is on: all of the creature, or only what is
-    /// [`isolated`](Self::isolated).
+    /// Whether all of the creature is in sight.
+    fn shows_all(&self) -> bool {
+        self.isolated.is_none() && self.hidden.parts.is_empty()
+    }
+
+    /// The export groups that are out of sight.
+    pub fn hidden_groups(&self) -> &[String] {
+        &self.hidden.groups
+    }
+
+    /// Hides everything in an export group, or shows it again. What grows from it stays, unless
+    /// it is in there too. The export is the same either way. Returns false if there would be
+    /// nothing left to see.
+    pub fn hide_group(&mut self, group: &str, is_hidden: bool) -> bool {
+        let before = self.hidden.clone();
+        self.hidden.groups.retain(|own| own != group);
+        if is_hidden {
+            self.hidden.groups.push(group.to_owned());
+        }
+        self.find_hidden();
+        self.seen();
+        if !self.shows_all() && self.seen.get().is_none_or(Option::is_none) {
+            self.hidden = before;
+            self.seen.take();
+            return false;
+        }
+        true
+    }
+
+    /// Finds what is in the hidden groups. Those that nothing is in anymore are forgotten.
+    fn find_hidden(&mut self) {
+        self.seen.take();
+        let mut hidden = std::mem::take(&mut self.hidden);
+        hidden.parts.clear();
+        if !hidden.groups.is_empty() {
+            let mut found = Vec::new();
+            for part in self.parts_to_group() {
+                let group = self.armature.export_layer(&part);
+                if let Some(group) = group.filter(|group| hidden.groups.iter().any(|g| g == group))
+                {
+                    found.push(group.to_owned());
+                    hidden.parts.push(limb_of(&part).into());
+                }
+            }
+            hidden.groups.retain(|group| found.contains(group));
+        }
+        self.hidden = hidden;
+    }
+
+    fn is_in_hidden_group(&self, part: &str) -> bool {
+        self.hidden.parts.iter().any(|own| **own == *limb_of(part))
+    }
+
+    /// What to draw, and what the pointer is on: all of the creature, or what is left of it
+    /// when some is [`isolated`](Self::isolated) or [hidden](Self::hide_group).
     pub fn seen(&self) -> &Field {
-        if self.isolated.is_none() {
+        if self.shows_all() {
             return self.flesh();
         }
         let only = self.seen.get_or_init(|| {
@@ -31,13 +96,17 @@ impl Studio {
                 if let Some((limb, _)) = name.split_once('/') {
                     let mut joints = self.points.iter();
                     return joints.any(|joint| {
-                        let own = self.armature.name(*joint);
-                        own.split_once('.').map_or(own, |(own, _)| own) == limb
-                            && self.shows_bone(*joint)
+                        limb_of(self.armature.name(*joint)) == limb && self.shows_bone(*joint)
                     });
                 }
                 // A plate goes with the bone that it lies on.
                 let plate = self.plate_named(name);
+                if plate.is_some() && self.is_in_hidden_group(name) {
+                    return false;
+                }
+                if self.armature.heads().iter().any(|head| *head.name == *name) {
+                    return !self.is_in_hidden_group(name);
+                }
                 let joint = self.armature.find(plate.map_or(name, |plate| &plate.home));
                 joint.is_some_and(|joint| self.shows_bone(joint))
             })
@@ -74,6 +143,7 @@ impl Studio {
     /// Shows all of the creature again.
     pub fn show_all(&mut self) {
         self.isolated = None;
+        self.hidden = HiddenGroups::default();
         self.seen.take();
     }
 
@@ -88,6 +158,9 @@ impl Studio {
 
     /// Whether a joint can be seen and touched.
     pub fn shows_joint(&self, joint: JointId) -> bool {
+        if self.is_in_hidden_group(self.armature.name(joint)) {
+            return false;
+        }
         self.isolated().is_none_or(|starts| {
             let mut starts = starts.iter();
             starts.any(|start| self.leads_to(*start, joint))
@@ -96,6 +169,9 @@ impl Studio {
 
     /// Whether the bone that leads to a joint shows.
     fn shows_bone(&self, joint: JointId) -> bool {
+        if self.is_in_hidden_group(self.armature.name(joint)) {
+            return false;
+        }
         self.isolated().is_none_or(|starts| {
             starts.iter().any(|start| {
                 // What leads to the start of a limb is inside of the body.
@@ -107,7 +183,7 @@ impl Studio {
 
     /// The hair to draw, where it is now.
     pub fn seen_hair(&self) -> Cow<'_, [Lock]> {
-        if self.isolated.is_none() {
+        if self.shows_all() {
             return Cow::Borrowed(&self.hair.shown);
         }
         let which = self.hair.which.iter().map(Some);
@@ -120,7 +196,7 @@ impl Studio {
 
     /// Whether the skin that a lock of hair grows from shows.
     pub(super) fn shows_lock(&self, (stroke, side): Which) -> bool {
-        self.isolated.is_none() || {
+        self.shows_all() || {
             let root = self.strokes[stroke][side].points().first();
             let bone = root
                 .into_iter()
@@ -133,7 +209,7 @@ impl Studio {
 
     /// Finds the limbs again after the creature has changed.
     pub(super) fn isolate_again(&mut self) {
-        self.seen.take();
+        self.find_hidden();
         let Some(mut only) = self.isolated.take() else {
             return;
         };

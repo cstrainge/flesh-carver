@@ -60,6 +60,12 @@ pub(crate) struct JawGrab {
 }
 
 impl Studio {
+    /// Takes one in hand by name, or by that of its head.
+    #[cfg(test)]
+    pub(crate) fn tune_this_mouth(&mut self, name: &str) {
+        self.mouth_in_hand = Some(name.into());
+    }
+
     /// What a click with the Pieces tool makes, if that is not to pull out a limb.
     pub fn feature(&self) -> Option<Feature> {
         self.feature
@@ -139,7 +145,7 @@ impl Studio {
             let (hold, pull) = if let Some(tooth) = head.tooth_at(hit) {
                 let way = tooth.tip - tooth.root;
                 let jaw = usize::from(tooth.is_lower);
-                let now = from.longer[jaw][tooth.index].max(1e-3);
+                let now = from.lengths()[jaw][tooth.index].max(1e-3);
                 let open = if tooth.is_lower { from.open } else { 0.0 };
                 let way = Quat::from_rotation_x(open) * way;
                 let way = head.posed.turn * way * (length / now);
@@ -227,7 +233,7 @@ impl Studio {
             Hold::Jaw => mouth.open += by,
             Hold::Corner(_) => {}
             Hold::Lips(ahead) => mouth = mouth.bent(ahead, by, BEND),
-            Hold::Tooth(jaw, index) => mouth.longer[jaw][index] += by,
+            Hold::Tooth(jaw, index) => mouth = mouth.with_longer(jaw, index, by),
         }
         let head = grab.head.clone();
         self.set_mouth(&head, mouth.limited());
@@ -598,6 +604,39 @@ mod tests {
   }
 }
 ";
+
+    #[test]
+    fn teeth_come_back_with_their_number() {
+        let folder = std::env::temp_dir().join(format!("flesh-teeth-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("beast.flesh");
+        let teeth = "neck_left.points[1]
+      mouth_corner = 0.3
+      teeth_count = 7
+      teeth_upper = [0.6, 1.75, 0.8, 0.66, 1.25, 0.6, 0.74]
+      teeth_lower = [1.5, 0.65, 0.72, 0.6, 0.78, 1.05, 0.5]
+    }";
+        std::fs::write(&path, BEAST.replace("neck_left.points[1] }", teeth)).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        let mouth = |studio: &Studio| studio.tuned_mouth().unwrap().1;
+        let before = mouth(&studio);
+        assert_eq!(before.teeth, 7);
+        // In one drag, and in one after the other with the file closed in between.
+        for ends in [false, true] {
+            for count in [6, 3, 0, 12, 7] {
+                studio.set_mouth_dial(4, count as f32);
+                assert_eq!(mouth(&studio).teeth, count);
+                if ends {
+                    studio.jaw_release();
+                    studio.save().unwrap();
+                    studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+                }
+            }
+            studio.jaw_release();
+            assert_eq!(mouth(&studio), before);
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn any_limb_can_bite() {
