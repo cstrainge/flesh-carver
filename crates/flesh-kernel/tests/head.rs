@@ -1320,3 +1320,28 @@ fn teeth_in_gums_stand_in_an_arch_and_meet_behind_shut_lips() {
     let sides: Vec<_> = of(false).iter().map(|tooth| tooth.root.x).collect();
     assert!(sides.windows(2).all(|two| two[0] > two[1]), "{sides:?}");
 }
+
+#[test]
+fn a_mouth_on_the_way_does_not_swallow_a_hole() {
+    for (mouth, bare) in mouths() {
+        let head = &bare.heads()[0];
+        for z in [0.6, 0.75] {
+            // Under the chin, on the other side of the mouth from the bone.
+            let below = head.rest.outside(Vec3::new(0.0, -2.0, z));
+            let up = head.rest.turn * Vec3::Y;
+            let Some(hit) = bare.raycast(below, up) else {
+                continue;
+            };
+            if bare.head_at(hit).is_none() {
+                continue;
+            }
+            let eye = Eye::on("eye", &bare, hit, 0.004).unwrap();
+            let mut armature = neck();
+            armature.head_mut("head").unwrap().mouth = Some(mouth);
+            armature.add_eye(eye);
+            let field = armature.compile().unwrap();
+            let center = field.eyes()[0].center;
+            assert!(center.distance(hit) < 0.01, "{hit} {center} {mouth:?}");
+        }
+    }
+}
