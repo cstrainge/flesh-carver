@@ -26,6 +26,7 @@ mod beating;
 mod bond;
 mod carry;
 mod cleave;
+mod combing;
 mod covers;
 mod drags;
 mod expressions;
