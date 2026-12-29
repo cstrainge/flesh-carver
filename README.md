@@ -523,6 +523,25 @@ In Unreal, turn on Flip Green Channel for the normals. How it works is in
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
 
+### Record what annoys you
+
+Press *Record* at the top, or Ctrl+Shift+R (Cmd+Shift+R on a Mac), and work as you always
+do. When something sucks, press `T`. That marks the moment, and a second `T` right after it
+lets you type why. Without a recording, `T` starts one. *Stop* shows you the file, which is in
+`FleshCarver/Recordings` in your documents.
+
+The file has a copy of your creature, everything you did with its time, how long each step took,
+and a small picture for every mark. It has no sound, and it stays on your computer until
+you send it to someone. What they do with it:
+
+```sh
+flesh-carver replay trip.trip --out looked-at
+```
+
+That goes through all of it again without a window, and says what happened at each mark. For each one
+it saves the creature as it was then, the picture from back then and a new one from today's program.
+`--until 2` stops at the second mark, and `--no-drawing` needs no graphics card.
+
 ### Use it in a build
 
 A build process can make everything a game needs straight from the `.flesh` files. These
@@ -637,7 +656,7 @@ From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out
 - `flesh-viewport`: what the app does, without its window: the tools, the commands and their
   shortcuts, and the sphere-tracing shader. New tools start in `src/tools.rs`, and
   `src/commands.rs` lists all that the search finds. `src/shaders/map.wgsl` explains the map
-  that keeps rays from looking at every part.
+  that keeps rays from looking at every part. `src/trip.rs` describes recordings.
 - `flesh-cli`: the commands for scripts and build processes.
 - `flesh-carver`: the program itself, with its window and its panels.
 - `flesh-desk`: the next window, made with GPUI, which gets the new layout. Start it with

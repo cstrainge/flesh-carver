@@ -214,7 +214,7 @@ impl Keys {
 }
 
 /// The key for a moment that sucks.
-const MARK: &str = "w";
+const MARK: &str = "t";
 
 /// Whether this key marks a moment, which works whatever else is going on.
 pub fn marks(key: &Key, held: Modifiers) -> bool {

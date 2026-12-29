@@ -270,7 +270,7 @@ impl App {
         self.hear(|| Step::Held(held));
         self.hear(|| Step::Pen(pen));
         self.hear(|| Step::Moved([cursor.x, cursor.y]));
-        self.say("Recording. Press W when something sucks.");
+        self.say("Recording. Press T when something sucks.");
     }
 
     /// Ends the recording and shows its file.
@@ -332,9 +332,9 @@ impl App {
         self.travel.marked = Some(now);
         self.travel.wants_picture = true;
         self.say(if is_late {
-            "Marked, and recording from here on. Press W again to say why."
+            "Marked, and recording from here on. Press T again to say why."
         } else {
-            "Marked. Press W again to say why."
+            "Marked. Press T again to say why."
         });
     }
 

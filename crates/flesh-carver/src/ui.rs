@@ -466,7 +466,7 @@ fn record_button(ui: &mut Ui, desk: &Desk<'_>, is_wide: bool, actions: &mut Vec<
                 n => format!("Stop recording, {n} marks"),
             };
             let button = Button::new(RichText::new(text).color(BONE)).fill(OXBLOOD);
-            (button, "Press W when something sucks".to_owned())
+            (button, "Press T when something sucks".to_owned())
         }
     };
     if ui.add(button).on_hover_text(more).clicked() {

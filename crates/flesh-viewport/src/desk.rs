@@ -331,7 +331,8 @@ pub enum Saved<'a> {
     Failed(&'a str),
 }
 
-/// What the artist asked for.
+/// What the artist asked for. Recordings have these in them, so whatever is in one has to be
+/// readable by serde, and must not say where a file is. See [`trip`](crate::trip).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     /// Whether to change old strokes instead of making new ones.

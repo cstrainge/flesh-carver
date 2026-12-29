@@ -101,9 +101,9 @@ fn a_trip_ends_with_the_same_creature() {
     pull(&mut app, 1, [40.0, 20.0]);
     // Turns the view.
     drag(&mut app, [100.0, 100.0], [300.0, 140.0]);
-    press(&mut app, "w", false);
+    press(&mut app, "t", false);
     assert_eq!(app.desk().records, Some(1));
-    press(&mut app, "w", false);
+    press(&mut app, "t", false);
     assert_eq!(app.desk().asks_why, Some(1));
     ask(&mut app, Action::SayWhy("it jumps".into()));
     assert_eq!(app.desk().asks_why, None);
@@ -183,7 +183,7 @@ fn a_mark_starts_a_recording_and_one_that_was_cut_off_can_be_read() {
     app.moved(Point::new(x, y));
     app.button(MouseButton::Left, true);
     app.moved(Point::new(x + 40.0, y));
-    press(&mut app, "w", false);
+    press(&mut app, "t", false);
     assert_eq!(app.desk().records, Some(1));
     assert!(app.shutter().is_some() && app.shutter().is_none());
     let path = app.finish_trip();
@@ -206,7 +206,7 @@ fn a_mark_in_the_middle_of_a_drag_leaves_it_alone() {
     app.moved(Point::new(x, y));
     app.button(MouseButton::Left, true);
     app.moved(Point::new(x + 40.0, y));
-    press(&mut app, "w", false);
+    press(&mut app, "t", false);
     assert!(app.is_dragging() && app.desk().records == Some(1));
     let path = app.finish_trip();
     let mut replay = Replay::open(&path).unwrap();
