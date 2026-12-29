@@ -1179,6 +1179,14 @@ fn skin(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             choice(false, "Tears", torn),
         ],
     });
+    if let Some(is_on) = desk.rides {
+        list.push(Setting::Switch {
+            label: "Rides the joint",
+            more: "It stays in front of the joint as that bends, like a kneecap".to_owned(),
+            is_on,
+            act: Action::Ride,
+        });
+    }
 }
 
 fn play(desk: &Desk<'_>) -> Press {
