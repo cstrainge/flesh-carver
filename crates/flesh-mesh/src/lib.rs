@@ -62,6 +62,7 @@ mod maps;
 mod model;
 mod obj;
 mod pack;
+mod pieces;
 mod quick;
 mod ribs;
 mod sheet;

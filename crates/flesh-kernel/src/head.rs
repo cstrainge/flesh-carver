@@ -553,7 +553,8 @@ pub struct HeadPlace {
 }
 
 impl HeadPlace {
-    fn inside(&self, p: Vec3) -> Vec3 {
+    /// Where a point of the world is in the head's frame, relative to its length.
+    pub fn inside(&self, p: Vec3) -> Vec3 {
         self.turn.inverse() * (p - self.origin) / self.length
     }
 
