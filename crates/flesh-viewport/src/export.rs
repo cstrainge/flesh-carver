@@ -284,13 +284,22 @@ pub fn print(
     print: &Print,
     path: &Path,
 ) -> Result<String, Box<dyn Error>> {
-    let solid = Solid::new(flesh, print)?;
-    solid.write_stl(BufWriter::new(File::create(path)?))?;
+    let solids = Solid::pieces(flesh, print)?;
     let file = path.file_name().unwrap_or_default().to_string_lossy();
-    let mut told = format!(
-        "Exported {file}, {:.0} mm at its longest, with {:.0} ml of resin",
+    let mut told = if let [solid] = &*solids {
+        solid.write_stl(BufWriter::new(File::create(path)?))?;
+        format!("Exported {file}")
+    } else {
+        let folder = write_pieces(&solids, path)?;
+        let count = solids.len();
+        format!("Exported {count} pieces to {folder}, numbered from the ground up")
+    };
+    let solid = &solids[0];
+    let volume = solids.iter().map(|solid| solid.volume).sum::<f32>();
+    told += &format!(
+        ", {:.0} mm at its longest, with {:.0} ml of resin",
         print.size,
-        solid.volume.max(1.0)
+        volume.max(1.0)
     );
     if solid.drains > 0 {
         told += &format!(" and {} drain holes", solid.drains);
@@ -303,6 +312,24 @@ pub fn print(
         told += &format!(" {behind}");
     }
     Ok(told)
+}
+
+/// Puts each piece in a folder next to where one file would go. Returns its name.
+fn write_pieces(solids: &[Solid], path: &Path) -> io::Result<String> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let folder = format!("{stem}_pieces");
+    let there = path.with_file_name(&folder);
+    fs::create_dir_all(&there)?;
+    let file = |i: usize| there.join(format!("{stem}_{i}.stl"));
+    for (i, solid) in solids.iter().enumerate() {
+        solid.write_stl(BufWriter::new(File::create(file(i + 1))?))?;
+    }
+    // Those left from last time would not fit.
+    let old = (solids.len() + 1..).map(file);
+    for old in old.take_while(|old| old.is_file()) {
+        fs::remove_file(old)?;
+    }
+    Ok(folder)
 }
 
 #[expect(clippy::too_many_arguments)]

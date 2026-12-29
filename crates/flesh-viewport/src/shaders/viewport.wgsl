@@ -144,7 +144,14 @@ fn surface_normal(p: vec3f, h: f32, skin: f32) -> vec3f {
     // The samples know nothing of scars. And where a pixel covers more than they do, the flesh
     // comes out smoother than they are, which would show as a seam.
     let gap = map_number(MAP_EDGE) / f32(CELL_SAMPLES);
-    if view.scar_height == 0.0 && h < 0.5 * gap {
+    // The normal takes samples from around here, which may be in the cells next to this one.
+    var is_fine = false;
+    for (var i = 0u; i < 8u && !is_fine; i++) {
+        let corner = 1.0 - 2.0 * vec3f(vec3u(i, i >> 1u, i >> 2u) & vec3u(1u));
+        let cell = cell_at(p + 1.5 * gap * corner).at;
+        is_fine = cell == 0u || (map[cell + CELL_NEAR] & CELL_FINE) != 0u;
+    }
+    if !ASKS_FLESH && view.scar_height == 0.0 && h < 0.5 * gap && !is_fine {
         let smoothed = smooth_normal(p);
         if any(smoothed != vec3f(0.0)) {
             if tint_entry(0u).y != 0u {

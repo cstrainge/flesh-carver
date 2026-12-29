@@ -2,6 +2,8 @@
 
 use std::{error::Error, sync::Mutex};
 
+use rayon::prelude::*;
+
 use super::{opening::Source, *};
 use crate::{
     engines::{self, Engine, EngineKind, Project},
@@ -52,6 +54,7 @@ impl App {
             Some(Next::Quit) => {
                 self.end_trip();
                 self.keeper.finish();
+                self.portrait.finish();
                 self.is_done = true;
             }
             None => {}
@@ -285,15 +288,24 @@ impl App {
     /// Has the next picture drawn that is not there yet. One at a time, and only while
     /// somebody looks at them, so that the graphics card stays free.
     pub(super) fn draw_next(&mut self) {
+        if self.is_drawing || self.prefabs.is_empty() {
+            return;
+        }
         let is_soon = |prefab: &&Prefab| matches!(prefab.picture, Picture::Soon);
-        let next = self.prefabs.iter().find(is_soon);
-        if let Some(path) = next.and_then(|prefab| prefab.drawn_from.clone())
-            && !self.is_drawing
-        {
+        let mut wanted = self.prefabs.iter().filter(is_soon);
+        if !self.has_looked {
+            // Reading them all can take a moment, but not as long as drawing one.
+            self.has_looked = true;
+            let wanted: Vec<_> = wanted.filter_map(Prefab::sketch).collect();
+            self.is_drawing = true;
+            self.errands.push(Errand::Work(Box::new(move || {
+                Picked::Drawn(wanted.into_par_iter().map(prefabs::Sketch::find).collect())
+            })));
+        } else if let Some(path) = wanted.find_map(|prefab| prefab.drawn_from.clone()) {
             self.is_drawing = true;
             self.errands.push(Errand::Work(Box::new(move || {
                 let picture = prefabs::draw(&path);
-                Picked::Drawn(path, picture)
+                Picked::Drawn(vec![(path, picture)])
             })));
         }
     }
@@ -301,6 +313,7 @@ impl App {
     pub(super) fn close_choices(&mut self) {
         self.choices = None;
         self.prefabs = Vec::new();
+        self.has_looked = false;
     }
 
     pub(super) fn ask_where_to_keep_body(&mut self) {
@@ -372,7 +385,11 @@ impl App {
         self.studio.finish_clay();
         let flesh = self.studio.standing_flesh();
         let scars = self.studio.strokes().to_vec();
-        let work = self.begin("Casting it in one piece");
+        let work = self.begin(if print.most.is_some() {
+            "Cutting it into pieces"
+        } else {
+            "Casting it in one piece"
+        });
         self.errands.push(Errand::Work(Box::new(move || {
             let told = export::print(&flesh, &scars, &print, &path);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
