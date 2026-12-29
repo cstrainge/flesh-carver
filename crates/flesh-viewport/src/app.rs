@@ -10,6 +10,7 @@ use std::{
 
 use flesh_mesh::{Print, Size};
 
+use crate::settings::FLOPPY;
 use crate::studio::{WHOLE, Webbed};
 use crate::{
     Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, KnotKind,
@@ -368,6 +369,8 @@ enum Tuning {
     Joint,
     Stroke,
     Dial,
+    /// What a mask looks like.
+    Finish,
     /// How much of an expression there is.
     Expression,
     /// How strongly the bones show.
@@ -1432,6 +1435,22 @@ impl App {
         stem.map_or("Demo arm", |stem| stem.to_str().unwrap_or("?"))
     }
 
+    /// What stands in the title bar: the program, what it was built from, and the file.
+    pub fn title(&self) -> String {
+        let build = match &self.travel.build {
+            build if build.is_empty() => String::new(),
+            build => format!(" ({build})"),
+        };
+        let file = match &self.path {
+            Some(path) if self.studio.can_save() && !self.is_new => path
+                .file_name()
+                .map_or_else(|| "?".into(), |name| name.to_string_lossy()),
+            _ => format!("{}, no file yet", self.name()).into(),
+        };
+        let version = env!("CARGO_PKG_VERSION");
+        format!("Flesh Carver {version}{build} \u{b7} {file}")
+    }
+
     pub fn act(&mut self, action: Action) {
         if self.animate.is_on && !keeps_stage(&action) {
             // It all works on the creature in its own pose.
@@ -1773,6 +1792,19 @@ impl App {
                     self.studio.export_mask(mask, exports);
                 }
             }
+            Action::MaskFinish(finish) => {
+                self.tuning = Some(Tuning::Finish);
+                self.studio.set_mask_finish(finish);
+            }
+            Action::MaskColor(color) => {
+                self.tuning = Some(Tuning::Finish);
+                let picked = self.studio.picked_mask();
+                let finish = picked.and_then(|mask| self.studio.masks()[mask].finish);
+                if let Some(finish) = finish {
+                    let finish = finish.with_light(color.into());
+                    self.studio.set_mask_finish(Some(finish));
+                }
+            }
             Action::ClearMask(mask) => self.studio.clear_mask(mask),
             Action::RemoveMask(mask) => self.studio.remove_mask(mask),
             Action::ShapeSpot(only) => self.studio.shape_spot(only),
@@ -2076,6 +2108,7 @@ impl App {
         match self.tuning.take() {
             Some(Tuning::Joint) => self.studio.drop_joint(),
             Some(Tuning::Stroke) => self.studio.stroke_release(),
+            Some(Tuning::Finish) => self.studio.finish_release(),
             Some(Tuning::Expression) => self.studio.face_release(),
             Some(Tuning::Floor) => self.studio.release_floor(),
             Some(Tuning::Bones) if self.travel.is_replay => {}
@@ -2579,7 +2612,7 @@ impl App {
 
     fn loose_dial(&self, limb: usize) -> Dial {
         Dial {
-            label: "Loose limb".to_owned(),
+            label: FLOPPY.to_owned(),
             value: self.studio.loose(limb),
             range: [0.0, 1.0],
         }
@@ -5318,6 +5351,19 @@ pub mod tests {
         });
         app.key(Key::Character(key.into()));
         app.set_modifiers(Modifiers::default());
+    }
+
+    #[test]
+    fn the_title_tells_the_version_and_the_file() {
+        let mut app = table();
+        app.set_build("abc123");
+        let title = app.title();
+        assert!(title.starts_with("Flesh Carver "), "{title}");
+        assert!(title.contains("(abc123)"), "{title}");
+        assert!(title.ends_with("no file yet"), "{title}");
+        app.path = Some("/somewhere/shambler.flesh".into());
+        app.is_new = false;
+        assert!(app.title().ends_with(" shambler.flesh"));
     }
 
     #[test]

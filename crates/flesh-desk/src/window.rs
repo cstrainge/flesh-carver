@@ -105,7 +105,8 @@ fn platform() -> Result<Rc<dyn gpui::Platform>, Box<dyn Error>> {
 
 fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     let camera = app::first_view(&creature.studio, creature.is_new && !creature.is_sample);
-    let app = app::start(creature, camera, true);
+    let mut app = app::start(creature, camera, true);
+    app.set_build(env!("FLESH_BUILD"));
     let platform = platform()?;
     let application = gpui::Application::with_platform(platform);
     #[cfg(target_os = "macos")]
@@ -121,7 +122,7 @@ fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), B
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
-            window.set_window_title("FleshCarver");
+            window.set_window_title(&app.title());
             let shell = cx.new(|cx| Shell::new(app, window, cx));
             shell.update(cx, |shell, cx| shell.begin(copies, window, cx));
             shell
@@ -196,6 +197,9 @@ fn set_look(cx: &mut gpui::App) {
     theme.selection = tint(OXBLOOD).into();
 }
 
+/// How often the graphics card may give up within a minute before the window leaves it alone.
+const MOST_LOSSES: usize = 2;
+
 pub struct Shell {
     pub app: App,
     pub bar: Bar,
@@ -207,6 +211,12 @@ pub struct Shell {
     is_behind: bool,
     /// Why there is no view, if there never will be.
     problem: Option<String>,
+    /// Whether the creature reaches the window as copied pictures.
+    copies: bool,
+    /// When the graphics card gave up lately.
+    losses: Vec<Instant>,
+    /// What the title bar says.
+    title: String,
     sharpness: Sharpness,
     path: Path,
     pen: Option<Pen>,
@@ -245,6 +255,9 @@ impl Shell {
             view: None,
             is_behind: false,
             problem: None,
+            copies: false,
+            losses: Vec::new(),
+            title: String::new(),
             sharpness: Sharpness::default(),
             path: Path::default(),
             pen: None,
@@ -289,7 +302,36 @@ impl Shell {
             }
         })
         .detach();
+        self.copies = copies;
         warm_up(copies, window, cx);
+    }
+
+    /// Starts over with the graphics card after it has given up. The creature is not on there,
+    /// so nothing is lost.
+    fn start_card_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.view = None;
+        self.is_behind = false;
+        self.sharpness.reset();
+        if self.may_try_again(Instant::now()) {
+            // The window goes on meanwhile.
+            cx.on_next_frame(window, |this, window, cx| {
+                warm_up(this.copies, window, cx);
+                cx.notify();
+            });
+        } else {
+            self.problem = Some(
+                "the graphics card keeps giving up. Save your creature and start Flesh Carver again"
+                    .into(),
+            );
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+    }
+
+    /// Each time disturbs all other programs as well, so it is not tried forever.
+    fn may_try_again(&mut self, now: Instant) -> bool {
+        self.losses.retain(|at| now - *at < Duration::from_secs(60));
+        self.losses.push(now);
+        self.losses.len() <= MOST_LOSSES
     }
 
     fn arrive(&mut self, view: Result<View, String>, cx: &mut Context<Self>) {
@@ -426,6 +468,11 @@ impl Shell {
             self.app.go_on_to(Instant::now());
         }
         window.set_window_edited(self.app.is_unsaved());
+        let title = self.app.title();
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
         let brush = self.app.desk().ring.map(|ring| ring.at);
         self.app.set_brush(brush);
         self.app.answer(Vec::new(), None, self.side.is_pulling());
@@ -452,6 +499,7 @@ impl Shell {
         let want = self.sharpness.settle(frame, is_still, view.share(), now);
         let is_behind = match view.draw(want, area, window) {
             Ok(is_behind) => is_behind,
+            Err(_) if view.is_lost() => return self.start_card_again(window, cx),
             Err(error) => {
                 self.view = None;
                 self.problem = Some(error.to_string());
@@ -482,6 +530,9 @@ impl Shell {
         let mask = Some(ContentMask { bounds: area });
         window.with_content_mask(mask, |window| paint(&marks, area.origin, window, cx));
         self.app.drawn();
+        if self.view.as_ref().is_some_and(View::is_lost) {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
     }
 
     fn shows_creature_at(&self, at: gpui::Point<Pixels>) -> bool {
@@ -782,7 +833,7 @@ impl Shell {
         }));
         self.shows_about.then(|| {
             ask(
-                "FleshCarver".into(),
+                "Flesh Carver".into(),
                 concat!("Version ", env!("CARGO_PKG_VERSION")).into(),
                 div()
                     .flex()
@@ -912,7 +963,7 @@ impl Shell {
             return Some(ask(
                 format!("Bring back {}?", shelf::name(&leftover.work.path)),
                 format!(
-                    "FleshCarver stopped before you saved. This is your work from {}.",
+                    "Flesh Carver stopped before you saved. This is your work from {}.",
                     leftover.ago()
                 ),
                 div().flex().flex_wrap().gap_2().children(answers),
@@ -1149,6 +1200,10 @@ impl Render for Shell {
         let waiting = self.view.is_none().then(|| {
             let (text, color) = match &self.problem {
                 Some(problem) => (format!("The creature cannot be drawn: {problem}"), ALARM),
+                None if !self.losses.is_empty() => (
+                    "The graphics card gave up. Starting it again, your creature is safe.".into(),
+                    DIM,
+                ),
                 None => (
                     "Getting the graphics card ready. The first time can take a minute.".into(),
                     DIM,
@@ -1163,7 +1218,7 @@ impl Render for Shell {
                 .p_6()
                 .bg(tint(PANEL))
                 .text_color(tint(color))
-                .child(text)
+                .child(div().max_w_full().text_center().child(text))
         });
         if !cx.has_active_drag() {
             self.held = None;

@@ -52,7 +52,9 @@
 //!   number is how thick the limb was there. If it is thicker now, the stroke is bigger by as
 //!   much.
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
-//!   the name keeps it out of exports. `paint` is a stroke on one: the name of the mask,
+//!   the name keeps it out of exports. `look #955F57 0.64 0` after that is what the creature
+//!   looks like there: a color, how much it shines from 0 to 1, and how much is left of the
+//!   pores. `paint` is a stroke on one: the name of the mask,
 //!   the width, and how much paint, which is negative if it wiped paint off.
 //!   At the end of the line of any stroke, `slider` and the name of a slider of the creature
 //!   say that the stroke comes and goes with it: `crease 0.004 0.5 slider wrinkled`.
@@ -74,7 +76,9 @@
 
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
-use flesh_kernel::{Anchor, Armature, Brush, Coords, Floor, Move, Quat, Scar, Stance, Vec2, Vec3};
+use flesh_kernel::{
+    Anchor, Armature, Brush, Coords, Finish, Floor, Move, Quat, Scar, Stance, Vec2, Vec3,
+};
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -167,6 +171,8 @@ pub struct MaskLabel {
     pub name: Arc<str>,
     /// Whether it comes out as a texture.
     pub exports: bool,
+    /// What the creature looks like where it is painted, if it changes that.
+    pub finish: Option<Finish>,
 }
 
 impl MaskLabel {
@@ -508,7 +514,7 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
         let kept = if mask.exports { "" } else { " kept" };
         entries.push(Entry {
             kind: Kind::Mask,
-            text: format!("mask {}{kept}", mask.name),
+            text: format!("mask {}{kept}{}", mask.name, look(mask.finish)),
         });
     }
     let strokes = carving.strokes.iter().map(|stroke| Entry {
@@ -568,6 +574,15 @@ fn pose_lines(carving: &Carving, set: &mut impl FnMut(String)) {
         }
         set(text);
     }
+}
+
+/// What goes at the end of the line about a mask with a look of its own.
+fn look(finish: Option<Finish>) -> String {
+    finish.map_or(String::new(), |finish| {
+        let [r, g, b] = finish.color;
+        let [shine, pores] = [finish.shine, finish.pores].map(|v| f32::from(v) / 100.0);
+        format!(" look #{r:02X}{g:02X}{b:02X} {shine} {pores}")
+    })
 }
 
 /// Strokes as a `carving` block, to go below a creature that has none.
@@ -1033,12 +1048,20 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             strokes.push(vec![(scar, Vec::new())]);
         }
         "mask" => {
-            let (name, exports) = match rest.split_once(' ') {
-                None => (rest, true),
-                Some((name, "kept")) => (name, false),
+            let mut words = rest.split_whitespace().peekable();
+            let name = words.next()?;
+            let exports = words.next_if_eq(&"kept").is_none();
+            let finish = match words.next() {
+                None => None,
+                Some("look") => Some(read_finish(&mut words)?),
                 Some(_) => return None,
             };
-            label(&mut contents.carving.masks, name)?.exports = exports;
+            if words.next().is_some() {
+                return None;
+            }
+            let label = label(&mut contents.carving.masks, name)?;
+            label.exports = exports;
+            label.finish = finish;
         }
         "action" => {
             let mut words = rest.split(' ');
@@ -1190,10 +1213,26 @@ fn label<'a>(masks: &'a mut Vec<MaskLabel>, name: &str) -> Option<&'a mut MaskLa
         masks.push(MaskLabel {
             name: name.into(),
             exports: true,
+            finish: None,
         });
         masks.len() - 1
     });
     masks.get_mut(i)
+}
+
+/// Reads what a mask makes the creature look like.
+fn read_finish<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<Finish> {
+    let color = words.next()?.strip_prefix('#')?;
+    if color.len() != 6 || !color.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let [_, color @ ..] = u32::from_str_radix(color, 16).ok()?.to_be_bytes();
+    let mut share = || Some((100.0 * read_number(words.next()?)?.clamp(0.0, 1.0)).round() as u8);
+    Some(Finish {
+        color,
+        shine: share()?,
+        pores: share()?,
+    })
 }
 
 /// Reads one bone's hold on a point.

@@ -40,6 +40,8 @@ struct Shell {
     /// When the graphics card gave up.
     losses: Vec<Instant>,
     failure: Option<Box<dyn Error>>,
+    /// What the title bar says.
+    title: String,
 }
 
 /// Opens the window and stays until it closes.
@@ -70,6 +72,7 @@ pub fn run(
         screen: None,
         losses: Vec::new(),
         failure: None,
+        title: String::new(),
     };
     events.run_app(&mut shell)?;
     shell.failure.map_or(Ok(()), Err)
@@ -216,6 +219,13 @@ impl Shell {
         }
         self.update();
         self.app.go_on_to(now);
+        let title = self.app.title();
+        if let Some(screen) = &self.screen
+            && title != self.title
+        {
+            screen.window.set_title(&title);
+            self.title = title;
+        }
         #[cfg(target_os = "macos")]
         if let Some(screen) = &self.screen {
             use winit::platform::macos::WindowExtMacOS;
