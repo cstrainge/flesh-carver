@@ -1,7 +1,12 @@
 //! Paints textures from the real surface and what lies under it.
 
+use std::ops::Range;
+
 use bevy_mikktspace::{Geometry, TangentSpace, generate_tangents};
-use flesh_kernel::{Detail, Field, Mask, Mouth, PosedEye, Pupil, Scar, ScarRelief, Vec3};
+use flesh_kernel::{
+    Detail, Field, Mask, Mouth, PosedEye, Pupil, Scar, ScarRelief, TaperedCapsule, Vec3,
+    noise::{cellular, fbm, perlin},
+};
 use glam::Vec2;
 use rayon::prelude::*;
 
@@ -68,23 +73,37 @@ const HOLLOW: Vec3 = Vec3::new(0.006, 0.003, 0.003);
 const TOOTH: Vec3 = Vec3::new(0.55, 0.47, 0.32);
 const IRIS_EDGE: Vec3 = Vec3::new(0.333, 0.183, 0.229);
 const PUPIL: Vec3 = Vec3::splat(0.003);
+/// What blood does to a color where it gathers.
+const BLOOD: Vec3 = Vec3::new(1.0, 0.72, 0.74);
 
-/// Pixels around each island that take the color of its edge.
-const BLEED: usize = 8;
+/// How much of a texture the pixels around each island cover that take the color of its edge.
+/// Seen from afar, engines blend many pixels into one, and that must not mix in what is
+/// between the islands.
+const BLEED: f32 = 1.0 / 256.0;
+/// Rows of pixels that are worked out together.
+const BAND: usize = 32;
 /// How far around a point other flesh can shade it, relative to the size of the creature.
 const SHADE: f32 = 0.16;
 /// How thick flesh has to be to let no light through, relative to the same.
 const OPAQUE: f32 = 0.2;
+/// How far apart pores are, relative to the same. It is 2 to 3 mm on a grown man.
+const PORES: f32 = 0.0028;
+/// How much of the skin is in a pore, see [`pore`].
+const PORED: f32 = 0.135;
+/// The breadth of oily and dry patches of skin, relative to the same.
+const PATCHES: f32 = 0.12;
 
 /// Paints all textures of a creature with these scars. Those of the skin and the plates
 /// have `side` pixels along each side, and small things have fewer. Every one of the `masks`
-/// becomes a texture of the skin and one of the plates.
-pub fn bake<'a>(
+/// becomes a texture of the skin and one of the plates. Each goes to `done` as soon as it is
+/// ready, because large ones do not all fit in memory.
+pub fn bake<'a, E>(
     model: &Model,
     scars: impl IntoIterator<Item = &'a Scar>,
     masks: &[Mask],
     side: usize,
-) -> Vec<Texture> {
+    mut done: impl FnMut(Texture) -> Result<(), E>,
+) -> Result<(), E> {
     // Somebody may take the eyeballs out, and then the sockets show.
     let field = &model.open.without_balls();
     // What was sculpted is in the clay already.
@@ -94,6 +113,15 @@ pub fn bake<'a>(
         field,
         relief: ScarRelief::new(&strands),
         size: field.bounding_sphere().1,
+        muscles: {
+            let muscles = field.parts().iter().filter(|part| part.is_muscle);
+            let muscles = muscles.map(|part| {
+                let (center, radius) = part.posed.bounding_sphere();
+                let [a, b] = part.posed.radii();
+                (center, radius + 0.5 * a.max(b), &part.posed)
+            });
+            muscles.collect()
+        },
         high: field.hide().map_or(1.0, |hide| hide.high().max(1e-6)),
         limbs: limbs(&model.joints)
             .into_iter()
@@ -106,7 +134,6 @@ pub fn bake<'a>(
         (Kind::Eye, side / 4),
         (Kind::Tooth, side / 4),
     ];
-    let mut textures = Vec::new();
     for (kind, side) in kinds {
         let pieces = model.pieces.iter().filter(|piece| piece.kind == kind);
         let pieces: Vec<Patch> = pieces.map(|piece| Patch::new(&ground, piece)).collect();
@@ -115,50 +142,60 @@ pub fn bake<'a>(
         }
         let who = who(&pieces, side);
         let look = |piece: &Patch, spot: &Spot, uv| ground.look(piece, spot, uv);
-        let looks = paint(&who, &pieces, side, empty(&pieces[0]), look);
+        let sheet = Sheet {
+            who: &who,
+            pieces: &pieces,
+            side,
+        };
+        let is_real = matches!(kind, Kind::Skin | Kind::Plate);
+        let real = is_real.then_some(&ground);
+        let looks = paint(&sheet, real, empty(&pieces[0]), look);
         let mut add = |shows: &str, channels, pick: &dyn Fn(&Look) -> [u8; 3]| {
-            let pixels = looks
-                .iter()
-                .flat_map(|look| pick(look).into_iter().take(channels));
-            textures.push(Texture {
+            let mut pixels = Vec::with_capacity(channels * looks.len());
+            for look in &looks {
+                pixels.extend_from_slice(&pick(look)[..channels]);
+            }
+            done(Texture {
                 kind,
                 shows: shows.to_owned(),
                 side,
                 channels,
-                pixels: pixels.collect(),
-            });
+                pixels,
+            })
         };
-        add("color", 3, &|look| look.color);
-        add("orm", 3, &|look| look.surface);
+        add("color", 3, &|look| look.color)?;
+        add("orm", 3, &|look| look.surface)?;
         if matches!(kind, Kind::Skin | Kind::Plate) {
-            add("normal", 3, &|look| look.normal);
+            add("normal", 3, &|look| look.normal)?;
         }
         if kind == Kind::Skin {
-            add("id", 3, &|look| look.limb);
-            add("muscle", 1, &|look| [look.muscle; 3]);
-            add("bone", 1, &|look| [look.bone; 3]);
-            add("scar", 1, &|look| [look.scar; 3]);
-            add("thickness", 1, &|look| [look.thickness; 3]);
+            add("id", 3, &|look| look.limb)?;
+            add("muscle", 1, &|look| [look.muscle; 3])?;
+            add("bone", 1, &|look| [look.bone; 3])?;
+            add("scar", 1, &|look| [look.scar; 3])?;
+            add("thickness", 1, &|look| [look.thickness; 3])?;
+            add("subsurface", 1, &|look| [glow(look); 3])?;
             if field.hide().is_some() {
-                add("height", 1, &|look| [look.height; 3]);
+                add("height", 1, &|look| [look.height; 3])?;
             }
         }
         if !matches!(kind, Kind::Skin | Kind::Plate) {
             continue;
         }
+        drop(looks);
         for mask in masks {
             let posed = mask.on(field);
             let amount = |piece: &Patch, spot: &Spot, _| bits(posed.at(spot.p, piece.plate));
-            textures.push(Texture {
+            done(Texture {
                 kind,
                 shows: format!("mask_{}", mask.name()),
                 side,
                 channels: 1,
-                pixels: paint(&who, &pieces, side, 0, amount),
-            });
+                pixels: paint(&sheet, None, 0, amount),
+            })?;
         }
     }
-    textures
+    Ok(())
 }
 
 /// What is looked at.
@@ -166,6 +203,8 @@ struct Ground<'a> {
     field: &'a Field,
     relief: ScarRelief,
     size: f32,
+    /// Every muscle, and how far around which point it still shows.
+    muscles: Vec<(Vec3, f32, &'a TaperedCapsule)>,
     /// How far the skin's scales and the like stand out at most.
     high: f32,
     /// A color for the limb of every joint.
@@ -196,6 +235,8 @@ struct Spot {
     quad: usize,
     /// How large a pixel is there.
     pixel: f32,
+    /// The point of the real surface next to it and which way is out there, if that is known.
+    real: Option<(Vec3, Vec3)>,
 }
 
 impl<'a> Patch<'a> {
@@ -283,6 +324,7 @@ impl<'a> Patch<'a> {
             light: [light(0), light(1)],
             quad,
             pixel: pixel * (area / whole.abs()).sqrt(),
+            real: None,
         }
     }
 }
@@ -353,25 +395,155 @@ fn who(pieces: &[Patch], side: usize) -> Vec<(u32, u32)> {
     who
 }
 
-/// Works out every pixel that shows something, and spreads that a little over the edges.
-fn paint<T: Copy + Send>(
-    who: &[(u32, u32)],
-    pieces: &[Patch],
+/// Which pixels show what.
+struct Sheet<'a> {
+    who: &'a [(u32, u32)],
+    pieces: &'a [Patch<'a>],
     side: usize,
+}
+
+impl Sheet<'_> {
+    fn spot(&self, at: usize) -> Option<(&Patch<'_>, Spot, Vec2)> {
+        let (which, half) = self.who[at];
+        let piece = self.pieces.get(which as usize)?;
+        let side = self.side;
+        let (x, y) = (at % side, side - 1 - at / side);
+        let uv = (Vec2::new(x as f32, y as f32) + 0.5) / side as f32;
+        let half = half as usize;
+        let spot = piece.spot(half / 2, half % 2, uv, 1.0 / side as f32);
+        Some((piece, spot, uv))
+    }
+
+    /// The points of the real surface that some rows show. Measuring is slow, and next to a
+    /// pixel that is done, once is mostly enough.
+    fn places(&self, rows: Range<usize>, ground: &Ground) -> Vec<Option<Vec3>> {
+        let mut places = Vec::with_capacity(rows.len() * self.side);
+        for row in rows {
+            let mut slide = Slide::default();
+            for at in row * self.side..(row + 1) * self.side {
+                places.push(self.spot(at).and_then(|(piece, spot, _)| {
+                    if at % self.side > 0 && self.who[at].0 != self.who[at - 1].0 {
+                        slide = Slide::default();
+                    }
+                    slide.settle(&spot, |p| ground.surface(piece, p))
+                }));
+            }
+        }
+        places
+    }
+}
+
+/// How far the real surface is from the mesh along a row of pixels.
+struct Slide {
+    away: f32,
+    /// How much the distance changes per unit travelled.
+    slope: f32,
+}
+
+impl Default for Slide {
+    fn default() -> Self {
+        Self {
+            away: 0.0,
+            slope: 1.0,
+        }
+    }
+}
+
+impl Slide {
+    /// The point of the real surface next to one of the mesh, if there is one.
+    fn settle(&mut self, spot: &Spot, distance: impl Fn(Vec3) -> f32) -> Option<Vec3> {
+        let out = spot.normal.normalize_or(Vec3::Y);
+        let most = 40.0 * spot.pixel;
+        let mut away = self.away.clamp(-most, most);
+        let mut last: Option<(f32, f32)> = None;
+        for _ in 0..4 {
+            let off = distance(spot.p + out * away);
+            if let Some((before, then)) = last
+                && (away - before).abs() > 1e-7
+            {
+                self.slope = ((off - then) / (away - before)).clamp(0.4, 1.6);
+            }
+            last = Some((away, off));
+            away = (away - off / self.slope).clamp(-most, most);
+            // What is left is a small part of this.
+            if off.abs() < 0.04 * spot.pixel {
+                self.away = away;
+                return Some(spot.p + out * away);
+            }
+        }
+        *self = Self::default();
+        None
+    }
+}
+
+/// Which way is out at a pixel, from the places that those around it show. `None` if they do
+/// not belong together.
+fn outward(
+    spot: &Spot,
+    here: Vec3,
+    across: [Option<Vec3>; 2],
+    along: [Option<Vec3>; 2],
+) -> Option<Vec3> {
+    let way = |[a, b]: [Option<Vec3>; 2]| {
+        let (a, b) = (a?, b?);
+        let most = 3.0 * spot.pixel;
+        let is_near = a.distance(here) < most && b.distance(here) < most;
+        // Where the texture is squeezed, they are too close together to tell.
+        (is_near && a.distance(b) > spot.pixel).then_some(b - a)
+    };
+    let normal = way(across)?.cross(way(along)?);
+    if normal.length() < 0.5 * spot.pixel * spot.pixel {
+        return None;
+    }
+    let normal = normal.normalize();
+    let facing = normal.dot(spot.normal.normalize_or(Vec3::Y));
+    // The islands of a mirrored half may be turned over.
+    (facing.abs() > 0.2).then_some(normal * facing.signum())
+}
+
+/// Works out every pixel that shows something, and spreads that a little over the edges.
+/// With some `ground`, spots know the real surface.
+fn paint<T: Copy + Send>(
+    sheet: &Sheet,
+    ground: Option<&Ground>,
     empty: T,
     look: impl Fn(&Patch, &Spot, Vec2) -> T + Sync,
 ) -> Vec<T> {
-    let looks = who.par_iter().enumerate().map(|(at, (which, half))| {
-        let piece = pieces.get(*which as usize)?;
-        let (x, y) = (at % side, side - 1 - at / side);
-        let uv = (Vec2::new(x as f32, y as f32) + 0.5) / side as f32;
-        let half = *half as usize;
-        let spot = piece.spot(half / 2, half % 2, uv, 1.0 / side as f32);
-        Some(look(piece, &spot, uv))
+    let side = sheet.side;
+    let mut looks: Vec<Option<T>> = vec![None; side * side];
+    let bands = looks.par_chunks_mut(BAND * side).enumerate();
+    bands.for_each(|(band, looks)| {
+        let first = band * BAND;
+        let rows = first.saturating_sub(1)..(first + BAND + 1).min(side);
+        let start = rows.start * side;
+        let places = ground.map(|ground| sheet.places(rows, ground));
+        for (i, to) in looks.iter_mut().enumerate() {
+            let at = first * side + i;
+            let Some((piece, mut spot, uv)) = sheet.spot(at) else {
+                continue;
+            };
+            if let Some(places) = &places {
+                let own = sheet.who[at].0;
+                let place = |at: Option<usize>| {
+                    let at = at.filter(|at| sheet.who.get(*at).is_some_and(|who| who.0 == own))?;
+                    places[at - start]
+                };
+                let x = at % side;
+                let across = [
+                    place((x > 0).then(|| at - 1)),
+                    place((x + 1 < side).then_some(at + 1)),
+                ];
+                let along = [place(at.checked_sub(side)), place(Some(at + side))];
+                spot.real = place(Some(at)).and_then(|here| {
+                    let normal = outward(&spot, here, across, along)?;
+                    Some((here, normal))
+                });
+            }
+            *to = Some(look(piece, &spot, uv));
+        }
     });
-    let mut looks: Vec<Option<T>> = looks.collect();
     let mut edge: Vec<usize> = (0..looks.len()).filter(|i| looks[*i].is_some()).collect();
-    for _ in 0..BLEED {
+    for _ in 0..(BLEED * side as f32).ceil() as usize {
         let mut next = Vec::new();
         for i in edge {
             let look = looks[i];
@@ -408,11 +580,24 @@ fn empty(piece: &Patch) -> Look {
         }),
         normal: [128, 128, 255],
         surface: [255, 128, 0],
+        // Neither thin nor thick, since it runs into the edges where a texture is drawn small.
+        thickness: 128,
         ..Look::default()
     }
 }
 
 impl Ground<'_> {
+    /// How far a point is from the surface that a piece stands for.
+    fn surface(&self, piece: &Patch, p: Vec3) -> f32 {
+        match piece.plate {
+            Some(plate) => self.field.plate_distance(plate, p) - self.relief.plate_relief(p),
+            None => {
+                let worn = self.field.worn(p).map_or(0.0, |worn| worn.height);
+                self.field.whole_skin(p) - self.relief.relief(p) - worn
+            }
+        }
+    }
+
     /// How much light gets to a point, and how thick the flesh is there.
     fn light(&self, p: Vec3, out: Vec3, is_skin: bool) -> [f32; 2] {
         const RAYS: usize = 16;
@@ -464,11 +649,10 @@ impl Ground<'_> {
                 ..Look::default()
             },
             _ => {
-                // Yellow at the gums.
                 let along = (uv.y * 37.0).sin() * 0.04;
                 let own = self.field.ivory_at(spot.p) / Mouth::IVORY;
                 Look {
-                    color: shades(own * TOOTH * (0.6 + 0.4 * spot.light[0] + along)),
+                    color: shades(own * TOOTH * (0.95 + along)),
                     surface: [bits(spot.light[0]), bits(0.3), 0],
                     ..Look::default()
                 }
@@ -476,20 +660,35 @@ impl Ground<'_> {
         }
     }
 
+    /// How dry the skin is, from 0 to 1, in patches that run into each other.
+    fn patches(&self, p: Vec3) -> f32 {
+        let q = p / (PATCHES * self.size);
+        fbm(q.to_array(), 6, 1, perlin)
+    }
+
+    /// How much of a pixel of this size is in pores. Those too small for it blur into one.
+    fn pores(&self, p: Vec3, pixel: f32) -> f32 {
+        let apart = PORES * self.size;
+        let clear = smoothstep(2.0, 4.0, apart / pixel);
+        if clear == 0.0 {
+            return PORED;
+        }
+        PORED + (pore((p / apart).to_array()) - PORED) * clear
+    }
+
     fn skin(&self, piece: &Patch, spot: &Spot) -> Look {
         let field = self.field;
-        let worn = |p: Vec3| field.worn(p).map_or(0.0, |worn| worn.height);
-        let skin = |p: Vec3| field.whole_skin(p) - self.relief.relief(p) - worn(p);
-        let (p, normal) = settled(spot, skin);
+        let (p, normal) = settled(spot, |p| self.surface(piece, p));
         let worn = field.worn(p);
         let [healed, open] = self.relief.marks(p);
         let healed = smoothstep(0.05, 1.0, healed);
         let cut = smoothstep(0.25, 0.75, open);
 
-        let muscles = field.parts().iter().filter(|part| part.is_muscle);
-        let muscle = muscles.map(|part| {
-            let [a, b] = part.posed.radii();
-            let near = part.posed.distance(p).value / a.max(b);
+        let muscles = self.muscles.iter();
+        let muscles = muscles.filter(|(center, reach, _)| p.distance(*center) < *reach);
+        let muscle = muscles.map(|(.., posed)| {
+            let [a, b] = posed.radii();
+            let near = posed.distance(p).value / a.max(b);
             1.0 - smoothstep(0.0, 0.5, near)
         });
         let muscle = muscle.fold(0.0, f32::max);
@@ -524,14 +723,22 @@ impl Ground<'_> {
             .lerp(Mouth::GUM, socket);
         let color = color.lerp(SCAR, healed).lerp(WOUND, cut) * (1.0 - 0.4 * cut);
         let wet = inside.max(socket).max(raw).max(cut);
-        let rough = 0.55 - 0.08 * muscle - 0.1 * bone - 0.15 * healed;
+        // Taut skin shines, and dry folds do not.
+        let rough = 0.52 - 0.08 * muscle - 0.1 * bone + 0.14 * (1.0 - open);
+        // Scales and the like have neither pores nor blood.
+        let bare = worn.map_or(1.0, |worn| 1.0 - worn.cover);
+        let pores = 0.16 * bare * self.pores(p, spot.pixel);
+        let rough = rough + 0.36 * (self.patches(p) - 0.5) + pores;
+        // Scars have neither pores nor oil.
+        let rough = rough + (0.36 - rough) * healed;
         let limb = piece.shape.mesh.quads[spot.quad].map(|i| {
             let shares = &piece.shape.weights[i as usize];
             shares.first().map_or(0, |(joint, _)| *joint)
         });
         Look {
-            // Blood gathers where skin folds.
-            color: shades(color * (0.55 + 0.45 * open)),
+            // Blood gathers where skin folds. The shade there is for the light to make, and
+            // for `surface`.
+            color: shades(color.lerp(color * BLOOD, bare * (1.0 - open))),
             normal: turned(spot, normal),
             surface: [bits(open), bits(rough + (0.2 - rough) * wet), 0],
             limb: self.limbs[limb[0]],
@@ -558,7 +765,8 @@ impl Ground<'_> {
             limb if limb.is_limb => (limb.light_at(p), 0.65 - 0.5 * limb.shine),
             _ => (PLATE, 0.5),
         };
-        let color = bare.lerp(STAIN, 0.85 * stain) * (0.55 + 0.45 * open);
+        let color = bare.lerp(STAIN, 0.85 * stain);
+        let rough = rough + 0.2 * (self.patches(p) - 0.5);
         Look {
             color: shades(color),
             normal: turned(spot, normal),
@@ -570,6 +778,9 @@ impl Ground<'_> {
 
 /// The point of the real surface next to one of the mesh, and which way is out there.
 fn settled(spot: &Spot, distance: impl Fn(Vec3) -> f32) -> (Vec3, Vec3) {
+    if let Some(real) = spot.real {
+        return real;
+    }
     let out = spot.normal.normalize_or(Vec3::Y);
     let most = 40.0 * spot.pixel;
     let mut away = 0.0f32;
@@ -582,7 +793,7 @@ fn settled(spot: &Spot, distance: impl Fn(Vec3) -> f32) -> (Vec3, Vec3) {
         }
     }
     let p = spot.p + out * away;
-    let h = (0.75 * spot.pixel).max(2e-4);
+    let h = (0.75 * spot.pixel).max(5e-5);
     // Four corners of a cube say as much as six points along the axes.
     let corners = [
         Vec3::new(1.0, -1.0, -1.0),
@@ -650,6 +861,18 @@ fn hue(name: &str) -> [u8; 3] {
     color.map(bits)
 }
 
+/// How much of the light that falls on skin goes in and comes out again nearby. All flesh lets
+/// some in, thin flesh lets it through, and bone stops it.
+fn glow(look: &Look) -> u8 {
+    let [thick, bone] = [look.thickness, look.bone].map(|v| f32::from(v) / 255.0);
+    bits((1.0 - 0.6 * thick) * (1.0 - 0.4 * bone))
+}
+
+/// 1 in the middle of a pore and 0 between them. They are about 1 apart.
+fn pore(p: [f32; 3]) -> f32 {
+    1.0 - smoothstep(0.1, 0.5, cellular(p, 2).0)
+}
+
 fn smoothstep(from: f32, to: f32, v: f32) -> f32 {
     let t = ((v - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -669,4 +892,23 @@ fn shades(color: Vec3) -> [u8; 3] {
         }
     };
     color.to_array().map(|v| bits(curve(v.max(0.0))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blurred_pores_are_as_rough_as_sharp_ones() {
+        let spots = (0..40_000).map(|i| {
+            let i = i as f32;
+            pore([
+                0.618_034 * i % 91.0,
+                0.414_214 * i % 83.0,
+                0.324_718 * i % 97.0,
+            ])
+        });
+        let mean = spots.sum::<f32>() / 40_000.0;
+        assert!((mean - PORED).abs() < 0.01, "{mean}");
+    }
 }

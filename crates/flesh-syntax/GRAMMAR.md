@@ -426,6 +426,26 @@ are `bone`s like any others.
 3. `hollow` is how far its free edge is scooped out between the limbs, from 0 to 1.
 4. Skin ends where a limb was cut, and goes when nothing is left of one of its sides.
 
+The Web tool draws its sides on the skin, so they can run along anything:
+
+```
+tarp skin1 {
+  from         = [body.points[0.2], body.points[0.8]]
+  from_offsets = [(0.08, 0, 0.01), (0.07, 0, 0.01)]
+  to           = [arm.points[0.4], arm.points[1.2]]
+  to_offsets   = [(0, -0.03, 0.01), (0, -0.02, 0)]
+  thickness    = 0.02
+  hollow       = 0.4
+}
+```
+
+5. `from_offsets` and `to_offsets` say how far each place is from the bone, in the bone's own
+   directions, as with muscles. Then a side has 2 to 16 places, on any limbs, and runs
+   straight from one to the next.
+6. `edge` in place of `to` and `to_offsets` is a free edge, like that of a fin or crest. It has
+   an offset for each place in `from`. `hollow` then rounds the edge outward.
+7. Thick skin gets thinner toward its free edge and melts softly into the body.
+
 A `tarp` without `from` cannot be drawn yet.
 
 ## Heads

@@ -1220,7 +1220,7 @@ impl Field {
     }
 
     /// Moves `p` onto the body, below any plates.
-    pub(crate) fn settle(&self, p: Vec3) -> Vec3 {
+    pub fn settle(&self, p: Vec3) -> Vec3 {
         descend(p, |p| self.body(p))
     }
 
