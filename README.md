@@ -639,8 +639,8 @@ a creature has no expression for is left out. Use either the shapes or the bones
 lid, because the two add up. In Unreal, turn on **Import Morph Targets**. Nanite ignores them.
 
 Every move from the timeline is a clip of its own, under its own name, with bones and shapes
-worked out for each of its 30 frames a second. Nothing has to be wired up to play one. Jiggle
-and loose limbs are not in it yet.
+worked out for each of its 30 frames a second. Nothing has to be wired up to play one. Loose
+limbs swing in it as they do on the timeline. Jiggle and loose plates are not in it yet.
 
 All skin is laid out flat for textures, with seams where they show least, and all versions
 share that layout. Next to the `.fbx` you get a folder of textures, and Blender shows the
