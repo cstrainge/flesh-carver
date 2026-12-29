@@ -472,7 +472,7 @@ impl Shell {
             self.grid.close();
         }
         if self.app.desk().timeline.is_some() {
-            self.rooms.time = Rooms::TIMELINE;
+            self.rooms.time = self.rooms.timeline();
         } else {
             self.time.shows_moves = false;
             self.end_typing(false, window, cx);

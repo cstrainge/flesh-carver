@@ -1964,6 +1964,7 @@ impl Document {
             for (property, usual) in [
                 ("soft", "0"),
                 ("taut", "0"),
+                ("deep", "0"),
                 ("wide", "[1, 1]"),
                 ("bends", "[]"),
                 ("blocks", "1"),
@@ -2009,6 +2010,9 @@ impl Document {
         }
         if strap.taut > 0.0 {
             lines.push(("taut", to_nearest(strap.taut, 1e2)));
+        }
+        if strap.deep > 0.0 {
+            lines.push(("deep", to_nearest(strap.deep, 1e2)));
         }
         if !strap.bends.is_empty() {
             let bend = |bend: &Bend| {

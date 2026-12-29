@@ -790,6 +790,7 @@ fn strap(
         tone: number("tone", 0.5)?.clamp(0.0, 1.0),
         soft: number("soft", 0.0)?.clamp(0.0, 1.0),
         taut: number("taut", 0.0)?.clamp(0.0, 1.0),
+        deep: number("deep", 0.0)?.clamp(0.0, 1.0),
         wide: wide.map(|wide| wide.clamp(least, most)),
         blocks: (number("blocks", 1.0)?.round() as usize).clamp(1, Strap::BLOCKS),
         layer: (number("layer", 1.0)?.round() as usize).clamp(1, Strap::LAYERS),
