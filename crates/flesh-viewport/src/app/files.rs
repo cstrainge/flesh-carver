@@ -93,6 +93,8 @@ impl App {
     /// Puts a creature on the table, and leaves everything around it as it is.
     pub(super) fn lay_down(&mut self, creature: Creature) {
         self.studio = creature.studio;
+        // That was about the one before.
+        self.writing = None;
         self.path = creature.path;
         self.is_new = creature.is_new;
         self.is_sample = creature.is_sample;
@@ -380,7 +382,11 @@ impl App {
 
     /// Sends the creature where it went last time, with nothing to answer.
     pub(super) fn send_to_unreal(&mut self) {
-        let last = prefs::unreal_project().and_then(|last| Project::open(&last).ok());
+        let last = self
+            .prefs
+            .folders()
+            .project
+            .and_then(|last| Project::open(&last).ok());
         match last {
             Some(project) => self.send(project, None),
             // The first time, or the project is gone.
@@ -406,7 +412,7 @@ impl App {
     pub(super) fn pick_project(&mut self, path: &Path) {
         match Project::open(path) {
             Ok(project) => {
-                prefs::set_unreal_project(project.folder());
+                self.prefs.set_unreal_project(project.folder());
                 self.send(project, None);
             }
             Err(error) => self.say(format!("Nothing was sent: {error}")),
@@ -417,7 +423,7 @@ impl App {
         if !self.can_send() {
             return;
         }
-        if Engine::newest(prefs::unreal_engine()).is_none() {
+        if Engine::newest(self.prefs.folders().engine).is_none() {
             self.say("Unreal is hiding. Show me the folder it is in, such as UE_5.9.");
             let dialog = rfd::AsyncFileDialog::new().set_title("Which folder is Unreal in?");
             return self.ask_for_file(dialog, Wants::Folder, Picked::Engine);
@@ -438,7 +444,7 @@ impl App {
     pub(super) fn pick_engine(&mut self, folder: &Path) {
         match Engine::around(folder) {
             Some(engine) => {
-                prefs::set_unreal_engine(engine.folder());
+                self.prefs.set_unreal_engine(engine.folder());
                 self.ask_for_new_project();
             }
             None => self.say("There is no Unreal in that folder. Nothing was made."),
@@ -450,12 +456,12 @@ impl App {
         if !self.can_send() {
             return;
         }
-        let Some(engine) = Engine::newest(prefs::unreal_engine()) else {
+        let Some(engine) = Engine::newest(self.prefs.folders().engine) else {
             return self.ask_for_new_project();
         };
         match Project::create(path, &engine) {
             Ok(project) => {
-                prefs::set_unreal_project(project.folder());
+                self.prefs.set_unreal_project(project.folder());
                 self.send(project, Some(engine));
             }
             Err(error) => self.say(format!("No project was made: {error}")),
@@ -604,7 +610,7 @@ impl App {
                 self.save_error = None;
                 self.message = None;
                 // A crash before the next image must not offer older work.
-                self.check_unsaved();
+                self.check_unsaved_now();
                 if let Some(older) = self.studio.take_merged() {
                     let older = older.file_name().unwrap_or_default().to_string_lossy();
                     self.say(format!(

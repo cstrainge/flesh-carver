@@ -61,6 +61,8 @@ pub(super) fn keeps_stage(action: &Action) -> bool {
             | Action::Relax
             | Action::LookAtMe
             | Action::Express(..)
+            | Action::OpenFace(..)
+            | Action::OpenFaces { .. }
             | Action::Delete
             | Action::Deselect
             | Action::Save
@@ -72,6 +74,7 @@ pub(super) fn keeps_stage(action: &Action) -> bool {
             | Action::ShowGround(_)
             | Action::ShowHelp(_)
             | Action::OpenHelp(_)
+            | Action::Prefer(_)
             | Action::Latch(_)
             | Action::ParkLight(_)
             | Action::MoveLight
