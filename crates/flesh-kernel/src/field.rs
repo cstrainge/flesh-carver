@@ -920,7 +920,8 @@ impl Field {
             t * t * (3.0 - 2.0 * t)
         };
         let share = self.heads.iter().map(inside).fold(1.0, f32::min);
-        let mut worn = hide.at(p);
+        let full = self.heads.iter().map(|head| head.sunk(p)).sum::<Vec3>();
+        let mut worn = hide.at(p + full);
         worn.height *= share;
         Some(worn)
     }

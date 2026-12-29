@@ -10,6 +10,7 @@ use crate::{
 };
 
 /// Headroom on the slope, which is measured on the surface and not proven.
+const GLOOM: f32 = 0.94;
 const SLOPE_MARGIN: f32 = 1.05;
 /// How blunt the ends of a head are. 2 is an ellipse, and more is boxier.
 const BLUNT: f32 = 2.4;
@@ -521,14 +522,16 @@ impl Head {
 
     /// Puts it on its bone, with its jaw as far open as `open`, or else as it is at rest.
     /// `None` if the bone has no length.
-    fn teeth_of(&self, mouth: Mouth) -> ([f32; 3], Vec<Tooth>) {
-        static TEETH: Memo<([f32; 3], Vec<Tooth>), 64> = Memo::new();
+    fn teeth_of(&self, mouth: Mouth) -> ([f32; 3], f32, Vec<Tooth>) {
+        static TEETH: Memo<([f32; 3], f32, Vec<Tooth>), 64> = Memo::new();
         let mut digest = Digest::new();
         self.map.digest(&mut digest);
         let key = digest.printed(&mouth).key();
         TEETH.get(key, || {
             let mouth = mouth.arched(|q| self.map.height(q));
-            (mouth.arch, mouth.grow_teeth(|q| self.map.height(q)))
+            let gullet = mouth.gullet_room(|q| self.map.height(q));
+            let teeth = mouth.grow_teeth(|q| self.map.height(q));
+            (mouth.arch, gullet, teeth)
         })
     }
 
@@ -561,8 +564,13 @@ impl Head {
             let open = open.unwrap_or(mouth.open);
             Mouth { open, ..mouth }.limited()
         });
-        let (arch, teeth) = mouth.map_or_else(Default::default, |mouth| self.teeth_of(mouth));
-        let mouth = mouth.map(|mouth| Mouth { arch, ..mouth });
+        let (arch, gullet_wide, teeth) =
+            mouth.map_or_else(Default::default, |mouth| self.teeth_of(mouth));
+        let mouth = mouth.map(|mouth| Mouth {
+            arch,
+            gullet_wide,
+            ..mouth
+        });
         (rest.length() > 0.0 && posed.length() > 0.0).then(|| PosedHead {
             name: self.name.clone(),
             home: self.home.clone(),
@@ -689,7 +697,9 @@ impl PosedHead {
         let q = place.inside(p);
         let skin = self.map.height(self.shut(q));
         let value = match self.mouth {
-            Some(mouth) if !self.is_filled => mouth.carve(skin, mouth.hollow(q, skin)),
+            Some(mouth) if !self.is_filled => {
+                mouth.carve(skin + mouth.sunk([q; 2]), mouth.hollow(q, skin))
+            }
             _ => skin,
         };
         Distance {
@@ -758,7 +768,25 @@ impl PosedHead {
             let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
         };
-        (1.0 - away(0.001, 0.011, mouth.hollow(q, skin))) * away(0.004, 0.014, -skin)
+        let near = 1.0 - away(0.001, 0.011, mouth.hollow(q, skin));
+        near * away(0.004, 0.014, -skin - mouth.sunk([q; 2]))
+    }
+
+    /// How the skin at a point got to where it is by [sinking in](Mouth::folds), the other way
+    /// around.
+    pub(crate) fn sunk(&self, p: Vec3) -> Vec3 {
+        self.mouth.map_or(Vec3::ZERO, |mouth| {
+            let q = self.inside(p);
+            let sunk = mouth.sunk([q; 2]) * self.posed.length;
+            self.posed.turn * Vec3::X * (q.x.signum() * sunk)
+        })
+    }
+
+    /// The color inside of the mouth at a point, darker the further down the throat it is.
+    pub fn mouth_color(&self, p: Vec3) -> Vec3 {
+        self.mouth.map_or(Mouth::GUM, |mouth| {
+            mouth.color * (1.0 - GLOOM * mouth.gloom(self.inside(p)))
+        })
     }
 
     /// The most that how freely the lips move changes per meter.
@@ -918,8 +946,10 @@ impl PosedHead {
         // The mouth goes through the bone inside the head too.
         let mouth = mouth.filter(|_| !self.is_filled);
         mouth.map_or(melted, |mouth| {
-            let hollow = mouth.hollow_between(lips.map(|p| place.inside(p)), skin);
-            mouth.carve(melted / place.length, hollow) * place.length
+            let lips = lips.map(|p| place.inside(p));
+            let hollow = mouth.hollow_between(lips, skin);
+            let flesh = melted / place.length + mouth.sunk(lips);
+            mouth.carve(flesh, hollow) * place.length
         })
     }
 

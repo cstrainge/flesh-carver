@@ -552,6 +552,9 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     `mouth_throat` is how far down around its hinge the jaw goes, from 0.5 to 1.9, which it
     is by default. From there the skin stretches to the neck. A small one is for a short jaw
     over a neck that stands upright, and such a mouth opens less far.
+    `mouth_gullet` is how far a dark gullet goes back from the open mouth, from 0 for none to
+    1. `mouth_folds` is how much the skin behind the corners sinks in and folds when an open
+    jaw stretches it, from 0 to 1. Both are 0 unless it says so.
     `mouth_round` is how round its corners are, 0.09 unless it says so. Lips that are short
     from the corner to the front need less.
 12. `teeth_thickness` is how thick the teeth are for their length. 1 is as usual.

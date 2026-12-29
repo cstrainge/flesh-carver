@@ -1025,10 +1025,10 @@ impl Ground<'_> {
                 bone = bone.max(1.0 - smoothstep(0.4, 3.0, near));
             }
         }
-        let mouths = field.heads().iter().map(|head| {
-            let color = head.mouth.map_or(Mouth::GUM, |mouth| mouth.color);
-            (head.in_mouth(p), color)
-        });
+        let mouths = field
+            .heads()
+            .iter()
+            .map(|head| (head.in_mouth(p), head.mouth_color(p)));
         let deepest = mouths.max_by(|a, b| a.0.total_cmp(&b.0));
         let (inside, gum) = deepest.unwrap_or((0.0, Mouth::GUM));
         let sockets = field.eyes().iter().map(|eye| eye.in_socket(p));
