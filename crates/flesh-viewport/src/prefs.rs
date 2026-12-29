@@ -1,11 +1,15 @@
 //! What the app remembers from one time to the next. None of it is about a creature.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use crate::recovery;
 
 const GROUND: &str = "ground";
 const BONES: &str = "bones";
+const UNREAL: &str = "unreal";
 
 /// How strongly the bones cover what is behind them, until someone changes it.
 const BONE_STRENGTH: f32 = 0.6;
@@ -70,6 +74,18 @@ fn strength_in(text: &str) -> f32 {
 
 pub fn set_bone_strength(strength: f32) {
     keep(BONES, &format!("{strength:.2}"));
+}
+
+/// The Unreal project that creatures were last sent to.
+pub fn unreal_project() -> Option<PathBuf> {
+    value(&read(), UNREAL).map(PathBuf::from)
+}
+
+pub fn set_unreal_project(project: &Path) {
+    // A path that is not text can't be kept. The app asks again next time.
+    if let Some(project) = project.to_str() {
+        keep(UNREAL, project);
+    }
 }
 
 #[cfg(test)]

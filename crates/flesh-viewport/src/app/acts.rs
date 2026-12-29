@@ -59,6 +59,8 @@ impl App {
                     self.ask_where_to_export();
                 }
             }
+            Action::SendToUnreal => self.send_to_unreal(),
+            Action::SendElsewhere => self.ask_where_to_send(),
             Action::AskToPrint => self.asks_to_print = !self.is_kept_by_slider(),
             Action::SetPrint(print) => self.print = print,
             Action::Print(does) => {

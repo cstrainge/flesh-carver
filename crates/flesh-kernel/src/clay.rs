@@ -888,6 +888,15 @@ impl Clay {
     /// Whether a stroke is sculpting, not a scar, and some of it is on this clay. If this is
     /// paint, the same for strokes of the same mask.
     pub fn is_under(&self, stroke: &[Scar]) -> bool {
+        self.is_under_on(None, stroke)
+    }
+
+    /// The same once this clay is on another body, whose bones can have other names.
+    fn is_under_on(&self, body: Option<&Field>, stroke: &[Scar]) -> bool {
+        let is_there = |name: &str| match body.filter(|_| self.is_skin_mold()) {
+            Some(body) => body.part(name).is_some(),
+            None => self.mold.has(name),
+        };
         let is_here = |scar: &Scar| {
             let anchors = scar.points().iter().flatten();
             let is_kind = match &self.mask {
@@ -899,15 +908,20 @@ impl Clay {
                         && (!self.is_skin() || scar.slider() == self.sheet.as_ref())
                 }
             };
-            is_kind && anchors.into_iter().any(|a| self.mold.has(&a.bone))
+            is_kind && anchors.into_iter().any(|a| is_there(&a.bone))
         };
         stroke.iter().any(is_here)
     }
 
+    fn is_skin_mold(&self) -> bool {
+        self.mold.body().is_some()
+    }
+
     /// What belongs in this clay: this tight skin and these creases, and those of the strokes
-    /// that are on it.
+    /// that are on it, or that will be once it is on another body.
     fn tasks<'a>(
         &self,
+        body: Option<&Field>,
         tight: Option<&'a Tight>,
         creases: &'a [Crease],
         strokes: &'a [Vec<Scar>],
@@ -915,7 +929,9 @@ impl Clay {
         // Paint and plates have neither.
         let tight = tight.filter(|_| self.has_creases());
         let creases = creases.iter().filter(|_| self.has_creases());
-        let strokes = strokes.iter().filter(|stroke| self.is_under(stroke));
+        let strokes = strokes
+            .iter()
+            .filter(|stroke| self.is_under_on(body, stroke));
         let creases = creases.map(Task::Crease);
         let tight = tight.into_iter().map(Task::Tight);
         tight
@@ -931,7 +947,12 @@ impl Clay {
     /// Whether there is anything to put on this body: tight skin, creases, or strokes that belong here.
     pub fn is_wanted(&self, rest: &Field, strokes: &[Vec<Scar>]) -> bool {
         !self
-            .tasks(rest.tight(strokes).as_ref(), rest.creases(), strokes)
+            .tasks(
+                Some(rest),
+                rest.tight(strokes).as_ref(),
+                rest.creases(),
+                strokes,
+            )
             .is_empty()
     }
 
@@ -941,7 +962,7 @@ impl Clay {
         let own = self.strokes.iter().map(|(deed, _)| deed);
         let own: Vec<_> = own.filter(|d| !matches!(d, Deed::Stroke(_))).collect();
         let tight = body.tight(strokes);
-        let creases = self.tasks(tight.as_ref(), body.creases(), &[]);
+        let creases = self.tasks(None, tight.as_ref(), body.creases(), &[]);
         own.len() == creases.len() && own.iter().zip(creases).all(|(a, b)| a.is(b))
     }
 
@@ -1088,10 +1109,20 @@ impl Clay {
 
     /// Whether these strokes, and no others, are in it. Scars do not count.
     pub fn holds(&self, strokes: &[Vec<Scar>]) -> bool {
+        self.holds_on(None, strokes)
+    }
+
+    /// The same for the strokes that belong on a body, in any pose. Strokes on bones that this
+    /// clay has never seen are missing then.
+    pub fn holds_all_of(&self, body: &Field, strokes: &[Vec<Scar>]) -> bool {
+        self.holds_on(Some(body), strokes)
+    }
+
+    fn holds_on(&self, body: Option<&Field>, strokes: &[Vec<Scar>]) -> bool {
         let is_stroke = |deed: &&Deed| matches!(deed, Deed::Stroke(_));
         let own: Vec<_> = self.strokes.iter().map(|(deed, _)| deed).collect();
         let own: Vec<_> = own.into_iter().filter(is_stroke).collect();
-        let strokes = self.tasks(None, &[], strokes);
+        let strokes = self.tasks(body, None, &[], strokes);
         own.len() == strokes.len() && own.iter().zip(strokes).all(|(a, b)| a.is(b))
     }
 
@@ -1145,7 +1176,7 @@ impl Clay {
             Some(rest) => rest.tight(strokes),
             None => self.own_tight(strokes),
         };
-        let all = self.tasks(tight.as_ref(), &creases, strokes);
+        let all = self.tasks(rest, tight.as_ref(), &creases, strokes);
         let [old, new] = self.compare(&all);
         let fits = rest.is_none_or(|rest| self.goes_on(rest, strokes));
         if let Some(rest) = rest.filter(|rest| !fits && self.can_move_to(rest)) {
@@ -1200,7 +1231,7 @@ impl Clay {
     /// Like [`is_behind`](Self::is_behind) on the body that it is on already.
     pub fn is_behind_here(&self, strokes: &[Vec<Scar>]) -> Option<usize> {
         let (tight, creases) = (self.own_tight(strokes), self.own_creases());
-        let all = self.tasks(tight.as_ref(), &creases, strokes);
+        let all = self.tasks(None, tight.as_ref(), &creases, strokes);
         let [old, new] = self.compare(&all);
         if !self.remembers(old.start) {
             return None;
@@ -1325,7 +1356,7 @@ impl Clay {
     /// all of it has to be made anew.
     pub fn is_behind(&self, rest: &Field, strokes: &[Vec<Scar>]) -> Option<usize> {
         let tight = rest.tight(strokes);
-        let all = self.tasks(tight.as_ref(), rest.creases(), strokes);
+        let all = self.tasks(Some(rest), tight.as_ref(), rest.creases(), strokes);
         let [old, new] = self.compare(&all);
         if !self.remembers(old.start) || !self.goes_on(rest, strokes) {
             return None;
@@ -2186,7 +2217,6 @@ impl Clay {
         self.add_up();
     }
 
-    /// Cuts the lines of a crease, all at once.
     /// Pulls the skin tight.
     fn tighten(&mut self, tight: &Tight) {
         let mold = self.mold.clone();

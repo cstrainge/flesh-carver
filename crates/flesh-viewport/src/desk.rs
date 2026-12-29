@@ -524,6 +524,10 @@ pub enum Action {
     SetExport(Parcel),
     /// Exports it like that, or lets it be.
     Export(bool),
+    /// Sends it into the Unreal project from last time, or asks which one it is.
+    SendToUnreal,
+    /// Asks for another project, and sends it there.
+    SendElsewhere,
     /// Asks how to print the creature.
     AskToPrint,
     /// Changes the answer to that.

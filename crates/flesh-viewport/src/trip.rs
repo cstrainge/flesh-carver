@@ -173,6 +173,7 @@ pub enum Outcome {
     Opened(String),
     SavedAs(String),
     Exported(String),
+    Project(String),
     Piece(String),
     Body(String),
     Told(String),
