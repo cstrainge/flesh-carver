@@ -447,7 +447,7 @@ impl OneSkin {
     }
 
     /// Where a place of the resting body is now, and how it is turned.
-    pub(crate) fn from_rest(&self, q: Vec3) -> (Vec3, Quat) {
+    pub(crate) fn out_of_rest(&self, q: Vec3) -> (Vec3, Quat) {
         let Some(hold) = self.holder(q) else {
             return (q, Quat::IDENTITY);
         };

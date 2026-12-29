@@ -1129,7 +1129,7 @@ impl Clay {
         let old = old.map(|(page, before)| (*page, Some(before.clone())));
         let pages: Vec<_> = new.chain(old).collect();
         let mixed = pages.into_par_iter().map(|(page, before)| {
-            let mut values = Page::clone(&self.pages[page as usize - 1]);
+            let mut values = *self.pages[page as usize - 1];
             let before = before.as_deref().unwrap_or(&EMPTY);
             for (value, before) in values.iter_mut().zip(before) {
                 *value = before + dose * (*value - before);
@@ -1400,6 +1400,7 @@ impl Clay {
         }
         let spots = which.filter_map(|i| {
             let p = near(i)?;
+            let width = scar.width_for(scar.press(i));
             // The surface as it was before the stroke, or the clay would climb up on
             // itself.
             let span = if brush == Brush::Flat { 0.7 } else { 0.4 };
@@ -1416,6 +1417,7 @@ impl Clay {
         let body = self.mold.body().filter(|_| brush == Brush::Bone);
         let bones = body.map(Bones::new);
         for (i, p, spot, gape) in dabs {
+            let width = scar.width_for(scar.press(i));
             // Smoothing evens out with what is around it.
             self.look(p, spot.at, 1.3 * width);
             self.spare(&spared[i].0);
@@ -1522,18 +1524,18 @@ impl Clay {
         strength: f32,
         spared: &[(Vec<usize>, bool)],
     ) {
-        let width = scar.width();
         let near = |i: usize| points.get(i).copied().flatten();
         let along = |i: usize| {
             let p = near(i)?;
             let before = i.checked_sub(1).and_then(near).unwrap_or(p);
-            Some((p, near(i + 1).unwrap_or(p) - before))
+            let width = scar.width_for(scar.press(i));
+            Some((p, near(i + 1).unwrap_or(p) - before, width))
         };
         // The dabs before this one count too, which keeps a shaky line straight.
         let first = which.start.saturating_sub(STEADY - 1);
         let known: Vec<_> = (first..which.end).filter_map(along).collect();
-        let rims = spread(&known, |(p, along)| self.rim(*p, *along, width));
-        for ((p, _), [top, ..]) in known.iter().zip(&rims) {
+        let rims = spread(&known, |(p, along, width)| self.rim(*p, *along, *width));
+        for ((p, _, width), [top, ..]) in known.iter().zip(&rims) {
             self.look(*p, *top, 2.1 * width);
         }
         let mut rims = rims.into_iter();
@@ -1542,7 +1544,7 @@ impl Clay {
             .collect();
         for i in which {
             let strength = strength * scar.press(i);
-            let (Some([top, ..]), Some((_, along))) = (rims[i - first], along(i)) else {
+            let (Some([top, ..]), Some((_, along, width))) = (rims[i - first], along(i)) else {
                 continue;
             };
             let steady = &rims[(i + 1 - first).saturating_sub(STEADY)..=i - first];
@@ -3293,7 +3295,7 @@ impl Coat {
             return;
         };
         self.held = spread(stiff.patches(), |patch| {
-            let (mut center, turn) = self.from_mold(patch.center);
+            let (mut center, turn) = self.out_of_mold(patch.center);
             // Up or down onto the skin as it is now.
             let out = turn * patch.out;
             if self.jaws.is_empty() {
@@ -3304,7 +3306,7 @@ impl Coat {
             StiffNow { center, turn }
         });
         let both = || stiff.patches().iter().zip(&self.held);
-        let most = both().map(|(patch, now)| now.stretch(patch, |q| self.from_mold(q).0));
+        let most = both().map(|(patch, now)| now.stretch(patch, |q| self.out_of_mold(q).0));
         self.stretch += most.fold(0.0, f32::max);
         self.stretch = self.stretch.min(MOST_STRETCHED);
         // A bone only has to know those that can reach where it is the nearest.
@@ -3351,9 +3353,9 @@ impl Coat {
     }
 
     /// Where a place on the mold is now, if its clay is soft, and how it is turned.
-    fn from_mold(&self, q: Vec3) -> (Vec3, Quat) {
+    fn out_of_mold(&self, q: Vec3) -> (Vec3, Quat) {
         if let Some(skin) = &self.one_skin {
-            return skin.from_rest(q);
+            return skin.out_of_rest(q);
         }
         let near = |bone: &CoatBone| {
             let (t, away) = axis(&bone.mold, q);
@@ -3376,7 +3378,7 @@ impl Coat {
             } else {
                 weight
             };
-            turn = turn + turned * side;
+            turn += turned * side;
             total += weight;
         }
         (at / total, turn.normalize())

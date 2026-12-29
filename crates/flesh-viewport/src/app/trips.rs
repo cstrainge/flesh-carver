@@ -217,6 +217,7 @@ impl App {
             Action::FattenSpot(studio.fattens_spot()),
             Action::PullSkin(studio.pulls_skin()),
             Action::LimbFollows(self.limb_follows),
+            Action::Taper(self.studio.brushes().tapers),
             Action::ShowBones(self.show_bones),
             Action::ShowGround(self.shows_ground),
             Action::BoneStrength(self.bone_strength),
@@ -235,6 +236,9 @@ impl App {
             light: self.parked,
             has_own_place: self.has_own_place,
             is_choosing: self.choices.is_some(),
+            finished: studio
+                .finished()
+                .map(|limb| studio.armature().name(limb).to_owned()),
             linked: linked
                 .map(|limb| studio.armature().name(limb).to_owned())
                 .collect(),
@@ -397,6 +401,9 @@ impl App {
             .filter_map(|name| self.studio.armature().find(name))
             .collect();
         self.studio.link(&linked);
+        let finished = table.finished.as_deref();
+        let finished = finished.and_then(|name| self.studio.armature().find(name));
+        self.studio.set_finished(finished);
         self.camera = table.camera;
         self.home = table.home;
         self.parked = table.light;

@@ -1278,8 +1278,8 @@ fn stretched_skin_is_not_grainy() {
         .map(|p| field.distance(Vec3::new(p[0], p[1], p[2])).value)
         .collect();
     let normals = |distances: &[f32]| -> Vec<Vec3> {
-        let four = distances.chunks_exact(4);
-        let slope = |four: &[f32]| around.iter().zip(four).map(|(k, d)| *k * *d).sum::<Vec3>();
+        let four = distances.as_chunks::<4>().0.iter();
+        let slope = |four: &[f32; 4]| around.iter().zip(four).map(|(k, d)| *k * *d).sum::<Vec3>();
         four.map(|four| slope(four).normalize_or_zero()).collect()
     };
     let scars = ScarRelief::default();

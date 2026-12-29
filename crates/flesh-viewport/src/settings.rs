@@ -567,6 +567,19 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
         Tool::Mask => mask(desk, &mut list),
         Tool::Hair => hair(desk, &mut list),
         Tool::Cut => list.push(hint("Undo brings it back.")),
+        Tool::Duplicate => match desk.to_match {
+            None => list.push(hint("Click the limb that is done first.")),
+            Some(0) => list.push(hint("Now Shift-click another one.")),
+            Some(count) => {
+                let more = "Every limb like this one gets what you made on it, at its own size.";
+                let label = match count {
+                    1 => "Do the other one like it".to_owned(),
+                    count => format!("Do all {count} others like it"),
+                };
+                let all = Press::new(label, more, Action::DuplicateToAll);
+                list.push(Setting::Buttons(vec![all]));
+            }
+        },
         Tool::Fuse => {
             if desk.dots.is_empty() && !desk.is_playing {
                 let text = "Nothing touches yet. Pose two parts against each other first.";
@@ -725,6 +738,14 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         });
         let keys = format!("{}+Shift+wheel", command());
         list.push(Setting::Slide(slide.more(keys)));
+        if desk.has_pen && !desk.has_stroke {
+            list.push(Setting::Switch {
+                label: "Pen changes size",
+                more: "A light touch is narrower too, and not only shallower".to_owned(),
+                is_on: brushes.tapers,
+                act: Action::Taper,
+            });
+        }
     }
 }
 

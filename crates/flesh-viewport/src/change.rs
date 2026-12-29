@@ -227,8 +227,10 @@ impl Shape {
         }
         let first_tug = first_eye + eyes * EYE_NUMBERS;
         for (a, b) in a[first_tug..shapes]
-            .chunks_exact(TUG_NUMBERS)
-            .zip(b[first_tug..shapes].chunks_exact(TUG_NUMBERS))
+            .as_chunks::<TUG_NUMBERS>()
+            .0
+            .iter()
+            .zip(b[first_tug..shapes].as_chunks::<TUG_NUMBERS>().0)
         {
             if a != b {
                 for tug in [a, b] {
@@ -277,8 +279,7 @@ fn compare_skins(a: &[f32], b: &[f32], change: &mut Change) -> Option<()> {
         return None;
     }
     let holds = |numbers: &'_ [f32]| -> Vec<[f32; HOLD_NUMBERS]> {
-        let holds = numbers[FIRST..lists].chunks_exact(HOLD_NUMBERS);
-        holds.filter_map(|hold| hold.try_into().ok()).collect()
+        numbers[FIRST..lists].as_chunks().0.to_vec()
     };
     let (old, new) = (holds(a), holds(b));
     let has_moved: Vec<bool> = old.iter().zip(&new).map(|(a, b)| a != b).collect();

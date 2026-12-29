@@ -194,7 +194,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   different, and the dials take it from fish scales to armor or tree bark. Spots and their
   colors come with it, and *Speckle* breaks them up into fine specks. Pick *Where I paint*
   to brush it on in patches: scales get smaller, flatter and rarer toward the edge of a
-  patch until only skin is left. `Alt` takes them off again.
+  patch until only skin is left. `Alt` takes them off again. *Missing* leaves single ones
+  out anywhere.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
   it down and it goes under the skin, which closes over it. Drag it up
@@ -226,7 +227,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   skin. Alt buries them again. *Edge* finds the rim next to the
   pointer and sharpens it into a blade; Alt cuts it flat. Most brushes have an opposite next
   to them, such as Inflate and Deflate. Hold Alt for the opposite of the one in hand, and
-  Shift to smooth. With a pen, press harder for more (so far on Windows, and on a Mac only in the new window, `flesh-desk`). The ring shows the size, and has the color of what the brush will do. What you sculpt
+  Shift to smooth. With a pen, press harder to go deeper, and with *Pen changes size* wider too (so far on Windows, and on a Mac only in the new window, `flesh-desk`). The ring shows the size, and has the color of what the brush will do. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds and bones. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
@@ -264,6 +265,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. It cuts a lock of
   hair right where you click, like scissors. What would go is
   crossed out before you click.
+- **Duplicate** saves you from doing the same limb six times. Click the limb that is done, then
+  Shift-click the others, or press *Do all others like it*. They get its claws, plates, muscles and
+  sculpting, each at its own size, and keep their own length, thickness and pose. With the mirror
+  on, the limbs across get it too. One undo takes all of it back. Then change each one as you like.
+  Do it again later and they get what is new on the first one. What you added to the others stays,
+  but their settings for muscles, creases and the like are set to those of the first again.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
   thighs press flat against each other, with a crease between them. With this tool in hand
   there is a mark wherever two parts touch. Click it and they run into one, click again and
@@ -360,7 +367,7 @@ Everything has a button. These are quicker:
 | `C` held, and move or drag | Sideways for the size of the brush, up and down for its strength |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair or Web |
+| `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W`, `E` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair, Web or Duplicate |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
@@ -707,7 +714,7 @@ From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out
 - `flesh-carver`: the program itself, with its window and its panels.
 - `flesh-desk`: the next window, made with GPUI, which gets the new layout. Start it with
   `cargo run --release -p flesh-desk`. On Linux it needs
-  `libxkbcommon-x11-dev` to build.
+  `libfontconfig-dev` and `libxkbcommon-x11-dev` to build.
   Do not run it on a Mac for now: it made the graphics card of one restart.
 
 ## License

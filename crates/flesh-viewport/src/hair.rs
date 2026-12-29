@@ -362,6 +362,7 @@ impl HairLayer {
 
     /// Draws a body and then the hair on it. `body` draws into a pass with its color and how
     /// far away it is.
+    #[expect(clippy::too_many_arguments)]
     pub fn draw_body(
         &self,
         gpu: &Gpu,

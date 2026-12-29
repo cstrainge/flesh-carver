@@ -2900,6 +2900,7 @@ impl Armature {
     /// The resting flesh around a place on a bone, without limbs that have nothing to do
     /// with it and only lie across it at rest. What sits on the skin there would climb on
     /// top of them. `None` if there are none within `reach` of the skin.
+    #[expect(clippy::too_many_arguments)]
     fn alone(
         &self,
         field: &Field,

@@ -146,11 +146,11 @@ impl Replay {
     /// What was typed about a mark that is still to come, or that was the last step.
     pub fn why(&self, mark: usize) -> Option<&str> {
         let lines = self.lines.as_slice().iter().flatten();
-        let said = lines.filter_map(|line| match &line.step {
+        let mut said = lines.filter_map(|line| match &line.step {
             Step::Said { mark: about, text } if *about == mark => Some(&**text),
             _ => None,
         });
-        said.last()
+        said.next_back()
     }
 
     pub fn app(&self) -> &App {
