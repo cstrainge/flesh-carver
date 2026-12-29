@@ -227,6 +227,10 @@ fn words(desk: &Desk<'_>) -> (String, String, &'static str) {
             "Drag the face to where this takes it. Press Done when it is there.",
             "",
         ),
+        Tool::Pose if !desk.stopped.is_empty() => (
+            "The joints in red rings are at their limits and don't bend further.",
+            "",
+        ),
         Tool::Pose if desk.stop.is_some_and(|stop| stop.is_limit) => (
             "The joint is at its limit. On the right you can let it go further.",
             "",

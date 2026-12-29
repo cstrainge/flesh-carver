@@ -878,6 +878,34 @@ fn squeezed_at(tone: f32, angle: f32) -> (Field, Option<flesh_kernel::Fold>) {
 }
 
 #[test]
+fn what_a_folded_limb_squeezes_out_stays_in_the_crook() {
+    let straight = squeezed(0.0).0;
+    for angle in [2.0, 2.3, 2.5, 2.7] {
+        let (field, fold) = squeezed(angle);
+        let fold = fold.unwrap();
+        // Both bones, from the joint outward, seen from the side and from behind.
+        let way = fold
+            .along
+            .try_normalize()
+            .unwrap_or(fold.center.normalize());
+        let mut most = 0.0_f32;
+        for i in 0..40 {
+            let middle = way * (0.004 * i as f32);
+            for side in [1.0, -1.0] {
+                for lean in [1.0, -1.0] {
+                    let from = middle + fold.normal * lean * 0.6 * fold.width + Vec3::Z * side;
+                    if let Some(skin) = field.raycast(from, Vec3::Z * -side) {
+                        most = most.max(skin.z.abs());
+                    }
+                }
+            }
+        }
+        let bare = straight.raycast(Vec3::Z, Vec3::NEG_Z).unwrap().z;
+        assert!(most < 1.2 * bare, "a cuff at {angle}: {most}, was {bare}");
+    }
+}
+
+#[test]
 fn folding_a_limb_squeezes_its_flesh_out() {
     // Straight, and up to a right angle, nothing touches.
     for angle in [0.0, 0.8, 1.5] {
@@ -885,8 +913,8 @@ fn folding_a_limb_squeezes_its_flesh_out() {
     }
     let (field, fold) = squeezed(2.5);
     let fold = fold.unwrap();
-    // It rises on both sides of the crease, less in it, and not outside the bend.
-    let beside = Vec3::Z * 0.05 + fold.center;
+    // In the crook it rises on both sides of the crease, less in it, and not outside the bend.
+    let beside = Vec3::Z * 0.01 + fold.center;
     let [left, right] = [-1.0, 1.0].map(|s| fold.relief(beside + fold.normal * s * fold.width));
     assert!(left > 0.01 && right > 0.01, "{left} {right}");
     assert!(fold.relief(beside) < left.min(right));

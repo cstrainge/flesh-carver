@@ -71,6 +71,8 @@ mod pieces;
 mod plates;
 mod reread;
 mod reshape;
+#[cfg(test)]
+mod riding;
 mod rows;
 mod sacs;
 mod sculpt;
