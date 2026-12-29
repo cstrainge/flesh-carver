@@ -520,6 +520,18 @@ mod tests {
         for (a, b) in before.iter().flatten().zip(ends(&studio).iter().flatten()) {
             assert!(a.distance(*b) < 0.05, "from {a} to {b}");
         }
+
+        // It can still be taken by that end, and put on flesh again.
+        let cord = studio.armature.straps().iter();
+        let mut cord = cord.filter(|strap| strap.ends[1].home.starts_with("middle."));
+        let cord = cord.next().expect("one goes to the middle finger").clone();
+        let [_, end] = studio.strap_ends(&cord).expect("it ends somewhere");
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        camera.target = end;
+        studio.pick_muscle(&cord.name);
+        let at = camera.locate(end);
+        let grip = studio.muscle_hold(&camera, at, 0.02, false);
+        assert!(grip.is_some(), "no handle at {end}");
     }
 
     /// Sculpts a line along the front of a bone.
