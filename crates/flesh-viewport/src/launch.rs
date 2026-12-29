@@ -36,6 +36,7 @@ exist yet starts out as a bare torso.
   --bend DEGREES   Close the sample arm's elbow, or open it if negative
   --move NAME@N    Show frame N of one of its moves. Without @N, each frame becomes an
                    image, with its number in the name. Only for --shot
+  --veins PATTERN  Grows veins by the pattern of this number. Only for an image
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
   --tight AMOUNT   How tight its skin is, from 0 to 1
   --floor HEIGHT   Puts a level floor there, in meters. Only for --shot and --bench
@@ -67,6 +68,7 @@ struct Options {
     /// A move, and which frame of it.
     moves: Option<(String, Option<u32>)>,
     fat: Option<f32>,
+    veins: Option<u32>,
     jiggle: Option<f32>,
     tight: Option<f32>,
     floor: Option<f32>,
@@ -104,6 +106,7 @@ impl Options {
             bend: 0.0,
             moves: None,
             fat: None,
+            veins: None,
             jiggle: None,
             tight: None,
             floor: None,
@@ -172,6 +175,7 @@ impl Options {
                         }
                     });
                 }
+                "--veins" => options.veins = Some(number(value()?)? as u32),
                 "--fat" => options.fat = Some(number(value()?)?),
                 "--tight" => options.tight = Some(number(value()?)?),
                 "--floor" => options.floor = Some(number(value()?)?),
@@ -357,6 +361,12 @@ fn start(
     };
     if let Some(fat) = options.fat {
         creature.studio.set_fat(fat);
+    }
+    if let Some(seed) = options.veins {
+        let look = creature.studio.vein_look();
+        creature.studio.tune_veins(crate::Veins { seed, ..look });
+        creature.studio.grow_veins();
+        creature.studio.finish_clay();
     }
     creature.studio.finish_hide();
     creature.studio.press_flat();

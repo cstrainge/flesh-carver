@@ -251,7 +251,8 @@ impl Studio {
         if *old == *name {
             return true;
         }
-        if self.is_solid_mask(mask) || self.is_hide_mask(mask) {
+        // Those mean something by their names.
+        if self.is_solid_mask(mask) || self.is_hide_mask(mask) || *old == *Scar::VEINS {
             return false;
         }
         let name = self.free_name(&name, Some(mask));
@@ -426,7 +427,8 @@ impl Studio {
     /// A name that no other mask has, also for those who do not tell capitals apart.
     pub(super) fn free_name(&self, wanted: &str, own: Option<usize>) -> Arc<str> {
         let is_free = |name: &str| {
-            if name.eq_ignore_ascii_case(MaskLabel::SOLID) {
+            let taken = [MaskLabel::SOLID, Scar::VEINS];
+            if taken.iter().any(|taken| name.eq_ignore_ascii_case(taken)) {
                 return false;
             }
             // Those that scales wait for come with their first stroke.

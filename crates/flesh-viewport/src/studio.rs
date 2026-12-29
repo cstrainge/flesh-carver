@@ -84,6 +84,7 @@ mod surveys;
 mod takes;
 mod tight;
 mod trim;
+mod veins;
 mod webbing;
 mod webs;
 mod whole_limb;
@@ -117,6 +118,7 @@ pub use straps::{Knot, KnotKind, MuscleHold, Strung};
 pub use strings::{HungBeat, HungString, Tied};
 use surveys::Surveys;
 pub use trim::Trimmed;
+use veins::VeinHand;
 pub use webbing::Webbed;
 pub(crate) use whole_limb::WHOLE;
 use whole_limb::{LimbRoot, Measure};
@@ -330,6 +332,7 @@ pub struct Studio {
     masks: Masks,
     solid: Solid,
     pads: pads::Pads,
+    veins: VeinHand,
     hair: Hair,
     sculpting: Option<Sculpting>,
     /// The stroke that was picked to be changed.
@@ -512,6 +515,7 @@ impl Studio {
             masks: Masks::default(),
             solid: Solid::default(),
             pads: pads::Pads::default(),
+            veins: VeinHand::default(),
             hair: Hair::default(),
             sculpting: None,
             picked_stroke: None,

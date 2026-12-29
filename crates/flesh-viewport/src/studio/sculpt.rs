@@ -72,10 +72,10 @@ impl Brushes {
     }
 
     /// Where its width and strength are kept. A cut has neither, and shares the place of the
-    /// scar tool, which keeps its own elsewhere. What grabs has no strength.
+    /// scar tool, which keeps its own elsewhere. So does the tool for veins. What grabs has no strength.
     fn slot(brush: Brush) -> usize {
         match brush {
-            Brush::Trim => Brush::Scar as usize,
+            Brush::Trim | Brush::Vein => Brush::Scar as usize,
             brush if brush.grabs() => Brush::Move as usize,
             _ => brush as usize,
         }
@@ -590,15 +590,14 @@ impl Studio {
         };
         let blank = &sculpting.blank;
         let mut press = sculpting.press;
-        let spacing_for = |blank: &Scar, press| Clay::spacing(blank.width_for(press));
-        let mut spacing = spacing_for(blank, press);
+        let mut spacing = Clay::spacing_for(blank, press);
         let blank = blank.clone();
         while end.distance(tip) >= spacing {
             // As even as the path, or it would come out in steps.
             press += (self.press - press) * (spacing / end.distance(tip));
             end += (tip - end).normalize() * spacing;
             self.sculpt_point(end, press);
-            spacing = spacing_for(&blank, press);
+            spacing = Clay::spacing_for(&blank, press);
         }
         if let Some(sculpting) = &mut self.sculpting {
             sculpting.touch = Some([hit, tip, end]);
