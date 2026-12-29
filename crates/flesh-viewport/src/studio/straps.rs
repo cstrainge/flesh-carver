@@ -176,7 +176,7 @@ impl Studio {
                     .raycast(camera.eye(), camera.ray(at[0], at[1]))
                     .filter(|_| on_joint)?;
                 self.picked_strap = None;
-                let flesh = self.flesh.clone();
+                let flesh = self.flesh().clone();
                 Some(Work::Draw { from, flesh })
             });
         let Some(work) = work else {
@@ -212,7 +212,7 @@ impl Studio {
                 .flesh
                 .raycast(camera.eye(), camera.ray(at[0], at[1]))
                 .filter(|_| !on_joint)?;
-            let (name, _) = self.flesh.strap_at(hit)?;
+            let (name, _) = self.flesh().strap_at(hit)?;
             self.strap_end_near(self.strap_named(name), camera, at, reach)
         })?;
         let joint = self
@@ -308,7 +308,7 @@ impl Studio {
         let Some(strap) = alone else {
             return Vec::new();
         };
-        let line = self.flesh.strap_line(&strap.name);
+        let line = self.flesh().strap_line(&strap.name);
         let [right, up, _] = camera.axes();
         let sides = strap.bulges.iter().enumerate().filter_map(|(i, bulge)| {
             let on = line
@@ -441,7 +441,7 @@ impl Studio {
             return None;
         }
         let strap = self.picked_strap()?;
-        let line = self.flesh.strap_line(&strap.name);
+        let line = self.flesh().strap_line(&strap.name);
         let away = |bulge: &Bulge| {
             let (_, place) = line.iter().find(|(at, _)| (at - bulge.at).abs() < 1e-3)?;
             let [x, y] = camera.locate(*place);
@@ -494,7 +494,7 @@ impl Studio {
             });
         let near = near.min_by(|a, b| a.1.total_cmp(&b.1));
         near.map(|(strap, _)| strap.name.clone()).or_else(|| {
-            let (name, _) = self.flesh.strap_at(hit?)?;
+            let (name, _) = self.flesh().strap_at(hit?)?;
             is_free(name).then(|| name.into())
         })
     }
@@ -553,7 +553,7 @@ impl Studio {
     fn along_picked(&self, hit: Vec3) -> Option<f32> {
         let strap = self.picked_strap().filter(|_| self.muscles().len() == 1)?;
         let wide = (1.0 + 2.0 * strap.flat).sqrt();
-        let line = self.flesh.strap_line(&strap.name);
+        let line = self.flesh().strap_line(&strap.name);
         let near = line.windows(2).map(|ends| {
             let [(from, a), (to, b)] = [ends[0], ends[1]];
             let way = b - a;
@@ -569,7 +569,7 @@ impl Studio {
     pub fn is_on_picked_flesh(&self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
         let hit = self.seen().raycast(camera.eye(), camera.ray(at[0], at[1]));
         hit.is_some_and(|hit| {
-            let on = self.flesh.strap_at(hit);
+            let on = self.flesh().strap_at(hit);
             on.is_some_and(|(name, _)| self.muscles().iter().any(|muscle| **muscle == *name))
                 || self.along_picked(hit).is_some()
         })
@@ -581,7 +581,11 @@ impl Studio {
         let Some(strap) = self.picked_strap().filter(|_| self.muscles().len() == 1) else {
             return Vec::new();
         };
-        let line = self.flesh.strap_line(&strap.name);
+        let mut line = self.flesh().strap_line(&strap.name);
+        // The ends of a soft one are deep in the flesh, but their dots are on the skin.
+        if let (Some([from, to]), [first, .., last]) = (self.strap_ends(strap), &mut line[..]) {
+            (first.1, last.1) = (from, to);
+        }
         let place = |at: f32| {
             let ends = line.windows(2).find(|ends| ends[1].0 >= at)?;
             let [(a, from), (b, to)] = [ends[0], ends[1]];
@@ -634,7 +638,7 @@ impl Studio {
         bulge: usize,
     ) -> Option<Work> {
         let along = strap.bulges.get(bulge)?.at;
-        let line = self.flesh.strap_line(&strap.name);
+        let line = self.flesh().strap_line(&strap.name);
         let slide = Slide::new(&line, along, camera, at)?;
         Some(Work::Slide {
             strap,
@@ -652,7 +656,7 @@ impl Studio {
         handle: [f32; 2],
     ) -> Option<Work> {
         let along = strap.bends.get(bend)?.at;
-        let place = place_on(&self.flesh.strap_line(&strap.name), along)?;
+        let place = place_on(&self.flesh().strap_line(&strap.name), along)?;
         let off = minus(handle, camera.locate(place));
         let flesh = self.flesh_without(&strap)?;
         let place = flesh.settle(place);
@@ -704,7 +708,7 @@ impl Studio {
         let Some(strap) = self.picked_strap().filter(|_| !spots.is_empty()) else {
             return Vec::new();
         };
-        let line = self.flesh.strap_line(&strap.name);
+        let line = self.flesh().strap_line(&strap.name);
         let dots = self.knots();
         let dots: Vec<_> = dots.iter().map(|dot| camera.locate(dot.at)).collect();
         let [right, up, _] = camera.axes();
@@ -745,13 +749,13 @@ impl Studio {
             let along = self.along_picked(hit)?;
             Some((self.picked_strap.as_deref()?, along))
         };
-        let (name, along) = self.flesh.strap_at(hit).or_else(picked)?;
+        let (name, along) = self.flesh().strap_at(hit).or_else(picked)?;
         // From a joint a new one starts, unless this is what is being worked on.
         if on_joint && self.picked_strap.as_deref() != Some(name) {
             return None;
         }
         let strap = self.strap_named(name)?.clone();
-        let hold = Hold::new(&self.flesh, name, along, hit, at, camera)?;
+        let hold = Hold::new(self.flesh(), name, along, hit, at, camera)?;
         self.picked_strap = Some(strap.name.clone());
         Some(Work::Belly {
             strap,
@@ -981,7 +985,7 @@ impl Studio {
     /// The strung muscle whose flesh a ray hits first.
     pub fn strap_under(&self, origin: Vec3, ray: Vec3) -> Option<Arc<str>> {
         let hit = self.seen().raycast(origin, ray)?;
-        self.flesh.strap_at(hit).map(|(name, _)| name.into())
+        self.flesh().strap_at(hit).map(|(name, _)| name.into())
     }
 
     /// The one that goes along with it on the other side, if the mirror is on.
@@ -991,7 +995,7 @@ impl Studio {
 
     /// A few points along a strung muscle.
     pub fn strap_line(&self, name: &str) -> Vec<Vec3> {
-        let line = self.flesh.strap_line(name);
+        let line = self.flesh().strap_line(name);
         line.into_iter().map(|(_, at)| at).collect()
     }
 
@@ -1021,8 +1025,8 @@ impl Studio {
     pub(super) fn strap_ends(&self, strap: &Strap) -> Option<[Vec3; 2]> {
         let end = |end: usize| {
             let root = &strap.ends[end];
-            let home = self.flesh.part(&root.home)?;
-            Some(home.to_posed(root.place(&self.flesh)?))
+            let home = self.flesh().part(&root.home)?;
+            Some(home.to_posed(root.place(self.flesh())?))
         };
         Some([end(0)?, end(1)?])
     }
@@ -1031,7 +1035,7 @@ impl Studio {
         let Some(strap) = self.strap_named(name) else {
             return Vec::new();
         };
-        let line = self.flesh.strap_line(&strap.name);
+        let line = self.flesh().strap_line(&strap.name);
         let ends = self.strap_ends(strap);
         // Joints that it passes are on the line too, but there is nothing to grab.
         let bulge = |at: f32| {

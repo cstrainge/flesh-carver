@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Finish, Mask, Scar, Vec3};
+use flesh_kernel::{Finish, Mask, Scar, Vec3, Within};
 
 use super::{Change, Studio};
 use crate::OrbitCamera;
@@ -22,11 +22,13 @@ pub(super) struct Masks {
 }
 
 /// The layers that a creature has inside until the artist makes others, from the deepest: what
-/// they are called, how thick they are relative to its size, their color and how they shine.
-const INSIDE: [(&str, f32, [u8; 3], u8); 3] = [
-    ("flesh", 0.03, [0x7a, 0x16, 0x14], 80),
-    ("fat", 0.007, [0xd2, 0xa8, 0x58], 65),
-    ("skin", 0.003, [0xb8, 0x62, 0x56], 55),
+/// they are called, where they are relative to its size, their color and how they shine.
+const INSIDE: [(&str, Within, [u8; 3], u8); 5] = [
+    ("flesh", Within::Depth(0.03), [0x5c, 0x10, 0x10], 80),
+    ("muscle", Within::Muscles, [0x96, 0x20, 0x1a], 75),
+    ("fat", Within::Depth(0.007), [0xd2, 0xa8, 0x58], 65),
+    ("bone", Within::Bones, [0xdc, 0xcf, 0xb0], 45),
+    ("skin", Within::Depth(0.003), [0xb8, 0x62, 0x56], 55),
 ];
 
 /// The brush for masks.
@@ -100,11 +102,11 @@ impl Studio {
     }
 
     /// Gives the creature layers inside to start from, if it has none.
-    pub(super) fn fill_inside(&mut self) {
+    pub fn fill_inside(&mut self) {
         if self.masks.labels.iter().any(|label| label.inside.is_some()) {
             return;
         }
-        let layers = INSIDE.map(|(name, thick, color, shine)| MaskLabel {
+        let layers = INSIDE.map(|(name, within, color, shine)| MaskLabel {
             exports: false,
             finish: Some(Finish {
                 color,
@@ -112,7 +114,7 @@ impl Studio {
                 pores: 0,
                 ..Finish::SCAR
             }),
-            inside: Some(thick * self.size),
+            inside: Some(self.sized(within)),
             ..MaskLabel::new(self.free_name(name, None))
         });
         let picked = self.masks.labels.get(self.masks.picked);
@@ -134,7 +136,7 @@ impl Studio {
         let label = MaskLabel {
             exports: false,
             finish: Some(Finish::SCAR),
-            inside: Some(INSIDE[2].1 * self.size),
+            inside: Some(Within::Depth(0.003 * self.size)),
             ..MaskLabel::new(self.free_name("layer", None))
         };
         let mut labels = self.masks.labels.clone();
@@ -143,15 +145,22 @@ impl Studio {
         self.change_masks(labels, |scar| Some(scar.clone()));
     }
 
-    /// Changes how thick a layer inside is, relative to the size of the creature. It is one step
-    /// to undo like [`set_mask_finish`](Self::set_mask_finish).
-    pub fn set_inside(&mut self, mask: usize, thick: f32) {
-        let thick = thick.max(0.0) * self.size;
+    /// Changes where a layer inside is, with its thickness relative to the size of the creature. It
+    /// is one step to undo like [`set_mask_finish`](Self::set_mask_finish).
+    pub fn set_inside(&mut self, mask: usize, within: Within) {
+        let within = self.sized(within);
         self.tune_mask(mask, |label| {
             if let Some(inside) = &mut label.inside {
-                *inside = thick;
+                *inside = within;
             }
         });
+    }
+
+    fn sized(&self, within: Within) -> Within {
+        match within {
+            Within::Depth(thick) => Within::Depth(thick.max(0.0) * self.size),
+            shape => shape,
+        }
     }
 
     /// Whether what is in hand is a layer inside, which takes no paint.
@@ -181,7 +190,7 @@ impl Studio {
         let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
-        if self.flesh.is_hard_at(hit) && self.flesh.plate_at(hit).is_none() {
+        if self.flesh().is_hard_at(hit) && self.flesh().plate_at(hit).is_none() {
             return false;
         }
         self.masks.is_open = true;
@@ -647,17 +656,21 @@ mod tests {
             let masks = studio.masks().iter();
             masks.map(|mask| mask.name.to_string()).collect()
         };
-        assert_eq!(names(&studio), ["flesh", "fat", "skin", "moss"]);
-        assert_eq!(studio.picked_mask(), Some(3));
+        assert_eq!(
+            names(&studio),
+            ["flesh", "muscle", "fat", "bone", "skin", "moss"]
+        );
+        assert_eq!(studio.picked_mask(), Some(5));
 
         // Another one goes right under the surface, and takes no paint.
         studio.add_inside();
-        assert_eq!(names(&studio), ["flesh", "fat", "skin", "layer", "moss"]);
-        assert!(studio.picked_mask() == Some(3) && studio.is_mask_inside());
-        studio.set_inside(3, 0.01);
+        assert_eq!(names(&studio)[4..], ["skin", "layer", "moss"]);
+        assert!(studio.picked_mask() == Some(5) && studio.is_mask_inside());
+        studio.set_inside(5, Within::Bones);
+        studio.set_inside(5, Within::Depth(0.01));
         studio.finish_release();
-        let thick = studio.masks()[3].inside.unwrap() / studio.girth();
-        assert!((thick - 0.01).abs() < 1e-6, "{thick}");
+        let thick = Within::Depth(0.01 * studio.girth());
+        assert_eq!(studio.masks()[5].inside, Some(thick));
         let [x, y] = camera.locate(Vec3::X * 0.06);
         assert!(!studio.mask_press(&camera, camera.ray(x, y), false));
         studio.save().unwrap();
@@ -772,7 +785,7 @@ mod tests {
             let (sin, cos) = (i as f32 * 0.105).sin_cos();
             camera.locate(Vec3::new(0.07 + 0.035 * cos, 0.02 + 0.035 * sin, 0.12))
         };
-        assert!(studio.plate_press(&camera, place(0)));
+        assert!(studio.plate_draw(&camera, place(0)));
         (1..60).for_each(|i| studio.plate_drag(&camera, place(i)));
         studio.plate_release();
         let [from, to] = [0.05, 0.09].map(|x| Vec3::new(x, 0.02, 0.12));

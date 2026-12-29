@@ -1,0 +1,355 @@
+//! What the program does with the words after its name: opens a window, or draws, times or
+//! exports a creature without one.
+
+use std::{error::Error, path::PathBuf, process::ExitCode};
+
+use crate::{
+    Frame, Gpu, Ground, Light, Lock, OrbitCamera, Renderer, SNAPSHOT, Studio, Tool, app, bench,
+    export, many_knees, save_image,
+    shelf::{self, Creature},
+    snapshot,
+};
+
+const USAGE: &str = "\
+Usage: flesh-carver [CREATURE.flesh] [options]
+       flesh-carver COMMAND ...
+
+Opens a window with everything in it: start a creature, open one, and pick a tool
+from the bar on the left. Naming a file skips the first question. One that does not
+exist yet starts out as a bare torso.
+
+  --set NAME=VALUE Move one of the creature's sliders. Can be repeated
+  --shot FILE.png  Write an image instead of opening a window
+  --bench          Time how fast it draws, poses and sculpts instead, for a full window on
+                   a dense screen unless --size says otherwise. Saves nothing
+  --export FILE    Write a mesh instead: .fbx with bones for Blender and game engines,
+                   or .obj with the quads alone
+  --layers         With --export: bones and flesh in a file each
+  --knees N        Take something that crawls on N legs instead of a creature of yours.
+                   It is for timing. Only for an image
+  --size WxH       Image size (default 1600x1000)
+  --yaw DEGREES    Camera angle around the creature
+  --pitch DEGREES  Camera angle above it
+  --zoom FACTOR    2 is twice as close
+  --bend DEGREES   Close the sample arm's elbow, or open it if negative
+  --move NAME@N    Show frame N of one of its moves. Without @N, each frame becomes an
+                   image, with its number in the name. Only for --shot
+  --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
+  --tight AMOUNT   How tight its skin is, from 0 to 1
+  --jiggle AMOUNT  How loose its flesh is, from 0 to 1. Only for --bench
+  --mask NAME      Show one of its masks. Only for an image
+  --trial-hair N   Hang this many strands of hair on it. Only for an image
+  --no-bones       Hide the armature lines
+  --ground         Show the grid under the creature in an image
+  --follow-light   Light an image from beside the camera, as in the window. Otherwise the
+                   light always comes from above the creature's front
+
+Nothing is saved until you press Save. It all goes in the .flesh file: the shape, and
+the scars and the pose below it.";
+
+struct Options {
+    creature: Option<PathBuf>,
+    sliders: Vec<(String, f64)>,
+    shot: Option<PathBuf>,
+    export: Option<PathBuf>,
+    in_layers: bool,
+    bench: bool,
+    knees: Option<usize>,
+    size: Option<[u32; 2]>,
+    view: View,
+    bend: f32,
+    /// A move, and which frame of it.
+    moves: Option<(String, Option<u32>)>,
+    fat: Option<f32>,
+    jiggle: Option<f32>,
+    tight: Option<f32>,
+    mask: Option<String>,
+    trial_hair: u32,
+    show_bones: bool,
+    shows_ground: bool,
+    light_follows: bool,
+}
+
+/// Changes to the camera's starting view.
+#[derive(Default)]
+struct View {
+    yaw: Option<f32>,
+    pitch: Option<f32>,
+    zoom: f32,
+}
+
+impl Options {
+    /// Returns `None` when the user asked for help.
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Self>, String> {
+        let mut options = Self {
+            creature: None,
+            sliders: Vec::new(),
+            shot: None,
+            export: None,
+            in_layers: false,
+            bench: false,
+            knees: None,
+            size: None,
+            view: View::default(),
+            bend: 0.0,
+            moves: None,
+            fat: None,
+            jiggle: None,
+            tight: None,
+            mask: None,
+            trial_hair: 0,
+            show_bones: true,
+            shows_ground: false,
+            light_follows: false,
+        };
+        while let Some(flag) = args.next() {
+            let mut value = || args.next().ok_or(format!("{flag} needs a value"));
+            let number = |text: String| match text.parse::<f32>() {
+                Ok(n) if n.is_finite() => Ok(n),
+                _ => Err(format!("{flag} needs a number, not {text:?}")),
+            };
+            match flag.as_str() {
+                "-h" | "--help" => return Ok(None),
+                "--shot" => options.shot = Some(value()?.into()),
+                "--export" => options.export = Some(value()?.into()),
+                "--layers" => options.in_layers = true,
+                "--bench" => options.bench = true,
+                "--knees" => {
+                    let text = value()?;
+                    let knees = text.parse().ok().filter(|n| (1..=500).contains(n));
+                    let knees = knees.ok_or(format!("--knees goes from 1 to 500, not {text:?}"))?;
+                    options.knees = Some(knees);
+                }
+                "--size" => {
+                    let text = value()?;
+                    let size = text
+                        .split_once('x')
+                        .and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?]))
+                        .ok_or(format!("--size needs WIDTHxHEIGHT, not {text:?}"))?;
+                    options.size = Some(size);
+                }
+                "--yaw" => options.view.yaw = Some(number(value()?)?.to_radians()),
+                "--pitch" => {
+                    let pitch = number(value()?)?.clamp(-89.0, 89.0);
+                    options.view.pitch = Some(pitch.to_radians());
+                }
+                "--zoom" => {
+                    let factor = number(value()?)?;
+                    if factor <= 0.0 {
+                        return Err("--zoom must be above 0".into());
+                    }
+                    options.view.zoom += factor.ln();
+                }
+                "--bend" => options.bend = number(value()?)?.to_radians(),
+                "--move" => {
+                    let text = value()?;
+                    options.moves = Some(match text.split_once('@') {
+                        None => (text, None),
+                        Some((name, frame)) => {
+                            let wrong = || format!("--move needs NAME or NAME@FRAME, not {text:?}");
+                            let frame = frame.parse().map_err(|_| wrong())?;
+                            (name.to_owned(), Some(frame))
+                        }
+                    });
+                }
+                "--fat" => options.fat = Some(number(value()?)?),
+                "--tight" => options.tight = Some(number(value()?)?),
+                "--jiggle" => options.jiggle = Some(number(value()?)?),
+                "--mask" => options.mask = Some(value()?),
+                "--trial-hair" => {
+                    let text = value()?;
+                    let strands = text.parse();
+                    options.trial_hair = strands
+                        .map_err(|_| format!("--trial-hair needs a whole number, not {text:?}"))?;
+                }
+                "--no-bones" => options.show_bones = false,
+                "--follow-light" => options.light_follows = true,
+                "--ground" => options.shows_ground = true,
+                "--set" => {
+                    let text = value()?;
+                    let slider = text
+                        .split_once('=')
+                        .and_then(|(name, at)| Some((name.to_owned(), at.parse().ok()?)))
+                        .filter(|(_, at): &(_, f64)| at.is_finite())
+                        .ok_or(format!("--set needs NAME=VALUE, not {text:?}"))?;
+                    options.sliders.push(slider);
+                }
+                _ if flag.starts_with('-') || options.creature.is_some() => {
+                    return Err(format!("unknown option {flag:?}"));
+                }
+                _ => options.creature = Some(flag.into()),
+            }
+        }
+        Ok(Some(options))
+    }
+}
+
+/// Does what `args` ask for. A window opens with the creature, where to look at it from, and
+/// whether its bones show. `more_usage` goes below the help.
+pub fn run(
+    args: impl Iterator<Item = String>,
+    more_usage: &str,
+    open_window: impl FnOnce(Creature, OrbitCamera, bool) -> Result<(), Box<dyn Error>>,
+) -> ExitCode {
+    let options = match Options::parse(args) {
+        Ok(Some(options)) => options,
+        Ok(None) => {
+            println!("{USAGE}\n\n{more_usage}");
+            return ExitCode::SUCCESS;
+        }
+        Err(problem) => {
+            eprintln!("{problem}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match load(&options).and_then(|creature| start(creature, options, open_window)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("flesh-carver: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Builds the creature the options name, and prints what had to be left out.
+fn load(options: &Options) -> Result<Creature, Box<dyn Error>> {
+    if let Some(knees) = options.knees {
+        if options.creature.is_some() || !options.bench && options.shot.is_none() {
+            return Err("--knees needs --bench or --shot, and no creature".into());
+        }
+        return Ok(Creature {
+            studio: Studio::new(many_knees(knees)),
+            path: None,
+            is_new: true,
+            notices: Vec::new(),
+            is_sample: true,
+        });
+    }
+    let Some(path) = &options.creature else {
+        if !options.sliders.is_empty() {
+            return Err("--set needs a creature file".into());
+        }
+        let mut arm = Creature::demo();
+        arm.studio.set_bend(options.bend);
+        return Ok(arm);
+    };
+    let creature = Creature::open(path, &options.sliders)?;
+    for notice in &creature.notices {
+        eprintln!("{notice}");
+    }
+    Ok(creature)
+}
+
+fn start(
+    mut creature: Creature,
+    options: Options,
+    open_window: impl FnOnce(Creature, OrbitCamera, bool) -> Result<(), Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    if options.export.is_some() || options.shot.is_some() {
+        creature.studio.finish_clay();
+    }
+    if let Some(path) = &options.export {
+        if let Some(fat) = options.fat {
+            creature.studio.set_fat(fat);
+        }
+        let name = creature.path.as_deref().map_or("arm".into(), shelf::name);
+        println!(
+            "{}",
+            export::export(
+                &name,
+                creature.studio.shown_armature(),
+                creature.studio.original().as_ref(),
+                &creature.studio.resting_flesh(),
+                creature.studio.moves(),
+                creature.studio.strokes(),
+                creature.studio.masks(),
+                path,
+                &export::Settings {
+                    in_layers: options.in_layers,
+                    size: crate::Size {
+                        scale: creature.studio.scale(),
+                        unit: None,
+                    },
+                    ..Default::default()
+                },
+            )?
+            .told
+        );
+        return Ok(());
+    }
+    let mut camera = app::first_view(&creature.studio, creature.is_new && !creature.is_sample);
+    camera.yaw = options.view.yaw.unwrap_or(camera.yaw);
+    camera.pitch = options.view.pitch.unwrap_or(camera.pitch);
+    camera.zoom(options.view.zoom);
+    if let Some(tight) = options.tight {
+        creature.studio.set_tight(tight);
+        creature.studio.release_fat();
+        creature.studio.finish_clay();
+    }
+    if let Some(jiggle) = options.jiggle {
+        creature.studio.set_jiggle(jiggle);
+        creature.studio.release_fat();
+    }
+    if options.bench {
+        let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
+        let size = options.size.unwrap_or([2560, 1600]);
+        print!("{}", bench(&gpu, &mut creature.studio, camera, size)?);
+        return Ok(());
+    }
+    let Some(path) = &options.shot else {
+        return open_window(creature, camera, options.show_bones);
+    };
+    if let Some(fat) = options.fat {
+        creature.studio.set_fat(fat);
+    }
+    creature.studio.finish_hide();
+    if let Some(name) = &options.mask {
+        let mut masks = creature.studio.masks().iter();
+        let mask = masks.position(|mask| *mask.name == **name);
+        let mask = mask.ok_or_else(|| format!("there is no mask {name:?}"))?;
+        creature.studio.pick_mask(mask);
+        creature.studio.show_masks(true);
+    }
+    let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
+    let frame = Frame {
+        camera,
+        size: options.size.unwrap_or([1600, 1000]),
+        samples: 3,
+        show_bones: options.show_bones,
+        bone_strength: 1.0,
+        lit_bone: None,
+        hot_handle: None,
+        tool: Tool::Stretch,
+        ground: options
+            .shows_ground
+            .then(|| Ground::on(creature.studio.standing_on(), creature.studio.flesh())),
+        light: match options.light_follows {
+            true => Light::following(&camera),
+            false => Light::default(),
+        },
+    };
+    let locks = match options.trial_hair {
+        0 => Vec::new(),
+        strands => Lock::trial(creature.studio.flesh(), 120, strands),
+    };
+    let Some((name, at)) = &options.moves else {
+        return snapshot(&gpu, &creature.studio, &frame, &locks, path);
+    };
+    let frames = creature.studio.find_move(name).map(|it| it.frames);
+    let frames = frames.ok_or_else(|| format!("there is no move {name:?}"))?;
+    creature.studio.stand(name, 0);
+    creature.studio.finish_take();
+    if let Some(at) = at {
+        creature.studio.stand(name, *at);
+        return snapshot(&gpu, &creature.studio, &frame, &locks, path);
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let mut renderer = Renderer::new(&gpu, SNAPSHOT, &creature.studio);
+    for at in 0..frames {
+        creature.studio.stand(name, at);
+        renderer.load(&gpu, &creature.studio);
+        let path = path.with_file_name(format!("{stem}_{at:04}.png"));
+        save_image(&gpu, &renderer, &frame, &path)?;
+    }
+    Ok(())
+}

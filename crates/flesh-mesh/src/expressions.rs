@@ -32,13 +32,9 @@ pub(crate) fn faces(
     [rest, ajar]: [&Field; 2],
     pieces: &[Piece],
 ) -> Vec<Face> {
-    let sided = |name: &str| {
-        let mut known = CAPTURED.iter();
-        known.any(|(known, has_sides, _)| *has_sides && *known == name)
-    };
     let shapes = armature.expressions().iter().flat_map(|expression| {
         let name = &expression.name;
-        if sided(name) {
+        if is_sided(name) {
             let sides = [("Left", [1.0, 0.0]), ("Right", [0.0, 1.0])];
             let sides = sides.map(|(side, shares)| (expression, format!("{name}{side}"), shares));
             sides.to_vec()
@@ -69,6 +65,12 @@ pub(crate) fn faces(
             (!moves.is_empty()).then_some(Face { name, moves })
         });
     shapes.collect()
+}
+
+/// Whether an expression has a shape for each side, because face capture does.
+pub(crate) fn is_sided(name: &str) -> bool {
+    let mut known = CAPTURED.iter();
+    known.any(|(known, has_sides, _)| *has_sides && *known == name)
 }
 
 /// The resting creature with only its skin pulled.
@@ -105,6 +107,32 @@ fn turns(
     pose: &Pose,
 ) -> Vec<Turned> {
     let pose = &armature.settled(&armature.expressed(pose));
+    let own = own_turns(armature, secondary, skeleton, rest, pose);
+    let mut turns: Vec<Turned> = Vec::new();
+    for (joint, turn) in skeleton.joints.iter().zip(own) {
+        // Parents come first.
+        let on = joint.parent.map_or(
+            Turned {
+                turn: Quat::IDENTITY,
+                shift: Vec3::ZERO,
+            },
+            |parent| turns[parent],
+        );
+        let turn = on.turn * turn;
+        let shift = on.put(joint.position) - turn * joint.position;
+        turns.push(Turned { turn, shift });
+    }
+    turns
+}
+
+/// How a settled pose without expressions turns every joint of the model by itself.
+pub(crate) fn own_turns(
+    armature: &Armature,
+    secondary: &[JointId],
+    skeleton: &Skeleton,
+    rest: &Field,
+    pose: &Pose,
+) -> Vec<Quat> {
     let mut own = vec![Quat::IDENTITY; skeleton.joints.len()];
     for (id, joint) in &skeleton.places {
         if !secondary.contains(id) && !armature.is_belly(*id) {
@@ -133,21 +161,7 @@ fn turns(
             own[ball] = look(armature, eye, pose);
         }
     }
-    let mut turns: Vec<Turned> = Vec::new();
-    for (joint, turn) in skeleton.joints.iter().zip(own) {
-        // Parents come first.
-        let on = joint.parent.map_or(
-            Turned {
-                turn: Quat::IDENTITY,
-                shift: Vec3::ZERO,
-            },
-            |parent| turns[parent],
-        );
-        let turn = on.turn * turn;
-        let shift = on.put(joint.position) - turn * joint.position;
-        turns.push(Turned { turn, shift });
-    }
-    turns
+    own
 }
 
 /// How a pose turns an eyeball that is at rest.

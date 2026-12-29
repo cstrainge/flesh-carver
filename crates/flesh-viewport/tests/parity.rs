@@ -5,7 +5,8 @@ use std::{cell::RefCell, collections::HashMap, sync::Arc};
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Expression, Eye, Field, Form,
     Grain, Head, HeadMap, Hide, Joint, Mask, Miter, Mouth, Part, Pelt, Plate, Pose, Quat, Root,
-    Scar, ScarRelief, Shaped, Skin, Stiff, Strap, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web,
+    Rooting, Scar, ScarRelief, Shaped, Skin, Stiff, Strap, TaperedCapsule, Tug, Turning, Vec2,
+    Vec3, Web,
 };
 use flesh_viewport::{
     Change, ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap,
@@ -274,6 +275,7 @@ fn contoured(wring: [f32; 2]) -> Field {
         is_muscle: false,
         continues,
         is_secondary: false,
+        rooting: Rooting::GoesOn,
     };
     Field::new(vec![
         part("upper", bone(ends[0], knee, [0.2, 0.15], [0.0, 0.5]), false),
@@ -292,6 +294,7 @@ fn tortured() -> Field {
         is_muscle: false,
         continues: false,
         is_secondary: false,
+        rooting: Rooting::GoesOn,
     };
     let bone =
         |along: Vec3, sections| TaperedCapsule::new(-along, along, 0.2, 0.08, Vec3::Z, sections);
@@ -485,11 +488,17 @@ fn headed(snarl: f32) -> Field {
         ("nose", joint(0.0, 0.28, 0.35, 0.02)),
         ("other", joint(0.2, 0.4, 0.1, 0.02)),
     ];
-    // One roars, and the other shows its fangs with its mouth shut.
+    // One roars, and the other shows its fangs and has cheeks.
     let grin = Mouth {
         smile: 0.7,
         teeth: 6,
+        blunt: 0.6,
+        flat: 0.8,
         fangs: 1.0,
+        cheeks: 0.2,
+        throat: 1.1,
+        round_corners: 0.04,
+        open: 0.3,
         ..Mouth::default()
     };
     let roar = Mouth {
@@ -533,10 +542,15 @@ fn headed(snarl: f32) -> Field {
         let hit = rest.raycast(from, (to - from).normalize()).unwrap();
         let mut eye = Eye::on(format!("eye{i}"), &rest, hit, 0.012 + 0.008 * i as f32).unwrap();
         eye.open = 0.5 * i as f32;
-        if i == 1 {
-            // Shuts like a purse, and looks aside.
-            (eye.lids, eye.bulge, eye.rim) = (5, 1.0, Eye::ring());
-            eye.look = Vec2::new(0.4, -0.3);
+        if i == 0 {
+            // Looks aside from behind a heavy lid.
+            (eye.bulge, eye.look) = (1.0, Vec2::new(0.4, -0.3));
+            eye.lift = [0.0, 0.1, 0.4, 0.2, 0.0, 0.0, 0.0, 0.0].into();
+        } else if i == 1 {
+            // A socket that shuts like a purse.
+            (eye.lids, eye.rim) = (5, Eye::ring());
+            (eye.has_ball, eye.is_socket, eye.depth) = (false, true, 1.6);
+            eye.lift = [0.2; 8].into();
         } else if i == 2 {
             // A gill.
             (eye.lids, eye.has_ball, eye.open, eye.depth) = (1, false, 0.4, 1.5);
@@ -1072,11 +1086,14 @@ fn compare(card: &Card, mut field: Field, scars: ScarRelief) {
             .value;
         // Under a jaw, looking for the place on the mold rounds a little differently.
         let is_carried = field.coat().is_some() && !field.heads().is_empty();
-        let slack = if is_carried { 2e-4 } else { 1e-4 };
+        // So does it over a bend, more so where a joint holds on to what is sculpted on it.
+        let is_bent = field.coat().is_some_and(|coat| !coat.is_still());
+        let slack = if is_carried || is_bent { 2e-4 } else { 1e-4 };
         // Off the skin, looking for the place under clay rounds a little differently too.
         // Next to solid clay places go by faster there, and so does what is rounded.
         let coat = field.coat().map_or(0.0, |coat| match coat.stiff() {
             Some(_) => coat.stretch() / 1.3,
+            None if is_bent => 1.5,
             None => 1.0,
         });
         let slack = slack + 0.01 * coat * kernel.abs();
@@ -1102,8 +1119,21 @@ fn compare(card: &Card, mut field: Field, scars: ScarRelief) {
                 near.fold((kernel, kernel), |(low, high), d| (low.min(d), high.max(d)));
             is_solid && kernel < -0.005 && (low - slack..high + slack).contains(&shader)
         };
+        // Where a limb folds shut, clay belongs to whichever side is nearer on the mold. Right
+        // on the crease rounding picks one of them.
+        let is_on_crease = || {
+            let ways = [Vec3::X, Vec3::Y, Vec3::Z].map(|way| [way, -way]);
+            let near = ways.as_flattened().iter().map(|way| {
+                let p = Vec3::new(point[0], point[1], point[2]) + 1e-4 * way;
+                field.distance(p).value
+            });
+            let (low, high) =
+                near.fold((kernel, kernel), |(low, high), d| (low.min(d), high.max(d)));
+            let jumps = high - low > 1e-3;
+            field.coat().is_some() && jumps && (low - slack..high + slack).contains(&shader)
+        };
         assert!(
-            is_left_out || (kernel - shader).abs() < slack || is_torn(),
+            is_left_out || (kernel - shader).abs() < slack || is_torn() || is_on_crease(),
             "at {point:?} the kernel says {kernel} and the shader says {shader}"
         );
     }

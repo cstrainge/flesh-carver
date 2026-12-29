@@ -197,6 +197,9 @@ const MOST_SEGMENTS: usize = 200;
 const MIN_SEGMENT: f64 = 0.01;
 const MIN_CORE: f64 = 0.02;
 
+/// The property that says which edit layer a part is on.
+pub(crate) const ON_LAYER: &str = "edit";
+
 /// A limb with every formula worked out.
 struct Spline<'a> {
     name: &'a str,
@@ -244,10 +247,54 @@ struct Point {
 impl Creature<'_> {
     /// Works out the creature with its sliders where they are now.
     pub fn build(&self) -> Body {
+        self.build_without(&[])
+    }
+
+    /// The parts that go away with a hidden edit layer. What sits on them is not among them.
+    pub(crate) fn hidden_parts(&self) -> Vec<&str> {
+        let hidden = self.reshapers.iter();
+        let hidden = hidden.filter(|layer| layer.is_layer && layer.state.is_hidden);
+        let hidden: Vec<&str> = hidden.map(|layer| layer.name).collect();
+        if hidden.is_empty() {
+            return Vec::new();
+        }
+        let is_hidden = |part: &&Part<'_>| {
+            let layer = part.properties.iter().find(|p| p.name == ON_LAYER);
+            let layer = layer.and_then(|layer| Some(layer.steps.last()?.1.node.text()));
+            layer.is_some_and(|layer| hidden.contains(&&*layer))
+        };
+        let parts = self.parts.iter().filter(is_hidden);
+        parts.map(|part| part.name).collect()
+    }
+
+    /// What there is to see of the creature if not all of it shows: its armature without the
+    /// parts on hidden edit layers and all that sits on those.
+    pub(crate) fn build_shown(&self) -> Option<Armature> {
+        let hidden = self.hidden_parts();
+        if hidden.is_empty() {
+            return None;
+        }
+        let body = self.build_without(&hidden);
+        let mut armature = body.armature?;
+        for limb in &hidden {
+            let start = body.points.iter().find(|point| point.spline == **limb);
+            // One that sat on another is gone by now.
+            if let Some(joint) = start.and_then(|start| armature.find(&start.joint)) {
+                armature.remove(joint);
+            }
+        }
+        Some(armature)
+    }
+
+    /// The body without these parts. Limbs stay, because others may hang on them.
+    fn build_without(&self, gone: &[&str]) -> Body {
         let mut notices = self.notices.clone();
         let sliders = self.slider_values(&mut notices);
         let mut splines = Vec::new();
         for part in &self.parts {
+            if gone.contains(&part.name) && !is_limb(part.kind) {
+                continue;
+            }
             let is_known = is_limb(part.kind)
                 || has_outline(part)
                 || is_strung(part)
@@ -791,12 +838,17 @@ fn head(
         ("mouth_smile", |m, x| m.smile = x),
         ("mouth_overbite", |m, x| m.overbite = x),
         ("teeth_thickness", |m, x| m.thick = x),
+        ("teeth_blunt", |m, x| m.blunt = x),
+        ("teeth_flat", |m, x| m.flat = x),
         ("teeth_lean", |m, x| m.lean = x),
         ("teeth_uneven", |m, x| m.uneven = x),
         ("teeth_count", |m, x| m.teeth = x.round() as usize),
         ("teeth_length", |m, x| m.long = x),
         ("teeth_fangs", |m, x| m.fangs = x),
         ("mouth_tongue", |m, x| m.tongue = x),
+        ("mouth_cheeks", |m, x| m.cheeks = x),
+        ("mouth_throat", |m, x| m.throat = x),
+        ("mouth_round", |m, x| m.round_corners = x),
         ("mouth_full", |m, x| m.full = x),
     ] {
         let Some(value) = properties.get(property) else {
@@ -912,6 +964,22 @@ fn eye(
         Some(Value::Bool(has_ball)) => *has_ball,
         Some(_) => return Err(fail("needs `true` or `false` for `ball`")),
     };
+    let is_socket = match properties.get("socket") {
+        None => false,
+        Some(Value::Bool(is_socket)) => *is_socket,
+        Some(_) => return Err(fail("needs `true` or `false` for `socket`")),
+    };
+    let lift = match properties.get("lift") {
+        None => Some(Arc::default()),
+        Some(Value::List(lift)) => {
+            let lift = lift
+                .iter()
+                .map(|lift| lift.number().map(|lift| lift as f32));
+            lift.collect()
+        }
+        Some(_) => None,
+    };
+    let lift = lift.ok_or_else(|| fail("needs a `lift` written like `[0, 0.1, 0.2, 0.1]`"))?;
     let rim = match properties.get("rim") {
         None => Some(Eye::almond()),
         Some(Value::List(points)) => points.iter().map(position).collect(),
@@ -927,10 +995,16 @@ fn eye(
         along,
         toward,
         rim,
+        lift,
         has_ball,
+        is_socket,
         sunk: number(
             "sunk",
-            if has_ball { Eye::SUNK } else { Eye::HOLE },
+            if has_ball || is_socket {
+                Eye::SUNK
+            } else {
+                Eye::HOLE
+            },
             [-0.5, 1.2],
         )?,
         depth: number("depth", 1.0, [0.1, 2.0])?,
@@ -1747,14 +1821,24 @@ fn turns(value: Option<&Value>, count: usize) -> Option<Vec<Turning>> {
             let (Value::Path(name), numbers) = items.split_first()? else {
                 return None;
             };
-            let numbers = numbers.iter().map(|n| Some(n.number()? as f32));
-            let numbers: Vec<_> = numbers.collect::<Option<_>>()?;
-            let turning = match (&**name, &numbers[..]) {
-                ("hinge", &[way, open, closed, ref room @ ..]) => {
-                    let ([give, twist], follows) = match *room {
-                        [] => ([0.0; 2], true),
-                        [give, twist] => ([give, twist], true),
-                        [give, twist, follows] => ([give, twist], follows > 0.5),
+            let angle = |value: &Value| Some(value.number()? as f32);
+            // Either as far both ways, or how far each way.
+            let both = |value: &Value| match value {
+                Value::List(ends) => match &ends[..] {
+                    [least, most] => Some([angle(least)?, angle(most)?]),
+                    _ => None,
+                },
+                _ => Some(Turning::even(angle(value)?)),
+            };
+            let turning = match (&**name, numbers) {
+                ("hinge", [way, open, closed, room @ ..]) => {
+                    let [way, open, closed] = [angle(way)?, angle(open)?, angle(closed)?];
+                    let ([give, twist], follows) = match room {
+                        [] => ([[0.0; 2]; 2], true),
+                        [give, twist] => ([both(give)?, both(twist)?], true),
+                        [give, twist, follows] => {
+                            ([both(give)?, both(twist)?], angle(follows)? > 0.5)
+                        }
                         _ => return None,
                     };
                     Turning::Hinge {
@@ -1765,11 +1849,13 @@ fn turns(value: Option<&Value>, count: usize) -> Option<Vec<Turning>> {
                         follows,
                     }
                 }
-                ("cone", &[width, ref lean @ ..]) => {
-                    let [way, lean, twist] = match *lean {
-                        [] => [0.0, 0.0, PI],
-                        [way, lean] => [way, lean, PI],
-                        [way, lean, twist] => [way, lean, twist],
+                ("cone", [width, lean @ ..]) => {
+                    let width = angle(width)?;
+                    let all = Turning::even(PI);
+                    let (way, lean, twist) = match lean {
+                        [] => (0.0, 0.0, all),
+                        [way, lean] => (angle(way)?, angle(lean)?, all),
+                        [way, lean, twist] => (angle(way)?, angle(lean)?, both(twist)?),
                         _ => return None,
                     };
                     Turning::Cone {

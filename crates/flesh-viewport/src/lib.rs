@@ -26,6 +26,7 @@ pub mod hand;
 mod hide;
 mod larder;
 mod later;
+pub mod launch;
 mod light;
 mod look;
 mod map;

@@ -1,9 +1,9 @@
 use std::sync::{Arc, Mutex};
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Distance, Mouth, TaperedCapsule, Tooth,
+    Distance, Mouth, TaperedCapsule, Tooth, Tug,
     capsule::square_front,
     memo::{Digest, Memo},
     mouth::{PARTED, SWELL},
@@ -177,6 +177,15 @@ impl HeadMap {
                 2.0 - around - place[1],
             ];
             let turn = turn.into_iter().map(f32::abs).fold(f32::INFINITY, f32::min);
+            // Skin between the place and the middle comes along, or a pull on the crown from
+            // the side leaves a groove between its two halves.
+            let end = if place[1] < 0.5 { 0.0 } else { 1.0 };
+            let from_middle = (place[1] - end).abs();
+            let turn = if (around - end).abs() < from_middle {
+                turn * (2.0 * from_middle / wide[1] - 1.0).clamp(0.0, 1.0)
+            } else {
+                turn
+            };
             let [a, b] = [(along - place[0]) / wide[0], turn / wide[1]];
             (-0.5 * (a * a + b * b)).exp()
         };
@@ -248,13 +257,18 @@ impl HeadMap {
         deep * (sideways * radius + ahead * end) / (sideways + ahead)
     }
 
-    /// The point of the skin in a direction from the line, `along` it.
-    fn point(&self, along: f32, around: f32) -> Vec3 {
+    /// The same as [`radius`](Self::radius), with the ends rounded off.
+    pub fn skin(&self, along: f32, around: f32) -> f32 {
         let [back, front] = self.ends;
         let past = ((back - along) / back)
             .max((along - 1.0 + front) / front)
             .clamp(0.0, 1.0);
-        let radius = self.radius(along, around) * (1.0 - past.powf(BLUNT)).powf(1.0 / BLUNT);
+        self.radius(along, around) * (1.0 - past.powf(BLUNT)).powf(1.0 / BLUNT)
+    }
+
+    /// The point of the skin in a direction from the line, `along` it.
+    fn point(&self, along: f32, around: f32) -> Vec3 {
+        let radius = self.skin(along, around);
         let (sin, cos) = (around * std::f32::consts::PI).sin_cos();
         Vec3::new(radius * sin, radius * cos, along)
     }
@@ -344,6 +358,8 @@ impl Head {
     /// The [`softness`](Self::softness) of a neck that nobody has changed.
     pub const SOFTNESS: f32 = 0.12;
 
+    /// The most that either [`overhang`](Self::overhang) can be.
+    pub const MOST_OVERHANG: f32 = 0.45;
     /// The [`overhang`](Self::overhang) of a head that nobody has changed.
     pub const OVERHANG: [f32; 2] = [0.16, 0.0];
 
@@ -360,12 +376,98 @@ impl Head {
         }
     }
 
+    /// The same head with its back (0) or its nose (1) pulled out until it is `1 + by` times
+    /// as long. What is far from that end stays where it is, and all of it as thick as it
+    /// was. A pull goes only as far as [`overhang`](Self::overhang) can. `None` if it cannot
+    /// go at all.
+    pub fn stretched(&self, end: usize, by: f32) -> Option<Self> {
+        // A shorter head sticks out more at the other end for its length.
+        let fits = self.overhang[1 - end] / Self::MOST_OVERHANG - 1.0;
+        let least = (-self.overhang[end].min(0.25)).max(fits.min(0.0));
+        let most = (Self::MOST_OVERHANG - self.overhang[end]) / (1.0 - Self::MOST_OVERHANG);
+        let by = by.clamp(least, most.max(least));
+        let long = 1.0 + by;
+        // Where something is that was a part of the way along.
+        let to = |at: f32| went(end, by, at);
+        let from = |at: f32| {
+            let [mut low, mut high] = [0.0f32, 1.0f32];
+            for _ in 0..20 {
+                let middle = 0.5 * (low + high);
+                if to(middle) < at {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            0.5 * (low + high)
+        };
+        let (spokes, rows) = (self.map.spokes, self.map.radii.len() / self.map.spokes);
+        let places = (0..rows).map(|row| from(row as f32 / (rows - 1) as f32));
+        let radii = places.flat_map(|along| {
+            let part = |spoke: usize| spoke as f32 / (spokes - 1) as f32;
+            (0..spokes).map(move |spoke| self.map.radius(along, part(spoke)) / long)
+        });
+        let map = HeadMap::new(radii.collect(), spokes, self.map.ends.map(|end| end / long))?;
+        let mut overhang = self.overhang.map(|over| over / long);
+        // Rounding must not take it past what it can be.
+        overhang[end] = (self.overhang[end] + by) / long;
+        let overhang = overhang.map(|over| over.clamp(0.0, Self::MOST_OVERHANG));
+        let mouth = self.mouth.map(|mouth| {
+            let hinge = Vec2::new(to(mouth.hinge.x), mouth.hinge.y / long);
+            // The line still gets as low at the nose.
+            let nearer = (1.0 - mouth.hinge.x) / ((1.0 - hinge.x) * long);
+            Mouth {
+                hinge,
+                line: (mouth.line.tan() * nearer).atan(),
+                corner: to(mouth.corner),
+                lips: mouth.lips.map(|up| up / long),
+                long: mouth.long / long,
+                ..mouth
+            }
+        });
+        Some(Self {
+            map,
+            overhang,
+            softness: self.softness / long,
+            mouth,
+            ..self.clone()
+        })
+    }
+
+    /// Takes a pull at the resting skin of this head along to `to`, which is what became of
+    /// the head as its skin was pulled and its ends were [`stretched`](Self::stretched). It
+    /// holds the same skin, as much of it, and takes it as far.
+    pub fn carried(&self, to: &Self, tug: &Tug) -> Tug {
+        // The bone is as long as it was, and that says how much longer the head is.
+        let bare = |head: &Self| 1.0 - head.overhang[0] - head.overhang[1];
+        let long = bare(self) / bare(to);
+        let grown = [0, 1].map(|end| (to.overhang[end] * long - self.overhang[end]).abs());
+        let end = usize::from(grown[1] > grown[0]);
+        let shut = self.mouth.map_or(tug.at, |mouth| mouth.shut(tug.at));
+        let around = shut.x.abs().atan2(shut.y) / std::f32::consts::PI;
+        let along = went(end, long - 1.0, shut.z);
+        let out = Vec3::new(tug.at.x, tug.at.y, 0.0);
+        // What lies on the skin stays as thick.
+        let more = to.map.skin(along, around) * long - self.map.skin(shut.z, around);
+        let out = (out + out.normalize_or_zero() * more) / long;
+        Tug {
+            at: out.with_z(along + (tug.at.z - shut.z) / long),
+            reach: tug.reach / long,
+            pull: tug.pull / long,
+            ..tug.clone()
+        }
+    }
+
     pub(crate) fn problem(&self) -> Option<&'static str> {
         if !self.up.is_finite() {
             Some("up must be finite")
         } else if !(self.softness.is_finite() && self.softness > 0.0) {
             Some("softness must be positive")
-        } else if !(self.overhang.iter().all(|over| (0.0..=0.45).contains(over))) {
+        } else if !(self
+            .overhang
+            .iter()
+            .all(|over| (0.0..=Self::MOST_OVERHANG).contains(over)))
+        {
             Some("overhang must be from 0 to 0.45")
         } else if self.mouth.is_some_and(|mouth| !mouth.is_fine()) {
             Some("the numbers of its mouth must be finite")
@@ -458,6 +560,22 @@ impl HeadPlace {
     /// The point of the world that is there in the head's frame.
     pub fn outside(&self, q: Vec3) -> Vec3 {
         self.origin + self.turn * q * self.length
+    }
+}
+
+/// Where something is that was at `at` along a head, once its `end` went out by `by`.
+fn went(end: usize, by: f32, at: f32) -> f32 {
+    /// How much of the length comes along, more and more toward the end.
+    const COMES: f32 = 0.65;
+    let long = 1.0 + by;
+    let near = match end {
+        0 => 1.0 - at / COMES,
+        _ => 1.0 - (1.0 - at) / COMES,
+    };
+    let went = by * near.max(0.0).powi(2);
+    match end {
+        0 => (at - went + by) / long,
+        _ => (at + went) / long,
     }
 }
 

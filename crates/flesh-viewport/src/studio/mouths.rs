@@ -61,13 +61,13 @@ impl Studio {
     /// The head under a ray, and whether it has a mouth.
     pub fn mouth_under(&self, origin: Vec3, ray: Vec3) -> Option<bool> {
         let hit = self.seen().raycast(origin, ray)?;
-        Some(self.flesh.head_at(hit)?.mouth.is_some_and(is_cut))
+        Some(self.flesh().head_at(hit)?.mouth.is_some_and(is_cut))
     }
 
     /// Selects the mouth of the head under a ray, to tune it. Returns false if there is none.
     pub fn pick_mouth(&mut self, origin: Vec3, ray: Vec3) -> bool {
         let hit = self.seen().raycast(origin, ray);
-        let head = hit.and_then(|hit| self.flesh.head_at(hit));
+        let head = hit.and_then(|hit| self.flesh().head_at(hit));
         let Some(head) = head.filter(|head| head.mouth.is_some_and(is_cut)) else {
             return false;
         };
@@ -79,7 +79,7 @@ impl Studio {
     /// Returns false if there is no head, or if the creature's file keeps it as it is.
     pub fn jaw_press(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
         let hit = self.seen().raycast(camera.eye(), ray);
-        if let Some(hit) = hit.filter(|hit| self.flesh.head_at(*hit).is_none()) {
+        if let Some(hit) = hit.filter(|hit| self.flesh().head_at(*hit).is_none()) {
             let last = self.tuned_mouth().map(|(_, mouth)| mouth);
             let open = 0.0;
             let mouth = Mouth {
@@ -95,7 +95,7 @@ impl Studio {
             return self.mouth_in_hand.is_some();
         }
         let grab = hit.and_then(|hit| {
-            let head = self.flesh.head_at(hit)?;
+            let head = self.flesh().head_at(hit)?;
             let at = head.inside(hit);
             let from = head
                 .mouth
@@ -133,7 +133,7 @@ impl Studio {
         let Some(grab) = grab else {
             return false;
         };
-        let is_there = self.flesh.heads().iter();
+        let is_there = self.flesh().heads().iter();
         let mut is_there = is_there.filter(|head| head.name == grab.head);
         let is_new = is_there.all(|head| !head.mouth.is_some_and(is_cut));
         if is_new && !self.set_mouth(&grab.head, grab.from) {
@@ -241,17 +241,22 @@ impl Studio {
         vec![
             dial("Open", self.opening(&head), [0.0, Mouth::WIDEST]),
             dial("Wide", 1.0 - mouth.corner, [1.0 - Mouth::NONE, 0.9]),
-            dial("Low", mouth.line, [-0.2, 0.4]),
+            dial("Low", mouth.line, [-Mouth::STEEPEST, Mouth::STEEPEST]),
             dial("Smile", mouth.smile, [-1.0, 1.0]),
             dial("Teeth", mouth.teeth as f32, [0.0, Mouth::MOST_TEETH as f32]),
             dial("Long", mouth.long, [0.01, 0.1]),
             dial("Fangs", mouth.fangs, [0.0, 1.0]),
             dial("Thick", mouth.thick, [0.3, 2.0]),
+            dial("Blunt", mouth.blunt, [0.0, 1.0]),
+            dial("Flat", mouth.flat, [0.0, 1.0]),
             dial("Overbite", mouth.overbite, [0.0, 1.0]),
             dial("Lips", mouth.full, [0.0, 2.0]),
             dial("Tongue", mouth.tongue, [0.0, 1.0]),
             dial("Lean", mouth.lean, [-0.5, 1.0]),
             dial("Crooked", mouth.uneven, [0.0, 1.0]),
+            dial("Cheeks", mouth.cheeks, [0.0, 0.4]),
+            dial("Throat", mouth.throat, [0.5, 1.9]),
+            dial("Round corners", mouth.round_corners, [0.005, 0.2]),
             dial("Hinge", mouth.hinge.x, [-0.1, 0.5]),
         ]
     }
@@ -290,11 +295,16 @@ impl Studio {
             5 => mouth.long = value,
             6 => mouth.fangs = value,
             7 => mouth.thick = value,
-            8 => mouth.overbite = value,
-            9 => mouth.full = value,
-            10 => mouth.tongue = value,
-            11 => mouth.lean = value,
-            12 => mouth.uneven = value,
+            8 => mouth.blunt = value,
+            9 => mouth.flat = value,
+            10 => mouth.overbite = value,
+            11 => mouth.full = value,
+            12 => mouth.tongue = value,
+            13 => mouth.lean = value,
+            14 => mouth.uneven = value,
+            15 => mouth.cheeks = value,
+            16 => mouth.throat = value,
+            17 => mouth.round_corners = value,
             _ => mouth.hinge.x = value,
         }
         self.set_mouth(&head, mouth.limited());
@@ -395,7 +405,7 @@ mod tests {
         assert_eq!(text(&studio), wide);
 
         // The dials change both, as one step.
-        assert_eq!(studio.mouth_dials().len(), 14);
+        assert_eq!(studio.mouth_dials().len(), 19);
         for value in [3.0, 7.4, 12.2] {
             studio.set_mouth_dial(4, value);
         }

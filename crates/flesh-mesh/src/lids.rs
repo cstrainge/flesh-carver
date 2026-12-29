@@ -1,8 +1,8 @@
 //! Rings of quads around the eyes, the last of which are the lids.
 //!
 //! The cage is made as if there were no eyes. Then the quads where an eye goes are taken
-//! out, and rings lead from the edge of that hole over the lids to just behind them, where
-//! the eyeball hides that the skin is closed.
+//! out, and rings lead from the edge of that hole over the lids and around the socket behind
+//! them, so that an eye still looks right when somebody takes out its ball.
 
 use crate::maps::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};
@@ -18,8 +18,9 @@ const HOLE: f32 = 1.45;
 /// How far the first ring around the lids is from them, but at most halfway to the edge of
 /// the hole.
 const RING: f32 = 0.35;
-/// Where rings are on a lid, for [`PosedEye::lid`]: its outside and behind it.
-const OVER: [f32; 2] = [2.0, 0.0];
+/// Where rings are on a lid, for [`PosedEye::lid`]: its outside and behind it, and then
+/// around the hollow of a round socket.
+const OVER: [f32; 4] = [2.0, 0.0, -0.35, -0.7];
 
 /// A point on a lid. See [`PosedEye::lid`].
 #[derive(Clone, Copy, Debug)]
@@ -63,12 +64,13 @@ pub(crate) fn cut(
         let ends = ends?;
         let way = ends.iter().map(|lid| lid.way).sum::<Vec2>() / ends.len() as f32;
         let over = ends.iter().map(|lid| lid.over).sum::<f32>() / ends.len() as f32;
+        // Between opposite ones is the middle.
+        let is_middle = way.length() < 0.05;
         Some(Lid {
             point,
             eye: ends[0].eye,
-            // Between opposite ones is the middle.
-            way: way.normalize_or_zero() * if way.length() < 0.05 { 0.0 } else { 1.0 },
-            over,
+            way: way.normalize_or_zero() * if is_middle { 0.0 } else { 1.0 },
+            over: if is_middle { -1.0 } else { over },
         })
     };
     let sides = middles.iter();
@@ -358,7 +360,8 @@ impl Patch {
         });
         let ring: Vec<Vec3> = ring.collect();
         rings.push(ring.into_iter().map(|p| push(mesh, p)).collect::<Vec<_>>());
-        for over in OVER {
+        let rings_in = if eye.is_round { OVER.len() } else { 2 };
+        for over in OVER.into_iter().take(rings_in) {
             let ring = ways.iter().map(|way| {
                 let point = push(mesh, eye.lid(*way, over));
                 mesh.lids.push(Lid {

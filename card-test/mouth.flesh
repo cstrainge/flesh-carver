@@ -1,0 +1,28 @@
+creature mouth {
+  anatomy {
+    bone chest {
+      points = [(0, 0, 0), (0, 0.3, 0.1)]
+      radius = [0.07, 0.045]
+    }
+    bone skull {
+      parent = chest.points[1]
+      points = [(0, 0, 0), (0, 0.28, 0.35)]
+      radius = [0.04, 0.02]
+    }
+    head face {
+      parent = skull.points[1]
+      shape = deer
+      mouth_corner = 0.7
+      mouth_open = 0.6
+      mouth_cheeks = 0.25
+      mouth_throat = 1.2
+      mouth_round = 0.04
+      mouth_tongue = 0.6
+      teeth_count = 9
+      teeth_blunt = 1
+      teeth_flat = 1
+      teeth_fangs = 0
+      teeth_thickness = 2.2
+    }
+  }
+}

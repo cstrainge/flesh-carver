@@ -9,8 +9,8 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     Beat, CrossSection, Expression, Eye, Field, Fold, Form, Head, Hide, Miter, Part, Plate,
-    PosedHead, PosedPlate, PosedTug, Root, Shaped, Side, Strap, Sway, TaperedCapsule, Tie, Tug,
-    Turning, Web, WebPanel,
+    PosedHead, PosedPlate, PosedTug, Root, Rooting, Shaped, Side, Strap, Sway, TaperedCapsule, Tie,
+    Tug, Turning, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -21,7 +21,7 @@ use crate::{
     side::twin_name,
     snug::Skeleton,
     solid::{Run, Stop as Joined},
-    strap::{JointBend, RootSeat, StrapBed, bow, bunching},
+    strap::{JointBend, RootSeat, StrapBed, bow, bunching, fuller, shortened},
     tie::Place,
     tug::{Footing, shared},
     web::Stop,
@@ -1326,6 +1326,45 @@ impl Armature {
         self.parent(joint.0).map(JointId)
     }
 
+    /// Lets limbs that root inside of the flesh melt into it, and hides what connects them
+    /// to the bone they sit on. `parts` are the bones, each with how deep in the tree it is
+    /// and which joint it ends at.
+    fn root_limbs(&self, parts: &mut [(usize, usize, Part)]) {
+        let find = |parts: &[(usize, usize, Part)], index: usize| {
+            parts.iter().position(|(_, owner, _)| *owner == index)
+        };
+        for (hip, limb) in (1..).zip(&self.limbs) {
+            if limb.sprout.is_none() {
+                continue;
+            }
+            let Some(stub) = find(parts, hip) else {
+                continue;
+            };
+            // The bones before and after the joint it is tied to.
+            let is_host = |index: usize| {
+                let goes_on = |other: &Limb| other.parent == limb.parent && other.sprout.is_none();
+                index == limb.parent || index > 0 && goes_on(&self.limbs[index - 1])
+            };
+            let is_buried = |parts: &[(usize, usize, Part)], root: Vec3| {
+                let mut hosts = parts.iter().filter(|(_, index, _)| is_host(*index));
+                hosts.any(|(.., part)| part.rest.distance(root).value < 0.0)
+            };
+            let root = parts[stub].2.rest.end();
+            // Only one, or the others would melt into it once more where they start.
+            let first = (1..).zip(&self.limbs).find_map(|(index, next)| {
+                let is_first = next.parent == hip && next.sprout.is_none();
+                is_first.then(|| find(parts, index)).flatten()
+            });
+            let Some(first) = first else {
+                continue;
+            };
+            if is_buried(parts, root) {
+                parts[stub].2.rooting = Rooting::Hidden;
+                parts[first].2.rooting = Rooting::Melts;
+            }
+        }
+    }
+
     /// Whether a limb ends here. Limbs that sprout from the joint's side do not
     /// count.
     pub fn is_tip(&self, joint: JointId) -> bool {
@@ -1682,9 +1721,9 @@ impl Armature {
             }
             let length = length.clamp(0.5, 2.0);
             let tone = self.joint(muscle.next).1.tone;
-            let swell = length.powf(-0.5 * muscle.bulge * bunching(tone));
+            let swell = fuller(length, muscle.bulge * bunching(tone));
             let t = (belly - origin).dot(bone) / bone.length_squared();
-            let slide = (t * length).min(t.max(0.9)) - t;
+            let slide = (t * shortened(length)).min(t.max(0.9)) - t;
             let lift = turn * self.muscle_side(index, muscle) * limb.joint.radius;
             flexed[index] = (
                 belly + bone * slide + lift * MUSCLE_RISE * (swell - 1.0),
@@ -1938,7 +1977,15 @@ impl Armature {
                     ((line[i], out(line[i]).normalize_or(side)), way)
                 });
                 let bow = bow(ends, side);
-                TaperedCapsule::bowed(from, to, radii, side, [CrossSection::ROUND; 2], bow)
+                TaperedCapsule::bowed(
+                    from,
+                    to,
+                    radii,
+                    [0.0; 2],
+                    side,
+                    [CrossSection::ROUND; 2],
+                    bow,
+                )
             };
             [half(0, [from_radius, radius]), half(1, [radius, to_radius])]
         };
@@ -2475,6 +2522,7 @@ impl Armature {
                 is_muscle: false,
                 continues: false,
                 is_secondary: false,
+                rooting: Rooting::GoesOn,
             };
             parts.push((0, 0, part));
         }
@@ -2590,9 +2638,11 @@ impl Armature {
                 is_muscle: false,
                 continues: false,
                 is_secondary: limb.bone.is_secondary,
+                rooting: Rooting::GoesOn,
             };
             parts.push((limb.depth, index, part));
         }
+        self.root_limbs(&mut parts);
         let at_rest = self.frames(&Pose::default());
         let (relaxed, flexed) = (self.flex(&at_rest), self.flex(&frames));
         for (index, limb) in (1..).zip(&self.limbs) {
@@ -2614,6 +2664,7 @@ impl Armature {
                     is_muscle: true,
                     continues: half.ends_with("/end"),
                     is_secondary: false,
+                    rooting: Rooting::GoesOn,
                 };
                 // After the limb it lies on, and before whatever comes next.
                 parts.push((limb.depth + 1, index, part));
@@ -2657,7 +2708,8 @@ impl Armature {
         let is_shaped = |part: &Part| part.rest.shape().is_some();
         if field.parts().iter().any(is_shaped) {
             let bones = field.parts().iter().zip(&owners);
-            let bones = bones.filter(|(part, _)| !part.is_muscle);
+            let bones =
+                bones.filter(|(part, _)| !part.is_muscle && part.rooting != Rooting::Hidden);
             let (bones, owners): (Vec<_>, Vec<_>) = bones
                 .map(|(part, owner)| {
                     let posed = part.rest.clone();
@@ -3251,6 +3303,7 @@ impl Armature {
                 is_muscle: true,
                 continues: i > 0,
                 is_secondary: false,
+                rooting: Rooting::GoesOn,
             };
             (depth, owner.unwrap_or(0), part)
         });

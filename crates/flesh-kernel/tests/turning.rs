@@ -10,8 +10,8 @@ fn hinge(way: f32, range: [f32; 2]) -> Turning {
     Turning::Hinge {
         way,
         range,
-        give: 0.0,
-        twist: 0.0,
+        give: [0.0; 2],
+        twist: [0.0; 2],
         follows: false,
     }
 }
@@ -21,7 +21,7 @@ fn cone(width: f32, way: f32, lean: f32) -> Turning {
         width,
         way,
         lean,
-        twist: 0.5,
+        twist: Turning::even(0.5),
     }
 }
 
@@ -288,7 +288,7 @@ fn a_forearm_twists_and_does_not_bend() {
         width: 0.0,
         way: 0.0,
         lean: 0.0,
-        twist: 1.4,
+        twist: Turning::even(1.4),
     };
     body.set_turning(elbow, turning);
     let [along, _] = body.limb_beyond(elbow);
@@ -315,8 +315,8 @@ fn a_knee_is_nearly_a_hinge() {
     let turning = Turning::Hinge {
         way,
         range: [0.0, 2.3],
-        give: 0.1,
-        twist: 0.15,
+        give: Turning::even(0.1),
+        twist: Turning::even(0.15),
         follows: false,
     };
     body.set_turning(elbow, turning);
@@ -415,8 +415,8 @@ fn a_hinge_that_bends_straight_back_is_tidy() {
         let hinge = Turning::Hinge {
             way,
             range: [-0.5, 1.0],
-            give: 0.0,
-            twist: 0.0,
+            give: [0.0; 2],
+            twist: [0.0; 2],
             follows: false,
         };
         assert_eq!(hinge.tidy(), hinge.tidy().tidy(), "{way}");
@@ -434,8 +434,8 @@ fn a_bend_turns_along_with_the_twist() {
     let hinge = |follows: bool| Turning::Hinge {
         way,
         range: [-1.0, 1.2],
-        give: 0.3,
-        twist: 1.4,
+        give: Turning::even(0.3),
+        twist: Turning::even(1.4),
         follows,
     };
     let [along, _] = body.limb_beyond(wrist);
@@ -494,8 +494,8 @@ fn a_twisted_joint_holds_whatever_is_asked_of_it() {
             Turning::Hinge {
                 way: 0.7,
                 range: [-1.0, 1.2],
-                give: 0.3,
-                twist: 1.4,
+                give: Turning::even(0.3),
+                twist: Turning::even(1.4),
                 follows,
             },
         );
@@ -512,6 +512,62 @@ fn a_twisted_joint_holds_whatever_is_asked_of_it() {
                 "{follows} {i}"
             );
             assert!(body.twist(elbow, held).abs() < 1.401, "{follows} {i}");
+        }
+    }
+}
+
+/// The limits of the joint on the other side are its mirror image: what one of them can do,
+/// the other one can in the mirror.
+#[test]
+fn each_side_has_its_own_limit_and_a_mirror_swaps_them() {
+    let mut body = Armature::new("root", Joint::new(Vec3::ZERO, 0.05, 0.02));
+    let joint = |x: f32, y: f32| Joint::new(Vec3::new(x, y, 0.0), 0.04, 0.02);
+    let [left, right] = [1.0, -1.0].map(|side: f32| {
+        let name = if side > 0.0 { "left" } else { "right" };
+        let elbow = body.grow(
+            Armature::ROOT,
+            name,
+            joint(0.3 * side, 0.1),
+            Bone::default(),
+        );
+        body.grow(
+            elbow,
+            format!("{name}.end"),
+            joint(0.6 * side, 0.15),
+            Bone::default(),
+        );
+        elbow
+    });
+    for follows in [true, false] {
+        let turning = Turning::Hinge {
+            way: 0.7,
+            range: [-0.8, 1.1],
+            give: [-0.2, 0.5],
+            twist: [-0.3, 1.2],
+            follows,
+        };
+        body.set_turning(left, turning);
+        body.set_turning(right, turning.mirrored());
+        let held = |body: &Armature, joint, by: [f32; 3]| {
+            let turn = body.turned_further(joint, Quat::IDENTITY, by);
+            let mut pose = Pose::default();
+            pose.bend(joint, turn);
+            let turn = body.settled(&pose).rotation(joint);
+            (turn, body.turn_parts(joint, turn, body.turning(joint)))
+        };
+        for (by, least) in [(-1.0, [-0.2, -0.3]), (1.0, [0.5, 1.2])] {
+            let (_, [_, aside, _]) = held(&body, left, [0.0, by, 0.0]);
+            assert!((aside - least[0]).abs() < 1e-3, "{follows} {by}: {aside}");
+            let (_, [.., twist]) = held(&body, left, [0.0, 0.0, 1.5 * by]);
+            assert!((twist - least[1]).abs() < 1e-3, "{follows} {by}: {twist}");
+        }
+        for by in [[0.4, 0.4, 1.0], [-0.5, -0.4, -1.0], [0.9, 0.3, -0.2]] {
+            let (turn, _) = held(&body, left, by);
+            let twin = flesh_kernel::mirrored_turn(turn);
+            assert!(
+                body.allows(&Pose::default(), right, twin),
+                "{follows} {by:?}"
+            );
         }
     }
 }

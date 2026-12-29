@@ -6,7 +6,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, EditLayer, MaskLabel, Unit};
-use flesh_kernel::{Finish, Floor, Pupil, Vec3};
+use flesh_kernel::{Finish, Floor, Pupil, Vec3, Within};
 use flesh_mesh::Print;
 
 use crate::{
@@ -146,6 +146,8 @@ pub struct Desk<'a> {
     pub can_play: bool,
     pub is_playing: bool,
     pub is_posed: bool,
+    /// Whether there are eyeballs to turn.
+    pub has_gaze: bool,
     /// Whether the window can show a timeline.
     pub can_animate: bool,
     /// The move that is being made, while there is one.
@@ -220,6 +222,8 @@ pub struct Desk<'a> {
     pub mouth_colors: Option<[Vec3; 2]>,
     /// Whether that eye has a ball, and the colors of its iris and the rest.
     pub ball: Option<(bool, [[f32; 3]; 2])>,
+    /// Whether it is round behind that eye where it has none.
+    pub is_socket: bool,
     pub brushes: Brushes,
     /// Whether a click picks a stroke that was sculpted before, and whether one is in hand,
     /// which the brushes then are for.
@@ -229,6 +233,9 @@ pub struct Desk<'a> {
     pub has_lock: bool,
     /// What a drag with the hair tool does.
     pub hair_way: HairWay,
+    /// The colors of hair at the skin and at the tips.
+    pub hair_colors: [Vec3; 2],
+    pub has_hair: bool,
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,
     pub masks: &'a [MaskLabel],
@@ -248,6 +255,8 @@ pub struct Desk<'a> {
     pub shaped: Option<Arc<str>>,
     /// Whether a drag for that takes hold of skin wherever it starts.
     pub pulls_skin: bool,
+    /// Whether all eyes are posed together, if there are more than two.
+    pub eyes_together: Option<bool>,
     /// Whether a pull at the skin was in hand last.
     pub has_tug: bool,
     pub sliders: Vec<OwnSlider>,
@@ -328,6 +337,9 @@ pub struct Desk<'a> {
     pub can_join: bool,
     /// Where a plate is about to be cut in two.
     pub cut: Option<[[f32; 2]; 2]>,
+    /// Where something is about to be sliced off: the ends of the line, and the way to what
+    /// goes, which is one pixel long.
+    pub trim: Option<[[f32; 2]; 3]>,
     /// The corners of the box that is being dragged.
     pub frame: Option<[[f32; 2]; 2]>,
     /// Whether the plate tool draws ribs.
@@ -376,8 +388,15 @@ pub struct Timeline {
     pub loops: bool,
     /// Where its key poses are.
     pub keys: Vec<u32>,
+    /// Those that only hold some of the face.
+    pub face_keys: Vec<u32>,
+    /// Whether there are eyelids.
+    pub can_blink: bool,
     /// Where the creature is right now.
     pub frame: f32,
+    /// How much is worked out of how loose things swing in it, from 0 to 1, while that is
+    /// under way.
+    pub worked_out: Option<f32>,
 }
 
 impl Timeline {
@@ -408,6 +427,10 @@ pub enum Action {
     },
     /// Makes a key of how the creature stands now.
     SetKey,
+    /// Turns all eyes to whoever is looking at the creature.
+    LookAtMe,
+    /// Shuts all eyes at this frame and opens them again.
+    Blink,
     DeleteKey(u32),
     /// Puts a key at another frame, or a copy of it.
     SlideKey {
@@ -419,6 +442,9 @@ pub enum Action {
     PickStrokes(bool),
     /// What a drag with the hair tool does from now on.
     Hair(HairWay),
+    HairColors([Vec3; 2]),
+    /// Gives all hair the look that is set.
+    StyleAllHair,
     Pick(Tool),
     /// Lists the creatures to choose from.
     Choose,
@@ -562,8 +588,8 @@ pub enum Action {
     HideMask(bool),
     /// Makes another layer inside the creature.
     AddInside,
-    /// How thick the one in hand is, relative to the size of the creature.
-    InsideThick(f32),
+    /// Where the one in hand is, with its thickness relative to the size of the creature.
+    Inside(Within),
     /// Whether brushes cut the skin open.
     Cuts(bool),
     LockMask(bool),
@@ -591,6 +617,8 @@ pub enum Action {
     HideColors([Vec3; 2]),
     Undress,
     Ball(bool),
+    /// Whether it is round behind an eye without a ball, instead of straight.
+    Socket(bool),
     MouthColors([[f32; 3]; 2]),
     EyeColors([[f32; 3]; 2]),
     Dial(usize, f32),
@@ -617,6 +645,8 @@ pub enum Action {
     FinishExpression,
     CancelExpression,
     PullSkin(bool),
+    /// Whether all eyes do what one of them is posed to do.
+    PoseEyes(bool),
     ResetSliders,
     ShuffleSliders,
     /// From now on, all that is reshaped goes into a new slider.

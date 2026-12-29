@@ -46,6 +46,8 @@
 //!   the plate's middle. `press` at the end is how hard the pen pressed there, from 0 to 1,
 //!   and is left out where it is 1. A stroke with `tapers` at the end of its first line is
 //!   narrower too where the pen pressed less.
+//! - `trim` slices off what hangs past a line. Its four points are the ends of the line, how
+//!   deep it goes, and one on the side that comes off.
 //! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony`, `flat`, `pinch` and `wound` are
 //!   strokes of sculpting, written like a scar. A `wound` is what the Scar tool leaves in
 //!   skin, and `scar` is
@@ -56,19 +58,27 @@
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
 //!   the name keeps it out of exports. After that can come `hidden`, which leaves its look
 //!   out, `locked`, and `strength` with how much of its look shows. `inside` and a thickness
-//!   make it a layer inside the creature, which shows where a stroke with `cuts` at the end of
+//!   make it a layer inside the creature, or `bones` or `muscles` for one that is where those
+//!   are, which shows where a stroke with `cuts` (and `ragged`, `wet` or `burnt`, each with how
+//!   much, for what the cut looks like) at the end of
 //!   its line went that deep. The look of a later mask
 //!   lies on top of those of earlier ones. `look #955F57 0.64 0` at the end is what the creature
 //!   looks like there: a color, how much it shines from 0 to 1, and how much is left of the
 //!   pores. `metal` and a number from 0 to 1 can follow, and then where it goes by itself:
-//!   `folds`, `edges`, `bone`, `thin`, `muscle` and `top`, each with how much, and `patchy`.
-//!   What is not there is 0. `paint` is a stroke on one: the name of the mask,
+//!   `folds`, `seams`, `edges`, `bone`, `thin`, `muscle` and `top`, each with how much, and `patchy`.
+//!   What is not there is 0. `size`, `contrast`, `blotches` and `seed` say how it spreads there,
+//!   and are 0.5 and for the last one 0 if they are not there. `wears` says how deep it wears the
+//!   surface off, to show what is inside. `paint` is a stroke on one: the name of the mask,
 //!   the width, and how much paint, which is negative if it wiped paint off.
 //!   At the end of the line of any stroke, `slider` and the name of a slider of the creature
 //!   say that the stroke comes and goes with it: `crease 0.004 0.5 slider wrinkled`.
 //! - `hair` is a lock of hair: how thick it is from its middle, how much hair is in it from 0
 //!   to 1, the point where it is rooted, and then `along` with where it goes from there. That
 //!   is measured the way the bone lies: to its side, along it, and to its front.
+//!   After that, `look` tells what the hairs are like, if they are not plain brown ones. All its
+//!   numbers go from 0 to 1, and what it does not name is 0: `look wave 0.5 tight 0.4 clump 0.3
+//!   frizz 0.1 stray 0.2 root 0.01 0.005 0.02 tip 0.2 0.05 0.4`. The colors are red, green and
+//!   blue, in linear light.
 //! - `lift` goes on with the same stroke elsewhere, where the brush left the flesh.
 //! - `bone` and `spline` tell where the points of a limb were, as its `points` in the
 //!   creature's file. Bones go by the number of a point, so when the file has gained
@@ -85,7 +95,8 @@
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
 use flesh_kernel::{
-    Anchor, Armature, Brush, Coords, Finish, Floor, Move, Places, Quat, Scar, Stance, Vec2, Vec3,
+    Anchor, Armature, Brush, Coords, Finish, Floor, Gash, HairLook, Move, Places, Quat, Scar,
+    Spread, Stance, Vec2, Vec3, Within,
 };
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
@@ -96,6 +107,8 @@ use std::{fs, io};
 
 /// Comes before the path of a lock of hair.
 const ALONG: &str = "along ";
+/// Comes before what its hairs are like.
+const LOOK: &str = "look ";
 
 pub(crate) mod section;
 
@@ -113,8 +126,14 @@ const TAPERS: &str = "tapers";
 /// Ends the line of a stroke that opens the skin.
 const CUTS: &str = "cuts";
 
+/// Layers inside that have the shape of these.
+const BONES: &str = "bones";
+const MUSCLES: &str = "muscles";
+
 /// Stands for the pose of a key where everything is at rest.
 const AT_REST: &str = "rest";
+/// Before the parts that a key says something about, if that is not everything.
+const ONLY: &str = "only";
 
 /// How long a move is that has keys, but no line of its own.
 const SOME_FRAMES: u32 = 48;
@@ -163,6 +182,7 @@ impl Carving {
             shift: self.shift,
             openings: self.openings.clone(),
             expressions: self.expressions.clone(),
+            only: None,
         }
     }
 
@@ -198,9 +218,9 @@ pub struct MaskLabel {
     pub is_hidden: bool,
     /// Whether it is safe from brushes and other changes.
     pub is_locked: bool,
-    /// How thick it is if it is no mask, but a layer inside the creature that shows in cuts. A
-    /// later one is closer to the surface.
-    pub inside: Option<f32>,
+    /// Where it is if it is no mask, but a layer inside the creature that shows in cuts. A later
+    /// one is closer to the surface.
+    pub inside: Option<Within>,
 }
 
 impl MaskLabel {
@@ -542,6 +562,15 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
         for key in it.keys() {
             let start = format!("at {} {}", it.name, key.frame);
             let mut is_rest = true;
+            if let Some(only) = &key.stance.only {
+                is_rest = false;
+                if only.body {
+                    set(format!("{start} {ONLY} body"));
+                }
+                for part in &only.face {
+                    set(format!("{start} {ONLY} face {part}"));
+                }
+            }
             pose_lines(&Carving::posed(key.stance.clone()), &mut |line| {
                 is_rest = false;
                 set(format!("{start} {line}"));
@@ -564,8 +593,13 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
         if mask.strength < 100 {
             let _ = write!(text, " strength {}", f32::from(mask.strength) / 100.0);
         }
-        if let Some(thick) = mask.inside {
-            let _ = write!(text, " inside {}", number(thick, 1e5));
+        if let Some(within) = mask.inside {
+            text += " inside ";
+            match within {
+                Within::Depth(thick) => text += &number(thick, 1e5).to_string(),
+                Within::Bones => text += BONES,
+                Within::Muscles => text += MUSCLES,
+            }
         }
         entries.push(Entry {
             kind: Kind::Mask,
@@ -638,8 +672,14 @@ fn look(finish: Option<Finish>) -> String {
         let [shine, pores] = [finish.shine, finish.pores].map(|v| f32::from(v) / 100.0);
         let mut text = format!(" look #{r:02X}{g:02X}{b:02X} {shine} {pores}");
         let places = Places::ALL.map(|(word, field)| (word, *field(&mut finish.places)));
-        for (word, much) in [("metal", finish.metal)].into_iter().chain(places) {
-            if much > 0 {
+        let own = [("metal", finish.metal), ("wears", finish.wears)];
+        let own = own.into_iter().chain(places).map(|it| (it, 0));
+        let usual = Spread::ALL.map(|(word, field)| {
+            let now = *field(&mut finish.spread);
+            ((word, now), *field(&mut Spread::default()))
+        });
+        for ((word, much), usual) in own.chain(usual) {
+            if much != usual {
                 let _ = write!(text, " {word} {}", f32::from(much) / 100.0);
             }
         }
@@ -683,6 +723,7 @@ fn key(line: &str) -> String {
             let frame = rest.next().unwrap_or_default();
             format!("at {name} {frame} {}", key(rest.next().unwrap_or_default()))
         }
+        ONLY => line.to_owned(),
         // One can become the other.
         word if is_limb(word) => format!("limb {name}"),
         _ => format!("{word} {name}"),
@@ -714,6 +755,12 @@ fn stroke_text(stroke: &[Scar]) -> String {
         }
         if scar.cuts() {
             let _ = write!(text, " {CUTS}");
+            for (word, field) in Gash::ALL {
+                let much = *field(&mut scar.gash());
+                if much > 0 {
+                    let _ = write!(text, " {word} {}", f32::from(much) / 100.0);
+                }
+            }
         }
         if let (0, Some(slider)) = (i, scar.slider()) {
             let _ = write!(text, " {ON_SLIDER} {slider}");
@@ -730,9 +777,55 @@ fn stroke_text(stroke: &[Scar]) -> String {
         if let Some(hair) = scar.hair() {
             let along: Vec<_> = hair.iter().map(|p| tuple(*p, 1e5)).collect();
             let _ = writeln!(text, " {ALONG}{}", along.join(" "));
+            if scar.look() != HairLook::default() {
+                let _ = writeln!(text, " {LOOK}{}", look_text(scar.look()));
+            }
         }
     }
     text
+}
+
+fn look_text(look: HairLook) -> String {
+    let parts = [
+        ("wave", look.wave),
+        ("tight", look.tight),
+        ("clump", look.clump),
+        ("frizz", look.frizz),
+        ("stray", look.stray),
+    ];
+    let mut words: Vec<_> = parts
+        .iter()
+        .filter(|(_, part)| *part != 0.0)
+        .map(|(word, part)| format!("{word} {}", number(*part, 1e3)))
+        .collect();
+    for (word, color) in [("root", look.root), ("tip", look.tip)] {
+        let [red, green, blue] = color.to_array().map(|part| number(part, 1e4));
+        words.push(format!("{word} {red} {green} {blue}"));
+    }
+    words.join(" ")
+}
+
+/// `None` if any of it makes no sense.
+fn read_look(text: &str) -> Option<HairLook> {
+    let mut look = HairLook {
+        tight: 0.0,
+        ..HairLook::default()
+    };
+    let mut words = text.split_whitespace();
+    while let Some(word) = words.next() {
+        let mut next = || read_number(words.next()?);
+        match word {
+            "wave" => look.wave = next()?,
+            "tight" => look.tight = next()?,
+            "clump" => look.clump = next()?,
+            "frizz" => look.frizz = next()?,
+            "stray" => look.stray = next()?,
+            "root" => look.root = Vec3::new(next()?, next()?, next()?),
+            "tip" => look.tip = Vec3::new(next()?, next()?, next()?),
+            _ => return None,
+        }
+    }
+    Some(look)
 }
 
 /// The limbs of a creature, by name.
@@ -824,7 +917,7 @@ type Stretch = (Scar, Vec<Pressed>);
 /// What holds a point, and how hard the pen pressed there.
 type Pressed = (Vec<Anchor>, f32);
 
-const BRUSHES: [Brush; 12] = [
+const BRUSHES: [Brush; 13] = [
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
@@ -836,6 +929,7 @@ const BRUSHES: [Brush; 12] = [
     Brush::Scar,
     Brush::Flat,
     Brush::Pinch,
+    Brush::Trim,
     Brush::Hair,
 ];
 
@@ -852,6 +946,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Scar => "wound",
         Brush::Flat => "flat",
         Brush::Pinch => "pinch",
+        Brush::Trim => "trim",
         Brush::Paint => "paint",
         Brush::Hair => "hair",
     }
@@ -937,6 +1032,16 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
             && let Some(along) = code.strip_prefix(ALONG).and_then(read_tuples)
         {
             *scar = scar.with_hair(along.into());
+            old.go_on(&mut waiting, line, comment);
+            continue;
+        }
+        if stroke.is_some()
+            && let (Some(old), Some((scar, _))) =
+                (contents.written.last_mut(), last_of(&mut strokes))
+            && scar.hair().is_some()
+            && let Some(look) = code.strip_prefix(LOOK).and_then(read_look)
+        {
+            *scar = scar.with_look(look);
             old.go_on(&mut waiting, line, comment);
             continue;
         }
@@ -1069,6 +1174,18 @@ impl Written {
     }
 }
 
+/// Reads what a cut looks like.
+fn read_gash(text: &str) -> Option<Gash> {
+    let mut gash = Gash::default();
+    let mut words = text.split_whitespace();
+    while let Some(word) = words.next() {
+        let much = read_number(words.next()?).filter(|much| (0.0..=1.0).contains(much))?;
+        let (_, field) = Gash::ALL.iter().find(|(name, _)| *name == word)?;
+        *field(&mut gash) = (100.0 * much).round() as u8;
+    }
+    Some(gash)
+}
+
 /// Reads anything but a point.
 fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>>) -> Option<()> {
     // A mask or a limb can have that name too.
@@ -1085,6 +1202,14 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             return None;
         };
         *scar = scar.on_slider(Some(slider.into()));
+        return Some(());
+    }
+    let can_cut = is_stroke || first == "lift";
+    if let Some((line, gash)) = line.rsplit_once(&format!(" {CUTS} ")).filter(|_| can_cut) {
+        let gash = read_gash(gash)?;
+        read_line(&format!("{line} {CUTS}"), contents, strokes)?;
+        let (scar, _) = last_of(strokes)?;
+        *scar = scar.with_gash(gash);
         return Some(());
     }
     for word in [CUTS, TAPERS] {
@@ -1155,7 +1280,11 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 None => 1.0,
             };
             let inside = match words.next_if_eq(&"inside") {
-                Some(_) => Some(read_number(words.next()?)?.max(0.0)),
+                Some(_) => Some(match words.next()? {
+                    BONES => Within::Bones,
+                    MUSCLES => Within::Muscles,
+                    thick => Within::Depth(read_number(thick)?.max(0.0)),
+                }),
                 None => None,
             };
             let finish = match words.next() {
@@ -1195,6 +1324,25 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             let mut words = rest.splitn(3, ' ');
             let (name, frame) = (words.next()?, words.next()?.parse().ok()?);
             let part = words.next()?;
+            let held = part.strip_prefix(ONLY).map(str::trim_start);
+            if frame <= Move::LONGEST
+                && let Some(held) = held
+            {
+                let face = held.strip_prefix("face ");
+                let is_known = held == "body" || face.is_some_and(|face| !face.contains(' '));
+                if !is_known {
+                    return None;
+                }
+                let it = action(&mut contents.carving.moves, name)?;
+                let mut stance = it.key(frame).cloned().unwrap_or_default();
+                let only = stance.only.get_or_insert_default();
+                match face {
+                    Some(face) => only.add_face(face),
+                    None => only.body = true,
+                }
+                it.set_key(frame, stance);
+                return Some(());
+            }
             let is_pose = matches!(
                 part.split(' ').next()?,
                 "turn" | "glide" | "stretch" | "broken" | "pin" | "shift" | "open" | "express"
@@ -1292,7 +1440,10 @@ fn read_line_of_key(line: &str, stance: &Stance) -> Option<Stance> {
     if line != AT_REST {
         read_line(line, &mut contents, &mut Vec::new())?;
     }
-    Some(contents.carving.stance())
+    Some(Stance {
+        only: stance.only.clone(),
+        ..contents.carving.stance()
+    })
 }
 
 /// The move of this name, which is a new one if there is none yet.
@@ -1360,12 +1511,22 @@ fn read_finish<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<Finish> 
         shine: share(words.next())?,
         pores: share(words.next())?,
         metal: 0,
+        wears: 0,
         places: Places::default(),
+        spread: Spread::default(),
     };
     while let Some(word) = words.next() {
         let much = share(words.next())?;
         if word == "metal" {
             finish.metal = much;
+            continue;
+        }
+        if word == "wears" {
+            finish.wears = much;
+            continue;
+        }
+        if let Some((_, field)) = Spread::ALL.iter().find(|(name, _)| *name == word) {
+            *field(&mut finish.spread) = much;
             continue;
         }
         let (_, field) = Places::ALL.iter().find(|(name, _)| *name == word)?;

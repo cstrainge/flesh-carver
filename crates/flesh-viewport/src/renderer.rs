@@ -608,9 +608,9 @@ fn map_size(map: &HeadMap) -> usize {
 }
 
 /// The same as `HEAD_START`, `HEAD_SIZE`, `EYE_SIZE` and `TUG_SIZE` in `field.wgsl`.
-pub(crate) const HEADS_START: usize = 8;
-pub(crate) const HEAD_NUMBERS: usize = 60;
-pub(crate) const EYE_NUMBERS: usize = 115;
+pub(crate) const HEADS_START: usize = 9;
+pub(crate) const HEAD_NUMBERS: usize = 63;
+pub(crate) const EYE_NUMBERS: usize = 167;
 pub(crate) const TUG_NUMBERS: usize = 9;
 
 /// The heads and eyes of a [`Field`], laid out for the shader.
@@ -626,7 +626,7 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
 pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
     const SIZE: usize = HEAD_NUMBERS;
     let heads = field.heads();
-    const TOOTH: usize = 8;
+    const TOOTH: usize = 12;
     const EYE: usize = EYE_NUMBERS;
     const START: usize = HEADS_START;
     let skin = field.one_skin();
@@ -650,7 +650,9 @@ pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
         tugs,
     ];
     let mut numbers = counts.map(|count| count as f32).to_vec();
-    numbers.extend([segments as f32, 0.0]);
+    let slopes = field.eyes().iter().map(|eye| eye.slope());
+    numbers.push(slopes.fold(0.0, f32::max));
+    numbers.extend([0.0, segments as f32]);
     for (i, head) in heads.iter().enumerate() {
         let place = head.posed;
         numbers.extend(place.origin.to_array());
@@ -677,6 +679,7 @@ pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
             numbers.extend(mouth.color.to_array());
             numbers.push(head.lip() / place.length);
             numbers.extend(mouth.ivory.to_array());
+            numbers.extend([mouth.cheeks, mouth.throat, mouth.round_corners]);
             teeth += head.teeth.len() * TOOTH;
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
@@ -692,6 +695,8 @@ pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
         numbers.push(tooth.radius);
         numbers.extend(tooth.tip.to_array());
         numbers.push(f32::from(tooth.is_lower));
+        numbers.extend((tooth.thin * tooth.flat).to_array());
+        numbers.push(tooth.blunt);
     }
     for (i, eye) in field.eyes().iter().enumerate() {
         numbers.extend(eye.center.to_array());
@@ -712,8 +717,11 @@ pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
         for lid in &eye.lids {
             numbers.extend([lid.way.x, lid.way.y, lid.open, lid.shut]);
         }
-        numbers.resize(eyes + (i + 1) * EYE - 2, 0.0);
+        numbers.resize(eyes + (i + 1) * EYE - 54, 0.0);
         numbers.extend([eye.least, eye.skin]);
+        numbers.extend(eye.lift);
+        let is_round = if eye.is_round { 1.0 } else { 0.0 };
+        numbers.extend([eye.most_lift, eye.mean_lift, is_round, eye.back]);
     }
     for tug in field.tugs() {
         numbers.extend(tug.center.to_array());
@@ -942,6 +950,8 @@ struct Kind {
 pub struct Renderer {
     format: wgpu::TextureFormat,
     strips: Strips,
+    /// Those of outlines, which are drawn in between.
+    outlines: Strips,
     /// How far the camera was from what it looks at.
     distance: Cell<f32>,
     /// How many segments the creature has.
@@ -1044,6 +1054,7 @@ impl Renderer {
             shape,
             format,
             strips: Strips::new(),
+            outlines: Strips::new(),
             distance: Cell::new(0.0),
             parts: studio.flesh().parts().len(),
             hair,
@@ -1299,8 +1310,7 @@ impl Renderer {
         }
         let is_done = *done >= frame.size[0] * frame.size[1];
         if is_done {
-            self.strips
-                .finish((frame.size[0] * frame.size[1] * samples * samples) as f32);
+            self.strips.finish();
         }
         is_done
     }
@@ -1381,7 +1391,7 @@ impl Renderer {
         };
         self.look(gpu, &frame, 1.0, true);
         let mut done = 0;
-        while let Some(piece) = self.strips.next(&mut done, frame.size, 1) {
+        while let Some(piece) = self.outlines.next(&mut done, frame.size, 1) {
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             self.draw_piece(
                 gpu,

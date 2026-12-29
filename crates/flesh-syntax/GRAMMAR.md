@@ -224,6 +224,9 @@ sliders {
   Its `value` is how strong it is, and it comes with `range = [0, 1]`. `hidden = true` makes it
   do nothing, in exports too. `locked = true` keeps it from changing. The first one in the file
   is the lowest.
+- `edit = edits_1` in a part says that it was made on that edit layer. While the layer is hidden,
+  the part does not show and is not exported, and neither is anything that sits on it. Its
+  strokes, its pose and what sliders do to it stay in the file.
 - A slider cannot add or remove parts or joints, or change colors and other things without a
   number.
 - A name in `sliders` never gets in the way of one in a formula. For a number that formulas
@@ -289,8 +292,10 @@ The specification's example leaves these open:
       either side, and turns that far about itself. The bend turns along with that, like a
       wrist whose hand is turned over. A sixth number, 0, keeps it where it was, like an
       elbow.
+    - `give` and `twist` can be two angles each, for how far it goes one way and the other:
+      `hinge(0, -60deg, 70deg, (-20deg, 30deg), (-25deg, 80deg))`. The first is 0 or less.
     - `cone(width)` swings that far from rest. `cone(width, way, lean)` leans the middle of
-      the cone, and a fourth number limits the twist.
+      the cone, and a fourth number, or two, limits the twist.
     - A `way` is an angle around the limb beyond the point, from its front.
     - Rest is always within the limits. On a `spline`, the curve after a point that is
       limited or locked is stiff.
@@ -514,7 +519,9 @@ the folder `pieces`. Their `pulls` are 60 numbers that change that skin.
 A head has a mouth as soon as one of these is there. Angles are in radians.
 
 1. `mouth_line` is how far the line of the mouth goes down from the hinge of the jaw to the
-   nose. It is 0.03 unless it says so.
+   nose, from -1.9 to 1.9. It is 0.03 unless it says so. At 1.57 it goes straight down, for
+   a mouth on the underside of the head. A face that is flat like an ape's has its mouth
+   there too, if the line through the head stands upright and `up` leads to its back.
 2. `mouth_corner` is how far along the head its corners are, up to 0.95, which leaves no
    mouth. It is 0.58 unless it says so.
 3. `mouth_open` is how far the jaw is open, from 0 to 1.1.
@@ -534,6 +541,13 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     1. `mouth_full` is how full and round the lips are, from 0 for skin on
     skin to 2, and 1 is as usual. `mouth_color` is the color of all that is behind the
     lips, such as `#5f1a22`, and `teeth_color` that of the tips of the teeth.
+    `mouth_cheeks` is how far the mouth goes on behind its corners, inside of the cheeks, for
+    a face with a small mouth and teeth further back. It is 0 unless it says so.
+    `mouth_throat` is how far down around its hinge the jaw goes, from 0.5 to 1.9, which it
+    is by default. From there the skin stretches to the neck. A small one is for a short jaw
+    over a neck that stands upright, and such a mouth opens less far.
+    `mouth_round` is how round its corners are, 0.09 unless it says so. Lips that are short
+    from the corner to the front need less.
 12. `teeth_thickness` is how thick the teeth are for their length. 1 is as usual.
 13. `teeth_lean` is how far the teeth lean out of the mouth, in radians. Below zero they
     lean in.
@@ -541,6 +555,9 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     from 0 to 1.
 15. `teeth_upper` and `teeth_lower` are how much longer each tooth is than the rest says,
     from the corner to the front. The last number goes for all that are left.
+16. `teeth_blunt` is how blunt the teeth are, from 0 for points to 1 for pegs with round
+    ends, and `teeth_flat` is how flat they are, from 0 for round to 1 for chisels. The
+    front ones get the flattest. Both are 0 unless it says so.
 
 ## Eyes
 
@@ -572,11 +589,15 @@ eye eye1_left {
    `lids_from` is the angle that the first one comes from: 0 is the front and `90deg`,
    which it is by default, is up. `meet` moves the line where two lids meet toward the
    first one, or away from it below 0.
-8. `ball = false` leaves the opening empty, and `depth` is how deep it is then.
+8. `ball = false` leaves the opening empty, and `depth` is how deep it is then. It goes
+   straight in, unless `socket = true` makes it round behind the lids, as if a ball was
+   taken out.
 9. `sunk` is how far the middle is under the skin: 0.5 for a ball and 0.9 for a hole by
    default.
 10. `look_front` and `look_up` turn the ball, in radians. `bulge` pushes its front out, from
     0 to 1. `iris` and `white` are its colors, such as `#c08030`.
+11. `lift` has a number for each point of the `rim`: how much further the edge stands out
+    from the face there, up to 0.45. Without it, none does.
 
 This is a gill:
 

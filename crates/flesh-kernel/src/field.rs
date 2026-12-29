@@ -10,8 +10,7 @@ use crate::{
     Clay, Coat, Crease, Distance, Drift, Fold, Meeting, Member, Mouth, OneSkin, Pelt, PosedEye,
     PosedHead, PosedPelt, PosedPlate, PosedTug, Shaped, Stiff, TaperedCapsule, WebPanel, Worn,
     contact::{Anatomy, Layout},
-    distance::{BLEND_SLOPE, NO_BALL, melt, seam},
-    eye,
+    distance::{BLEND_SLOPE, FULL_SEAM, NO_BALL, melt, seam},
     memo::{Digest, Key},
     one_skin,
     snug::{Skeleton, Tight},
@@ -129,6 +128,21 @@ impl Shortcuts {
 }
 
 /// One bone's flesh.
+/// How a bone starts, where a limb [sprouts](crate::Armature::sprout) from the side of
+/// another.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rooting {
+    /// It goes on from the end of the bone before it, or is not the first of its limb.
+    #[default]
+    GoesOn,
+    /// The first bone of a limb whose root is inside the flesh. Flesh fills the corner
+    /// around it as in any crook, however close to the skin the root is.
+    Melts,
+    /// What would connect that root to the bone it sits on. The flesh around it hides it, and
+    /// melted in along with the limb it would only show as a ring or a knob.
+    Hidden,
+}
+
 #[derive(Clone, Debug)]
 pub struct Part {
     /// Survives reordering and edits, so saved work should refer to this and
@@ -154,6 +168,7 @@ pub struct Part {
     /// Whether its bone stays out of the exported skeleton. See
     /// [`Bone::is_secondary`](crate::Bone::is_secondary).
     pub is_secondary: bool,
+    pub rooting: Rooting,
 }
 
 impl Part {
@@ -196,6 +211,9 @@ impl Part {
     /// How much softness is left where it meets the bone before it without a crook,
     /// relative to its own.
     pub fn seam(&self) -> f32 {
+        if self.rooting == Rooting::Melts {
+            return FULL_SEAM;
+        }
         seam(self.posed.shape().is_some_and(Shaped::goes_on))
     }
 
@@ -283,6 +301,8 @@ pub struct Field {
     /// What pulls at the skin.
     tugs: Vec<PosedTug>,
     plates: Vec<PosedPlate>,
+    /// Those that came off with the flesh they were on, and their places among the others.
+    severed: Vec<(usize, PosedPlate)>,
     coat: Option<Coat>,
     /// Which of the clay on the skin keeps its shape.
     stiff: Option<Arc<Stiff>>,
@@ -336,6 +356,7 @@ impl Field {
             eyes: Vec::new(),
             tugs: Vec::new(),
             plates: Vec::new(),
+            severed: Vec::new(),
             coat: None,
             stiff: None,
             drift: None,
@@ -603,6 +624,30 @@ impl Field {
         self.tugs.iter().map(around).fold(0.0, f32::max)
     }
 
+    /// The same creature with its eyeballs taken out.
+    pub fn without_balls(&self) -> Self {
+        let mut field = self.clone();
+        let mut eyes = self.eyes.clone();
+        for eye in eyes.iter_mut().filter(|eye| eye.has_ball) {
+            eye.has_ball = false;
+            // As wide as it is deep, for the ball to fit.
+            eye.back = 1.0;
+        }
+        field.set_eyes(eyes);
+        field
+    }
+
+    /// The same creature with a ball in every socket, so that none is hollow.
+    pub fn with_full_sockets(&self) -> Self {
+        let mut field = self.clone();
+        let mut eyes = self.eyes.clone();
+        for eye in eyes.iter_mut().filter(|eye| eye.is_round) {
+            eye.has_ball = true;
+        }
+        field.set_eyes(eyes);
+        field
+    }
+
     /// The same creature with smooth skin where its eyes are.
     pub fn without_eyes(&self) -> Self {
         let mut field = self.clone();
@@ -755,6 +800,7 @@ impl Field {
 
     /// Replaces the plates in the body, in posed space.
     pub(crate) fn set_plates(&mut self, plates: Vec<PosedPlate>) {
+        self.severed.clear();
         self.plates = plates;
         self.shells = vec![None; self.plates.len()];
         self.measure();
@@ -772,9 +818,24 @@ impl Field {
     /// moved since, so the clay has to be put on again when they do.
     pub fn set_clay(&mut self, clay: Option<Arc<Clay>>) {
         self.coat = None;
+        // The last that came off goes back first, so that all places are right again.
+        for (i, plate) in std::mem::take(&mut self.severed) {
+            self.plates.insert(i, plate);
+            self.shells.insert(i, None);
+        }
+        let severed = clay.as_ref().map_or(Vec::new(), |clay| clay.severed());
         self.coat = clay
             .filter(|clay| !clay.is_bare())
             .map(|clay| Coat::new(clay, self));
+        let mut i = 0;
+        while !severed.is_empty() && i < self.plates.len() {
+            if severed.contains(&self.plates[i].name) {
+                self.shells.remove(i);
+                self.severed.insert(0, (i, self.plates.remove(i)));
+            } else {
+                i += 1;
+            }
+        }
         self.measure();
     }
 
@@ -1005,11 +1066,7 @@ impl Field {
             + self.drift.as_ref().map_or(0.0, |drift| drift.most());
         self.flesh_slope = steepest;
         let heads = self.heads.iter().map(PosedHead::slope).fold(1.0, f32::max);
-        let heads = if self.eyes.is_empty() {
-            heads
-        } else {
-            heads.max(eye::SLOPE)
-        };
+        let heads = self.eyes.iter().map(PosedEye::slope).fold(heads, f32::max);
         let plates =
             shells().map(|(plate, shell)| plate.slope() + shell.map_or(0.0, |clay| clay.slope()));
         // The clay is stretched and squeezed a little on its way.
@@ -1218,7 +1275,7 @@ impl Field {
 
     /// Cuts empty openings again that clay has filled. `bare` is the skin under it.
     fn reopened(&self, p: Vec3, bare: f32, coated: f32) -> f32 {
-        let holes = self.eyes.iter().filter(|eye| !eye.has_ball);
+        let holes = self.eyes.iter().filter(|eye| eye.stays_open);
         holes.fold(coated, |skin, eye| eye.reopened(p, skin, bare - coated))
     }
 
@@ -1295,6 +1352,7 @@ impl Field {
             let (center, radius) = self.rest_spheres[i];
             p.distance(center) - radius
         };
+        let is_in = |part: &Part| part.rooting != Rooting::Hidden && is_in(part);
         let mut first = (None, f32::INFINITY);
         for (i, part) in self.parts.iter().enumerate() {
             let away = away(i);
@@ -1344,7 +1402,12 @@ impl Field {
         let keys = self.parts.iter().map(|part| {
             let mut digest = Digest::new();
             part.rest.digest(&mut digest);
-            digest.put((&part.name, part.is_muscle, part.continues));
+            digest.put((
+                &part.name,
+                part.is_muscle,
+                part.continues,
+                part.rooting as u8,
+            ));
             // Joints that are bent melt less, and that counts here too.
             digest.number(part.softness).key()
         });
