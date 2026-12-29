@@ -184,7 +184,7 @@ impl Studio {
         };
         let from = web.clone();
         self.web_in_hand = Some(name);
-        self.web_grab = Some(WebGrab { from, pull });
+        self.take_hold(WebGrab { from, pull });
         true
     }
 
@@ -195,7 +195,7 @@ impl Studio {
     }
 
     pub fn web_drag(&mut self, origin: Vec3, ray: Vec3) {
-        let Some(WebGrab { from, pull }) = self.web_grab.take() else {
+        let Some(WebGrab { from, pull }) = self.in_hand.take::<WebGrab>() else {
             return;
         };
         match &pull {
@@ -236,12 +236,12 @@ impl Studio {
                 }
             }
         }
-        self.web_grab = Some(WebGrab { from, pull });
+        self.take_hold(WebGrab { from, pull });
     }
 
     /// Lets go of skin or of its dials, as one step to undo.
     pub fn web_release(&mut self) {
-        self.web_grab = None;
+        self.in_hand.take::<WebGrab>();
         self.drop_joint();
     }
 

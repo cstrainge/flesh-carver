@@ -5,12 +5,12 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use flesh_creature::{Clay, MaskLabel, Unit};
-use flesh_kernel::{Finish, Floor, Pupil, Vec3};
+use flesh_creature::{Clay, EditLayer, MaskLabel, Unit};
+use flesh_kernel::{Finish, Floor, Pupil, Vec3, Within};
 use flesh_mesh::Print;
 
 use crate::{
-    Axis, Brushes, Dial, Face, Feature, Grip, HideLook, HideZone, Kind, Light, MaskBrush,
+    Axis, Brushes, Dial, Face, Feature, Grip, HairWay, HideLook, HideZone, Kind, Light, MaskBrush,
     MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes,
     colors::Color, export::Parcel, hand::CursorIcon,
 };
@@ -198,6 +198,9 @@ pub struct Desk<'a> {
     pub linked: usize,
     /// Whether the limb in hand is one of them, and how many there are like it, if a limb is.
     pub is_linked: bool,
+    /// How many limbs are like the one that the others are to be made like, without itself.
+    /// `None` if none is picked.
+    pub to_match: Option<usize>,
     /// How many whole limbs are selected together, if not all of them are linked yet.
     pub can_link: usize,
     pub like: usize,
@@ -224,11 +227,13 @@ pub struct Desk<'a> {
     pub has_stroke: bool,
     /// Whether a lock of hair is picked.
     pub has_lock: bool,
-    /// Whether a drag combs hair instead of pulling out more.
-    pub combs: bool,
+    /// What a drag with the hair tool does.
+    pub hair_way: HairWay,
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,
     pub masks: &'a [MaskLabel],
+    /// What the thickness of the layers inside goes by.
+    pub girth: f32,
     pub picked_mask: Option<usize>,
     pub mask_brush: MaskBrush,
     /// The brush on the skin.
@@ -246,6 +251,11 @@ pub struct Desk<'a> {
     /// Whether a pull at the skin was in hand last.
     pub has_tug: bool,
     pub sliders: Vec<OwnSlider>,
+    /// The edit layer that everything goes into, which is one of those sliders, or `None` for
+    /// the plain creature.
+    pub layer: Option<OwnSlider>,
+    /// Why nothing can be done to that layer, such as that it is hidden.
+    pub why_not_on_layer: Option<String>,
     /// How tall the real creature is at rest, in meters, if it has a file to keep that in.
     pub height: Option<f64>,
     /// What the artist picked to see sizes in.
@@ -407,8 +417,8 @@ pub enum Action {
     },
     /// Whether to change old strokes instead of making new ones.
     PickStrokes(bool),
-    /// Whether to comb the hair instead of pulling out more.
-    Comb(bool),
+    /// What a drag with the hair tool does from now on.
+    Hair(HairWay),
     Pick(Tool),
     /// Lists the creatures to choose from.
     Choose,
@@ -547,6 +557,18 @@ pub enum Action {
     /// What the creature looks like where the mask in hand is painted, or no change.
     MaskFinish(Option<Finish>),
     MaskColor([f32; 3]),
+    /// How much of the look of the mask in hand shows.
+    MaskStrength(f32),
+    HideMask(bool),
+    /// Makes another layer inside the creature.
+    AddInside,
+    /// Where the one in hand is, with its thickness relative to the size of the creature.
+    Inside(Within),
+    /// Whether brushes cut the skin open.
+    Cuts(bool),
+    LockMask(bool),
+    /// Up is on top of the next one.
+    MoveMask(usize, bool),
     ClearMask(usize),
     RemoveMask(usize),
     MaskBrush(MaskBrush),
@@ -577,6 +599,8 @@ pub enum Action {
     WholeLimb,
     /// Shows the joints of a solid limb, to work on them one by one.
     ItsPoints,
+    /// Makes all limbs that are like the picked one the same.
+    DuplicateToAll,
     /// Links the limb in hand with those that are linked, or also all that are like it. With
     /// several limbs selected, it links those.
     Link {
@@ -610,6 +634,17 @@ pub enum Action {
     NameSlider(String),
     LabelSlider(String, String),
     KeepName,
+    /// Adds an edit layer and takes it in hand.
+    NewLayer,
+    /// Everything goes into this edit layer from now on, or into the plain creature.
+    PickLayer(Option<String>),
+    /// Hides or shows an edit layer, or locks it or not.
+    SetLayer(String, EditLayer),
+    CopyLayer(String),
+    /// Puts it into the one below.
+    MergeLayer(String),
+    /// Makes an edit layer of a slider, or a slider of an edit layer.
+    TurnLayer(String, bool),
     /// Records what the hand does from now on, or ends that. See [`trip`](crate::trip).
     Record(bool),
     /// This moment sucks. Soon after another one, asks why.

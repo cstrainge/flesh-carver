@@ -242,7 +242,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   hangs free where it does not. Hold Shift, or pick *Comb* on the right, and drag over hair
   to lay it the way your hand goes. Click a lock to pick it. Then drag its first dot to move it
   over the skin and the others to bend it, and set how thick, full and long it is on the
-  right. With no fill at all it is a single hair. Hair goes along when you pose or reshape
+  right. With no fill at all it is a single hair. Pick *Paint* to grow a whole patch, or a whole
+  head: drag over the skin and hair grows there, lying the way you drag and thinner toward the
+  edge. It leaves claws, plates, scales and scars bare, unless you start on one. Hold Alt to
+  take hair off. Hair goes along when you pose or reshape
   the body and stays out of its way. It does not swing yet, and exports leave it out.
 - **Mask** marks places for other programs: where mist leaks out, what glows, what is wet.
   What a mask means is up to you. Make as many as you like, name them, and paint each one on
@@ -251,8 +254,19 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   texture of every mask, except those where you turn *Export* off. Eyes and teeth take no
   paint.
   Under *Skin there*, *Own look* gives what you paint a color, shine and pores of its own in the
-  exported textures: old scars, stains, wet spots. The view does not show that yet. Scars from the
-  Scar tool look like scars there by themselves.
+  exported textures: old scars, stains, wet spots, gold leaf. The view does not show that yet. Scars
+  from the Scar tool look like scars there by themselves.
+  Such a look can also go places by itself. Pick a *Material* such as *Grime* or *Gilded*, and it
+  settles in the folds or on the edges, over bone, on thin skin, over muscle or on top, as much as
+  its sliders say. Paint where you want more of it, and wipe it off where you want none.
+  Masks with a look stack like paint. The one at the top of the list covers those below, and *Move
+  up* and *Move down* change that. *How much shows* makes one fainter, *Hide* leaves its look out,
+  and *Lock* keeps brushes off it.
+  *+ Layer inside* says what the creature is made of below its surface: any number of layers, each
+  with a name, a thickness and a look. They show where you dig with *Cut open* on in the Sculpt
+  tool, the next one the deeper you go. A layer can also have the shape of the creature's bones or
+  muscles, so that a cut lays bare the very ones that are there. Any other groove or dent keeps the skin it had. For now cuts
+  show in exported textures only.
   *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
   moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
   back, and the skin between the patches does the stretching. Leave gaps where it should bend.
@@ -265,6 +279,13 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. It cuts a lock of
   hair right where you click, like scissors. What would go is
   crossed out before you click.
+- **Duplicate** saves you from doing the same limb six times. Click the limb that is done, then
+  Shift-click the others, or press *Do all others like it*. They get its claws, plates, muscles and
+  sculpting, each at its own size, and keep their own length, thickness and pose. With the mirror
+  on, the limbs across get it too. One undo takes all of it back. Then change each one as you like.
+  Do it again later and they get what is new on the first one. What you added to the others stays,
+  but their settings for muscles, creases and the like are set to those of the first again.
+  With an edit layer in hand, the sculpting goes on that layer and hides with it.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
   thighs press flat against each other, with a crease between them. With this tool in hand
   there is a mark wherever two parts touch. Click it and they run into one, click again and
@@ -361,7 +382,7 @@ Everything has a button. These are quicker:
 | `C` held, and move or drag | Sideways for the size of the brush, up and down for its strength |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair or Web |
+| `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W`, `E` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair, Web or Duplicate |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
@@ -410,6 +431,19 @@ back to how the creature was when you opened it. To get rid of an older scar, us
 
 The sample arm that the app starts with is a creature like any other. It comes from
 `samples/arm.flesh`, and saving makes a copy of your own.
+
+### Edit layers
+
+Press *+ New edit layer* on the right and do whatever you like, with any tool. All of it goes on
+that edit layer: what you reshape, sculpt, scar and paint. *Hide* takes it all away, *Show* brings it
+back, and *How much shows* sets its strength. Click another edit layer to work on that, or
+*Plain creature* for what lies under all of them. You can come back to any of them whenever you
+want. *Lock* keeps one from changing. The *...* next to that renames, duplicates or
+deletes it, merges it into the one below, or makes a slider of it.
+
+What is hidden is not exported either. Smooth and Move only work on the clay of the edit layer
+that you are on. New parts, joints and colors can't be on an edit layer yet. They go on
+the plain creature, and the app tells you when that happens. Poses don't belong to any of them.
 
 ### Sliders of its own
 

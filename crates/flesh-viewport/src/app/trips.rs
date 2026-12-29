@@ -236,6 +236,9 @@ impl App {
             light: self.parked,
             has_own_place: self.has_own_place,
             is_choosing: self.choices.is_some(),
+            finished: studio
+                .finished()
+                .map(|limb| studio.armature().name(limb).to_owned()),
             linked: linked
                 .map(|limb| studio.armature().name(limb).to_owned())
                 .collect(),
@@ -363,6 +366,11 @@ impl App {
         Some(trip.shutter())
     }
 
+    /// Where recordings go from now on.
+    pub fn set_trips(&mut self, folder: &Path) {
+        folder.clone_into(&mut self.travel.folder);
+    }
+
     /// Whether something is in hand right now.
     #[cfg(test)]
     pub(crate) fn is_dragging(&self) -> bool {
@@ -398,6 +406,9 @@ impl App {
             .filter_map(|name| self.studio.armature().find(name))
             .collect();
         self.studio.link(&linked);
+        let finished = table.finished.as_deref();
+        let finished = finished.and_then(|name| self.studio.armature().find(name));
+        self.studio.set_finished(finished);
         self.camera = table.camera;
         self.home = table.home;
         self.parked = table.light;
@@ -562,10 +573,6 @@ fn creature(table: &Table, folder: &Path) -> Result<Creature, Box<dyn std::error
 
 #[cfg(test)]
 impl App {
-    pub(crate) fn set_trips(&mut self, folder: &Path) {
-        folder.clone_into(&mut self.travel.folder);
-    }
-
     /// Ends the trip and tells where it is.
     pub(crate) fn finish_trip(&mut self) -> PathBuf {
         self.end_trip().expect("it was recorded").unwrap()

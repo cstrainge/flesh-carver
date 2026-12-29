@@ -21,6 +21,8 @@ const TOLERANCE: f32 = 2e-4;
 mod across;
 mod cleave;
 mod contours;
+mod duplicates;
+mod edit_layers;
 mod expressions;
 mod eyes;
 mod grafts;
@@ -35,6 +37,7 @@ mod webs;
 pub use across::lone;
 pub(crate) use across::{NO_PARTS, parts_in};
 pub use cleave::{Cleave, Cleft};
+pub use duplicates::{NewPart, Work};
 pub use grafts::{Given, Graft, Grafted, alike, alike_with};
 pub use points::Renumbered;
 pub use row::{LimbCopy, New, Twin};
@@ -56,6 +59,10 @@ pub struct Document {
     /// The creature as the kernel sees it, from when someone asks until the file changes.
     built: OnceCell<Body>,
     shaping: Option<Shaping>,
+    /// The edit layer that all changes go into.
+    in_hand: Option<String>,
+    /// Why a change did not go there.
+    astray: Option<String>,
     /// The sliders that strokes belong to.
     sculpted: BTreeSet<String>,
     path: PathBuf,
@@ -254,6 +261,8 @@ impl Document {
             settled: Settled::new(),
             built: OnceCell::new(),
             shaping: None,
+            in_hand: None,
+            astray: None,
             sculpted: BTreeSet::new(),
             path: path.to_owned(),
             saved: String::new(),
@@ -2159,10 +2168,16 @@ impl Document {
             return false;
         };
         self.tidy_sliders();
-        let before = self.file_of(&drag.before, &drag.settled).text();
+        let file = self.file_of(&drag.before, &drag.settled);
+        let before = file.text();
         if before != self.text() {
+            let layered = self.put_on_layer(&file);
             self.undo.push(before);
             self.redo.clear();
+            if let Some(file) = layered {
+                self.put_on_table(file);
+                return true;
+            }
             if !self.settled.is_empty() {
                 let file = self.file();
                 self.put_on_table(file);

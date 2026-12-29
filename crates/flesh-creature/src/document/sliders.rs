@@ -367,7 +367,7 @@ impl Document {
         Some(without.text())
     }
 
-    fn without_slider(&self, slider: &str) -> Option<Tree> {
+    pub(super) fn without_slider(&self, slider: &str) -> Option<Tree> {
         let view = creatures(self.tree()).find(|c| c.name() == Some(&self.name))?;
         let own = view.sliders().filter(|own| own.name() == Some(slider));
         let edits = own.map(|own| Edit::remove(own.node())).collect();
@@ -468,7 +468,7 @@ impl Document {
         Ok((tree, Shaped { name, left_out }))
     }
 
-    fn free_slider_name(&self, label: &str) -> String {
+    pub(super) fn free_slider_name(&self, label: &str) -> String {
         let stem = word(&label.to_lowercase());
         let creature = self.creature();
         let is_taken = |name: &str| {
@@ -584,7 +584,7 @@ impl Document {
     }
 
     /// Changes the file, instead of what is on the table.
-    fn edit_file(&mut self, edit: impl FnOnce(&Self) -> Option<Tree>) -> bool {
+    pub(super) fn edit_file(&mut self, edit: impl FnOnce(&Self) -> Option<Tree>) -> bool {
         self.cancel();
         let drag = self.start("");
         let file = self.file();
@@ -621,7 +621,7 @@ impl Document {
             };
             let setting = settings.iter().find(|slider| *slider.name == *name);
             if which(scar) {
-                scar.set_dose(setting.map_or(1.0, |slider| slider.value as f32));
+                scar.set_dose(setting.map_or(1.0, |slider| slider.shows() as f32));
             }
             if !self.sculpted.contains(&*name) {
                 self.sculpted.insert(name.to_string());
@@ -662,13 +662,18 @@ impl Document {
     }
 }
 
+/// The creature of this name, if the files make sense.
+pub(super) fn creature_in<'a>(library: &'a Library, name: &str) -> Option<Creature<'a>> {
+    library.creature(name).ok()
+}
+
 /// Text that can stand between quotes in a file.
-fn quotable(text: &str) -> String {
+pub(super) fn quotable(text: &str) -> String {
     let text = text.replace(|c: char| c == '"' || c.is_control(), " ");
     text.trim().chars().take(40).collect()
 }
 
-fn target(line: flesh_syntax::ast::Assignment<'_>) -> Option<Expr<'_>> {
+pub(super) fn target(line: flesh_syntax::ast::Assignment<'_>) -> Option<Expr<'_>> {
     line.target()?.expr()
 }
 
