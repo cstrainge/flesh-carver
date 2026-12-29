@@ -1118,3 +1118,270 @@ fn a_scar_lies_on_top_of_clay_that_was_pulled_far() {
     let most = away.fold(0.0, f32::max);
     assert!(!strand.points().is_empty() && most < 1e-4, "{most}");
 }
+
+/// A thin finger along x with a lump on top, on a body much bigger than that.
+fn lumpy() -> Field {
+    let part = |name: &str, capsule: TaperedCapsule, softness: f32| Part {
+        name: name.into(),
+        rest: capsule.clone(),
+        posed: capsule,
+        softness,
+        detail: None,
+        is_muscle: false,
+        continues: false,
+        is_secondary: false,
+        rooting: Rooting::GoesOn,
+    };
+    let [far, from, to] = [-0.8, -0.05, 0.1].map(|x| Vec3::new(x, 0.0, 0.0));
+    let lump = [
+        Vec3::new(0.0, 0.012, 0.002),
+        Vec3::new(0.022, 0.014, -0.001),
+    ];
+    Field::new(vec![
+        part("arm", limb([far, from], 0.05), 0.0),
+        part("finger", limb([from, to], 0.022), 0.01),
+        part("lump", limb(lump, 0.017), 0.002),
+    ])
+}
+
+/// How much the slope of the top of the finger changes at most from one half of a millimeter to
+/// the next, and how much higher the lump is than the finger beside it.
+fn bumps(clay: &Clay) -> (f32, f32) {
+    let body = wearing(&lumpy(), clay);
+    let mut worst: f32 = 0.0;
+    let step = 0.0005;
+    let height = |x: f32, z: f32| {
+        let p = body.raycast(Vec3::new(x, 0.2, z), -Vec3::Y);
+        p.expect("the finger is below").y
+    };
+    for row in -4..=4 {
+        let z = row as f32 * 0.002;
+        let line: Vec<_> = (0..80).map(|i| height(i as f32 * step - 0.01, z)).collect();
+        for at in line.windows(3) {
+            worst = worst.max((at[0] + at[2] - 2.0 * at[1]).abs() / step);
+        }
+    }
+    (worst, height(0.011, 0.0) - height(0.06, 0.0))
+}
+
+fn rubbed(brush: Brush, width: f32, passes: usize) -> Clay {
+    let mut clay = Clay::new(lumpy());
+    for _ in 0..passes {
+        for row in -3..=3 {
+            let body = wearing(&lumpy(), &clay);
+            let mut stroke = Scar::sculpting(brush, width, 0.5);
+            for i in 0..40 {
+                let from = Vec3::new(i as f32 * 0.002 - 0.02, 0.2, row as f32 * 0.005);
+                let p = body.raycast(from, -Vec3::Y).expect("the finger is below");
+                let q = body
+                    .coat()
+                    .and_then(|coat| coat.to_mold(p, body.bare_skin(p)));
+                stroke.extend(clay.bind(q.unwrap_or(p)));
+            }
+            clay.add(&[stroke]);
+        }
+    }
+    clay
+}
+
+#[test]
+fn smooth_and_flatten_leave_no_grid_on_a_lumpy_finger() {
+    let (sharp, before) = bumps(&Clay::new(lumpy()));
+    for (brush, width) in [
+        (Brush::Smooth, 0.012),
+        (Brush::Smooth, 0.025),
+        (Brush::Flat, 0.012),
+        (Brush::Flat, 0.025),
+    ] {
+        let (worst, high) = bumps(&rubbed(brush, width, 2));
+        assert!(worst < 0.4 * sharp, "{brush:?} {width}: {worst} {sharp}");
+        if width > 0.02 {
+            // The lump goes, and no dent comes instead.
+            assert!(high > 0.0, "{brush:?}: {high}");
+            assert!(high < 0.6 * before, "{brush:?}: {high} {before}");
+        }
+    }
+}
+
+#[test]
+fn a_stroke_of_clay_shows_no_ribs_and_no_grid() {
+    let bare = Clay::new(fingers());
+    for (width, strength, most) in [
+        (0.05, 0.6, [0.04, 0.2]),
+        (0.09, 0.8, [0.03, 0.04]),
+        (0.09, -0.8, [0.03, 0.01]),
+    ] {
+        let mut clay = bare.clone();
+        clay.add(&[along_top(&bare, Brush::Clay, width, strength)]);
+        let body = wearing(&fingers(), &clay);
+        let step = 0.001;
+        let height = |x: f32, z: f32| {
+            let p = body.raycast(Vec3::new(x, 0.5, z), -Vec3::Y);
+            let mut p = p.expect("the finger is below");
+            // A ray stops a little before the skin, now more and now less.
+            for _ in 0..8 {
+                p.y -= body.distance(p).value;
+            }
+            p.y
+        };
+        let mut worst = [0.0_f32; 2];
+        for row in 0..3 {
+            // Along the middle, and across its sides.
+            let ways: [&dyn Fn(i32) -> f32; 2] = [
+                &|i| height(i as f32 * step - 0.05, row as f32 * 0.1 * width),
+                &|i| height(row as f32 * 0.0137, i as f32 * step - 0.05),
+            ];
+            for (worst, way) in worst.iter_mut().zip(ways) {
+                let line: Vec<_> = (0..100).map(way).collect();
+                let bends = line
+                    .windows(3)
+                    .map(|at| (at[0] + at[2] - 2.0 * at[1]) / step)
+                    .collect::<Vec<_>>();
+                // How much it changes from one step to the next, not how round it is.
+                for pair in bends.windows(2) {
+                    *worst = worst.max((pair[1] - pair[0]).abs());
+                }
+            }
+        }
+        assert!(
+            worst[0] < most[0] && worst[1] < most[1],
+            "{width} {strength}: {worst:?}"
+        );
+    }
+}
+
+/// A round limb along x, thicker towards one side and as round as an arm.
+fn round_limb() -> Field {
+    let mut limb = Armature::new("near", Joint::new(Vec3::X * -0.2, 0.05, 0.06));
+    let near = limb.find("near").unwrap();
+    let far = Joint::new(Vec3::X * 0.4 + Vec3::Z * 0.03, 0.06, 0.05);
+    limb.grow(near, "far", far, Bone::default());
+    limb.compile().unwrap()
+}
+
+#[test]
+fn dragged_flesh_shows_no_grid_once_the_hand_lets_go() {
+    let bare = Clay::new(round_limb());
+    let top = round_limb().raycast(Vec3::new(0.03, 0.4, 0.01), -Vec3::Y);
+    let top = top.expect("the limb is below");
+    for (brush, width, way, most) in [
+        (Brush::Move, 0.05, Vec3::new(0.005, 0.02, 0.0), 0.035),
+        (Brush::Tug, 0.05, Vec3::new(0.005, 0.02, 0.0), 0.015),
+        (Brush::Swell, 0.05, Vec3::new(0.0, 0.03, 0.0), 0.008),
+        (Brush::Twist, 0.05, Vec3::new(0.02, 0.01, 0.0), 0.05),
+    ] {
+        let mut stroke = Scar::sculpting(brush, width, 0.5);
+        stroke.extend(bare.bind(top));
+        stroke.extend(bare.bind(top + way));
+        let step = 0.001;
+        let worst = |clay: &Clay| {
+            let body = wearing(&round_limb(), clay);
+            let height = |x: f32, z: f32| {
+                let mut p = body.raycast(Vec3::new(x, 0.5, z), -Vec3::Y).unwrap();
+                for _ in 0..8 {
+                    p.y -= body.distance(p).value;
+                }
+                p.y
+            };
+            let mut worst = 0.0_f32;
+            for z in [-0.0131, 0.0, 0.0087] {
+                let line: Vec<_> = (0..80).map(|i| height(i as f32 * step, z)).collect();
+                let bends = line
+                    .windows(3)
+                    .map(|at| (at[0] + at[2] - 2.0 * at[1]) / step);
+                let bends: Vec<_> = bends.collect();
+                for pair in bends.windows(2) {
+                    worst = worst.max((pair[1] - pair[0]).abs());
+                }
+            }
+            worst
+        };
+        let mut clay = bare.clone();
+        clay.begin();
+        clay.sketch(std::slice::from_ref(&stroke));
+        let sketch = worst(&clay);
+        clay.redo(std::slice::from_ref(&stroke));
+        clay.finish(std::slice::from_ref(&stroke));
+        let done = worst(&clay);
+        assert!(done < most, "{brush:?}: {sketch} as a sketch, {done} done");
+    }
+}
+
+#[test]
+fn edge_on_a_round_limb_stays_under_the_hand() {
+    let bare = Clay::new(round_limb());
+    for width in [0.03, 0.05] {
+        let mut stroke = Scar::sculpting(Brush::Edge, width, 0.7);
+        for i in 0..30 {
+            let from = Vec3::new(-0.06 + i as f32 * 0.004, 0.4, 0.01);
+            let p = round_limb().raycast(from, -Vec3::Y).expect("it is below");
+            stroke.extend(bare.bind(p));
+        }
+        let mut clay = bare.clone();
+        clay.add(&[stroke]);
+        let body = wearing(&round_limb(), &clay);
+        for x in [-0.04, -0.01, 0.02, 0.04] {
+            // The edge is where the skin is furthest out.
+            let height = |z: &f32| {
+                let p = body.raycast(Vec3::new(x, 0.5, *z), -Vec3::Y);
+                p.expect("the limb is below").y
+            };
+            let sides = (-60..60).map(|i| i as f32 * 0.0005);
+            let top = sides.max_by(|a, b| height(a).total_cmp(&height(b)));
+            let away = (top.unwrap() - 0.01).abs();
+            assert!(away < 0.1 * width, "{width} {x}: {away}");
+        }
+    }
+}
+
+#[test]
+fn smooth_takes_a_lump_off_a_limb_that_stays_as_thick() {
+    let bare = Clay::new(round_limb());
+    let top = |body: &Field, x: f32| {
+        let p = body.raycast(Vec3::new(x, 0.4, 0.01), -Vec3::Y);
+        p.expect("the limb is below")
+    };
+    let along = |body: &Field, clay: &Clay| {
+        let mut stroke = Scar::sculpting(Brush::Smooth, 0.05, 0.5);
+        for i in 0..30 {
+            stroke.extend(clay.bind(top(body, -0.1 + i as f32 * 0.0075)));
+        }
+        stroke
+    };
+    for has_lump in [false, true] {
+        let mut clay = bare.clone();
+        if has_lump {
+            let mut lump = Scar::sculpting(Brush::Clay, 0.02, 0.8);
+            for _ in 0..3 {
+                lump.extend(clay.bind(top(&round_limb(), 0.0)));
+            }
+            clay.add(&[lump]);
+        }
+        let height = |clay: &Clay| {
+            let body = wearing(&round_limb(), clay);
+            top(&body, 0.0).y - top(&round_limb(), 0.0).y
+        };
+        let before = height(&clay);
+        for _ in 0..4 {
+            let stroke = along(&wearing(&round_limb(), &clay), &clay);
+            clay.add(&[stroke]);
+        }
+        let after = height(&clay);
+        if has_lump {
+            assert!(before > 0.003 && after < 0.3 * before, "{before} {after}");
+        }
+        assert!(after > -0.0008, "{before} {after}");
+    }
+}
+
+#[test]
+fn a_twist_resists_more_the_further_it_goes() {
+    let width = 0.2;
+    let far = |by: f32| Clay::resisted_twist(by * width, width) / width;
+    // At first it follows the hand.
+    assert!((far(0.05) - 0.05).abs() < 0.001);
+    assert!(far(0.3) < 0.3 && far(0.6) > far(0.3));
+    // A bit more than a quarter turn, at three radians for each width.
+    assert!((1.55..=1.6001).contains(&(3.0 * far(5.0))));
+    assert_eq!(far(-0.4), -far(0.4));
+}

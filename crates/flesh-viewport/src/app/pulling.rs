@@ -592,6 +592,22 @@ impl App {
         }
     }
 
+    /// Ends the drag that is going on as if it had never been.
+    pub(super) fn put_back(&mut self) {
+        match self.drag {
+            Some((_, Drag::Box)) => self.drag = None,
+            Some((MouseButton::Left, _)) if self.is_dragged => {
+                let before = self.studio.edits();
+                self.let_go();
+                if self.studio.edits() != before {
+                    self.studio.undo();
+                }
+                self.changed = true;
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn finish_drag(&mut self) {
         // Turning the view keeps what is selected. A click on nothing does not.
         if matches!(self.drag, Some((MouseButton::Left, Drag::Orbit))) && !self.is_dragged {
@@ -613,7 +629,14 @@ impl App {
                     let ray = self.ray(self.cursor);
                     self.select(self.studio.handle_under(self.camera.eye(), ray, false));
                 }
-                self.studio.drop_joint()
+                self.studio.drop_joint();
+                // A click on the flesh is for the whole limb.
+                if self.tool == Tool::Select
+                    && !self.is_dragged
+                    && self.joint_under_cursor().is_none()
+                {
+                    self.pick_flesh();
+                }
             }
             Some((_, Drag::Sac)) => {
                 self.pull_sac();
@@ -715,14 +738,20 @@ impl App {
                 let pulled = self.studio.hair_click(&self.camera);
                 if pulled == Pulled::Full {
                     self.say("That is all the hair a creature can have. Use fewer, thicker locks.");
-                } else if self.studio.hair_way() != HairWay::Pull || self.modifiers.shift_key() {
+                } else if !matches!(self.studio.hair_way(), HairWay::Pull | HairWay::Feathers)
+                    || self.modifiers.shift_key()
+                {
                     // Only a click with a bare hand picks a lock.
                 } else if !self.is_dragged {
                     if let Some((at, reach)) = self.touch() {
                         self.studio.pick_lock(&self.camera, at, reach);
                     }
                 } else if pulled == Pulled::TooShort {
-                    self.say("Drag farther to pull a lock of hair out of the skin.");
+                    self.say(if self.studio.pulls_feathers() {
+                        "Drag farther out of the limb to pull feathers."
+                    } else {
+                        "Drag farther to pull a lock of hair out of the skin."
+                    });
                 }
                 self.changed = true;
             }
@@ -768,6 +797,13 @@ impl App {
                 {
                     self.studio.select_release();
                 }
+                if self.held_joint_under_cursor().is_some()
+                    && !self.is_dragged
+                    && self.grip.is_none()
+                    && self.joint_under_cursor().is_none()
+                {
+                    self.pick_flesh();
+                }
             }
             Some((_, Drag::Limit)) => {
                 self.pull_limit();
@@ -800,6 +836,10 @@ impl App {
                         format!("Hold {key} and draw to make a rib here.")
                     }
                     Tool::Plate => format!("Hold {key} and draw to make a plate here."),
+                    Tool::Hair if self.studio.pulls_feathers() => {
+                        format!("Hold {key} and drag to pull feathers out here.")
+                    }
+                    Tool::Hair => format!("Hold {key} and drag to pull a lock of hair out here."),
                     Tool::Fan => self.how_to_add(),
                     _ => format!("Hold {key} and drag to make a muscle here."),
                 });
@@ -810,6 +850,10 @@ impl App {
                 self.select(under);
             }
             Some((_, Drag::Bare)) if self.tool == Tool::Plate => {}
+            Some((_, Drag::Bare)) if self.tool == Tool::Hair => {
+                self.studio.drop_lock();
+                self.changed = true;
+            }
             Some((_, Drag::Bare)) if self.tool == Tool::Fan => self.say(self.how_to_add()),
             Some((_, Drag::Bare)) => self.pick_muscle(),
             Some((_, Drag::Plate)) => self.studio.plate_release(),

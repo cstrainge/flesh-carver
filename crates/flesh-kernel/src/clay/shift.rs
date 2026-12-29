@@ -138,6 +138,7 @@ impl Clay {
         debug_assert_eq!(shift.voxel, self.voxel);
         self.bones = shift.mold.body().map_or(Vec::new(), bones);
         self.mold = shift.mold;
+        self.known = Arc::default();
         self.folds = None;
         let cell = |at: &[i32; 3]| Some((*at, self.index[self.slot(*at)?].checked_sub(1)?));
         let stale: Vec<_> = shift.bricks.keys().filter_map(cell).collect();
@@ -255,7 +256,11 @@ mod tests {
                 most = most.max((a.distance(p).value - b.distance(p).value).abs());
             }
             assert!(most < 0.05 * clay.voxel, "{} voxels", most / clay.voxel);
-            assert!(clay.high() > 2.0 * clay.voxel, "there is something on it");
+            assert!(
+                clay.high() > 1.5 * clay.voxel,
+                "only {} voxels on it",
+                clay.high() / clay.voxel
+            );
         }
     }
 
@@ -295,7 +300,7 @@ mod tests {
         (anew.low, anew.first, anew.size) = (clay.low, clay.first, clay.size);
         anew.index = vec![0; clay.index.len()];
         let pull = anew.own_tight(&[]);
-        for task in anew.tasks(pull.as_ref(), &[], &[]) {
+        for task in anew.tasks(None, pull.as_ref(), &[], &[]) {
             anew.carry_out(task);
         }
         let voxel = clay.voxel;

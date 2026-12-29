@@ -11,10 +11,10 @@ use crate::{Studio, recovery::Work};
 use flesh_creature::{Clay, Document, Draft};
 
 /// The sample arm.
-const ARM: &str = include_str!("../../../samples/arm.flesh");
+const ARM: &str = include_str!("../samples/arm.flesh");
 /// What it does, as lines for its `carving` block. They have a file of their own because the
 /// arm is made anew now and then.
-const ARM_MOVES: &str = include_str!("../../../samples/arm_moves.txt");
+const ARM_MOVES: &str = include_str!("../samples/arm_moves.txt");
 
 /// A creature that is ready to work on.
 pub struct Creature {
@@ -38,16 +38,23 @@ fn moving_arm() -> String {
 }
 
 impl Creature {
+    /// The sample arm with all of its sculpting.
     pub fn demo() -> Self {
+        let mut arm = Self::demo_quickly();
+        arm.studio.finish_clay();
+        arm
+    }
+
+    /// The same, but its sculpting still has to come.
+    pub fn demo_quickly() -> Self {
         let path = free_place("arm");
         let draft = Draft {
             texts: [moving_arm(), String::new()],
             saved: [const { String::new() }; 2],
         };
-        let studio = Studio::restore(&path, draft).ok().flatten();
+        let studio = Studio::restore_quickly(&path, draft).ok().flatten();
         let mut studio = studio.expect("the sample arm can be drawn");
         studio.set_clean();
-        studio.hurry();
         studio.flex_when_played();
         Self {
             studio,
@@ -101,14 +108,14 @@ impl Creature {
 
     /// Puts back what was not saved before a crash.
     pub fn restore(work: Work) -> Result<Self, Box<dyn Error>> {
-        let studio = Studio::restore(&work.path, work.draft)?;
-        let mut studio = studio.ok_or("it has nothing to draw")?;
-        studio.hurry();
+        let studio = Studio::restore_quickly(&work.path, work.draft)?;
+        let studio = studio.ok_or("it has nothing to draw")?;
+        let notices = studio.document().map_or(Ok(Vec::new()), check)?;
         Ok(Self {
             studio,
             path: Some(work.path),
             is_new: work.is_new,
-            notices: Vec::new(),
+            notices,
             is_sample: false,
         })
     }
@@ -122,10 +129,9 @@ impl Creature {
             saved: [const { String::new() }; 2],
         };
         let place = free_place(&name(path));
-        let studio = Studio::restore(&place, draft)?;
+        let studio = Studio::restore_quickly(&place, draft)?;
         let mut studio = studio.ok_or("it has nothing to draw")?;
         studio.set_clean();
-        studio.hurry();
         Ok(Self {
             studio,
             path: Some(place),
@@ -178,9 +184,13 @@ fn free_place(name: &str) -> PathBuf {
 
 /// The folder where new creatures go.
 pub fn shelf() -> PathBuf {
+    documents().join("FleshCarver")
+}
+
+pub fn documents() -> PathBuf {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     let home = home.map(PathBuf::from).unwrap_or_default();
-    home.join("Documents").join("FleshCarver")
+    home.join("Documents")
 }
 
 /// The creatures on the shelf, with the one worked on last in front.

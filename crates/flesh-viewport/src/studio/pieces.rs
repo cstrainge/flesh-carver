@@ -215,3 +215,82 @@ impl Studio {
             && handle.is_some_and(|handle| limb(handle.joint) != limb(Armature::ROOT))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use flesh_creature::Document;
+
+    use super::*;
+
+    /// An old head looks its shape up in a piece, and that file can be gone.
+    #[test]
+    fn a_head_whose_piece_is_gone_stays_in_the_file() {
+        const BEAST: &str = include_str!("../../tests/fixtures/beast.flesh");
+        let folder = std::env::temp_dir().join(format!("flesh-lost-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let more = "
+  sliders {
+    fangs {
+      label = \"Fangs\"
+      value = 0.5
+      range = [0, 1]
+      head1.teeth_length *= 2
+    }
+  }
+}
+
+carving {
+  mirror on
+  open head1 0.7
+  express snarl 0.4
+}
+";
+        // The same with a piece that is there and one that is not.
+        let work = |piece: &str| -> String {
+            let path = folder.join(format!("{piece}.flesh"));
+            let head = format!(
+                "expression snarl {{\n      open = [(head1, 0.8)]\n    }}\n\n    head head1 {{\n      shape = {piece}"
+            );
+            let text = BEAST.replacen("head head1 {", &head, 1);
+            let end = text.rfind('}').unwrap();
+            std::fs::write(&path, format!("{}{more}", &text[..end])).unwrap();
+            let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+            assert_eq!(studio.armature().heads().is_empty(), piece != "deer");
+            for part in ["limb_left.1", "body.4"] {
+                let handle = studio
+                    .handles
+                    .iter()
+                    .position(|h| h.joint == studio.armature.find(part).unwrap());
+                assert!(studio.split(handle.unwrap()).is_some(), "{part}");
+            }
+            studio.set_slider("fangs", 0.8);
+            studio.set_slider("fangs", 0.3);
+            studio.drop_joint();
+            assert!(studio.delete_from(studio.armature.find("limb2_left.1").unwrap()));
+            studio.undo();
+            assert!(studio.delete_from(studio.armature.find("ray1_left.1").unwrap()));
+            studio.save_as(&path).unwrap();
+            // And once more, after opening it again.
+            let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+            assert!(studio.delete_from(studio.armature.find("ray2_left.1").unwrap()));
+            studio.save_as(&path).unwrap();
+            std::fs::read_to_string(&path).unwrap()
+        };
+        let whole = work("deer");
+        let lost = work("nowhere");
+        assert!(whole.contains("open head1 0.7") && whole.contains("teeth_length *= 2"));
+        assert_eq!(lost.replace("nowhere", "deer"), whole);
+
+        // And the artist is told when it opens.
+        let creature = crate::shelf::Creature::open(&folder.join("nowhere.flesh"), &[]).unwrap();
+        let [notice] = &creature.notices[..] else {
+            panic!("{:?}", creature.notices);
+        };
+        assert!(notice.contains("the ready-made piece `nowhere` is missing"));
+        let camera = crate::app::first_view(&creature.studio, false);
+        let app = crate::app::start_in(None, creature, camera, false);
+        let said = app.desk().message.map(str::to_owned).unwrap();
+        assert!(said.starts_with("`head1` is not shown"), "{said}");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}

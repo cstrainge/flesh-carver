@@ -4,8 +4,8 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
 use crate::{
-    Anatomy, Frame, Gpu, Ground, Light, Lock, OrbitCamera, Renderer, SNAPSHOT, Studio, Tool, app,
-    bench, dragon, export, fat_ogre, many_knees, save_image,
+    Anatomy, Frame, Gpu, Ground, Light, Lock, OrbitCamera, Renderer, Studio, Tool, app, bench,
+    dragon, export, fat_ogre, many_knees, save_image,
     shelf::{self, Creature},
     snapshot,
 };
@@ -215,12 +215,11 @@ impl Options {
     }
 }
 
-/// Does what `args` ask for. A window opens with the creature, where to look at it from, and
-/// whether its bones show. `more_usage` goes below the help.
+/// Does what `args` ask for. A window opens with the creature, and where to look at it from. `more_usage` goes below the help.
 pub fn run(
     args: impl Iterator<Item = String>,
     more_usage: &str,
-    open_window: impl FnOnce(Creature, OrbitCamera, bool) -> Result<(), Box<dyn Error>>,
+    open_window: impl FnOnce(Creature, OrbitCamera) -> Result<(), Box<dyn Error>>,
 ) -> ExitCode {
     let options = match Options::parse(args) {
         Ok(Some(options)) => options,
@@ -269,7 +268,7 @@ fn load(options: &Options) -> Result<Creature, Box<dyn Error>> {
         if !options.sliders.is_empty() {
             return Err("--set needs a creature file".into());
         }
-        let mut arm = Creature::demo();
+        let mut arm = Creature::demo_quickly();
         arm.studio.set_bend(options.bend);
         return Ok(arm);
     };
@@ -283,7 +282,7 @@ fn load(options: &Options) -> Result<Creature, Box<dyn Error>> {
 fn start(
     mut creature: Creature,
     options: Options,
-    open_window: impl FnOnce(Creature, OrbitCamera, bool) -> Result<(), Box<dyn Error>>,
+    open_window: impl FnOnce(Creature, OrbitCamera) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     if options.export.is_some() || options.shot.is_some() {
         creature.studio.finish_clay();
@@ -314,6 +313,7 @@ fn start(
                     },
                     ..Default::default()
                 },
+                &|_| {},
             )?
             .told
         );
@@ -357,7 +357,7 @@ fn start(
         return Ok(());
     }
     let Some(path) = &options.shot else {
-        return open_window(creature, camera, options.show_bones);
+        return open_window(creature, camera);
     };
     if let Some(fat) = options.fat {
         creature.studio.set_fat(fat);
@@ -412,7 +412,7 @@ fn start(
         return snapshot(&gpu, &creature.studio, &frame, &locks, path);
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let mut renderer = Renderer::new(&gpu, SNAPSHOT, &creature.studio);
+    let mut renderer = Renderer::for_pictures(&gpu, &creature.studio);
     for at in 0..frames {
         creature.studio.stand(name, at);
         creature.studio.press_flat();

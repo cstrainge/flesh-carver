@@ -12,7 +12,10 @@ use std::{
 
 use flesh_creature::Document;
 use flesh_kernel::Quat;
-use flesh_viewport::export::{Settings, Skeleton, export};
+use flesh_viewport::{
+    export::{Settings, Skeleton, export},
+    unreal::{self, Project},
+};
 
 use crate::{
     Failure, Problem,
@@ -38,6 +41,9 @@ that were exported before are replaced, creatures never are.
   --layers           Bones and flesh in a file each
   --unreal           An .fbx to drop into Unreal with nothing to set: one mesh on a root bone,
                      and names that start with the creature's
+  --send-to PROJECT  The same, but straight into an Unreal project on this computer, given as
+                     its folder or .uproject file. The first time adds a plugin to it, which
+                     brings creatures into the open editor, with materials and moves
   --lod N            For obj: which level of detail, from 0, the finest (default), to 2
   --unit UNIT        mm, cm, m, in or ft, for a tool that expects something else than
                      centimeters in an .fbx, which says so itself, and meters in an .obj
@@ -71,6 +77,8 @@ struct Job {
 
 /// What goes for all jobs.
 struct Run {
+    /// The Unreal project it all goes to.
+    project: Option<Project>,
     settings: Settings,
     strict: bool,
     /// Whether to write down what was exported, so that it can be skipped the next time.
@@ -86,6 +94,7 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
     let mut settings = Settings::default();
     let (mut out, mut folder, mut format, mut strict) = (None, None, None, false);
     let (mut lod, mut table, mut rebuild, mut at_once) = (None, None, false, None);
+    let mut project = None;
     while let Some(flag) = args.next() {
         let mut value = || value(&flag, &mut args);
         match &*flag {
@@ -96,6 +105,12 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
             "--fat" => changes.fat = Some(fat(&value()?)?),
             "--layers" => settings.in_layers = true,
             "--unreal" => settings.for_unreal = true,
+            "--send-to" => {
+                settings.for_unreal = true;
+                settings.is_sent = true;
+                let there = Project::open(Path::new(&value()?));
+                project = Some(there.map_err(|error| error.to_string())?);
+            }
             "--lod" => lod = Some(number::<usize>(&flag, &value()?)?),
             "--texture-size" => {
                 let asked = value()?.to_lowercase();
@@ -120,6 +135,13 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
     }
     if out.is_some() && (folder.is_some() || format.is_some()) {
         let problem = "--out names the whole file, so leave out --out-dir and --format";
+        return Err(problem.to_owned().into());
+    }
+    if project.is_some()
+        && (out.is_some() || folder.is_some() || format.is_some() || settings.in_layers)
+    {
+        let problem = "--send-to picks the files itself, so leave out --out, --out-dir, --format \
+                       and --layers";
         return Err(problem.to_owned().into());
     }
     let ending = match &out {
@@ -157,12 +179,19 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
             .into()
     };
     let to = |from: &Path, name: &str| {
+        if let Some(project) = &project {
+            return project.file(name);
+        }
         let file = format!("{name}.{ending}");
         match (&out, &folder) {
             (Some(out), _) => out.clone(),
             (None, Some(folder)) => folder.join(file),
             (None, None) => from.with_file_name(file),
         }
+    };
+    let fitting = |called: String| match &project {
+        Some(_) => unreal::name(&called),
+        None => called,
     };
     let jobs: Vec<Job> = if let Some(table) = &table {
         if out.is_some() {
@@ -175,11 +204,12 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
         let job = |variant: variants::Variant| {
             let mut changes = changes.clone();
             changes.sliders.extend(variant.sliders);
+            let name = fitting(variant.name.clone());
             Job {
                 from: from.clone(),
-                called: variant.name.clone(),
-                to: to(from, &variant.name),
-                name: variant.name,
+                called: variant.name,
+                to: to(from, &name),
+                name,
                 changes,
             }
         };
@@ -187,7 +217,7 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
     } else {
         let job = |from: PathBuf| {
             // The same name that the window gives it.
-            let name: String = called(&from);
+            let name = fitting(called(&from));
             Job {
                 called: from.display().to_string(),
                 to: to(&from, &name),
@@ -215,7 +245,16 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
             return Err(Problem::Failed);
         }
     }
+    if let Some(project) = &project
+        && project.prepare().map_err(|error| error.to_string())?
+    {
+        println!(
+            "The Flesh Carver plugin in the project is new or has changed. If Unreal is open, \
+             restart it once."
+        );
+    }
     let run = Run {
+        project,
         settings,
         strict,
         notes: folder.is_some(),
@@ -339,6 +378,9 @@ fn one(job: &Job, run: &Run) -> Result<(Option<String>, Skeleton), Failure> {
         fs::create_dir_all(folder)
             .map_err(|error| format!("cannot make {}: {error}", folder.display()))?;
     }
+    if let Some(project) = &run.project {
+        project.hold(&job.name)?;
+    }
     let exported = export(
         &job.name,
         studio.shown_armature(),
@@ -350,8 +392,12 @@ fn one(job: &Job, run: &Run) -> Result<(Option<String>, Skeleton), Failure> {
         studio.masks(),
         &job.to,
         &settings,
+        &|_| {},
     )
     .map_err(|error| format!("cannot export to {}: {error}", job.to.display()))?;
+    if let Some(project) = &run.project {
+        project.release(&job.name, &exported.moves)?;
+    }
     if run.notes {
         ledger::note(&job.to, key, &exported);
     }

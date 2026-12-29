@@ -22,9 +22,11 @@ pub mod expressions;
 pub use flesh_kernel::Veins;
 pub use flesh_mesh::{Print, Size};
 mod fat;
+pub mod find;
 mod ground;
 mod hair;
 pub mod hand;
+pub mod help;
 mod hide;
 mod larder;
 pub mod launch;
@@ -36,6 +38,7 @@ mod muscles;
 mod one_side;
 mod overlay;
 mod pace;
+pub mod page;
 pub mod plain;
 pub mod prefabs;
 mod prefs;
@@ -52,6 +55,7 @@ mod strips;
 mod studio;
 mod tools;
 pub mod trip;
+pub mod unreal;
 pub mod watch;
 
 pub use anatomy::Anatomy;
@@ -76,7 +80,7 @@ pub use renderer::{
 pub use small::Small;
 pub use snapshot::{SNAPSHOT, pixels, save_image, snapshot};
 pub use studio::{
-    BoneDial, Brushes, CornerDot, Feature, Gizmo, Grip, Growth, HairWay, Handle, HideLook,
+    BoneDial, Brushes, CornerDot, Drawn, Feature, Gizmo, Grip, Growth, HairWay, Handle, HideLook,
     HideZone, HungBeat, HungString, Kind, Knot, KnotKind, MaskBrush, MuscleHold, MuscleKind,
     OwnSlider, Part, Pull, Pulled, Room, Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
 };

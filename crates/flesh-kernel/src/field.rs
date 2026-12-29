@@ -759,8 +759,8 @@ impl Field {
     }
 
     /// Only some bones of the creature, with all that is on them, and the sculpting there.
-    /// The names are those of [`Part`]s and of [plates](PosedPlate). Returns `None` if no
-    /// flesh is left.
+    /// The names are those of [`Part`]s, [plates](PosedPlate) and [heads](PosedHead). Returns
+    /// `None` if no flesh is left.
     ///
     /// What is left looks as it did, except where it ran into what is gone.
     pub fn only(&self, is_kept: impl Fn(&str) -> bool) -> Option<Self> {
@@ -815,16 +815,31 @@ impl Field {
             .filter(|crease| crease.is_on(&is_kept))
             .cloned()
             .collect();
-        let heads = self.heads.iter().filter(|head| is_kept(&head.home));
-        field.heads = heads.cloned().collect();
-        let eyes = self.eyes.iter().filter(|eye| is_kept(&eye.home));
+        let shows = |head: &PosedHead| is_kept(&head.home) && is_kept(&head.name);
+        let heads: Vec<usize> = (0..self.heads.len())
+            .filter(|i| shows(&self.heads[*i]))
+            .collect();
+        field.heads = heads.iter().map(|i| self.heads[*i].clone()).collect();
+        // They are in the skin of a head if there is one.
+        let has_skin = |home: &str| {
+            let mut own = self.heads.iter().filter(|head| *head.home == *home);
+            is_kept(home) && own.all(shows)
+        };
+        let eyes = self.eyes.iter().filter(|eye| has_skin(&eye.home));
         field.eyes = eyes.cloned().collect();
         let plates = self.plates.iter().zip(&self.shells);
         let plates = plates.filter(|(plate, _)| is_kept(&plate.name));
         (field.plates, field.shells) = plates.map(|(p, shell)| (p.clone(), shell.clone())).unzip();
         field.drift = self.drift.clone();
         field.press = self.press.clone();
-        field.tugs = self.tugs.clone();
+        let tugs = self.tugs.iter().filter_map(|tug| {
+            let mut tug = *tug;
+            if let Some(lip) = &mut tug.lip {
+                lip.head = heads.binary_search(&lip.head).ok()?;
+            }
+            Some(tug)
+        });
+        field.tugs = tugs.collect();
         field.stiff = self.stiff.clone();
         field.joint_detail = self.joint_detail.clone();
         field.is_looking_back = self.is_looking_back;
@@ -1499,19 +1514,21 @@ impl Field {
     /// Moves `p` onto what shows, with all that lies on the body. Where that is too rough to get
     /// there, it ends as close as it came.
     pub(crate) fn settle_on_top(&self, p: Vec3) -> Vec3 {
-        let away = |p: Vec3| self.distance(p).value.abs();
-        let mut best = (away(p), p);
-        let mut at = p;
-        for _ in 0..24 {
-            let gap = self.distance(at).value;
-            let out = gradient(at, |p| self.distance(p).value).normalize_or(Vec3::Y);
-            at -= out * (0.7 * gap);
-            let now = away(at);
-            if now < best.0 {
-                best = (now, at);
-            }
-            if best.0 < 1e-5 {
+        let gap = |p: Vec3| self.distance(p).value;
+        let mut at = (gap(p), p);
+        let mut best = at;
+        for _ in 0..48 {
+            if best.0.abs() < 1e-5 {
                 break;
+            }
+            // From far away, small bumps must not lead it aside.
+            let h = (0.25 * at.0.abs()).clamp(1e-4, 0.05);
+            let along = |e: Vec3| gap(at.1 + e * h) - gap(at.1 - e * h);
+            let out = Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z));
+            let there = at.1 - out.normalize_or(Vec3::Y) * (0.7 * at.0);
+            at = (gap(there), there);
+            if at.0.abs() < best.0.abs() {
+                best = at;
             }
         }
         best.1
@@ -1825,6 +1842,14 @@ impl Field {
     /// The slope away from any [`Fold`], without detail that spans joints.
     pub fn flesh_slope(&self) -> f32 {
         self.flesh_slope
+    }
+
+    /// The most that the distance to each part changes per unit travelled, and how far away
+    /// from its skin one can still pull on others. `None` where that says too little, because
+    /// something else stretches the flesh as well.
+    pub fn slopes_apart(&self) -> Option<(&[f32], f32)> {
+        let is_plain = self.drift.is_none() && self.tugs.is_empty();
+        is_plain.then_some((&self.steepness.parts, PULL * self.softest))
     }
 
     /// The slope that [`distance`](Self::distance) reports everywhere.

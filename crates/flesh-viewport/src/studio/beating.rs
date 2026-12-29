@@ -117,6 +117,8 @@ enum Edit {
     Comb,
     PaintHair,
     StyleHair,
+    /// A row of feathers is pulled out, or the picked one is changed.
+    Feathers,
     PullWeb,
     MoveWeb,
     TuneWeb,
@@ -142,7 +144,8 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 51] = [
+const ALL: [Edit; 52] = [
+    Edit::Feathers,
     Edit::Layers,
     Edit::Stretch,
     Edit::Pose,
@@ -413,6 +416,11 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         }
         Edit::DrawLimb => {
             studio.set_growth(Growth::Draw);
+            studio.set_drawn(Drawn {
+                strands: 1 + dice.below(3) as u32,
+                coil: dice.pick(&[0.0, 0.0, 1.5]).unwrap(),
+                tip: dice.between(0.1, 1.0),
+            });
             studio.grab(handle, &camera, ray(at), Tool::Grow);
             let across = [to[1] - at[1], at[0] - to[0]].map(|by| by * dice.between(0.1, 0.4));
             for (i, p) in on_way(at, to, 8).enumerate() {
@@ -1142,6 +1150,31 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
             studio.set_hair_way(HairWay::Pull);
         }
+        Edit::Feathers => {
+            studio.set_hair_way(HairWay::Feathers);
+            for dial in 0..2 {
+                studio.set_lock_dial(dial, dice.between(0.0, 1.0));
+            }
+            if studio.lock_press(&camera, place, REACH) {
+                for at in on_way(place, to, 3) {
+                    studio.lock_drag(&camera, at);
+                }
+                studio.lock_release();
+            }
+            if studio.has_lock() && dice.below(2) == 0 {
+                if let Some(dot) = dice.pick(&studio.lock_dots()) {
+                    let from = camera.locate(dot);
+                    if studio.lock_press(&camera, from, REACH) {
+                        studio.lock_drag(&camera, to);
+                        studio.lock_release();
+                    }
+                }
+                let dial = dice.below(4);
+                studio.set_lock_dial(dial, dice.between(0.05, 1.0));
+                studio.lock_release();
+            }
+            studio.set_hair_way(HairWay::Pull);
+        }
         Edit::Comb => {
             studio.set_hair_way(HairWay::Comb);
             studio.set_lock_dial(0, dice.between(0.0, 1.0));
@@ -1519,6 +1552,7 @@ impl Places {
                 | Edit::Comb
                 | Edit::PaintHair
                 | Edit::StyleHair
+                | Edit::Feathers
                 | Edit::PullWeb
                 | Edit::MoveWeb
                 | Edit::TuneWeb
@@ -1642,7 +1676,7 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
     let mut carving = studio.carving();
     if !with_clay {
         for stroke in &mut carving.strokes {
-            stroke.retain(|scar| scar.hair().is_some());
+            stroke.retain(|scar| scar.hair().is_some() || scar.row().is_some());
         }
     }
     let [flesh, carving] = studio.document.as_ref().unwrap().contents(&carving);
@@ -1670,13 +1704,53 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
             there.len()
         ));
     }
+    let feathers = |studio: &Studio| -> Vec<_> {
+        let rows = studio.strokes.iter().flatten();
+        rows.map(|row| row.plumes(&studio.flesh))
+            .filter(|row| !row.is_empty())
+            .collect()
+    };
+    let [there, here_too] = [&again, studio].map(feathers);
+    if there.len() != here_too.len() {
+        return Err(format!(
+            "{} rows of feathers, and {} in the file",
+            here_too.len(),
+            there.len()
+        ));
+    }
+    for (a, b) in there.iter().flatten().zip(here_too.iter().flatten()) {
+        let turned = a.quill.way.distance(b.quill.way);
+        if !is_finite(b.root) || !is_finite(b.quill.way) || turned > 1e-2 {
+            return Err(format!("a feather is {turned} away in the file"));
+        }
+    }
+    let [there, here] = [&again, studio].map(Studio::locks_of_hair);
     let locks = studio.strokes.iter().flatten();
     let locks = locks.filter(|scar| scar.hair().is_some());
-    let is_swallowed = locks.map(|lock| {
+    let is_lost = locks.map(|lock| {
         // One of a limb that was cut off has no places left.
         let root = lock.places(&studio.flesh).first().copied().flatten();
-        root.is_none_or(|root| studio.flesh.distance(root).value < -0.02)
+        let depth = root.map(|root| studio.flesh.distance(root).value);
+        depth.is_none_or(|depth| !(-0.02..0.1).contains(&depth))
     });
+    let hairs = studio.strokes.iter().flatten();
+    for hair in hairs.filter(|scar| with_clay && scar.hair().is_some()) {
+        // However far the skin has gone since, it grows out of that.
+        let places = hair.places(&studio.flesh);
+        let is_over = |p: &Vec3| studio.flesh.distance(*p).value > -0.02;
+        if places
+            .first()
+            .copied()
+            .flatten()
+            .is_some_and(|p| is_over(&p))
+        {
+            let root = hair.run(&studio.flesh)[0];
+            let off = studio.flesh.distance(root).value;
+            if off.abs() > 4e-3 {
+                return Err(format!("hair starts {off} off the skin"));
+            }
+        }
+    }
     // Where they come out of the skin. The end inside of it can point any way in a crease.
     let roots = |studio: &Studio| -> Vec<Option<Vec3>> {
         let locks = studio.strokes.iter().flatten();
@@ -1686,13 +1760,13 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
         runs.map(|run| run.first().copied()).collect()
     };
     let roots: Vec<_> = roots(&again).into_iter().zip(roots(studio)).collect();
-    for (i, ((a, b), is_swallowed)) in there.iter().zip(here).zip(is_swallowed).enumerate() {
+    for (i, ((a, b), is_lost)) in there.iter().zip(here).zip(is_lost).enumerate() {
         let far = b.points().iter().find(|(p, _)| !is_finite(*p));
         if let Some((p, _)) = far {
             return Err(format!("hair is at {p}"));
         }
         // Without its clay the skin is somewhere else. A root that a limb has swallowed can come
-        // out on any side.
+        // out on any side, and one that hangs far over rough skin can land beside where it did.
         let root = roots
             .get(i)
             .and_then(|(a, b)| Some(a.as_ref()?.distance((*b)?)));
@@ -1700,7 +1774,7 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
             root.unwrap_or(0.0),
             a.points()[15].0.distance(b.points()[15].0),
         ];
-        if with_clay && !is_swallowed && ends[0].max(ends[1]) > 1e-2 {
+        if with_clay && !is_lost && ends[0].max(ends[1]) > 1e-2 {
             return Err(format!("a lock is {ends:?} away in the file"));
         }
     }
@@ -1859,6 +1933,12 @@ fn beating(seed: u64) -> Result<(), String> {
                     if let Some((_, parts)) = deleted.next() {
                         gone.retain(|part| !is_one_of(part, parts));
                     }
+                    // A limb that slides back into the joint it comes from has no marker there.
+                    gone.retain(|part| {
+                        let joint = part.strip_prefix("joint ");
+                        let joint = joint.and_then(|name| studio.armature.find(name));
+                        !joint.is_some_and(|joint| studio.armature.is_sprout(joint))
+                    });
                 }
                 if !gone.is_empty() {
                     let new: Vec<_> = now.difference(&before).collect();
@@ -1937,13 +2017,16 @@ fn beating(seed: u64) -> Result<(), String> {
                     None => return Err("an edit took back earlier ones".to_owned()),
                 },
             };
-            for _ in 0..done {
+            // The first paint of a mask goes together with the mask, in one step.
+            let mut taken = 0;
+            while taken < done && (taken == 0 || steps(&studio) > then) {
                 studio.undo();
+                taken += 1;
             }
             if !is_same(&all_of(&studio), &was) {
                 return Err("undo does not bring back what was there".to_owned());
             }
-            for _ in 0..done {
+            for _ in 0..taken {
                 studio.redo();
             }
             if !is_same(&all_of(&studio), &now) {

@@ -697,32 +697,20 @@ impl Studio {
             return Vec::new();
         }
         let shape = plan.map_or(self.fan_shape, |plan| plan.shape);
-        let what = if shape.has_heads { "head" } else { "bone" };
+        let what = if shape.has_heads { "Heads" } else { "Bones" };
         let dial = |label: &str, value: f32, range| Dial {
             label: label.to_owned(),
             value,
             range,
         };
-        let count = |what: &str, n: usize| match n {
-            1 => format!("1 {what}"),
-            n => format!("{n} {what}s"),
-        };
         let mut dials = vec![
-            dial(
-                &count(what, shape.rays),
-                shape.rays as f32,
-                [1.0, MOST_RAYS as f32],
-            ),
+            dial(what, shape.rays as f32, [1.0, MOST_RAYS as f32]),
             dial("Spread", shape.spread, [0.0, WIDEST]),
             dial("Skin", shape.skin, [0.0, 1.0]),
             dial("Scalloped", shape.hollow, [0.0, 1.0]),
             dial("Thickness", shape.thick, [0.01, 0.4]),
             dial("Slant", shape.slant, [-1.0, 1.0]),
-            dial(
-                &count("joint", shape.bones),
-                shape.bones as f32,
-                [1.0, MOST_BONES as f32],
-            ),
+            dial("Joints", shape.bones as f32, [1.0, MOST_BONES as f32]),
             dial("Rounded", shape.round, [0.0, 0.8]),
         ];
         if shape.has_heads {
@@ -1121,42 +1109,44 @@ fn names(body: &Armature, plan: &Plan, halves: Halves, old: &[FanNames; 2]) -> [
             std::cmp::Ordering::Greater => Some(side.other()),
         },
     };
-    let list = |kind: &str, count: usize| -> Vec<String> {
+    // As [`Document::add_fan`] calls them: each one keeps its name as long as that fits.
+    let list = |kind: &str, count: usize, old: &[String]| -> Vec<String> {
+        let kept = |i: usize| {
+            let name = old.get(i)?;
+            let fits = match halves {
+                Halves::Alone => old.len() == count,
+                _ => Side::of(name) == side(i, count),
+            };
+            fits.then(|| name.clone())
+        };
+        let is_old = |stem: &str| {
+            let ends = ["", "_left", "_right"].map(|end| format!("{stem}{end}"));
+            old.iter().any(|name| ends.contains(name))
+        };
         let mut stems = (1..)
             .map(|i| format!("{kind}{i}"))
-            .filter(|name| is_free(name));
+            .filter(|name| is_free(name) && !is_old(name));
         let mut names: Vec<String> = Vec::new();
         for i in 0..count {
             let name = match (halves, side(i, count)) {
                 (Halves::Across(from), Some(side)) if side != from => {
                     twin_name(&names[count - 1 - i]).unwrap_or_default()
                 }
-                (_, side) => {
+                (_, side) => kept(i).unwrap_or_else(|| {
                     let stem = stems.next().expect("there is always a higher number");
                     stem + side.map_or("", Side::ending)
-                }
+                }),
             };
             names.push(name);
         }
         names
     };
-    let first = |own: Vec<String>, old: &[String]| {
-        // Only as long as they still say what goes with what.
-        if own.len() == old.len() {
-            old.to_vec()
-        } else {
-            own
-        }
-    };
     let count = plan.shape.rays;
     let webs = if plan.skin().is_some() { count - 1 } else { 0 };
     let own = FanNames {
-        rays: first(list("ray", count), &old[0].rays),
-        webs: first(list("skin", webs), &old[0].webs),
-        heads: first(
-            list("head", plan.heads().map_or(0, |_| count)),
-            &old[0].heads,
-        ),
+        rays: list("ray", count, &old[0].rays),
+        webs: list("skin", webs, &old[0].webs),
+        heads: list("head", plan.heads().map_or(0, |_| count), &old[0].heads),
     };
     let twin = |names: &[String]| names.iter().filter_map(|name| twin_name(name)).collect();
     let twins = match halves {

@@ -11,9 +11,11 @@ use flesh_kernel::{Follow, Vec3};
 use crate::renderer::sent as sent_so_far;
 use crate::{Frame, Gpu, Ground, LOST, Light, Lock, OrbitCamera, Renderer, Studio, Tool};
 
-/// The most images of each kind, and how long to keep going on a slow computer.
-const FRAMES: usize = 120;
-const PATIENCE: Duration = Duration::from_secs(5);
+/// How many images of each kind. All versions of the program have to draw the same ones, or
+/// a faster one would get further around the creature and into another pose.
+const FRAMES: usize = 48;
+/// When to stop all the same.
+const PATIENCE: Duration = Duration::from_secs(30);
 /// How many locks of hair to try.
 const LOCKS: usize = 120;
 
@@ -112,7 +114,7 @@ pub fn bench(
     // As in the window, where nothing slow keeps the hand waiting.
     studio.hurry();
     // Or it would be drawn without its hair until that is ready.
-    let own = studio.locks_of_hair().to_vec();
+    let own = studio.all_hair().into_owned();
     if !own.is_empty() {
         stage.renderer.set_hair(gpu, studio, &own);
     }
@@ -192,6 +194,10 @@ pub fn bench(
         })?;
         rows.push(row);
         studio.drop_joint();
+        // The next one starts from the same creature.
+        studio.undo();
+        studio.finish_clay();
+        stage.renderer.load(gpu, studio);
     }
 
     if let Some(at) = skin_near_middle(studio, &camera) {
@@ -292,6 +298,7 @@ impl<'a> Stage<'a> {
             let frame = step(studio, i);
             let thought = Instant::now();
             let before = sent_so_far();
+            let programs = self.renderer.programs();
             if changes {
                 self.renderer.load(self.gpu, studio);
             }
@@ -304,9 +311,10 @@ impl<'a> Stage<'a> {
             if self.gpu.is_lost() {
                 return Err(LOST.into());
             }
-            // The first one also gets everything ready.
-            if i == 0 {
-                started = Instant::now();
+            // The first one also gets everything ready, and so does the first that is pressed by
+            // the floor. The window does that on the side.
+            if i == 0 || self.renderer.programs() != programs {
+                started += start.elapsed();
             } else {
                 thinking.push(thought - start);
                 sending.push((loaded - thought).saturating_sub(waited));

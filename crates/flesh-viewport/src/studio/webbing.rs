@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use flesh_creature::Called;
-use flesh_kernel::{Armature, Field, Quat, Root, Side, Vec3, Web};
+use flesh_kernel::{Armature, Field, Quat, Root, Side, Vec2, Vec3, Web};
 
 use super::{Body, Change, Studio, webs::center};
 use crate::OrbitCamera;
@@ -99,6 +99,11 @@ impl Studio {
         self.webbing.bare.is_some() && self.webbing.pull.is_none()
     }
 
+    /// Whether a web is being pulled out of the line.
+    pub(super) fn is_pulling_web(&self) -> bool {
+        self.webbing.pull.is_some()
+    }
+
     pub fn has_line(&self) -> bool {
         !self.webbing.line.is_empty()
     }
@@ -129,28 +134,43 @@ impl Studio {
         }
     }
 
-    /// The point of the line that is close to a place in the image, unless the body hides it.
-    pub fn line_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<usize> {
+    /// Where the line is close to a place in the image, unless the body hides it, and the point
+    /// of the line that is nearest to that. Between two limbs it crosses the air.
+    pub fn line_near(
+        &self,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> Option<(usize, Vec3)> {
         let [_, _, forward] = camera.axes();
         let away = |p: Vec3| (p - camera.eye()).dot(forward);
         let skin = self.flesh().raycast(camera.eye(), camera.ray(at[0], at[1]));
         let slack = 0.05 * self.flesh().bounding_sphere().1;
         let skin = skin.map_or(f32::INFINITY, away) + slack;
-        let line = self.web_line().into_iter().enumerate();
-        let near = line.filter(|(_, p)| away(*p) < skin).map(|(i, p)| {
-            let [x, y] = camera.locate(p);
-            (i, (x - at[0]).hypot(y - at[1]))
+        let line = self.web_line();
+        let at = Vec2::from(at);
+        let near = (0..line.len()).filter_map(|i| {
+            let from = line[i];
+            let to = line.get(i + 1).copied().unwrap_or(from);
+            let [start, end] = [from, to].map(|p| Vec2::from(camera.locate(p)));
+            let along = (at - start).dot(end - start) / (end - start).length_squared();
+            let along = if along.is_finite() {
+                along.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let place = from.lerp(to, along);
+            let far = start.lerp(end, along).distance(at);
+            let nearest = i + usize::from(along > 0.5);
+            (away(place) < skin && far < reach).then_some((far, (nearest, place)))
         });
-        let near = near.min_by(|a, b| a.1.total_cmp(&b.1))?;
-        (near.1 < reach).then_some(near.0)
+        near.min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, near)| near)
     }
 
     /// Takes hold of the line, to pull a web out of it. Returns false if it is not here.
     pub fn line_grab(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
-        let Some(index) = self.line_near(camera, at, reach) else {
-            return false;
-        };
-        let Some(hit) = self.webbing.line[index].posed(self.flesh()) else {
+        let Some((index, hit)) = self.line_near(camera, at, reach) else {
             return false;
         };
         self.webbing.bare = Some(self.flesh().without_webs(|_| true));
@@ -586,7 +606,7 @@ impl<'a> Line<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use flesh_creature::Document;
     use flesh_kernel::Pose;
 
@@ -656,6 +676,49 @@ mod tests {
             studio.web_line_drag(camera, at);
         }
         studio.web_line_release()
+    }
+
+    /// How far the skin in a box is from what it would be if the creature came out of its file.
+    pub(crate) fn leftover_clay(studio: &Studio, [low, high]: [Vec3; 2]) -> f32 {
+        let rest = studio.resting_shape();
+        let mut anew = flesh_kernel::Clay::new(rest.clone());
+        anew.follow(&rest, &studio.strokes);
+        let [mut a, mut b] = [rest.clone(), rest];
+        a.set_clay(Some(studio.clay.clone()));
+        b.set_clay(Some(std::sync::Arc::new(anew)));
+        let away = |i: usize| {
+            let at = Vec3::new(0.618_034, 0.754_878, 0.569_84) * i as f32;
+            let p = low + (high - low) * at.fract();
+            (a.distance(p).value - b.distance(p).value).abs()
+        };
+        (0..4_000).map(away).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn sculpting_goes_along_with_a_new_web() {
+        let mut studio = open("clay", BEAST);
+        studio.set_mirror(false);
+        let camera = facing(&studio, 0.0, 0.0);
+        let ray = |x: f32, y: f32| {
+            let [x, y] = camera.locate(Vec3::new(x, y, 0.0));
+            camera.ray(x, y)
+        };
+        assert!(studio.sculpt_press(&camera, ray(0.3, 0.86), false, false));
+        for i in 1..=20 {
+            studio.sculpt_drag(camera.eye(), ray(0.3 + 0.015 * i as f32, 0.86));
+        }
+        studio.sculpt_release();
+        studio.finish_clay();
+        let line = [Vec3::new(0.25, 0.86, 0.0), Vec3::new(0.7, 0.81, 0.0)];
+        let ends = [Vec3::new(0.45, 0.85, 0.0), Vec3::new(0.45, 0.45, 0.0)];
+        assert_eq!(web(&mut studio, &camera, &line, ends), Webbed::Web);
+        studio.finish_clay();
+
+        let most = leftover_clay(
+            &studio,
+            [Vec3::new(0.2, 0.4, -0.1), Vec3::new(0.8, 1.0, 0.1)],
+        );
+        assert!(most < 1e-3, "{most}");
     }
 
     fn is_solid(studio: &Studio, x: f32, y: f32) -> bool {
@@ -739,6 +802,20 @@ mod tests {
         assert!(studio.set_web_dial(0, 0.5 * tall));
         studio.web_release();
         assert!(!is_solid(&studio, 0.5, 1.1) && is_solid(&studio, 0.5, 0.98));
+        // As low as it gets, and up again after that was let go.
+        let offsets = |studio: &Studio| -> Vec<Vec3> {
+            let webs = studio.armature.webs().iter();
+            webs.flat_map(|web| web.sides[1].iter().map(|spot| spot.offset))
+                .collect()
+        };
+        let old = offsets(&studio);
+        for high in [0.0, 0.5 * tall] {
+            assert!(studio.set_web_dial(0, high));
+            studio.web_release();
+        }
+        for (old, new) in old.iter().zip(offsets(&studio)) {
+            assert!(old.distance(new) < 0.02 * tall, "{old} {new}");
+        }
         // Its edge comes along with the hand, there and not at its ends.
         let grip = camera.locate(Vec3::new(0.5, 0.98, 0.0));
         assert!(studio.web_press(&camera, camera.ray(grip[0], grip[1])));
@@ -828,7 +905,7 @@ mod tests {
 
     #[test]
     fn the_sample_arm_gets_a_fold_between_thumb_and_finger() {
-        let text = include_str!("../../../../samples/arm.flesh");
+        let text = include_str!("../../samples/arm.flesh");
         let mut studio = open("arm", text);
         let before = studio.contents();
         let webs = studio.armature.webs().len();
@@ -904,5 +981,32 @@ mod tests {
         assert!(studio.has_line());
         assert!(!studio.can_undo());
         assert_eq!(studio.contents(), before);
+    }
+
+    #[test]
+    fn a_line_can_be_grabbed_where_it_crosses_the_air() {
+        let mut studio = open("air", BEAST);
+        let camera = facing(&studio, 0.0, 0.0);
+        // From an arm to the spine below it, with air between them.
+        draw(
+            &mut studio,
+            &camera,
+            &[Vec3::new(0.6, 0.83, 0.0), Vec3::new(0.0, 0.2, 0.0)],
+        );
+        let line = studio.web_line();
+        let gap = line.windows(2).max_by(|a, b| {
+            let long = |pair: &&[Vec3]| pair[0].distance(pair[1]);
+            long(a).total_cmp(&long(b))
+        });
+        let middle = gap.map(|pair| pair[0].midpoint(pair[1])).unwrap();
+        let at = camera.locate(middle);
+        assert!(
+            studio
+                .flesh()
+                .raycast(camera.eye(), camera.ray(at[0], at[1]))
+                .is_none()
+        );
+        assert!(studio.line_near(&camera, at, 0.01).is_some());
+        assert!(studio.line_grab(&camera, at, 0.01));
     }
 }

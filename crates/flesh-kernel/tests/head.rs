@@ -7,7 +7,7 @@ use flesh_kernel::{
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
-    let file = include_str!("../../../pieces/deer.flesh");
+    let file = include_str!("../../flesh-creature/pieces/deer.flesh");
     let list = |name: &str| {
         let from = file.find(&format!("{name} = [")).unwrap();
         file[from..].split_once('[').unwrap().1
@@ -664,8 +664,16 @@ fn lips_and_teeth_change_where_they_are_pulled() {
     }
     // More teeth still have the long one in the same place.
     let more = long.with_teeth(17);
-    assert_eq!(more.longer[1][6], 2.0);
-    assert_eq!(more.longer[1][0], 1.0);
+    assert_eq!(more.lengths()[1][6], 2.0);
+    assert_eq!(more.lengths()[1][0], 1.0);
+    // It comes back as it was, and so does the rest of them.
+    assert_eq!(
+        more.with_teeth(2).with_teeth(0).with_teeth(long.teeth),
+        long
+    );
+    // Once one is shaped, those that there are now count.
+    let shaped = more.with_longer(0, 2, 0.5);
+    assert_eq!((shaped.shaped, shaped.longer[1][6]), (0, 2.0));
 }
 
 #[test]

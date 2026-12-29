@@ -3,6 +3,8 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
+    thread,
+    time::Duration,
 };
 
 use flesh_creature::pieces::{FanShape, Ready};
@@ -14,6 +16,7 @@ use flesh_kernel::{
 
 use crate::{
     Anatomy, Dial, OrbitCamera, Tool,
+    app::Progress,
     fat::Kneading,
     larder,
     muscles::Flexing,
@@ -39,6 +42,7 @@ mod expressions;
 mod eyes;
 mod faces;
 mod fan;
+mod feathers;
 mod fuse;
 mod group;
 mod group_gizmo;
@@ -92,7 +96,8 @@ mod weight;
 mod whole_limb;
 
 pub use drags::Pull;
-pub use drawn_limbs::Growth;
+use drawn_limbs::NewLimb;
+pub use drawn_limbs::{Drawn, Growth};
 use fan::Made;
 pub use group::Part;
 use hide::{Dressing, Wardrobe};
@@ -112,6 +117,7 @@ use reread::Reread;
 use rows::Row;
 pub use sculpt::Brushes;
 use sculpt::{Remake, Sculpting, Shelving};
+pub(crate) use select::shaft;
 pub use select::{CornerDot, Gizmo, Grip};
 pub use sliders::OwnSlider;
 use sliders::{Mark, Whole};
@@ -217,8 +223,6 @@ const LIMB: f32 = 0.5;
 const EAR: f32 = 0.5;
 /// How thick a new joint is, relative to the one before it.
 const TAPER: f32 = 0.85;
-/// How thick the end of a limb is that was drawn, relative to its start.
-const DRAWN_TAPER: f32 = 0.4;
 /// How broadly a new limb melts into the body, relative to its thickness.
 const LIMB_SOFTNESS: f32 = 0.6;
 /// The thinnest and thickest that a joint can be made by hand, in meters.
@@ -261,6 +265,8 @@ pub(crate) struct Grab {
     pub(crate) moved: bool,
     /// The creature's file when it was grabbed, if it has one.
     text: Option<String>,
+    /// What was sculpted, if that had to move to other parts of a bone.
+    carved: Option<Vec<Vec<Scar>>>,
 }
 
 /// A creature on the table: its body, its pose, its scars, and the hand that
@@ -277,6 +283,7 @@ pub struct Studio {
     /// What the next drag does to it.
     pulling: Pull,
     growth: Growth,
+    drawn: Drawn,
     /// Whether what is done on one side happens on the other too.
     mirror: bool,
     pub(crate) flesh: Field,
@@ -445,6 +452,7 @@ pub struct Studio {
     group: Vec<Part>,
     /// The limbs that show while the rest is hidden, and what that looks like.
     isolated: Option<isolate::Isolated>,
+    hidden: isolate::HiddenGroups,
     seen: OnceCell<Option<Field>>,
     /// The creature without what is on hidden edit layers, if anything is.
     shown: Option<Field>,
@@ -492,6 +500,7 @@ impl Studio {
             pose: Pose::default(),
             pulling: Pull::default(),
             growth: Growth::default(),
+            drawn: Drawn::default(),
             mirror: false,
             strokes: Vec::new(),
             opened: 0,
@@ -591,6 +600,7 @@ impl Studio {
             pulls_row: false,
             group: Vec::new(),
             isolated: None,
+            hidden: isolate::HiddenGroups::default(),
             seen: OnceCell::new(),
             shown: None,
             sketch: None,
@@ -617,6 +627,25 @@ impl Studio {
     /// [`tend_clay`](Self::tend_clay) is called now and then.
     pub fn open_quickly(document: Document) -> Option<Self> {
         Self::open_with(document, true)
+    }
+
+    /// Waits for all that is made on the side, and tells how far it is. Returns false if it was
+    /// given up. For another thread than the window's.
+    pub fn make_whole(&mut self, progress: &Progress) -> bool {
+        progress.set([0, self.strokes.len()]);
+        loop {
+            if progress.is_off() {
+                return false;
+            }
+            let has_changed = self.tend_clay();
+            if !has_changed && !self.is_remaking() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        // What the first image and the first touch would have to work out.
+        self.seen();
+        true
     }
 
     /// From now on it does not wait for clay that can be made on the side, like a creature
@@ -657,8 +686,21 @@ impl Studio {
 
     /// The same for work that was never saved, and still is not.
     pub fn restore(path: &Path, draft: Draft) -> Result<Option<Self>, LoadError> {
+        Self::restore_with(path, draft, false)
+    }
+
+    /// The same as [`open_quickly`](Self::open_quickly), for that.
+    pub fn restore_quickly(path: &Path, draft: Draft) -> Result<Option<Self>, LoadError> {
+        Self::restore_with(path, draft, true)
+    }
+
+    fn restore_with(
+        path: &Path,
+        draft: Draft,
+        in_background: bool,
+    ) -> Result<Option<Self>, LoadError> {
         let saved = draft.saved.clone();
-        let studio = Self::open(Document::restore(path, draft)?);
+        let studio = Self::open_with(Document::restore(path, draft)?, in_background);
         Ok(studio.map(|studio| Self {
             clean: Some(saved),
             ..studio
@@ -755,6 +797,11 @@ impl Studio {
             self.shelve_clay();
         }
         Ok(())
+    }
+
+    /// The creature's file, if it has one.
+    pub(crate) fn document(&self) -> Option<&Document> {
+        self.document.as_ref()
     }
 
     /// Writes the creature to other files and carries on in those.
@@ -950,7 +997,34 @@ impl Studio {
                 part.name.clone()
             }
         };
-        Some((hit, self.armature.find(&name)?))
+        let end = match name.split_once('/') {
+            Some((limb, _)) => self.end_beside(limb, hit),
+            None => self.armature.find(&name),
+        };
+        Some((hit, end?))
+    }
+
+    /// The joint at the end of that bone of a divided limb which is nearest to a point. The
+    /// segments go on across the joints, so their names don't tell.
+    fn end_beside(&self, limb: &str, p: Vec3) -> Option<JointId> {
+        let joints = self.armature.joints(&self.pose);
+        let place = |joint| {
+            let mut all = joints.iter();
+            all.find(|(at, _)| *at == joint).map(|(_, place)| *place)
+        };
+        let is_on = |joint: &JointId| {
+            let name = self.armature.name(*joint);
+            name.split('.').next() == Some(limb)
+        };
+        let away = |joint: JointId| {
+            let [from, to] = [place(self.armature.parent_of(joint)?)?, place(joint)?];
+            let along = to - from;
+            let t = (p - from).dot(along) / along.length_squared().max(1e-12);
+            Some((joint, p.distance(from + t.clamp(0.0, 1.0) * along)))
+        };
+        let joints = joints.iter().map(|(joint, _)| *joint).filter(is_on);
+        let nearest = joints.filter_map(away).min_by(|a, b| a.1.total_cmp(&b.1));
+        nearest.map(|(joint, _)| joint)
     }
 
     /// The handle to pull at so that what is under a ray swings from where it starts: a hand
@@ -1111,6 +1185,7 @@ impl Studio {
             grown: None,
             moved: false,
             text: self.document.as_ref().map(Document::text),
+            carved: None,
         }
     }
 
@@ -1292,7 +1367,7 @@ impl Studio {
         if let Some(line) = &grab.line
             && grab.bud.is_some()
         {
-            grab.line = Some(line.drawn_again(radius * grab.thicker));
+            grab.line = Some(line.drawn_again(radius * grab.thicker * self.drawn.reach()));
         }
         self.carry_on();
     }
@@ -1484,13 +1559,28 @@ impl Studio {
         };
         let before = &grab.before;
         if let Some(bud) = grab.bud {
-            let along = match self.growth {
-                Growth::Pull => Some(vec![grab.to]),
-                Growth::Draw => drawn_limbs::joints(&grab, bud),
+            let (limbs, taper) = match self.growth {
+                Growth::Pull => {
+                    let joints = vec![grab.to];
+                    (Some(vec![NewLimb { bud, joints }]), TAPER)
+                }
+                Growth::Draw => {
+                    let limbs = drawn_limbs::strands(&grab, bud, self.drawn);
+                    (limbs, self.drawn.tip)
+                }
             };
-            let shape = along.and_then(|along| {
-                grow_limb(self.document.as_mut(), &grab, bud, &along, self.mirror)
-            });
+            // A rope down the middle is not even, but has no twin either.
+            let middle = before.armature.middle();
+            let is_in_the_middle = |line: &drags::Line| {
+                let reach = bud.radius * grab.thicker * self.drawn.reach();
+                line.places().iter().all(|at| (at.x - middle).abs() < reach)
+            };
+            let is_uneven = self.growth == Growth::Draw
+                && self.drawn.winds()
+                && grab.line.as_ref().is_some_and(is_in_the_middle);
+            let mirror = self.mirror && !is_uneven;
+            let shape = limbs
+                .and_then(|limbs| grow_limbs(self.document.as_mut(), &grab, &limbs, taper, mirror));
             if let Some(document) = &mut self.document
                 && shape.is_none()
             {
@@ -1510,10 +1600,8 @@ impl Studio {
                 let (joint, before) = (grab.joint, before.armature.clone());
                 let aspect = before.aspect(joint);
                 self.grab = Some(grab);
-                if self.set_shapes(
-                    &before,
-                    &[(joint, flesh_creature::Shape { radius, aspect })],
-                ) {
+                let shape = flesh_creature::Shape { radius, aspect };
+                if self.set_shapes(&before, &[(joint, shape)], None) {
                     return;
                 }
                 let Some(held) = self.grab.take() else {
@@ -1646,15 +1734,23 @@ impl Studio {
                 self.note_pose(grab.pose);
                 return;
             }
-            let change = Change::Shape(grab.before);
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
+            match grab.carved {
+                Some(carved) => self.remember_bones(grab.before, grab.pose, carved),
+                None => {
+                    let change = Change::Shape(grab.before);
+                    self.changes.push((self.strokes.len(), change));
+                    self.undone.clear();
+                }
+            }
             if is_rounded {
                 self.rebuild();
             }
         } else if grab.moved {
             // It ended up back where it was.
             self.pose = grab.pose;
+            if let Some(carved) = grab.carved {
+                self.strokes = carved;
+            }
             self.set_body(grab.before);
             self.repose();
         }
@@ -2175,6 +2271,11 @@ impl Studio {
         self.changes.len() > changes || self.strokes.len() > strokes
     }
 
+    /// How many changes and strokes there are to take back.
+    pub fn edits(&self) -> [usize; 2] {
+        [self.changes.len(), self.strokes.len()]
+    }
+
     /// Whether [`redo`](Self::redo) would do anything.
     pub fn can_redo(&self) -> bool {
         !self.undone.is_empty()
@@ -2509,22 +2610,63 @@ fn inside(way: Vec3, radius: f32) -> Vec3 {
     way.clamp_length_max((way.length() - radius).max(0.0))
 }
 
+/// What became of a new limb.
+enum Grown {
+    /// It is in the creature's file, and this is its last joint.
+    Written(String),
+    Made(Box<Body>, JointId),
+}
+
+/// Grows all limbs of one drag, and finds the last joint of the first one.
+fn grow_limbs(
+    mut document: Option<&mut Document>,
+    grab: &Grab,
+    limbs: &[NewLimb],
+    taper: f32,
+    mirror: bool,
+) -> Option<(Body, JointId)> {
+    let mut body = grab.before.clone();
+    let mut tip = None;
+    let mut written = None;
+    for (i, limb) in limbs.iter().enumerate() {
+        let grown = match &mut document {
+            Some(document) if i > 0 => document
+                .also(|document| grow_limb(Some(document), &body, grab, limb, taper, mirror)),
+            Some(document) => grow_limb(Some(document), &body, grab, limb, taper, mirror),
+            None => grow_limb(None, &body, grab, limb, taper, mirror),
+        };
+        match grown? {
+            Grown::Written(name) => written = written.or(Some(name)),
+            Grown::Made(grown, end) => {
+                body = *grown;
+                tip = tip.or(Some(end));
+            }
+        }
+    }
+    if let (Some(document), Some(name)) = (document, written) {
+        let built = document.build();
+        let points = own_points(&built);
+        let armature = built.armature?;
+        tip = armature.find(&name);
+        body = Body { armature, points };
+    }
+    Some((body, tip?))
+}
+
 /// The body with a limb that reaches from the bud to where the pointer is, and the
 /// joint at its end. `None` while that is still inside the body.
 fn grow_limb(
     document: Option<&mut Document>,
+    before: &Body,
     grab: &Grab,
-    bud: Bud,
-    along: &[Vec3],
+    limb: &NewLimb,
+    taper: f32,
     mirror: bool,
-) -> Option<(Body, JointId)> {
-    let old = &grab.before.armature;
+) -> Option<Grown> {
+    let (bud, along) = (limb.bud, &limb.joints);
+    let old = &before.armature;
     // A limb that carries on keeps its thickness where it is.
     let base = bud.radius * if bud.extend { 1.0 } else { grab.thicker };
-    let taper = match along.len() {
-        1 => TAPER,
-        _ => DRAWN_TAPER,
-    };
     let radius = (bud.radius * taper * grab.thicker).max(THICKNESS[0]);
     let softness = base * LIMB_SOFTNESS;
     let to = *along.last()?;
@@ -2554,8 +2696,8 @@ fn grow_limb(
     };
     let base_at = armature.joint_at_rest(start).position;
     let tip = armature.rest_beyond(pose, start, to);
-    let mut before = armature.joints(pose).into_iter();
-    let mut last = before.find(|(joint, _)| *joint == start)?.1;
+    let mut places = armature.joints(pose).into_iter();
+    let mut last = places.find(|(joint, _)| *joint == start)?.1;
     let steps = along
         .iter()
         .map(|at| at.distance(std::mem::replace(&mut last, *at)));
@@ -2599,12 +2741,7 @@ fn grow_limb(
         if let Some(twin) = twin {
             document.also(|document| twin.grow(document, &shoot, &grown));
         }
-        let built = document.build();
-        let points = own_points(&built);
-        let armature = built.armature?;
-        let tip = armature.find(&grown)?;
-        let body = Body { armature, points };
-        return Some((body, tip));
+        return Some(Grown::Written(grown));
     }
     if buried {
         return None;
@@ -2634,13 +2771,13 @@ fn grow_limb(
         grown = armature.grow(grown, name, joint, bone);
         points.push(grown);
     }
-    let mut body = grab.before.clone();
+    let mut body = before.clone();
     body.armature = armature;
     if !bud.extend {
         body.points.push(start);
     }
     body.points.extend(points);
-    Some((body, grown))
+    Some(Grown::Made(Box::new(body), grown))
 }
 
 /// Where the twin of a new piece of limb goes.

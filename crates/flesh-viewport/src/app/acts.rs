@@ -36,6 +36,7 @@ impl App {
                 self.prefabs = prefabs::all(self.has_begun);
             }
             Action::GoBack => self.close_choices(),
+            Action::StopOpening => self.leave_opening(),
             Action::StartFrom(name) => self.put_away(Next::From(name)),
             Action::KeepBody => self.ask_where_to_keep_body(),
             Action::New(clay) => self.put_away(Next::New(clay)),
@@ -59,6 +60,9 @@ impl App {
                     self.ask_where_to_export();
                 }
             }
+            Action::SendToUnreal => self.send_to_unreal(),
+            Action::SendElsewhere => self.ask_where_to_send(),
+            Action::SendToNew => self.ask_for_new_project(),
             Action::AskToPrint => self.asks_to_print = !self.is_kept_by_slider(),
             Action::SetPrint(print) => self.print = print,
             Action::Print(does) => {
@@ -145,9 +149,16 @@ impl App {
             Action::Step => self.step(),
             Action::GoTo(at) => self.go_to(at),
             Action::ShowGround(shows) => self.show_ground(shows),
+            Action::ShowHelp(shows) => self.show_help(shows),
+            Action::OpenHelp(opens) => self.has_help_open = opens,
+            Action::Latch(keys) => {
+                let is_done = keys == self.latched;
+                self.latch(if is_done { Modifiers::default() } else { keys });
+            }
             Action::Floor(floor) => {
                 self.studio.set_floor(floor);
-                self.ground = None;
+                // Its settings are only there while it is.
+                self.ground = Some(Ground::on(self.studio.standing_on(), self.studio.flesh()));
                 self.tuning = Some(Tuning::Floor);
             }
             Action::FloorToFeet => {
@@ -216,6 +227,14 @@ impl App {
                 self.pick(Tool::Select);
                 self.deselect();
                 self.studio.pick_export_group(&name);
+            }
+            Action::HideExportGroup(name, is_hidden) => {
+                if self.studio.hide_group(&name, is_hidden) {
+                    self.deselect();
+                    self.changed = true;
+                } else {
+                    self.say("Then there would be nothing left to see.");
+                }
             }
             Action::Secondary(is_secondary) => {
                 self.stop_playing();
@@ -299,6 +318,7 @@ impl App {
             }
             Action::Pull(pull) => self.studio.set_pull_kind(pull),
             Action::Growth(growth) => self.studio.set_growth(growth),
+            Action::Drawn(drawn) => self.studio.set_drawn(drawn),
             Action::Pin(is_pinned) => {
                 self.stop_playing();
                 if let Some(handle) = self.pinnable() {
@@ -781,6 +801,7 @@ impl App {
     }
 
     pub(super) fn pick(&mut self, tool: Tool) {
+        self.latch(Modifiers::default());
         self.studio.pull_row(false);
         self.studio.set_sets_limits(false);
         self.studio.drop_stroke();

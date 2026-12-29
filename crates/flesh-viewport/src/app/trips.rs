@@ -150,10 +150,13 @@ impl App {
             Picked::Export { path, .. } | Picked::Print { path, .. } => {
                 Step::Picked(Outcome::Exported(name(path)))
             }
+            Picked::Project(path) | Picked::Engine(path) | Picked::NewProject(path) => {
+                Step::Picked(Outcome::Project(name(path)))
+            }
             Picked::Piece(path) => Step::Picked(Outcome::Piece(name(path))),
             Picked::Body(path) => Step::Picked(Outcome::Body(name(path))),
             Picked::Exported(told) => Step::Picked(Outcome::Told(told.clone())),
-            Picked::Touched | Picked::Drawn(..) => Step::Picked(Outcome::Touched),
+            Picked::Touched | Picked::Drawn(..) | Picked::Made(_) => Step::Picked(Outcome::Touched),
             #[cfg(target_os = "macos")]
             Picked::Quit => Step::Closing,
         });
@@ -213,6 +216,7 @@ impl App {
             Action::Muscles(studio.muscle_kind()),
             Action::Pull(studio.pull_kind()),
             Action::Growth(studio.growth()),
+            Action::Drawn(studio.drawn()),
             Action::HideZone(studio.hide_zone()),
             Action::DrawRibs(studio.draws_ribs()),
             Action::ShapeSpot(studio.shapes_spot()),
@@ -225,6 +229,7 @@ impl App {
             Action::Taper(self.studio.brushes().tapers),
             Action::ShowBones(self.show_bones),
             Action::ShowGround(self.shows_ground),
+            Action::Latch(self.latched),
             Action::BoneStrength(self.bone_strength),
         ]);
         let linked = studio.linked().into_iter();
@@ -270,7 +275,7 @@ impl App {
             Err(error) => return self.say(format!("It cannot be recorded: {error}")),
         }
         // What the window said before.
-        let (sheet, held, pen, cursor) = (self.sheet, self.modifiers, self.pen, self.cursor);
+        let (sheet, held, pen, cursor) = (self.sheet, self.pressed_keys, self.pen, self.cursor);
         let (is_covered, is_typing) = (self.is_covered, self.is_typing);
         self.hear(|| Step::Sheet(sheet));
         self.hear(|| Step::Panels {
@@ -465,7 +470,7 @@ impl App {
             Step::Closing => self.quit(),
             Step::Shown(table) => match creature(table, folder) {
                 Ok(creature) => {
-                    self.show(Ok(creature));
+                    self.show(creature);
                     self.lay(table);
                 }
                 Err(error) => self.say(error.to_string()),

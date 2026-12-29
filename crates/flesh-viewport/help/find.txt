@@ -1,0 +1,251 @@
+What people type into Find when they do not know what something is called here.
+
+One line for each command: its name, " = ", then words and phrases with commas between them. Write
+what someone wants to do, what other programs call it, and plain words for the body. Typing
+mistakes, plurals and endings such as -ing and -er take care of themselves. A name that starts with
+"*: " stands for every group, and one that ends in "*" for all that start like it. Lines that start
+with "~ " are words that mean the same everywhere. A test fails if a command has no line.
+
+~ delete remove erase rid trash kill destroy
+~ big bigger large larger huge giant enlarge
+~ small smaller tiny little
+~ thick thicker chunky fatten
+~ thin thinner skinny slim
+~ limb appendage
+~ creature monster beast character
+~ skeleton bones armature
+~ picture image photo screenshot
+~ color colour
+~ turn rotate spin
+~ copy duplicate clone
+~ mirror symmetry symmetrize symmetrical
+~ merge blend weld combine unite
+~ smooth soften polish
+~ stop quit
+~ wrinkle crinkle crumple
+~ transparent see-through translucent opacity
+~ hide invisible
+~ floor ground
+~ animation animate keyframe
+~ stomach belly tummy
+~ eye eyeball
+~ hair fur
+~ joint articulation
+~ rough bumpy
+~ boring plain
+
+New creature = start over, start from scratch, new file, new project, new model, new scene, fresh, blank, begin, make a creature, base mesh, torso, body, human, start with a body
+New from a ball of clay = start from scratch, blank, sphere, dynamesh sphere, lump, blob, empty, just clay, new file, start with a ball, zsphere
+Open a file = where are my files, my saved file, load, import, browse, find my file, open my creature, open project, load from disk, open from folder
+Try the sample arm = demo, example, tutorial, practice, play around, test, arm to try things on
+About Flesh Carver = version, which version, license, who made this, credits, source code, github, website
+Record what I do = report a bug, record a video, macro, log, trip, replay, screen recording, show Claude the problem, capture my steps, feedback
+This sucks = it crashed, crash, freezes, slow, laggy, hangs, bug, broken, it does not work, annoying, hate this, complain, report a problem, wtf, feedback, wrong
+Quit = exit, close the program, close the app, leave, shut down
+Open * = load, recent, last file, continue where I left off, previous work
+Creatures = lost my work, my work is gone, it crashed, restore, recover, where are my files, switch creature, recent files, my creatures, library, templates, gallery, prefabs, open, load, home, start screen, samples, ready models, open recent, other creature, lightbox
+Save = keep my work, store, write to disk, save file, save project
+Save as = save a copy, rename, save under another name, new version, backup, save to another folder
+Keep as prefab = save as template, reuse this body, make a base model, preset, add to library, save for later, start others from this
+Export whole creature = export, send to my friend, texture maps, topology, send to blender, send to maya, send to zbrush, open in another program, fbx, obj, mesh, game engine, unity, godot, blender, maya, get it out of here, use it in my game, quads, retopo, retopology, low poly, lod, textures, uv, substance, bake, rigged mesh, convert to polygons, decimate, remesh
+Send to Unreal = ue5, ue, epic, game engine, live link, push to the level, update in unreal, put it in my game
+Send to another Unreal project = ue5, switch project, change project, different project, uproject
+Send to new Unreal project = ue5, create a project, make a game, uproject, start an unreal project
+Export for Unreal = ue5, fbx, epic, game engine, skeletal mesh, file for unreal, import into unreal
+Export bones and flesh apart = separate files, two meshes, skeleton only, bones only, gore, skeleton mesh, split export
+Export for resin printing = 3d print, stl, printer, miniature, figurine, slicer, chitubox, lychee, print it, hollow, drain holes, statue
+
+Tool: Select = rotate this, turn it around, move this part, scale it, make it bigger, make this smaller, turn the head, click on things, proportional editing, move the horn, drag it somewhere else, move it over there, put it somewhere else, shift it, pick, choose, grab, click on something, move an object, move a part, transform, gizmo, arrows, scale, rotate a part, turn a muscle, select several, box select, multi select, handles, grab g, resize a part, edit what is there, adjust a part, slide a leg over
+Tool: Pose = close the eyes, open the mouth, stand up straight, sit down, kneel, hold the arms up, arms down, bend it, wave, bend, bend the arm, bend the knee, move the arm, raise the leg, posing, articulate, transpose, ik, rig, swing, make a fist, sit, crouch, stand, twist the wrist, rotate a joint, position, open the jaw, close the eyes, turn the head
+Tool: Stretch = make the legs shorter, make the neck longer, resize the arm, too long, too short, small arms, bone length, longer, shorter, longer legs, long neck, short arms, lengthen, make the arm longer, proportions, move a joint, move a bone, taller, resize a bone, edit bones, reshape the skeleton, add a joint, change the size of a limb
+Tool: Shape = bigger head, make it bigger, wide hips, narrow hips, chest, waist, bigger belly, shape the torso, big shoulders, wider, broad shoulders, narrow waist, flat, deep chest, width, body shape, make the body wider, slimmer torso, hips, silhouette, outline, proportions, bulk, make the head bigger, snout longer, tube man, barrel chest, thicker body
+Tool: Grow = more arms, six legs, tentacles, tails, horns, antlers, spike, spikes, long tail, add a neck, trunk, an arm, a leg, arm, leg, limb, add a limb, add an arm, add a leg, add a tail, extrude, new arm, more legs, extra arms, tentacle, horn, neck, pull out a limb, snake hook, zspheres, insert, sprout, make a leg, antler, add a bone, add a finger, tail
+Tool: Pieces = wings, claws, a head, a hand, six fingers, more fingers, two heads, extra head, extra eyes, tooth, tongue, beak, hooves, tusks, parts, thumb, toe, toes, ear, ears, add a hand, hand, claw, claws, talon, nail, fingernail, horn, finger, add fingers, fin, wing, wings, paw, foot, feet, hoof, head, skull, face, eye, mouth, teeth, fang, jaw, insert mesh, imm brush, kitbash, library, ready-made part, stamp, body parts, attach
+Tool: Web = webbing, webbed feet, bat wing, membrane, skin between the fingers, duck feet, frill, flap of skin, sail, crest, fin, wing skin, connect with skin
+Tool: Muscle = beef him up, bigger muscles, strong, add muscles, abs, six pack, biceps, pecs, chest, buff, jacked, stronger, ripped, tendon, strap, make him muscular, beefy, back muscles, muscly, bulge, anatomy, muscle tone
+Tool: Fat = too skinny, too fat, looks fat, lose fat, feed him, starving, fatter, make it fatter, plump, chubby, obese, belly, skinny, starved, thinner, lose weight, gain weight, bony, emaciated, gaunt, chunky, weight, overweight, jelly, love handles, anorexic, thin body
+Tool: Plate = spikes on the back, row of spikes, spine, shell on the back, metal plates, ribs showing, armor, armour, shell, turtle shell, kneecap, ribs, rib cage, bone plate, hard surface, exoskeleton, carapace, helmet, shield, sternum, spikes out of the skin, bone sticking out, insert bone, hard skin
+Tool: String = drive, driver, constraint, connect, link movement, breathing, make the ribs breathe, heartbeat, make plates move, move together, tie, puppet, twitch, attach to a joint
+Tool: Scar = stitch, sew, stitch the mouth, blood, bloody, bleed, wound, cut, gash, injury, scratch, slash, claw marks, stitches, healed wound, battle damage, bleeding, old wound, scars on the face
+Tool: Sculpt = sculpt the face, make it scarier, scary, mean, wrinkles, push it in, pull it out, make a hole, sharp, lump, bumps, clay, brush, brushes, carve, add clay, add detail, add volume, build up, mold, pores, dig, draw on the surface, details, shape with my hands, sculpting, dent, bump, model
+Tool: Skin = scaly, old skin, rock skin, scales, reptile, lizard, dragon scales, snake skin, fish scales, crocodile, bark, pebbles, texture of the skin, leather, hide, pattern, surface noise, alpha, stencil, bumpy skin, rough skin, warts, armor skin, shingles
+Tool: Veins = blood vessels, varicose, popping veins, arteries, vascular, veiny arms, roots, cracks, capillaries
+Tool: Mask = paint it, paint the skin a color, color the skin, skin color, shiny, wet skin, gloss, glossy, make it glow, painting, red, paint a mask, glow, wet, mark an area, paint texture, polypaint, vertex paint, paint, emissive, fog, mist, texture map, material zones, color, protect
+Tool: Hair = hair on the head, furry, eyebrow, hairstyle, mane, beard, whiskers, fur coat, hairy, eyebrows, eyelashes, tendrils, fibermesh, strands, moustache, wig, fluffy, make it hairy, feathers, wings of feathers, plumage
+Tool: Cut = delete the arm, take the arm off, chop, remove the hair, cut in half, chop off, amputate, remove a limb, delete an arm, take off, cut off the head, get rid of a leg, saw off, sever, lose the tail, decapitate, scissors, knife, remove a finger, erase a scar, delete hair, dismember
+Tool: Fuse = one piece, merge limbs, melt together, join, glue, blend two parts, boolean union, weld, attach, stick together, conjoined, grow together, metaball
+Tool: Duplicate = copy the arm, copy the leg, two of them, same thing again, more of these, copy a finger, same on the other fingers, make the others like this, repeat, copy a claw, paste, copy paste, apply to all fingers, instance, copy a leg
+
+Undo = go back, oops, mistake, revert, ctrl z, take it back, I broke it, reverse, undo last step
+Redo = again, ctrl y, repeat, bring it back, undo the undo
+Delete = take out, clear, get rid of this, remove the selected part, throw away, del, backspace
+Select nothing = deselect, unselect, let go, clear selection, cancel, drop, nothing selected
+Mirror = mirror off, one side only, both arms, both legs, both sides, left and right, do both arms at once, same on both sides, x symmetry, flip, reflect, asymmetry, only one side, work on one side, stop mirroring, asymmetrical
+Wider = bigger brush, larger brush, brush size, thicker joint, increase size, radius
+Narrower = smaller brush, brush size, thinner joint, decrease size, radius
+
+Show the whole creature = move the camera, see all of it, too close, everything is gone, screen is empty, black screen, center, reset the camera, reset the view, frame, fit, home, zoom out, I am lost, where is my model, lost my creature, focus, find my creature, recenter, zoom to fit, zoom extents
+Step back, or in again = move the camera, camera distance, scroll, zoom out, zoom in, zoom, look from far away, silhouette, overview, back to the detail, get closer
+Last view = previous view, camera back, undo the camera, return to where I was looking, undo the rotation
+Show bones = bones are in the way, lines off my model, hide the skeleton, turn off the bones, skeleton thingy, joints, armature, hide the lines, white lines, circles, dots, get rid of the dots, remove the overlay, see the model properly, clean view, markers, rig lines, hide rig, wires, hide joints
+Go one deeper = look inside, x-ray, under the skin, see the muscles, see the bones, peel, inside, anatomy, take the skin off, next layer in
+Go one out = put the skin back, back to the skin, outer, layer out, show the skin again
+Show everything = unhide, bring back, show all, where did the rest go, reveal hidden parts, exit isolation, unhide all
+Hide the rest = isolate, solo, only show this, focus on one part, local view, hide everything else, hide other parts, show only the arm
+Show ground = grid, floor, plane, hide the grid, horizon, turn off the grid, remove the floor, lines on the floor
+Help on this tool = what does this button do, how to, how does this work, manual, tutorial, guide, explain, instructions, learn, I do not understand, documentation, docs, what is this, I need help, how do I use this, stuck, tips
+Show hints = keyboard shortcuts, list of keys, tooltips, tips at the bottom, status bar, hide the help text, text at the bottom, modifier keys, turn off hints, what do the keys do, shortcuts, hotkeys, keyboard
+Put the ground under the creature = it floats, floating, stand on the ground, drop to the floor, feet on the ground, snap to floor, level the ground, sinks into the floor, reset the floor
+Park the light = lock the light, fix the light, sun, lamp, shadows, lighting stays, light follows the camera, headlight
+Move the light = too bright, light too bright, make it brighter, make it darker, lighting, light direction, change the light, too dark, shadows, sun, lamp, brighter, light from the side, rotate the light, matcap, it is dark
+Show settings = options, properties, parameters, right panel, sidebar, sliders gone, where are the sliders, panel is missing, configure
+Look from the front = turn the camera, rotate the view, turn the model around, spin the view, orbit, front view, face view, numpad 1, orthographic, from the front, camera
+Look from the back = back view, behind, from behind, rear, camera
+Look from the left = left view, side view, profile, from the side, camera
+Look from the right = right view, side view, profile, from the side, numpad 3, camera
+Look from the top = top view, from above, bird's eye, numpad 7, above, camera
+Look from the bottom = bottom view, from below, underneath, under, camera
+
+Play = preview the movement, see it move, run the animation, test the motion, watch it move, stop the movement, pause
+Relax = reset the pose, t-pose, a-pose, rest pose, clear the pose, back to normal, straighten, default pose, neutral, undo the pose, bind pose
+Look at me = eyes follow, gaze, stare, make the eyes look at the camera, aim the eyes, eye contact, cross-eyed
+Animate = timeline, keyframes, make it walk, walk cycle, make it move, animation, clip, motion, action, dance, attack animation, idle animation, dope sheet
+Move: * = keyframe, timeline, frame, animation, clip, action
+
+This joint: Locked = do not let it bend, lock a joint, stiff, freeze, make it rigid, stop it from bending, unlock, does not bend
+These parts: Lock together = solid hip, solid shoulder, rigid, group, one solid piece, move as one, unlock, stiff
+Mask: New mask = add a mask, new texture, new channel, material slot, polygroup
+Mask: Solid clay = make this hard, hard, rigid, does not bend, stiff, keep its shape, stone, metal, solid
+Mask: Paint * = mask, paint on it, pick a mask
+Mask: + Layer inside = flesh inside, meat, inner layer, what is under the skin, gore, inside of the body
+Mask: Size = brush size, bigger brush, smaller brush, radius
+Mask: Strength = opacity, softer, flow, intensity, pressure
+New expression: Brow down* = angry face, mad, frown, evil look
+New expression: * = make a face, sad, happy, scared, scream, snarl, facial expression, face, blend shape, morph target, shape key, emotion, arkit, face capture
+
+Anatomy: All = show everything, whole body, all layers, skin back on, normal view, clothes
+Anatomy: Clothes = clothing, armor, dress, shirt, pants, garment, cloth
+Anatomy: Hair = fur, show the hair, hide the hair
+Anatomy: Skin = bald, without hair, outside, show the skin, surface
+Anatomy: Fat = under the skin, fat layer, padding
+Anatomy: Cartilage = ears, nose, gristle
+Anatomy: Muscles = ecorche, flayed, skinless, take the skin off, see the muscles, no skin, muscle layer
+Anatomy: Guts = organs, insides, intestines
+Anatomy: Bones = skeleton view, only the bones, strip the flesh, see the skeleton, sculpt the bones, skull, spine, vertebrae, x-ray
+Anatomy: Rig = only the joints, armature, stick figure
+Bones: Bone strength = bones too bright, transparent bones, fade the skeleton, see through the bones, opacity, bones in the way, dim the bones
+Edit layers: + New edit layer = sculpt layer, layers, new layer, non destructive, try a variation, experiment, morph, version, photoshop layer
+Edit layers: * = sculpt layer, layers, variation, visibility
+Export groups: * = separate file, group, polygroup, subtool, parts, collection, export apart
+
+Fat: Build = weight, body weight, fatter, thinner, plump, skinny, bony, how fat, body mass
+Fat: Skin = tight skin, gaunt, skin and bones, starved, emaciated, shrink wrap, mummy, sunken, skeletal, zombie, ribs show
+Fat: Jiggle = wobble, bouncy, jelly, loose, shake, soft body, physics, bounce, floppy
+Fat: Squish = flatten on the floor, foot on the ground, compress, press, contact
+Fat: Whole creature = all over, everywhere, entire body
+Fat: Just here = one spot, fat belly, local, only the belly, part of the body
+Fat: Guts = belly, organs, pot belly, pregnant, throat, hump, swollen stomach, insides, intestines, bloated, beer belly
+Fat: Firm = padding, solid fat, paw pads
+Fat: Soft = rolls, fat rolls, flab, folds of fat
+Fat: Hanging = saggy, sagging, droopy, udder, hanging skin, double chin, jowls, dewlap
+Fat: Lumpy = cellulite, uneven, tumor, lumps, bumps
+Fat: Full of air = balloon, bladder, inflated, blown up, throat sac, frog throat, puffed
+Paint on: * = fat, paint fat, own kind of fat
+
+Grow: Straight = simple limb, plain arm, pull out
+Grow: Drawn = curved limb, curly tail, tentacle, spiral, curled horn, draw a tail, ram horns, coil, vine, squid, octopus
+Pieces: Eye = add an eye, eyes, more eyes, third eye, eye socket, eyelids, spider eyes, pupil, blind
+Pieces: Mouth = add a mouth, lips, teeth, jaw, fangs, tongue, bite, smile, gills, maw
+Pieces: * = body part, add, attach, library, insert
+Muscle: Single = one muscle, bicep, strand
+Muscle: Fan = chest muscle, pecs, pectoral, shoulder muscle, triangle, lats, deltoid
+Muscle: Sheet = back muscles, flat muscle, wide muscle, side of the belly, obliques
+Muscle: Row = abs, six pack, eight pack, belly muscles, washboard, ribs
+Muscle: Swell = thicker limb, bigger calf, bulge, thick thigh, buff arm
+Plate: Plate = armor plate, shell, kneecap, scale, shield, bone plate
+Plate: Rib = rib cage, ribs, bar, bone along a line, spine ridge
+Pose: Pulls = ik, drag the hand, move the whole arm, inverse kinematics
+Pose: Draws = curl the tail, bend along a line, coil a tentacle, s curve, wave the tail, pose a tail
+Pose: Stretches = rubber, longer in this pose, stretchy, squash and stretch, cartoon
+Pose: Cracks = break a bone, broken arm, bend backwards, snap, dislocate, wrong way, unnatural, contort, exorcist
+Shape: All around = wider, round, thicker body, broaden
+Shape: One side = pull out one side, bump, calf, brow, snout, cheek, only one side, hump, nose
+
+Hair: Pull = one strand, single hair, one lock, whisker, tentacle
+Hair: Paint = fur coat, cover with hair, grow hair everywhere, hairy body, hair brush
+Hair: Comb = brush the hair, groom, hair direction, straighten the hair, smooth the hair, messy hair
+Hair: Style = curly hair, wavy, dye, hair color, clumps, dreadlocks, frizz, wet hair, hairdo, haircut
+Hair: Feathers = wing, wings, plumage, plume, quill, down, fluff, bird, angel, angel wings, leaves, make it a bird
+
+Sculpt: Clay = add volume, add material, build up, clay buildup, clay strips, add mass, add clay, draw, standard brush, raise, put more on
+Sculpt: Dig = carve, take away, hollow, hole, dent, remove clay, carve in, scoop, subtract, lower, eat into, pit
+Sculpt: Inflate = puff up, swell, blow up, warts, swollen, blob brush, bumps, thicker, fat lips
+Sculpt: Deflate = sink, suck in, shrivel, thinner, sunken cheeks, hollow cheeks
+Sculpt: Flatten = flat, plane, planar, scrape, trim dynamic, hpolish, level, hard surface, sand down, even out
+Sculpt: Fill = fill a hole, fill the gap, close a hole, level a dent, plug
+Sculpt: Crease = sharp line, dam standard, groove, wrinkle line, cut a line, engrave, scratch, lip line, carve a line, crack
+Sculpt: Ridge = raised line, sharp ridge, welt, vein, edge line
+Sculpt: Pinch = sharpen, sharper, tighten, narrow a fold, crisp edges, magnify
+Sculpt: Spread = widen a fold, open a wrinkle, push apart, wider crease
+Sculpt: Bone = knuckles, elbows, bony, spine stands out, bones showing, cheekbones, collar bone, bones through the skin, knobby
+Sculpt: Bury = hide the bones, cover the bones, fleshy, soften the knuckles, less bony
+Sculpt: Edge = blade, sharp edge, knife edge, sharpen a claw, sharp fin, razor
+Sculpt: Blunt = dull, flat edge, blunt an edge, bevel, not so sharp
+Sculpt: Folds = wrinkles, wrinkly skin, old skin, saggy skin, old man, elephant skin, folds of skin, wrinkled face, aged, crow's feet
+Sculpt: Trim = slice off, cut flat, cut a piece off, clip, trim curve, lop off, knife, plane cut, straight cut
+Sculpt: Smooth = remove bumps, lumpy, iron out, even, blur, relax, too rough, polish, get rid of lumps, soften, clean up the surface
+Sculpt: Move = grab, push, pull, drag the surface, move brush, move topological, nudge, reshape, elastic, tweak the shape, pull out a nose
+Sculpt: Tug = pull the skin, stretch the skin, keep the volume, snake hook, elastic deform, slide the skin, pull the flesh
+Sculpt: Twist = swirl, wring, rotate brush, spiral, turn the flesh, screw
+Sculpt: Swell = bigger lump, blow up, enlarge a part, scale brush, balloon, make the nose bigger
+Sculpt: Shrink = smaller lump, reduce, make the nose smaller, scale down, make a part smaller
+Sculpt: Size = brush size, bigger brush, smaller brush, radius, draw size, brush too big, brush too small, brush width
+Sculpt: Strength = brush strength, intensity, z intensity, pressure, stronger, weaker, softer brush, harder brush, opacity, too strong, too weak
+Sculpt: New strokes = sculpt again, back to sculpting
+Sculpt: Old strokes = change what I sculpted, move a stroke, edit a stroke, delete a stroke, history, earlier work, fix an old stroke
+Sculpt: Cut open = wound, hole, guts, gore, cut into the body, open the belly, see inside, autopsy, flesh wound, gaping wound, dissect
+Sculpt: * = brush, sculpting
+Scar: Width = scar size, wider scar, thin scar, brush size
+Scar: * = scar, wound, stitches
+
+Skin: Pebbles = lizard skin, bumpy, gecko, small scales, toad
+Skin: Tiles = crocodile, snake, belly scales, square scales, reptile, plates
+Skin: Shingles = fish scales, overlapping scales, dragon, pangolin, feathers
+Skin: Studs = spikes, bumps, knobs, armored, nodules, horned lizard
+Skin: Cobbles = rock, stone, rough stones, elephant, golem
+Skin: Bark = tree, wood, wooden, ent, rough, cracked
+Skin: * = scales, skin pattern
+Speckle: * = spots, dots, freckles, pattern color
+
+Veins: Grow veins = add veins, make it veiny, blood vessels everywhere, automatic veins, generate veins
+Veins: Grow others = other veins, different veins, random, new pattern
+Veins: How many = more veins, fewer veins, number of veins, too many veins
+Veins: Thickness = thick veins, thin veins, vein size, bulging veins
+Veins: Height = raise the veins, flatter veins, cracks, popping veins, deeper
+Veins: Pattern = seed, random, other veins, different pattern
+Veins: * = vein, blood vessel
+
+The next lock: Thickness = thick strands, thin hair, hair width
+The next lock: Fill = gaps, see-through hair, denser, bushy, thin hair, how full
+*: + New slider = custom slider, morph, parameter, make a control, variation, preset, character creator, shape key, own slider
+*: Bring the rest of the limb = move only one joint, keep the hand still, move the arm along, parent, children follow, connected
+*: Color* = color, tint, paint, recolor
+
+Thickness = thicker limb, fat arm, thin wrist, radius, width of a joint, girth, scale a joint
+Tone = flex, muscle tone, tense, flabby, firm muscles, muscle definition
+Locked = do not let it bend, metal joint, make it solid, lock a joint, stiff, freeze a joint, rigid, does not bend, stop it from bending
+Lock together = solid hip, solid shoulder, rigid group, one solid piece, move as one, lock joints, stiff
+Set limits = stop the knee, knee going too far, elbow bends the wrong way, bends too far, constrain, joint limits, range of motion, how far it bends, over extend, stop the elbow, restrict rotation, limit the twist, hinge, ball joint, dof, knee bends backwards
+Pinned = feet slide, feet slip, foot moves, pin the foot, plant the foot, keep the foot still, foot slides, ik lock, hold in place, anchor, stay on the ground
+Secondary bone = helper bone, do not export this bone, extra bone, not in the skeleton, twist bone, leaf bone
+Whole limb = select the whole arm, select the leg, select all of it, select children, entire limb
+Link = sculpt all fingers at once, same on all fingers, linked, array, several at once, instances
+Split in two = divide, fork, two heads, two tails, split a limb, branch, cut lengthwise, double
+Row = row of spikes, several in a row, spikes on the back, array, repeat, line of spikes, spine spikes, many teeth, series, pattern along a line, multiply
+Copy to other side = mirror a part, other arm, left to right, flip to the other side, same on the other side, reflect
+Keep as piece = save a part, save this hand, reuse, my own piece, library, save a limb, preset
+Copy to the rest = same claw on all fingers, all toes, apply to all, every finger, copy to all
+Join = merge plates, one plate, combine, connect plates
+Quarter turn = rotate the muscle, turn 90 degrees, wrong direction, muscle sideways, turn a muscle around
+Swap ends = reverse the muscle, flip a muscle, other way around, muscle is backwards
+Skin over it = cover the plate, stretch over, skin on top, break through the skin, tear

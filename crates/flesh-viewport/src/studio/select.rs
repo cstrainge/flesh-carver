@@ -7,6 +7,9 @@ use crate::OrbitCamera;
 
 /// How long the gizmo's arrows are, in window heights.
 pub(super) const ARROW: f32 = 0.085;
+/// The part of an arrow next to the middle that is left out. What is under the pointer there
+/// goes along in a loose drag.
+const LOOSE: f32 = 0.35;
 /// Points on an arrow that follows the skin.
 const BENDS: usize = 8;
 /// The smallest that the ring gets, in window heights, and how far it stays off the plate.
@@ -112,6 +115,7 @@ enum Work {
     },
     Turn {
         pull: [f32; 2],
+        side: f32,
     },
     Size,
     Corner {
@@ -151,6 +155,36 @@ pub(super) fn pull_around(middle: [f32; 2], at: [f32; 2]) -> [f32; 2] {
     let out = minus(at, middle);
     let square = dot(out, out).max(1e-6);
     [-out[1] / square, out[0] / square]
+}
+
+/// Which way something on the skin turns so that it follows the pointer: 1 if its outside
+/// faces the camera, and -1 if it is seen from behind.
+pub(super) fn side_seen(skin: &Field, pattern: &Pattern, camera: &OrbitCamera) -> f32 {
+    let middle = pattern.middle();
+    let at = skin.in_pose(middle);
+    let out = skin.in_pose(middle + 1e-3 * skin.normal_at_rest(middle)) - at;
+    if out.dot(camera.eye() - at) < 0.0 {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
+/// The part of an arrow that can be seen and grabbed, without what is next to the middle.
+pub(crate) fn shaft(line: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let long = |ends: &[[f32; 2]]| length(minus(ends[1], ends[0]));
+    let mut skip = LOOSE * line.windows(2).map(long).sum::<f32>();
+    for (i, ends) in line.windows(2).enumerate() {
+        let span = long(ends);
+        if skip < span {
+            let way = minus(ends[1], ends[0]).map(|side| side * skip / span);
+            let mut rest = line[i..].to_vec();
+            rest[0] = plus(ends[0], way);
+            return rest;
+        }
+        skip -= span;
+    }
+    line.to_vec()
 }
 
 /// How far a point is from a line through points.
@@ -258,7 +292,7 @@ impl Gizmo {
             return end;
         }
         let near = |line: &[[f32; 2]]| away(line, at) < 0.5 * reach;
-        let arrow = self.arrows.iter().find(|(_, line)| near(line));
+        let arrow = self.arrows.iter().find(|(_, line)| near(&shaft(line)));
         let ring = self.ring.filter(|r| (from_middle - r).abs() < 0.6 * reach);
         arrow
             .map(|(grip, _)| *grip)
@@ -290,7 +324,9 @@ impl Studio {
         (count > 0.0).then(|| middles.into_iter().sum::<Vec3>() / count)
     }
 
-    /// Inside of what is in the middle of the image, or as deep as what is closest to it.
+    /// Inside of what is in the middle of the image, or as deep as what is closest to it. Of
+    /// something much deeper than the image is high, such as a body under a head seen from
+    /// above, it is no further in than what the image shows is wide.
     pub fn framed_middle(&self, camera: &OrbitCamera) -> Vec3 {
         let ray = camera.ray(0.0, 0.0);
         let front = self.seen().closest_on_ray(camera.eye(), ray);
@@ -304,7 +340,8 @@ impl Studio {
             }
             deep += distance.step().abs().max(1e-3 * radius);
         }
-        front + ray * (0.5 * deep)
+        let height = 2.0 * OrbitCamera::HALF_HEIGHT * (front - camera.eye()).dot(ray);
+        front + ray * (0.5 * deep.min(height))
     }
 
     /// Lets go of what was selected last, except for a joint.
@@ -347,10 +384,6 @@ impl Studio {
     pub fn gizmo(&self, camera: &OrbitCamera) -> Option<Gizmo> {
         let (_, posed, pattern) = self.picked_pattern()?;
         let origin = posed.origin;
-        let to_eye = (camera.eye() - origin).normalize_or_zero();
-        if posed.out().dot(to_eye) < 0.0 {
-            return None;
-        }
         let middle = camera.locate(origin);
         let long = ARROW * height_at(camera, origin);
         // It starts on the plate, wherever that is above or under the skin.
@@ -572,6 +605,7 @@ impl Studio {
             },
             Some(Grip::Turn) => Work::Turn {
                 pull: pull_around(middle, at),
+                side: side_seen(self.flesh(), &pattern, camera),
             },
             Some(Grip::Size) => Work::Size,
             Some(Grip::Corner(index) | Grip::Between(index)) => {
@@ -669,7 +703,7 @@ impl Studio {
                     ..old.clone()
                 });
             }
-            Work::Turn { pull } => pattern.turn(dot(by, *pull)),
+            Work::Turn { pull, side } => pattern.turn(*side * dot(by, *pull)),
             Work::Size => {
                 let middle = middle()?;
                 let [now, first] = [at, grab.from].map(|at| length(minus(at, middle)));
@@ -807,6 +841,7 @@ impl Studio {
 mod tests {
     use super::*;
     use crate::clawed_arm;
+    use flesh_kernel::{Armature, Bone, Joint};
 
     const REACH: f32 = 0.013;
 
@@ -828,6 +863,25 @@ mod tests {
         (studio, camera, middle)
     }
 
+    #[test]
+    fn a_close_look_from_above_stays_with_what_is_on_top() {
+        let mut post = Armature::new("foot", Joint::new(Vec3::ZERO, 0.1, 0.05));
+        let top = Joint::new(Vec3::Y, 0.1, 0.05);
+        post.grow(Armature::ROOT, "top", top, Bone::default());
+        let studio = Studio::new(post);
+        let middle = |shown: f32| {
+            let camera = OrbitCamera {
+                yaw: 0.0,
+                pitch: OrbitCamera::MAX_PITCH,
+                target: Vec3::Y,
+                distance: 0.5 * shown / OrbitCamera::HALF_HEIGHT,
+            };
+            studio.framed_middle(&camera).y
+        };
+        assert!((middle(3.0) - 0.5).abs() < 0.05);
+        assert!((0.8..1.1).contains(&middle(0.4)));
+    }
+
     fn drag(studio: &mut Studio, camera: &OrbitCamera, from: [f32; 2], to: [f32; 2]) {
         assert!(studio.select_press(camera, from, REACH));
         for i in 1..=20 {
@@ -840,6 +894,22 @@ mod tests {
 
     fn corners(studio: &Studio) -> usize {
         studio.armature.plates()[0].outline.len()
+    }
+
+    #[test]
+    fn next_to_the_middle_no_arrow_is_in_the_way() {
+        let (studio, camera, _) = oval();
+        let gizmo = studio.gizmo(&camera).unwrap();
+        for (grip, line) in &gizmo.arrows {
+            let (near, far) = (shaft(line)[0], *line.last().unwrap());
+            let place = |t: f32| [0, 1].map(|i| near[i] + (far[i] - near[i]) * t);
+            assert_eq!(
+                studio.grip_near(&camera, place(0.4), 0.2 * REACH),
+                Some(*grip)
+            );
+            let inside = [0, 1].map(|i| gizmo.middle[i] + (near[i] - gizmo.middle[i]) * 0.6);
+            assert_eq!(studio.grip_near(&camera, inside, 0.2 * REACH), None);
+        }
     }
 
     #[test]

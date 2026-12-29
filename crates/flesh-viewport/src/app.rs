@@ -4,7 +4,7 @@ use std::{
     cell::Cell,
     f32::consts::TAU,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -38,6 +38,7 @@ mod brushes;
 mod files;
 mod finding;
 mod keys;
+mod opening;
 mod pointing;
 mod pressing;
 mod pulling;
@@ -45,8 +46,11 @@ mod reload;
 mod showing;
 mod trips;
 mod turning;
+#[cfg(test)]
+mod typed;
 
 use animate::{Animate, keeps_stage};
+pub use opening::{Made, Progress};
 use reload::Reload;
 use trips::Travel;
 
@@ -92,6 +96,10 @@ const SETTLING: u32 = 2;
 const RECENT: usize = 6;
 /// How long a message stays.
 const MESSAGE_SECONDS: u64 = 6;
+/// The same for one that tells what became of something that took a while.
+const RESULT_SECONDS: u64 = 30;
+/// How long to wait before looking again at what is done on the side.
+const WORK_CHECK: Duration = Duration::from_millis(500);
 /// How long to wait before looking again whether new clay is done.
 const CLAY_CHECK: Duration = Duration::from_millis(100);
 /// The same for a move that is being worked out.
@@ -112,6 +120,12 @@ pub enum Picked {
         path: PathBuf,
         print: Print,
     },
+    /// The Unreal project to send the creature to, from now on.
+    Project(PathBuf),
+    /// The folder that Unreal itself is in.
+    Engine(PathBuf),
+    /// Where to make a new project for the creature.
+    NewProject(PathBuf),
     /// Where a limb is kept as a piece.
     Piece(PathBuf),
     /// Where the creature is kept to start others from.
@@ -122,6 +136,8 @@ pub enum Picked {
     Touched,
     /// The picture of a file is done.
     Drawn(PathBuf, Picture),
+    /// A creature is ready for the table.
+    Made(Made),
     /// From the Dock, or by logging out.
     #[cfg(target_os = "macos")]
     Quit,
@@ -145,13 +161,20 @@ enum Next {
     Quit,
 }
 
+/// What a dialog asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wants {
+    Open,
+    Save,
+    Folder,
+}
+
 /// Something that the app cannot do by itself. What comes of it goes to [`App::pick_up`].
 pub enum Errand {
     /// Asks for a file.
     File {
         dialog: Box<rfd::AsyncFileDialog>,
-        /// Whether it is for writing.
-        saves: bool,
+        wants: Wants,
         picked: Box<dyn FnOnce(PathBuf) -> Picked + Send>,
     },
     /// Takes a while, so it is done on the side.
@@ -165,8 +188,19 @@ pub enum Errand {
 /// shows its [`Desk`], and draws its [`Frame`].
 ///
 /// Without a file for the creature, it first asks which one to work on.
-pub fn start(creature: Creature, camera: OrbitCamera, show_bones: bool) -> App {
-    start_in(recovery::folder(), creature, camera, show_bones)
+pub fn start(creature: Creature, camera: OrbitCamera) -> App {
+    // It shows once it is whole. The window opens without waiting for that.
+    let stand_in = Creature {
+        studio: opening::stand_in(),
+        path: creature.path.clone(),
+        is_new: creature.is_new,
+        notices: Vec::new(),
+        is_sample: creature.is_sample,
+    };
+    let mut app = start_in(recovery::folder(), stand_in, camera, false);
+    app.is_bare = true;
+    app.finish_first(creature);
+    app
 }
 
 /// The same, with another folder for the copies that outlive a crash, or none at all.
@@ -178,7 +212,7 @@ pub fn start_in(
 ) -> App {
     let is_asking = creature.is_sample;
     let camera = between_panels(camera);
-    App {
+    let mut app = App {
         has_own_place: false,
         errands: Vec::new(),
         wants_drawing: Cell::new(true),
@@ -194,6 +228,12 @@ pub fn start_in(
         keeper: Keeper::start(folder),
         choices: is_asking.then(shelf::creatures),
         is_drawing: false,
+        opening: None,
+        openings: 0,
+        waits_for_picture: false,
+        is_bare: false,
+        is_unseen: false,
+        is_sample: is_asking,
         prefabs: if is_asking {
             prefabs::all(false)
         } else {
@@ -214,6 +254,8 @@ pub fn start_in(
         ground: None,
         tall: None,
         shows_ground: prefs::shows_ground(),
+        shows_help: prefs::shows_help(),
+        has_help_open: false,
         parked: None,
         aim: None,
         bone_strength: prefs::bone_strength(),
@@ -223,6 +265,8 @@ pub fn start_in(
         has_pen: false,
         touched: None,
         modifiers: Modifiers::default(),
+        pressed_keys: Modifiers::default(),
+        latched: Modifiers::default(),
         cursor: Point::default(),
         aside: [0.0; 2],
         pen: None,
@@ -278,9 +322,16 @@ pub fn start_in(
             side: export::NORMAL,
         },
         asks_to_export: false,
+        works: Vec::new(),
+        working: None,
+        sending: Arc::default(),
         recent: Vec::new(),
         changed: false,
+    };
+    if let Some(missing) = app.missing() {
+        app.say(missing);
     }
+    app
 }
 
 /// Where to look at a creature from at first.
@@ -301,6 +352,12 @@ fn between_panels(mut camera: OrbitCamera) -> OrbitCamera {
     camera.zoom(-0.25);
     camera.pan(-0.12, -0.02);
     camera
+}
+
+/// How much further away the view has to be so that its sides show as much as its height does.
+fn narrowness(sheet: Sheet) -> f32 {
+    let [width, height] = sheet.size.map(|side| side.max(1) as f32);
+    (height / width).max(1.0)
 }
 
 /// Takes that back.
@@ -510,6 +567,18 @@ pub struct App {
     prefabs: Vec<Prefab>,
     /// Whether a picture of one of them is on its way.
     is_drawing: bool,
+    /// The creature that is on its way to the table.
+    opening: Option<opening::Opening>,
+    /// How many there were.
+    openings: usize,
+    /// Whether the window says when a new creature shows.
+    waits_for_picture: bool,
+    /// Whether what is on the table only stands in for a creature, and must not show.
+    is_bare: bool,
+    /// Whether the window has not shown it yet.
+    is_unseen: bool,
+    /// Whether it is the sample arm, or another ready body.
+    is_sample: bool,
     /// Whether one has been chosen before.
     has_begun: bool,
     home: OrbitCamera,
@@ -527,6 +596,8 @@ pub struct App {
     /// How tall it was then, at rest and as it is sculpted.
     tall: Option<f32>,
     shows_ground: bool,
+    shows_help: bool,
+    has_help_open: bool,
     /// Where the light stays, or `None` while it goes along with the view.
     parked: Option<Light>,
     /// The light being moved.
@@ -541,7 +612,10 @@ pub struct App {
     has_pen: bool,
     /// The joint that was taken hold of last, by name.
     touched: Option<String>,
+    /// What a drag goes by: the keys that are down, and those that were clicked.
     modifiers: Modifiers,
+    pressed_keys: Modifiers,
+    latched: Modifiers,
     cursor: Point,
     /// How far from the cursor a drag that just missed the creature took hold of it.
     aside: [f64; 2],
@@ -632,6 +706,11 @@ pub struct App {
     /// The same for exports.
     order: Parcel,
     asks_to_export: bool,
+    /// What is being done on the side, and what to show about it.
+    works: Vec<Weak<files::Work>>,
+    working: Option<String>,
+    /// Something else holds this too while a creature is on its way to Unreal.
+    sending: Arc<()>,
     /// The names of the commands that were picked there, the last one first.
     recent: Vec<String>,
     /// Whether the creature differs from what the screen has.
@@ -647,6 +726,13 @@ impl App {
         let until = self.now() + Duration::from_secs(MESSAGE_SECONDS);
         self.message = Some((message.into(), until));
         self.redraw();
+    }
+
+    /// The same for something that nobody was waiting for in front of the screen.
+    fn say_result(&mut self, message: String) {
+        self.say(message);
+        let until = self.now() + Duration::from_secs(RESULT_SECONDS);
+        self.message = self.message.take().map(|(message, _)| (message, until));
     }
 
     /// Whether the creature is in the middle of a movement.
@@ -678,6 +764,8 @@ impl App {
 
     /// Goes on to this moment. Call it before drawing.
     pub fn go_on_to(&mut self, now: Instant) {
+        // This goes by the real clock, because no trip has it.
+        self.tend_opening(now);
         let now = self.hear_image(now);
         self.follow_trail();
         if self
@@ -687,6 +775,9 @@ impl App {
         {
             self.message = None;
         }
+        self.works.retain(|work| work.strong_count() > 0);
+        let work = self.works.last().and_then(Weak::upgrade);
+        self.working = work.map(|work| work.told(now));
         if let Some(start) = self.playing.filter(|_| self.animate.is_on) {
             self.play_on(now.saturating_duration_since(start).as_secs_f32());
         } else if let Some(start) = self.playing {
@@ -751,6 +842,10 @@ impl App {
     /// Does what the artist asked for with the panels. `is_pressing` is whether a button of the
     /// mouse is still down.
     pub fn answer(&mut self, actions: Vec<Action>, answer: Option<Answer>, is_pressing: bool) {
+        let mut actions = actions;
+        if self.is_opening() {
+            actions.retain(Action::goes_elsewhere);
+        }
         self.hear_answer(&actions, is_pressing);
         if let Some(answer) = answer {
             self.recover(answer);
@@ -839,6 +934,7 @@ impl App {
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
         let take_comes = self.studio.take_done().map(|_| now + TAKE_CHECK);
         let laid = self.studio.is_laying().then(|| now + LAYING);
+        let work_goes_on = (!self.works.is_empty()).then(|| now + WORK_CHECK);
         let moves = is_moving.then_some(now);
         moves
             .into_iter()
@@ -847,6 +943,8 @@ impl App {
             .chain(survey_comes)
             .chain(laid)
             .chain(take_comes)
+            .chain(self.next_opening(now))
+            .chain(work_goes_on)
             .min()
     }
 
@@ -863,6 +961,12 @@ impl App {
         if sheet != self.sheet {
             self.hear(|| Step::Sheet(sheet));
         }
+        // What was all in sight stays in sight when a panel makes the view narrow, and comes
+        // back as it was. Who works on a detail keeps it at its size.
+        let by = narrowness(sheet) / narrowness(self.sheet);
+        if self.has_own_place && by != 1.0 && !self.is_close() && self.drag.is_none() {
+            self.camera.distance *= by;
+        }
         self.sheet = sheet;
     }
 
@@ -877,8 +981,7 @@ impl App {
     fn framed(&self, camera: OrbitCamera) -> OrbitCamera {
         if self.has_own_place {
             // The view fits the height, and a narrow one must not cut off the sides.
-            let [width, height] = self.sheet.size.map(|side| side as f32);
-            let distance = camera.distance * (height / width).max(1.0);
+            let distance = camera.distance * narrowness(self.sheet);
             OrbitCamera { distance, ..camera }
         } else {
             between_panels(camera)
@@ -1013,6 +1116,8 @@ impl App {
 
     fn undo(&mut self, redo: bool) {
         self.stop_playing();
+        // It is about what was done before, and may not be true any more.
+        self.message = None;
         // The line is what was done last, though nothing on the creature.
         if !redo && self.studio.has_line() {
             return self.studio.drop_line();
@@ -1587,6 +1692,153 @@ pub mod tests {
         app
     }
 
+    /// Clicks on the flesh of a finger, which picks all of it. Returns where that was.
+    fn pick_index(app: &mut App) -> Point {
+        app.act(Action::Pick(Tool::Select));
+        let bone = &app.studio.flesh().part("index.1").unwrap().posed;
+        let (start, end) = (bone.start(), bone.end());
+        app.camera.target = start;
+        app.camera.distance = 0.6;
+        let on = spot(app, start.midpoint(end));
+        drag(app, on, on);
+        assert!(app.is_whole && app.limb_in_hand().is_some());
+        on
+    }
+
+    #[test]
+    fn a_picked_limb_goes_along_by_its_flesh_and_escape_puts_it_back() {
+        let mut app = palm();
+        let root = |app: &App| app.studio.flesh().part("index.1").unwrap().posed.start();
+        let on = pick_index(&mut app);
+        let (before, edits, view) = (root(&app), app.studio.edits(), app.camera.yaw);
+        assert!(app.held_limb_under_cursor().is_some());
+        // Another click changes nothing.
+        drag(&mut app, on, on);
+        assert_eq!(app.studio.edits(), edits);
+        assert!(app.limb_in_hand().is_some());
+        let to = Point::new(on.x + 25.0, on.y + 15.0);
+        drag(&mut app, on, to);
+        assert_ne!(app.studio.edits(), edits);
+        assert_eq!(app.camera.yaw, view);
+        assert!(root(&app).distance(before) > 1e-3);
+        app.act(Action::Undo);
+        assert!(root(&app).distance(before) < 1e-5);
+
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.button(MouseButton::Left, true);
+        app.moved(to);
+        app.go_on_to(Instant::now());
+        assert!(root(&app).distance(before) > 1e-3);
+        app.key(Key::Escape);
+        assert!(app.drag.is_none());
+        assert!(root(&app).distance(before) < 1e-5);
+        assert_eq!(app.studio.edits(), edits);
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.button(MouseButton::Left, false);
+        assert!(root(&app).distance(before) < 1e-5);
+        assert_eq!(app.studio.edits(), edits);
+    }
+
+    #[test]
+    fn a_picked_joint_goes_along_by_the_flesh_around_it() {
+        let mut app = palm();
+        let place = |app: &App| app.studio.flesh().part("index.1").unwrap().posed.end();
+        pick_index(&mut app);
+        let bone = &app.studio.flesh().part("index.1").unwrap().posed;
+        // Neither on the joint nor on the dot in the middle that adds one.
+        let near = bone.start().lerp(bone.end(), 0.73);
+        let on = spot(&app, near);
+        app.pick_part(Some(Part::Joint("index.1".into())));
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        assert!(app.joint_under_cursor().is_none(), "beside the joint");
+        assert!(app.held_joint_under_cursor().is_some());
+        assert_eq!(app.pointer, CursorIcon::Move);
+        let (before, edits, view) = (place(&app), app.studio.edits(), app.camera.yaw);
+        let to = Point::new(on.x + 25.0, on.y + 15.0);
+        drag(&mut app, on, to);
+        assert_eq!(app.camera.yaw, view);
+        assert!(place(&app).distance(before) > 1e-3);
+        assert_eq!(app.selected.as_deref(), Some("index.1"));
+        app.act(Action::Undo);
+        assert_eq!(app.studio.edits(), edits);
+        // A click there still picks the whole finger.
+        drag(&mut app, on, on);
+        assert!(app.is_whole && app.limb_in_hand().is_some());
+        assert_eq!(app.studio.edits(), edits);
+    }
+
+    #[test]
+    fn shift_adds_a_joint_of_the_body_by_its_flesh() {
+        let mut app = palm();
+        pick_index(&mut app);
+        let bone = &app.studio.flesh().part("arm.1").unwrap().posed;
+        let (start, end) = (bone.start(), bone.end());
+        app.camera.target = start;
+        app.camera.distance = 2.0;
+        let on = spot(&app, start.lerp(end, 0.4));
+        app.moved(on);
+        assert!(app.joint_under_cursor().is_none());
+        app.set_modifiers(Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        });
+        drag(&mut app, on, on);
+        let parts = app.studio.group().to_vec();
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!(matches!(&parts[1], Part::Joint(name) if name.starts_with("arm.")));
+        // Once more takes it out again.
+        drag(&mut app, on, on);
+        assert!(app.is_whole && app.limb_in_hand().is_some());
+    }
+
+    #[test]
+    fn delete_takes_what_is_picked_and_not_what_is_under_the_pointer() {
+        let mut app = padded_thumb();
+        let name = app.studio.muscles()[0].clone();
+        let line = app.studio.strap_line(&name);
+        let on = spot(&app, line[line.len() / 2]);
+        app.act(Action::Pick(Tool::Select));
+        app.pick_part(Some(Part::Limb("pinky.0".into())));
+        let camera = app.camera;
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.act(Action::Delete);
+        let has = |app: &App, joint: &str| app.studio.armature().find(joint).is_some();
+        let has_muscle = |app: &App| {
+            let mut straps = app.studio.armature().straps().iter();
+            straps.any(|strap| strap.name == name)
+        };
+        assert!(!has(&app, "pinky.1") && has_muscle(&app));
+        // With nothing picked, the pointer says what goes.
+        app.pick_part(None);
+        app.camera = camera;
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.act(Action::Delete);
+        assert!(!has_muscle(&app) && has(&app, "thumb.1"));
+    }
+
+    #[test]
+    fn a_muscle_beside_the_picked_parts_is_taken_at_once() {
+        let mut app = padded_thumb();
+        let name = app.studio.muscles()[0].clone();
+        let line = app.studio.strap_line(&name);
+        let on = spot(&app, line[line.len() / 2]);
+        app.act(Action::Pick(Tool::Select));
+        app.pick_part(None);
+        let [pinky, ring] = ["pinky.0", "ring.0"].map(|limb| Part::Limb(limb.into()));
+        app.studio.toggle_part(pinky, Some(ring));
+        assert_eq!(app.studio.group().len(), 2);
+        let view = app.camera.yaw;
+        drag(&mut app, on, Point::new(on.x + 12.0, on.y));
+        assert!(app.studio.group().is_empty());
+        assert_eq!(app.studio.muscles(), [name]);
+        assert_eq!(app.camera.yaw, view);
+    }
+
     #[test]
     fn limbs_that_are_picked_together_can_be_linked() {
         let mut app = palm();
@@ -1613,6 +1865,12 @@ pub mod tests {
         app.act(Action::Link { all: false });
         assert_eq!(app.studio.linked().len(), 3);
         assert_eq!(offer(&app), ["Release 3 linked"]);
+        // Nothing selected leaves nothing about a selection in the panel.
+        app.act(Action::Deselect);
+        assert_eq!(offer(&app), ["Release 3 linked"]);
+        let groups = crate::settings::groups(&app.desk());
+        let about = crate::settings::About::Selected;
+        assert!(groups.iter().all(|group| group.about != about));
         app.act(Action::ReleaseLink);
         assert!(app.studio.linked().is_empty());
     }
@@ -1783,6 +2041,51 @@ pub mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_limb_on_a_locked_bone_is_picked_like_any_other() {
+        let mut app = palm();
+        app.act(Action::Pick(Tool::Select));
+        let host = app.studio.armature().find("thumb.0").unwrap();
+        let host = app.studio.armature().parent_of(host).unwrap();
+        assert!(app.studio.armature().is_locked(host));
+        let bone = &app.studio.flesh().part("thumb.1").unwrap().posed;
+        let middle = bone.start().midpoint(bone.end());
+        app.camera.target = middle;
+        app.camera.distance = 0.6;
+        let on = spot(&app, middle);
+        drag(&mut app, on, on);
+        let limb = app.limb_in_hand().filter(|_| app.is_whole).unwrap();
+        assert_eq!(app.studio.armature().name(limb), "thumb.0");
+
+        // Its sizes are lengths, and it gets thicker without its lock or its palm changing.
+        let groups = crate::settings::groups(&app.desk());
+        let slides = groups.iter().flat_map(|group| &group.settings);
+        let slides = slides.filter_map(|setting| match setting {
+            crate::settings::Setting::Slide(slide) => Some((&*slide.label, slide.says.as_deref())),
+            _ => None,
+        });
+        let sizes: Vec<_> = slides.filter(|(_, says)| says.is_some()).collect();
+        assert_eq!(sizes.len(), 4, "{sizes:?}");
+        assert_eq!(sizes[0].0, "Length");
+        assert!(
+            sizes.iter().all(|(_, says)| says.unwrap().ends_with(" mm")),
+            "{sizes:?}"
+        );
+        let radius = |app: &App, name: &str| {
+            let body = app.studio.armature();
+            body.joint_at_rest(body.find(name).unwrap()).radius
+        };
+        let was = ["thumb.1", "hand.1"].map(|name| radius(&app, name));
+        let thick = app.studio.whole_limb_dials(limb)[1].value;
+        app.act(Action::Dial(1, 1.2 * thick));
+        let now = ["thumb.1", "hand.1"].map(|name| radius(&app, name));
+        assert!(
+            (now[0] / was[0] - 1.2).abs() < 0.01 && now[1] == was[1],
+            "{was:?} {now:?}"
+        );
+        assert!(app.studio.armature().is_locked(host));
     }
 
     #[test]
@@ -2174,7 +2477,16 @@ pub mod tests {
         app.act(Action::Pick(Tool::Hair));
         let middle = on_window(&app, app.studio.handles()[1].position);
         let to = Point::new(middle.x + 80.0, middle.y + 90.0);
+        // Nothing new comes out without the key.
         drag(&mut app, middle, to);
+        assert!(app.studio.locks_of_hair().is_empty());
+        let held = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        app.set_modifiers(held);
+        drag(&mut app, middle, to);
+        app.set_modifiers(Modifiers::default());
         let count = app.studio.locks_of_hair().len();
         assert!(count > 0 && app.studio.has_lock());
 
@@ -2355,6 +2667,143 @@ pub mod tests {
         assert!((is.distance / camera.distance - 1.0).abs() < 1e-4);
         let off = (is.target - camera.target).length();
         assert!(off < 1e-4 * camera.distance, "{off}");
+    }
+
+    /// What the line at the bottom says about a key is so, and it says it of every key that
+    /// changes something.
+    #[test]
+    fn the_hints_tell_the_truth() {
+        use crate::{Growth, HairWay, Pull, help};
+
+        let none = Modifiers::default();
+        let keys = [
+            Modifiers {
+                control: !cfg!(target_os = "macos"),
+                logo: cfg!(target_os = "macos"),
+                ..none
+            },
+            Modifiers {
+                shift: true,
+                ..none
+            },
+            Modifiers { alt: true, ..none },
+        ];
+        let mut states: Vec<Vec<Action>> = Tool::ALL.map(|tool| vec![Action::Pick(tool)]).into();
+        let more = [HairWay::Paint, HairWay::Comb, HairWay::Style].map(Action::Hair);
+        states.extend(more.map(|way| vec![Action::Pick(Tool::Hair), way]));
+        let more = [Pull::Draw, Pull::Stretch, Pull::Crack].map(Action::Pull);
+        states.extend(more.map(|pull| vec![Action::Pick(Tool::Pose), pull]));
+        let draws = Action::Growth(Growth::Draw);
+        states.push(vec![Action::Pick(Tool::Grow), draws]);
+        states.push(vec![Action::Pick(Tool::Sculpt), Action::PickStrokes(true)]);
+        for deed in Deed::ROWS.iter().flatten().chain(&Deed::LAST) {
+            let mut brushes = table().desk().brushes;
+            brushes.picked = deed.brush;
+            brushes.set_strength(deed.signed(brushes.strength()));
+            states.push(vec![Action::Pick(Tool::Sculpt), Action::Sculpt(brushes)]);
+        }
+
+        // What a drag takes hold of, what it leaves of the creature, and where one looks from.
+        let try_out = &|state: &[Action], held: Modifiers, place: usize| {
+            let mut app = table();
+            for action in state {
+                app.act(action.clone());
+            }
+            let count = app.studio.handles().len();
+            let [at, next] = [count / 2, count / 2 - 1].map(|index| joint(&app, index));
+            let from = [
+                Point::new(0.5 * (at.x + next.x) + 25.0, 0.5 * (at.y + next.y)),
+                at,
+                Point::new(150.0, 300.0),
+            ][place];
+            app.set_modifiers(held);
+            app.moved(from);
+            app.go_on_to(Instant::now());
+            app.button(MouseButton::Left, true);
+            let kind = app.drag.map(|(_, drag)| drag);
+            for step in [0.5, 1.0] {
+                app.moved(Point::new(from.x + 60.0 * step, from.y - 50.0 * step));
+                app.go_on_to(Instant::now());
+            }
+            app.button(MouseButton::Left, false);
+            let said = app.desk().message.map(str::to_owned);
+            (kind, app.studio.contents(), app.camera, said)
+        };
+        let mut wrong = Vec::new();
+        for state in &states {
+            let mut app = table();
+            for action in state {
+                app.act(action.clone());
+            }
+            let help = help::help(&app.desk());
+            let places = [0, 1, 2];
+            let plain =
+                places.map(|place| std::cell::LazyCell::new(move || try_out(state, none, place)));
+            for held in keys {
+                let own = |way: &help::Way| {
+                    way.held == help::plain(held) && way.with != help::With::Scroll
+                };
+                let is_listed = help.ways.iter().any(own);
+                // One is enough, and each takes its time.
+                let changes = places
+                    .into_iter()
+                    .any(|place| try_out(state, held, place) != *plain[place]);
+                if is_listed != changes {
+                    wrong.push(format!(
+                        "{}, {held:?}: listed {is_listed}, changes a drag {changes}",
+                        help.name
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_panel_never_pushes_the_creature_out_of_sight() {
+        let mut app = table();
+        app.give_own_place();
+        let sheet = |width| Sheet {
+            size: [width, 900],
+            scale: 1.0,
+        };
+        app.set_sheet(sheet(1200));
+        let before = app.camera;
+        app.set_sheet(sheet(450));
+        assert!((app.camera.distance / before.distance - 2.0).abs() < 1e-4);
+        app.set_sheet(sheet(1200));
+        assert!((app.camera.distance / before.distance - 1.0).abs() < 1e-4);
+        // Up close the size of things counts.
+        app.camera.distance = 0.1 * before.distance;
+        let close = app.camera;
+        app.set_sheet(sheet(450));
+        assert_eq!(app.camera, close);
+    }
+
+    #[test]
+    fn a_key_that_was_clicked_stays_until_the_next_tool() {
+        let mut app = table();
+        let command = crate::help::plain(Modifiers {
+            control: true,
+            ..Modifiers::default()
+        });
+        app.act(Action::Pick(Tool::Select));
+        app.act(Action::Latch(command));
+        let beside = Point::new(150.0, 150.0);
+        let to = Point::new(200.0, 200.0);
+        let look = app.camera;
+        drag(&mut app, beside, to);
+        assert_eq!(app.camera, look, "it draws a box");
+        // It is no part of a shortcut.
+        app.key(Key::Character("5".into()));
+        assert_eq!(app.desk().tool, Tool::Grow);
+        assert_eq!(app.desk().held, Modifiers::default());
+        app.act(Action::Latch(command));
+        app.key(Key::Escape);
+        assert_eq!(app.desk().latched, Modifiers::default());
+        app.act(Action::Latch(command));
+        app.act(Action::Latch(command));
+        assert_eq!(app.desk().held, Modifiers::default());
     }
 
     /// The same moves with every tool, so that a new one works like those that there are.

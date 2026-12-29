@@ -10,7 +10,10 @@ use std::{
 use flesh_kernel::{Brush, Clay, Coat, Field, Gash, Scar, Vec3};
 use rayon::prelude::*;
 
-use super::{Studio, limbs::LimbGrab, links::Follower, surveys::fill_in};
+use super::{
+    Studio, limbs::LimbGrab, links::Follower, muscle_groups::MusclesGrab, straps::StrapGrab,
+    surveys::fill_in, webs::WebGrab,
+};
 use crate::{Deed, OrbitCamera, larder::Shelf};
 
 /// The puckered skin around a scar reaches this much further than the scar.
@@ -433,7 +436,12 @@ impl Studio {
             if t.is_finite() && t > 0.0 {
                 let way = origin + ray * t - from;
                 // It turns like a knob that is seen from the front.
-                let way = if twists { facing * way.dot(right) } else { way };
+                let way = if twists {
+                    let width = sculpting.blank.width();
+                    facing * Clay::resisted_twist(way.dot(right), width)
+                } else {
+                    way
+                };
                 self.move_lump(q, way);
             }
             return;
@@ -493,7 +501,9 @@ impl Studio {
         stroke.extend(twins);
         // Along the middle only one of the two counts.
         let twins = if sculpting.is_mirrored { count } else { 0 };
-        let is_as_shown = stroke.len() == count + twins;
+        // Flesh that was dragged is only a sketch so far.
+        let is_sketch = stroke.iter().any(Scar::grabs);
+        let is_as_shown = stroke.len() == count + twins && !is_sketch;
         // A copy that did not get to its limb leaves no stroke.
         let mut are_as_shown = are_whole && echoes.len() == all && sculpting.hold.is_none();
         for echo in &mut echoes {
@@ -685,7 +695,7 @@ impl Studio {
         let echoes: Vec<_> = echoes.collect();
         let all = [Some(scar), twin].into_iter().flatten().chain(echoes);
         let both: Vec<_> = all.collect();
-        self.shape_stroke(None, &on[0], &on[1], |clay, _| clay.redo(&both));
+        self.shape_stroke(None, &on[0], &on[1], |clay, _| clay.sketch(&both));
     }
 
     /// The plate that shows at a point of the surface.
@@ -786,7 +796,7 @@ impl Studio {
         self.surveys.is_clay_ready = false;
         if self.sculpting.is_none() && !self.wear_in_one() {
             let is_creased = self.clay.is_creased_like(&self.flesh, &self.strokes);
-            if !self.clay.holds(&self.strokes) || !is_creased {
+            if !self.clay.holds_all_of(&self.flesh, &self.strokes) || !is_creased {
                 let rest = self.resting_shape();
                 let behind = self.clay.is_behind(&rest, &self.strokes);
                 // Creases take long enough to hold up a slider.
@@ -835,7 +845,7 @@ impl Studio {
                 None => strokes.push(stroke.clone()),
             }
         }
-        if self.clay.holds(&strokes) {
+        if self.clay.holds_all_of(&self.flesh, &strokes) {
             return true;
         }
         let rest = self.resting_shape();
@@ -870,7 +880,12 @@ impl Studio {
     }
 
     fn tend_skin(&mut self) -> bool {
-        let is_held = self.grab.is_some() || self.in_hand.has::<LimbGrab>();
+        let is_held = self.grab.is_some()
+            || self.in_hand.has::<LimbGrab>()
+            || self.in_hand.has::<WebGrab>()
+            || self.in_hand.has::<StrapGrab>()
+            || self.in_hand.has::<MusclesGrab>()
+            || self.is_pulling_web();
         if !self.in_background || self.sculpting.is_some() || is_held {
             return false;
         }
@@ -956,7 +971,8 @@ impl Studio {
     /// Whether a change to an old stroke is on its way and does not show yet.
     pub fn is_catching_up(&self) -> bool {
         let is_current = || {
-            self.clay.holds(&self.strokes) && self.clay.is_creased_like(&self.flesh, &self.strokes)
+            self.clay.holds_all_of(&self.flesh, &self.strokes)
+                && self.clay.is_creased_like(&self.flesh, &self.strokes)
         };
         self.remake.is_some() && !is_current()
     }

@@ -10,9 +10,10 @@ use flesh_kernel::{FatKind, Finish, Floor, Pupil, Sac, Vec3, Veins, Within};
 use flesh_mesh::Print;
 
 use crate::{
-    Anatomy, Axis, BoneDial, Brushes, Dial, Face, Feature, Grip, Growth, HairWay, HideLook,
+    Anatomy, Axis, BoneDial, Brushes, Dial, Drawn, Face, Feature, Grip, Growth, HairWay, HideLook,
     HideZone, Kind, Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool,
-    TurnGrip, app::Tunes, colors::Color, export::Parcel, hand::CursorIcon, prefabs::Prefab,
+    TurnGrip, app::Tunes, colors::Color, export::Parcel, hand::CursorIcon, hand::Modifiers,
+    prefabs::Prefab,
 };
 
 /// The brush, in pixels of the window.
@@ -117,6 +118,16 @@ pub struct Desk<'a> {
     /// Whether there is a spot to go back to that the artist stepped back from.
     pub can_step_in: bool,
     pub shows_ground: bool,
+    /// Whether the text at the bottom says what the tool does.
+    pub shows_help: bool,
+    /// Whether the whole help card of the tool shows.
+    pub has_help_open: bool,
+    /// The keys that are down, with a finger or because they were clicked.
+    pub held: Modifiers,
+    /// Those that were clicked.
+    pub latched: Modifiers,
+    /// Whether a drag paints on or wipes off, with a tool that is not only for that.
+    pub paints: bool,
     /// Where the ground is, once it has shown.
     pub floor: Option<Floor>,
     /// How low and how high it makes sense to have it.
@@ -141,6 +152,8 @@ pub struct Desk<'a> {
     pub print: Option<Print>,
     /// The same for an export.
     pub order: Option<Parcel>,
+    /// What of the creature neither of them can take along.
+    pub stays_behind: Option<&'static str>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub show_bones: bool,
@@ -288,6 +301,8 @@ pub struct Desk<'a> {
     pub height: Option<f64>,
     /// What the artist picked to see sizes in.
     pub unit: Option<Unit>,
+    /// How much bigger the creature is in the end than it is here.
+    pub scale: f32,
     /// Whether the creature has a file to keep sliders in.
     pub can_make_sliders: bool,
     /// The slider that the creature is reshaped for, or `Some(None)` for a new one.
@@ -324,6 +339,7 @@ pub struct Desk<'a> {
     pub pull: Pull,
     /// What a drag that makes a limb does.
     pub growth: Growth,
+    pub drawn_limb: Drawn,
     /// Whether the selected joint is pinned, if there is one.
     pub is_pinned: Option<bool>,
     pub is_broken: bool,
@@ -340,6 +356,8 @@ pub struct Desk<'a> {
     pub all_segments: Option<bool>,
     /// All of them, with how many parts are in each.
     pub export_groups: Vec<(String, usize)>,
+    /// Those that are out of sight.
+    pub hidden_groups: Vec<String>,
     /// Whether the limits of joints are being set, and not poses.
     pub sets_limits: bool,
     /// Whether it cannot bend forward and back, bend to the side, or twist.
@@ -395,6 +413,8 @@ pub struct Desk<'a> {
     pub prefabs: &'a [Prefab],
     /// Whether there is a creature to go back to without choosing.
     pub can_go_back: bool,
+    /// The creature that is on its way, once that takes long enough to say so.
+    pub opening: Option<Opening<'a>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -500,6 +520,8 @@ pub enum Action {
     /// Lists the creatures to choose from.
     Choose,
     GoBack,
+    /// Gives up on the creature that is on its way.
+    StopOpening,
     New(Clay),
     /// A new creature that starts out like the body with this name.
     StartFrom(String),
@@ -521,6 +543,12 @@ pub enum Action {
     SetExport(Parcel),
     /// Exports it like that, or lets it be.
     Export(bool),
+    /// Sends it into the Unreal project from last time, or asks which one it is.
+    SendToUnreal,
+    /// Asks for another project, and sends it there.
+    SendElsewhere,
+    /// Asks for a name, makes a project of that name, and opens it with the creature in it.
+    SendToNew,
     /// Asks how to print the creature.
     AskToPrint,
     /// Changes the answer to that.
@@ -581,6 +609,11 @@ pub enum Action {
     /// up from its middle.
     GoTo([f32; 2]),
     ShowGround(bool),
+    ShowHelp(bool),
+    OpenHelp(bool),
+    /// Holds these keys for whoever works with one hand, until it is done again or another tool
+    /// is taken.
+    Latch(Modifiers),
     /// Moves or tilts the ground.
     Floor(Floor),
     /// Puts it level and right under the creature.
@@ -603,6 +636,8 @@ pub enum Action {
     ExportGroup(String),
     /// Selects all that is in one.
     PickExportGroup(String),
+    /// Hides all that is in one, or shows it again.
+    HideExportGroup(String, bool),
     /// Whether what is sculpted on one segment of a bone goes on all of them.
     AllSegments(bool),
     Turning(Kind),
@@ -621,6 +656,7 @@ pub enum Action {
     Pull(Pull),
     /// What the next new limb with Grow follows.
     Growth(Growth),
+    Drawn(Drawn),
     /// Pins the selected joint where it is, or lets it go.
     Pin(bool),
     /// Lets all pins go.
@@ -770,6 +806,21 @@ pub enum Action {
     SayWhy(String),
 }
 
+impl Action {
+    /// Whether it makes sense while a creature is on its way, when there is nothing to work on.
+    pub(crate) fn goes_elsewhere(&self) -> bool {
+        matches!(
+            self,
+            Self::StopOpening
+                | Self::Quit
+                | Self::Discard
+                | Self::KeepWorking
+                | Self::Save
+                | Self::Open(_)
+        )
+    }
+}
+
 /// What the ball asks for. A drag tells how far it went in all.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Spin {
@@ -783,6 +834,14 @@ pub struct Spindle {
     pub around: [f32; 2],
     /// The ends of the axes it turns around.
     pub axes: Vec<[[f32; 2]; 2]>,
+}
+
+/// A creature on its way to the table.
+pub struct Opening<'a> {
+    pub name: &'a str,
+    /// What is being done right now, and how far that is.
+    pub what: String,
+    pub can_stop: bool,
 }
 
 /// The light while it is being moved around the creature, in pixels of the window.

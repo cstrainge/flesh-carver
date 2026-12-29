@@ -272,9 +272,9 @@ impl Studio {
         let twins = stroke.iter().filter_map(|scar| {
             let twin = scar.twin(&self.armature)?;
             // Paint on top of the same paint changes nothing.
-            let is_needed = match scar.hair() {
-                Some(_) => !is_same_run(self.flesh(), scar, &twin),
-                None => scar.mask().is_some() || !lies_on(self.flesh(), scar, &twin),
+            let is_needed = match scar.brush() {
+                Some((brush, _)) if brush.grows() => !is_same_run(self.flesh(), scar, &twin),
+                _ => scar.mask().is_some() || !lies_on(self.flesh(), scar, &twin),
             };
             is_needed.then_some(twin)
         });
@@ -374,8 +374,19 @@ impl Studio {
 
 /// Whether two scars are so close that they look like one.
 /// Whether two locks of hair go the same way.
+/// Where a lock of hair runs, or each feather of a row.
+pub(super) fn shape_of(flesh: &Field, scar: &Scar) -> Vec<Vec3> {
+    if scar.row().is_none() {
+        return scar.run(flesh);
+    }
+    let feathers = scar.plumes(flesh).into_iter();
+    feathers
+        .flat_map(|feather| [feather.root, feather.root + feather.quill.way])
+        .collect()
+}
+
 pub(super) fn is_same_run(flesh: &Field, a: &Scar, b: &Scar) -> bool {
-    let [a_run, b_run] = [a, b].map(|lock| lock.run(flesh));
+    let [a_run, b_run] = [a, b].map(|lock| shape_of(flesh, lock));
     let mut both = a_run.iter().zip(&b_run);
     a_run.len() == b_run.len() && both.all(|(p, q)| p.distance(*q) < a.width())
 }
@@ -1272,6 +1283,46 @@ pub(super) mod tests {
         pull_fan(&mut studio, &camera, camera.locate(tip), [0.02, 0.06]);
         assert!(!names.is_empty());
         assert_eq!(studio.handles().len(), count);
+        assert_even(&studio);
+        clean_up(path);
+    }
+
+    #[test]
+    fn fingers_keep_their_names_when_an_older_one_is_cut_off() {
+        let (mut studio, camera, path) = ball("names");
+        grow_arm(&mut studio, &camera);
+        let wrist = camera.locate(at(&studio, "limb_left.2"));
+        pull_fan(&mut studio, &camera, wrist, [0.1, -0.03]);
+        let hand = studio.fans.last().unwrap().names.clone();
+        let elbow = camera.locate(at(&studio, "limb_left.1"));
+        pull_fan(&mut studio, &camera, elbow, [0.02, 0.2]);
+        let fin = studio.fans.last().unwrap().names.clone();
+        assert!(fin.rays.iter().all(|name| !hand.rays.contains(name)));
+
+        let cut = studio.handle_named(&format!("{}.1", hand.rays[1])).unwrap();
+        assert!(studio.delete(cut));
+        assert!(
+            studio
+                .handle_named(&format!("{}.1", hand.rays[1]))
+                .is_none()
+        );
+        let tips = |studio: &Studio| -> Vec<Vec3> {
+            let tip = |name: &String| at(studio, &format!("{name}.1"));
+            fin.rays.iter().map(tip).collect()
+        };
+        let before = tips(&studio);
+        let last = at(&studio, &format!("{}.2", fin.rays[2]));
+        pull_fan(&mut studio, &camera, camera.locate(last), [0.0, 0.02]);
+        let made = &studio.fans.last().unwrap().names;
+        assert_eq!((&made.rays, &made.webs), (&fin.rays, &fin.webs));
+        for (i, (a, b)) in before.iter().zip(tips(&studio)).enumerate() {
+            assert!(a.distance(b) < 0.05, "finger {i} went from {a} to {b}");
+        }
+        // The ones that stay keep theirs when there is one more.
+        let count = fin.rays.len();
+        turn_dial(&mut studio, 0, count as f32 + 1.0);
+        let more = &studio.fans.last().unwrap().names.rays;
+        assert_eq!(more[..count], fin.rays[..]);
         assert_even(&studio);
         clean_up(path);
     }

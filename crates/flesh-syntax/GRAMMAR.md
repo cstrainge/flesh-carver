@@ -556,6 +556,9 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     from 0 to 1.
 15. `teeth_upper` and `teeth_lower` are how much longer each tooth is than the rest says,
     from the corner to the front. The last number goes for all that are left.
+    `teeth_shaped` is how many teeth those numbers were made for, if that is not
+    `teeth_count`. They are then spread over the teeth that there are, and are all back once
+    there are as many again. It is 0 unless it says so, for as many as there are.
 16. `teeth_blunt` is how blunt the teeth are, from 0 for points to 1 for pegs with round
     ends, and `teeth_flat` is how flat they are, from 0 for round to 1 for chisels. The
     front ones get the flattest. Both are 0 unless it says so.
@@ -719,7 +722,8 @@ What is sculpted lies on top of that.
 
 `squish` in the same `layer` is how much the flesh gives way where it meets the floor, from 0
 for not at all to 1: `layer fat { squish = 0.8 }`. It is 0.5 if it is left out. Flesh on the
-floor lies flat and bulges out beside that, and bone does not give way.
+floor lies flat and bulges out beside that, and bone does not give way. In a move, what
+stands on the floor settles into it by that much and by how much weight is on it.
 
 A `sac` is something soft inside of a limb that holds the skin out, like guts or a throat full
 of air. The skin lies over it and never goes in.

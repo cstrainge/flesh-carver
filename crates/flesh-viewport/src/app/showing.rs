@@ -342,6 +342,11 @@ impl App {
             is_close: self.is_close(),
             can_step_in: self.spot.is_some(),
             shows_ground: self.shows_ground,
+            shows_help: self.shows_help,
+            has_help_open: self.has_help_open,
+            held: self.modifiers,
+            latched: self.latched,
+            paints: self.paints(),
             floor: self.ground.map(|ground| ground.floor),
             floor_range: {
                 let (center, radius) = self.studio.flesh().bounding_sphere();
@@ -397,6 +402,7 @@ impl App {
             drawn: self.studio.drawn_line().iter().map(pixels).collect(),
             pull: self.studio.pull_kind(),
             growth: self.studio.growth(),
+            drawn_limb: self.studio.drawn(),
             is_pinned: self.pinnable().map(|handle| self.studio.is_pinned(handle)),
             is_broken: self
                 .turned()
@@ -486,6 +492,7 @@ impl App {
                 .flatten(),
             all_segments: (self.tool == Tool::Sculpt && self.studio.has_segments())
                 .then(|| self.studio.sculpts_all_segments()),
+            hidden_groups: self.studio.hidden_groups().to_vec(),
             export_groups: match self.tool {
                 Tool::Select => self.studio.export_groups(),
                 _ => Vec::new(),
@@ -622,6 +629,7 @@ impl App {
                 .filter(|_| self.studio.can_save())
                 .map(|tall| f64::from(tall) * f64::from(self.studio.scale())),
             unit: self.studio.unit(),
+            scale: self.studio.scale(),
             can_make_sliders: self.studio.can_save(),
             shaping: self
                 .studio
@@ -634,6 +642,7 @@ impl App {
             notices: &self.notices,
             message: match &self.message {
                 Some((text, _)) => Some(text),
+                None if self.working.is_some() => self.working.as_deref(),
                 None if self.studio.is_unveiling() => Some("Bringing your sculpting back..."),
                 None if self.studio.is_catching_up() => {
                     Some("Redoing what you sculpted on top of that...")
@@ -645,10 +654,14 @@ impl App {
             searches: self.searches,
             print: self.asks_to_print.then_some(self.print),
             order: self.asks_to_export.then_some(self.order),
+            stays_behind: (self.asks_to_export || self.asks_to_print)
+                .then(|| export::left_behind(self.studio.strokes()))
+                .flatten(),
             recent: &self.recent,
             choices: self.choices.as_deref().filter(|_| self.crashed.is_empty()),
             prefabs: &self.prefabs,
             can_go_back: self.has_begun,
+            opening: self.opening_shown(),
         }
     }
 

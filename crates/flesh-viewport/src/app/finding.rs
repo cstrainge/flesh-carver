@@ -211,7 +211,11 @@ impl App {
 
     /// Whether the cursor is over a panel.
     pub(super) fn is_over_panel(&self) -> bool {
-        self.choices.is_some() || self.next.is_some() || !self.crashed.is_empty() || self.is_covered
+        self.is_opening()
+            || self.choices.is_some()
+            || self.next.is_some()
+            || !self.crashed.is_empty()
+            || self.is_covered
     }
 
     /// Whether a drag from here turns or slides the view, whatever is under it.
@@ -279,14 +283,16 @@ impl App {
             return Some(bone);
         }
         let (at, reach) = self.touch()?;
-        self.studio.bone_near(&self.camera, at, reach).or_else(|| {
-            let ray = self.ray(self.cursor);
-            let eye = self.camera.eye();
-            // A click there would pick up something else.
-            let is_covered =
-                self.plate_under_cursor().is_some() || self.studio.strap_under(eye, ray).is_some();
-            (!is_covered).then(|| self.studio.bone_ends_under(eye, ray))?
-        })
+        let (eye, ray) = (self.camera.eye(), self.ray(self.cursor));
+        // A click there would pick up something else.
+        let is_covered =
+            self.plate_under_cursor().is_some() || self.studio.strap_under(eye, ray).is_some();
+        if is_covered && self.tool == Tool::Select {
+            return None;
+        }
+        self.studio
+            .bone_near(&self.camera, at, reach)
+            .or_else(|| (!is_covered).then(|| self.studio.bone_ends_under(eye, ray))?)
     }
 
     /// The segment of a divided bone that a drag here would make longer or shorter.

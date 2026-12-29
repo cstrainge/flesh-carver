@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Detail, Field, Joint, JointId, Plate, Pose, Quat, Scar, ScarRelief, Skin, Vec3,
+    Armature, Bone, Brush, Clay, Detail, Field, Joint, JointId, Plate, Pose, Quat, Scar,
+    ScarRelief, Skin, Vec3,
 };
 
 /// Two 30 cm bones in a line.
@@ -484,4 +485,42 @@ fn a_plate_rides_on_flesh_that_wobbles() {
     assert!((flesh.plates()[0].origin - still.origin - gone).length() < 1e-5);
     flesh.set_drift(None);
     assert!((flesh.plates()[0].origin - still.origin).length() < 1e-6);
+}
+
+/// A brush that is much wider than the plate would fill all of the ball around it with clay as
+/// fine as the plate, and then start again on a coarser grid because it is too much.
+#[test]
+fn a_brush_much_wider_than_a_plate_takes_little_clay() {
+    let (arm, _) = plated(1.5);
+    let flesh = arm.compile().unwrap();
+    let plate = &flesh.plates()[0];
+    let bare = Clay::on_plate(plate);
+    let dab = |brush, width, x: f32| {
+        let mut scar = Scar::sculpting(brush, width, 0.5);
+        scar.extend(bare.bind(plate.inside(hit(&flesh, -0.15 + x, 0.0))));
+        vec![scar]
+    };
+    let narrow = dab(Brush::Clay, 0.2 * plate.radius, 0.01);
+    let wide = dab(Brush::Inflate, 4.0 * plate.radius, 0.0);
+    let mut live = bare.clone();
+    live.add(&narrow);
+    assert_eq!(live.voxel(), bare.voxel());
+    live.begin();
+    live.sculpt(&wide[0], 0..1);
+    live.finish(&wide);
+    assert!(live.pages().len() < 12_000, "{}", live.pages().len());
+
+    let strokes = [narrow, wide];
+    let mut again = bare.clone();
+    again.follow(&flesh, &strokes);
+    assert_eq!(live.voxel(), again.voxel());
+    assert!(live.holds(&strokes) && again.holds(&strokes));
+    let at = |clay: &Clay| {
+        let mut flesh = flesh.clone();
+        flesh.set_shells(&[Arc::new(clay.clone())]);
+        [-0.03, -0.01, 0.0, 0.02].map(|x| hit(&flesh, -0.15 + x, 0.005))
+    };
+    assert_eq!(at(&live), at(&again));
+    let rose = at(&live)[2].z - at(&bare)[2].z;
+    assert!(rose > 0.05 * plate.radius, "{rose}");
 }
