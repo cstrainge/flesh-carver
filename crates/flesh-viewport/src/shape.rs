@@ -613,6 +613,47 @@ mod tests {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
+    #[test]
+    fn an_ear_grows_out_of_the_skull_and_leaves_the_neck_alone() {
+        let (_, path) = torso("ears");
+        let beast = "
+            creature Beast { anatomy {
+              spline neck {
+                points = [(0, 0, 0), (0, 0.3, 0)]
+                radius = [0.03, 0.03]
+              }
+              bone snout {
+                parent = neck.points[1]
+                points = [(0, 0, 0), (0, 0, 0.3)]
+                radius = 0.002
+              }
+              head face { parent = snout.points[1] }
+            } }";
+        std::fs::write(&path, beast).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        studio.set_mirror(true);
+        let places = ["neck.0", "neck.1", "snout.1"];
+        let before = places.map(|name| joint(&studio, name));
+
+        let front = look(&studio, 0.0);
+        let above = Vec3::new(0.03, 0.3, 0.05);
+        let crown = above + Vec3::Y * (skin(&studio, above, Vec3::Y) - 0.004);
+        assert!(studio.flesh().head_at(crown).is_some());
+        let [a, b] = [crown, crown + Vec3::Y * 0.12].map(|at| front.locate(at));
+        assert!(studio.grab_flesh(&front, front.ray(a[0], a[1])));
+        studio.pull(front.eye(), front.ray(b[0], b[1]), Follow::Limb);
+        studio.drop_joint();
+
+        assert_eq!(places.map(|name| joint(&studio, name)), before);
+        let [left, right] = ["limb_left.1", "limb_right.1"].map(|name| joint(&studio, name));
+        assert!((left.y - crown.y - 0.12).abs() < 0.02, "{crown} {left}");
+        assert!((left * Vec3::new(-1.0, 1.0, 1.0)).distance(right) < 1e-3);
+        // It is an ear, and not another neck.
+        let ear = studio.armature.find("limb_left.0").unwrap();
+        assert!(studio.armature.joint_at_rest(ear).radius < 0.04);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
     /// How far out the skin is, seen from the middle of the body.
     fn skin(studio: &Studio, from: Vec3, way: Vec3) -> f32 {
         let hit = studio.flesh().raycast(from + way * 3.0, -way).unwrap();
