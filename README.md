@@ -36,7 +36,7 @@ and only that. *Hide settings* at the top folds it away, and *Settings* brings i
 
 - **Select** picks up anything: a plate, rib, muscle, joint, eye, mouth, or the skin of a fin.
   A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone. The
-  gizmo then has the whole limb, be it a leg or a finger: drag its middle or its arrows to
+  gizmo then has the whole limb, be it a leg or a finger: drag its flesh or its arrows to
   slide the limb over the body, the round dot to swing it, the ring to turn which way it
   faces, and the square to size it. *Length* and *Thickness* do only that. So any finger
   makes a thumb, and a hand has as many of them as you like. A click on a joint has only that joint.
@@ -60,6 +60,7 @@ and only that. *Hide settings* at the top folds it away, and *Settings* brings i
   They get one gizmo together: an arrow moves all of them one way, up, sideways or to the
   front. The ring turns, the dot swings and the square sizes each limb and plate on its own
   place, so fingers stay on the hand. Picked joints turn around their middle.
+  `Esc` during any drag puts everything back as it was.
   A click on bare flesh with `Shift` picks a whole limb. *Hide the rest*, or `O`, shows only
   what is picked, close up, so that nothing is in the way. *Show everything* or `O` brings it
   all back.
@@ -467,7 +468,7 @@ Everything has a button. These are quicker:
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
 | `Page Down`, `Page Up` | Go one deeper into the body, or one out: hair, skin, flesh, bones, rig |
 | `Space` while growing | Leave a joint and keep pulling |
-| `Delete` or `Backspace` | Take off the joint, plate, muscle, string, scar or lock of hair under the pointer, with any tool. A limb closes up around a joint that goes |
+| `Delete` or `Backspace` | With Select, take off what is picked. If nothing is, and with any other tool, take off the joint, plate, muscle, string, scar or lock of hair under the pointer. A limb closes up around a joint that goes |
 | Ctrl or Cmd and drag, with Muscle, Plate, Grow, String or Web | Make a new one. Without the key a drag only changes what is there |
 | Ctrl or Cmd during a drag of a muscle | Put it on whatever is under the pointer, also on another limb |
 | Ctrl or Cmd while stretching | Move only this one point, or the rest of the limb too if you turned that off |
@@ -705,6 +706,11 @@ made to be dropped into the Content Browser with nothing to set:
 Color and normals are hooked up in the file. Roughness and light through the skin are not,
 because an `.fbx` has no place for them that Unreal reads: put `skin_orm` and `skin_subsurface`
 into the material yourself for now. We have checked all this in Blender, but not in Unreal yet.
+
+`flesh-carver export imp.flesh --send-to path/to/MyGame` skips all of that. It adds a small plugin
+to the project the first time (restart Unreal once), which then brings in every creature that you
+send: into `Content/FleshCarver/imp`, with its materials set up, and into the open level in front of
+the camera. Send it again and it changes where it stands. **We have not tried this in Unreal yet.**
 [`tests/unreal`](tests/unreal/check_import.py) has a creature and a script that will.
 
 An export of the whole creature goes into Unreal as well, but then turn on Flip Green Channel for

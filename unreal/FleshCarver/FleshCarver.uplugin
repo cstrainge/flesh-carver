@@ -1,0 +1,18 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "1",
+  "FriendlyName": "Flesh Carver",
+  "Description": "Brings in creatures that Flesh Carver sends to this project.",
+  "Category": "Importers",
+  "CreatedBy": "Flesh Carver",
+  "CreatedByURL": "https://github.com/cstrainge/flesh-carver",
+  "CanContainContent": true,
+  "EnabledByDefault": true,
+  "Installed": false,
+  "Modules": [],
+  "Plugins": [
+    { "Name": "PythonScriptPlugin", "Enabled": true },
+    { "Name": "EditorScriptingUtilities", "Enabled": true }
+  ]
+}

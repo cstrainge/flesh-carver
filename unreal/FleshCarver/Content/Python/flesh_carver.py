@@ -1,0 +1,252 @@
+"""Brings in the creatures that Flesh Carver sends to this project.
+
+Flesh Carver writes a creature into Saved/FleshCarver/NAME, and a file called `ready` last. This
+looks for those, imports the creature into Content/FleshCarver/NAME, sets up its materials, and
+puts it in the open level, in front of the camera, if it isn't in there yet. Sending it again
+updates it where it is. Nothing outside of Content/FleshCarver is changed but that level, which
+is not saved.
+"""
+
+import os
+import time
+import traceback
+
+import unreal
+
+HOME = "/Game/FleshCarver"
+SHARED = HOME + "/Shared"
+# How often to look for something new, in seconds.
+EVERY = 1.0
+
+# What each material of a creature shows: the textures that are called like this after its name.
+SURFACES = {
+    "flesh": {"color": "skin_color", "normal": "skin_normal", "orm": "skin_orm",
+              "subsurface": "skin_subsurface"},
+    "bone": {"color": "plate_color", "normal": "plate_normal", "orm": "plate_orm"},
+    "eye": {"color": "eye_color", "orm": "eye_orm"},
+    "tooth": {"color": "tooth_color", "orm": "tooth_orm"},
+}
+
+_ticker = None
+_next = 0.0
+
+
+def inbox():
+    saved = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_saved_dir())
+    return os.path.join(saved, "FleshCarver")
+
+
+def start():
+    global _ticker
+    if _ticker is None and not unreal.SystemLibrary.is_unattended():
+        _ticker = unreal.register_slate_post_tick_callback(_tick)
+
+
+def _tick(_):
+    global _next
+    now = time.monotonic()
+    if now < _next:
+        return
+    _next = now + EVERY
+    # Assets can't change while a game is played in the editor. It stays in the inbox.
+    if unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).is_in_play_in_editor():
+        return
+    receive()
+
+
+def receive():
+    """Brings in everything that waits. Returns the names."""
+    folder = inbox()
+    done = []
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        flag = os.path.join(folder, name, "ready")
+        if not os.path.isfile(flag):
+            continue
+        # First, or something that fails would be tried again every second.
+        os.remove(flag)
+        try:
+            bring(name, os.path.join(folder, name))
+            done.append(name)
+            unreal.log("Flesh Carver: %s is here" % name)
+        except Exception:
+            unreal.log_error("Flesh Carver: %s did not make it\n%s" % (name, traceback.format_exc()))
+    return done
+
+
+def bring(name, folder):
+    place = "%s/%s" % (HOME, name)
+    with unreal.ScopedSlowTask(4, "Bringing in %s" % name) as task:
+        task.make_dialog(False)
+        task.enter_progress_frame(1, "Reading textures")
+        textures = import_textures(name, folder, place + "/Textures")
+        task.enter_progress_frame(1, "Building the creature")
+        run_imports([import_task(os.path.join(folder, name + ".fbx"), place)])
+        task.enter_progress_frame(1, "Setting up materials")
+        meshes = of_class(place, unreal.SkeletalMesh)
+        if not meshes:
+            raise RuntimeError("Unreal made no skeletal mesh from it")
+        mesh = meshes[0]
+        dress(name, mesh, textures, place + "/Materials")
+        task.enter_progress_frame(1, "Putting it in the level")
+        clips = of_class(place, unreal.AnimSequence)
+        try:
+            put_in_level(name, mesh, clips[0] if clips else None)
+        except Exception:
+            # It is in the Content Browser all the same.
+            unreal.log_warning("Flesh Carver: %s is not in the level\n%s" % (name, traceback.format_exc()))
+    unreal.EditorAssetLibrary.save_directory(place, only_if_is_dirty=True, recursive=True)
+    unreal.EditorAssetLibrary.save_directory(SHARED, only_if_is_dirty=True, recursive=True)
+
+
+def import_task(path, place):
+    task = unreal.AssetImportTask()
+    task.set_editor_property("filename", path)
+    task.set_editor_property("destination_path", place)
+    # No windows, and the same assets again if they are there already.
+    task.set_editor_property("automated", True)
+    task.set_editor_property("replace_existing", True)
+    task.set_editor_property("save", False)
+    return task
+
+
+def run_imports(tasks):
+    unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks(tasks)
+
+
+def of_class(place, kind):
+    library = unreal.EditorAssetLibrary
+    assets = [library.load_asset(one) for one in library.list_assets(place, recursive=True)]
+    return [one for one in assets if isinstance(one, kind)]
+
+
+def import_textures(name, folder, place):
+    """The textures that materials need, by what their files are called after the creature."""
+    used = sorted({shown for surface in SURFACES.values() for shown in surface.values()})
+    files = os.path.join(folder, name + "_textures")
+    path = lambda shown: os.path.join(files, "%s_%s.png" % (name, shown))
+    used = [shown for shown in used if os.path.isfile(path(shown))]
+    run_imports([import_task(path(shown), place) for shown in used])
+    found = {}
+    for shown in used:
+        texture = unreal.EditorAssetLibrary.load_asset("%s/%s_%s" % (place, name, shown))
+        if not texture:
+            continue
+        kind = shown.split("_")[-1]
+        settings = unreal.TextureCompressionSettings
+        texture.set_editor_property("srgb", kind == "color")
+        if kind == "normal":
+            texture.set_editor_property("compression_settings", settings.TC_NORMALMAP)
+        elif kind != "color":
+            texture.set_editor_property("compression_settings", settings.TC_MASKS)
+        found[shown] = texture
+    return found
+
+
+def dress(name, mesh, textures, place):
+    """Gives the creature materials that show all of its textures."""
+    slots = list(mesh.get_editor_property("materials"))
+    for slot in slots:
+        called = str(slot.get_editor_property("material_slot_name"))
+        kind = next((kind for kind in SURFACES if called.endswith("_" + kind)), None)
+        if kind is None:
+            continue
+        shows = {
+            what: textures[shown] for what, shown in SURFACES[kind].items() if shown in textures
+        }
+        slot.set_editor_property("material_interface", instance(called, kind, shows, place))
+    mesh.set_editor_property("materials", slots)
+
+
+def instance(called, kind, shows, place):
+    library = unreal.MaterialEditingLibrary
+    path = "%s/%s" % (place, called)
+    if unreal.EditorAssetLibrary.does_asset_exist(path):
+        one = unreal.EditorAssetLibrary.load_asset(path)
+    else:
+        one = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+            called, place, unreal.MaterialInstanceConstant,
+            unreal.MaterialInstanceConstantFactoryNew(),
+        )
+        # An artist may give it another parent later, and that stays.
+        library.set_material_instance_parent(one, base_material(kind, shows))
+    for what, texture in shows.items():
+        library.set_material_instance_texture_parameter_value(one, what, texture)
+    library.update_material_instance(one)
+    return one
+
+
+def base_material(kind, shows):
+    """The material behind all creatures' flesh, bone, eyes or teeth. It is made only once."""
+    called = "FleshCarver_" + kind
+    path = "%s/%s" % (SHARED, called)
+    if unreal.EditorAssetLibrary.does_asset_exist(path):
+        return unreal.EditorAssetLibrary.load_asset(path)
+    library = unreal.MaterialEditingLibrary
+    to = unreal.MaterialProperty
+    material = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+        called, SHARED, unreal.Material, unreal.MaterialFactoryNew()
+    )
+    material.set_editor_property("used_with_skeletal_mesh", True)
+    material.set_editor_property("used_with_morph_targets", True)
+    if "subsurface" in shows:
+        material.set_editor_property(
+            "shading_model", unreal.MaterialShadingModel.MSM_SUBSURFACE_PROFILE
+        )
+    kinds = unreal.MaterialSamplerType
+    samplers = {"color": kinds.SAMPLERTYPE_COLOR, "normal": kinds.SAMPLERTYPE_NORMAL}
+    pins = {
+        "color": [("RGB", to.MP_BASE_COLOR)],
+        "normal": [("RGB", to.MP_NORMAL)],
+        "orm": [
+            ("R", to.MP_AMBIENT_OCCLUSION),
+            ("G", to.MP_ROUGHNESS),
+            ("B", to.MP_METALLIC),
+        ],
+        "subsurface": [("R", to.MP_OPACITY)],
+    }
+    for row, (what, texture) in enumerate(shows.items()):
+        sample = library.create_material_expression(
+            material, unreal.MaterialExpressionTextureSampleParameter2D, -500, 300 * row
+        )
+        sample.set_editor_property("parameter_name", what)
+        sample.set_editor_property("texture", texture)
+        sample.set_editor_property("sampler_type", samplers.get(what, kinds.SAMPLERTYPE_MASKS))
+        for pin, goes_to in pins[what]:
+            library.connect_material_property(sample, pin, goes_to)
+    library.recompile_material(material)
+    return material
+
+
+def put_in_level(name, mesh, clip):
+    """Those that are in the level already have the new shape by now. If there are none, one
+    goes on the floor in front of the camera."""
+    actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    for actor in actors.get_all_level_actors():
+        for part in actor.get_components_by_class(unreal.SkeletalMeshComponent):
+            if part.get_skeletal_mesh_asset() == mesh:
+                return
+    with unreal.ScopedEditorTransaction("Add %s" % name):
+        actor = actors.spawn_actor_from_object(mesh, in_front())
+        if not actor:
+            unreal.log_warning("Flesh Carver: %s could not go in this level" % name)
+            return
+        actor.set_actor_label(name)
+        part = actor.get_component_by_class(unreal.SkeletalMeshComponent)
+        if clip:
+            part.set_animation_mode(unreal.AnimationMode.ANIMATION_SINGLE_NODE)
+            part.override_animation_data(clip, True, True)
+            # Moves in the editor too, and not only once a game runs.
+            part.set_update_animation_in_editor(True)
+        actors.set_selected_level_actors([actor])
+
+
+def in_front():
+    editor = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
+    eye, turn = editor.get_level_viewport_camera_info() or (unreal.Vector(), unreal.Rotator())
+    ahead = eye + unreal.MathLibrary.get_forward_vector(turn) * 400.0
+    down = ahead - unreal.Vector(0.0, 0.0, 10000.0)
+    hit = unreal.SystemLibrary.line_trace_single(
+        editor.get_editor_world(), ahead, down, unreal.TraceTypeQuery.TRACE_TYPE_QUERY1,
+        False, [], unreal.DrawDebugTrace.NONE, True,
+    )
+    return hit.to_tuple()[4] if hit and hit.to_tuple()[0] else ahead
