@@ -108,61 +108,31 @@ pub enum Markers {
     None,
 }
 
-/// A hint that starts with the key that makes something new.
-macro_rules! hold_hint {
-    ($rest:literal) => {
-        if cfg!(target_os = "macos") {
-            concat!("Hold Cmd and ", $rest)
-        } else {
-            concat!("Hold Ctrl and ", $rest)
-        }
-    };
-}
+const MUSCLE_HINT: &str = "Hold Ctrl and drag to make a muscle. Without it, dots move its ends and slide its bulge, the diamond \
+     bends it, the square makes it thicker, the bar wider, and arrows move all of it.";
 
-const MUSCLE_HINT: &str = hold_hint!(
-    "drag to make a muscle. Without it, dots move its ends and slide its bulge, the diamond \
-     bends it, the square makes it thicker, the bar wider, and arrows move all of it."
-);
+const WEB_HINT: &str = "Hold Ctrl and draw a line on the skin. Then drag the line and a web comes out of it. Let go on another \
+     limb to hang it there, or in the open for a fin.";
 
-const WEB_HINT: &str = hold_hint!(
-    "draw a line on the skin. Then drag the line and a web comes out of it. Let go on another \
-     limb to hang it there, or in the open for a fin."
-);
+const GROW_HINT: &str = "Hold Ctrl and drag out of the body to pull a new limb from it, or from the end of a limb to add to it. \
+     Space leaves a joint on the way. Without it, a drag moves the joint it starts on.";
 
-const GROW_HINT: &str = hold_hint!(
-    "drag out of the body to pull a new limb from it, or from the end of a limb to add to it. \
-     Space leaves a joint on the way. Without it, a drag moves the joint it starts on."
-);
+const PLATE_HINT: &str = "Hold Ctrl and draw a shape on the skin, and it fills in with bone. Without it, drag a plate down to push \
+     it under the skin, or up to pull it out. Its dots reshape it.";
 
-const PLATE_HINT: &str = hold_hint!(
-    "draw a shape on the skin, and it fills in with bone. Without it, drag a plate down to push \
-     it under the skin, or up to pull it out. Its dots reshape it."
-);
+const PIECE_HINT: &str = "Hold Ctrl and drag a hand, a claw or any piece you kept out of the body. Scroll while you pull for more \
+     bones, or to turn a claw. Without it, pull one finger aside, or the skin out for more web.";
 
-const HAIR_HINT: &str = hold_hint!(
-    "drag out of the skin to pull a lock of hair from it: a mane, a beard, a whisker. Without it, \
+const HAIR_HINT: &str = "Hold Ctrl and drag out of the skin to pull a lock of hair from it: a mane, a beard, a whisker. Without it, \
      click a lock to pick it, then drag its dots to move or bend it. Hold Shift and drag over hair \
-     to comb it, or choose Paint on the right to grow whole patches."
-);
+     to comb it, or choose Paint on the right to grow whole patches.";
 
-const PIECE_HINT: &str = hold_hint!(
-    "drag a hand, a claw or any piece you kept out of the body. Scroll while you pull for more \
-     bones, or to turn a claw. Without it, pull one finger aside, or the skin out for more web."
-);
-
-const STRING_HINT: &str = hold_hint!(
-    "drag from a joint or a heart across plates, and they move with it. Without it, slide the \
+const STRING_HINT: &str = "Hold Ctrl and drag from a joint or a heart across plates, and they move with it. Without it, slide the \
      bead for how much. Past the middle they do the opposite. To show a plate where it belongs, \
-     pose the creature or click the heart, and drag the plate there."
-);
+     pose the creature or click the heart, and drag the plate there.";
 
-const VEIN_HINT: &str = if cfg!(target_os = "macos") {
-    "Press Grow veins on the right. Drag a vein to bend it, or click it and press Delete. Hold \
-     Cmd and drag to draw one."
-} else {
-    "Press Grow veins on the right. Drag a vein to bend it, or click it and press Delete. Hold \
-     Ctrl and drag to draw one."
-};
+const VEIN_HINT: &str = "Press Grow veins on the right. Drag a vein to bend it, or click it and \
+                         press `Delete`. Hold Ctrl and drag to draw one.";
 
 impl Tool {
     /// In the order of the bar.

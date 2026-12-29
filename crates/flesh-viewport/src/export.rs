@@ -86,9 +86,15 @@ impl Default for Settings {
 /// What a creature has that no file gets yet, in words for the artist. `None` if all of it goes
 /// along.
 pub fn left_behind(scars: &[Vec<Scar>]) -> Option<&'static str> {
-    let mut all = scars.iter().flatten();
-    all.any(|scar| scar.hair().is_some() && scar.is_visible())
-        .then_some("Hair can't go along yet, so it stays here.")
+    let shown = || scars.iter().flatten().filter(|scar| scar.is_visible());
+    let has_hair = shown().any(|scar| scar.hair().is_some());
+    let has_feathers = shown().any(|scar| scar.row().is_some());
+    match (has_hair, has_feathers) {
+        (true, true) => Some("Hair and feathers can't go along yet, so they stay here."),
+        (true, false) => Some("Hair can't go along yet, so it stays here."),
+        (false, true) => Some("Feathers can't go along yet, so they stay here."),
+        (false, false) => None,
+    }
 }
 
 /// Hears what is being done, in words for the artist, while a creature is written.

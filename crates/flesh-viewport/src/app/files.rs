@@ -93,6 +93,8 @@ impl App {
     /// Puts a creature on the table, and leaves everything around it as it is.
     pub(super) fn lay_down(&mut self, creature: Creature) {
         self.studio = creature.studio;
+        // That was about the one before.
+        self.writing = None;
         self.path = creature.path;
         self.is_new = creature.is_new;
         self.is_sample = creature.is_sample;
@@ -381,7 +383,11 @@ impl App {
 
     /// Sends the creature where it went last time, with nothing to answer.
     pub(super) fn send_to_game(&mut self) {
-        let last = prefs::project().and_then(|last| Project::open(&last).ok());
+        let last = self
+            .prefs
+            .folders()
+            .project
+            .and_then(|last| Project::open(&last).ok());
         match last {
             Some(project) => self.send(project, None),
             // The first time, or the project is gone.
@@ -398,7 +404,7 @@ impl App {
             .set_title("Which game? Pick its .uproject or project.godot")
             .add_filter("Unreal or Godot project", &endings);
         // Next to the last one, or where Unreal puts them. Godot has no such place.
-        let last = prefs::project();
+        let last = self.prefs.folders().project;
         let last = last.and_then(|last| last.parent().map(Path::to_owned));
         let usual = last.unwrap_or(shelf::documents().join("Unreal Projects"));
         if usual.is_dir() {
@@ -410,7 +416,7 @@ impl App {
     pub(super) fn pick_project(&mut self, path: &Path) {
         match Project::open(path) {
             Ok(project) => {
-                prefs::set_project(project.folder());
+                self.prefs.set_project(project.folder());
                 self.send(project, None);
             }
             Err(error) => self.say(format!("Nothing was sent: {error}")),
@@ -422,7 +428,7 @@ impl App {
             return;
         }
         let called = kind.name();
-        if Engine::find(kind, prefs::engine(kind)).is_none() {
+        if Engine::find(kind, self.prefs.folders().engine(kind)).is_none() {
             let dialog = rfd::AsyncFileDialog::new();
             let (dialog, wants) = match kind {
                 EngineKind::Unreal => {
@@ -461,7 +467,7 @@ impl App {
     pub(super) fn pick_engine(&mut self, kind: EngineKind, path: &Path) {
         match (Engine::picked(kind, path), kind) {
             (Some(engine), _) => {
-                prefs::set_engine(kind, engine.place());
+                self.prefs.set_engine(kind, engine.place());
                 self.ask_for_new_project(kind);
             }
             (None, EngineKind::Unreal) => {
@@ -476,12 +482,12 @@ impl App {
         if !self.can_send() {
             return;
         }
-        let Some(engine) = Engine::find(kind, prefs::engine(kind)) else {
+        let Some(engine) = Engine::find(kind, self.prefs.folders().engine(kind)) else {
             return self.ask_for_new_project(kind);
         };
         match engine.create(path) {
             Ok(project) => {
-                prefs::set_project(project.folder());
+                self.prefs.set_project(project.folder());
                 self.send(project, Some(engine));
             }
             Err(error) => self.say(format!("No project was made: {error}")),
@@ -631,7 +637,7 @@ impl App {
                 self.save_error = None;
                 self.message = None;
                 // A crash before the next image must not offer older work.
-                self.check_unsaved();
+                self.check_unsaved_now();
                 if let Some(older) = self.studio.take_merged() {
                     let older = older.file_name().unwrap_or_default().to_string_lossy();
                     self.say(format!(
@@ -714,6 +720,12 @@ mod tests {
         let lock = flesh_kernel::Scar::lock(0.02, 0.5, &flesh, &run).unwrap();
         assert!(export::left_behind(&[vec![lock.clone()]]).is_some());
         assert!(export::left_behind(app.studio.strokes()).is_none());
+        let row = lock.with_row(flesh_kernel::FeatherRow {
+            count: 3,
+            quills: std::sync::Arc::default(),
+        });
+        let told = export::left_behind(&[vec![row]]).unwrap();
+        assert!(told.contains("eathers"), "{told}");
         let told = export::print(
             &flesh,
             &[vec![lock]],

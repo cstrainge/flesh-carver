@@ -341,6 +341,7 @@ impl App {
             is_close: self.is_close(),
             can_step_in: self.spot.is_some(),
             shows_ground: self.shows_ground,
+            keymap: &self.keymap,
             shows_help: self.shows_help,
             has_help_open: self.has_help_open,
             held: self.modifiers,

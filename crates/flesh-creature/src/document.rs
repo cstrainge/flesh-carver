@@ -79,7 +79,7 @@ pub struct Document {
     /// Earlier and later versions of the file's text.
     undo: Vec<String>,
     redo: Vec<String>,
-    carve: Carved,
+    carve: Arc<Carved>,
     /// An older file that is not needed any more. See [`take_merged`](Self::take_merged).
     merged: Option<PathBuf>,
 }
@@ -175,6 +175,20 @@ pub struct Shape {
     pub aspect: f32,
 }
 
+fn contents(
+    library: &Library,
+    name: &str,
+    settled: &Settled,
+    carve: &Carved,
+    carving: &Carving,
+) -> [String; 2] {
+    let body = sliders::on_table(library, name).build();
+    let text = sliders::unsettle(library, name, settled)
+        .map_or_else(|| library.files[0].1.text(), |tree| tree.text());
+    let section = carve.text(carving, &body, &text);
+    [text, section]
+}
+
 /// Unsaved work on a creature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
@@ -264,7 +278,7 @@ impl Document {
         let body = library.creature(&name)?.build();
         let section = section::split(text).map(|(_, section)| section);
         Ok(Self::with_sliders(Document {
-            carve: carve(&library.files[0].1.text(), section, &body)?,
+            carve: Arc::new(carve(&library.files[0].1.text(), section, &body)?),
             library,
             name,
             settled: Settled::new(),
@@ -347,7 +361,7 @@ impl Document {
         }
         self.path = path.to_owned();
         self.saved = text;
-        self.carve.move_to(path);
+        Arc::make_mut(&mut self.carve).move_to(path);
         Ok(())
     }
 
@@ -365,17 +379,31 @@ impl Document {
     /// it.
     pub fn save_carving(&mut self, carving: &Carving) -> Result<(), SaveError> {
         let [_, section] = self.contents(carving);
-        self.carve.keep(section);
+        Arc::make_mut(&mut self.carve).keep(section);
         self.save()
     }
 
     /// What saving would put in the file: the creature, and the `carving` block that goes
     /// below it. As long as that is the same, there is nothing to save.
     pub fn contents(&self, carving: &Carving) -> [String; 2] {
-        let body = self.creature().build();
-        let text = self.text();
-        let section = self.carve.text(carving, &body, &text);
-        [text, section]
+        contents(
+            &self.library,
+            &self.name,
+            &self.settled,
+            &self.carve,
+            carving,
+        )
+    }
+
+    /// The same, to be worked out somewhere else, because a big creature takes a while. It is
+    /// about the creature as it is now, whatever happens to it in between.
+    pub fn contents_aside(
+        &self,
+        carving: Carving,
+    ) -> impl FnOnce() -> [String; 2] + Send + 'static {
+        let (library, name) = (self.library.clone(), self.name.clone());
+        let (settled, carve) = (self.settled.clone(), self.carve.clone());
+        move || contents(&library, &name, &settled, &carve, &carving)
     }
 
     /// The texts of the other files that it is made of, which are those that it inherits.
@@ -417,7 +445,7 @@ impl Document {
             self.saved = String::from_utf8_lossy(&text).into_owned();
         }
         if let Ok(text) = fs::read_to_string(older_file(&self.path)) {
-            self.carve.has_seen(text);
+            Arc::make_mut(&mut self.carve).has_seen(text);
         }
     }
 
@@ -426,7 +454,7 @@ impl Document {
     pub fn stand_in_for(&mut self, other: &Self) {
         self.path.clone_from(&other.path);
         self.saved.clone_from(&other.saved);
-        self.carve.stand_in_for(&other.carve);
+        Arc::make_mut(&mut self.carve).stand_in_for(&other.carve);
     }
 
     /// The older `.carve` file whose scars and pose the last save has put in the creature's
@@ -2353,7 +2381,7 @@ impl Document {
         }
         let text = self.carve.after(&self.text());
         save_text(&self.path, &mut self.saved, text)?;
-        if self.carve.is_saved() {
+        if Arc::make_mut(&mut self.carve).is_saved() {
             self.merged = Some(older);
         }
         Ok(())

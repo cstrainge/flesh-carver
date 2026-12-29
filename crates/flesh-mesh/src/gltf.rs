@@ -479,6 +479,7 @@ fn material(kind: Kind, textures: Option<&str>, images: &mut Vec<Value>) -> Valu
         Kind::Plate => ("bone", [0.8, 0.74, 0.62, 1.0], 0.5),
         Kind::Eye => ("eye", [0.85, 0.78, 0.55, 1.0], 0.1),
         Kind::Tooth => ("tooth", [0.85, 0.8, 0.68, 1.0], 0.3),
+        Kind::Hair => ("hair", [0.2, 0.14, 0.1, 1.0], 0.6),
     };
     let Some(folder) = textures else {
         return json!({
@@ -504,8 +505,13 @@ fn material(kind: Kind, textures: Option<&str>, images: &mut Vec<Value>) -> Valu
         },
         "occlusionTexture": surface,
     });
-    if matches!(kind, Kind::Skin | Kind::Plate) {
+    if matches!(kind, Kind::Skin | Kind::Plate | Kind::Hair) {
         material["normalTexture"] = image("normal");
+    }
+    if kind == Kind::Hair {
+        // The format takes this from the color, so that picture has to be see-through too.
+        material["alphaMode"] = "MASK".into();
+        material["doubleSided"] = true.into();
     }
     if kind == Kind::Skin {
         // The format has nothing for light under the skin. Our add-ons look for this.

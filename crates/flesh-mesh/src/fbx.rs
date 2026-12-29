@@ -179,22 +179,28 @@ impl<W: Write + Seek> Scene<W> {
             ("bone", [0.8, 0.74, 0.62]),
             ("eye", [0.85, 0.78, 0.55]),
             ("tooth", [0.85, 0.8, 0.68]),
+            ("hair", [0.2, 0.14, 0.1]),
         ];
         let mut materials = Vec::new();
-        for (name, color) in looks {
+        // Most creatures have none of the last one.
+        for (name, color) in looks.into_iter().take(material_count(model)) {
             materials.push(self.material(&self.called(model, name), color)?);
         }
         if let Some(folder) = textures {
             for kind in used_kinds(model) {
                 let material = materials[kind as usize];
-                let file = |shows| match self.is_unreal {
+                let is_unreal = self.is_unreal;
+                let file = |shows| match is_unreal {
                     true => unreal_file(&model.name, &file(kind, shows)),
                     false => file(kind, shows),
                 };
                 let (color, normal) = (file("color"), file("normal"));
                 self.texture(folder, &color, material, "DiffuseColor")?;
-                if matches!(kind, Kind::Skin | Kind::Plate) {
+                if matches!(kind, Kind::Skin | Kind::Plate | Kind::Hair) {
                     self.texture(folder, &normal, material, "NormalMap")?;
+                }
+                if kind == Kind::Hair {
+                    self.texture(folder, &file("opacity"), material, "TransparentColor")?;
                 }
             }
         }
@@ -342,6 +348,7 @@ impl<W: Write + Seek> Scene<W> {
         let pictures = used_kinds(model).map(|kind| match kind {
             Kind::Skin | Kind::Plate => 2,
             Kind::Eye | Kind::Tooth => 1,
+            Kind::Hair => 3,
         });
         let pictures = pictures.sum::<usize>() * usize::from(is_painted);
         let counts = [
@@ -350,7 +357,7 @@ impl<W: Write + Seek> Scene<W> {
             ("GlobalSettings", 1),
             ("Model", shapes + joints + model.pieces.len()),
             ("Geometry", shapes + targets),
-            ("Material", 4),
+            ("Material", material_count(model)),
             ("NodeAttribute", joints + model.pieces.len()),
             ("Deformer", shapes + clusters + blends + targets),
             ("Pose", 1),
@@ -973,8 +980,12 @@ fn euler(turn: Quat, last: Option<Vec3>) -> Vec3 {
     }
 }
 
+fn material_count(model: &Model) -> usize {
+    4 + usize::from(used_kinds(model).any(|kind| kind == Kind::Hair))
+}
+
 pub(crate) fn used_kinds(model: &Model) -> impl Iterator<Item = Kind> {
-    let all = [Kind::Skin, Kind::Plate, Kind::Eye, Kind::Tooth].into_iter();
+    let all = [Kind::Skin, Kind::Plate, Kind::Eye, Kind::Tooth, Kind::Hair].into_iter();
     let is_used = |kind: Kind| {
         let mut pieces = model.pieces.iter();
         pieces.any(|piece| {

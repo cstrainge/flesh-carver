@@ -133,14 +133,22 @@ impl Shell {
         let mut actions = vec![Action::Ran(command.label)];
         actions.extend(command.run);
         self.act_all(actions, window, cx);
-        match command.shows {
-            Some(Sight::Setting(name)) => {
+        if let Some(sight) = command.shows {
+            self.see(sight, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Brings something in sight.
+    pub fn see(&mut self, sight: Sight, window: &mut Window, cx: &mut Context<Self>) {
+        match sight {
+            Sight::Setting(name) => {
                 self.show_side();
                 self.point_at(&name);
             }
-            Some(Sight::Settings) => self.turn_side(),
-            Some(Sight::About) => self.shows_about = true,
-            None => {}
+            Sight::Settings => self.turn_side(),
+            Sight::About => self.shows_about = true,
+            Sight::Preferences => self.open_preferences(window, cx),
         }
         cx.notify();
     }
@@ -267,7 +275,8 @@ impl Shell {
     /// The way to everything that the app can do. It is always in sight, with its keys, so that
     /// someone new finds it.
     pub fn find_box(&self, rooms: &Rooms, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let keys = search_keys()[0].label();
+        let keys = search_keys(self.app.desk().keymap);
+        let keys = keys.first().map(|keys| keys.label());
         // Half a question would only puzzle people.
         let text = match rooms.window[0] >= 1150.0 {
             true => "What do you want to do?",
@@ -291,13 +300,13 @@ impl Shell {
             .cursor_pointer()
             .text_color(tint(DIM))
             .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(
+            .children(keys.map(|keys| {
                 div()
                     .flex_none()
                     .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(keys),
-            )
+                    .child(keys)
+            }))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.act(Action::Search(true), window, cx);
             }))
