@@ -220,6 +220,9 @@ mod tests {
         let line = "mask soft kept fat thick 0.6 loose 0.6 hang 0.35 lumps 0";
         assert!(text.contains(line), "{text}");
         let mut reopened = Studio::open(Document::open(&path).unwrap()).unwrap();
+        // Whoever only opens it to export it does not wait for anything.
+        let there = front(&reopened, 0.05);
+        assert!((there - fat[1]).abs() < 1e-3, "{there} {fat:?}");
         reopened.finish_clay();
         let there = front(&reopened, 0.05);
         assert!((there - fat[1]).abs() < 1e-3, "{there} {fat:?}");

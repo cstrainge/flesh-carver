@@ -578,6 +578,9 @@ impl Studio {
     fn open_with(document: Document, in_background: bool) -> Option<Self> {
         let mut studio = Self::lay_out(document)?;
         studio.in_background = in_background;
+        if !in_background {
+            studio.follow_pads();
+        }
         studio.repose();
         studio.set_clean();
         Some(studio)
