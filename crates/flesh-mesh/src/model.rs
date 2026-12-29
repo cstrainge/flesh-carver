@@ -14,6 +14,7 @@ use crate::{
     bits::{ball, limb, teeth},
     clips::JIGGLE,
     expressions::faces,
+    iron::soften,
     mesh,
     pack::pack,
     unwrap::{Flat, unwrap},
@@ -27,6 +28,9 @@ const EDGE: f32 = 0.055;
 const CUTS: usize = 2;
 /// How wide a tiny solid limb is at most, from its middle and for the size of the creature.
 const TINY: f32 = 0.012;
+/// A solid limb thicker than this, in radii of the creature, gets four times the quads, or
+/// the edge where it lies over the next one is ragged.
+const STOUT: f32 = 0.045;
 /// How broadly skin stretches over a joint, relative to how thick the limb is.
 const STRETCH: f32 = 1.5;
 /// Lips that touch would grow together. So a mouth is open while its skin is made, and closes
@@ -336,13 +340,17 @@ impl Model {
             if plate.is_limb {
                 // A spine as thin as this, unlike a thin wing, looks the same with a quarter of the quads.
                 let widest = plate.thickness * (1.0 / plate.narrow).max(1.0);
-                let is_tiny = widest < TINY * field.bounding_sphere().1;
-                let spared = usize::from(is_tiny);
+                let size = field.bounding_sphere().1;
+                let most = match () {
+                    () if widest < TINY * size => CUTS - 1,
+                    () if plate.thickness > STOUT * size => CUTS + 1,
+                    () => CUTS,
+                };
                 let versions = (0..=CUTS).map(|cut| {
-                    let cuts = (CUTS - cut).saturating_sub(spared);
+                    let cuts = most.saturating_sub(cut);
                     let distance = |p: Vec3| field.plate_distance(i, p);
                     let shares = |p: Vec3| skeleton.on_solid(armature, &plate.name, p);
-                    limb(plate, [cuts, CUTS - spared], distance, shares)
+                    limb(plate, [cuts, most], distance, shares)
                 });
                 return (plate, Ok(versions.collect()));
             }
@@ -684,19 +692,18 @@ fn versions(
     let meshes = mesh(surface, density)?.into_iter().rev();
     let shape = |mesh: Mesh| {
         let points = mesh.points.par_iter();
+        let normals = points.map(|p| light.gradient(*p).normalize_or(Vec3::Y));
+        let mut normals: Vec<Vec3> = normals.collect();
+        soften(light, &mesh, &mut normals);
         // Where skin was stretched over a gap, the surface under it faces another way.
-        let flat = mesh.normals();
-        let normals = points.clone().zip(&flat).map(|(p, flat)| {
-            let normal = light.gradient(*p).normalize_or(Vec3::Y);
-            if normal.dot(*flat) < ASKEW {
-                *flat
-            } else {
-                normal
+        for (normal, flat) in normals.iter_mut().zip(mesh.normals()) {
+            if normal.dot(flat) < ASKEW {
+                *normal = flat;
             }
-        });
+        }
         let weights = weigh(&mesh);
         Shape {
-            normals: normals.collect(),
+            normals,
             weights,
             uvs: Vec::new(),
             open: Vec::new(),
