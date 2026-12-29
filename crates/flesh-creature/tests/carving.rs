@@ -2,7 +2,9 @@
 //! creature's file in the meantime.
 
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
-use flesh_kernel::{Brush, Field, Pose, Quat, Scar, Vec2, Vec3};
+use flesh_kernel::{
+    Brush, Field, Finish, Move, Places, Pose, Quat, Scar, Spread, Stance, Vec2, Vec3, Within,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -277,10 +279,33 @@ fn masks_come_back_with_their_paint() {
     let path = write("masks", &beast("bone", SPINE, ""));
     let mut document = Document::open(&path).unwrap();
     let flesh = posed(&document, &[]);
+    let grimy = Finish {
+        metal: 5,
+        wears: 40,
+        spread: Spread {
+            contrast: 80,
+            ..Spread::default()
+        },
+        places: Places {
+            seams: 10,
+            folds: 80,
+            patchy: 25,
+            ..Places::default()
+        },
+        ..Finish::SCAR
+    };
     let masks: Vec<_> = [("mist-leak", true), ("Glow_2", false), ("empty", true)]
         .map(|(name, exports)| MaskLabel {
-            name: name.into(),
             exports,
+            strength: if name == "Glow_2" { 35 } else { 100 },
+            is_hidden: name != "mist-leak",
+            is_locked: name == "Glow_2",
+            finish: match name {
+                "empty" => None,
+                "mist-leak" => Some(grimy),
+                _ => Some(Finish::SCAR),
+            },
+            ..MaskLabel::new(name)
         })
         .into();
     let mut strokes = Vec::new();
@@ -299,7 +324,13 @@ fn masks_come_back_with_their_paint() {
         })
         .unwrap();
     let text = carve(&path);
-    assert!(text.contains("\nmask Glow_2 kept\n"), "{text}");
+    assert!(
+        text.contains("\nmask Glow_2 kept hidden locked strength 0.35 look #955F57 0.64 0\n"),
+        "{text}"
+    );
+    let line = "\nmask mist-leak look #955F57 0.64 0 metal 0.05 wears 0.4 folds 0.8 seams 0.1 patchy 0.25 contrast 0.8\n";
+    assert!(text.contains(line), "{text}");
+    assert!(text.contains("\nmask empty hidden\n"), "{text}");
 
     let mut again = Document::open(&path).unwrap();
     assert_eq!(again.carving().masks, masks);
@@ -397,10 +428,7 @@ fn strokes_stay_with_their_slider() {
         *scar = scar.on_slider(Some("scabs".into()));
     }
     let mut carving = document.carving().clone();
-    carving.masks.push(MaskLabel {
-        name: "slider".into(),
-        exports: true,
-    });
+    carving.masks.push(MaskLabel::new("slider"));
     carving.strokes = strokes;
     document.save_carving(&carving).unwrap();
     let text = carve(&path);
@@ -424,6 +452,52 @@ fn strokes_stay_with_their_slider() {
         on.clone().count() == 3 && on.all(|scar| scar.slider().is_some_and(|s| &**s == "scabs"))
     );
     assert_eq!(read[count].len(), 2);
+}
+
+#[test]
+fn cuts_and_what_they_show_are_kept() {
+    let path = scarred("cuts", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let mut carving = document.carving().clone();
+    let count = carving.strokes.len();
+    let points = carving.strokes[0][0].points().to_vec();
+    let of = |scar: Scar| scar.with_points(points.clone()).with_cut(true);
+    let slit = of(Scar::sculpting(Brush::Clay, 0.02, -0.5));
+    carving
+        .strokes
+        .push(vec![slit.with_taper(true), slit.clone()]);
+    carving
+        .strokes
+        .push(vec![slit.on_slider(Some("scabs".into()))]);
+    carving.masks.push(MaskLabel {
+        exports: false,
+        finish: Some(Finish::SCAR),
+        inside: Some(Within::Depth(0.0125)),
+        ..MaskLabel::new("fat")
+    });
+    carving.masks.push(MaskLabel {
+        inside: Some(Within::Bones),
+        ..MaskLabel::new("skull")
+    });
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    for line in [
+        "clay 0.02 -0.5 tapers cuts",
+        "lift 0.02 -0.5 cuts",
+        "clay 0.02 -0.5 cuts slider scabs",
+        "mask fat kept inside 0.0125 look #955F57 0.64 0",
+        "mask skull inside bones",
+    ] {
+        assert!(text.contains(&format!("\n{line}\n")), "{line}: {text}");
+    }
+    let again = Document::open(&path).unwrap();
+    assert!(again.carving_notices().is_empty());
+    assert_eq!(again.carving().masks, carving.masks);
+    let read = &again.carving().strokes;
+    assert!(read[..count].iter().flatten().all(|scar| !scar.cuts()));
+    let cut = read[count..].iter().flatten();
+    assert!(cut.clone().count() == 3 && cut.clone().all(Scar::cuts));
+    assert_eq!(cut.filter(|scar| scar.tapers()).count(), 1);
 }
 
 #[test]
@@ -746,4 +820,120 @@ fn work_on_a_file_that_someone_changed_is_not_saved_over_it() {
     let saved = document.save_carving(&Carving::default());
     assert!(matches!(saved, Err(SaveError::ChangedOnDisk(p)) if p == path));
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn moves_are_kept_key_by_key() {
+    let path = scarred("moves", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let mut wave = Move::new("wave", 45, true);
+    wave.set_key(0, Stance::default());
+    wave.set_key(
+        12,
+        Stance {
+            turns: vec![("arm.1".into(), Quat::from_rotation_z(0.5))],
+            pins: vec!["spine.0".into()],
+            shift: Vec3::Y,
+            ..Stance::default()
+        },
+    );
+    let carving = Carving {
+        moves: vec![wave],
+        ..document.carving().clone()
+    };
+    document.save_carving(&carving).unwrap();
+    let block = carve(&path);
+    for line in [
+        "\naction wave 45 loop\nat wave 0 rest\nat wave 12 turn arm.1 (0, 0, 28.65)\n",
+        "\nat wave 12 pin spine.0\nat wave 12 shift (0, 1, 0)\n",
+    ] {
+        assert!(block.contains(line), "{block}");
+    }
+
+    // Reading and writing it changes nothing, and comments stay.
+    let text = fs::read_to_string(&path).unwrap();
+    let text = text.replace("at wave 0 rest", "at wave 0 rest // starts here");
+    fs::write(&path, &text).unwrap();
+    let mut document = Document::open(&path).unwrap();
+    assert!(document.carving_notices().is_empty());
+    let carving = document.carving().clone();
+    let keys = carving.moves[0].keys();
+    assert_eq!(
+        keys.iter().map(|key| key.frame).collect::<Vec<_>>(),
+        [0, 12]
+    );
+    document.save_carving(&carving).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+
+    // What makes no sense is said, and stays in the file.
+    let broken = text.replace("45 loop", "0 loop").replace("(0, 1, 0)", "up");
+    fs::write(&path, &broken).unwrap();
+    let document = Document::open(&path).unwrap();
+    assert_eq!(document.carving_notices().len(), 2);
+    assert_eq!(document.carving().moves[0].keys().len(), 2);
+}
+
+#[test]
+fn moves_follow_joints_that_were_renumbered_by_hand() {
+    let path = scarred("moves-by-hand", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let mut nod = Move::new("nod", 30, false);
+    let turns = vec![("spine.2".into(), Quat::from_rotation_z(0.6))];
+    nod.set_key(
+        5,
+        Stance {
+            turns,
+            ..Stance::default()
+        },
+    );
+    let carving = Carving {
+        moves: vec![nod],
+        ..document.carving().clone()
+    };
+    document.save_carving(&carving).unwrap();
+    let more = SPINE.replacen("), (", "), (0, 0.1, 0), (", 1);
+    reshape(&path, &beast("bone", &more, ARM));
+    let document = Document::open(&path).unwrap();
+    let carving = document.carving();
+    let still = &carving.turns[0].0;
+    assert_ne!(still, "spine.2");
+    assert_eq!(&carving.moves[0].keys()[0].stance.turns[0].0, still);
+}
+
+#[test]
+fn a_file_keeps_how_hard_a_pen_pressed() {
+    let path = scarred("pressed", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let mut carving = document.carving().clone();
+    let points = carving.strokes[0][0].points().to_vec();
+    let mut pressed = Scar::sculpting(Brush::Clay, 0.02, 0.5);
+    for (i, anchors) in points.iter().enumerate() {
+        pressed.extend_pressed(anchors.clone(), [0.373, 1.0, 0.0][i % 3]);
+    }
+    let tapered = pressed.with_taper(true).on_slider(Some("scabs".into()));
+    // In two stretches, of which each says so.
+    carving.strokes = vec![vec![pressed], vec![tapered.clone(), tapered]];
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    // A full press goes without saying.
+    let count = |end: &str| text.lines().filter(|line| line.ends_with(end)).count();
+    assert!(
+        count(" press 0.37") > 0 && !text.contains("press 1"),
+        "{text}"
+    );
+
+    let again = Document::open(&path).unwrap();
+    assert!(again.carving_notices().is_empty());
+    assert_eq!(text.matches(" tapers").count(), 2, "{text}");
+    let [read, tapered] = &again.carving().strokes[..] else {
+        panic!("{text}");
+    };
+    assert!(tapered.len() == 2 && tapered.iter().all(Scar::tapers));
+    assert_eq!(tapered[0].slider().map(|name| &**name), Some("scabs"));
+    let read = &read[0];
+    assert!(!read.tapers());
+    assert_eq!(read.points().len(), points.len());
+    for i in 0..points.len() {
+        assert_eq!(read.press(i), [0.37, 1.0, 0.0][i % 3]);
+    }
 }

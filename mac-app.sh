@@ -11,7 +11,8 @@ cd "$(dirname "$0")"
 
 # All there is to change for another program.
 crate=flesh-carver
-name=FleshCarver
+# What people read, in Finder, the Dock and the menu bar.
+name="Flesh Carver"
 identifier=io.github.cstrainge.flesh-carver
 icon=crates/flesh-carver/icon/mac.icns
 category=public.app-category.graphics-design
@@ -20,7 +21,7 @@ copyright="Copyright © 2026 The FleshCarver contributors. MIT or Apache 2.0."
 resources="pieces LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md"
 # The files it opens. Leave the ending empty if there are none.
 file_ending=flesh
-file_kind="FleshCarver Creature"
+file_kind="Flesh Carver Creature"
 
 fail() {
     echo "$1" >&2
@@ -49,7 +50,7 @@ app=target/$name.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$program" "$app/Contents/MacOS/$crate"
-cp "$icon" "$app/Contents/Resources/$name.icns"
+cp "$icon" "$app/Contents/Resources/$crate.icns"
 for resource in $resources; do
     cp -R "$resource" "$app/Contents/Resources/"
 done
@@ -66,7 +67,7 @@ if [ -n "$file_ending" ]; then
             <key>CFBundleTypeRole</key>
             <string>Editor</string>
             <key>CFBundleTypeIconFile</key>
-            <string>$name</string>
+            <string>$crate</string>
             <key>LSHandlerRank</key>
             <string>Owner</string>
             <key>LSItemContentTypes</key>
@@ -83,7 +84,7 @@ if [ -n "$file_ending" ]; then
             <key>UTTypeDescription</key>
             <string>$file_kind</string>
             <key>UTTypeIconFile</key>
-            <string>$name</string>
+            <string>$crate</string>
             <key>UTTypeConformsTo</key>
             <array>
                 <string>public.utf8-plain-text</string>
@@ -123,7 +124,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key>
     <string>$crate</string>
     <key>CFBundleIconFile</key>
-    <string>$name</string>
+    <string>$crate</string>
     <key>CFBundleShortVersionString</key>
     <string>$version</string>
     <key>CFBundleVersion</key>
@@ -156,7 +157,7 @@ fi
 codesign --verify --strict --deep "$app"
 
 if [ -n "$notary_profile" ]; then
-    zip=target/$name-$version.zip
+    zip=target/$crate-$version.zip
     answer=target/notary.txt
     rm -f "$zip"
     ditto -c -k --keepParent "$app" "$zip"

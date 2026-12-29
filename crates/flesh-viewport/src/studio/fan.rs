@@ -279,8 +279,11 @@ impl Studio {
             .then(|| self.grab_fan(hit, facing))
             .flatten()
             .or_else(|| self.start_fan(hit, facing));
-        self.fan_grab = grabbed;
-        self.fan_grab.is_some()
+        let is_grabbed = grabbed.is_some();
+        if let Some(grab) = grabbed {
+            self.take_hold(grab);
+        }
+        is_grabbed
     }
 
     /// The nose of the head under a ray, if a pull there is to aim that head and it cannot
@@ -407,7 +410,7 @@ impl Studio {
                 let aside = hit - on_bone;
                 let aside = aside - facing * aside.dot(facing);
                 let aside = aside.clamp_length_max(0.6 * thick);
-                let aside = aside + self.fan_flank(end, &bone, on_bone, hit, facing);
+                let aside = aside + self.fan_flank(end, bone, on_bone, hit, facing);
                 // Wings and fins lie on the skin. From the side they belong in the middle or
                 // on the flank, and that is settled already.
                 let lies = self.fan_shape.skin > PALM && facing.x.abs() < 0.7;
@@ -417,7 +420,7 @@ impl Studio {
             // The end of a tail or a limb. A ball of clay has nothing but its root.
             _ if end != Armature::ROOT => (end, None, bone.end()),
             _ => {
-                let aside = self.fan_flank(end, &bone, bone.end(), hit, facing);
+                let aside = self.fan_flank(end, bone, bone.end(), hit, facing);
                 (end, None, bone.end() + aside)
             }
         };
@@ -449,7 +452,7 @@ impl Studio {
 
     /// Brings what is in hand to the pointer.
     pub fn fan_drag(&mut self, camera: &OrbitCamera, to: [f32; 2]) {
-        let Some(mut grab) = self.fan_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<FanGrab>() else {
             return;
         };
         let bare = &grab.bare.armature;
@@ -517,7 +520,7 @@ impl Studio {
         }
         grab.has_moved = true;
         self.show_fan(&grab);
-        self.fan_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Shows the body with the fan in hand, before it is in the file.
@@ -538,14 +541,14 @@ impl Studio {
 
     /// Gives the fan that is being pulled out more bones, or fewer.
     pub fn fan_wheel(&mut self, amount: f32) {
-        let Some(mut grab) = self.fan_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<FanGrab>() else {
             return;
         };
         grab.wheel += amount;
         if grab.piece.is_some() {
             // It turns a piece instead.
             self.show_fan(&grab);
-            self.fan_grab = Some(grab);
+            self.take_hold(grab);
             return;
         }
         if let Work::Pull { shape, .. } = &mut grab.work
@@ -563,13 +566,13 @@ impl Studio {
             }
         }
         self.show_fan(&grab);
-        self.fan_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Lets go of a fan. Returns false if a new one never got out of the body, or if
     /// something in the creature's file keeps it from being there.
     pub fn fan_release(&mut self) -> bool {
-        let Some(grab) = self.fan_grab.take() else {
+        let Some(grab) = self.in_hand.take::<FanGrab>() else {
             return true;
         };
         if !grab.has_moved {
@@ -645,14 +648,16 @@ impl Studio {
     }
 
     fn tune_fan(&mut self, change: impl FnOnce(&mut Plan)) {
-        if self.fan_grab.is_none() {
+        if !self.in_hand.has::<FanGrab>() {
             let made = self.made().and_then(|made| match self.mirror {
                 true => Some(made.clone()),
                 false => made.alone(&self.armature, false),
             });
-            self.fan_grab = made.and_then(|made| self.hold_fan(&made, Work::Tune));
+            if let Some(grab) = made.and_then(|made| self.hold_fan(&made, Work::Tune)) {
+                self.take_hold(grab);
+            }
         }
-        let Some(mut grab) = self.fan_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<FanGrab>() else {
             return;
         };
         if let Some(plan) = &mut grab.plan {
@@ -660,12 +665,12 @@ impl Studio {
             grab.has_moved = true;
         }
         self.show_fan(&grab);
-        self.fan_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// What can be tuned about the fan that was in hand last, or about the next one.
     pub fn fan_dials(&self) -> Vec<Dial> {
-        let plan = match &self.fan_grab {
+        let plan = match self.in_hand.get::<FanGrab>() {
             Some(grab) => grab.plan.as_ref(),
             None => self.fan_to_tune(),
         };

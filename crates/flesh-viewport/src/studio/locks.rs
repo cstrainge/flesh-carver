@@ -3,24 +3,31 @@
 use flesh_kernel::{Field, Quat, Scar, Vec2, Vec3};
 use rayon::prelude::*;
 
-use super::{Change, Studio, mirror::is_same_run};
+use super::{
+    Change, Studio,
+    combing::Combing,
+    growing_hair::{Growing, HairBrush},
+    mirror::is_same_run,
+};
 use crate::{
     Dial, Lock, OrbitCamera,
     hair::{evenly, out_of, pushed_out},
 };
 
 /// How many places along a lock its shape goes by, and which of them have a dot.
-const PLACES: usize = 10;
+pub(super) const PLACES: usize = 10;
 pub(super) const KNOTS: [usize; 4] = [0, 3, 6, 9];
 /// The thickest lock, relative to the size of the creature.
 const THICKEST: f32 = 0.1;
+/// How wide a comb can be, relative to the size of the creature.
+const COMBS: [f32; 2] = [0.04, 1.5];
 /// A drag shorter than this many times its thickness makes no lock, and what is cut off
 /// closer to the skin than this share of its length leaves none.
 const SHORTEST: f32 = 1.5;
 const STUBBLE: f32 = 0.12;
 
 /// One lock: the stroke it is, and which side of that.
-type Which = (usize, usize);
+pub(super) type Which = (usize, usize);
 
 /// The hair of a creature, and the lock in hand.
 pub(super) struct Hair {
@@ -28,20 +35,44 @@ pub(super) struct Hair {
     width: f32,
     /// How much hair is in it.
     fill: f32,
+    /// What a drag does.
+    pub(super) way: HairWay,
+    pub(super) brush: HairBrush,
+    /// How wide the comb is, relative to the size of the creature.
+    pub(super) comb: f32,
     picked: Option<Which>,
-    grab: Option<Grab>,
+    pub(super) grab: Option<Grab>,
     /// The stroke in hand as it was.
     before: Option<Vec<Scar>>,
     /// Every lock where it is now. At the end are those that are being pulled out.
-    shown: Vec<Lock>,
-    which: Vec<Which>,
+    pub(super) shown: Vec<Lock>,
+    pub(super) which: Vec<Which>,
 }
 
-enum Grab {
+pub(super) enum Grab {
     /// A new lock, through all places that the pointer went.
-    New { path: Vec<Vec3>, lock: Vec<Scar> },
+    New {
+        path: Vec<Vec3>,
+        lock: Vec<Scar>,
+    },
     /// A dot of the picked lock, and how the lock ran then.
-    Knot { knot: usize, run: Vec<Vec3> },
+    Knot {
+        knot: usize,
+        run: Vec<Vec3>,
+    },
+    Comb(Box<Combing>),
+    Growing(Box<Growing>),
+}
+
+/// What a drag with the hair tool does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum HairWay {
+    /// Pulls one lock out of the skin.
+    #[default]
+    Pull,
+    /// Grows many where it goes.
+    Paint,
+    Comb,
 }
 
 /// What letting go of a lock did.
@@ -50,6 +81,8 @@ pub enum Pulled {
     Fine,
     /// The pointer hardly moved.
     TooShort,
+    /// There is as much hair as there can be.
+    Full,
 }
 
 impl Default for Hair {
@@ -57,6 +90,9 @@ impl Default for Hair {
         Self {
             width: 0.03,
             fill: 0.7,
+            way: HairWay::Pull,
+            brush: HairBrush::default(),
+            comb: 0.3,
             picked: None,
             grab: None,
             before: None,
@@ -279,6 +315,14 @@ impl Studio {
                 self.bend_lock(camera, at, knot, &run);
                 self.hair.grab = Some(Grab::Knot { knot, run });
             }
+            Some(Grab::Comb(mut combing)) => {
+                self.comb_on(&mut combing, camera, at);
+                self.hair.grab = Some(Grab::Comb(combing));
+            }
+            Some(Grab::Growing(mut growing)) => {
+                self.grow_on(&mut growing, camera, at);
+                self.hair.grab = Some(Grab::Growing(growing));
+            }
             None => {}
         }
     }
@@ -372,15 +416,27 @@ impl Studio {
         }
     }
 
+    /// Lets go of the hair brush. If it never moved, it grows hair where it is.
+    pub fn hair_click(&mut self, camera: &OrbitCamera) -> Pulled {
+        match self.hair.grab.take() {
+            Some(Grab::Growing(growing)) => self.grow_lift(*growing, Some(camera)),
+            grab => {
+                self.hair.grab = grab;
+                self.lock_release()
+            }
+        }
+    }
+
     /// Lets go of a lock, which makes one step to undo of all that was done to it.
     pub fn lock_release(&mut self) -> Pulled {
         match self.hair.grab.take() {
-            Some(Grab::New { path, lock }) => {
+            Some(Grab::New { path, mut lock }) => {
                 self.hair.shown.truncate(self.hair.which.len());
                 let long: f32 = path.windows(2).map(|p| p[0].distance(p[1])).sum();
                 if lock.is_empty() || long < SHORTEST * self.hair.width * self.size {
                     return Pulled::TooShort;
                 }
+                self.onto_layer(&mut lock);
                 self.strands.push(self.trace(&lock));
                 self.strokes.push(lock);
                 self.undone.clear();
@@ -388,6 +444,8 @@ impl Studio {
                 self.hair.picked = Some((self.strokes.len() - 1, 0));
                 self.comb();
             }
+            Some(Grab::Comb(combing)) => self.comb_lift(*combing),
+            Some(Grab::Growing(growing)) => return self.grow_lift(*growing, None),
             Some(Grab::Knot { .. }) | None => self.keep_lock(),
         }
         Pulled::Fine
@@ -434,19 +492,22 @@ impl Studio {
     }
 
     /// Whether a lock is in the middle or has its mirror image on the other side.
-    fn is_even_hair(&self, stroke: &[Scar]) -> bool {
+    pub(super) fn is_even_hair(&self, stroke: &[Scar]) -> bool {
+        let rest = self.armature.compile();
+        rest.is_ok_and(|rest| self.is_even_hair_at(&rest, stroke))
+    }
+
+    /// The same if the body at rest is known.
+    pub(super) fn is_even_hair_at(&self, rest: &Field, stroke: &[Scar]) -> bool {
         match stroke {
             [lock] => lock
                 .twin(&self.armature)
                 .is_some_and(|twin| is_same_run(&self.flesh, lock, &twin)),
             [lock, other] => lock.twin(&self.armature).is_some_and(|twin| {
                 // Exact, because one that was moved a little on purpose is another one.
-                let rest = self.armature.compile();
-                rest.is_ok_and(|rest| {
-                    let [a, b] = [&twin, other].map(|lock| lock.run(&rest));
-                    let gaps = a.iter().zip(&b).map(|(a, b)| a.distance(*b));
-                    a.len() == b.len() && gaps.fold(0.0, f32::max) < 0.1 * lock.width()
-                })
+                let [a, b] = [&twin, other].map(|lock| lock.run(rest));
+                let gaps = a.iter().zip(&b).map(|(a, b)| a.distance(*b));
+                a.len() == b.len() && gaps.fold(0.0, f32::max) < 0.1 * lock.width()
             }),
             _ => false,
         }
@@ -469,7 +530,7 @@ impl Studio {
     /// Cuts a lock off at a place along it, or takes it out if that is close to the skin.
     pub fn lock_cut(&mut self, [stroke, side]: [usize; 2], along: f32) {
         self.lock_release();
-        let picked = std::mem::replace(&mut self.hair.picked, Some((stroke, side)));
+        let picked = self.hair.picked.replace((stroke, side));
         if along < STUBBLE {
             self.lock_delete();
         } else {
@@ -487,6 +548,16 @@ impl Studio {
 
     /// What can be set about the picked lock, or the next one.
     pub fn lock_dials(&self) -> Vec<Dial> {
+        if self.hair.way == HairWay::Paint {
+            return self.hair_brush_dials();
+        }
+        if self.combs() {
+            return vec![Dial {
+                label: "Size".to_owned(),
+                value: (self.hair.comb / COMBS[1]).sqrt(),
+                range: COMBS.map(|width| (width / COMBS[1]).sqrt()),
+            }];
+        }
         let picked = self.picked_lock();
         let (width, fill) = picked
             .and_then(|lock| Some((lock.width() / self.size, lock.brush()?.1)))
@@ -516,6 +587,13 @@ impl Studio {
 
     /// Changes the picked lock. The next one will be as thick and as full.
     pub fn set_lock_dial(&mut self, index: usize, value: f32) {
+        if self.hair.way == HairWay::Paint {
+            return self.set_hair_brush_dial(index, value);
+        }
+        if self.combs() {
+            self.hair.comb = (COMBS[1] * value * value).clamp(COMBS[0], COMBS[1]);
+            return;
+        }
         let lock = self.picked_lock().cloned();
         let tuned = match index {
             0 => {
@@ -540,21 +618,26 @@ impl Studio {
         }
     }
 
-    /// Makes the picked lock or the next one thicker or thinner.
+    /// Makes the picked lock or the next one thicker or thinner, or the comb wider.
     pub fn thicken_lock(&mut self, factor: f32) {
         let thick = self.lock_dials()[0].value;
+        let factor = if self.hair.way != HairWay::Pull {
+            factor.sqrt()
+        } else {
+            factor
+        };
         self.set_lock_dial(0, thick * factor);
         self.lock_release();
     }
 }
 
 /// Every lock has strands of its own, and keeps them.
-fn seed(stroke: usize, side: usize) -> u32 {
+pub(super) fn seed(stroke: usize, side: usize) -> u32 {
     (2 * stroke + side) as u32
 }
 
 /// A lock in the pose of `flesh`. `None` if what it was on is gone.
-fn hung(flesh: &Field, lock: &Scar, seed: u32) -> Option<Lock> {
+pub(super) fn hung(flesh: &Field, lock: &Scar, seed: u32) -> Option<Lock> {
     let run = lock.run(flesh);
     let (_, fill) = lock.brush()?;
     // One that belongs to a slider gets thicker with it.

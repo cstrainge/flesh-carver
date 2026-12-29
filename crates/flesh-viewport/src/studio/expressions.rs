@@ -5,7 +5,7 @@ use std::sync::Arc;
 use flesh_creature::Called;
 use flesh_kernel::{Armature, Expression, Field, Pose, Quat, Side, Tug, Vec3, twin_name};
 
-use super::{Body, Change, Studio};
+use super::{Body, Change, Studio, faces::FaceGrab};
 use crate::OrbitCamera;
 
 /// How near the middle a pull has to be to be the only one, relative to how far it reaches.
@@ -57,7 +57,7 @@ impl Studio {
     /// [`face_release`](Self::face_release).
     pub fn express(&mut self, name: &str, share: f32) {
         self.stop_playing();
-        if self.face_grab.is_none() {
+        if !self.in_hand.has::<FaceGrab>() {
             self.hold_face(Vec::new());
         }
         // What the hand cannot tell from nothing is nothing.
@@ -156,6 +156,13 @@ impl Studio {
         if !self.edit_file(|document| document.rename_expression(old, new), &pose) {
             return false;
         }
+        self.fit_moves(|stance| {
+            for (name, _) in &mut stance.expressions {
+                if *name == *old {
+                    *name = new.to_owned();
+                }
+            }
+        });
         pose.express(old, 0.0).express_sides(new, shares);
         if is_shaped {
             pose.shape(Some(new));
@@ -223,6 +230,9 @@ impl Studio {
             // It only shows what the expression keeps, such as no steps to the side.
             self.pose = shaping(&self.armature, &made.name);
             self.repose();
+            return;
+        }
+        if self.key_pose(&before) {
             return;
         }
         self.changes
@@ -304,7 +314,7 @@ impl Studio {
         let near = near.min_by(|a, b| away(a).total_cmp(&away(b))).cloned();
         self.tug_in_hand = near.as_ref().map(|tug| tug.name.clone());
         let [_, _, facing] = camera.axes();
-        self.tug_grab = Some(TugGrab {
+        self.take_hold(TugGrab {
             before: self.body(),
             flesh: self.flesh.clone(),
             hit,
@@ -333,7 +343,7 @@ impl Studio {
 
     /// Pulls the skin in hand to a ray.
     pub fn tug_drag(&mut self, origin: Vec3, ray: Vec3) {
-        let Some(mut grab) = self.tug_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<TugGrab>() else {
             return;
         };
         let ahead = (grab.hit - origin).dot(grab.facing) / ray.dot(grab.facing);
@@ -341,18 +351,18 @@ impl Studio {
             grab.by = origin + ray * ahead - grab.hit;
             self.show_tug(&grab);
         }
-        self.tug_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Takes more or less of the skin around along.
     pub fn tug_wheel(&mut self, factor: f32) {
-        let Some(mut grab) = self.tug_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<TugGrab>() else {
             return;
         };
         let [least, most] = REACHES.map(|reach| reach * grab.usual);
         grab.tug.reach = (grab.tug.reach * factor).clamp(least, most);
         self.show_tug(&grab);
-        self.tug_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Puts the pull in hand on the body as it was before, and its twin if the mirror is on.
@@ -403,7 +413,7 @@ impl Studio {
 
     /// Lets go of the skin, as one step to undo.
     pub fn tug_release(&mut self) {
-        let Some(grab) = self.tug_grab.take() else {
+        let Some(grab) = self.in_hand.take::<TugGrab>() else {
             return;
         };
         let Some(document) = &mut self.document else {

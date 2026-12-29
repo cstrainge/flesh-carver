@@ -8,7 +8,212 @@ use std::sync::Arc;
 
 use glam::Vec3;
 
-use crate::{Clay, Coat, Field, PosedPlate, Scar};
+use crate::{Brush, Clay, Coat, Field, PosedPlate, Scar};
+
+/// What the creature looks like where a mask is painted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Finish {
+    /// As a screen takes it (sRGB).
+    pub color: [u8; 3],
+    /// From dull at 0 to wet at 100.
+    pub shine: u8,
+    /// How much is left of the pores, from 0 to 100.
+    pub pores: u8,
+    /// From skin at 0 to bare metal at 100.
+    pub metal: u8,
+    /// Where it goes by itself.
+    pub places: Places,
+    pub spread: Spread,
+    /// How deep it wears the surface off, from 0 for not at all to 100. Then what is inside the
+    /// creature shows there and not the look itself.
+    pub wears: u8,
+}
+
+/// How a [`Finish`] spreads over its [`Places`], each from 0 to 100.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Spread {
+    /// How broad the folds, edges and seams are that count.
+    pub size: u8,
+    /// From fading out softly to ending at once.
+    pub contrast: u8,
+    /// How large blotches are.
+    pub blotches: u8,
+    /// Another number has the blotches elsewhere.
+    pub seed: u8,
+}
+
+impl Default for Spread {
+    fn default() -> Self {
+        Self::EVEN
+    }
+}
+
+/// One of the numbers in [`Spread`], and its word in the creature's file.
+pub type SpreadNumber = (&'static str, fn(&mut Spread) -> &mut u8);
+
+impl Spread {
+    const EVEN: Self = Self {
+        size: 50,
+        contrast: 50,
+        blotches: 50,
+        seed: 0,
+    };
+
+    pub const ALL: [SpreadNumber; 4] = [
+        ("size", |spread| &mut spread.size),
+        ("contrast", |spread| &mut spread.contrast),
+        ("blotches", |spread| &mut spread.blotches),
+        ("seed", |spread| &mut spread.seed),
+    ];
+
+    /// How much larger than usual something of this size is.
+    pub fn scale(size: u8) -> f32 {
+        4f32.powf((f32::from(size) - 50.0) / 50.0)
+    }
+
+    /// An amount from 0 to 1 with this contrast.
+    pub fn contrasted(&self, much: f32) -> f32 {
+        let power = 8f32.powf((f32::from(self.contrast) - 50.0) / 50.0);
+        if much < 0.5 {
+            0.5 * (2.0 * much).powf(power)
+        } else {
+            1.0 - 0.5 * (2.0 * (1.0 - much)).powf(power)
+        }
+    }
+}
+
+/// Where on the creature a [`Finish`] goes without being painted, each from 0 for not at all
+/// to 100. Paint adds to that, and wiping takes away from it.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct Places {
+    /// Down in creases, and between what stands out.
+    pub folds: u8,
+    /// Where a plate, a claw or the like meets skin or another one.
+    pub seams: u8,
+    /// On ridges, rims and points.
+    pub edges: u8,
+    /// Where bone or a plate is close below.
+    pub bone: u8,
+    /// Where light gets through, such as ears and webs.
+    pub thin: u8,
+    /// Over muscles.
+    pub muscle: u8,
+    /// On what faces up.
+    pub top: u8,
+    /// How much of all that is missing, in blotches.
+    pub patchy: u8,
+}
+
+/// One of the numbers in [`Places`], and its word in the creature's file.
+pub type PlaceNumber = (&'static str, fn(&mut Places) -> &mut u8);
+
+/// What there is of each of the [`Places`] at a point, from 0 to 1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Site {
+    pub folds: f32,
+    pub seams: f32,
+    pub edges: f32,
+    pub bone: f32,
+    pub thin: f32,
+    pub muscle: f32,
+    pub top: f32,
+    /// Which part of the blotches the point is in.
+    pub blotch: f32,
+}
+
+impl Places {
+    const NOWHERE: Self = Self {
+        folds: 0,
+        seams: 0,
+        edges: 0,
+        bone: 0,
+        thin: 0,
+        muscle: 0,
+        top: 0,
+        patchy: 0,
+    };
+
+    pub const ALL: [PlaceNumber; 8] = [
+        ("folds", |places| &mut places.folds),
+        ("seams", |places| &mut places.seams),
+        ("edges", |places| &mut places.edges),
+        ("bone", |places| &mut places.bone),
+        ("thin", |places| &mut places.thin),
+        ("muscle", |places| &mut places.muscle),
+        ("top", |places| &mut places.top),
+        ("patchy", |places| &mut places.patchy),
+    ];
+
+    /// Whether it goes nowhere by itself.
+    pub fn is_nowhere(&self) -> bool {
+        let all = [
+            self.folds,
+            self.seams,
+            self.edges,
+            self.bone,
+            self.thin,
+            self.muscle,
+            self.top,
+        ];
+        all == [0; 7]
+    }
+
+    /// How much there is by itself at a point like this, from 0 to 1.
+    pub fn at(&self, site: &Site) -> f32 {
+        let all = [
+            (self.folds, site.folds),
+            (self.seams, site.seams),
+            (self.edges, site.edges),
+            (self.bone, site.bone),
+            (self.thin, site.thin),
+            (self.muscle, site.muscle),
+            (self.top, site.top),
+        ];
+        // Two reasons to be somewhere are better than one, but there is no more than all.
+        let missing = all.map(|(much, there)| 1.0 - 0.01 * f32::from(much) * there);
+        let there = 1.0 - missing.iter().product::<f32>();
+        let patchy = 0.01 * f32::from(self.patchy);
+        let edge = (site.blotch - 0.8 * patchy) / 0.2;
+        let edge = edge.clamp(0.0, 1.0);
+        // Without any blotches it is everywhere.
+        there * (1.0 - patchy.min(0.1) / 0.1 * (1.0 - edge * edge * (3.0 - 2.0 * edge)))
+    }
+}
+
+impl Finish {
+    /// Old scar tissue: pale, a bit shinier than skin, and without pores.
+    pub const SCAR: Self = Self {
+        color: [0x95, 0x5f, 0x57],
+        shine: 64,
+        pores: 0,
+        metal: 0,
+        places: Places::NOWHERE,
+        spread: Spread::EVEN,
+        wears: 0,
+    };
+
+    /// The light that its color gives off.
+    pub fn light(&self) -> Vec3 {
+        Vec3::from(self.color.map(|v| match f32::from(v) / 255.0 {
+            v if v <= 0.040_45 => v / 12.92,
+            v => ((v + 0.055) / 1.055).powf(2.4),
+        }))
+    }
+
+    /// The same in the color that gives off this light.
+    pub fn with_light(self, light: Vec3) -> Self {
+        let color = light.to_array().map(|v| match v.clamp(0.0, 1.0) {
+            v if v <= 0.003_130_8 => 12.92 * v,
+            v => 1.055 * v.powf(1.0 / 2.4) - 0.055,
+        });
+        Self {
+            color: color.map(|v| (255.0 * v).round() as u8),
+            ..self
+        }
+    }
+}
 
 /// One mask, on the skin and on all plates. See the [module](self).
 ///
@@ -47,6 +252,56 @@ impl Mask {
         });
         mask.follow(body, strokes);
         Some(mask)
+    }
+
+    /// Where the Scar brush has left tissue that healed, and where cuts that are still open.
+    /// Neither is there if there are no such strokes. `rest` is the body at rest.
+    pub fn of_scars(rest: &Field, strokes: &[Vec<Scar>]) -> [Option<Self>; 2] {
+        // How much of the breadth of the brush such a scar takes up. See `wound`.
+        [(false, 0.55), (true, 0.4)].map(|(is_fresh, breadth)| {
+            // No mask of the artist can be called that.
+            let name: Arc<str> = if is_fresh { "open cuts" } else { "scar tissue" }.into();
+            let paint = |scar: &Scar| match scar.brush() {
+                Some((Brush::Scar, strength)) if (strength < 0.0) == is_fresh => {
+                    let paint = scar.with_width(breadth * scar.width());
+                    let paint = paint.with_brush(Brush::Paint, strength.abs().min(1.0));
+                    Some(paint.on_mask(name.clone()))
+                }
+                _ => None,
+            };
+            let strokes: Vec<Vec<Scar>> = strokes
+                .iter()
+                .map(|stroke| stroke.iter().filter_map(paint).collect::<Vec<_>>())
+                .filter(|stroke| !stroke.is_empty())
+                .collect();
+            (!strokes.is_empty()).then(|| {
+                let mut mask = Self::new(name.clone(), rest);
+                mask.follow(rest, &strokes);
+                mask
+            })
+        })
+    }
+
+    /// Where paint of the mask of this name was wiped off last, whether there was any or not.
+    /// `None` if it never was. `rest` is the body at rest.
+    pub fn of_wiped(rest: &Field, name: &Arc<str>, strokes: &[Vec<Scar>]) -> Option<Self> {
+        let turned = |scar: &Scar| match scar.brush() {
+            Some((Brush::Paint, strength)) if scar.mask() == Some(name) => {
+                Some(scar.clone().with_brush(Brush::Paint, -strength))
+            }
+            _ => None,
+        };
+        let strokes: Vec<Vec<Scar>> = strokes
+            .iter()
+            .map(|stroke| stroke.iter().filter_map(turned).collect::<Vec<_>>())
+            .filter(|stroke| !stroke.is_empty())
+            .collect();
+        let wipes = |scar: &Scar| scar.brush().is_some_and(|(_, strength)| strength > 0.0);
+        strokes.iter().flatten().any(wipes).then(|| {
+            let mut mask = Self::new(name.clone(), rest);
+            mask.follow(rest, &strokes);
+            mask
+        })
     }
 
     /// Whether it is what [`over`](Self::over) would make of these.
@@ -171,4 +426,175 @@ impl PosedMask<'_> {
     pub fn plates(&self) -> impl Iterator<Item = &Arc<Clay>> {
         self.plates.iter().flatten().filter(|clay| !clay.is_bare())
     }
+}
+
+/// Where a layer inside a creature is, which shows in [`Cuts`].
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Within {
+    /// Below the layer that is over it, and this thick.
+    Depth(f32),
+    /// Wherever a bone is that has a shape of its own: a plate or a solid limb.
+    Bones,
+    /// Wherever a muscle is.
+    Muscles,
+}
+
+/// Where strokes that [cut](Scar::cuts) went, and how the body would be without them.
+#[derive(Clone, Debug)]
+pub struct Cuts {
+    /// Painted wherever a cut went.
+    gate: Mask,
+    /// All other sculpting, on the skin and on plates that have cuts.
+    whole: Mask,
+    rest: Field,
+}
+
+impl Cuts {
+    /// `None` if nothing was cut. `rest` is the body at rest.
+    pub fn new(rest: &Field, strokes: &[Vec<Scar>]) -> Option<Self> {
+        // No mask of the artist can be called that.
+        let name: Arc<str> = "layer cuts".into();
+        let gate = |scar: &Scar| {
+            // How deep it went is for the clay to say.
+            let paint = scar.with_brush(Brush::Paint, 1.0).on_mask(name.clone());
+            (scar.cuts() && scar.is_clay() && scar.dose() > 0.0).then_some(paint)
+        };
+        let whole = |scar: &Scar| {
+            // What belongs to a slider is clay of its own elsewhere. Here all is in one.
+            let mut plain = scar.on_slider(None);
+            plain.set_dose(scar.dose());
+            (!scar.cuts() && scar.is_clay()).then_some(plain)
+        };
+        let keep = |keep: &dyn Fn(&Scar) -> Option<Scar>| -> Vec<Vec<Scar>> {
+            let strokes = strokes.iter();
+            let strokes = strokes.map(|stroke| stroke.iter().filter_map(keep).collect::<Vec<_>>());
+            strokes.filter(|stroke| !stroke.is_empty()).collect()
+        };
+        let gates = keep(&gate);
+        if gates.is_empty() {
+            return None;
+        }
+        let mut gate = Mask::new(name.clone(), rest);
+        gate.follow(rest, &gates);
+        let others = keep(&whole);
+        let mut skin = Clay::new(rest.clone());
+        skin.follow(rest, &others);
+        let cut = rest.plates().iter();
+        let cut = cut.filter(|plate| gate.clay(Some(&plate.name)).is_some());
+        let plates = cut.map(|plate| {
+            let mut clay = Clay::on_plate(plate);
+            clay.follow(rest, &others);
+            Arc::new(clay)
+        });
+        let whole = Mask {
+            name,
+            skin: Arc::new(skin),
+            plates: plates.collect(),
+        };
+        Some(Self {
+            gate,
+            whole,
+            rest: rest.clone(),
+        })
+    }
+
+    /// The cuts on a creature in some pose.
+    pub fn on<'a>(&'a self, field: &'a Field) -> PosedCuts<'a> {
+        let plates = field.plates().iter();
+        PosedCuts {
+            gate: self.gate.on(field),
+            skin: Coat::new(self.whole.skin.clone(), field),
+            plates: plates
+                .map(|plate| self.whole.clay(Some(&plate.name)))
+                .collect(),
+            rest: &self.rest,
+        }
+    }
+}
+
+/// [`Cuts`] on a creature in some pose.
+#[derive(Clone, Debug)]
+pub struct PosedCuts<'a> {
+    gate: PosedMask<'a>,
+    skin: Coat,
+    plates: Vec<Option<&'a Arc<Clay>>>,
+    rest: &'a Field,
+}
+
+impl PosedCuts<'_> {
+    /// How far below the surface that was there before the cuts a point is, on the plate of this
+    /// number or on the skin. It is 0 where nothing was cut, however deep other brushes went.
+    pub fn depth(&self, p: Vec3, plate: Option<usize>) -> f32 {
+        if self.gate.at(p, plate) <= 0.0 {
+            return 0.0;
+        }
+        let height = |clay: &Clay, q: Vec3, bare: f32| match clay.is_bare() {
+            true => 0.0,
+            false => clay.height(q, bare, false),
+        };
+        match plate {
+            Some(plate) => {
+                let Some(Some(clay)) = self.plates.get(plate) else {
+                    return 0.0;
+                };
+                let plate = &self.gate.field.plates()[plate];
+                let bare = |p: Vec3| plate.distance(p);
+                let whole = |p: Vec3, bare: f32| bare - height(clay, plate.inside(p), bare);
+                climb(p, clay.voxel(), bare, whole)
+            }
+            None => {
+                let clay = self.skin.clay();
+                let Some(q) = self.skin.to_mold(p, 0.0) else {
+                    return 0.0;
+                };
+                let bare = |q: Vec3| self.rest.bare_skin(q);
+                let whole = |q: Vec3, bare: f32| bare - height(clay, q, bare);
+                climb(q, clay.voxel(), bare, whole)
+            }
+        }
+    }
+}
+
+/// How far it is from a point inside a body to its surface, straight up from the `bare` one.
+/// `whole` tells how far things are from the surface with clay on it, given how far they are from
+/// the bare one. Deep in, only its sign is to be trusted, because brushes work on what is near
+/// them.
+fn climb(
+    from: Vec3,
+    voxel: f32,
+    bare: impl Fn(Vec3) -> f32,
+    whole: impl Fn(Vec3, f32) -> f32,
+) -> f32 {
+    let at = |p: Vec3| whole(p, bare(p));
+    let mut value = at(from);
+    if value >= 0.0 {
+        return 0.0;
+    }
+    let slope = |e: Vec3| bare(from + e * voxel) - bare(from - e * voxel);
+    let up = Vec3::new(slope(Vec3::X), slope(Vec3::Y), slope(Vec3::Z));
+    let Some(up) = up.try_normalize() else {
+        return -value;
+    };
+    let (mut below, mut above) = (0.0, None);
+    for _ in 0..64 {
+        let next = below + (-0.3 * value).max(0.5 * voxel);
+        value = at(from + up * next);
+        if value >= 0.0 {
+            above = Some(next);
+            break;
+        }
+        below = next;
+    }
+    let Some(mut above) = above else {
+        return below;
+    };
+    while above - below > 0.02 * voxel {
+        let middle = 0.5 * (below + above);
+        if at(from + up * middle) < 0.0 {
+            below = middle;
+        } else {
+            above = middle;
+        }
+    }
+    above
 }

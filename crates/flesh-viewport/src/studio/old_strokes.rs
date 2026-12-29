@@ -286,9 +286,8 @@ impl Studio {
             return;
         }
         if plate.is_none() && is_vein(from) {
-            let width = grab.clay.fitted(&from[0]).width();
-            let (clay, at) = (grab.clay.clone(), grab.at);
-            return self.bend_veins(&clay, width, at, to);
+            let (clay, picked, at) = (grab.clay.clone(), from[0].clone(), grab.at);
+            return self.bend_veins(&clay, &picked, at, to);
         }
         let slide = |scar| grab.clay.slide(scar, grab.at, to);
         let moved = from.iter().map(slide).collect();

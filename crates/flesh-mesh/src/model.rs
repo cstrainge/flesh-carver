@@ -6,7 +6,7 @@ use glam::Vec2;
 use rayon::prelude::*;
 
 use crate::{
-    Bend, Density, Face, Mesh, MeshError, Surface,
+    Bend, Clip, Density, Face, Mesh, MeshError, Surface,
     bends::{Bending, Moves, bends, plate_shares},
     bits::{ball, limb, teeth},
     expressions::faces,
@@ -59,6 +59,8 @@ pub struct Model {
     pub twists: Vec<Twist>,
     /// The joints of all eyelids, and how they turn to shut the eyes.
     pub blink: Vec<(usize, Quat)>,
+    /// The moves that it can play, see [`Self::add_moves`].
+    pub clips: Vec<Clip>,
     /// Plates that could not be turned into a mesh, and why.
     pub notices: Vec<String>,
     pub size: Size,
@@ -398,6 +400,7 @@ impl Model {
             blink: blink.collect(),
             twists: skeleton.twists(armature),
             bends,
+            clips: Vec::new(),
             faces: faces(armature, secondary, &skeleton, [field, &ajar], &pieces),
             joints: skeleton.joints,
             pieces,
@@ -686,7 +689,7 @@ pub(crate) struct Skeleton {
     /// The joint that moves each part of the field.
     movers: Vec<usize>,
     /// The limbs that wring, and which of them each part of the field is in.
-    limbs: Vec<Wrung>,
+    pub(crate) limbs: Vec<Wrung>,
     wrings: Vec<Option<usize>>,
     /// The joint of the jaw in each head of the field that has a mouth.
     pub(crate) jaws: Vec<Option<usize>>,
@@ -695,18 +698,26 @@ pub(crate) struct Skeleton {
 }
 
 /// A limb that wrings when the joint at its end twists.
-struct Wrung {
-    id: JointId,
+pub(crate) struct Wrung {
+    pub(crate) id: JointId,
     /// The bones in it, and the joints that move those.
     bones: Vec<JointId>,
     movers: Vec<usize>,
-    ends: [Vec3; 2],
+    pub(crate) ends: [Vec3; 2],
     thick: f32,
     /// The first of its [`TWISTS`] joints, which are in a row.
     first: usize,
 }
 
 impl Wrung {
+    /// The joints that go along when its end twists, with their shares if this much of the
+    /// twist does.
+    pub(crate) fn along_joints(&self, wring: f32) -> impl Iterator<Item = (usize, f32)> {
+        let share = move |i| wring * (i + 1) as f32 / TWISTS as f32;
+        let first = self.first;
+        (0..TWISTS).map(move |i| (first + i, share(i)))
+    }
+
     /// How far along it a point is, from 0 to 1.
     fn along(&self, p: Vec3) -> f32 {
         let way = self.ends[1] - self.ends[0];
@@ -979,13 +990,9 @@ impl Skeleton {
                 .into_iter()
                 .reduce(|a, b| if far(&b) > 1.01 * far(&a) { b } else { a });
             let wring = armature.joint_at_rest(limb.id).wring;
-            let along = (0..TWISTS).map(|i| {
-                let share = wring * (i + 1) as f32 / TWISTS as f32;
-                (limb.first + i, share)
-            });
             Twist {
                 joint: place(&self.places, limb.id),
-                along: along.collect(),
+                along: limb.along_joints(wring).collect(),
                 turn: turn.unwrap_or_default(),
             }
         });

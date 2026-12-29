@@ -4,7 +4,7 @@ use crate::carving::{Carved, older_file};
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
 use flesh_kernel::{
-    Armature, Beat, Bulge, Field, Form, Plate, Quat, Root, Side, Strap, Tie, Turning, Vec3,
+    Armature, Beat, Bend, Bulge, Field, Form, Plate, Quat, Root, Side, Strap, Tie, Turning, Vec3,
     twin_name,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
@@ -21,6 +21,8 @@ const TOLERANCE: f32 = 2e-4;
 mod across;
 mod cleave;
 mod contours;
+mod duplicates;
+mod edit_layers;
 mod expressions;
 mod eyes;
 mod grafts;
@@ -35,6 +37,7 @@ mod webs;
 pub use across::lone;
 pub(crate) use across::{NO_PARTS, parts_in};
 pub use cleave::{Cleave, Cleft};
+pub use duplicates::{NewPart, Work};
 pub use grafts::{Given, Graft, Grafted, alike, alike_with};
 pub use points::Renumbered;
 pub use row::{LimbCopy, New, Twin};
@@ -56,6 +59,10 @@ pub struct Document {
     /// The creature as the kernel sees it, from when someone asks until the file changes.
     built: OnceCell<Body>,
     shaping: Option<Shaping>,
+    /// The edit layer that all changes go into.
+    in_hand: Option<String>,
+    /// Why a change did not go there.
+    astray: Option<String>,
     /// The sliders that strokes belong to.
     sculpted: BTreeSet<String>,
     path: PathBuf,
@@ -254,6 +261,8 @@ impl Document {
             settled: Settled::new(),
             built: OnceCell::new(),
             shaping: None,
+            in_hand: None,
+            astray: None,
             sculpted: BTreeSet::new(),
             path: path.to_owned(),
             saved: String::new(),
@@ -588,6 +597,14 @@ impl Document {
             settled: self.settled.clone(),
             file: None,
         })
+    }
+
+    /// Starts a drag of many things at once, or starts it over from before the first move.
+    /// Each edit of it goes into an [`also`](Self::also).
+    pub fn start_over(&mut self) {
+        let drag = self.start("several");
+        self.set_tree(drag.before.clone());
+        self.drag = Some(drag);
     }
 
     /// Sets how thick the flesh is at a point. It adds to a [`drag`](Self::drag) of
@@ -1106,6 +1123,12 @@ impl Document {
         self.set_flesh("jiggle", jiggle, Armature::jiggle)
     }
 
+    /// Pulls its skin tight over what is inside, from 0 to 1. Works like
+    /// [`set_fat`](Self::set_fat).
+    pub fn set_tight(&mut self, tight: f32) -> bool {
+        self.set_flesh("tight", tight, Armature::tight)
+    }
+
     fn set_flesh(&mut self, property: &str, to: f32, read: impl Fn(&Armature) -> f32) -> bool {
         let value = Num::from((f64::from(to) * 1e3).round() / 1e3).to_string();
         let written = self.set_lines("layer", "fat", Some(vec![(property, value)]));
@@ -1540,8 +1563,17 @@ impl Document {
         let (parent, along, length) = self.seat_on(field, drag, &plate.home, plate.along)?;
         let plate = plate.clone().reseated(along, length);
         let kind = if plate.is_rod { "rod" } else { "plate" };
-        let [thickness, depth, stretch, raw, swell, loose, dome] =
-            plate_numbers(&plate).map(|n| n.to_string());
+        let [
+            thickness,
+            depth,
+            stretch,
+            raw,
+            swell,
+            loose,
+            dome,
+            ride,
+            sink,
+        ] = plate_numbers(&plate).map(|n| n.to_string());
         let outline = corners(&plate.outline);
         let sharp = indexes(&plate.sharp);
         let holes = indexes(&plate.holes);
@@ -1559,6 +1591,12 @@ impl Document {
         // Most have none of these.
         if plate.dome != 0.0 {
             lines.push(("dome", &*dome));
+        }
+        if plate.ride.is_some() {
+            lines.push(("ride", &*ride));
+        }
+        if plate.sink != 0.0 {
+            lines.push(("sink", &*sink));
         }
         if !plate.sharp.is_empty() {
             lines.push(("sharp", &*sharp));
@@ -1638,6 +1676,8 @@ impl Document {
                     "swell",
                     "loose",
                     "dome",
+                    "ride",
+                    "sink",
                 ]
                 .into_iter()
                 .zip(numbers);
@@ -1826,6 +1866,7 @@ impl Document {
                 ("soft", "0"),
                 ("taut", "0"),
                 ("wide", "[1, 1]"),
+                ("bends", "[]"),
                 ("blocks", "1"),
                 ("layer", "1"),
             ] {
@@ -1850,10 +1891,7 @@ impl Document {
         let ((from, from_offset), (to, to_offset)) = (end(from)?, end(to)?);
         let bulge = |bulge: &Bulge| {
             let [at, radius] = [to_nearest(bulge.at, 1e3), to_nearest(bulge.radius, 1e5)];
-            match to_nearest(bulge.aside, 1e3).as_str() {
-                "0" | "-0" => format!("({at}, {radius})"),
-                aside => format!("({at}, {radius}, {aside})"),
-            }
+            format!("({at}, {radius})")
         };
         let bulges: Vec<_> = strap.bulges.iter().map(bulge).collect();
         let mut lines = vec![
@@ -1872,6 +1910,14 @@ impl Document {
         }
         if strap.taut > 0.0 {
             lines.push(("taut", to_nearest(strap.taut, 1e2)));
+        }
+        if !strap.bends.is_empty() {
+            let bend = |bend: &Bend| {
+                let [at, aside] = [bend.at, bend.aside].map(|number| to_nearest(number, 1e3));
+                format!("({at}, {aside})")
+            };
+            let bends: Vec<_> = strap.bends.iter().map(bend).collect();
+            lines.push(("bends", format!("[{}]", bends.join(", "))));
         }
         if strap.wide != [1.0; 2] {
             let [start, end] = strap.wide.map(|wide| to_nearest(wide, 1e2));
@@ -2130,10 +2176,16 @@ impl Document {
             return false;
         };
         self.tidy_sliders();
-        let before = self.file_of(&drag.before, &drag.settled).text();
+        let file = self.file_of(&drag.before, &drag.settled);
+        let before = file.text();
         if before != self.text() {
+            let layered = self.put_on_layer(&file);
             self.undo.push(before);
             self.redo.clear();
+            if let Some(file) = layered {
+                self.put_on_table(file);
+                return true;
+            }
             if !self.settled.is_empty() {
                 let file = self.file();
                 self.put_on_table(file);
@@ -2218,7 +2270,7 @@ fn beat_lines(beat: &Beat) -> Vec<(&'static str, String)> {
 }
 
 /// The numbers of a plate as they are written down.
-fn plate_numbers(plate: &Plate) -> [Num; 7] {
+fn plate_numbers(plate: &Plate) -> [Num; 9] {
     [
         (plate.thickness, 1e5),
         (plate.depth, 1e2),
@@ -2227,6 +2279,8 @@ fn plate_numbers(plate: &Plate) -> [Num; 7] {
         (plate.swell, 1e2),
         (plate.loose, 1e2),
         (plate.dome, 1e2),
+        (plate.ride.unwrap_or(-1.0), 1e2),
+        (plate.sink, 1e2),
     ]
     .map(|(x, per_unit): (f32, f64)| Num::from((f64::from(x) * per_unit).round() / per_unit))
 }

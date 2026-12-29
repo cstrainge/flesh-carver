@@ -2,7 +2,7 @@ use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source, pieces};
 use flesh_kernel::{
-    Armature, Beat, Bone, Bulge, Contour, CrossSection, Expression, Eye, Form, Grain, Head,
+    Armature, Beat, Bend, Bone, Bulge, Contour, CrossSection, Expression, Eye, Form, Grain, Head,
     HeadMap, Hide, Joint, JointId, Lesson, Mouth, Plate, Pupil, Quat, Root, Shaped, Shift, Strap,
     Tie, Tug, Turning, Vec2, Vec3, Web,
 };
@@ -70,9 +70,10 @@ pub(crate) fn is_motion(kind: &str) -> bool {
 
 /// What `layer fat` sets, with the numbers that each can be.
 type SetFlesh = fn(&mut Armature, f32);
-const FLESH: [(&str, &str, SetFlesh); 2] = [
+const FLESH: [(&str, &str, SetFlesh); 3] = [
     ("amount", "from -1 to 1", Armature::set_fat),
     ("jiggle", "from 0 to 1", Armature::set_jiggle),
+    ("tight", "from 0 to 1", Armature::set_tight),
 ];
 
 /// Whether a part says how much fat the whole creature has.
@@ -641,9 +642,19 @@ fn strap(
     };
     let wide = wide.ok_or_else(|| fail("needs two widths written like `wide = [3, 1]`"))?;
     let wide = wide.map(|wide| wide as f32);
+    let bends = match properties.get("bends") {
+        None => Some(Vec::new()),
+        Some(Value::List(bends)) => bends.iter().map(bend).collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    let mut bends =
+        bends.ok_or_else(|| fail("needs bends written like `[(0.3, 0.1), (0.7, -0.05)]`"))?;
     let shape = match properties.get("shape") {
         None => Some(Vec::new()),
-        Some(Value::List(bulges)) => bulges.iter().map(bulge).collect::<Option<Vec<_>>>(),
+        Some(Value::List(bulges)) => bulges
+            .iter()
+            .map(|value| bulge(value, &mut bends))
+            .collect::<Option<Vec<_>>>(),
         _ => None,
     };
     let mut bulges =
@@ -652,6 +663,9 @@ fn strap(
     bulges.retain(|bulge| bulge.at > 0.0 && bulge.at < 1.0);
     bulges.sort_by(|a, b| a.at.total_cmp(&b.at));
     bulges.dedup_by(|a, b| a.at == b.at);
+    bends.retain(|bend| bend.at > 0.0 && bend.at < 1.0);
+    bends.sort_by(|a, b| a.at.total_cmp(&b.at));
+    bends.dedup_by(|a, b| a.at == b.at);
     for bulge in &mut bulges {
         bulge.radius = bulge.radius.clamp(thinnest, thickest);
     }
@@ -660,6 +674,7 @@ fn strap(
         ends: [end("from")?, end("to")?],
         thickness: number("thickness", 0.01)?.clamp(thinnest, thickest),
         bulges,
+        bends,
         flat: number("flat", 0.0)?.clamp(0.0, 1.0),
         tone: number("tone", 0.5)?.clamp(0.0, 1.0),
         soft: number("soft", 0.0)?.clamp(0.0, 1.0),
@@ -675,20 +690,39 @@ fn strap(
     })
 }
 
-/// Where a muscle is how thick, and how far to the side it runs there.
-fn bulge(value: &Value) -> Option<Bulge> {
+/// Where a muscle runs how far to the side.
+fn bend(value: &Value) -> Option<Bend> {
     let Value::List(pair) = value else {
         return None;
     };
-    let (at, radius, aside) = match &pair[..] {
-        [at, radius] => (at, radius, 0.0),
-        [at, radius, aside] => (at, radius, aside.number()? as f32),
+    let [at, aside] = &pair[..] else {
+        return None;
+    };
+    Some(Bend {
+        at: at.number()? as f32,
+        aside: aside.number()? as f32,
+    })
+}
+
+/// Where a muscle is how thick. Older files say here too how far to the side it runs.
+fn bulge(value: &Value, bends: &mut Vec<Bend>) -> Option<Bulge> {
+    let Value::List(pair) = value else {
+        return None;
+    };
+    let (at, radius) = match &pair[..] {
+        [at, radius] => (at, radius),
+        [at, radius, aside] => {
+            bends.push(Bend {
+                at: at.number()? as f32,
+                aside: aside.number()? as f32,
+            });
+            (at, radius)
+        }
         _ => return None,
     };
     Some(Bulge {
         at: at.number()? as f32,
         radius: radius.number()? as f32,
-        aside,
     })
 }
 
@@ -977,24 +1011,27 @@ fn hide(part: &Part<'_>, properties: &Properties<'_>) -> Result<Hide, Notice> {
         }
         Some(_) => return Err(fail("needs two numbers for `edges`")),
     }
-    match properties.get("on") {
-        None => {}
-        Some(Value::List(limbs)) => {
-            for limb in limbs {
-                let Value::Path(limb) = limb else {
-                    return Err(fail("needs a list of limbs for `on`"));
-                };
-                hide.on.push(limb.as_str().into());
-            }
-        }
-        Some(_) => return Err(fail("needs a list of limbs for `on`")),
-    }
+    let names = |property: &str, what: &str| {
+        let problem = || fail(&format!("needs a list of {what} for `{property}`"));
+        let names = match properties.get(property) {
+            None => return Ok(Vec::new()),
+            Some(Value::List(names)) => names,
+            Some(_) => return Err(problem()),
+        };
+        let names = names.iter().map(|name| match name {
+            Value::Path(name) => Ok(name.as_str().into()),
+            _ => Err(problem()),
+        });
+        names.collect::<Result<Vec<Arc<str>>, _>>()
+    };
+    hide.on = names("on", "limbs")?;
+    hide.painted = names("painted", "masks")?;
     Ok(hide)
 }
 
 /// The numbers of a [`Grain`], and the least and the most that they can be.
 pub(crate) type GrainNumber = (&'static str, [f32; 2], fn(&mut Grain) -> &mut f32);
-pub(crate) const GRAIN: [GrainNumber; 14] = [
+pub(crate) const GRAIN: [GrainNumber; 15] = [
     ("size", [0.0, 1.0], |grain| &mut grain.size),
     ("long", [0.2, 5.0], |grain| &mut grain.long),
     ("square", [0.0, 1.0], |grain| &mut grain.square),
@@ -1008,6 +1045,7 @@ pub(crate) const GRAIN: [GrainNumber; 14] = [
     ("lean", [0.0, 1.0], |grain| &mut grain.lean),
     ("marks", [0.0, 1.0], |grain| &mut grain.marks),
     ("speckle", [0.0, 1.0], |grain| &mut grain.speckle),
+    ("missing", [0.0, 1.0], |grain| &mut grain.missing),
     ("dirt", [0.0, 1.0], |grain| &mut grain.dirt),
 ];
 pub(crate) type GrainColor = (&'static str, fn(&mut Grain) -> &mut Vec3);
@@ -1063,6 +1101,8 @@ fn plate(
     };
     let lift = lift.ok_or_else(|| fail("needs its `lift` written like `(0, 0.2, 0)`"))?;
     let stretches = number("stretch", 0.0)? > 0.5;
+    let ride = number("ride", -1.0)?;
+    let [out, deep] = Plate::SINKS;
     let [_, bare] = Plate::DEPTHS;
     let mut plate = Plate {
         name: name.into(),
@@ -1080,6 +1120,8 @@ fn plate(
         raw: number("raw", 1.0)?.clamp(0.0, 1.0),
         swell: number("swell", 0.0)?.clamp(0.0, Plate::FULLEST),
         loose: number("loose", 0.0)?.clamp(0.0, 1.0),
+        ride: (ride >= 0.0).then_some(ride.min(1.0)),
+        sink: number("sink", 0.0)?.clamp(out, deep),
     };
     if !plate.has_sound_holes() {
         return Err(fail(

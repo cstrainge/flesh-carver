@@ -800,7 +800,7 @@ const MOST_PATCHES = 512u;
 const CLAY_HEAD = 22u;
 const PATCH_WORDS = 20u;
 // The words of one bone, of one cell and of one page.
-const BONE_WORDS = 34u;
+const BONE_WORDS = 35u;
 const CELL_WORDS = 67u;
 const PAGE_WORDS = 365u;
 // The same as in clay.rs of the kernel.
@@ -1085,7 +1085,8 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
             let mold = clay_bone(word + 16u);
             let from_axis = clay_away(mold, q);
             let away = from_axis.y / max(clay_radius(mold, from_axis.x), 1e-6);
-            let weight = exp(-CLAY_PULL * away * away) + 1e-12;
+            let hold = clay_number(word + 34u);
+            let weight = hold * (exp(-CLAY_PULL * away * away) + 1e-12);
             let off = p - clay_carry(mold, now, q);
             var seen = vec3f(dot(off, now.side.xyz), dot(off, now.axis.xyz), dot(off, now.front.xyz));
             let wrung = mix(now.wring.x, now.wring.y, from_axis.x);
@@ -1145,12 +1146,12 @@ fn clay_height(p: vec3f, skin: f32) -> vec3f {
 }
 
 // Gets ready to measure a normal at `p` from points this far from it. Until
-// `clay_measured`, distances are only good for comparing them with each other.
-fn clay_measure(p: vec3f, reach: f32) {
+// `clay_measured`, distances are only good for comparing them with each other. `skin` is what
+// `flesh_near` says at `p`.
+fn clay_measure(p: vec3f, reach: f32, skin: f32) {
     if sizes.clay == 0u {
         return;
     }
-    let skin = flesh_near(p, 1.0).skin;
     clay_spot = p;
     clay_step = reach;
     if (sizes.clay & 3u) != 0u {

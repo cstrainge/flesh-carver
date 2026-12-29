@@ -24,7 +24,7 @@ use flesh_viewport::{
 use crate::{
     about, ball,
     paint::{self, paint},
-    palette, side,
+    palette, side, timeline,
 };
 
 pub const PANEL: Color32 = paint::solid(colors::PANEL);
@@ -97,7 +97,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     let ball_at = vec2(-GAP - side::room(&context), UNDER_FILE_BAR);
     ball::show(&context, desk, ball_at, actions);
     tool_bar(&context, desk, actions);
-    tray(&context, desk);
+    tray(&context, desk, actions);
     side::show(&context, desk, actions);
     if let Some(choices) = desk.choices {
         chooser(&context, desk, choices, actions);
@@ -382,7 +382,7 @@ fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::
 }
 
 /// What the tool in hand does, at the bottom between the tools and the settings.
-fn tray(context: &Context, desk: &Desk<'_>) {
+fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     let id = Id::unique("tray");
     let size = || context.memory(|memory| memory.area_rect(id).map(|rect| rect.size()));
     let last_size = size();
@@ -395,7 +395,12 @@ fn tray(context: &Context, desk: &Desk<'_>) {
         .anchor(Align2::CENTER_BOTTOM, vec2(0.5 * (left - right), -GAP))
         .show(context, |ui| {
             // What the frames take.
-            ui.set_max_width((room - 30.0).min(620.0));
+            let most = if desk.timeline.is_some() {
+                1100.0
+            } else {
+                620.0
+            };
+            ui.set_max_width((room - 30.0).min(most));
             if let Some(message) = desk.message {
                 ui.vertical_centered(|ui| {
                     panel().show(ui, |ui| ui.label(RichText::new(message).color(ALARM)));
@@ -405,6 +410,28 @@ fn tray(context: &Context, desk: &Desk<'_>) {
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 4.0;
+                if let Some(it) = &desk.timeline {
+                    timeline::show(ui, desk, it, actions);
+                    let hint = match it.keys.is_empty() {
+                        true => {
+                            "Click a frame on the line, then pose the creature. That makes a key."
+                        }
+                        false => {
+                            "Posing makes a key at this frame. Drag a key to move it, with Alt to \
+                             copy it."
+                        }
+                    };
+                    ui.label(RichText::new(hint).color(DIM).size(12.0));
+                    return;
+                }
+                if let Some(layer) = &desk.layer {
+                    // Work on the wrong one is only noticed much later.
+                    let text = match &desk.why_not_on_layer {
+                        Some(why) => format!("{why}, so you can't work on it."),
+                        None => format!("Working on {}", layer.label),
+                    };
+                    ui.label(RichText::new(text).strong());
+                }
                 ui.label(plain::hint(desk));
                 let hint = "Drag beside the creature to turn it, or right-drag to turn around a \
                             spot. Scroll: zoom. Shift-drag: slide.";
@@ -632,7 +659,7 @@ pub fn offer(context: &Context, leftover: &Leftover) -> Option<Answer> {
         let title = format!("Bring back {name}?");
         ui.label(RichText::new(title).size(22.0).strong());
         let told = format!(
-            "FleshCarver stopped before you saved. This is your work from {}.",
+            "Flesh Carver stopped before you saved. This is your work from {}.",
             leftover.ago()
         );
         ui.label(RichText::new(told).color(DIM));
@@ -665,7 +692,7 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
             about::picture(ui, 64.0);
             ui.vertical(|ui| {
                 ui.add_space(6.0);
-                ui.label(RichText::new("FleshCarver").size(28.0).strong());
+                ui.label(RichText::new("Flesh Carver").size(28.0).strong());
                 ui.label(RichText::new("What are we making?").color(DIM));
             });
         });
@@ -730,8 +757,8 @@ mod tests {
 
     #[test]
     fn the_tools_stand_in_more_columns_in_a_low_window() {
-        assert_eq!(tools_abreast(900.0), 1);
-        // One column of 18 tools needs 870.
+        assert_eq!(tools_abreast(960.0), 1);
+        // One column of 20 tools needs 950.
         assert_eq!(tools_abreast(800.0), 2);
         // Full HD at 150%, less the title and task bars.
         assert_eq!(tools_abreast(640.0), 2);

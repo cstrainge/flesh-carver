@@ -10,12 +10,13 @@ use std::{
 };
 
 use flesh_viewport::{
-    Print, Tool,
+    OrbitCamera, Print, Tool,
     app::{self, App, Errand, Picked},
     colors::{ALARM, BONE, Color, DIM, EDGE, OUT, OXBLOOD, PANEL, RAISED},
     desk::{Action, Saved, WHICH},
     export::{HERO, NORMAL, Parcel, SMALLER, TEXTURES},
     hand::{self, CursorIcon, Key, Point, Sheet},
+    launch,
     marks::marks,
     recovery::Answer,
     shelf::{self, Creature},
@@ -30,7 +31,7 @@ use gpui::{
 
 use gpui_component::{Theme, ThemeMode};
 
-use self::search::Search;
+use self::{note::Note, search::Search};
 #[cfg(target_os = "macos")]
 use crate::live::{self, Live, Place};
 use crate::{
@@ -43,53 +44,38 @@ use crate::{
     pen::Pen,
     rooms::{Folds, Rooms},
     side::Side,
+    timeline::Time,
     view::{Sharpness, View},
 };
 
 /// How often to look whether hair can be drawn.
 const HAIR_CHECK: Duration = Duration::from_millis(100);
 
-const USAGE: &str = "\
-Usage: flesh-desk [CREATURE.flesh] [--copy]
-
-FleshCarver's next window. It has no panels yet: pick tools with their keys. Use
-flesh-carver for everything else.
-
---copy shows the creature the way Windows has to, through memory.";
+const MORE_USAGE: &str = "\
+The new window, flesh-desk, also knows:
+  --copy           Show the creature the way Windows has to, through memory";
 
 pub fn main() -> ExitCode {
-    let mut path = None;
+    if let Some(ended) = flesh_cli::run(std::env::args().skip(1)) {
+        return ended;
+    }
     let mut copies = cfg!(not(target_os = "macos"));
     let mut check = None;
+    let mut rest = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "-h" | "--help" => {
-                println!("{USAGE}");
-                return ExitCode::SUCCESS;
-            }
             "--copy" => copies = true,
             "--check" if cfg!(all(feature = "check", target_os = "macos")) => {
                 check = args.next().map(PathBuf::from);
             }
-            _ if arg.starts_with('-') || path.is_some() => {
-                eprintln!("{USAGE}");
-                return ExitCode::from(2);
-            }
-            _ => path = Some(PathBuf::from(arg)),
+            _ => rest.push(arg),
         }
     }
-    let creature = match path {
-        Some(path) => Creature::open(&path, &[]),
-        None => Ok(Creature::demo()),
-    };
-    match creature.and_then(|creature| run(creature, copies, check)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("flesh-desk: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    let more = format!("{}\n\n{MORE_USAGE}", flesh_cli::USAGE);
+    launch::run(rest.into_iter(), &more, |creature, camera, shows_bones| {
+        run(creature, camera, shows_bones, copies, check)
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -106,9 +92,15 @@ fn platform() -> Result<Rc<dyn gpui::Platform>, Box<dyn Error>> {
     Ok(Rc::new(platform))
 }
 
-fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
-    let camera = app::first_view(&creature.studio, creature.is_new && !creature.is_sample);
-    let app = app::start(creature, camera, true);
+fn run(
+    creature: Creature,
+    camera: OrbitCamera,
+    shows_bones: bool,
+    copies: bool,
+    check: Option<PathBuf>,
+) -> Result<(), Box<dyn Error>> {
+    let mut app = app::start(creature, camera, shows_bones);
+    app.set_build(env!("FLESH_BUILD"));
     let platform = platform()?;
     let application = gpui::Application::with_platform(platform);
     #[cfg(target_os = "macos")]
@@ -124,7 +116,7 @@ fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), B
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
-            window.set_window_title("FleshCarver");
+            window.set_window_title(&app.title());
             let shell = cx.new(|cx| Shell::new(app, window, cx));
             shell.update(cx, |shell, cx| shell.begin(copies, window, cx));
             shell
@@ -181,6 +173,7 @@ fn first_bounds(screen: Option<Bounds<Pixels>>, cx: &gpui::App) -> WindowBounds 
     }
 }
 
+mod note;
 #[cfg(all(feature = "check", target_os = "macos"))]
 mod rehearsal;
 mod search;
@@ -199,10 +192,14 @@ fn set_look(cx: &mut gpui::App) {
     theme.selection = tint(OXBLOOD).into();
 }
 
+/// How often the graphics card may give up within a minute before the window leaves it alone.
+const MOST_LOSSES: usize = 2;
+
 pub struct Shell {
     pub app: App,
     pub bar: Bar,
     pub side: Side,
+    pub time: Time,
     folds: Folds,
     rooms: Rooms,
     view: Option<View>,
@@ -210,10 +207,17 @@ pub struct Shell {
     is_behind: bool,
     /// Why there is no view, if there never will be.
     problem: Option<String>,
+    /// Whether the creature reaches the window as copied pictures.
+    copies: bool,
+    /// When the graphics card gave up lately.
+    losses: Vec<Instant>,
+    /// What the title bar says.
+    title: String,
     sharpness: Sharpness,
     path: Path,
     pen: Option<Pen>,
     search: Option<Search>,
+    note: Option<Note>,
     pub menu: Option<menus::Open>,
     pub shows_about: bool,
     icon: Arc<gpui::Image>,
@@ -239,19 +243,25 @@ impl Shell {
             may_close.unwrap_or(true)
         });
         app.give_own_place();
+        app.give_timeline();
         Self {
             app,
             bar: Bar::default(),
             side: Side::default(),
+            time: Time::default(),
             folds: Folds::default(),
             rooms: Rooms::new([1280.0, 800.0], Folds::default()),
             view: None,
             is_behind: false,
             problem: None,
+            copies: false,
+            losses: Vec::new(),
+            title: String::new(),
             sharpness: Sharpness::default(),
             path: Path::default(),
             pen: None,
             search: None,
+            note: None,
             menu: None,
             shows_about: false,
             icon: Arc::new(gpui::Image::from_bytes(
@@ -292,7 +302,36 @@ impl Shell {
             }
         })
         .detach();
+        self.copies = copies;
         warm_up(copies, window, cx);
+    }
+
+    /// Starts over with the graphics card after it has given up. The creature is not on there,
+    /// so nothing is lost.
+    fn start_card_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.view = None;
+        self.is_behind = false;
+        self.sharpness.reset();
+        if self.may_try_again(Instant::now()) {
+            // The window goes on meanwhile.
+            cx.on_next_frame(window, |this, window, cx| {
+                warm_up(this.copies, window, cx);
+                cx.notify();
+            });
+        } else {
+            self.problem = Some(
+                "the graphics card keeps giving up. Save your creature and start Flesh Carver again"
+                    .into(),
+            );
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+    }
+
+    /// Each time disturbs all other programs as well, so it is not tried forever.
+    fn may_try_again(&mut self, now: Instant) -> bool {
+        self.losses.retain(|at| now - *at < Duration::from_secs(60));
+        self.losses.push(now);
+        self.losses.len() <= MOST_LOSSES
     }
 
     fn arrive(&mut self, view: Result<View, String>, cx: &mut Context<Self>) {
@@ -336,12 +375,14 @@ impl Shell {
         // Something waits until the typing is over.
         if self.app.leaves_field() {
             self.leave_field(window, cx);
+            self.keep_note(window, cx);
             // Or it would go on waiting.
             self.app.set_panels(false, false);
             let closed = self.search.is_some().then_some(Action::Search(false));
             self.app.answer(closed.into_iter().collect(), None, false);
         }
         self.follow_search(window, cx);
+        self.follow_note(window, cx);
         if self.app.unfolds() {
             self.folds.side = Some(false);
         }
@@ -417,6 +458,13 @@ impl Shell {
         let room = window.viewport_size();
         self.rooms = Rooms::new([room.width, room.height].map(f32::from), self.folds);
         self.rooms.brush = over::brush_width(&self.app.desk());
+        self.rooms.sign = over::sign_width(&self.app.desk());
+        if self.app.desk().timeline.is_some() {
+            self.rooms.time = Rooms::TIMELINE;
+        } else {
+            self.time.shows_moves = false;
+            self.end_typing(false, window, cx);
+        }
         let [_, _, width, height] = self.rooms.view();
         self.app.set_sheet(Sheet {
             size: [width, height].map(|side| ((side * scale).round() as u32).max(1)),
@@ -429,6 +477,11 @@ impl Shell {
             self.app.go_on_to(Instant::now());
         }
         window.set_window_edited(self.app.is_unsaved());
+        let title = self.app.title();
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
         let brush = self.app.desk().ring.map(|ring| ring.at);
         self.app.set_brush(brush);
         self.app.answer(Vec::new(), None, self.side.is_pulling());
@@ -456,12 +509,16 @@ impl Shell {
         let want = self.sharpness.settle(frame, is_still, view.share(), now);
         let is_behind = match view.draw(want, area, window) {
             Ok(is_behind) => is_behind,
+            Err(_) if view.is_lost() => return self.start_card_again(window, cx),
             Err(error) => {
                 self.view = None;
                 self.problem = Some(error.to_string());
                 return cx.on_next_frame(window, |_, _, cx| cx.notify());
             }
         };
+        if let Some(shutter) = self.app.shutter() {
+            view.take(frame, shutter);
+        }
         let whole = self.app.desk().whole;
         let outline = self.rooms.outline().is_some();
         let outline = outline
@@ -486,6 +543,9 @@ impl Shell {
         let mask = Some(ContentMask { bounds: area });
         window.with_content_mask(mask, |window| paint(&marks, area.origin, window, cx));
         self.app.drawn();
+        if self.view.as_ref().is_some_and(View::is_lost) {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
     }
 
     fn shows_creature_at(&self, at: gpui::Point<Pixels>) -> bool {
@@ -528,6 +588,7 @@ impl Shell {
             return;
         };
         self.leave_field(window, cx);
+        self.keep_note(window, cx);
         self.path.start();
         self.feel_pen();
         self.app.set_modifiers(modifiers(event.modifiers));
@@ -551,7 +612,10 @@ impl Shell {
         let Some(button) = button(event.button) else {
             return;
         };
-        if self.drop_slider(window, cx) || self.drop_color(window, cx) || self.drop_ball(window, cx)
+        if self.drop_slider(window, cx)
+            || self.drop_color(window, cx)
+            || self.drop_ball(window, cx)
+            || self.drop_time(event.modifiers.alt, window, cx)
         {
             return;
         }
@@ -599,11 +663,15 @@ impl Shell {
         if self.pull_slider(event.position, window, cx)
             || self.pull_color(event.position, window, cx)
             || self.pull_ball(event.position, window, cx)
+            || self.pull_time(event.position, window, cx)
         {
             return;
         }
         self.app.set_modifiers(modifiers(event.modifiers));
-        let is_typing = self.search.is_some() || self.side.is_typing(window, cx);
+        let is_typing = self.search.is_some()
+            || self.note.is_some()
+            || self.is_typing_time()
+            || self.side.is_typing(window, cx);
         let is_covered = is_typing || !self.shows_creature_at(event.position);
         self.app.set_panels(is_covered, is_typing);
         self.feel_pen();
@@ -632,18 +700,27 @@ impl Shell {
             }
             return;
         }
+        if self.time.shows_moves && event.keystroke.key == "escape" {
+            self.time.shows_moves = false;
+            return cx.notify();
+        }
         if self.menu_key(&event.keystroke.key, window, cx) {
             return;
         }
         // Letters go into the field and are no keys for tools then.
-        if self.side.is_typing(window, cx) {
+        if self.note.is_some() || self.is_typing_time() || self.side.is_typing(window, cx) {
             self.app.set_panels(true, true);
         }
         if let Some(key) = key(&event.keystroke)
             && !(event.is_held && App::ignores_repeats(&key))
         {
+            let had_note = self.note.is_some();
             self.app.key(key);
             self.follow(window, cx);
+            if self.note.is_some() && !had_note {
+                // The letter that opens the field does not go into it.
+                cx.stop_propagation();
+            }
         }
     }
 
@@ -786,7 +863,7 @@ impl Shell {
         }));
         self.shows_about.then(|| {
             ask(
-                "FleshCarver".into(),
+                "Flesh Carver".into(),
                 concat!("Version ", env!("CARGO_PKG_VERSION")).into(),
                 div()
                     .flex()
@@ -916,7 +993,7 @@ impl Shell {
             return Some(ask(
                 format!("Bring back {}?", shelf::name(&leftover.work.path)),
                 format!(
-                    "FleshCarver stopped before you saved. This is your work from {}.",
+                    "Flesh Carver stopped before you saved. This is your work from {}.",
                     leftover.ago()
                 ),
                 div().flex().flex_wrap().gap_2().children(answers),
@@ -990,6 +1067,15 @@ impl Shell {
     fn status(&self) -> impl IntoElement + use<> {
         let desk = self.app.desk();
         let told = desk.message.map(str::to_owned);
+        let hint = match &desk.timeline {
+            Some(_) if desk.is_playing => "Playing. Stop it, or click the line, to work on a frame.",
+            Some(line) if line.keys.is_empty() => {
+                "Pose the creature to make the first key. Then click further along and pose it again."
+            }
+            Some(_) => "Posing makes a key at this frame. Drag a key to move it, with Alt to copy it.",
+            None => flesh_viewport::plain::hint(&desk),
+        }
+        .to_owned();
         div()
             .absolute()
             .left_0()
@@ -1004,12 +1090,7 @@ impl Shell {
             .bg(tint(DEEP))
             .text_size(px(13.0))
             .text_color(tint(if told.is_some() { ALARM } else { BONE }))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(told.unwrap_or_else(|| flesh_viewport::plain::hint(&desk).to_owned())),
-            )
+            .child(div().min_w_0().truncate().child(told.unwrap_or(hint)))
     }
 }
 
@@ -1153,6 +1234,10 @@ impl Render for Shell {
         let waiting = self.view.is_none().then(|| {
             let (text, color) = match &self.problem {
                 Some(problem) => (format!("The creature cannot be drawn: {problem}"), ALARM),
+                None if !self.losses.is_empty() => (
+                    "The graphics card gave up. Starting it again, your creature is safe.".into(),
+                    DIM,
+                ),
                 None => (
                     "Getting the graphics card ready. The first time can take a minute.".into(),
                     DIM,
@@ -1167,7 +1252,7 @@ impl Render for Shell {
                 .p_6()
                 .bg(tint(PANEL))
                 .text_color(tint(color))
-                .child(text)
+                .child(div().max_w_full().text_center().child(text))
         });
         if !cx.has_active_drag() {
             self.held = None;
@@ -1217,10 +1302,13 @@ impl Render for Shell {
             .children(self.over(&rooms, cx))
             .children((rooms.tools > 0.0).then(|| self.tool_bar(&rooms, cx)))
             .children((rooms.side > 0.0).then(|| self.side(&rooms, window, cx)))
+            .children(self.timeline(&rooms, cx))
             .child(self.status())
+            .children(self.moves(&rooms, cx))
             .children(self.behind_menu(cx))
             .child(self.top(&rooms, cx))
             .children(self.question(cx))
+            .children(self.show_note(cx))
             .children(self.show_search(window, cx))
             .children(self.about(cx))
             .child(landing)

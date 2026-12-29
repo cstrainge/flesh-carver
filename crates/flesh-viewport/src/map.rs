@@ -141,7 +141,7 @@ impl SpaceMap {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let pipeline = |name| {
+        let pipeline = &|name: &'static str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(name),
                 layout: Some(&pipeline_layout),
@@ -151,13 +151,27 @@ impl SpaceMap {
                 cache: None,
             })
         };
+        // All at once, because a card can take seconds over each the first time.
+        let names = [
+            "map_blocks",
+            "map_touched",
+            "map_cells",
+            "map_near",
+            "map_list",
+            "map_samples",
+        ];
+        let [blocks, touched, cells, near, listing, samples] = std::thread::scope(|scope| {
+            names
+                .map(|name| scope.spawn(move || pipeline(name)))
+                .map(|made| made.join().expect("a program for the map"))
+        });
         Self {
-            blocks: pipeline("map_blocks"),
-            touched: pipeline("map_touched"),
-            cells: pipeline("map_cells"),
-            near: pipeline("map_near"),
-            listing: pipeline("map_list"),
-            samples: pipeline("map_samples"),
+            blocks,
+            touched,
+            cells,
+            near,
+            listing,
+            samples,
             layout,
             buffer: buffer(device, HEAD),
             list: buffer(device, LIST_HEAD),

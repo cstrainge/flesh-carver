@@ -5,12 +5,12 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use flesh_creature::{Clay, MaskLabel, Unit};
-use flesh_kernel::{Floor, Pupil, Vec3, Veins};
+use flesh_creature::{Clay, EditLayer, MaskLabel, Unit};
+use flesh_kernel::{Finish, Floor, Pupil, Vec3, Veins, Within};
 use flesh_mesh::Print;
 
 use crate::{
-    Axis, Brushes, Dial, Face, Feature, Grip, HideLook, HideZone, Kind, Light, MaskBrush,
+    Axis, Brushes, Dial, Face, Feature, Grip, HairWay, HideLook, HideZone, Kind, Light, MaskBrush,
     MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes,
     colors::Color, export::Parcel, hand::CursorIcon,
 };
@@ -71,6 +71,10 @@ pub enum Look {
     Point,
     /// A place for one more.
     Between,
+    /// Steers a muscle around things.
+    Bend,
+    /// The same, where it is still straight.
+    BendMore,
     /// Makes a muscle thicker here.
     Thick,
     /// Letting go removes it.
@@ -142,6 +146,12 @@ pub struct Desk<'a> {
     pub can_play: bool,
     pub is_playing: bool,
     pub is_posed: bool,
+    /// Whether there are eyeballs to turn.
+    pub has_gaze: bool,
+    /// Whether the window can show a timeline.
+    pub can_animate: bool,
+    /// The move that is being made, while there is one.
+    pub timeline: Option<Timeline>,
     /// How thick the selected joint is.
     pub thickness: Option<f32>,
     /// What that is colored with, if it is solid.
@@ -156,6 +166,8 @@ pub struct Desk<'a> {
     pub fat: f32,
     /// How loose all of its flesh is, from 0 to 1.
     pub jiggle: f32,
+    /// How tight its skin is, from 0 to 1.
+    pub tight: f32,
     /// Whether a drag only fattens one place.
     pub fattens_spot: bool,
     pub shapes_spot: bool,
@@ -168,6 +180,8 @@ pub struct Desk<'a> {
     /// Whether the next drag pulls out a row.
     pub pulls_row: bool,
     pub limb_follows: bool,
+    /// Whether a pen that can tell how hard it presses was used since the start.
+    pub has_pen: bool,
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
     /// Whether the joint is on a limb that could be selected as a whole.
@@ -186,6 +200,11 @@ pub struct Desk<'a> {
     pub linked: usize,
     /// Whether the limb in hand is one of them, and how many there are like it, if a limb is.
     pub is_linked: bool,
+    /// How many limbs are like the one that the others are to be made like, without itself.
+    /// `None` if none is picked.
+    pub to_match: Option<usize>,
+    /// How many whole limbs are selected together, if not all of them are linked yet.
+    pub can_link: usize,
     pub like: usize,
     pub muscles: MuscleKind,
     /// What a click makes, if not a fan.
@@ -195,6 +214,8 @@ pub struct Desk<'a> {
     /// The limb that is dressed alone.
     pub dressed: Option<&'a str>,
     pub hide_zone: HideZone,
+    /// Whether what the creature wears is only where it is painted.
+    pub is_hide_painted: bool,
     /// The colors of the skin and of its spots, if it wears anything.
     pub hide_colors: Option<[Vec3; 2]>,
     /// The colors inside of the mouth that was in hand last, and of its teeth.
@@ -208,6 +229,8 @@ pub struct Desk<'a> {
     pub has_stroke: bool,
     /// Whether a lock of hair is picked.
     pub has_lock: bool,
+    /// What a drag with the hair tool does.
+    pub hair_way: HairWay,
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,
     /// What veins are like, whether there are some, and the only limb that they grow on.
@@ -215,6 +238,8 @@ pub struct Desk<'a> {
     pub has_veins: bool,
     pub veined: Option<&'a str>,
     pub masks: &'a [MaskLabel],
+    /// What the thickness of the layers inside goes by.
+    pub girth: f32,
     pub picked_mask: Option<usize>,
     pub mask_brush: MaskBrush,
     /// The brush on the skin.
@@ -232,6 +257,11 @@ pub struct Desk<'a> {
     /// Whether a pull at the skin was in hand last.
     pub has_tug: bool,
     pub sliders: Vec<OwnSlider>,
+    /// The edit layer that everything goes into, which is one of those sliders, or `None` for
+    /// the plain creature.
+    pub layer: Option<OwnSlider>,
+    /// Why nothing can be done to that layer, such as that it is hidden.
+    pub why_not_on_layer: Option<String>,
     /// How tall the real creature is at rest, in meters, if it has a file to keep that in.
     pub height: Option<f64>,
     /// What the artist picked to see sizes in.
@@ -312,6 +342,8 @@ pub struct Desk<'a> {
     pub has_line: bool,
     /// Whether the skin over the plate in hand stretches or tears.
     pub skin_stretches: Option<bool>,
+    /// Whether the plate in hand rides over a joint, if there is one under it.
+    pub rides: Option<bool>,
     /// The edge of the plate that is being drawn, in pixels of the window.
     pub sketch: Vec<[f32; 2]>,
     /// What a click would cut off, in pixels of the window.
@@ -339,12 +371,68 @@ pub enum Saved<'a> {
     Failed(&'a str),
 }
 
+/// A move of the creature along a line of time, in frames.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Timeline {
+    /// All moves of the creature.
+    pub names: Vec<Arc<str>>,
+    /// This one. It is not among the others until it has a key.
+    pub name: Arc<str>,
+    pub frames: u32,
+    pub loops: bool,
+    /// Where its key poses are.
+    pub keys: Vec<u32>,
+    /// Those that only hold some of the face.
+    pub face_keys: Vec<u32>,
+    /// Whether there are eyelids.
+    pub can_blink: bool,
+    /// Where the creature is right now.
+    pub frame: f32,
+}
+
+impl Timeline {
+    pub fn has_key(&self) -> bool {
+        self.keys.contains(&(self.frame.round() as u32))
+    }
+}
+
 /// What the artist asked for. Recordings have these in them, so whatever is in one has to be
 /// readable by serde, and must not say where a file is. See [`trip`](crate::trip).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
+    /// Opens or closes the timeline.
+    Animate(bool),
+    PickMove(String),
+    NewMove,
+    /// Gives the move on the timeline another name.
+    NameMove(String),
+    DeleteMove,
+    /// Whether the move goes on from its start when it is over.
+    LoopMove(bool),
+    /// How many frames it takes.
+    MoveLength(u32),
+    GoToFrame(u32),
+    /// To the next key pose, or the one before.
+    GoToKey {
+        forward: bool,
+    },
+    /// Makes a key of how the creature stands now.
+    SetKey,
+    /// Turns all eyes to whoever is looking at the creature.
+    LookAtMe,
+    /// Shuts all eyes at this frame and opens them again.
+    Blink,
+    DeleteKey(u32),
+    /// Puts a key at another frame, or a copy of it.
+    SlideKey {
+        from: u32,
+        to: u32,
+        copies: bool,
+    },
     /// Whether to change old strokes instead of making new ones.
     PickStrokes(bool),
+    /// What a drag with the hair tool does from now on.
+    Hair(HairWay),
     Pick(Tool),
     /// Lists the creatures to choose from.
     Choose,
@@ -466,9 +554,12 @@ pub enum Action {
     TieEnds(bool),
     Fat(f32),
     Jiggle(f32),
+    Tight(f32),
     FattenSpot(bool),
     ShapeSpot(bool),
     LimbFollows(bool),
+    /// Whether a brush is narrower where a pen presses less.
+    Taper(bool),
     Brush(f32),
     Sculpt(Brushes),
     AddMask,
@@ -477,6 +568,21 @@ pub enum Action {
     PickMask(usize),
     RenameMask(usize, String),
     ExportMask(bool),
+    /// What the creature looks like where the mask in hand is painted, or no change.
+    MaskFinish(Option<Finish>),
+    MaskColor([f32; 3]),
+    /// How much of the look of the mask in hand shows.
+    MaskStrength(f32),
+    HideMask(bool),
+    /// Makes another layer inside the creature.
+    AddInside,
+    /// Where the one in hand is, with its thickness relative to the size of the creature.
+    Inside(Within),
+    /// Whether brushes cut the skin open.
+    Cuts(bool),
+    LockMask(bool),
+    /// Up is on top of the next one.
+    MoveMask(usize, bool),
     ClearMask(usize),
     RemoveMask(usize),
     MaskBrush(MaskBrush),
@@ -489,6 +595,8 @@ pub enum Action {
     VeinsAllOver,
     DrawRibs(bool),
     StretchSkin(bool),
+    /// Lets the plate in hand ride over the joint under it, or fixes it to its bone.
+    Ride(bool),
     Piece(String),
     /// Makes a piece of the selected limb.
     KeepPiece,
@@ -499,6 +607,8 @@ pub enum Action {
     Pupil(Pupil),
     HideLook(HideLook),
     HideZone(HideZone),
+    /// Wears scales and the like only where they are painted.
+    PaintHide(bool),
     HideColors([Vec3; 2]),
     Undress,
     Ball(bool),
@@ -510,7 +620,10 @@ pub enum Action {
     WholeLimb,
     /// Shows the joints of a solid limb, to work on them one by one.
     ItsPoints,
-    /// Links the limb in hand with those that are linked, or also all that are like it.
+    /// Makes all limbs that are like the picked one the same.
+    DuplicateToAll,
+    /// Links the limb in hand with those that are linked, or also all that are like it. With
+    /// several limbs selected, it links those.
     Link {
         all: bool,
     },
@@ -542,6 +655,17 @@ pub enum Action {
     NameSlider(String),
     LabelSlider(String, String),
     KeepName,
+    /// Adds an edit layer and takes it in hand.
+    NewLayer,
+    /// Everything goes into this edit layer from now on, or into the plain creature.
+    PickLayer(Option<String>),
+    /// Hides or shows an edit layer, or locks it or not.
+    SetLayer(String, EditLayer),
+    CopyLayer(String),
+    /// Puts it into the one below.
+    MergeLayer(String),
+    /// Makes an edit layer of a slider, or a slider of an edit layer.
+    TurnLayer(String, bool),
     /// Records what the hand does from now on, or ends that. See [`trip`](crate::trip).
     Record(bool),
     /// This moment sucks. Soon after another one, asks why.

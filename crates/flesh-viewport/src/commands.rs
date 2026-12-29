@@ -10,7 +10,7 @@ use flesh_kernel::CAPTURED;
 
 use crate::{
     Face, Kind, Tool,
-    desk::{Action, Desk, Saved, command},
+    desk::{Action, Desk, Saved, Timeline, command},
     expressions,
     hand::{Key, Modifiers},
     settings::{self, Press, Setting},
@@ -221,6 +221,25 @@ pub fn marks(key: &Key, held: Modifiers) -> bool {
     plain(MARK).are(key, held)
 }
 
+/// What a drag does while a key is down. For pens, which have no wheel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// Slides the view. Together with [`Zoom`](Self::Zoom) it turns.
+    Slide,
+    Zoom,
+    /// Sizes the brush sideways, and makes it stronger or weaker up and down.
+    Tune,
+}
+
+/// The keys for those.
+const HOLDS: [(&str, Hold); 3] = [("v", Hold::Slide), ("z", Hold::Zoom), ("c", Hold::Tune)];
+
+/// What this key does for as long as it is down.
+pub fn hold(key: &Key, held: Modifiers) -> Option<Hold> {
+    let own = HOLDS.iter().find(|(own, _)| plain(*own).are(key, held));
+    own.map(|(_, hold)| *hold)
+}
+
 /// What opens the search, and closes it again.
 pub fn search_keys() -> [Keys; 2] {
     [with_both("p"), with_command("k")]
@@ -299,7 +318,7 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             run: Vec::new(),
             shows: Some(Sight::About),
             ..Command::new(
-                "About FleshCarver",
+                "About Flesh Carver",
                 "Its version, license and source",
                 Action::Undo,
             )
@@ -391,16 +410,17 @@ fn pick(tool: Tool, is_in_hand: bool) -> Command {
         Tool::Fan => "hand claw horn finger fin wing paw hoof eye mouth teeth add library",
         Tool::Web => "webbing skin membrane fin wing frill crest fold bat draw line add",
         Tool::Muscle => "abs chest tendon strap flesh add",
-        Tool::Fat => "belly plump skinny weight jiggle wobble loose skin",
+        Tool::Fat => "belly plump skinny weight jiggle wobble loose tight gaunt skin",
         Tool::Plate => "armor bone rib shell scale add",
         Tool::String => "drive rig heart beat move plates",
         Tool::Scar => "wound gash cut skin",
         Tool::Vein => "blood vessel network random root crack bulge grow",
         Tool::Mask => "paint texture glow",
         Tool::Skin => "scales hide armor bark cobbles shingles pattern cover dress",
-        Tool::Hair => "fur mane beard whisker lash tendril strand lock",
+        Tool::Hair => "fur mane beard whisker lash tendril strand lock comb brush",
         Tool::Cut => "remove delete chop erase",
         Tool::Fuse => "melt merge blend weld join",
+        Tool::Duplicate => "copy clone repeat same again other limb leg finger",
     };
     let card = tool.card();
     let label = format!("Tool: {}", card.label);
@@ -566,7 +586,31 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             .under(Menu::Pose, 0)
             .words("reset pose rest")
             .unless(!desk.is_posed, "It is at rest"),
+        Command::new(
+            "Look at me",
+            "Turns all eyes to where you are looking from",
+            Action::LookAtMe,
+        )
+        .under(Menu::Pose, 0)
+        .words("eyes gaze stare camera aim")
+        .unless(!desk.has_gaze, "Give it an eye first"),
     ];
+    if desk.can_animate {
+        list.push(
+            Command::new(
+                "Animate",
+                "Opens the timeline, to make the creature move from key pose to key pose",
+                Action::Animate(desk.timeline.is_none()),
+            )
+            .under(Menu::Pose, 0)
+            .words("animation timeline keyframe key move action clip walk")
+            .keys([plain("n")])
+            .on(desk.timeline.is_some()),
+        );
+    }
+    if let Some(timeline) = &desk.timeline {
+        list.extend(moves(timeline));
+    }
     list.extend(faces.map(|(face, side)| {
         let label = format!("Look from the {side}");
         Command::new(label, "Of the creature", Action::Face(face))
@@ -574,6 +618,60 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             .words("view camera side turn")
     }));
     list
+}
+
+/// What can be done on the timeline.
+fn moves(timeline: &Timeline) -> Vec<Command> {
+    let mut list = vec![
+        Command::new(
+            "Move: Set a key here",
+            "Keeps how the creature stands at this frame. Posing it does that too",
+            Action::SetKey,
+        )
+        .words("keyframe insert add pose")
+        .keys([plain("i")]),
+        Command::new(
+            "Move: Blink here",
+            "Shuts all eyes at this frame and opens them again right after",
+            Action::Blink,
+        )
+        .words("eyes lids wink shut close"),
+        Command::new(
+            "Move: Next key",
+            "Goes to the next key pose",
+            Action::GoToKey { forward: true },
+        )
+        .words("keyframe jump")
+        .keys([plain(".")]),
+        Command::new(
+            "Move: Last key",
+            "Goes to the key pose before this one",
+            Action::GoToKey { forward: false },
+        )
+        .words("keyframe jump previous back"),
+        Command::new("Move: New", "Starts another move", Action::NewMove)
+            .words("animation clip action add"),
+        Command::new(
+            "Move: Loop",
+            "Goes on from its start when it is over",
+            Action::LoopMove(!timeline.loops),
+        )
+        .words("repeat cycle walk")
+        .on(timeline.loops),
+        Command::new("Move: Delete", "Takes this move out", Action::DeleteMove)
+            .words("remove animation"),
+    ];
+    let others = timeline.names.iter().filter(|name| **name != timeline.name);
+    list.extend(others.map(|name| {
+        let label = format!("Move: Show {name}");
+        Command::new(
+            label,
+            "Puts it on the timeline",
+            Action::PickMove(name.to_string()),
+        )
+    }));
+    let shown = list.into_iter();
+    shown.map(|command| command.under(Menu::Pose, 1)).collect()
 }
 
 /// What the panel on the right draws in its own way, so that it is not in its list.
@@ -902,6 +1000,8 @@ mod tests {
             .collect();
         let search = search_keys();
         keys.extend(search.iter().map(|keys| (keys, "the search")));
+        let held = HOLDS.map(|(key, _)| plain(key));
+        keys.extend(held.iter().map(|keys| (keys, "a key to hold")));
         for (i, (own, label)) in keys.iter().enumerate() {
             for (other, other_label) in &keys[..i] {
                 let own = own.label();

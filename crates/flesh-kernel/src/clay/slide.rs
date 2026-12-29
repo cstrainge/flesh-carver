@@ -74,21 +74,34 @@ impl Clay {
         let Some(first) = course.first() else {
             return resized;
         };
-        let brush = scar.brush().map_or(Brush::Clay, |(brush, _)| brush);
-        let spacing = Self::spacing_of(brush, width);
-        let mut points = vec![*first];
-        let mut end = *first;
-        for next in &course[1..] {
-            while end.distance(*next) >= spacing {
+        // How hard the pen pressed, unless the points are no longer the same ones.
+        let press = |i: usize| match course.len() == scar.points().len() {
+            true => scar.press(i),
+            false => 1.0,
+        };
+        let (mut end, mut now) = (*first, press(0));
+        let mut points = vec![end];
+        let mut dense = resized.with_points(Vec::new());
+        dense.extend_pressed(self.bind(end), now);
+        for (i, next) in course.iter().enumerate().skip(1) {
+            loop {
+                let spacing = Self::spacing_for(&resized, now);
+                let far = end.distance(*next);
+                if far < spacing {
+                    break;
+                }
+                now += (press(i) - now) * (spacing / far);
                 end += (*next - end).normalize() * spacing;
                 points.push(end);
+                dense.extend_pressed(self.bind(end), now);
             }
         }
         // What is shorter than the brush is wide stays as strong as it was.
         let least = course.len().min((2.0 / SPACING).ceil() as usize);
-        if points.len() < least {
-            points = evenly(&course, least);
+        if points.len() >= least {
+            return dense;
         }
+        points = evenly(&course, least);
         resized.with_points(points.into_iter().map(|q| self.bind(q)).collect())
     }
 

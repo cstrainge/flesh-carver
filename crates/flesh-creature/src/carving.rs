@@ -34,14 +34,20 @@
 //! - `open` is a jaw, an eye or one of its lids, and how far it is open.
 //! - `express` is an expression and how much of it there is, from 0 to 1. Two numbers are for
 //!   the left and the right.
+//! - `action` is a move that the creature makes: its name, how many frames it takes at 30 a
+//!   second, and `loop` if it goes on from its start. `at` is a part of a key pose in it: the
+//!   name of the move, the frame, and any of the lines above that make a pose, such as
+//!   `at smash 12 turn arm.1 (0, 0, 80)`. `rest` instead of one is a key with nothing in it.
 //! - `scar` starts a stroke and gives its width. Each line under it is a point: a
 //!   bone, how far along it from 0 to 1, the angle around it from its front in
 //!   degrees, and the height above it. `tilt` is the angle toward the bone's far end,
 //!   for points on its round caps. A point that several bones hold gives the share
 //!   of each. A gouge in a plate has the plate's name there and is measured from
-//!   the plate's middle.
-//! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony`, `vein`, `flat` and
-//!   `wound` are strokes of sculpting, written like a scar. A stroke of `vein` goes on with the
+//!   the plate's middle. `press` at the end is how hard the pen pressed there, from 0 to 1,
+//!   and is left out where it is 1. A stroke with `tapers` at the end of its first line is
+//!   narrower too where the pen pressed less.
+//! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony`, `vein`, `flat`, `pinch`
+//!   and `wound` are strokes of sculpting, written like a scar. A stroke of `vein` goes on with the
 //!   next width after a `lift` where the vein gets thinner. A `wound` is what the Scar tool leaves in
 //!   skin, and `scar` is
 //!   the older kind, and a gouge in a plate.
@@ -49,7 +55,17 @@
 //!   number is how thick the limb was there. If it is thicker now, the stroke is bigger by as
 //!   much.
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
-//!   the name keeps it out of exports. `paint` is a stroke on one: the name of the mask,
+//!   the name keeps it out of exports. After that can come `hidden`, which leaves its look
+//!   out, `locked`, and `strength` with how much of its look shows. `inside` and a thickness
+//!   make it a layer inside the creature, or `bones` or `muscles` for one that is where those are, which shows where a stroke with `cuts` at the end of
+//!   its line went that deep. The look of a later mask
+//!   lies on top of those of earlier ones. `look #955F57 0.64 0` at the end is what the creature
+//!   looks like there: a color, how much it shines from 0 to 1, and how much is left of the
+//!   pores. `metal` and a number from 0 to 1 can follow, and then where it goes by itself:
+//!   `folds`, `seams`, `edges`, `bone`, `thin`, `muscle` and `top`, each with how much, and `patchy`.
+//!   What is not there is 0. `size`, `contrast`, `blotches` and `seed` say how it spreads there,
+//!   and are 0.5 and for the last one 0 if they are not there. `wears` says how deep it wears the
+//!   surface off, to show what is inside. `paint` is a stroke on one: the name of the mask,
 //!   the width, and how much paint, which is negative if it wiped paint off.
 //!   At the end of the line of any stroke, `slider` and the name of a slider of the creature
 //!   say that the stroke comes and goes with it: `crease 0.004 0.5 slider wrinkled`.
@@ -71,7 +87,10 @@
 
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
-use flesh_kernel::{Anchor, Armature, Brush, Coords, Floor, Quat, Scar, Vec2, Vec3};
+use flesh_kernel::{
+    Anchor, Armature, Brush, Coords, Finish, Floor, Move, Places, Quat, Scar, Spread, Stance, Vec2,
+    Vec3, Within,
+};
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -88,6 +107,27 @@ use section::{Entry, Kind, Layout, Section, Written};
 
 /// What comes before the name of the slider that a stroke belongs to.
 const ON_SLIDER: &str = "slider";
+
+/// Comes before how hard the pen pressed at a point.
+const PRESS: &str = "press";
+
+/// Says of a stroke that it is narrower where the pen pressed less.
+const TAPERS: &str = "tapers";
+
+/// Ends the line of a stroke that opens the skin.
+const CUTS: &str = "cuts";
+
+/// Layers inside that have the shape of these.
+const BONES: &str = "bones";
+const MUSCLES: &str = "muscles";
+
+/// Stands for the pose of a key where everything is at rest.
+const AT_REST: &str = "rest";
+/// Before the parts that a key says something about, if that is not everything.
+const ONLY: &str = "only";
+
+/// How long a move is that has keys, but no line of its own.
+const SOME_FRAMES: u32 = 48;
 
 /// What was done to a creature on top of shaping it.
 #[derive(Clone, Debug, Default)]
@@ -113,21 +153,81 @@ pub struct Carving {
     pub openings: Vec<(String, f32)>,
     /// How much of each expression there is on the left and on the right, by name.
     pub expressions: Vec<(String, [f32; 2])>,
+    /// What the creature does, from key pose to key pose, in the artist's order.
+    pub moves: Vec<Move>,
     /// The masks, in the artist's order. Their paint is in the strokes.
     pub masks: Vec<MaskLabel>,
     /// One entry per stroke, with a scar for each stretch between lifts.
     pub strokes: Vec<Vec<Scar>>,
 }
 
+impl Carving {
+    /// The pose in it.
+    pub fn stance(&self) -> Stance {
+        Stance {
+            turns: self.turns.clone(),
+            glides: self.glides.clone(),
+            stretches: self.stretches.clone(),
+            broken: self.broken.clone(),
+            pins: self.pins.clone(),
+            shift: self.shift,
+            openings: self.openings.clone(),
+            expressions: self.expressions.clone(),
+            only: None,
+        }
+    }
+
+    /// Nothing but this pose.
+    pub fn posed(stance: Stance) -> Self {
+        Self {
+            turns: stance.turns,
+            glides: stance.glides,
+            stretches: stance.stretches,
+            broken: stance.broken,
+            pins: stance.pins,
+            shift: stance.shift,
+            openings: stance.openings,
+            expressions: stance.expressions,
+            ..Self::default()
+        }
+    }
+}
+
 /// A mask that the artist has made.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Those with a look are the paint layers of the creature: a later one lies on top.
+#[derive(Clone, Debug, PartialEq)]
 pub struct MaskLabel {
     pub name: Arc<str>,
     /// Whether it comes out as a texture.
     pub exports: bool,
+    /// What the creature looks like where it is painted, if it changes that.
+    pub finish: Option<Finish>,
+    /// How much of its look shows, from 0 to 100.
+    pub strength: u8,
+    /// Whether its look is left out altogether.
+    pub is_hidden: bool,
+    /// Whether it is safe from brushes and other changes.
+    pub is_locked: bool,
+    /// Where it is if it is no mask, but a layer inside the creature that shows in cuts. A later
+    /// one is closer to the surface.
+    pub inside: Option<Within>,
 }
 
 impl MaskLabel {
+    /// One without any look, which comes out as a texture.
+    pub fn new(name: impl Into<Arc<str>>) -> Self {
+        Self {
+            name: name.into(),
+            exports: true,
+            finish: None,
+            strength: 100,
+            is_hidden: false,
+            is_locked: false,
+            inside: None,
+        }
+    }
+
     /// The name of the mask that says which clay keeps its shape when the creature moves.
     pub const SOLID: &str = "solid";
 
@@ -327,6 +427,8 @@ impl Carved {
                 floor: carving.floor,
                 openings,
                 expressions,
+                // They wait for their limbs without being taken apart.
+                moves: carving.moves,
                 masks: carving.masks,
                 strokes,
             },
@@ -341,6 +443,7 @@ impl Carved {
                 floor: None,
                 openings: lost_openings,
                 expressions: lost_expressions,
+                moves: Vec::new(),
                 masks: Vec::new(),
                 strokes: lost_strokes,
             },
@@ -443,6 +546,67 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
         }
         set(text);
     }
+    pose_lines(carving, &mut set);
+    for it in &carving.moves {
+        let loops = if it.loops { " loop" } else { "" };
+        set(format!("action {} {}{loops}", it.name, it.frames));
+        for key in it.keys() {
+            let start = format!("at {} {}", it.name, key.frame);
+            let mut is_rest = true;
+            if let Some(only) = &key.stance.only {
+                is_rest = false;
+                if only.body {
+                    set(format!("{start} {ONLY} body"));
+                }
+                for part in &only.face {
+                    set(format!("{start} {ONLY} face {part}"));
+                }
+            }
+            pose_lines(&Carving::posed(key.stance.clone()), &mut |line| {
+                is_rest = false;
+                set(format!("{start} {line}"));
+            });
+            if is_rest {
+                set(format!("{start} {AT_REST}"));
+            }
+        }
+    }
+    for mask in &carving.masks {
+        let mut text = format!("mask {}", mask.name);
+        let words = [
+            (!mask.exports, " kept"),
+            (mask.is_hidden, " hidden"),
+            (mask.is_locked, " locked"),
+        ];
+        for (_, word) in words.iter().filter(|(is_so, _)| *is_so) {
+            text += word;
+        }
+        if mask.strength < 100 {
+            let _ = write!(text, " strength {}", f32::from(mask.strength) / 100.0);
+        }
+        if let Some(within) = mask.inside {
+            text += " inside ";
+            match within {
+                Within::Depth(thick) => text += &number(thick, 1e5).to_string(),
+                Within::Bones => text += BONES,
+                Within::Muscles => text += MUSCLES,
+            }
+        }
+        entries.push(Entry {
+            kind: Kind::Mask,
+            text: text + &look(mask.finish),
+        });
+    }
+    let strokes = carving.strokes.iter().map(|stroke| Entry {
+        kind: Kind::Stroke,
+        text: stroke_text(stroke),
+    });
+    entries.extend(strokes.filter(|entry| !entry.text.is_empty()));
+    entries
+}
+
+/// The lines for everything that makes a pose.
+fn pose_lines(carving: &Carving, set: &mut impl FnMut(String)) {
     for (joint, turn) in &carving.turns {
         // Both signs are the same rotation, and one of them is the short way.
         let turn = if turn.w < 0.0 { -*turn } else { *turn };
@@ -490,19 +654,28 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
         }
         set(text);
     }
-    for mask in &carving.masks {
-        let kept = if mask.exports { "" } else { " kept" };
-        entries.push(Entry {
-            kind: Kind::Mask,
-            text: format!("mask {}{kept}", mask.name),
+}
+
+/// What goes at the end of the line about a mask with a look of its own.
+fn look(finish: Option<Finish>) -> String {
+    finish.map_or(String::new(), |mut finish| {
+        let [r, g, b] = finish.color;
+        let [shine, pores] = [finish.shine, finish.pores].map(|v| f32::from(v) / 100.0);
+        let mut text = format!(" look #{r:02X}{g:02X}{b:02X} {shine} {pores}");
+        let places = Places::ALL.map(|(word, field)| (word, *field(&mut finish.places)));
+        let own = [("metal", finish.metal), ("wears", finish.wears)];
+        let own = own.into_iter().chain(places).map(|it| (it, 0));
+        let usual = Spread::ALL.map(|(word, field)| {
+            let now = *field(&mut finish.spread);
+            ((word, now), *field(&mut Spread::default()))
         });
-    }
-    let strokes = carving.strokes.iter().map(|stroke| Entry {
-        kind: Kind::Stroke,
-        text: stroke_text(stroke),
-    });
-    entries.extend(strokes.filter(|entry| !entry.text.is_empty()));
-    entries
+        for ((word, much), usual) in own.chain(usual) {
+            if much != usual {
+                let _ = write!(text, " {word} {}", f32::from(much) / 100.0);
+            }
+        }
+        text
+    })
 }
 
 /// Strokes as a `carving` block, to go below a creature that has none.
@@ -536,6 +709,12 @@ fn key(line: &str) -> String {
     let name = words.next().unwrap_or_default();
     match word {
         "mirror" | "shift" | "floor" => word.to_owned(),
+        "at" => {
+            let mut rest = line.splitn(4, ' ').skip(2);
+            let frame = rest.next().unwrap_or_default();
+            format!("at {name} {frame} {}", key(rest.next().unwrap_or_default()))
+        }
+        ONLY => line.to_owned(),
         // One can become the other.
         word if is_limb(word) => format!("limb {name}"),
         _ => format!("{word} {name}"),
@@ -562,12 +741,23 @@ fn stroke_text(stroke: &[Scar]) -> String {
                 let _ = write!(text, " {}", number(girth, 1e5));
             }
         }
+        if scar.tapers() {
+            let _ = write!(text, " {TAPERS}");
+        }
+        if scar.cuts() {
+            let _ = write!(text, " {CUTS}");
+        }
         if let (0, Some(slider)) = (i, scar.slider()) {
             let _ = write!(text, " {ON_SLIDER} {slider}");
         }
         text += "\n";
-        for anchors in scar.points() {
-            let _ = writeln!(text, " {}", point(anchors));
+        for (i, anchors) in scar.points().iter().enumerate() {
+            let _ = write!(text, " {}", point(anchors));
+            let press = scar.press(i);
+            if press != 1.0 {
+                let _ = write!(text, " {PRESS} {}", number(press, 1e2));
+            }
+            text += "\n";
         }
         if let Some(hair) = scar.hair() {
             let along: Vec<_> = hair.iter().map(|p| tuple(*p, 1e5)).collect();
@@ -602,6 +792,8 @@ fn names(carving: &Carving) -> impl Iterator<Item = &str> {
     let glides = carving.glides.iter().map(|(joint, _)| &**joint);
     let stretches = carving.stretches.iter().map(|(joint, _)| &**joint);
     let marked = carving.broken.iter().chain(&carving.pins);
+    let keys = carving.moves.iter().flat_map(Move::keys);
+    let joints = joints.chain(keys.flat_map(|key| key.stance.joints()));
     let joints = joints.chain(glides).chain(stretches);
     let joints = joints.chain(marked.map(|joint| &**joint));
     joints.chain(bones).map(limb_of)
@@ -659,9 +851,12 @@ struct Contents {
 }
 
 /// A scar that is still being read, and its points.
-type Stretch = (Scar, Vec<Vec<Anchor>>);
+type Stretch = (Scar, Vec<Pressed>);
 
-const BRUSHES: [Brush; 12] = [
+/// What holds a point, and how hard the pen pressed there.
+type Pressed = (Vec<Anchor>, f32);
+
+const BRUSHES: [Brush; 13] = [
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
@@ -673,6 +868,7 @@ const BRUSHES: [Brush; 12] = [
     Brush::Scar,
     Brush::Vein,
     Brush::Flat,
+    Brush::Pinch,
     Brush::Hair,
 ];
 
@@ -689,6 +885,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Scar => "wound",
         Brush::Vein => "vein",
         Brush::Flat => "flat",
+        Brush::Pinch => "pinch",
         Brush::Paint => "paint",
         Brush::Hair => "hair",
     }
@@ -714,6 +911,8 @@ fn example(word: &str) -> Option<String> {
         "floor" => "floor -0.1 5 0".to_owned(),
         "open" => "open jaw 0.5".to_owned(),
         "express" => "express snarl 0.5".to_owned(),
+        "action" => "action smash 45 loop".to_owned(),
+        "at" => "at smash 12 turn limb.1 (0, 0, -35.5)".to_owned(),
         "mask" => "mask glow".to_owned(),
         "paint" => "paint glow 0.02 1".to_owned(),
         "scar" => "scar 0.0065".to_owned(),
@@ -752,9 +951,8 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
         };
         let is_deeper = stroke.is_some_and(|start| indent > start);
         let example = example(word);
-        let anchors = || code.split(',').map(read_anchor).collect::<Option<Vec<_>>>();
         let mut point = match example.is_none() || is_deeper {
-            true => anchors(),
+            true => read_point(code),
             false => None,
         };
         if stroke.is_some()
@@ -799,7 +997,8 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
                 // What the app would write for this line alone.
                 let mut alone = Contents::default();
                 read_line(code, &mut alone, &mut Vec::new());
-                let entry = entries_of(&alone.carving, &alone.limbs).into_iter().next();
+                // A key brings the start of its move along.
+                let entry = entries_of(&alone.carving, &alone.limbs).pop();
                 entry.unwrap_or_else(|| Entry {
                     kind: Kind::Setting(key(code)),
                     text: String::new(),
@@ -849,7 +1048,12 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
 
     let mut strokes = strokes.into_iter().map(|stroke| {
         let scars = stroke.into_iter();
-        let scars = scars.map(|(scar, points)| scar.with_points(points));
+        let scars = scars.map(|(mut scar, points)| {
+            for (anchors, press) in points {
+                scar.extend_pressed(anchors, press);
+            }
+            scar
+        });
         scars.filter(Scar::is_visible).collect::<Vec<_>>()
     });
     // Whatever shows nothing stays as it is, in front of the next thing.
@@ -917,6 +1121,21 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         *scar = scar.on_slider(Some(slider.into()));
         return Some(());
     }
+    for word in [CUTS, TAPERS] {
+        let plain = line.strip_suffix(word);
+        let plain = plain.and_then(|line| line.strip_suffix(' '));
+        let plain = plain.filter(|line| (is_stroke || first == "lift") && line.contains(' '));
+        let Some(line) = plain else {
+            continue;
+        };
+        read_line(line, contents, strokes)?;
+        let (scar, _) = last_of(strokes)?;
+        *scar = match word {
+            CUTS => scar.with_cut(true),
+            _ => scar.with_taper(true),
+        };
+        return Some(());
+    }
     let (word, rest) = line.split_once(' ')?;
     match word {
         "scar" | "lift" => {
@@ -960,12 +1179,91 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             strokes.push(vec![(scar, Vec::new())]);
         }
         "mask" => {
-            let (name, exports) = match rest.split_once(' ') {
-                None => (rest, true),
-                Some((name, "kept")) => (name, false),
+            let mut words = rest.split_whitespace().peekable();
+            let name = words.next()?;
+            let exports = words.next_if_eq(&"kept").is_none();
+            let is_hidden = words.next_if_eq(&"hidden").is_some();
+            let is_locked = words.next_if_eq(&"locked").is_some();
+            let strength = match words.next_if_eq(&"strength") {
+                Some(_) => read_number(words.next()?)?.clamp(0.0, 1.0),
+                None => 1.0,
+            };
+            let inside = match words.next_if_eq(&"inside") {
+                Some(_) => Some(match words.next()? {
+                    BONES => Within::Bones,
+                    MUSCLES => Within::Muscles,
+                    thick => Within::Depth(read_number(thick)?.max(0.0)),
+                }),
+                None => None,
+            };
+            let finish = match words.next() {
+                None => None,
+                Some("look") => Some(read_finish(&mut words)?),
                 Some(_) => return None,
             };
-            label(&mut contents.carving.masks, name)?.exports = exports;
+            if words.next().is_some() {
+                return None;
+            }
+            let label = label(&mut contents.carving.masks, name)?;
+            *label = MaskLabel {
+                name: label.name.clone(),
+                exports,
+                finish,
+                strength: (100.0 * strength).round() as u8,
+                is_hidden,
+                is_locked,
+                inside,
+            };
+        }
+        "action" => {
+            let mut words = rest.split(' ');
+            let (name, frames) = (words.next()?, words.next()?.parse().ok()?);
+            let loops = match (words.next(), words.next()) {
+                (None, _) => false,
+                (Some("loop"), None) => true,
+                _ => return None,
+            };
+            if frames == 0 || frames > Move::LONGEST {
+                return None;
+            }
+            let it = action(&mut contents.carving.moves, name)?;
+            (it.frames, it.loops) = (frames, loops);
+        }
+        "at" => {
+            let mut words = rest.splitn(3, ' ');
+            let (name, frame) = (words.next()?, words.next()?.parse().ok()?);
+            let part = words.next()?;
+            let held = part.strip_prefix(ONLY).map(str::trim_start);
+            if frame <= Move::LONGEST
+                && let Some(held) = held
+            {
+                let face = held.strip_prefix("face ");
+                let is_known = held == "body" || face.is_some_and(|face| !face.contains(' '));
+                if !is_known {
+                    return None;
+                }
+                let it = action(&mut contents.carving.moves, name)?;
+                let mut stance = it.key(frame).cloned().unwrap_or_default();
+                let only = stance.only.get_or_insert_default();
+                match face {
+                    Some(face) => only.add_face(face),
+                    None => only.body = true,
+                }
+                it.set_key(frame, stance);
+                return Some(());
+            }
+            let is_pose = matches!(
+                part.split(' ').next()?,
+                "turn" | "glide" | "stretch" | "broken" | "pin" | "shift" | "open" | "express"
+            );
+            if frame > Move::LONGEST || !is_pose && part != AT_REST {
+                return None;
+            }
+            // Only once it is sure to make sense.
+            read_line_of_key(part, &Stance::default())?;
+            let it = action(&mut contents.carving.moves, name)?;
+            let old = it.key(frame).cloned().unwrap_or_default();
+            it.set_key(frame, read_line_of_key(part, &old)?);
         }
         "mirror" if rest == "on" => contents.carving.mirror = true,
         "turn" => {
@@ -1042,6 +1340,34 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
     Some(())
 }
 
+/// A pose with what one more line says.
+fn read_line_of_key(line: &str, stance: &Stance) -> Option<Stance> {
+    let mut contents = Contents {
+        carving: Carving::posed(stance.clone()),
+        ..Contents::default()
+    };
+    if line != AT_REST {
+        read_line(line, &mut contents, &mut Vec::new())?;
+    }
+    Some(Stance {
+        only: stance.only.clone(),
+        ..contents.carving.stance()
+    })
+}
+
+/// The move of this name, which is a new one if there is none yet.
+fn action<'a>(moves: &'a mut Vec<Move>, name: &str) -> Option<&'a mut Move> {
+    if MaskLabel::name_from(name).as_deref() != Some(name) {
+        return None;
+    }
+    let known = moves.iter().position(|it| *it.name == *name);
+    let i = known.unwrap_or_else(|| {
+        moves.push(Move::new(name, SOME_FRAMES, false));
+        moves.len() - 1
+    });
+    moves.get_mut(i)
+}
+
 /// Reads how thick the limb was, which older files do not tell, as the last number of a line.
 fn read_girth(numbers: &mut dyn Iterator<Item = Option<f32>>) -> Option<Option<f32>> {
     let girth = match numbers.next() {
@@ -1058,13 +1384,64 @@ fn label<'a>(masks: &'a mut Vec<MaskLabel>, name: &str) -> Option<&'a mut MaskLa
     }
     let known = masks.iter().position(|mask| *mask.name == *name);
     let i = known.unwrap_or_else(|| {
-        masks.push(MaskLabel {
-            name: name.into(),
-            exports: true,
-        });
+        masks.push(MaskLabel::new(name));
         masks.len() - 1
     });
     masks.get_mut(i)
+}
+
+/// Reads a point of a stroke.
+fn read_point(text: &str) -> Option<Pressed> {
+    // A bone can have that name too, and more than one number follows it.
+    let mut words = text.rsplitn(3, char::is_whitespace);
+    let (last, word, rest) = (words.next()?, words.next(), words.next());
+    let (text, press) = match (word, rest) {
+        (Some(PRESS), Some(rest)) => (rest, read_number(last)?),
+        _ => (text, 1.0),
+    };
+    let anchors = text.split(',').map(read_anchor);
+    let is_press = (0.0..=1.0).contains(&press);
+    is_press.then_some((anchors.collect::<Option<_>>()?, press))
+}
+
+/// Reads what a mask makes the creature look like.
+fn read_finish<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<Finish> {
+    let color = words.next()?.strip_prefix('#')?;
+    if color.len() != 6 || !color.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let [_, color @ ..] = u32::from_str_radix(color, 16).ok()?.to_be_bytes();
+    let share = |word: Option<&str>| {
+        let share = read_number(word?)?.clamp(0.0, 1.0);
+        Some((100.0 * share).round() as u8)
+    };
+    let mut finish = Finish {
+        color,
+        shine: share(words.next())?,
+        pores: share(words.next())?,
+        metal: 0,
+        wears: 0,
+        places: Places::default(),
+        spread: Spread::default(),
+    };
+    while let Some(word) = words.next() {
+        let much = share(words.next())?;
+        if word == "metal" {
+            finish.metal = much;
+            continue;
+        }
+        if word == "wears" {
+            finish.wears = much;
+            continue;
+        }
+        if let Some((_, field)) = Spread::ALL.iter().find(|(name, _)| *name == word) {
+            *field(&mut finish.spread) = much;
+            continue;
+        }
+        let (_, field) = Places::ALL.iter().find(|(name, _)| *name == word)?;
+        *field(&mut finish.places) = much;
+    }
+    Some(finish)
 }
 
 /// Reads one bone's hold on a point.
@@ -1146,8 +1523,8 @@ impl<'a> Renumbering<'a> {
     fn apply(&self, carving: &mut Carving) -> bool {
         let mut whole = true;
         for scar in carving.strokes.iter_mut().flatten() {
-            let mut points = scar.points().to_vec();
-            points.retain_mut(|anchors| {
+            let count = scar.points().len();
+            let points = scar.points().to_vec().into_iter().map(|mut anchors| {
                 let total: f32 = anchors.iter().map(|a| a.weight).sum();
                 anchors.retain_mut(|anchor| {
                     if limb_of(&anchor.bone) != self.name {
@@ -1161,19 +1538,32 @@ impl<'a> Renumbering<'a> {
                     true
                 });
                 // The same as when a joint is cut off by hand.
-                anchors.iter().map(|a| a.weight).sum::<f32>() > 0.5 * total
+                let left: f32 = anchors.iter().map(|a| a.weight).sum();
+                (left > 0.5 * total).then_some(anchors)
             });
-            whole &= points.len() == scar.points().len();
-            *scar = scar.with_points(points);
+            *scar = scar.with_each_point(points);
+            whole &= scar.points().len() == count;
         }
         for stroke in &mut carving.strokes {
             stroke.retain(Scar::is_visible);
         }
         carving.strokes.retain(|stroke| !stroke.is_empty());
 
+        let mut stance = carving.stance();
+        self.apply_to(&mut stance);
+        (carving.turns, carving.stretches) = (stance.turns, stance.stretches);
+        (carving.broken, carving.pins) = (stance.broken, stance.pins);
+        for stance in carving.moves.iter_mut().flat_map(Move::stances) {
+            self.apply_to(stance);
+        }
+        whole
+    }
+
+    /// Moves what a pose says to the joints as they are now numbered.
+    fn apply_to(&self, stance: &mut Stance) {
         // Joints that have become one turn as far as they did together.
         let mut turns: Vec<(String, Quat)> = Vec::new();
-        for (joint, turn) in std::mem::take(&mut carving.turns) {
+        for (joint, turn) in std::mem::take(&mut stance.turns) {
             let joint = if limb_of(&joint) == self.name {
                 match self.joint(&joint) {
                     Some(joint) => joint,
@@ -1187,17 +1577,14 @@ impl<'a> Renumbering<'a> {
                 None => turns.push((joint, turn)),
             }
         }
-        carving.turns = turns;
+        stance.turns = turns;
 
-        for marked in [&mut carving.broken, &mut carving.pins] {
+        for marked in [&mut stance.broken, &mut stance.pins] {
             marked.retain_mut(|joint| self.rename(joint));
             marked.dedup();
         }
-        carving
-            .stretches
-            .retain_mut(|(joint, _)| self.rename(joint));
-        carving.stretches.dedup_by(|a, b| a.0 == b.0);
-        whole
+        stance.stretches.retain_mut(|(joint, _)| self.rename(joint));
+        stance.stretches.dedup_by(|a, b| a.0 == b.0);
     }
 
     /// Gives a joint its new name. Returns false if it is gone.

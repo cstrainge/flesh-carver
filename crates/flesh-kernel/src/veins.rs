@@ -9,7 +9,7 @@
 
 use std::{
     cmp::Ordering,
-    collections::{BinaryHeap, HashMap},
+    collections::{BinaryHeap, HashMap, hash_map::Entry},
 };
 
 use glam::Vec3;
@@ -524,8 +524,8 @@ impl Skin {
                 flow.insert(ends[0], 0.0);
             }
             let end = run[run.len() - 1];
-            if !flow.contains_key(&end) {
-                flow.insert(end, 0.0);
+            if let Entry::Vacant(new) = flow.entry(end) {
+                new.insert(0.0);
                 roots.push(end);
             }
             let mut at = tip;

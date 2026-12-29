@@ -137,7 +137,7 @@ impl Studio {
             let from = self.opening(&name);
             (name, pull, from)
         });
-        self.face_grab = Some(FaceGrab {
+        self.take_hold(FaceGrab {
             pulls: pulls.collect(),
             before: self.pose.clone(),
         });
@@ -145,7 +145,11 @@ impl Studio {
 
     /// Opens or shuts what is in hand, to follow the pointer.
     pub fn face_drag(&mut self, origin: Vec3, ray: Vec3) {
-        let pulls = self.face_grab.iter().flat_map(|grab| &grab.pulls);
+        let pulls = self
+            .in_hand
+            .get::<FaceGrab>()
+            .into_iter()
+            .flat_map(|grab| &grab.pulls);
         let to = pulls.filter_map(|(name, pull, from)| {
             let by = pull.by(origin, ray)?;
             Some((name.clone(), from + by))
@@ -159,7 +163,7 @@ impl Studio {
 
     /// Lets go of a jaw or an eyelid, as one step to undo.
     pub fn face_release(&mut self) {
-        let Some(grab) = self.face_grab.take() else {
+        let Some(grab) = self.in_hand.take::<FaceGrab>() else {
             return;
         };
         let before = &grab.before;
@@ -177,7 +181,7 @@ impl Studio {
 
     /// Poses a jaw or an eye with a dial.
     pub(super) fn turn_face(&mut self, name: &Arc<str>, to: f32) {
-        if self.face_grab.is_none() {
+        if !self.in_hand.has::<FaceGrab>() {
             let pull = Pull {
                 hit: Vec3::ZERO,
                 facing: Vec3::Z,
@@ -253,6 +257,34 @@ impl Studio {
     pub(super) fn has_face(&self) -> bool {
         let mut heads = self.armature.heads().iter();
         heads.any(|head| head.mouth.is_some()) || !self.armature.eyes().is_empty()
+    }
+
+    /// Whether there is anything to blink with.
+    pub fn has_lids(&self) -> bool {
+        self.armature.eyes().iter().any(|eye| eye.lids > 0)
+    }
+
+    /// Whether there are eyeballs to turn.
+    pub fn has_gaze(&self) -> bool {
+        self.armature.eyes().iter().any(|eye| eye.has_ball)
+    }
+
+    /// Turns all eyes to a point, as far as they go, as one step to undo.
+    pub fn look_at(&mut self, point: Vec3) {
+        let before = self.pose.clone();
+        for eye in self.flesh.eyes().iter().filter(|eye| eye.has_ball) {
+            let way = eye.turn.inverse() * (point - eye.center).normalize_or(eye.turn * Vec3::Z);
+            let front = eye.front * way.x.atan2(way.z);
+            let up = way.y.clamp(-1.0, 1.0).asin();
+            for (part, to) in [("look_front", front), ("look_up", up)] {
+                let to = to.clamp(-MOST_LOOK, MOST_LOOK);
+                self.pose.open(&format!("{}.{part}", eye.name), Some(to));
+            }
+        }
+        if self.pose.openings() != before.openings() {
+            self.note_pose(before);
+            self.repose();
+        }
     }
 
     /// Puts jaws and eyes in `pose` on their way from rest, at 0, to `goal`, at 1. Eyes

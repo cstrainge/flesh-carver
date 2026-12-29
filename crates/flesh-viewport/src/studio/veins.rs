@@ -4,13 +4,20 @@
 use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Clay, JointId, Scar, Side, Vec3, Veins};
+use flesh_kernel::{Brush, Clay, Finish, JointId, Scar, Side, Vec3, Veins};
 
 use super::{Change, Studio, hide::limb_of};
 use crate::OrbitCamera;
 
 /// How far a pull at a vein reaches, relative to how wide it is, and to how far it goes.
 const REACH: [f32; 2] = [12.0, 2.0];
+/// What skin over a vein looks like: bluer than the rest, and smoother.
+const BLOOD: Finish = Finish {
+    color: [0x4c, 0x4f, 0x78],
+    shine: 50,
+    pores: 60,
+    ..Finish::SCAR
+};
 /// How near another vein begins for it to come out of this one, relative to its width.
 const NEAR: f32 = 1.3;
 
@@ -89,7 +96,15 @@ impl Studio {
     pub fn has_veins(&self) -> bool {
         let limbs = self.vein_limbs();
         let mut strokes = self.strokes.iter();
-        strokes.any(|stroke| is_vein(stroke) && is_on(stroke, limbs.as_ref()))
+        strokes.any(|stroke| self.is_own_vein(stroke, limbs.as_ref()))
+    }
+
+    /// Whether this is a vein on one of these limbs, and on the edit layer in hand. What is on
+    /// others stays as it is.
+    fn is_own_vein(&self, stroke: &[Scar], limbs: Option<&HashSet<Arc<str>>>) -> bool {
+        is_vein(stroke)
+            && stroke[0].slider() == self.layer_for_strokes().as_ref()
+            && is_on(stroke, limbs)
     }
 
     /// The limb that was picked, the one on the other side, and all that come out of them.
@@ -146,8 +161,10 @@ impl Studio {
         }
         let limbs = self.vein_limbs();
         let mut strokes = self.strokes.clone();
-        let mine = strokes.iter_mut();
-        for stroke in mine.filter(|s| is_vein(s) && is_on(s, limbs.as_ref())) {
+        for stroke in &mut strokes {
+            if !self.is_own_vein(stroke, limbs.as_ref()) {
+                continue;
+            }
             for scar in stroke.iter_mut() {
                 let plate = self.plate_of(scar);
                 let clay = self.ground(None, plate.as_deref());
@@ -179,7 +196,7 @@ impl Studio {
         let limbs = self.vein_limbs();
         let mut strokes = self.strokes.clone();
         for stroke in &mut strokes {
-            if is_vein(stroke) && is_on(stroke, limbs.as_ref()) {
+            if self.is_own_vein(stroke, limbs.as_ref()) {
                 stroke.clear();
             }
         }
@@ -192,7 +209,7 @@ impl Studio {
         let limbs = self.vein_limbs();
         let mut strokes = self.strokes.clone();
         for stroke in &mut strokes {
-            if is_vein(stroke) && is_on(stroke, limbs.as_ref()) {
+            if self.is_own_vein(stroke, limbs.as_ref()) {
                 stroke.clear();
             }
         }
@@ -235,6 +252,7 @@ impl Studio {
         for mut stroke in grown {
             let twins = self.twin_scars(&stroke);
             stroke.extend(twins);
+            self.onto_layer(&mut stroke);
             match free.pop() {
                 Some(i) => strokes[i] = stroke,
                 None => strokes.push(stroke),
@@ -246,9 +264,14 @@ impl Studio {
 
     /// Puts these in the place of all strokes, and remembers what there was.
     fn set_veins(&mut self, strokes: Vec<Vec<Scar>>) {
-        let labels = self.vein_labels();
+        // Whoever took the mask off wants veins without a color.
+        let labels = match self.strokes.iter().any(|stroke| is_vein(stroke)) {
+            true => self.masks().to_vec(),
+            false => self.vein_labels(),
+        };
         let old = self.swap_labels(labels);
         let old = (old, std::mem::replace(&mut self.strokes, strokes));
+        self.dose_strokes();
         self.veins.before.get_or_insert(old);
         self.repose();
     }
@@ -258,8 +281,9 @@ impl Studio {
         let mut labels = self.masks().to_vec();
         if !labels.iter().any(|label| *label.name == *Scar::VEINS) {
             labels.push(MaskLabel {
-                name: Scar::VEINS.into(),
-                exports: true,
+                finish: Some(BLOOD),
+                strength: 45,
+                ..MaskLabel::new(Scar::VEINS)
             });
         }
         labels
@@ -293,7 +317,8 @@ impl Studio {
 
     /// Bends the veins around a place on the mold of some clay to another one. All that are
     /// near come along, and so what comes out of a vein stays on it.
-    pub(super) fn bend_veins(&mut self, clay: &Clay, width: f32, from: Vec3, to: Vec3) {
+    pub(super) fn bend_veins(&mut self, clay: &Clay, picked: &Scar, from: Vec3, to: Vec3) {
+        let width = clay.fitted(picked).width();
         let old = match &self.veins.before {
             Some((_, strokes)) => strokes.clone(),
             None => self.strokes.clone(),
@@ -301,7 +326,10 @@ impl Studio {
         let way = to - from;
         let reach = (REACH[0] * width).max(REACH[1] * way.length());
         let mut strokes = old.clone();
-        for stroke in strokes.iter_mut().filter(|stroke| is_vein(stroke)) {
+        for stroke in strokes
+            .iter_mut()
+            .filter(|stroke| is_vein(stroke) && stroke[0].slider() == picked.slider())
+        {
             let away = |scars: &[Scar]| {
                 let points = scars.iter().flat_map(|scar| clay.course(scar));
                 points
@@ -364,6 +392,7 @@ impl Studio {
     /// side stay.
     pub(super) fn delete_vein(&mut self, index: usize, side: Range<usize>) {
         self.veins_release();
+        let layer = self.strokes[index][0].slider().cloned();
         let mut gone = vec![(index, side)];
         let mut done = 0;
         while let Some((index, side)) = gone.get(done).cloned() {
@@ -377,7 +406,7 @@ impl Studio {
             // What begins where this one does comes out of the same one.
             let points: Vec<_> = points.skip(6).collect();
             for (i, stroke) in self.strokes.iter().enumerate() {
-                if !is_vein(stroke) {
+                if !is_vein(stroke) || stroke[0].slider() != layer.as_ref() {
                     continue;
                 }
                 for half in self.halves(stroke) {
@@ -659,5 +688,22 @@ mod tests {
         assert!(!studio.has_veins());
         studio.vein_everywhere();
         assert!(studio.has_veins());
+    }
+
+    #[test]
+    fn those_on_an_edit_layer_leave_the_others_alone() {
+        let (mut studio, _, path) = veined("vein-layers");
+        assert_eq!(studio.masks()[0].finish, Some(BLOOD));
+        let plain = studio.strokes.clone();
+        assert!(studio.add_layer());
+        assert!(!studio.has_veins());
+        assert!(studio.grow_other_veins());
+        assert!(studio.strokes.starts_with(&plain) && studio.strokes.len() > plain.len());
+        assert!(studio.clear_veins());
+        assert!(studio.strokes.starts_with(&plain));
+        assert_eq!(count(&studio), plain.len());
+        assert!(studio.pick_layer(None));
+        assert!(studio.has_veins());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

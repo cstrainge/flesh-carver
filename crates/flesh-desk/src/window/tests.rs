@@ -137,6 +137,69 @@ fn a_command_is_found_and_run(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_mark_can_say_why(cx: &mut TestAppContext) {
+    let place = std::env::temp_dir().join(format!("why-{}", std::process::id()));
+    let (shell, cx) = open_arm(cx);
+    shell.update(cx, |shell, _| shell.app.set_trips(&place));
+    let asks = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.app.desk().asks_why.is_some(), shell.note.is_some());
+            shell.note.is_some()
+        })
+    };
+    cx.simulate_keystrokes("2");
+    cx.simulate_keystrokes("t");
+    assert!(!asks(cx));
+    cx.simulate_keystrokes("t");
+    assert!(asks(cx));
+    let text = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, cx| {
+            shell
+                .note
+                .as_ref()
+                .unwrap()
+                .field
+                .read(cx)
+                .value()
+                .to_string()
+        })
+    };
+    assert_eq!(text(cx), "");
+    // These would each pick a tool if the field did not have the keyboard.
+    cx.simulate_input("sculpt");
+    assert_eq!(text(cx), "sculpt");
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+    cx.simulate_keystrokes("enter");
+    assert!(!asks(cx));
+    // The keys work again, so that the next moment can be marked.
+    cx.simulate_keystrokes("t t");
+    assert!(asks(cx));
+    cx.simulate_input("nothing");
+    cx.simulate_keystrokes("escape");
+    assert!(!asks(cx));
+    // A click elsewhere keeps it.
+    cx.simulate_keystrokes("t t");
+    assert!(asks(cx));
+    cx.simulate_input("jumps");
+    let beside = point(px(400.0), px(600.0));
+    cx.simulate_click(beside, gpui::Modifiers::default());
+    assert!(!asks(cx));
+    act(&shell, Action::Record(false), cx);
+
+    let mut files = vec![place.clone()];
+    let mut all = Vec::new();
+    while let Some(path) = files.pop() {
+        match std::fs::read_dir(&path) {
+            Ok(folder) => files.extend(folder.map(|entry| entry.unwrap().path())),
+            Err(_) => all.extend(std::fs::read(&path).unwrap()),
+        }
+    }
+    std::fs::remove_dir_all(&place).unwrap();
+    let has = |text: &str| all.windows(text.len()).any(|part| part == text.as_bytes());
+    assert_eq!(["sculpt", "jumps", "nothing"].map(has), [true, true, false]);
+}
+
+#[gpui::test]
 fn the_arrows_go_around_and_escape_closes(cx: &mut TestAppContext) {
     let (shell, cx) = open_arm(cx);
     cx.simulate_keystrokes(search_keys());
@@ -377,17 +440,17 @@ fn a_slider_follows_the_hand_until_it_lets_go(cx: &mut TestAppContext) {
 fn a_tab_only_changes_the_list(cx: &mut TestAppContext) {
     let (shell, cx) = open_arm(cx);
     act(&shell, Action::Pick(Tool::Pose), cx);
-    // Sculpt is the fourth, and Crease the fourth row of brushes.
+    // Sculpt is the fourth.
     on_the_bar(&shell, 3, true, cx);
     assert_eq!(tool(&shell, cx), Tool::Pose);
     on_the_bar(&shell, 3, false, cx);
     assert_eq!(tool(&shell, cx), Tool::Sculpt);
     let picked = shell.read_with(cx, |shell, _| {
         let entries = crate::bar::entries(&shell.app.desk());
-        let on = entries.into_iter().find(|entry| entry.is_on);
-        on.map(|entry| entry.name)
+        let on = entries.iter().find(|entry| entry.is_on);
+        on.and_then(|entry| entry.pair)
     });
-    assert_eq!(picked.as_deref(), Some("Crease"));
+    assert_eq!(picked, Some(3));
 }
 
 #[gpui::test]
@@ -560,4 +623,103 @@ fn a_creature_starts_with_a_click_on_its_picture(cx: &mut TestAppContext) {
     cx.simulate_click(point(px(20.0), px(400.0)), gpui::Modifiers::default());
     cx.run_until_parked();
     shell.read_with(cx, |shell, _| assert!(shell.app.desk().choices.is_none()));
+}
+
+#[gpui::test]
+fn the_graphics_card_is_started_again_twice_a_minute(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    shell.update(cx, |shell, _| {
+        let start = std::time::Instant::now();
+        let after = |seconds| start + std::time::Duration::from_secs(seconds);
+        assert!(shell.may_try_again(after(0)));
+        assert!(shell.may_try_again(after(10)));
+        assert!(!shell.may_try_again(after(20)));
+        assert!(shell.may_try_again(after(90)));
+    });
+}
+
+/// A point on the line of time, as a share of its frames, with `up` from its bottom.
+fn on_line(
+    share: f32,
+    up: f32,
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> gpui::Point<Pixels> {
+    let [left, top, width, height] = shell.read_with(cx, |shell, _| shell.rooms.time().unwrap());
+    // The padding of the panel, and how far the line stays from its own edges.
+    let [start, long] = [left + 6.0 + 14.0, width - 2.0 * 20.0];
+    point(px(start + share * long), px(top + height - 6.0 - up))
+}
+
+#[gpui::test]
+fn a_move_is_made_on_the_timeline(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    act(&shell, Action::Demo, cx);
+    let line = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.app.desk().timeline.clone())
+    };
+    let before = shell.read_with(cx, |shell, _| shell.rooms.view());
+    cx.simulate_keystrokes("2 n");
+    let start = line(cx).expect("the timeline is open");
+    // The creature makes room for it.
+    let after = shell.read_with(cx, |shell, _| shell.rooms.view());
+    assert_eq!(after[3] + Rooms::TIMELINE, before[3]);
+
+    act(&shell, Action::NewMove, cx);
+    cx.simulate_keystrokes("i");
+    assert_eq!(line(cx).unwrap().keys, [0]);
+    let frames = line(cx).unwrap().frames;
+    let at = on_line(0.5, 30.0, &shell, cx);
+    cx.simulate_click(at, gpui::Modifiers::default());
+    assert_eq!(line(cx).unwrap().frame, 0.5 * frames as f32);
+    cx.simulate_keystrokes("i");
+    assert_eq!(line(cx).unwrap().keys, [0, frames / 2]);
+
+    // Dragging a key moves it, and with Alt it leaves a copy.
+    let [from, to] = [0.5, 0.25].map(|share| on_line(share, 13.0, &shell, cx));
+    drag(from, to, cx);
+    assert_eq!(line(cx).unwrap().keys, [0, frames / 4]);
+    cx.simulate_keystrokes("ctrl-z");
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(line(cx).unwrap().keys, [0, frames / 2]);
+
+    // How long it takes is typed, and so is its name.
+    shell.update_in(cx, |shell, window, cx| shell.type_length(window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("90");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(line(cx).unwrap().frames, 90);
+    shell.update_in(cx, |shell, window, cx| shell.type_name(window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("sculpt");
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+    cx.simulate_keystrokes("escape");
+    assert_ne!(&*line(cx).unwrap().name, "sculpt");
+    shell.update_in(cx, |shell, window, cx| shell.type_name(window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("wave");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(&*line(cx).unwrap().name, "wave");
+    assert_eq!(line(cx).unwrap().names.len(), start.names.len() + 1);
+
+    cx.simulate_keystrokes("n");
+    assert!(line(cx).is_none());
+}
+
+#[gpui::test]
+fn a_sign_says_which_edit_layer_is_in_hand(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    let sign = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.rooms.sign());
+    assert_eq!(sign(cx), None);
+    act(&shell, Action::NewLayer, cx);
+    let [left, top, ..] = sign(cx).expect("there is a sign");
+    shell.update(cx, |shell, _| shell.side.open(About::Tool));
+    let at = point(px(left + 12.0), px(top + 12.0));
+    cx.simulate_click(at, gpui::Modifiers::default());
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.side.tab()),
+        About::Creature
+    );
+    act(&shell, Action::PickLayer(None), cx);
+    assert_eq!(sign(cx), None);
 }

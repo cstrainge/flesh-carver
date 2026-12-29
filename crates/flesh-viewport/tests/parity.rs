@@ -68,8 +68,10 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
         [true, false].map(|is_mapped| probe(gpu, field, scars, points, is_mapped));
     let has_clay = field.coat().is_some() || field.shells().iter().any(Option::is_some);
     for ((point, a), b) in points.iter().zip(&mapped).zip(&plain) {
-        // Out where clay does not get to, the map leaves it out.
-        let is_clear = has_clay && *b > 0.002 && a > b;
+        // Out where clay does not get to, the map leaves it out. Over a hollow the bare skin is
+        // a little nearer, which makes a ray slower and nothing else.
+        let is_near_enough = *a > 0.002 && b - a < 0.003;
+        let is_clear = has_clay && *b > 0.002 && (a > b || is_near_enough);
         assert!(
             is_clear || (a - b).abs() < 1e-5,
             "at {point:?}: {a} with a map, {b} without"
@@ -1040,11 +1042,14 @@ fn compare(gpu: &Gpu, mut field: Field, scars: ScarRelief) {
             .value;
         // Under a jaw, looking for the place on the mold rounds a little differently.
         let is_carried = field.coat().is_some() && !field.heads().is_empty();
-        let slack = if is_carried { 2e-4 } else { 1e-4 };
+        // So does it over a bend, more so where a joint holds on to what is sculpted on it.
+        let is_bent = field.coat().is_some_and(|coat| !coat.is_still());
+        let slack = if is_carried || is_bent { 2e-4 } else { 1e-4 };
         // Off the skin, looking for the place under clay rounds a little differently too.
         // Next to solid clay places go by faster there, and so does what is rounded.
         let coat = field.coat().map_or(0.0, |coat| match coat.stiff() {
             Some(_) => coat.stretch() / 1.3,
+            None if is_bent => 1.5,
             None => 1.0,
         });
         let slack = slack + 0.01 * coat * kernel.abs();

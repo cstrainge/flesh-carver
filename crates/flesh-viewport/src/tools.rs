@@ -44,6 +44,8 @@ pub enum Tool {
     Cut,
     /// Melts limbs together that would only touch.
     Fuse,
+    /// Makes limbs like one that is done.
+    Duplicate,
 }
 
 /// The kinds of tools, each a tab on the bar.
@@ -107,11 +109,11 @@ pub enum Markers {
 }
 
 const MUSCLE_HINT: &str = if cfg!(target_os = "macos") {
-    "Hold Cmd and drag to make a muscle. Without it, drag dots or arrows to move it, and the \
-     square beside its bulge to make it thicker."
+    "Hold Cmd and drag to make a muscle. Without it, dots move its ends and slide its bulge, \
+     the diamond bends it, the square makes it thicker, and arrows move all of it."
 } else {
-    "Hold Ctrl and drag to make a muscle. Without it, drag dots or arrows to move it, and the \
-     square beside its bulge to make it thicker."
+    "Hold Ctrl and drag to make a muscle. Without it, dots move its ends and slide its bulge, \
+     the diamond bends it, the square makes it thicker, and arrows move all of it."
 };
 
 const WEB_HINT: &str = if cfg!(target_os = "macos") {
@@ -132,7 +134,7 @@ const VEIN_HINT: &str = if cfg!(target_os = "macos") {
 
 impl Tool {
     /// In the order of the bar.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Select,
         Self::Sculpt,
         Self::Pose,
@@ -152,12 +154,13 @@ impl Tool {
         Self::Mask,
         Self::Cut,
         Self::Fuse,
+        Self::Duplicate,
     ];
 
     /// The tab that has it.
     pub fn tab(self) -> Tab {
         match self {
-            Self::Select | Self::Cut | Self::Fuse => Tab::Select,
+            Self::Select | Self::Cut | Self::Fuse | Self::Duplicate => Tab::Select,
             Self::Grow | Self::Fan | Self::Web | Self::Muscle | Self::Plate | Self::Hair => {
                 Tab::Grow
             }
@@ -190,6 +193,7 @@ impl Tool {
             Self::Vein => 'V',
             Self::Mask => 'K',
             Self::Hair => 'A',
+            Self::Duplicate => 'E',
         }
     }
 
@@ -511,7 +515,9 @@ impl Tool {
             Self::Hair => Card {
                 label: "Hair",
                 hint: "Drag out of the skin to pull a lock of hair from it: a mane, a beard, a \
-                       whisker. Click a lock to pick it, then drag its dots to move or bend it.",
+                       whisker. Click a lock to pick it, then drag its dots to move or bend it. \
+                       Hold Shift and drag over hair to comb it, or \
+                       choose Paint on the right to grow whole patches.",
                 icon: Icon {
                     lines: &[
                         &[[2.0, 6.0], [8.0, 4.0], [16.0, 4.0], [22.0, 6.0]],
@@ -520,6 +526,19 @@ impl Tool {
                         &[[17.0, 4.5], [16.0, 10.0], [19.0, 15.0], [18.0, 21.0]],
                     ],
                     dots: &[],
+                },
+            },
+            Self::Duplicate => Card {
+                label: "Duplicate",
+                hint: "Click the limb that is done, then Shift-click the others. They get all that \
+                       you made on it, each at its own size.",
+                icon: Icon {
+                    lines: &[
+                        &[[3.0, 3.0], [6.0, 12.0], [4.0, 21.0]],
+                        &[[13.0, 7.0], [15.0, 13.0], [13.5, 19.0]],
+                        &[[19.0, 10.0], [20.5, 14.0], [19.5, 18.0]],
+                    ],
+                    dots: &[[6.0, 12.0], [15.0, 13.0], [20.5, 14.0]],
                 },
             },
             Self::Fuse => Card {
@@ -569,7 +588,8 @@ impl Tool {
             | Self::Vein
             | Self::Mask
             | Self::Hair
-            | Self::Fuse => Markers::None,
+            | Self::Fuse
+            | Self::Duplicate => Markers::None,
         }
     }
 }
