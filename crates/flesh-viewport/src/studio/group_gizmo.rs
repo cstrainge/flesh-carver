@@ -11,7 +11,7 @@ use flesh_kernel::{Follow, JointId, Pose, Quat, Scar, Vec3};
 use super::THICKNESS;
 use super::{
     Studio,
-    group::Part,
+    group::{GroupGrab, Part},
     limbs::{Lay, LimbGrab, hangs_from},
     select::{
         ARROW, FLATTEST, Gizmo, Grip, SHAKE, dot, height_at, length, minus, plus, pull_along,
@@ -47,8 +47,8 @@ pub(super) struct GroupGrip {
     limbs: Vec<(LimbGrab, LimbRoot)>,
     /// The joints that are picked by themselves, where they are, and how thick.
     joints: Vec<(JointId, Vec3, f32)>,
-    pose: Pose,
-    strokes: Vec<Vec<Scar>>,
+    pub(super) pose: Pose,
+    pub(super) strokes: Vec<Vec<Scar>>,
 }
 
 impl GroupGrip {
@@ -194,7 +194,8 @@ impl Studio {
         } else {
             Vec::new()
         };
-        self.group_grip = Some(GroupGrip {
+        let mut grab = self.hold_group(camera, at, None, start);
+        grab.grip = Some(GroupGrip {
             grip,
             middle: gizmo.middle,
             way: way.map_or(Vec3::ZERO, |(_, way)| *way),
@@ -211,20 +212,23 @@ impl Studio {
             pose: self.pose.clone(),
             strokes: self.strokes.clone(),
         });
-        self.group_grab = Some(self.hold_group(camera, at, None, start));
+        self.take_hold(grab);
         true
     }
 
     /// The part of the group's gizmo that is in hand.
     pub fn group_grip_in_hand(&self) -> Option<Grip> {
-        self.group_grip.as_ref().map(|held| held.grip)
+        let grab = self.in_hand.get::<GroupGrab>()?;
+        grab.grip.as_ref().map(|held| held.grip)
     }
 
-    pub(super) fn group_grip_drag(&mut self, at: [f32; 2], follow: Follow) {
-        let (Some(mut held), Some(mut grab)) = (self.group_grip.take(), self.group_grab.take())
-        else {
-            return;
-        };
+    pub(super) fn group_grip_drag(
+        &mut self,
+        grab: &mut GroupGrab,
+        mut held: GroupGrip,
+        at: [f32; 2],
+        follow: Follow,
+    ) -> GroupGrip {
         let by = minus(at, grab.from);
         grab.has_moved |= length(by) > SHAKE;
         if grab.has_moved {
@@ -243,12 +247,12 @@ impl Studio {
                         }
                     }
                     self.turn_or_size(&mut held, &grab.before.armature, by, size, follow);
-                    self.lay_group_plates(&grab, true);
+                    self.lay_group_plates(grab, true);
                 }
                 _ => {
                     let by = held.way * far;
-                    let goals = self.carried_by(&grab, by, follow);
-                    self.move_joints(&grab, &goals, follow);
+                    let goals = self.carried_by(grab, by, follow);
+                    self.move_joints(grab, &goals, follow);
                     for (_, pattern, _) in &mut grab.plates {
                         // The arrow points in the pose, and the pattern lies on the body at
                         // rest.
@@ -257,15 +261,14 @@ impl Studio {
                         let way = (ahead - pattern.middle()).normalize_or_zero();
                         pattern.walk(&grab.skin, way * far);
                     }
-                    self.lay_group_plates(&grab, !goals.is_empty());
+                    self.lay_group_plates(grab, !goals.is_empty());
                 }
             }
             for (plate, pattern) in grab.plates.iter_mut().zip(patterns) {
                 plate.1 = pattern;
             }
         }
-        self.group_grip = Some(held);
-        self.group_grab = Some(grab);
+        held
     }
 
     fn turn_or_size(
@@ -357,12 +360,6 @@ impl Studio {
         let turns: Vec<_> = turns.iter().map(|(limb, turn)| (&**limb, *turn)).collect();
         self.pose = self.turned_pose(before, &held.pose, &armature, &turns);
         self.armature = armature;
-    }
-
-    /// Lets go of the gizmo. Returns the pose and the strokes from before.
-    pub(super) fn group_grip_release(&mut self) -> Option<(Pose, Vec<Vec<Scar>>)> {
-        let held = self.group_grip.take()?;
-        Some((held.pose, held.strokes))
     }
 }
 

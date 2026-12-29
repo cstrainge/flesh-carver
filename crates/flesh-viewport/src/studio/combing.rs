@@ -5,7 +5,7 @@ use rayon::prelude::*;
 
 use super::{
     Change, Studio,
-    locks::{Grab, PLACES, Which, hung, seed},
+    locks::{Grab, HairWay, PLACES, Which, hung, seed},
 };
 use crate::{
     OrbitCamera,
@@ -88,12 +88,16 @@ impl Thread {
 impl Studio {
     /// Whether a drag combs hair instead of pulling out more.
     pub fn combs(&self) -> bool {
-        self.hair.combs
+        self.hair.way == HairWay::Comb
     }
 
-    pub fn set_combs(&mut self, combs: bool) {
+    pub fn hair_way(&self) -> HairWay {
+        self.hair.way
+    }
+
+    pub fn set_hair_way(&mut self, way: HairWay) {
         self.drop_lock();
-        self.hair.combs = combs;
+        self.hair.way = way;
     }
 
     /// How far it is from the middle of the comb to its edge.
@@ -105,7 +109,7 @@ impl Studio {
     /// nothing is there.
     pub fn comb_place(&self, camera: &OrbitCamera, at: [f32; 2]) -> Option<Vec3> {
         let ray = camera.ray(at[0], at[1]);
-        let comb = Comb::new(self, camera, at.into());
+        let comb = Comb::new(self, camera, at.into(), self.comb_width());
         // Hair in front of the skin comes first.
         let points = self.hair.shown.iter().flat_map(|lock| lock.points());
         let under = points.filter(|(p, _)| comb.off(*p).is_some());
@@ -117,7 +121,7 @@ impl Studio {
 
     /// Hair close to a place of the image. A hand that combs often starts beside it.
     fn hair_beside(&self, camera: &OrbitCamera, at: [f32; 2]) -> Option<Vec3> {
-        let comb = Comb::new(self, camera, at.into());
+        let comb = Comb::new(self, camera, at.into(), self.comb_width());
         let points = self.hair.shown.iter().flat_map(|lock| lock.points());
         let points = points.map(|(p, _)| *p).filter(|p| comb.away(*p) > 0.0);
         let near = points.map(|p| (comb.gap(p), p));
@@ -132,7 +136,7 @@ impl Studio {
         let Some(place) = place.or_else(|| self.hair_beside(camera, at)) else {
             return false;
         };
-        let mirrors = self.mirror;
+        let rest = self.mirror.then(|| self.armature.compile().ok()).flatten();
         let mut threads: Vec<Thread> = Vec::new();
         for (i, which) in self.hair.which.iter().enumerate() {
             let (lock, shown) = (&self.strokes[which.0][which.1], self.hair.shown[i].points());
@@ -158,7 +162,8 @@ impl Studio {
         }
         for i in 0..threads.len() {
             let (stroke, side) = threads[i].which;
-            if !mirrors || side > 0 || !self.is_even_hair(&self.strokes[stroke]) {
+            let is_even = |rest| self.is_even_hair_at(rest, &self.strokes[stroke]);
+            if side > 0 || !rest.as_ref().is_some_and(is_even) {
                 continue;
             }
             if self.strokes[stroke].len() == 1 {
@@ -172,7 +177,7 @@ impl Studio {
             last: at.into(),
             radius: self.comb_radius(camera, place),
             before: self.strokes.clone(),
-            rest: mirrors.then(|| self.armature.compile().ok()).flatten(),
+            rest,
             threads,
             has_changed: false,
         })));
@@ -209,10 +214,11 @@ impl Studio {
             .ceil()
             .clamp(1.0, MOST_STEPS);
         let way = (to - from) / steps;
+        let width = self.comb_width();
         let combs: Vec<Comb> = (1..=steps as usize)
             .map(|i| Comb {
                 way,
-                ..Comb::new(self, camera, from.lerp(to, i as f32 / steps))
+                ..Comb::new(self, camera, from.lerp(to, i as f32 / steps), width)
             })
             .collect();
         // How far one step goes in the creature.
@@ -297,7 +303,7 @@ impl Studio {
 }
 
 /// The comb at one place of the image.
-struct Comb<'a> {
+pub(super) struct Comb<'a> {
     camera: &'a OrbitCamera,
     axes: [Vec3; 3],
     eye: Vec3,
@@ -312,9 +318,8 @@ struct Comb<'a> {
 }
 
 impl<'a> Comb<'a> {
-    fn new(studio: &Studio, camera: &'a OrbitCamera, at: Vec2) -> Self {
+    pub fn new(studio: &Studio, camera: &'a OrbitCamera, at: Vec2, width: f32) -> Self {
         let (axes, eye) = (camera.axes(), camera.eye());
-        let width = studio.comb_width();
         let skin = studio.flesh.raycast(eye, camera.ray(at.x, at.y));
         let mut comb = Self {
             camera,
@@ -345,7 +350,7 @@ impl<'a> Comb<'a> {
 
     /// How far from the middle of the comb to its edge a place is, or `None` if it is not
     /// under it.
-    fn off(&self, p: Vec3) -> Option<f32> {
+    pub fn off(&self, p: Vec3) -> Option<f32> {
         let away = self.away(p);
         if away <= 0.0 || away > self.behind {
             return None;

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use flesh_kernel::{Field, Follow, JointId, Pattern, Plate, Vec3};
 
-use super::{Body, Change, Studio, select::SHAKE, stretch_file};
+use super::{Body, Change, Studio, group_gizmo::GroupGrip, select::SHAKE, stretch_file};
 use crate::OrbitCamera;
 
 /// Something that can be selected together with others.
@@ -31,6 +31,8 @@ pub(super) struct GroupGrab {
     start: Vec3,
     facing: Vec3,
     pub(super) has_moved: bool,
+    /// What of the gizmo is held, if that is.
+    pub(super) grip: Option<GroupGrip>,
 }
 
 impl Studio {
@@ -228,7 +230,8 @@ impl Studio {
         let Some(start) = start else {
             return false;
         };
-        self.group_grab = Some(self.hold_group(camera, at, Some(held), start));
+        let grab = self.hold_group(camera, at, Some(held), start);
+        self.take_hold(grab);
         true
     }
 
@@ -288,6 +291,7 @@ impl Studio {
             start,
             facing: camera.axes()[2],
             has_moved: false,
+            grip: None,
         }
     }
 
@@ -298,12 +302,14 @@ impl Studio {
     /// Moves everything that [`group_press`](Self::group_press) took hold of. Joints go
     /// as far as the pointer does, and plates slide over the skin.
     pub fn group_drag(&mut self, camera: &OrbitCamera, at: [f32; 2], follow: Follow) {
-        if self.group_grip.is_some() {
-            return self.group_grip_drag(at, follow);
-        }
-        let Some(mut grab) = self.group_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<GroupGrab>() else {
             return;
         };
+        if let Some(held) = grab.grip.take() {
+            grab.grip = Some(self.group_grip_drag(&mut grab, held, at, follow));
+            self.take_hold(grab);
+            return;
+        }
         let away = (at[0] - grab.from[0]).hypot(at[1] - grab.from[1]);
         grab.has_moved |= away > SHAKE;
         if grab.has_moved
@@ -321,7 +327,7 @@ impl Studio {
             }
             self.lay_group_plates(&grab, !goals.is_empty());
         }
-        self.group_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Puts the plates where their patterns are, and shows how the group is now.
@@ -404,8 +410,7 @@ impl Studio {
     /// Lets go. The whole drag is one step to undo. If it was only a click, returns the
     /// part that it was on, to select that alone.
     pub fn group_release(&mut self) -> Option<Part> {
-        let gizmo = self.group_grip_release();
-        let grab = self.group_grab.take()?;
+        let grab = self.in_hand.take::<GroupGrab>()?;
         if !grab.has_moved {
             if grab.held.is_some() {
                 self.group.clear();
@@ -419,8 +424,8 @@ impl Studio {
                 return None;
             }
         }
-        if let Some((pose, strokes)) = gizmo {
-            self.remember_bones(grab.before, pose, strokes);
+        if let Some(held) = grab.grip {
+            self.remember_bones(grab.before, held.pose, held.strokes);
             return None;
         }
         self.changes
