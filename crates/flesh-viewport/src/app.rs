@@ -45,6 +45,7 @@ mod finding;
 mod keys;
 mod opening;
 mod pointing;
+mod portraits;
 mod prefer;
 mod pressing;
 mod pulling;
@@ -151,7 +152,8 @@ pub enum Picked {
     /// Something may have written to the creature's file.
     Touched,
     /// The picture of a file is done.
-    Drawn(PathBuf, Picture),
+    /// The pictures of these files.
+    Drawn(Vec<(PathBuf, Picture)>),
     /// A creature is ready for the table.
     Made(Made),
     /// From the Dock, or by logging out.
@@ -255,6 +257,8 @@ pub fn start_in(
         keeper: Keeper::start(folder),
         choices: is_asking.then(shelf::creatures),
         is_drawing: false,
+        has_looked: false,
+        portrait: Default::default(),
         opening: None,
         openings: 0,
         waits_for_picture: false,
@@ -601,8 +605,11 @@ pub struct App {
     /// The creatures to choose from, while choosing one.
     choices: Option<Vec<PathBuf>>,
     prefabs: Vec<Prefab>,
-    /// Whether a picture of one of them is on its way.
+    /// Whether somebody is looking for their pictures, or drawing one.
     is_drawing: bool,
+    /// Whether those that were kept have been looked for.
+    has_looked: bool,
+    portrait: portraits::Portrait,
     /// The creature that is on its way to the table.
     opening: Option<opening::Opening>,
     /// How many there were.
@@ -838,6 +845,7 @@ impl App {
             is_new: self.is_new,
             draft,
         }));
+        self.keep_portrait();
     }
 
     /// Goes on to this moment. Call it before drawing.
@@ -1000,6 +1008,9 @@ impl App {
     pub fn changed(&mut self) -> Option<&Studio> {
         let has_changed = std::mem::take(&mut self.changed);
         self.is_unchecked |= has_changed;
+        if has_changed {
+            self.portrait.forget();
+        }
         has_changed.then_some(&self.studio)
     }
 

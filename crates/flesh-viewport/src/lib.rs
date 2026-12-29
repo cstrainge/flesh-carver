@@ -45,6 +45,7 @@ mod overlay;
 mod pace;
 pub mod page;
 pub mod plain;
+pub mod portrait;
 pub mod prefabs;
 pub mod prefs;
 pub mod recovery;
