@@ -328,6 +328,9 @@ skinny one.
 
 ![Scars across and along an arm, two that cross, and fresh gashes at the wrist and the hand](docs/wounds.png)
 
+With a pen, give the held keys to its side buttons and to those on the tablet, as *Keystroke* in
+Wacom's settings.
+
 Can't find something? Press Ctrl+Shift+P, or Cmd+Shift+P on a Mac, and type what you want to
 do. *Find* at the top opens the same list. It has every tool, brush, setting and command with
 its shortcut, and knows other words for them, such as "horn" or "symmetry". What cannot be
@@ -347,6 +350,10 @@ Everything has a button. These are quicker:
 | `L` | Park the light where it is, to turn the creature under it. Again and it follows your view |
 | Ctrl+L or Cmd+L held, and move the mouse | Swing the light around the creature. It stays parked there |
 | Shift-drag or middle-drag | Slide it |
+| `V` held, and drag | Slide it, also on the creature |
+| `Z` held, and drag up or down | Zoom |
+| `V` and `Z` held, and drag | Turn the view, also on the creature |
+| `C` held, and move or drag | Sideways for the size of the brush, up and down for its strength |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
 | `H`, `X`, `F`, `S`, `D`, `K`, `A`, `W` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask, Hair or Web |

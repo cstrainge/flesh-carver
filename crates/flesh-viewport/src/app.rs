@@ -14,7 +14,8 @@ use crate::studio::{WHOLE, Webbed};
 use crate::{
     Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, KnotKind,
     Light, Looks, Markers, MaskBrush, MuscleHold, OrbitCamera, Part, Pulled, Room, Strung, Studio,
-    Tied, Tool, Turn, TurnGrip, commands,
+    Tied, Tool, Turn, TurnGrip,
+    commands::{self, Hold},
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle, Sun},
     export::{self, Parcel, Settings, export},
     expressions,
@@ -47,6 +48,10 @@ const DOUBLE: Duration = Duration::from_millis(500);
 
 /// How far the view turns for a drag as long as the window is high, in radians.
 const TURN: f32 = 4.0;
+/// How much closer the view comes for a drag over the height of the window, and how much a
+/// brush grows, both as powers of e.
+const ZOOM: f32 = 3.0;
+const KNOB: f32 = 4.0;
 /// The same for the light. It goes about as fast as the hand on the globe that it moves on.
 const LIGHT_TURN: f32 = 4.0;
 /// How long the view takes to go somewhere by itself.
@@ -195,6 +200,8 @@ pub fn start_in(
         pressed_at: Point::default(),
         trail: Vec::new(),
         pressed: 1.0,
+        holds: Vec::new(),
+        knob: None,
         heading: None,
         is_dragged: false,
         tuned: None,
@@ -280,6 +287,8 @@ enum GizmoOf {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Drag {
+    /// Up to come closer, down to step back.
+    Zoom,
     Joint,
     Muscle,
     Strap,
@@ -494,6 +503,10 @@ pub struct App {
     trail: Vec<(Point, f32)>,
     /// How hard the pen pressed at the last place that the pointer was.
     pressed: f32,
+    /// Keys that are down and make a drag do something else.
+    holds: Vec<Hold>,
+    /// Where the pointer is while it sizes the brush, which stays where it is.
+    knob: Option<Point>,
     /// The way it went last, in pixels.
     heading: Option<[f64; 2]>,
     /// Whether the pointer went far enough since then to be more than a click.
@@ -4242,6 +4255,9 @@ impl App {
 
     pub fn moved(&mut self, to: Point) {
         self.hear_move(to);
+        if self.has_knob() {
+            return self.turn_knob(to);
+        }
         let mut from = std::mem::replace(&mut self.cursor, to);
         if self.aim.is_some() {
             return self.pull_light();
@@ -4272,6 +4288,7 @@ impl App {
                 self.steer(by.map(|way| (way / scale) as f32));
             }
             Drag::Pan => self.camera.pan(turn[0], turn[1]),
+            Drag::Zoom => self.zoom(-ZOOM * turn[1]),
             // Drawing moves what is in hand, so a fast mouse costs nothing extra.
             Drag::Joint
             | Drag::Muscle
@@ -4403,6 +4420,7 @@ impl App {
                 // Whoever works on the creature is done typing.
                 self.leave_field();
                 let drag = match button {
+                    MouseButton::Left if !self.holds.is_empty() => self.held_drag(),
                     MouseButton::Left if self.modifiers.shift_key() && self.add_part() => {
                         Drag::Done
                     }
@@ -4430,7 +4448,7 @@ impl App {
                 if drag == Drag::Orbit {
                     self.start_turn();
                 }
-                if matches!(drag, Drag::Orbit | Drag::Pan) {
+                if matches!(drag, Drag::Orbit | Drag::Pan | Drag::Zoom) {
                     self.gliding = None;
                     self.pointer = CursorIcon::Grabbing;
                     self.hovered = None;
@@ -4441,6 +4459,43 @@ impl App {
             (false, Some((held, _))) if held == button => self.let_go(),
             _ => {}
         }
+    }
+
+    /// What a drag does with the keys that are down. A pen has no wheel and no other buttons,
+    /// so this has to do for all of the view.
+    fn held_drag(&self) -> Drag {
+        let has = |hold| self.holds.contains(&hold);
+        match [has(Hold::Slide), has(Hold::Zoom)] {
+            [true, true] => Drag::Orbit,
+            [true, false] => Drag::Pan,
+            [false, true] => Drag::Zoom,
+            // Its own key turns the knob with or without a press.
+            [false, false] => Drag::Done,
+        }
+    }
+
+    /// Whether moving the pointer changes the brush. A stroke that has begun goes on.
+    fn has_knob(&self) -> bool {
+        let is_free = matches!(self.drag, None | Some((_, Drag::Done)));
+        let has_brush = matches!(
+            self.tool,
+            Tool::Sculpt | Tool::Scar | Tool::Mask | Tool::Hair
+        );
+        self.holds.contains(&Hold::Tune) && is_free && has_brush
+    }
+
+    /// Sideways for the size of the brush, up and down for its strength.
+    fn turn_knob(&mut self, to: Point) {
+        let from = self.knob.replace(to).unwrap_or(to);
+        let height = f64::from(self.sheet.size[1]);
+        let [wider, stronger] = [to.x - from.x, from.y - to.y].map(|way| (way / height) as f32);
+        if wider != 0.0 {
+            self.resize((KNOB * wider).exp());
+        }
+        if stronger != 0.0 {
+            self.strengthen(0.5 * KNOB * stronger);
+        }
+        self.redraw();
     }
 
     fn is_on_skin(&self) -> bool {
@@ -4745,16 +4800,21 @@ impl App {
         if !self.modifiers.shift_key() {
             return self.resize(amount.exp());
         }
+        self.strengthen(0.5 * amount);
+    }
+
+    /// Makes the brush this much stronger, or weaker below zero.
+    fn strengthen(&mut self, by: f32) {
         if self.tool == Tool::Sculpt {
             let mut brushes = self.brushes();
             let deed = Deed::new(brushes.picked, brushes.strength() < 0.0);
-            let strength = (brushes.strength().abs() + 0.5 * amount).max(0.0);
+            let strength = (brushes.strength().abs() + by).max(0.0);
             brushes.set_strength(deed.signed(strength));
             self.set_brushes(brushes);
         } else if self.tool == Tool::Mask {
             let brush = self.studio.mask_brush();
             self.studio.set_mask_brush(MaskBrush {
-                strength: brush.strength + 0.5 * amount,
+                strength: brush.strength + by,
                 ..brush
             });
         }
@@ -5083,6 +5143,15 @@ impl App {
             return;
         }
         let is_command = self.modifiers.control_key() || self.modifiers.super_key();
+        if let Some(hold) = commands::hold(&key, self.modifiers)
+            && self.is_at_work()
+        {
+            if !self.holds.contains(&hold) {
+                self.holds.push(hold);
+                self.knob = None;
+            }
+            return self.redraw();
+        }
         let is_growing = self.tool == Tool::Grow && matches!(self.drag, Some((_, Drag::Joint)));
         if self.next.is_some() {
             match key {
@@ -5165,7 +5234,13 @@ impl App {
     /// Whether a key does nothing more while it stays down. Otherwise the light would go on
     /// and off.
     pub fn ignores_repeats(key: &Key) -> bool {
-        is_for_light(key)
+        is_for_light(key) || commands::hold(key, Modifiers::default()).is_some()
+    }
+
+    /// Whether nothing on the screen waits for an answer.
+    fn is_at_work(&self) -> bool {
+        let asks = self.asks_to_export || self.asks_to_print || self.asks_which();
+        !asks && self.next.is_none() && self.crashed.is_empty() && self.choices.is_none()
     }
 
     /// A key that is no longer down.
@@ -5174,12 +5249,17 @@ impl App {
         if is_for_light(key) {
             self.let_light_go();
         }
+        if let Some(hold) = commands::hold(key, Modifiers::default()) {
+            self.holds.retain(|held| *held != hold);
+            self.redraw();
+        }
     }
 
     /// The window no longer hears of keys that are let go.
     pub fn look_away(&mut self) {
         self.hear(|| Step::LookAway);
         self.let_light_go();
+        self.holds.clear();
     }
 
     /// Ends moving the light if that goes on for as long as the keys are held.
@@ -5988,6 +6068,66 @@ pub mod tests {
         assert!(step < 0.35, "{harder:?}");
         // At ease it leaves a clear mark.
         assert!(sculpted(Some([0.3; 2])).iter().all(|press| *press > 0.4));
+    }
+
+    #[test]
+    fn a_pen_has_all_of_the_view_with_keys_that_are_held() {
+        let mut app = table();
+        app.act(Action::Pick(Tool::Sculpt));
+        let from = joint(&app, 1);
+        let to = Point::new(from.x + 60.0, from.y - 90.0);
+        let key = |text: &str| Key::Character(text.into());
+        let mut dragged = |held: &[&str]| {
+            let before = app.camera;
+            held.iter().for_each(|it| app.key(key(it)));
+            drag(&mut app, from, to);
+            held.iter().for_each(|it| app.key_up(&key(it)));
+            let after = std::mem::replace(&mut app.camera, before);
+            app.gliding = None;
+            let has_turned = (before.yaw, before.pitch) != (after.yaw, after.pitch);
+            (
+                has_turned,
+                after.distance / before.distance,
+                app.studio.strokes().len(),
+            )
+        };
+        let (has_turned, away, _) = dragged(&["v"]);
+        assert!(!has_turned && away == 1.0);
+        let (has_turned, away, _) = dragged(&["z"]);
+        assert!(!has_turned && away < 0.95, "{away}");
+        // On the skin too, and without leaving a mark.
+        let (has_turned, _, strokes) = dragged(&["v", "z"]);
+        assert!(has_turned && strokes == 0);
+        // Let go of, they are out of the way.
+        assert_eq!(dragged(&[]), (false, 1.0, 1));
+    }
+
+    #[test]
+    fn a_held_key_sizes_the_brush_where_it_is() {
+        let mut app = table();
+        app.act(Action::Pick(Tool::Sculpt));
+        let from = joint(&app, 1);
+        let look = |app: &App| {
+            (
+                app.studio.brushes().width(),
+                app.studio.brushes().strength(),
+            )
+        };
+        let (width, strength) = look(&app);
+        app.moved(from);
+        app.key(Key::Character("c".into()));
+        // It counts from where the pointer is once it moves.
+        app.moved(from);
+        app.moved(Point::new(from.x + 50.0, from.y));
+        let (wider, same) = look(&app);
+        assert!(wider > 1.1 * width && same == strength);
+        app.moved(Point::new(from.x + 50.0, from.y + 40.0));
+        assert!(look(&app).1 < strength && look(&app).0 == wider);
+        assert_eq!((app.cursor.x, app.cursor.y), (from.x, from.y));
+        app.key_up(&Key::Character("c".into()));
+        app.moved(Point::new(from.x + 90.0, from.y));
+        assert_eq!(look(&app).0, wider);
+        assert_eq!(app.cursor.x, from.x + 90.0);
     }
 
     #[test]
