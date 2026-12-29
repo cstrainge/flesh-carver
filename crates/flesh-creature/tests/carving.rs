@@ -300,7 +300,10 @@ fn masks_come_back_with_their_paint() {
         })
         .unwrap();
     let text = carve(&path);
-    assert!(text.contains("\nmask Glow_2 kept look #955F57 0.64 0\n"), "{text}");
+    assert!(
+        text.contains("\nmask Glow_2 kept look #955F57 0.64 0\n"),
+        "{text}"
+    );
 
     let mut again = Document::open(&path).unwrap();
     assert_eq!(again.carving().masks, masks);

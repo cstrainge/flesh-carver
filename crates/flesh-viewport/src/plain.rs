@@ -5,11 +5,11 @@ use flesh_creature::MaskLabel;
 use flesh_kernel::CAPTURED;
 
 use crate::{
-    Kind, MASK_COLORS, Room, TurnGrip,
+    Kind, MASK_COLORS, Print, Room, TurnGrip,
     colors::{Color, NOD, SWAY, TWIST},
     desk::{Action, Desk},
     expressions,
-    settings::{Group, Own, Press, Setting, Slide},
+    settings::{About, Group, Own, Press, Setting, Slide},
 };
 
 /// All that can be set right now, with as little of [`Own`] left in it as there can be.
@@ -25,6 +25,48 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
             .collect();
     }
     groups
+}
+
+/// How to print the creature, while that is being asked.
+pub fn printing(desk: &Desk<'_>) -> Option<Group> {
+    let print = desk.print?;
+    let mut size = Slide::new("Longest side", print.size, [20.0, 400.0], move |size| {
+        Action::SetPrint(Print { size, ..print })
+    });
+    size.is_logarithmic = true;
+    size.millimeters = Some(0);
+    let hollow = Press::new("Hollow", "With holes to drain it", {
+        let wall = Some(print.wall.unwrap_or(Print::WALL));
+        Action::SetPrint(Print { wall, ..print })
+    });
+    let solid = Action::SetPrint(Print {
+        wall: None,
+        ..print
+    });
+    let solid = Press::new("Solid", "Heavier, and it takes more resin", solid);
+    let mut settings = vec![
+        Setting::Slide(size),
+        Setting::Choice {
+            label: "Inside",
+            options: vec![
+                solid.picked(print.wall.is_none()),
+                hollow.picked(print.wall.is_some()),
+            ],
+        },
+    ];
+    if let Some(wall) = print.wall {
+        let mut wall = Slide::new("Walls", wall, [1.0, 5.0], move |wall| {
+            let wall = Some(wall);
+            Action::SetPrint(Print { wall, ..print })
+        });
+        wall.millimeters = Some(1);
+        settings.push(Setting::Slide(wall));
+    }
+    Some(Group {
+        title: "Print it in resin".to_owned(),
+        about: About::Creature,
+        settings,
+    })
 }
 
 fn plain(own: Own, desk: &Desk<'_>) -> Vec<Setting> {
