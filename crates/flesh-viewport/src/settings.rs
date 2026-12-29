@@ -700,8 +700,6 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
 fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let brushes = desk.brushes;
     let in_hand = Deed::new(brushes.picked, brushes.strength() < 0.0);
-    // What was pulled has no other brush to be done with.
-    let is_pull = |brush| brush == Brush::Move;
     let press = |deed: Deed| {
         let mut next = brushes;
         next.picked = deed.brush;
@@ -719,14 +717,25 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         }
     };
     let rows = Deed::ROWS.iter().map(|row| &row[..]);
-    let rows = rows.chain([&[Deed::LAST][..]]).map(|row| {
-        let fits = |deed: &&Deed| !desk.has_stroke || is_pull(deed.brush) == is_pull(in_hand.brush);
+    let rows = rows.chain([&Deed::LAST[..]]).map(|row| {
+        // What was pulled or cut has no other brush to be done with.
+        let fits =
+            |deed: &&Deed| !desk.has_stroke || Deed::kind(deed.brush) == Deed::kind(in_hand.brush);
         row.iter().filter(fits).map(|deed| press(*deed)).collect()
     });
     list.push(Setting::Pairs {
         label: "Brush",
         rows: rows.filter(|row: &Vec<_>| !row.is_empty()).collect(),
     });
+    if in_hand.brush == Brush::Trim {
+        if !desk.has_stroke {
+            list.push(hint(
+                "Drag a line across a part, starting beside it. The shaded side comes off. Hold Alt \
+                 to take the other side.",
+            ));
+        }
+        return;
+    }
     if !desk.has_stroke {
         list.push(hint(
             "Hold Shift to smooth with any brush. Hold Alt for the opposite of the one in hand.",
