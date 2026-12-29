@@ -7,7 +7,7 @@ use std::{
     thread,
 };
 
-use flesh_kernel::{Brush, Clay, Coat, Field, Scar, Vec3};
+use flesh_kernel::{Brush, Clay, Coat, Field, Gash, Scar, Vec3};
 use rayon::prelude::*;
 
 use super::{Studio, limbs::LimbGrab, links::Follower, surveys::fill_in};
@@ -27,6 +27,8 @@ pub struct Brushes {
     pub tapers: bool,
     /// Whether they cut the skin open, those that [can](Self::can_cut).
     pub cuts: bool,
+    #[serde(default)]
+    pub gash: Gash,
 }
 
 impl Brushes {
@@ -95,6 +97,7 @@ impl Default for Brushes {
             strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.7, 1.0, 0.5, 0.6],
             tapers: false,
             cuts: false,
+            gash: Gash::default(),
         }
     }
 }
@@ -237,7 +240,12 @@ impl Studio {
         let strength = self.brushes.strengths[deed.brush as usize];
         let blank = Scar::sculpting(deed.brush, self.sculpt_width(), deed.signed(strength))
             .with_taper(self.brushes.tapers)
-            .with_cut(cuts && !digs);
+            .with_cut(cuts && !digs)
+            .with_gash(if cuts && !digs {
+                self.brushes.gash
+            } else {
+                Gash::default()
+            });
         if cuts && !digs && self.seen().raycast(camera.eye(), ray).is_some() {
             self.fill_inside();
         }
