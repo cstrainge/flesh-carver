@@ -87,10 +87,12 @@ pub enum TurnGrip {
     Edge,
     /// Which way a cone leans.
     Middle,
-    /// How far a hinge gives to the side.
+    /// How far a hinge gives to one side, and to the other.
     Aside,
-    /// How far the limb turns about itself.
+    OtherSide,
+    /// How far the limb turns about itself, one way and the other.
     Spin,
+    OtherSpin,
     /// These change the pose and not the limits: they bend the limb forward and back or to
     /// the side, and turn it about itself.
     Nod,
@@ -112,7 +114,7 @@ pub struct Stop {
     pub angle: f32,
     /// Whether that is as far as its limits let it go already.
     pub is_limit: bool,
-    /// Which end of a hinge that is.
+    /// Which end of the way that it turns that is.
     is_back: bool,
 }
 
@@ -124,21 +126,25 @@ pub enum Room {
     Forward,
     /// How wide a cone is.
     Around,
-    /// How far the limb turns about itself, either way.
+    /// How far the limb turns about itself, one way and the other.
     Twist,
-    /// How far a hinge gives, to either side.
+    OtherTwist,
+    /// How far a hinge gives, to one side and to the other.
     Aside,
+    OtherSide,
     /// How far its limb glides over the body, in meters.
     Glide,
 }
 
 impl Room {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Back,
         Self::Forward,
         Self::Around,
         Self::Aside,
+        Self::OtherSide,
         Self::Twist,
+        Self::OtherTwist,
         Self::Glide,
     ];
 }
@@ -358,15 +364,15 @@ impl Studio {
             Turning::Free => Turning::Hinge {
                 way: self.new_way(self.handles[handle].joint),
                 range: [-Turning::FARTHEST, Turning::FARTHEST],
-                give: Turning::MOST_GIVE,
-                twist: Turning::FARTHEST,
+                give: Turning::even(Turning::MOST_GIVE),
+                twist: Turning::even(Turning::FARTHEST),
                 follows: true,
             },
             Turning::Locked => Turning::Hinge {
                 way: self.new_way(self.handles[handle].joint),
                 range: [0.0; 2],
-                give: 0.0,
-                twist: 0.0,
+                give: [0.0; 2],
+                twist: [0.0; 2],
                 follows: true,
             },
             turning => turning,
@@ -383,14 +389,14 @@ impl Studio {
 
     /// Whether a joint cannot bend forward and back, bend to the side, or twist.
     pub fn locked_ways(&self, handle: usize) -> [bool; 3] {
-        let none = |room: f32| room < 1e-3;
+        let none = |room: [f32; 2]| room[1] - room[0] < 1e-3;
         match self.turning(handle) {
             Turning::Free => [false; 3],
             Turning::Locked => [true; 3],
             Turning::Hinge {
                 range, give, twist, ..
-            } => [none(range[1] - range[0]), none(give), none(twist)],
-            Turning::Cone { width, twist, .. } => [none(width), none(width), none(twist)],
+            } => [none(range), none(give), none(twist)],
+            Turning::Cone { width, twist, .. } => [width < 1e-3, width < 1e-3, none(twist)],
         }
     }
 
@@ -424,23 +430,18 @@ impl Studio {
                 (way, angle, angle < 0.0)
             }
         };
+        let end = |room: [f32; 2]| room[usize::from(!is_back)].abs();
         let [limit, most] = match (limits, way) {
-            (Turning::Hinge { range, .. }, TurnGrip::Nod) => {
-                [range[usize::from(!is_back)].abs(), Turning::FARTHEST]
-            }
-            (Turning::Hinge { give, .. }, TurnGrip::Sway) => [give, Turning::MOST_GIVE],
+            (Turning::Hinge { range, .. }, TurnGrip::Nod) => [end(range), Turning::FARTHEST],
+            (Turning::Hinge { give, .. }, TurnGrip::Sway) => [end(give), Turning::MOST_GIVE],
             (Turning::Cone { width, .. }, TurnGrip::Nod) => [width, Turning::FARTHEST],
             (Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }, _) => {
-                [twist, Turning::FARTHEST]
+                [end(twist), Turning::FARTHEST]
             }
             (Turning::Free | Turning::Locked, _) => return None,
         };
-        // The end of a hinge that it is not at can be at rest, but never past it.
-        let angle = match (way, is_back) {
-            (TurnGrip::Nod, true) => (-angle).max(0.0),
-            (TurnGrip::Nod, false) => angle.max(0.0),
-            _ => angle.abs(),
-        };
+        // The end that it is not at can be at rest, but never past it.
+        let angle = if is_back { -angle } else { angle }.max(0.0);
         // Nobody brings a joint back to rest by hand to the degree.
         let angle = if angle < BENT_BY_HAND { 0.0 } else { angle };
         Some(Stop {
@@ -499,12 +500,15 @@ impl Studio {
         let last = self.last_turn;
         let turned = last.filter(|(turned, ..)| *turned == joint);
         let mut limits = self.limits_from(handle, turned.map(|(_, way, _)| way));
+        let set_end = |room: &mut [f32; 2]| match stop.is_back {
+            true => room[0] = -angle,
+            false => room[1] = angle,
+        };
         match (&mut limits, stop.way) {
-            (Turning::Hinge { range, .. }, TurnGrip::Nod) if stop.is_back => range[0] = -angle,
-            (Turning::Hinge { range, .. }, TurnGrip::Nod) => range[1] = angle,
-            (Turning::Hinge { give, .. }, TurnGrip::Sway) => *give = angle,
+            (Turning::Hinge { range, .. }, TurnGrip::Nod) => set_end(range),
+            (Turning::Hinge { give, .. }, TurnGrip::Sway) => set_end(give),
             (Turning::Cone { width, .. }, TurnGrip::Nod) => *width = angle,
-            (Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }, _) => *twist = angle,
+            (Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }, _) => set_end(twist),
             (Turning::Free | Turning::Locked, _) => {}
         }
         let changed = self.set_turnings(&[(joint, limits)]);
@@ -531,7 +535,7 @@ impl Studio {
             turning = Turning::Hinge {
                 way: to,
                 range: [lean - width, lean + width],
-                give: width,
+                give: Turning::even(width),
                 twist,
                 follows: true,
             };
@@ -547,18 +551,17 @@ impl Studio {
                 };
             }
             (Turning::Hinge { give, .. }, TurnGrip::Sway) => {
-                *give = if locks { 0.0 } else { NEW_GIVE };
+                *give = Turning::even(if locks { 0.0 } else { NEW_GIVE });
             }
             (Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }, TurnGrip::Twist) => {
-                *twist = if locks { 0.0 } else { NEW_TWIST };
+                *twist = Turning::even(if locks { 0.0 } else { NEW_TWIST });
             }
             _ => return true,
         }
         if let Turning::Hinge {
             range, give, twist, ..
         } = turning
-            && range == [0.0; 2]
-            && give.max(twist) == 0.0
+            && [range, give, twist] == [[0.0; 2]; 3]
         {
             turning = Turning::Locked;
         }
@@ -583,7 +586,7 @@ impl Studio {
                     width,
                     way: 0.0,
                     lean: 0.0,
-                    twist: NEW_TWIST.max(self.twist(joint).abs()),
+                    twist: Turning::even(NEW_TWIST.max(self.twist(joint).abs())),
                 }
             }
         };
@@ -602,8 +605,8 @@ impl Studio {
         let hinge = |way: f32, range: [f32; 2]| Turning::Hinge {
             way,
             range,
-            give: 0.0,
-            twist: 0.0,
+            give: [0.0; 2],
+            twist: [0.0; 2],
             follows: true,
         };
         if angle > BENT {
@@ -638,9 +641,13 @@ impl Studio {
             (Turning::Hinge { range, .. }, Room::Forward) => Some([range[1], Turning::FARTHEST]),
             (Turning::Cone { width, .. }, Room::Around) => Some([width, Turning::FARTHEST]),
             (Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }, Room::Twist) => {
-                Some([twist, Turning::FARTHEST])
+                Some([twist[1], Turning::FARTHEST])
             }
-            (Turning::Hinge { give, .. }, Room::Aside) => Some([give, Turning::MOST_GIVE]),
+            (Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }, Room::OtherTwist) => {
+                Some([-twist[0], Turning::FARTHEST])
+            }
+            (Turning::Hinge { give, .. }, Room::Aside) => Some([give[1], Turning::MOST_GIVE]),
+            (Turning::Hinge { give, .. }, Room::OtherSide) => Some([-give[0], Turning::MOST_GIVE]),
             (_, Room::Glide) => self.glide(handle),
             _ => None,
         }
@@ -650,7 +657,7 @@ impl Studio {
     /// limits for both.
     pub fn bend_follows(&self, handle: usize) -> Option<bool> {
         match self.turning(handle) {
-            Turning::Hinge { twist, follows, .. } if twist > 0.0 => Some(follows),
+            Turning::Hinge { twist, follows, .. } if twist != [0.0; 2] => Some(follows),
             _ => None,
         }
     }
@@ -679,9 +686,13 @@ impl Studio {
             (Turning::Hinge { range, .. }, Room::Forward) => range[1] = angle,
             (Turning::Cone { width, .. }, Room::Around) => *width = angle,
             (Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }, Room::Twist) => {
-                *twist = angle;
+                twist[1] = angle;
             }
-            (Turning::Hinge { give, .. }, Room::Aside) => *give = angle,
+            (Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }, Room::OtherTwist) => {
+                twist[0] = -angle;
+            }
+            (Turning::Hinge { give, .. }, Room::Aside) => give[1] = angle,
+            (Turning::Hinge { give, .. }, Room::OtherSide) => give[0] = -angle,
             _ => return true,
         }
         self.set_turnings(&[(self.handles[handle].joint, turning)])
@@ -1000,23 +1011,27 @@ impl Studio {
                 stuck.push(pivot.place(pivot.along, 1.0));
                 grips.clear();
             }
-            let steps = |most: f32| (0..=48).map(move |i| most * (i as f32 / 24.0 - 1.0));
+            let steps = |[least, most]: [f32; 2]| {
+                (0..=48).map(move |i| least + (most - least) * i as f32 / 48.0)
+            };
             if let Turning::Hinge { way, give, .. } = limits {
                 let mark = |aside: f32| pivot.aside(way, aside);
                 if locked[1] {
                     stuck.push(mark(0.0));
                 } else {
                     bends.push((TurnGrip::Sway, steps(give).map(mark).collect()));
-                    grips.push((TurnGrip::Aside, mark(give)));
+                    grips.push((TurnGrip::Aside, mark(give[1])));
+                    grips.push((TurnGrip::OtherSide, mark(give[0])));
                 }
             }
-            if let Turning::Hinge { twist: most, .. } | Turning::Cone { twist: most, .. } = limits {
+            if let Turning::Hinge { twist: room, .. } | Turning::Cone { twist: room, .. } = limits {
                 let mark = |by: f32| pivot.twisted(Quat::IDENTITY, by);
                 if locked[2] {
                     stuck.push(mark(0.0));
                 } else {
-                    twist = steps(most).map(mark).collect();
-                    grips.push((TurnGrip::Spin, mark(most)));
+                    twist = steps(room).map(mark).collect();
+                    grips.push((TurnGrip::Spin, mark(room[1])));
+                    grips.push((TurnGrip::OtherSpin, mark(room[0])));
                 }
             }
         }
@@ -1123,7 +1138,7 @@ impl Studio {
             Turning::Hinge { twist, .. } | Turning::Cone { twist, .. } => twist,
         };
         let now = self.armature.twist(joint, now);
-        (room > 0.0).then_some([-room - now, room - now].map(|by| by.clamp(-TAU, TAU)))
+        (room != [0.0; 2]).then_some(room.map(|end| (end - now).clamp(-TAU, TAU)))
     }
 
     /// A direction on the edge of a cone, at rest.
@@ -1224,11 +1239,16 @@ impl Studio {
             (_, TurnGrip::Nod | TurnGrip::Sway | TurnGrip::Twist) => {
                 pull_from(spot, |by| self.handle_at(&pivot, grip, pivot.now, by))
             }
-            (Turning::Hinge { way, give, .. }, TurnGrip::Aside) => {
-                pull_from(give, |angle| pivot.aside(way, angle))
+            (Turning::Hinge { way, give, .. }, TurnGrip::Aside | TurnGrip::OtherSide) => {
+                let end = give[usize::from(grip == TurnGrip::Aside)];
+                pull_from(end, |angle| pivot.aside(way, angle))
             }
-            (Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }, TurnGrip::Spin) => {
-                pull_from(twist, |by| pivot.twisted(Quat::IDENTITY, by))
+            (
+                Turning::Hinge { twist, .. } | Turning::Cone { twist, .. },
+                TurnGrip::Spin | TurnGrip::OtherSpin,
+            ) => {
+                let end = twist[usize::from(grip == TurnGrip::Spin)];
+                pull_from(end, |by| pivot.twisted(Quat::IDENTITY, by))
             }
             (Turning::Hinge { way, range, .. }, TurnGrip::Open) => {
                 pull_from(range[0], |angle| mark(way, angle, 1.0))
@@ -1299,10 +1319,16 @@ impl Studio {
         const FARTHEST: f32 = Turning::FARTHEST;
         match (&mut turning, grip) {
             (Turning::Hinge { give, .. }, TurnGrip::Aside) => {
-                *give = moved(*give, 0.0, Turning::MOST_GIVE);
+                give[1] = moved(give[1], 0.0, Turning::MOST_GIVE);
+            }
+            (Turning::Hinge { give, .. }, TurnGrip::OtherSide) => {
+                give[0] = moved(give[0], -Turning::MOST_GIVE, 0.0);
             }
             (Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }, TurnGrip::Spin) => {
-                *twist = moved(*twist, 0.0, FARTHEST);
+                twist[1] = moved(twist[1], 0.0, FARTHEST);
+            }
+            (Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }, TurnGrip::OtherSpin) => {
+                twist[0] = moved(twist[0], -FARTHEST, 0.0);
             }
             (Turning::Hinge { range, .. }, TurnGrip::Open) => {
                 range[0] = moved(range[0], -FARTHEST, 0.0);
@@ -1340,9 +1366,12 @@ impl Studio {
         }
         let shown = match turning {
             Turning::Hinge { way, give, .. } if grip == TurnGrip::Aside => {
-                pivot.tilted(way + FRAC_PI_2, give)
+                pivot.tilted(way + FRAC_PI_2, give[1])
             }
-            _ if grip == TurnGrip::Spin => pivot.along,
+            Turning::Hinge { way, give, .. } if grip == TurnGrip::OtherSide => {
+                pivot.tilted(way + FRAC_PI_2, give[0])
+            }
+            _ if matches!(grip, TurnGrip::Spin | TurnGrip::OtherSpin) => pivot.along,
             Turning::Hinge { way, range, .. } => {
                 let angle = match grip {
                     TurnGrip::Open => range[0],
@@ -1361,9 +1390,10 @@ impl Studio {
         let angle = pivot.along.angle_between(shown);
         let turn = match turning {
             Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }
-                if grip == TurnGrip::Spin =>
+                if matches!(grip, TurnGrip::Spin | TurnGrip::OtherSpin) =>
             {
-                Quat::from_axis_angle(pivot.along, twist)
+                let end = twist[usize::from(grip == TurnGrip::Spin)];
+                Quat::from_axis_angle(pivot.along, end)
             }
             _ => axis.map_or(pivot.wound, |axis| {
                 Quat::from_axis_angle(axis, angle) * pivot.wound
@@ -1983,7 +2013,12 @@ mod tests {
             let Turning::Hinge { give, twist, .. } = studio.limits(elbow) else {
                 panic!("it is as good as a hinge");
             };
-            let from = if grip == TurnGrip::Aside { give } else { twist };
+            let from = match grip {
+                TurnGrip::Aside => give[1],
+                TurnGrip::OtherSide => give[0],
+                TurnGrip::Spin => twist[1],
+                _ => twist[0],
+            };
             for i in 1..=8 {
                 let step = toward(studio, (wanted - from) * i as f32 / 8.0);
                 assert!(studio.turn_drag(&camera, step));
@@ -1992,9 +2027,13 @@ mod tests {
         };
         drag(&mut studio, TurnGrip::Aside, 0.4);
         drag(&mut studio, TurnGrip::Spin, 0.9);
+        drag(&mut studio, TurnGrip::OtherSide, -0.2);
+        drag(&mut studio, TurnGrip::OtherSpin, -0.3);
         let room = |room| studio.room(elbow, room).unwrap()[0];
         assert!((room(Room::Aside) - 0.4).abs() < 0.05);
         assert!((room(Room::Twist) - 0.9).abs() < 0.05);
+        assert!((room(Room::OtherSide) - 0.2).abs() < 0.05);
+        assert!((room(Room::OtherTwist) - 0.3).abs() < 0.05);
         assert_eq!(room(Room::Forward), Turning::FARTHEST);
         assert!(!studio.is_posed());
         std::fs::remove_dir_all(folder).unwrap();
@@ -2029,8 +2068,15 @@ mod tests {
         let elbow = handle(&studio, "arm_left.2");
         assert_eq!(studio.stop(elbow), None, "nothing to go by yet");
         let rooms = |studio: &Studio, handle: usize| {
-            [Room::Back, Room::Forward, Room::Aside, Room::Twist]
-                .map(|room| studio.room(handle, room).unwrap()[0].to_degrees().round())
+            [
+                Room::Back,
+                Room::Forward,
+                Room::OtherSide,
+                Room::Aside,
+                Room::OtherTwist,
+                Room::Twist,
+            ]
+            .map(|room| studio.room(handle, room).unwrap()[0].to_degrees().round())
         };
         let nod = TurnGrip::Nod;
 
@@ -2041,16 +2087,25 @@ mod tests {
         assert!((posed.angle - 1.2).abs() < 0.1, "{posed:?}");
         assert!(studio.stop_here(elbow));
         let forward = posed.angle.to_degrees().round();
-        assert_eq!(rooms(&studio, elbow), [175.0, forward, 80.0, 175.0]);
+        assert_eq!(
+            rooms(&studio, elbow),
+            [175.0, forward, 80.0, 80.0, 175.0, 175.0]
+        );
         assert!(studio.stop(elbow).unwrap().is_limit);
         turn(&mut studio, &camera, "arm_left.2", nod, -1.6);
         let back = studio.stop(elbow).unwrap();
         assert!(!back.is_limit && (back.angle - 0.4).abs() < 0.1, "{back:?}");
         assert!(studio.stop_here(elbow));
         let back = back.angle.to_degrees().round();
-        assert_eq!(rooms(&studio, elbow), [back, forward, 80.0, 175.0]);
+        assert_eq!(
+            rooms(&studio, elbow),
+            [back, forward, 80.0, 80.0, 175.0, 175.0]
+        );
         let twin = handle(&studio, "arm_right.2");
-        assert_eq!(rooms(&studio, twin), [back, forward, 80.0, 175.0]);
+        assert_eq!(
+            rooms(&studio, twin),
+            [back, forward, 80.0, 80.0, 175.0, 175.0]
+        );
 
         // Back to rest makes rest the end on that side, as for a knee.
         turn(&mut studio, &camera, "arm_left.2", nod, 1.0);
@@ -2059,7 +2114,10 @@ mod tests {
         let stop = studio.stop(elbow).unwrap();
         assert!(stop.angle == 0.0 && !stop.is_limit, "{stop:?}");
         assert!(studio.stop_here(elbow));
-        assert_eq!(rooms(&studio, elbow), [0.0, forward, 80.0, 175.0]);
+        assert_eq!(
+            rooms(&studio, elbow),
+            [0.0, forward, 80.0, 80.0, 175.0, 175.0]
+        );
 
         // The other ways too, one at a time.
         turn(&mut studio, &camera, "arm_left.2", TurnGrip::Sway, 0.3);
@@ -2068,10 +2126,21 @@ mod tests {
         assert!(studio.stop_here(elbow));
         turn(&mut studio, &camera, "arm_left.2", TurnGrip::Twist, -0.5);
         assert!(studio.stop_here(elbow));
-        let [_, _, aside, twist] = rooms(&studio, elbow);
+        // Each only on the side that it was brought to.
+        let [_, _, other_side, aside, other_twist, twist] = rooms(&studio, elbow);
         assert!((aside - 17.0).abs() < 4.0, "{aside}");
-        assert!((twist - 29.0).abs() < 4.0, "{twist}");
-        assert_eq!(rooms(&studio, twin), rooms(&studio, elbow));
+        assert!((other_twist - 29.0).abs() < 4.0, "{other_twist}");
+        assert_eq!([other_side, twist], [80.0, 175.0]);
+        let mirrored = [0.0, forward, aside, 80.0, 175.0, other_twist];
+        assert_eq!(rooms(&studio, twin), mirrored);
+        // Then the other side, which leaves this one alone.
+        turn(&mut studio, &camera, "arm_left.2", TurnGrip::Sway, -0.9);
+        assert!(studio.stop_here(elbow));
+        let [_, _, other_side, same, ..] = rooms(&studio, elbow);
+        assert!(
+            same == aside && (other_side - 34.0).abs() < 5.0,
+            "{other_side}"
+        );
 
         // However wild the drags, no joint of the two ends up past its limits.
         for i in 0..60_u32 {
@@ -2087,12 +2156,12 @@ mod tests {
                     .armature
                     .turn_parts(joint, turn, studio.turning(handle));
                 let [bent, aside, twist] = parts.map(f32::to_degrees);
-                let [back, forward, give, most] = rooms(&studio, handle);
-                assert!(bent > -back - 0.6 && bent < forward + 0.6, "{parts:?}");
-                assert!(
-                    aside.abs() < give + 0.6 && twist.abs() < most + 0.6,
-                    "{parts:?}"
-                );
+                let rooms = rooms(&studio, handle);
+                for (i, angle) in [bent, aside, twist].into_iter().enumerate() {
+                    let [least, most] = [-rooms[2 * i], rooms[2 * i + 1]];
+                    let is_in = angle > least - 0.6 && angle < most + 0.6;
+                    assert!(is_in, "{parts:?} {rooms:?}");
+                }
             }
         }
 

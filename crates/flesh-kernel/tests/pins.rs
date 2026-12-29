@@ -211,8 +211,8 @@ fn a_hinged_limb_folds_along_a_line() {
             Turning::Hinge {
                 way: 0.0,
                 range: [0.0, 0.95 * PI],
-                give: 0.0,
-                twist: 0.0,
+                give: [0.0; 2],
+                twist: [0.0; 2],
                 follows: false,
             },
         );
@@ -238,8 +238,8 @@ fn a_cracked_joint_keeps_its_limits_for_when_it_heals() {
     let hinge = Turning::Hinge {
         way: 0.0,
         range: [0.0, 2.0],
-        give: 0.0,
-        twist: 0.0,
+        give: [0.0; 2],
+        twist: [0.0; 2],
         follows: false,
     };
     body.set_turning(knee, hinge);

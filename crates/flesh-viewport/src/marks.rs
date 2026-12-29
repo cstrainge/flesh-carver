@@ -10,7 +10,8 @@ use glam::{Vec2, vec2};
 use crate::{
     Grip, TurnGrip,
     colors::{
-        ALARM, ALONG, AROUND, BONE, Color, DIM, NOD, OUT, OXBLOOD, PANEL, STUCK, SWAY, TRIM, TWIST, WHITE,
+        ALARM, ALONG, AROUND, BONE, Color, DIM, NOD, OUT, OXBLOOD, PANEL, STUCK, SWAY, TRIM, TWIST,
+        WHITE,
     },
     desk::{Desk, Dot, Handles, Heart, Limits, Line, Look, Ring, Spindle, Sun},
 };
@@ -134,8 +135,8 @@ fn look(grip: TurnGrip) -> (f32, Color, &'static str) {
         TurnGrip::Sway => (6.0, SWAY, "Lean"),
         TurnGrip::Twist => (6.0, TWIST, "Twist"),
         TurnGrip::Open | TurnGrip::Closed => (7.0, NOD, "How far it bends"),
-        TurnGrip::Aside => (6.5, SWAY, "How far it leans"),
-        TurnGrip::Spin => (6.5, TWIST, "How far it twists"),
+        TurnGrip::Aside | TurnGrip::OtherSide => (6.5, SWAY, "How far it leans"),
+        TurnGrip::Spin | TurnGrip::OtherSpin => (6.5, TWIST, "How far it twists"),
         TurnGrip::Way => (6.5, AROUND, "Which way it bends"),
         TurnGrip::Middle => (6.5, OUT, "Where the middle is"),
         TurnGrip::Edge => (7.0, ALONG, "How far it swings"),
