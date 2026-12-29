@@ -884,7 +884,7 @@ impl Studio {
         let straps = self.armature.straps().iter();
         let straps = straps.filter(|strap| strap.group.as_ref() == Some(&group));
         let middles = straps.filter_map(|strap| {
-            let [a, b] = [&strap.ends[0], &strap.ends[1]].map(|end| end.place(&self.flesh));
+            let [a, b] = [&strap.ends[0], &strap.ends[1]].map(|end| end.place(self.flesh()));
             Some((a?.midpoint(b?), strap.clone()))
         });
         let mut middles: Vec<_> = middles.collect();
@@ -936,14 +936,14 @@ impl Studio {
             let old = was.map_or(&row, |was| &was.row);
             // One alone has no width yet.
             let old = if old.len() < 2 { &row } else { old };
-            let most = 2.0 * old_width(&self.flesh, old, 0).max(old_width(&self.flesh, old, 1));
+            let most = 2.0 * old_width(self.flesh(), old, 0).max(old_width(self.flesh(), old, 1));
             dials.push(count_dial(row.len()));
             if row.len() < 2 {
                 return dials;
             }
             dials.extend([
-                dial("Start", old_width(&self.flesh, &row, 0), [0.0, most]),
-                dial("End", old_width(&self.flesh, &row, 1), [0.0, most]),
+                dial("Start", old_width(self.flesh(), &row, 0), [0.0, most]),
+                dial("End", old_width(self.flesh(), &row, 1), [0.0, most]),
             ]);
         }
         dials

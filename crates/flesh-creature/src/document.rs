@@ -58,6 +58,8 @@ pub struct Document {
     settled: Settled,
     /// The creature as the kernel sees it, from when someone asks until the file changes.
     built: OnceCell<Body>,
+    /// What shows of it, if some is on a hidden edit layer.
+    shown: OnceCell<Option<Armature>>,
     shaping: Option<Shaping>,
     /// The edit layer that all changes go into.
     in_hand: Option<String>,
@@ -260,6 +262,7 @@ impl Document {
             name,
             settled: Settled::new(),
             built: OnceCell::new(),
+            shown: OnceCell::new(),
             shaping: None,
             in_hand: None,
             astray: None,
@@ -446,6 +449,13 @@ impl Document {
         self.built.get_or_init(|| self.creature().build())
     }
 
+    /// The body without what is on hidden edit layers, or `None` if all of it shows. Its
+    /// joints have the same names as in the whole [`body`](Self::body).
+    pub fn shown(&self) -> Option<&Armature> {
+        let shown = self.shown.get_or_init(|| self.creature().build_shown());
+        shown.as_ref()
+    }
+
     fn creature(&self) -> crate::Creature<'_> {
         sliders::on_table(&self.library, &self.name)
     }
@@ -462,6 +472,7 @@ impl Document {
 
     fn set_tree(&mut self, tree: Tree) -> Tree {
         self.built.take();
+        self.shown.take();
         std::mem::replace(&mut self.library.files[0].1, tree)
     }
 

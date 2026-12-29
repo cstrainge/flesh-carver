@@ -2572,7 +2572,7 @@ impl App {
             path.set_extension("fbx");
         }
         self.say("Turning flesh into quads...");
-        let (name, armature) = (self.name().to_owned(), self.studio.armature().clone());
+        let (name, armature) = (self.name().to_owned(), self.studio.shown_armature().clone());
         let original = self.studio.original();
         let size = Size {
             scale: self.studio.scale(),

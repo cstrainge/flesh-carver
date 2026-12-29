@@ -105,11 +105,20 @@ impl Studio {
 
     /// Adds a layer that does the same as this one, and takes it in hand.
     pub fn copy_layer(&mut self, name: &str) -> bool {
+        let document = self.document.as_ref();
+        let parts = document.map_or(Vec::new(), |document| document.parts_on_layer(name));
+        // A part is not there twice, so what was sculpted on it stays once too.
+        let is_elsewhere = |scar: &Scar| {
+            let mut anchors = scar.points().iter().flatten();
+            let of = |bone: &str| bone.split('.').next().unwrap_or_default().to_owned();
+            parts.is_empty() || !anchors.all(|anchor| parts.contains(&of(&anchor.bone)))
+        };
         let new = self.with_strokes(
             |document| document.copy_layer(name),
             |strokes, new| {
                 let copies = strokes.iter().filter_map(|stroke| {
-                    let own = stroke.iter().filter(|scar| is_on(scar, name));
+                    let own = stroke.iter();
+                    let own = own.filter(|scar| is_on(scar, name) && is_elsewhere(scar));
                     let own: Vec<_> = own
                         .map(|scar| scar.on_slider(Some(new.as_str().into())))
                         .collect();
@@ -188,7 +197,7 @@ fn is_on(scar: &Scar, slider: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use flesh_kernel::{Brush, Follow, Vec3};
+    use flesh_kernel::{Brush, Follow, Pose, Vec3};
 
     use super::*;
     use crate::{OrbitCamera, Tool};
@@ -313,6 +322,101 @@ mod tests {
             studio.redo();
         }
         assert!(gap(&look(&studio), &done) < 1e-4);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// Grows a horn out of the end of the body and returns the name of its last joint.
+    fn grow_horn(studio: &mut Studio, camera: &OrbitCamera) -> String {
+        let names = |studio: &Studio| -> Vec<String> {
+            let handles = 0..studio.handles().len();
+            handles.map(|i| studio.handle_name(i).to_owned()).collect()
+        };
+        let before = names(studio);
+        let root = studio.handle_named("body.1").unwrap();
+        let [x, y] = camera.locate(studio.handles()[root].position);
+        studio.grab(root, camera, camera.ray(x, y), Tool::Grow);
+        for i in 1..=10 {
+            let far = 0.035 * i as f32;
+            let ray = camera.ray(x - far, y);
+            studio.pull(camera.eye(), ray, Follow::Limb);
+        }
+        studio.drop_joint();
+        let new = names(studio).into_iter().filter(|n| !before.contains(n));
+        new.last().expect("a horn has grown")
+    }
+
+    #[test]
+    fn a_hidden_part_keeps_its_sculpting_and_its_pose() {
+        let (mut studio, camera, path) = beast("horn");
+        let plain = look(&studio);
+        let bones = studio.armature().joints(&Pose::default()).len();
+        assert!(studio.add_layer());
+        let horns = studio.layer_in_hand().unwrap().name;
+        let tip = grow_horn(&mut studio, &camera);
+        assert_eq!(studio.take_astray(), None);
+        // What another layer does to it, and what is sculpted on the plain creature.
+        assert!(studio.add_layer());
+        let at = |studio: &Studio| {
+            let handle = studio.handle_named(&tip).unwrap();
+            studio.handles()[handle].position
+        };
+        let on = at(&studio);
+        sculpt(&mut studio, &camera, on);
+        assert!(studio.pick_layer(None));
+        scar(&mut studio, &camera, on);
+        let turned = studio.turn_joint(&tip, flesh_kernel::Quat::from_rotation_z(0.3));
+        assert!(turned.is_some());
+        let strokes = studio.strokes().len();
+        let done = look(&studio);
+        assert!(gap(&done, &plain) > 0.05);
+
+        let state = |is_hidden| EditLayer {
+            is_hidden,
+            is_locked: false,
+        };
+        assert!(studio.set_layer(&horns, state(true)));
+        assert!(
+            gap(&look(&studio), &plain) < 0.02,
+            "{}",
+            gap(&look(&studio), &plain)
+        );
+        assert!(studio.handle_named(&tip).is_none());
+        assert_eq!(
+            studio.shown_armature().joints(&Pose::default()).len(),
+            bones
+        );
+        let shipped = studio.resting_flesh();
+        assert!(shipped.part(&tip).is_none());
+
+        // Work on the rest and a trip to the disk take nothing off it.
+        pull(&mut studio, &camera, "arm.2");
+        assert!(studio.delete_from(studio.armature().find("arm.2").unwrap()));
+        studio.save().unwrap();
+        let mut again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert!(again.handle_named(&tip).is_none());
+        assert_eq!(again.strokes().len(), strokes);
+        for studio in [&mut studio, &mut again] {
+            assert!(studio.set_layer(&horns, state(false)));
+            assert!(studio.handle_named(&tip).is_some());
+            assert_eq!(studio.strokes().len(), strokes);
+            let points = studio.strokes().iter().flatten().map(|s| s.points().len());
+            assert!(points.min().unwrap() > 1);
+        }
+        studio.undo();
+        studio.undo();
+        studio.undo();
+        assert!(studio.set_layer(&horns, state(false)));
+        assert!(
+            gap(&look(&studio), &done) < 2e-3,
+            "{}",
+            gap(&look(&studio), &done)
+        );
+
+        // Without the layer they are gone for good, until that is undone.
+        assert!(studio.delete_slider(&horns));
+        assert!(studio.armature().find(&tip).is_none());
+        studio.undo();
+        assert!(gap(&look(&studio), &done) < 2e-3);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

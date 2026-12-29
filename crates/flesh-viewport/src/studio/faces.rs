@@ -108,8 +108,12 @@ impl Studio {
     fn face_at(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Vec<(Arc<str>, Pull)>> {
         let hit = self.seen().raycast(camera.eye(), ray)?;
         if let Some(name) = self.eye_under(camera.eye(), ray) {
-            let eye = self.flesh.eyes().iter().find(|eye| eye.name == name)?;
-            if self.flesh.eye_at(hit).is_some_and(|seen| seen.name == name) {
+            let eye = self.flesh().eyes().iter().find(|eye| eye.name == name)?;
+            if self
+                .flesh()
+                .eye_at(hit)
+                .is_some_and(|seen| seen.name == name)
+            {
                 let part = |part: &str| format!("{name}.{part}").into();
                 let turning = |way: Vec3| Pull::along(camera, hit, eye.turn * way * eye.size);
                 return Some(vec![
@@ -119,7 +123,7 @@ impl Studio {
             }
             return (!eye.lids.is_empty()).then(|| vec![(name, Pull::lid(camera, eye, hit))]);
         }
-        let head = self.flesh.head_at(hit)?;
+        let head = self.flesh().head_at(hit)?;
         let pull = Pull::jaw(camera, head, head.mouth?, hit, false)?;
         Some(vec![(head.name.clone(), pull)])
     }
@@ -238,7 +242,7 @@ impl Studio {
         };
         // Two eyes in front look at the same thing, but those on the sides of a head do the
         // same as each other.
-        let mut eyes = self.flesh.eyes().iter();
+        let mut eyes = self.flesh().eyes().iter();
         let crosses = part.as_ref().is_some_and(|(name, part)| {
             let eye = eyes.find(|eye| eye.name == *name);
             *part == ".look_front" && eye.is_some_and(|eye| (eye.turn * Vec3::Z).z > IN_FRONT)

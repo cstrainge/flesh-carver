@@ -197,6 +197,9 @@ const MOST_SEGMENTS: usize = 200;
 const MIN_SEGMENT: f64 = 0.01;
 const MIN_CORE: f64 = 0.02;
 
+/// The property that says which edit layer a part is on.
+pub(crate) const ON_LAYER: &str = "edit";
+
 /// A limb with every formula worked out.
 struct Spline<'a> {
     name: &'a str,
@@ -244,10 +247,54 @@ struct Point {
 impl Creature<'_> {
     /// Works out the creature with its sliders where they are now.
     pub fn build(&self) -> Body {
+        self.build_without(&[])
+    }
+
+    /// The parts that go away with a hidden edit layer. What sits on them is not among them.
+    pub(crate) fn hidden_parts(&self) -> Vec<&str> {
+        let hidden = self.reshapers.iter();
+        let hidden = hidden.filter(|layer| layer.is_layer && layer.state.is_hidden);
+        let hidden: Vec<&str> = hidden.map(|layer| layer.name).collect();
+        if hidden.is_empty() {
+            return Vec::new();
+        }
+        let is_hidden = |part: &&Part<'_>| {
+            let layer = part.properties.iter().find(|p| p.name == ON_LAYER);
+            let layer = layer.and_then(|layer| Some(layer.steps.last()?.1.node.text()));
+            layer.is_some_and(|layer| hidden.contains(&&*layer))
+        };
+        let parts = self.parts.iter().filter(is_hidden);
+        parts.map(|part| part.name).collect()
+    }
+
+    /// What there is to see of the creature if not all of it shows: its armature without the
+    /// parts on hidden edit layers and all that sits on those.
+    pub(crate) fn build_shown(&self) -> Option<Armature> {
+        let hidden = self.hidden_parts();
+        if hidden.is_empty() {
+            return None;
+        }
+        let body = self.build_without(&hidden);
+        let mut armature = body.armature?;
+        for limb in &hidden {
+            let start = body.points.iter().find(|point| point.spline == **limb);
+            // One that sat on another is gone by now.
+            if let Some(joint) = start.and_then(|start| armature.find(&start.joint)) {
+                armature.remove(joint);
+            }
+        }
+        Some(armature)
+    }
+
+    /// The body without these parts. Limbs stay, because others may hang on them.
+    fn build_without(&self, gone: &[&str]) -> Body {
         let mut notices = self.notices.clone();
         let sliders = self.slider_values(&mut notices);
         let mut splines = Vec::new();
         for part in &self.parts {
+            if gone.contains(&part.name) && !is_limb(part.kind) {
+                continue;
+            }
             let is_known = is_limb(part.kind)
                 || has_outline(part)
                 || is_strung(part)

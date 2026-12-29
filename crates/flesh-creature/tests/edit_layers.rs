@@ -3,7 +3,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use flesh_creature::{Document, EditLayer};
+use flesh_creature::{Called, Document, EditLayer, Shoot};
+use flesh_kernel::Vec3;
 
 const BEAST: &str = "creature beast {
   anatomy {
@@ -173,4 +174,85 @@ fn what_a_layer_cannot_take_goes_on_the_plain_creature_and_says_so() {
     assert!(beast.delete_slider(&name));
     beast.release();
     assert!(beast.layer_in_hand().is_none());
+}
+
+fn horned(name: &str) -> (Document, String, String) {
+    let mut beast = beast(name);
+    let layer = beast.add_layer("Horns").unwrap();
+    beast.release();
+    assert!(beast.pick_layer(Some(&layer)));
+    let horn = beast
+        .grow(&Shoot {
+            from: "body.2",
+            toward: None,
+            extend: false,
+            base: Vec3::Y * 0.8,
+            tip: Vec3::Y * 1.1,
+            radii: [0.04, 0.03],
+            softness: 0.02,
+            called: Called::Alone,
+        })
+        .unwrap();
+    beast.release();
+    assert_eq!(beast.take_astray(), None);
+    let limb = horn.split('.').next().unwrap().to_owned();
+    (beast, layer, limb)
+}
+
+#[test]
+fn a_new_part_hides_with_its_layer() {
+    let (mut beast, layer, horn) = horned("part");
+    let text = beast.text();
+    assert!(text.contains(&format!("edit = {layer}")), "{text}");
+    assert!(beast.shown().is_none());
+    // What is done to it on another layer hides with it and comes back with it.
+    let other = beast.add_layer("Fat").unwrap();
+    beast.release();
+    assert!(beast.pick_layer(Some(&other)));
+    let tip = format!("{horn}.1");
+    thicken(&mut beast, &tip, 0.05);
+    assert!(beast.text().contains(&format!("{horn}.radius")));
+    hide(&mut beast, &layer, true);
+    let shown = beast.shown().unwrap();
+    assert!(shown.find(&tip).is_none() && shown.find("arm.2").is_some());
+    assert!(is_near(radius(&beast, &tip), 0.05), "it is still there");
+    hide(&mut beast, &layer, false);
+    assert!(beast.shown().is_none());
+    assert!(is_near(radius(&beast, &tip), 0.05));
+
+    // With its own layer in hand it is an ordinary part.
+    assert!(beast.pick_layer(Some(&layer)));
+    let before = beast.text();
+    let block = |text: &str| text.split("sliders").next().unwrap().to_owned();
+    thicken(&mut beast, &tip, 0.06);
+    assert_ne!(block(&beast.text()), block(&before));
+    assert_eq!(beast.take_astray(), None);
+}
+
+#[test]
+fn layers_with_parts_can_be_merged_and_deleted() {
+    let (mut beast, layer, horn) = horned("merge");
+    let has = |beast: &Document| beast.text().contains(&format!("bone {horn}"));
+    let copy = beast.copy_layer(&layer).unwrap();
+    beast.release();
+    assert!(beast.parts_on_layer(&copy).is_empty());
+    let under = beast.merge_layer(&copy).unwrap();
+    beast.release();
+    assert_eq!(under.name, layer);
+    let top = beast.add_layer("Top").unwrap();
+    beast.release();
+    assert!(beast.merge_layer(&top).is_ok());
+    beast.release();
+    assert_eq!(beast.parts_on_layer(&layer), [horn.clone()]);
+
+    let before = beast.text();
+    assert!(beast.turn_layer(&layer, false));
+    beast.release();
+    assert!(has(&beast) && !beast.text().contains("edit ="));
+    assert!(beast.undo());
+    assert!(beast.delete_slider(&layer));
+    beast.release();
+    assert!(!has(&beast) && beast.body().notices.is_empty());
+    assert!(beast.undo());
+    assert_eq!(beast.text(), before);
 }

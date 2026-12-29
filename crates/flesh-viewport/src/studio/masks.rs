@@ -181,7 +181,7 @@ impl Studio {
         let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
-        if self.flesh.is_hard_at(hit) && self.flesh.plate_at(hit).is_none() {
+        if self.flesh().is_hard_at(hit) && self.flesh().plate_at(hit).is_none() {
             return false;
         }
         self.masks.is_open = true;

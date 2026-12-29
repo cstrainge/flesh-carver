@@ -163,7 +163,7 @@ impl Studio {
     pub fn group_marks(&self) -> Vec<Vec<Vec3>> {
         let mark = |part: &Part| match part {
             Part::Plate(name) => {
-                let plate = self.flesh.plate(name)?;
+                let plate = self.flesh().plate(name)?;
                 let rim = plate.holes.first().copied().unwrap_or(plate.path.len());
                 let path = plate.path[..rim].iter();
                 let mut edge: Vec<_> = path.map(|p| plate.outside(plate.on_sheet(*p))).collect();
@@ -216,7 +216,7 @@ impl Studio {
         };
         let facing = camera.axes()[2];
         let start = match &held {
-            Part::Plate(name) => self.flesh.plate(name).map(|plate| plate.origin),
+            Part::Plate(name) => self.flesh().plate(name).map(|plate| plate.origin),
             Part::Joint(name) => {
                 let handle = self.handle_named(name);
                 handle.map(|handle| self.handles[handle].position)
@@ -259,8 +259,8 @@ impl Studio {
                 return None;
             };
             let plate = self.plate_named(name).filter(|plate| !is_carried(plate))?;
-            let pattern = Pattern::of(&self.armature, &self.flesh, plate)?;
-            let [x, y] = camera.locate(self.flesh.in_pose(pattern.middle()));
+            let pattern = Pattern::of(&self.armature, self.flesh(), plate)?;
+            let [x, y] = camera.locate(self.flesh().in_pose(pattern.middle()));
             Some((name.clone(), pattern, [x - at[0], y - at[1]]))
         });
         let plates = plates.collect();
@@ -270,7 +270,7 @@ impl Studio {
             held,
             joints,
             plates,
-            skin: self.flesh.bare(),
+            skin: self.flesh().bare(),
             from: at,
             start,
             facing,
