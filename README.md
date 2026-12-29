@@ -359,6 +359,7 @@ and only that. *Hide settings* at the top folds it away, and *Settings* brings i
   Shift-click the others, or press *Do all others like it*. They get its claws, plates, muscles and
   sculpting, each at its own size, and keep their own length, thickness and pose. With the mirror
   on, the limbs across get it too. One undo takes all of it back. Then change each one as you like.
+  A claw goes onto the claw of the finger that you click, and never turns the finger hard.
   Do it again later and they get what is new on the first one, while your changes to each limb
   stay. For that there are two edit layers: *Copied limbs* has what came across, and *Own touches*
   above it has what you did to those limbs since. Hide either one to see what it does. Turn on
