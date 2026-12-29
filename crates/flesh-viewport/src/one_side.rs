@@ -89,6 +89,26 @@ impl Studio {
         })
     }
 
+    /// The skin of a limb, and for each of its numbers the place on the bone and the one on
+    /// the skin.
+    #[expect(clippy::type_complexity)]
+    pub(crate) fn skin_places(&self, name: &str) -> Option<(String, Arc<Contour>, Vec<[Vec3; 2]>)> {
+        let limb = self.limb_of(&format!("{name}.1"))?;
+        let contour = limb.contour.clone()?;
+        if !self.can_have_skin(&limb.name) {
+            return None;
+        }
+        let [rows, spokes] = [contour.means().len(), contour.spokes()];
+        let places = (0..rows * spokes).map(|i| {
+            let (bone, t) = limb.row(i / spokes, rows);
+            let around = (i % spokes) as f32 / spokes as f32 * TAU;
+            let bone = &limb.bones[bone].posed;
+            let on = bone.start().lerp(bone.end(), t);
+            [on, bone.skin_at(t, around).0]
+        });
+        Some((limb.name.to_string(), contour, places.collect()))
+    }
+
     /// Takes hold of the side of the limb under a ray. `None` if it cannot have a skin of
     /// its own.
     pub(crate) fn take_side(
