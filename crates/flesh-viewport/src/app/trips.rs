@@ -151,6 +151,7 @@ impl App {
                 Step::Picked(Outcome::Exported(name(path)))
             }
             Picked::Piece(path) => Step::Picked(Outcome::Piece(name(path))),
+            Picked::Body(path) => Step::Picked(Outcome::Body(name(path))),
             Picked::Exported(told) => Step::Picked(Outcome::Told(told.clone())),
             Picked::Touched => Step::Picked(Outcome::Touched),
             #[cfg(target_os = "macos")]
@@ -451,6 +452,7 @@ impl App {
             }
             Step::Picked(Outcome::SavedAs(name)) => self.save_as(folder.join(name)),
             Step::Picked(Outcome::Piece(name)) => self.keep_piece(&folder.join(name)),
+            Step::Picked(Outcome::Body(name)) => self.keep_body(&folder.join(name)),
             Step::Picked(Outcome::Opened(name)) | Step::Dropped(name) => {
                 self.drop_file(folder.join(name));
             }

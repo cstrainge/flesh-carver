@@ -36,6 +36,7 @@ mod one_side;
 mod overlay;
 mod pace;
 pub mod plain;
+pub mod prefabs;
 mod prefs;
 pub mod recovery;
 mod renderer;
