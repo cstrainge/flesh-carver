@@ -648,6 +648,11 @@ impl Studio {
         true
     }
 
+    /// Whether slow work happens on the side.
+    pub fn is_hurrying(&self) -> bool {
+        self.in_background
+    }
+
     /// From now on it does not wait for clay that can be made on the side, like a creature
     /// that was [opened quickly](Self::open_quickly).
     pub fn hurry(&mut self) {
@@ -709,7 +714,21 @@ impl Studio {
 
     /// What would be lost if the creature were put away now.
     pub fn unsaved(&self) -> Option<Draft> {
-        let texts = self.contents();
+        self.unsaved_in(self.contents())
+    }
+
+    /// Starts to work that out on the side, unless there is no file that it could go in.
+    /// [`Studio::unsaved_in`] takes what arrives.
+    pub fn write_aside(&self) -> Option<mpsc::Receiver<[String; 2]>> {
+        let work = self.document.as_ref()?.contents_aside(self.carving());
+        let (done, texts) = mpsc::channel();
+        // Nobody may be waiting for it any more.
+        thread::spawn(move || done.send(work()));
+        Some(texts)
+    }
+
+    /// What would be lost if the creature were put away while it is like in these texts.
+    pub fn unsaved_in(&self, texts: Option<[String; 2]>) -> Option<Draft> {
         if texts == self.clean {
             return None;
         }

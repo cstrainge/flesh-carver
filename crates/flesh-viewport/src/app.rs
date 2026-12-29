@@ -4,6 +4,7 @@ use std::{
     cell::Cell,
     f32::consts::TAU,
     path::{Path, PathBuf},
+    sync::mpsc::{Receiver, TryRecvError},
     sync::{Arc, Weak},
     time::{Duration, Instant},
 };
@@ -16,20 +17,21 @@ use crate::{
     Anatomy, Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HairWay,
     HungString, KnotKind, Light, Looks, Markers, MaskBrush, MuscleHold, OrbitCamera, Part, Pulled,
     Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
-    commands::{self, Hold},
+    commands::{self, Always, Hold, Keys, Sight},
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle, Sun},
     export::{self, Parcel, Settings, export},
     expressions,
     hand::{Bend, CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
+    keymap::Keymap,
     prefabs::{self, Picture, Prefab},
-    prefs,
+    prefs::{Import, Prefs},
     recovery::{self, Answer, Keeper, Leftover, Work},
     shelf::{self, Creature},
     trip::Step,
     watch::Watch,
 };
 use flesh_creature::pieces;
-use flesh_creature::{Clay, SaveError, Unit};
+use flesh_creature::{Clay, Draft, SaveError, Unit};
 use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Sac, Vec3};
 
 mod acts;
@@ -40,6 +42,7 @@ mod finding;
 mod keys;
 mod opening;
 mod pointing;
+mod prefer;
 mod pressing;
 mod pulling;
 mod reload;
@@ -51,6 +54,7 @@ mod typed;
 
 use animate::{Animate, keeps_stage};
 pub use opening::{Made, Progress};
+use prefer::Before;
 use reload::Reload;
 use trips::Travel;
 
@@ -100,6 +104,8 @@ const MESSAGE_SECONDS: u64 = 6;
 const RESULT_SECONDS: u64 = 30;
 /// How long to wait before looking again at what is done on the side.
 const WORK_CHECK: Duration = Duration::from_millis(500);
+/// The same for whether there is anything to save.
+const WRITE_CHECK: Duration = Duration::from_millis(50);
 /// How long to wait before looking again whether new clay is done.
 const CLAY_CHECK: Duration = Duration::from_millis(100);
 /// The same for a move that is being worked out.
@@ -132,6 +138,13 @@ pub enum Picked {
     Body(PathBuf),
     /// An export is done, or went wrong.
     Exported(String),
+    /// Where to write the preferences, and whether with the folders on this computer.
+    PrefsTo {
+        path: PathBuf,
+        is_whole: bool,
+    },
+    /// A file with preferences.
+    PrefsFrom(PathBuf),
     /// Something may have written to the creature's file.
     Touched,
     /// The picture of a file is done.
@@ -211,6 +224,11 @@ pub fn start_in(
     show_bones: bool,
 ) -> App {
     let is_asking = creature.is_sample;
+    // Without a folder nothing of the person's own is read or written.
+    let mut prefs = Prefs::in_folder(folder.as_deref().and_then(Path::parent));
+    let choices = prefs.choices();
+    let mut notices = creature.notices;
+    notices.extend(prefs.trouble());
     let camera = between_panels(camera);
     let mut app = App {
         has_own_place: false,
@@ -244,7 +262,7 @@ pub fn start_in(
         studio: creature.studio,
         path: creature.path,
         is_new: creature.is_new,
-        notices: creature.notices,
+        notices,
         home: camera,
         camera,
         looks: Looks::default(),
@@ -253,12 +271,17 @@ pub fn start_in(
         gliding: None,
         ground: None,
         tall: None,
-        shows_ground: prefs::shows_ground(),
-        shows_help: prefs::shows_help(),
+        shows_ground: choices.ground,
+        shows_help: choices.hints,
+        keymap: choices.keymap,
+        prefs,
+        before: Vec::new(),
+        import: None,
+        sight: None,
         has_help_open: false,
         parked: None,
         aim: None,
-        bone_strength: prefs::bone_strength(),
+        bone_strength: choices.bones,
         show_bones,
         lit_bone: None,
         limb_follows: true,
@@ -305,6 +328,7 @@ pub fn start_in(
         wobbled: None,
         is_unsaved: false,
         is_unchecked: true,
+        writing: None,
         save_error: None,
         reload: Reload::default(),
         next: None,
@@ -598,6 +622,15 @@ pub struct App {
     shows_ground: bool,
     shows_help: bool,
     has_help_open: bool,
+    /// What the artist changed about the keys.
+    keymap: Keymap,
+    prefs: Prefs,
+    /// What the preferences were before each change, the last one at the end.
+    before: Vec<Before>,
+    /// A file with preferences that waits for a yes.
+    import: Option<Import>,
+    /// What the last key wants to show.
+    sight: Option<Sight>,
     /// Where the light stays, or `None` while it goes along with the view.
     parked: Option<Light>,
     /// The light being moved.
@@ -684,6 +717,8 @@ pub struct App {
     is_unsaved: bool,
     /// Whether that has to be worked out again.
     is_unchecked: bool,
+    /// That on its way: what the files would hold.
+    writing: Option<Receiver<[String; 2]>>,
     /// Why it could not be saved, until it can.
     save_error: Option<String>,
     reload: Reload,
@@ -747,11 +782,40 @@ impl App {
     /// Works out whether there is anything to save, once the hand is still.
     fn check_unsaved(&mut self) {
         self.is_unchecked |= self.changed;
+        let written = self.writing.as_ref().map(Receiver::try_recv);
+        match written {
+            Some(Err(TryRecvError::Empty)) => return,
+            Some(Err(TryRecvError::Disconnected)) => return self.check_unsaved_now(),
+            Some(Ok(texts)) => {
+                self.writing = None;
+                let draft = self.studio.unsaved_in(Some(texts));
+                self.redraw();
+                self.note_unsaved(draft);
+            }
+            None => {}
+        }
         if !self.is_unchecked || self.is_busy() {
             return;
         }
+        if self.studio.is_hurrying() && !self.is_on_trip() {
+            self.is_unchecked = false;
+            self.writing = self.studio.write_aside();
+            if self.writing.is_some() {
+                return;
+            }
+        }
+        self.check_unsaved_now();
+    }
+
+    /// The same without waiting for anything. Closing asks the creature itself.
+    fn check_unsaved_now(&mut self) {
+        self.writing = None;
         self.is_unchecked = false;
         let draft = self.studio.unsaved();
+        self.note_unsaved(draft);
+    }
+
+    fn note_unsaved(&mut self, draft: Option<Draft>) {
         self.hear_edit(draft.as_ref());
         self.is_unsaved = draft.is_some();
         let path = self.path.as_ref();
@@ -930,6 +994,7 @@ impl App {
             || self.wobbled.is_some()
             || self.gliding.is_some();
         let message_ends = self.message.as_ref().map(|(_, until)| *until);
+        let written = self.writing.is_some().then(|| now + WRITE_CHECK);
         let clay_comes = self.studio.is_remaking().then(|| now + CLAY_CHECK);
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
         let take_comes = self.studio.take_done().map(|_| now + TAKE_CHECK);
@@ -940,6 +1005,7 @@ impl App {
             .into_iter()
             .chain(message_ends)
             .chain(clay_comes)
+            .chain(written)
             .chain(survey_comes)
             .chain(laid)
             .chain(take_comes)
@@ -1186,10 +1252,6 @@ impl App {
             self.modifiers.control_key()
         }
     }
-}
-
-fn is_for_light(key: &Key) -> bool {
-    matches!(key.as_ref(), Key::Character("l" | "L"))
 }
 
 /// How the pointer looks on a part of a gizmo.
@@ -2342,6 +2404,63 @@ pub mod tests {
         });
         assert_eq!(ways[0], ways[1]);
         assert_eq!(ways[1], ways[2]);
+    }
+
+    /// Finding out whether there is something to save takes long for a big creature, so it
+    /// happens on the side. That may show late, but nothing may get lost by it.
+    #[test]
+    fn work_that_was_not_checked_yet_is_not_lost() {
+        let edited = || {
+            let mut app = table();
+            app.studio.hurry();
+            app.act(Action::Pick(Tool::Shape));
+            let settle = |app: &mut App| {
+                for _ in 0..2000 {
+                    app.go_on_to(Instant::now());
+                    if app.writing.is_none() && !app.is_unchecked && !app.changed {
+                        return;
+                    }
+                    let _ = app.changed();
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                panic!("it never gets done");
+            };
+            settle(&mut app);
+            assert!(!app.is_unsaved());
+            let from = joint(&app, 1);
+            drag(&mut app, from, Point::new(from.x - 60.0, from.y));
+            assert!(app.studio.is_unsaved());
+            (app, settle)
+        };
+        // Closing right away asks, whatever is known by then.
+        let (mut app, _) = edited();
+        app.quit();
+        assert!(app.asks_to_save() && !app.is_done());
+        let (mut app, _) = edited();
+        app.go_on_to(Instant::now());
+        app.quit();
+        assert!(app.asks_to_save() && !app.is_done());
+
+        let (mut app, settle) = edited();
+        settle(&mut app);
+        assert!(app.is_unsaved());
+        // What comes from before a save says nothing about the creature after it.
+        app.is_unchecked = true;
+        app.go_on_to(Instant::now());
+        app.check_unsaved_now();
+        assert!(app.writing.is_none() && app.is_unsaved());
+        // An edit during the check is checked too.
+        command(&mut app, "z");
+        app.is_unchecked = true;
+        app.go_on_to(Instant::now());
+        command(&mut app, "y");
+        settle(&mut app);
+        assert!(app.is_unsaved());
+        command(&mut app, "z");
+        settle(&mut app);
+        assert!(!app.is_unsaved());
+        app.quit();
+        assert!(app.is_done());
     }
 
     fn hold(app: &mut App, control: bool) {
