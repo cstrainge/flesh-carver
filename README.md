@@ -70,6 +70,13 @@ your work in other programs before the first start.
 3. Pick **Pose** and drag one of them around.
 4. Pick **Sculpt** and go nuts.
 
+<p align="center">
+  <img src="docs/readme/window.png" width="900" alt="The Flesh Carver window: a clawed red hand, the Grow tool, and its help card open beside it">
+</p>
+
+That hand comes with it. Open it with `cargo run --release models/clawed-arm.flesh` and rip it
+apart.
+
 Now poke at everything. The bottom of the window always says what the tool in your hand does.
 Hold a key and it lights up and tells you what a drag would do now. The **•••** button opens a
 card with the steps and the tricks. Can't find something? Click the box at the top, or press
