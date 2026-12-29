@@ -202,7 +202,7 @@ impl Slide {
             let more = "How much it lags behind and swings when the body moves, like a tail or an \
                  ear. You see it while you pose and in Play.";
             let slide = Self::new(&dial.label, dial.value, dial.range, act);
-            return slide.between("Stiff", "floppy").more(more);
+            return slide.between("stiff", "floppy").more(more);
         }
         Self {
             counts: low >= 1.0 && low.fract() == 0.0 && high.fract() == 0.0,
