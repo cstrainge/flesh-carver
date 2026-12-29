@@ -1270,3 +1270,15 @@ fn smooth_takes_a_lump_off_a_limb_that_stays_as_thick() {
         assert!(after > -0.0008, "{before} {after}");
     }
 }
+
+#[test]
+fn a_twist_resists_more_the_further_it_goes() {
+    let width = 0.2;
+    let far = |by: f32| Clay::resisted_twist(by * width, width) / width;
+    // At first it follows the hand.
+    assert!((far(0.05) - 0.05).abs() < 0.001);
+    assert!(far(0.3) < 0.3 && far(0.6) > far(0.3));
+    // A bit more than a quarter turn, at three radians for each width.
+    assert!((1.55..=1.6001).contains(&(3.0 * far(5.0))));
+    assert_eq!(far(-0.4), -far(0.4));
+}

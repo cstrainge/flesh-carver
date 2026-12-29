@@ -233,6 +233,15 @@ impl Flow {
 }
 
 impl Clay {
+    /// How far a twist with a brush of this width gets when the hand goes this far: the further,
+    /// the more the flesh resists. The stroke keeps what comes out of this, so it is up to the
+    /// tool to ask.
+    #[must_use]
+    pub fn resisted_twist(by: f32, width: f32) -> f32 {
+        let most = TURNED / TURN * width;
+        most * (by / most).tanh()
+    }
+
     /// Drags flesh along with a brush that took hold at one place and let go at another.
     pub(super) fn drag(&mut self, brush: Brush, width: f32, strength: f32, [from, to]: [Vec3; 2]) {
         let way = (to - from) / width;
@@ -242,10 +251,7 @@ impl Clay {
         let mut middle = from;
         let (kind, way, far) = match brush {
             Brush::Twist => {
-                // The further it goes, the more the flesh resists.
-                let turn = way * TURN * strength.signum();
-                let much = turn.length() / TURNED;
-                let turn = turn * (much.tanh() / much.max(1e-6));
+                let turn = (way * TURN * strength.signum()).clamp_length_max(FURTHEST);
                 (Kind::Twist, turn, turn.length())
             }
             Brush::Swell => {

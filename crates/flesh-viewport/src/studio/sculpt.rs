@@ -436,7 +436,12 @@ impl Studio {
             if t.is_finite() && t > 0.0 {
                 let way = origin + ray * t - from;
                 // It turns like a knob that is seen from the front.
-                let way = if twists { facing * way.dot(right) } else { way };
+                let way = if twists {
+                    let width = sculpting.blank.width();
+                    facing * Clay::resisted_twist(way.dot(right), width)
+                } else {
+                    way
+                };
                 self.move_lump(q, way);
             }
             return;
