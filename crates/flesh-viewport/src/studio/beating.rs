@@ -317,10 +317,12 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
     let ray = |at: [f32; 2]| camera.ray(at[0], at[1]);
     // On the body, but anywhere.
     let place = [at[0] + 0.05 * by[0], at[1] + 0.05 * by[1]];
+    // Nobody can take hold of one that is hidden, or that was sliced off.
     let plates: Vec<_> = studio
-        .armature
+        .shown_armature()
         .plates()
         .iter()
+        .filter(|p| studio.flesh().plate(&p.name).is_some())
         .map(|p| p.name.clone())
         .collect();
     let plate = dice.pick(&plates);
@@ -805,6 +807,8 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let limbs = limbs.filter(|joint| studio.armature.name(*joint).ends_with(".0"));
             let limbs: Vec<_> = limbs.collect();
             let [from, onto] = [0; 2].map(|_| limbs[dice.below(limbs.len())]);
+            // Right after another one, both would be one step.
+            studio.duplicated = None;
             studio.set_finished(Some(from));
             studio.duplicate_more(&[onto]);
         }
@@ -1213,7 +1217,8 @@ impl Places {
             let both = was
                 .iter()
                 .filter_map(|(name, was)| Some((name, was, now.get(name)?)));
-            let far = both.filter(|(_, was, now)| was.distance(**now) > 1e-3);
+            // With an edit layer the file is read again, and has rounded what is on it.
+            let far = both.filter(|(_, was, now)| was.distance(**now) > 2e-3);
             far.map(|(name, was, now)| format!("{name} moved by {}", *now - *was))
                 .collect()
         };
@@ -1512,12 +1517,18 @@ fn beating(seed: u64) -> Result<(), String> {
                 .filter_map(|name| Some((name.clone(), before_it(name)?)))
                 .collect();
             // The root of a limb takes along what it is on, and what lies beside that gives a
-            // little.
+            // little. A limb that was slid onto a bone rides along when either end of it goes.
             let with_it = |name: &str| {
                 let body = &studio.armature;
                 let lead = reshape::attached(body, body.find(name)?);
                 let others = reshape::neighbors(body, lead).into_iter();
-                let all = others.map(|(joint, _)| joint).chain([lead]);
+                let pulled: Vec<_> = others.map(|(joint, _)| joint).chain([lead]).collect();
+                let joints = body.joints(&Pose::default());
+                let riding = joints.iter().map(|(joint, _)| *joint).filter(|joint| {
+                    let [_, end] = body.bone_under(*joint);
+                    end.is_some_and(|end| pulled.contains(&end))
+                });
+                let all = pulled.iter().copied().chain(riding);
                 let all = all.flat_map(|joint| beyond(&studio, body.name(joint)));
                 Some(all.collect::<BTreeSet<_>>())
             };
