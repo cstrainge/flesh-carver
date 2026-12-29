@@ -120,7 +120,7 @@ fn settle(library: &Library, name: &str) -> Option<(Tree, Settled)> {
 
 /// The file as it is with all sliders at 0. `settled` tells what has not been touched since,
 /// which gets the text back that it had.
-fn unsettle(library: &Library, name: &str, settled: &Settled) -> Option<Tree> {
+pub(super) fn unsettle(library: &Library, name: &str, settled: &Settled) -> Option<Tree> {
     let creature = on_table(library, name);
     let sliders = creature.slider_values(&mut Vec::new());
     let changes: Changes = creature.changes(&sliders, &mut Vec::new());

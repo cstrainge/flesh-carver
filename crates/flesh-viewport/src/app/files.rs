@@ -93,6 +93,8 @@ impl App {
     /// Puts a creature on the table, and leaves everything around it as it is.
     pub(super) fn lay_down(&mut self, creature: Creature) {
         self.studio = creature.studio;
+        // That was about the one before.
+        self.writing = None;
         self.path = creature.path;
         self.is_new = creature.is_new;
         self.is_sample = creature.is_sample;
@@ -608,7 +610,7 @@ impl App {
                 self.save_error = None;
                 self.message = None;
                 // A crash before the next image must not offer older work.
-                self.check_unsaved();
+                self.check_unsaved_now();
                 if let Some(older) = self.studio.take_merged() {
                     let older = older.file_name().unwrap_or_default().to_string_lossy();
                     self.say(format!(

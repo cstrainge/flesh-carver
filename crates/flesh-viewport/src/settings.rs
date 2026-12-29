@@ -275,6 +275,11 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     };
     let after = selected.iter().take_while(is_first).count();
     selected.splice(after..after, dials);
+    if let Some(name) = &desk.picked_name
+        && !selected.is_empty()
+    {
+        selected.insert(0, hint(label_of(name)));
+    }
     let [shape, surface] = solid(desk, &mut selected);
     let of_tools = [
         (About::Tool, desk.tool.card().label, tool(desk, desk.tool)),
