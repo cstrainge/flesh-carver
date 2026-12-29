@@ -307,7 +307,87 @@ fn no_pull_turns_a_head_inside_out() {
         map = map.pull(i as f32 / 11.0, around, by, 0.13);
     }
     assert!(map.radii().iter().all(|radius| *radius > 0.0));
-    assert!(map.slope() < 8.0, "{}", map.slope());
+    assert!(map.slope() < 15.0, "{}", map.slope());
+    // However steep it is somewhere, it can still be pulled.
+    assert!(map.slope() > 6.0, "{}", map.slope());
+    let pulled = map.pull(0.5, 0.5, 1.2, 0.2);
+    assert!(pulled.radius(0.5, 0.5) > 1.1 * map.radius(0.5, 0.5));
+}
+
+/// A face that looks down from its line, with a nose.
+fn face() -> Head {
+    let radius = |along: f32, around: f32| {
+        let [a, b] = [(along - 0.6) / 0.02, (1.0 - around) / 0.05];
+        let [c, d] = [(along - 0.4) / 0.25, (1.0 - around) / 0.4];
+        let nose = 0.2 * (-0.5 * (a * a + b * b)).exp();
+        0.3 + 0.08 * (-0.5 * (c * c + d * d)).exp() + nose
+    };
+    let mut head = neck().heads()[0].clone();
+    head.map = HeadMap::around(radius, [0.2, 0.2]).unwrap();
+    head.mouth = Some(Mouth {
+        hinge: Vec2::new(0.37, -0.04),
+        line: 1.5,
+        corner: 0.62,
+        teeth: 8,
+        blunt: 1.0,
+        flat: 1.0,
+        thick: 2.2,
+        ..Mouth::default()
+    });
+    head
+}
+
+#[test]
+fn a_mouth_goes_along_when_a_snout_is_pulled_out_of_a_face() {
+    let face = face();
+    let mouth = face.mouth.unwrap();
+    // Where the lips meet in front.
+    let front = |head: &Head, along: f32| Vec3::new(0.0, -head.map.radius(along, 1.0), along);
+    let above = |head: &Head, along: f32| head.mouth.unwrap().from_lips(front(head, along))[1];
+    let [mut low, mut high] = [0.2, 0.5];
+    for _ in 0..20 {
+        let middle = 0.5 * (low + high);
+        if above(&face, middle) < 0.0 {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    for by in [1.2, 1.6, 2.2] {
+        let pulled = face.pulled(low, 1.0, by, 0.15);
+        let long = pulled.map.radius(low, 1.0) / face.map.radius(low, 1.0);
+        assert!((long / by - 1.0).abs() < 0.02, "{by} {long}");
+        let off = above(&pulled, low);
+        assert!(off.abs() < 0.01, "{by} {off}");
+        // All the teeth are still behind the lips, and reach into the snout.
+        let mut armature = neck();
+        *armature.head_mut(&face.name).unwrap() = pulled.clone();
+        let field = armature.compile().unwrap();
+        let teeth = &field.heads()[0].teeth;
+        assert_eq!(teeth.len(), 16);
+        let away = |q: Vec3| {
+            let around = q.x.abs().atan2(q.y) / std::f32::consts::PI;
+            q.x.hypot(q.y) / pulled.map.radius(q.z, around)
+        };
+        assert!(teeth.iter().all(|tooth| away(tooth.tip) < 1.0));
+        let furthest = teeth.iter().map(|tooth| away(tooth.root));
+        assert!(furthest.fold(0.0, f32::max) > 0.85);
+    }
+    // A pull somewhere else leaves it alone.
+    assert_eq!(face.pulled(0.9, 0.0, 1.1, 0.05).mouth, Some(mouth));
+}
+
+#[test]
+fn a_mouth_gets_wider_and_its_lips_stay() {
+    let mouth = Mouth::default().bent(0.6, 0.03, 0.05);
+    let wider = mouth.with_corner(mouth.corner - 0.15);
+    assert!((mouth.corner - wider.corner - 0.15).abs() < 1e-6);
+    for ahead in [0.2, 0.5, 0.6, 0.9] {
+        let along = mouth.corner + ahead * (1.0 - mouth.corner);
+        let q = Vec3::Z * along;
+        let [was, is] = [mouth, wider].map(|mouth| mouth.from_lips(q)[1]);
+        assert!((was - is).abs() < 3e-3, "{ahead} {was} {is}");
+    }
 }
 
 /// The same with an eye on its left cheek.
@@ -796,7 +876,7 @@ fn lower_teeth_stand_outside_where_the_upper_lip_is_pinched() {
     let map = deer_map();
     assert!(outside(map.clone()).iter().all(|(_, by)| *by < 0.0));
     let at = 0.72;
-    let snout = map.pull(at, 0.5, 0.45, 0.07).pull(at, 0.7, 1.3, 0.07);
+    let snout = map.pull(at, 0.5, 0.38, 0.07).pull(at, 0.7, 1.3, 0.07);
     let teeth = outside(snout);
     let near = |z: f32| (z - at).abs();
     let (_, pinched) = *teeth

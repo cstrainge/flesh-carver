@@ -283,17 +283,13 @@ impl Studio {
             Some(end) => pinch.head.stretched(end, by / pinch.length),
             None => {
                 let by = (1.0 + by / away) * pinch.covered;
-                let map = pinch.head.map.pull(along, around, by, pinch.size);
-                Some(Head {
-                    map,
-                    ..pinch.head.clone()
-                })
+                Some(pinch.head.pulled(along, around, by, pinch.size))
             }
         };
         let Some(head) = head else {
             return true;
         };
-        let is_longer = pinch.end.is_some();
+        let is_more = pinch.end.is_some() || head.mouth != pinch.head.mouth;
         let was = pinch.head.clone();
         let name = pinch.head.name.clone();
         let twin = twin_name(&name).filter(|_| self.is_mirrored());
@@ -320,7 +316,7 @@ impl Studio {
             self.reshaped();
             return true;
         };
-        let set = |document: &mut Document, name: &str| match is_longer {
+        let set = |document: &mut Document, name: &str| match is_more {
             true => document.set_head_shape(name, &head),
             false => document.set_skin(name, &head.map),
         };

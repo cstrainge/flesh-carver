@@ -27,6 +27,10 @@ const RADII: [f32; 2] = [0.004, 2.0];
 const LEAST_CELLS: f32 = 1.1;
 /// The steepest that pulls make a skin. See [`HeadMap::slope`].
 const STEEPEST: f32 = 6.0;
+/// How much steeper than that, or than it was, a pull makes a skin that has a nose or lips on it
+/// already, and the steepest that it gets that way.
+const STEEPER: f32 = 1.25;
+const TOO_STEEP: f32 = 14.0;
 /// How many shapes are kept, so that nothing is worked out twice during a drag.
 const KEPT: usize = 8;
 
@@ -143,11 +147,15 @@ impl HeadMap {
     /// Changes how far the skin is from the line at each number of the grid. `by` gets how
     /// far along and around that is, and gives back a factor.
     fn scaled(&self, by: impl Fn(f32, f32) -> f32) -> Arc<Self> {
+        self.reshaped(|radius, along, around| radius * by(along, around))
+    }
+
+    fn reshaped(&self, to: impl Fn(f32, f32, f32) -> f32) -> Arc<Self> {
         let rows = self.radii.len() / self.spokes;
         let radii = self.radii.iter().enumerate().map(|(i, radius)| {
             let along = (i / self.spokes) as f32 / (rows - 1) as f32;
             let around = (i % self.spokes) as f32 / (self.spokes - 1) as f32;
-            (radius * by(along, around)).clamp(RADII[0], RADII[1])
+            to(*radius, along, around).clamp(RADII[0], RADII[1])
         });
         let map = Self::new(radii.collect(), self.spokes, self.ends);
         map.expect("the grid is as it was")
@@ -198,14 +206,23 @@ impl HeadMap {
             bump(row, (i % self.spokes) as f32 / (self.spokes - 1) as f32)
         });
         let peak = sample(&grid.collect::<Vec<_>>(), self.spokes, place[0], place[1]);
-        let mut by = by.clamp(0.05, 20.0).ln() / peak;
+        let by = by.clamp(0.05, 20.0);
+        let own = self.radius(place[0], place[1]);
         // A pull goes no further than a skin that can still be drawn.
-        for _ in 0..6 {
-            let map = self.scaled(|along, around| (by * bump(along, around)).exp());
-            if map.slope <= STEEPEST.max(self.slope) {
+        let steepest = (STEEPER * self.slope).min(TOO_STEEP);
+        let steepest = steepest.max(STEEPEST).max(1.01 * self.slope);
+        let mut share = 1.0 / peak;
+        for _ in 0..8 {
+            // Skin that comes out keeps the size of what is on it, such as a nose. Skin that
+            // goes in never gets past the line.
+            let map = self.reshaped(|radius, along, around| match by > 1.0 {
+                true => radius + share * bump(along, around) * (by - 1.0) * own,
+                false => radius * (share * bump(along, around) * by.ln()).exp(),
+            });
+            if map.slope <= steepest {
                 return map;
             }
-            by *= 0.6;
+            share *= 0.7;
         }
         self.scaled(|_, _| 1.0)
     }
@@ -443,6 +460,23 @@ impl Head {
         })
     }
 
+    /// The same head with its skin pulled as in [`HeadMap::pull`]. The mouth goes along.
+    pub fn pulled(&self, along: f32, around: f32, by: f32, size: f32) -> Self {
+        let map = self.map.pull(along, around, by, size);
+        let to = |q: Vec3| {
+            let around = q.x.abs().atan2(q.y) / std::f32::consts::PI;
+            let [was, now] = [&self.map, &map].map(|map| map.radius(q.z, around));
+            Vec3::new(q.x * now / was, q.y * now / was, q.z)
+        };
+        let mouth = self.mouth;
+        let mouth = mouth.map(|mouth| mouth.followed(|q| self.map.height(q), to));
+        Self {
+            map,
+            mouth,
+            ..self.clone()
+        }
+    }
+
     /// Takes a pull at the resting skin of this head along to `to`, which is what became of
     /// the head as its skin was pulled and its ends were [`stretched`](Self::stretched). It
     /// holds the same skin, as much of it, and takes it as far.
@@ -630,6 +664,12 @@ impl PosedHead {
     /// The same with the jaw shut.
     pub fn shut_at(&self, p: Vec3) -> Vec3 {
         self.shut(self.posed.inside(p))
+    }
+
+    /// How far it is from the corner of its mouth to the front, relative to its length.
+    pub fn mouth_length(&self) -> f32 {
+        let mouth = self.mouth;
+        mouth.map_or(0.0, |mouth| mouth.length(|q| self.map.height(q)))
     }
 
     /// Where on the head a point is, in this pose.
