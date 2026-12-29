@@ -14,6 +14,8 @@ use crate::{
 
 /// How far the comb goes at once, relative to its size.
 const STEP: f32 = 0.25;
+/// How far beside the hair it can start, next to its size.
+const BESIDE: f32 = 4.0;
 const MOST_STEPS: f32 = 64.0;
 /// How much of a kink one round takes out of the hair under the comb.
 const SMOOTHS: f32 = 0.1;
@@ -113,10 +115,21 @@ impl Studio {
             .then(|| comb.eye + ray * (far / ray.dot(comb.axes[2])))
     }
 
+    /// Hair close to a place of the image. A hand that combs often starts beside it.
+    fn hair_beside(&self, camera: &OrbitCamera, at: [f32; 2]) -> Option<Vec3> {
+        let comb = Comb::new(self, camera, at.into());
+        let points = self.hair.shown.iter().flat_map(|lock| lock.points());
+        let points = points.map(|(p, _)| *p).filter(|p| comb.away(*p) > 0.0);
+        let near = points.map(|p| (comb.gap(p), p));
+        let near = near.filter(|(gap, _)| *gap < BESIDE);
+        near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, p)| p)
+    }
+
     /// Puts the comb down. Returns false if there is neither hair nor skin.
     pub fn comb_press(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
         self.drop_lock();
-        let Some(place) = self.comb_place(camera, at) else {
+        let place = self.comb_place(camera, at);
+        let Some(place) = place.or_else(|| self.hair_beside(camera, at)) else {
             return false;
         };
         let mirrors = self.mirror;
@@ -337,10 +350,15 @@ impl<'a> Comb<'a> {
         if away <= 0.0 || away > self.behind {
             return None;
         }
+        let off = self.gap(p);
+        (off < 1.0).then_some(off)
+    }
+
+    /// How far a place is from the middle of the comb in the image, next to how big that is.
+    fn gap(&self, p: Vec3) -> f32 {
         let at = Vec2::from(self.camera.locate(p));
         let edge = Vec2::from(self.camera.locate(p + self.axes[0] * self.width));
-        let off = at.distance(self.at) / at.distance(edge).max(1e-9);
-        (off < 1.0).then_some(off)
+        at.distance(self.at) / at.distance(edge).max(1e-9)
     }
 
     /// Takes a lock along that has got into the comb. It stays as long as it is, and out of the
@@ -477,6 +495,11 @@ mod tests {
         studio.set_mirror(false);
         let middle = after[0][5];
         comb(&mut studio, &camera, middle, middle - Vec3::Y * 0.2);
+        // One can start beside it, and far away the view turns.
+        let tip = lines(&studio)[0][9];
+        assert!(studio.comb_press(&camera, camera.locate(tip + Vec3::X * 0.08)));
+        studio.lock_release();
+        assert!(!studio.comb_press(&camera, camera.locate(tip + Vec3::X * 0.6)));
         assert_eq!(lines(&studio)[1], after[1]);
         assert_ne!(lines(&studio)[0], after[0]);
     }

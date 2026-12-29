@@ -1042,7 +1042,8 @@ impl App {
                 at,
                 middle,
                 radius: (edge[0] - middle[0]).hypot(edge[1] - middle[1]),
-                strength: 1.0,
+                // Empty, to see the hair in it.
+                strength: 0.0,
                 color: Deed::new(Brush::Hair, false).look().color,
                 label: None,
             })
