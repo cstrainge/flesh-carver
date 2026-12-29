@@ -572,6 +572,9 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             list.push(Setting::Slide(tight.between("as shaped", "tight")));
             let jiggle = Slide::new("Jiggle", desk.jiggle, [0.0, 1.0], Action::Jiggle);
             list.push(Setting::Slide(jiggle.between("firm", "waterbed")));
+            let squish = Slide::new("Squish", desk.squish, [0.0, 1.0], Action::Squish)
+                .more("How much it gives way where it meets the ground. Bone stops it.");
+            list.push(Setting::Slide(squish.between("hard", "soft")));
         }
         Tool::Plate => {
             let kind = |ribs, label: &str, more: &str| {

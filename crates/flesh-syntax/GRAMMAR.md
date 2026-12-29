@@ -691,6 +691,10 @@ while the creature moves. The file keeps the shape that it has at rest.
 `layer fat { tight = 0.5 }`. Skin gets as small as it can until a bone or a muscle stops it.
 What is sculpted lies on top of that.
 
+`squish` in the same `layer` is how much the flesh gives way where it meets the floor, from 0
+for not at all to 1: `layer fat { squish = 0.8 }`. It is 0.5 if it is left out. Flesh on the
+floor lies flat and bulges out beside that, and bone does not give way.
+
 A `sac` is something soft inside of a limb that holds the skin out, like guts or a throat full
 of air. The skin lies over it and never goes in.
 

@@ -64,6 +64,7 @@ mod sliders;
 mod solid;
 mod solid_gizmo;
 mod solids;
+mod squish;
 mod stage;
 mod standing;
 mod straps;
@@ -359,6 +360,8 @@ pub struct Studio {
     sway: Sway,
     loose: jiggle::LooseSkin,
     standing: standing::Standing,
+    /// The ground that the flesh has been pressed on since it last changed.
+    stood: Option<flesh_kernel::Floor>,
     string_grab: Option<StringGrab>,
     strap_grab: Option<StrapGrab>,
     fan_grab: Option<FanGrab>,
@@ -529,6 +532,7 @@ impl Studio {
             sway: Sway::default(),
             loose: jiggle::LooseSkin::default(),
             standing: Default::default(),
+            stood: None,
             string_grab: None,
             strap_grab: None,
             fan_grab: None,
@@ -2029,6 +2033,7 @@ impl Studio {
 
     /// Brings everything up to date with the body and its pose.
     pub(crate) fn repose(&mut self) {
+        self.stood = None;
         self.muscle_found.take();
         self.limb_root.take();
         self.flesh = self

@@ -18,7 +18,7 @@ use wgpu::util::DeviceExt;
 use crate::{
     Change, ClayBuffer, Ground, Light, Lock, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool,
     change::Shape,
-    drift::{self, drift_texture},
+    drift::{self, MovedSkin},
     hair::{self, HairLayer},
     hide::hide_words,
     overlay::{self, Overlay},
@@ -1337,14 +1337,14 @@ fn body_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         has_dynamic_offset: false,
         min_binding_size: None,
     };
-    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].map(|binding| {
+    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].map(|binding| {
         let ty = match binding {
             1 => buffer(wgpu::BufferBindingType::Uniform),
-            11 | 12 | 15 => wgpu::BindingType::Texture {
+            11 | 12 | 15 | 17 => wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float {
-                    filterable: binding != 15,
+                    filterable: binding < 15,
                 },
-                view_dimension: wgpu::TextureViewDimension::D3,
+                view_dimension: MovedSkin::dimension(binding),
                 multisampled: false,
             },
             13 => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
@@ -1456,9 +1456,9 @@ fn bind(
         (9, &heads),
         (16, &hide),
     ];
-    let drift = match studio.flesh().drift() {
-        Some(_) => drift_texture(device, &gpu.queue, studio.flesh()),
-        None => map.no_drift().clone(),
+    let moved = match MovedSkin::is_needed(studio.flesh()) {
+        true => MovedSkin::new(device, &gpu.queue, studio.flesh()),
+        false => map.still().clone(),
     };
     let scar_height = studio.scars().max_relief();
     map.update(
@@ -1466,7 +1466,7 @@ fn bind(
         &gpu.queue,
         studio.flesh(),
         scar_height,
-        (&shape, &drift),
+        (&shape, &moved),
         change,
     );
     let rest = [(1, view), (4, &handles), (10, map.buffer()), (14, tiles)];
@@ -1482,16 +1482,12 @@ fn bind(
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
-    for (binding, view) in (11..).zip(map.solid()) {
+    for (binding, view) in (11..).zip(map.solid()).chain(moved.views()) {
         entries.push(wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
         });
     }
-    entries.push(wgpu::BindGroupEntry {
-        binding: 15,
-        resource: wgpu::BindingResource::TextureView(&drift),
-    });
     entries.push(wgpu::BindGroupEntry {
         binding: 13,
         resource: wgpu::BindingResource::Sampler(&sampler),

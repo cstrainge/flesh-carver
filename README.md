@@ -187,6 +187,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
   big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
   waterbed. It hangs, ripples and slides over the bones while you pose or play.
+  *Squish* is how much it gives way where it meets the ground: feet go flat and spread, and
+  the bone stops it. Drag a foot down onto the ground with *Pose* to see it.
   *Skin* pulls the skin tight until bones and muscles stop it, for something gaunt.
   *Guts* puts soft insides in, for a belly, a throat or a hump: click the creature, drag
   them where they belong and set how full they are. Empty ones let tight skin cave in.

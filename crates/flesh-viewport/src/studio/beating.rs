@@ -472,10 +472,12 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::Fat => {
             studio.set_fat(dice.between(-1.0, 1.0));
             studio.set_jiggle(dice.between(0.0, 1.0));
+            studio.set_squish(dice.between(0.0, 1.0));
             studio.set_tight(dice.between(-0.5, 1.0));
             studio.slap();
             for _ in 0..3 {
                 studio.wobble(1.0 / 60.0);
+                studio.press_flat();
             }
             studio.lay_flat();
             studio.drop_joint();

@@ -173,11 +173,60 @@ struct Web {
 // then how steep it gets at most. If there are no more layers, all skin is where it belongs.
 @group(0) @binding(15) var drift: texture_3d<f32>;
 
+// How the floor pushes the flesh above it: `Press` in the kernel, and its `rows`. Nothing is
+// pressed if there is only one row.
+@group(0) @binding(17) var press: texture_2d<f32>;
+
 var<private> drift_asked: vec3f = vec3f(1e9);
 var<private> drift_found: vec3f;
 
-fn has_drift() -> bool {
+fn has_press() -> bool {
+    return textureDimensions(press).y > 1u;
+}
+
+fn has_wobble() -> bool {
     return textureDimensions(drift).z > 1u;
+}
+
+fn has_drift() -> bool {
+    return has_wobble() || has_press();
+}
+
+// Where the flesh at `p` would be without the floor. The same as `Press::from`.
+fn unpressed(p: vec3f) -> vec3f {
+    let head = textureLoad(press, vec2u(0u), 0);
+    let off = p - textureLoad(press, vec2u(1u, 0u), 0).xyz;
+    let up = textureLoad(press, vec2u(4u, 0u), 0).xyz;
+    let high = dot(off, up);
+    if high >= head.w {
+        return p;
+    }
+    let one = textureLoad(press, vec2u(2u, 0u), 0).xyz;
+    let other = textureLoad(press, vec2u(3u, 0u), 0).xyz;
+    let last = vec2f(textureDimensions(press) - vec2u(0u, 1u)) - 1.5;
+    let place = (vec2f(dot(off, one), dot(off, other)) - head.xy) / head.z;
+    if any(place < vec2f(0.0)) || any(place > last + 0.5) {
+        return p;
+    }
+    let at = clamp(place, vec2f(0.5), last - 1e-3);
+    let middle = floor(at + 0.5);
+    let t = at - middle;
+    let before = 0.5 * (0.5 - t) * (0.5 - t);
+    let here = 0.75 - t * t;
+    let after = 0.5 * (0.5 + t) * (0.5 + t);
+    // The first row is the head.
+    let first = vec2i(middle) + vec2i(-1, 0);
+    let y = vec3f(before.y, here.y, after.y);
+    var push = vec4f(0.0);
+    for (var i = 0; i < 3; i++) {
+        let row = first + vec2i(0, i);
+        push += y[i] * (before.x * textureLoad(press, row, 0)
+            + here.x * textureLoad(press, row + vec2i(1, 0), 0)
+            + after.x * textureLoad(press, row + vec2i(2, 0), 0));
+    }
+    let way = clamp(high / max(push.w, 1e-9), 0.0, 1.0);
+    let share = 1.0 - way * way * (3.0 - 2.0 * way);
+    return p - (one * push.x + other * push.y + up * push.z) * share;
 }
 
 // How much steeper distances to the skin can get by it.
@@ -185,7 +234,14 @@ fn drift_steep() -> f32 {
     if !has_drift() {
         return 1.0;
     }
-    return 1.0 + textureLoad(drift, vec3u(1u, 0u, 0u), 0).x;
+    var steep = 1.0;
+    if has_wobble() {
+        steep += textureLoad(drift, vec3u(1u, 0u, 0u), 0).x;
+    }
+    if has_press() {
+        steep *= 1.0 + textureLoad(press, vec2u(1u, 0u), 0).w;
+    }
+    return steep;
 }
 
 // Where the skin at `p` would be if it had not moved. The same as `Drift::at`.
@@ -196,9 +252,18 @@ fn undrifted(p: vec3f) -> vec3f {
     if all(p == drift_asked) {
         return drift_found;
     }
+    var lifted = p;
+    if has_press() {
+        lifted = unpressed(p);
+    }
+    if !has_wobble() {
+        drift_asked = p;
+        drift_found = lifted;
+        return lifted;
+    }
     let grid = textureLoad(drift, vec3u(0u), 0);
     let count = vec3f(textureDimensions(drift) - vec3u(0u, 0u, 1u));
-    let at = clamp((p - grid.xyz) / grid.w, vec3f(0.5), count - 1.501);
+    let at = clamp((lifted - grid.xyz) / grid.w, vec3f(0.5), count - 1.501);
     let middle = floor(at + 0.5);
     let t = at - middle;
     let before = 0.5 * (0.5 - t) * (0.5 - t);
@@ -216,7 +281,7 @@ fn undrifted(p: vec3f) -> vec3f {
             + x.z * textureLoad(drift, row + vec3i(2, 0, 0), 0).xyz);
     }
     drift_asked = p;
-    drift_found = p - away;
+    drift_found = lifted - away;
     return drift_found;
 }
 

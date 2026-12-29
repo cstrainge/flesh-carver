@@ -680,6 +680,7 @@ impl App {
             None => self.point(),
         }
         self.wobble(now);
+        self.press_flat();
         let is_pointing = !self.is_steering() && self.aim.is_none() && !self.is_over_panel();
         self.lit_bone = match self.drag {
             None if is_pointing => self.bone_under_cursor(),
@@ -912,6 +913,15 @@ impl App {
         let wobbles = self.studio.wobble(since.min(LONGEST_FRAME));
         self.changed |= wobbles;
         self.wobbled = (is_moving || wobbles).then_some(now);
+    }
+
+    /// Lets flesh go flat on the ground while the creature is posed or plays, and not while it
+    /// is worked on.
+    fn press_flat(&mut self) {
+        let is_tuning = matches!(self.tuning, Some(Tuning::Floor));
+        if self.tool == Tool::Pose || self.playing.is_some() || self.swung.is_some() || is_tuning {
+            self.changed |= self.studio.press_flat();
+        }
     }
 
     pub fn desk(&self) -> Desk<'_> {
@@ -1351,6 +1361,7 @@ impl App {
             wring: self.turned().and_then(|joint| self.studio.wring(joint)),
             fat: self.studio.fat(),
             jiggle: self.studio.jiggle(),
+            squish: self.studio.squish(),
             tight: self.studio.tight(),
             fattens_spot: self.studio.fattens_spot(),
             stuffs: self.studio.stuffs(),
@@ -1802,6 +1813,14 @@ impl App {
                 let now = self.now();
                 self.wobbled.get_or_insert(now);
                 self.tuning = Some(Tuning::Joint);
+            }
+            Action::Squish(squish) => {
+                self.stop_playing();
+                if !self.studio.set_squish(squish) {
+                    self.say("Something else in the creature's file sets how soft this is.");
+                }
+                self.tuning = Some(Tuning::Joint);
+                self.changed = true;
             }
             Action::Tight(tight) => {
                 self.stop_playing();

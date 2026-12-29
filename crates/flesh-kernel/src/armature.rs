@@ -233,6 +233,7 @@ pub struct Armature {
     pub(crate) bonds: Vec<[Arc<str>; 2]>,
     fat: Fat,
     jiggle: f32,
+    squish: f32,
     tight: f32,
     /// Parts and joints that are exported in a layer of their own, with its name.
     layers: Vec<[Arc<str>; 2]>,
@@ -561,6 +562,7 @@ impl Armature {
             bonds: Vec::new(),
             fat: Fat::default(),
             jiggle: 0.0,
+            squish: Self::SQUISH,
             tight: 0.0,
             layers: Vec::new(),
             segments: Vec::new(),
@@ -797,6 +799,19 @@ impl Armature {
 
     pub fn set_jiggle(&mut self, jiggle: f32) {
         self.jiggle = jiggle.clamp(0.0, 1.0);
+    }
+
+    /// How much flesh gives way where a creature has nothing to say about it.
+    pub const SQUISH: f32 = 0.5;
+
+    /// How much the flesh gives way where it meets the floor, from 0 for not at all to 1. See
+    /// [`Press`](crate::Press).
+    pub fn squish(&self) -> f32 {
+        self.squish
+    }
+
+    pub fn set_squish(&mut self, squish: f32) {
+        self.squish = squish.clamp(0.0, 1.0);
     }
 
     /// How tight the skin is.

@@ -309,6 +309,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
         creature.studio.set_fat(fat);
     }
     creature.studio.finish_hide();
+    creature.studio.press_flat();
     if let Some(name) = &options.mask {
         let mut masks = creature.studio.masks().iter();
         let mask = masks.position(|mask| *mask.name == **name);

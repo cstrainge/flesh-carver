@@ -158,6 +158,7 @@ pub fn bench(
             let to = position + (right * angle.sin() + up * (1.0 - angle.cos())) * reach;
             studio.pull(eye, (to - eye).normalize(), Follow::Limb);
             studio.wobble(1.0 / 60.0);
+            studio.press_flat();
             frame
         })?;
         rows.push(row);

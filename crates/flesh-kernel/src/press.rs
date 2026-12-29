@@ -19,9 +19,8 @@ const PLACES: usize = 96;
 const FINEST: f32 = 0.06;
 /// Free places around what touches the floor, relative to its own size.
 const ROOM: f32 = 0.35;
-/// How much of the flesh between the skin and the bone gives way, for the firmest and for the
-/// softest flesh.
-const GIVE: [f32; 2] = [0.1, 0.6];
+/// How much of the flesh between the skin and the bone gives way at most, for the softest flesh.
+const GIVE: f32 = 0.6;
 /// How far up the push goes where there is no bone, relative to how thick the limb is.
 const DEEP: f32 = 0.8;
 /// How much of what is pressed away comes out at the sides.
@@ -33,6 +32,8 @@ const STEEP: f32 = 1.2;
 /// How often the push to the sides is evened out, and how eagerly.
 const ROUNDS: usize = 60;
 const EAGER: f32 = 1.85;
+/// Along the longer side of the map, for what [`Press::reach`] tells apart.
+const PATCHES: usize = 6;
 /// Skin that is this near is as good as reached.
 const NEAR: f32 = 1e-4;
 
@@ -52,6 +53,36 @@ pub struct Press {
     slope: f32,
     most: f32,
     high: f32,
+    /// The most that flesh is still below the floor.
+    sunk: f32,
+}
+
+/// A limb that comes near the floor.
+struct Limb {
+    /// Along the floor.
+    ends: [Vec2; 2],
+    highs: [f32; 2],
+    /// No skin of it is further from the line between them.
+    thick: f32,
+    radius: f32,
+}
+
+impl Limb {
+    /// How low it can be at most over a place on the floor, if it is there at all.
+    fn lowest(&self, at: Vec2) -> Option<f32> {
+        let ([a, b], [low, high]) = (self.ends, self.highs);
+        let line = b - a;
+        let t = (at - a).dot(line) / line.length_squared().max(1e-12);
+        let t = t.clamp(0.0, 1.0);
+        let off = self.thick * self.thick - (a + line * t).distance_squared(at);
+        if off <= 0.0 {
+            return None;
+        }
+        // One that is not level is cut at a slant.
+        let tilt = (high - low) / line.length().max(1e-6);
+        let least = low.min(high) - self.thick;
+        Some((low + (high - low) * t - (off * (1.0 + tilt * tilt)).sqrt()).max(least))
+    }
 }
 
 /// What is above a place on the floor.
@@ -67,7 +98,7 @@ struct Column {
 
 impl Press {
     /// How a floor pushes flesh that is posed so. `bones` is what is hard in it, posed the same
-    /// way. `soft` goes from 0 for the firmest flesh to 1. `None` if nothing touches the floor.
+    /// way. `soft` goes from 0 for flesh that never gives way to 1. `None` if nothing touches the floor.
     pub fn new(flesh: &Field, bones: &Field, floor: &Floor, soft: f32) -> Option<Self> {
         let (middle, along, up) = (floor.middle(), floor.along(), floor.up());
         let flat = |p: Vec3| Vec2::from(along.map(|way| (p - middle).dot(way)));
@@ -80,7 +111,7 @@ impl Press {
         let top = limbs.fold(Vec3::NEG_INFINITY, |top, (at, r)| top.max(at + r));
         let swell = (high - top).max_element().max(0.0);
         let (mut low, mut end) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
-        let (mut thinnest, mut deepest) = (f32::INFINITY, 0.0f32);
+        let mut thinnest = f32::INFINITY;
         let mut down = Vec::new();
         for part in flesh.parts() {
             let ends = [part.posed.start(), part.posed.end()];
@@ -99,8 +130,12 @@ impl Press {
                 end = end.max(flat(p) + thick);
             }
             thinnest = thinnest.min(r0.min(r1));
-            deepest = deepest.max(thick - lowest);
-            down.push((ends.map(flat), thick, r0.max(r1)));
+            down.push(Limb {
+                ends: ends.map(flat),
+                highs: ends.map(|p| floor.above(p)),
+                thick,
+                radius: r0.max(r1),
+            });
         }
         if down.is_empty() {
             return None;
@@ -112,17 +147,18 @@ impl Press {
         let counts = [size.x, size.y].map(|size| (size / side).ceil() as usize + 1);
         let spot =
             |i: usize| low + side * Vec2::new((i % counts[0]) as f32, (i / counts[0]) as f32);
-        let share = GIVE[0] + (GIVE[1] - GIVE[0]) * soft.clamp(0.0, 1.0);
+        let share = GIVE * soft.clamp(0.0, 1.0);
+        if share <= 0.0 {
+            return None;
+        }
         let look = |i: usize| -> Option<Column> {
             let at = spot(i);
-            let under = down.iter().filter(|(ends, thick, _)| {
-                let line = ends[1] - ends[0];
-                let t = (at - ends[0]).dot(line) / line.length_squared().max(1e-12);
-                (ends[0] + line * t.clamp(0.0, 1.0)).distance(at) < *thick
-            });
-            let thick = under.map(|(.., radius)| *radius).reduce(f32::max)?;
+            let under = down
+                .iter()
+                .filter_map(|limb| Some((limb.lowest(at)?, limb.radius)));
+            let (lowest, thick) = under.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
             let foot = middle + along[0] * at.x + along[1] * at.y;
-            let skin = climb(flesh, foot, up, [-deepest, 0.0])?;
+            let skin = climb(flesh, foot, up, [lowest, 0.0])?;
             let most = skin + DEEP * thick;
             let bone = climb(bones, foot, up, [skin, most]).unwrap_or(most);
             // Hardly more than what there is to give.
@@ -152,6 +188,11 @@ impl Press {
             slope: 0.0,
             most: 0.0,
             high: 0.0,
+            sunk: columns
+                .iter()
+                .flatten()
+                .map(|c| c.sunk - c.push)
+                .fold(0.0, f32::max),
         };
         press.places = press.push(&columns);
         press.measure();
@@ -379,6 +420,61 @@ impl Press {
         self.slope
     }
 
+    /// Spheres around all the flesh that is pushed further than `least`, as middles and radii.
+    /// Hardly more than a dozen.
+    pub fn reach(&self, least: f32) -> Vec<(Vec3, f32)> {
+        let [nx, ny] = self.counts;
+        let patch = nx.max(ny).div_ceil(PATCHES);
+        let mut spheres = Vec::new();
+        for y in (0..ny).step_by(patch) {
+            for x in (0..nx).step_by(patch) {
+                let (mut high, mut low) = (0.0f32, 0.0f32);
+                let mut is_pushed = false;
+                // One more on each side, because each place counts for those next to it.
+                for j in y.saturating_sub(1)..(y + patch + 1).min(ny) {
+                    for i in x.saturating_sub(1)..(x + patch + 1).min(nx) {
+                        let [out, aside, up, end] = self.places[i + nx * j];
+                        if Vec3::new(out, aside, up).length_squared() > least * least {
+                            is_pushed = true;
+                            high = high.max(end);
+                            low = low.max(up);
+                        }
+                    }
+                }
+                if !is_pushed {
+                    continue;
+                }
+                // Flesh that is not lifted enough can lie below the floor by as much again.
+                let deep = low + self.sunk;
+                let wide = self.side * (patch as f32 + 1.0);
+                let flat = self.low
+                    + self.side * (Vec2::new(x as f32, y as f32) + 0.5 * (patch as f32 - 1.0));
+                let at = self.middle
+                    + self.along[0] * flat.x
+                    + self.along[1] * flat.y
+                    + self.up * 0.5 * (high - deep);
+                let radius = Vec3::new(wide, wide, high + deep).length() * 0.5;
+                spheres.push((at, radius));
+            }
+        }
+        spheres
+    }
+
+    /// The same numbers for the graphics card, in rows of four. The first row says where the
+    /// map lies, and each of the others is a row of its places. Also says how many there are in
+    /// a row, and how many rows.
+    pub fn rows(&self) -> ([usize; 2], Vec<[f32; 4]>) {
+        let [nx, ny] = self.counts;
+        let mut rows = vec![[0.0; 4]; nx];
+        rows[0] = [self.low.x, self.low.y, self.side, self.high];
+        rows[1] = self.middle.extend(self.slope).into();
+        rows[2] = self.along[0].extend(0.0).into();
+        rows[3] = self.along[1].extend(0.0).into();
+        rows[4] = self.up.extend(0.0).into();
+        rows.extend_from_slice(&self.places);
+        ([nx, ny + 1], rows)
+    }
+
     /// The furthest that any flesh is pushed.
     pub fn most(&self) -> f32 {
         self.most
@@ -388,16 +484,34 @@ impl Press {
 /// How high above the floor something begins, on the way up from below. `None` if that is not
 /// between the two heights.
 fn climb(what: &Field, foot: Vec3, up: Vec3, [from, to]: [f32; 2]) -> Option<f32> {
-    let mut at = from;
-    for _ in 0..64 {
-        let distance = what.distance(foot + up * at);
-        if distance.value < NEAR {
-            return Some(at);
+    let look = |at: f32| what.distance(foot + up * at).value;
+    let (mut below, mut at) = (from, from);
+    for _ in 0..48 {
+        let away = look(at);
+        if away < NEAR {
+            // Distances can be steeper than they should be, so the last step can go too far.
+            let mut inside = at;
+            if away < -NEAR {
+                for _ in 0..12 {
+                    let middle = 0.5 * (below + inside);
+                    let away = look(middle);
+                    if away.abs() < NEAR {
+                        return Some(middle);
+                    }
+                    if away < 0.0 {
+                        inside = middle;
+                    } else {
+                        below = middle;
+                    }
+                }
+            }
+            return Some(inside);
         }
-        at += distance.value / distance.slope.max(1.0);
         if at >= to {
             return None;
         }
+        below = at;
+        at = (at + away).min(to);
     }
     Some(at)
 }
