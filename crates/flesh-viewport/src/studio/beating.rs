@@ -1774,7 +1774,12 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
             root.unwrap_or(0.0),
             a.points()[15].0.distance(b.points()[15].0),
         ];
-        if with_clay && !is_lost && ends[0].max(ends[1]) > 1e-2 {
+        // Clay that was read again can be a little off, and the hair on it goes along.
+        let skin = roots.get(i).and_then(|(_, b)| *b).map_or(0.0, |root| {
+            let [there, here] = [&again, studio].map(|s| s.flesh.distance(root).value);
+            (there - here).abs()
+        });
+        if with_clay && !is_lost && ends[0].max(ends[1]) > 1e-2 + 2.0 * skin {
             return Err(format!("a lock is {ends:?} away in the file"));
         }
     }

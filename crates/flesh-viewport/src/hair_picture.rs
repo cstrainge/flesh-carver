@@ -106,7 +106,7 @@ fn off(told: &[f32; 16], seed: u32, t: f32, spread: f32) -> Vec2 {
     use std::f32::consts::TAU;
     let [_, number, _, wave, waves, clump, frizz, stray, ..] = *told;
     let luck = |i: u32| chance(seed.wrapping_add(i));
-    let turn = 0.8 * (5.0 * t + 6.28 * luck(1)).sin();
+    let turn = 0.8 * (5.0 * t + TAU * luck(1)).sin();
     let own = spot(seed);
     let mut off = Vec2::from_angle(turn).rotate(own);
     let whole = (number as u32).wrapping_mul(1024).wrapping_add(1023);
@@ -219,7 +219,7 @@ fn barbs(lock: &Lock) -> Vec<Strand> {
         let luck = |i: u32| chance(seed.wrapping_add(i));
         let s = mix(0.07, 1.0, (((index - 1) / 2) as f32 + 0.5) / pairs as f32);
         let hand = (index & 1) as f32 * 2.0 - 1.0;
-        let around = 3.14 * loose * loose * (luck(4) - 0.5);
+        let around = std::f32::consts::PI * loose * loose * (luck(4) - 0.5);
         let reach = smoothstep(0.0, 0.3, s).sqrt()
             * (1.0 - s.powi(5)).max(0.0).sqrt()
             * (1.0 - 0.45 * loose * luck(0));

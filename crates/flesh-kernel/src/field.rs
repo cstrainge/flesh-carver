@@ -1610,6 +1610,7 @@ impl Field {
         let gap = |p: Vec3| self.distance(p).value;
         let mut at = (gap(p), p);
         let mut best = at;
+        let far = 4.0 * at.0.abs() + 1e-3;
         for _ in 0..48 {
             if best.0.abs() < 1e-5 {
                 break;
@@ -1619,6 +1620,11 @@ impl Field {
             let along = |e: Vec3| gap(at.1 + e * h) - gap(at.1 - e * h);
             let out = Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z));
             let there = at.1 - out.normalize_or(Vec3::Y) * (0.7 * at.0);
+            // In a crease that it can't get to the bottom of, it would wander off, and end up
+            // somewhere else for the smallest change.
+            if there.distance(p) > far {
+                break;
+            }
             at = (gap(there), there);
             if at.0.abs() < best.0.abs() {
                 best = at;
