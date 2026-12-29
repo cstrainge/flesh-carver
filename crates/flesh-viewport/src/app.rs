@@ -3043,6 +3043,11 @@ impl App {
         if is_steering || self.playing.is_some() || is_elsewhere {
             return;
         }
+        if self.trims() {
+            // It can start anywhere.
+            self.pointer = CursorIcon::Crosshair;
+            return;
+        }
         if self.picks_strokes {
             let ray = self.ray(self.cursor);
             let under = self.studio.strokes_under(&self.camera, ray);

@@ -425,9 +425,7 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     return;
                 }
                 ui.label(plain::hint(desk));
-                let hint = "Drag beside the creature to turn it, or right-drag to turn around a \
-                            spot. Scroll: zoom. Shift-drag: slide.";
-                ui.label(RichText::new(hint).color(DIM).size(12.0));
+                ui.label(RichText::new(plain::view_hint(desk)).color(DIM).size(12.0));
             });
         });
     // It is placed by the size it had last, so after a change it has to be laid out again.
