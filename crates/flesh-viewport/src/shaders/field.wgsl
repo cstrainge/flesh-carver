@@ -435,8 +435,8 @@ fn smooth_min(a: f32, b: f32, softness: f32, ball: f32, seam: f32) -> f32 {
 
 // The most rounds of closing in on the nearest point of a web, as in web.rs.
 const WEB_ROUNDS = 5;
-// How much of a pleat's wall the bends at its ends take up.
-const WEB_ROUND = 0.9;
+// How much of a pleat's depth is lost because each bend at its ends is round.
+const WEB_ROUND = 0.15;
 
 struct OnWeb {
     at: vec3f,
@@ -475,8 +475,8 @@ fn off_pleats(s: f32, h: f32, half_wide: f32, deep: f32) -> f32 {
     if dot(q, way) > 0.0 {
         q = -q;
     }
-    let bend = 0.5 * WEB_ROUND * long * half_wide / deep;
-    let gap = q - vec2f(-0.5 * half_wide, 0.5 * (WEB_ROUND * long * long / deep - deep));
+    let bend = WEB_ROUND * half_wide * (long + half_wide) / deep;
+    let gap = q - vec2f(-0.5 * half_wide, bend * long / half_wide - 0.5 * deep);
     if dot(gap, way) < 0.0 {
         return abs(length(gap) - bend);
     }

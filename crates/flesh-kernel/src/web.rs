@@ -21,8 +21,8 @@ const LOOSE: f32 = 0.5;
 const DEEP: f32 = 2.5;
 /// The most pleats between two bones.
 const PLEATS: f32 = 8.0;
-/// How much of a pleat's wall is taken up by the bends at its ends.
-const ROUND: f32 = 0.9;
+/// How much of a pleat's depth is lost because each bend at its ends is round.
+const ROUND: f32 = 0.15;
 /// The thinnest that stretching makes skin.
 const THINNEST: f32 = 0.4;
 /// How far the free edge is drawn in when skin is stretched without end.
@@ -381,8 +381,8 @@ impl Zigzag {
     /// Where the bend that ends the wall before the middle of a wall is, and how wide.
     fn bend(self) -> (f32, f32) {
         let wall = self.half.hypot(self.deep);
-        let radius = 0.5 * ROUND * wall * self.half / self.deep;
-        (0.5 * (ROUND * wall * wall / self.deep - self.deep), radius)
+        let radius = ROUND * self.half * (wall + self.half) / self.deep;
+        (radius * wall / self.half - 0.5 * self.deep, radius)
     }
 
     /// Moves a place to the wall that rises through zero, and before the middle of that.
