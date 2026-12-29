@@ -22,15 +22,15 @@ const BEAST: &str = "creature beast {
 const HINGE: Turning = Turning::Hinge {
     way: 0.5,
     range: [-0.25, 2.0],
-    give: 0.1,
-    twist: 0.2,
+    give: Turning::even(0.1),
+    twist: Turning::even(0.2),
     follows: true,
 };
 const CONE: Turning = Turning::Cone {
     width: 0.9,
     way: -1.0,
     lean: 0.3,
-    twist: 0.7,
+    twist: Turning::even(0.7),
 };
 
 fn open(name: &str, text: &str) -> (Document, PathBuf) {
@@ -53,8 +53,8 @@ fn turnings(document: &Document, limb: &str) -> Vec<Turning> {
 #[track_caller]
 fn assert_same(a: &[Turning], b: &[Turning]) {
     let numbers = |turning: &Turning| match *turning {
-        Turning::Free => [0.0; 6],
-        Turning::Locked => [1.0; 6],
+        Turning::Free => [0.0; 9],
+        Turning::Locked => [1.0; 9],
         Turning::Hinge {
             way,
             range: [open, closed],
@@ -66,15 +66,18 @@ fn assert_same(a: &[Turning], b: &[Turning]) {
             way,
             open,
             closed,
-            give,
-            twist + 10.0 * f32::from(u8::from(follows)),
+            give[0],
+            give[1],
+            twist[0],
+            twist[1],
+            f32::from(u8::from(follows)),
         ],
         Turning::Cone {
             width,
             way,
             lean,
             twist,
-        } => [3.0, width, way, lean, twist, 0.0],
+        } => [3.0, width, way, lean, twist[0], twist[1], 0.0, 0.0, 0.0],
     };
     let is_same = |(a, b): (&Turning, &Turning)| {
         let mut both = numbers(a).into_iter().zip(numbers(b));
@@ -178,6 +181,8 @@ fn one_word_goes_for_the_whole_limb_and_nonsense_is_told() {
         "[hinge(3)]",
         "[hinge(1, 0, 1, 1)]",
         "[cone(1, 0)]",
+        "[hinge(0, 0, 1, (0, 1, 2), 0)]",
+        "[hinge((0, 1), 0, 1)]",
         "[4]",
         "[cone(free)]",
     ] {
@@ -185,6 +190,43 @@ fn one_word_goes_for_the_whole_limb_and_nonsense_is_told() {
         let (beast, _) = open("wrong.flesh", &text);
         assert_eq!(beast.build().notices.len(), 1, "{wrong}");
     }
+}
+
+/// A wrist goes further away from the thumb than toward it, and turns over mostly one way.
+#[test]
+fn each_side_can_have_a_limit_of_its_own() {
+    let (mut beast, path) = open("sides.flesh", BEAST);
+    let hinge = |follows: bool| Turning::Hinge {
+        way: 0.0,
+        range: [-60.0_f32, 70.0].map(f32::to_radians),
+        give: [-20.0_f32, 30.0].map(f32::to_radians),
+        twist: [-25.0_f32, 0.0].map(f32::to_radians),
+        follows,
+    };
+    let cone = Turning::Cone {
+        width: 1.0,
+        way: 0.0,
+        lean: 0.0,
+        twist: [-0.4, 0.9],
+    };
+    let wanted = [hinge(true), hinge(false), cone];
+    for (i, turning) in wanted.into_iter().enumerate() {
+        assert!(beast.set_turning(&format!("arm.{i}"), turning));
+        beast.release();
+    }
+    beast.save().unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let line = "hinge(0, -60deg, 70deg, (-20deg, 30deg), (-25deg, 0))";
+    assert!(text.contains(line), "{text}");
+    let again = Document::open(&path).unwrap();
+    assert_same(&turnings(&again, "arm")[..3], &wanted);
+
+    // A left hand has its thumb on the other side.
+    let Turning::Hinge { give, twist, .. } = hinge(true).mirrored() else {
+        unreachable!()
+    };
+    assert_eq!(give, [-30.0_f32, 20.0].map(f32::to_radians));
+    assert_eq!(twist, [0.0, 25.0_f32.to_radians()]);
 }
 
 #[test]
@@ -196,8 +238,10 @@ fn what_is_left_out_is_plain() {
         panic!("too few joints");
     };
     let [cone_is, hinge_is] = [cone, hinge].map(|turning| match turning {
-        Turning::Cone { lean, twist, .. } => lean == 0.0 && twist == Turning::FARTHEST,
-        Turning::Hinge { give, twist, .. } => give == 0.0 && twist == 0.0,
+        Turning::Cone { lean, twist, .. } => {
+            lean == 0.0 && twist == Turning::even(Turning::FARTHEST)
+        }
+        Turning::Hinge { give, twist, .. } => give == [0.0; 2] && twist == [0.0; 2],
         _ => false,
     });
     assert!(cone_is && hinge_is, "{cone:?} {hinge:?}");
