@@ -117,6 +117,7 @@ mod tests {
         studio.set_mask_brush(crate::MaskBrush {
             width: 0.05,
             strength: 0.1,
+            ..brush
         });
         assert!(studio.mask_press(&camera, ray(0.5), false));
         studio.sculpt_drag(camera.eye(), ray(0.6));

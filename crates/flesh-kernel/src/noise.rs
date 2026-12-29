@@ -58,6 +58,27 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// A random number from 0 to 1 for three whole ones.
+pub fn hash(x: u32, y: u32, z: u32) -> f32 {
+    pcg3d(x, y, z)[0] as f32 / u32::MAX as f32
+}
+
+/// Value noise: smooth steps between random numbers, from 0 to 1.
+pub fn value(p: [f32; 3], seed: u32) -> f32 {
+    let [(ix, fx), (iy, fy), (iz, fz)] = p.map(cell);
+    let [sx, sy, sz] = [fx, fy, fz].map(smooth);
+    let at = |dx: i32, dy: i32, dz: i32| {
+        let x = ix.wrapping_add(dx) as u32 ^ seed.wrapping_mul(0x9E37_79B9);
+        hash(x, iy.wrapping_add(dy) as u32, iz.wrapping_add(dz) as u32)
+    };
+    let row = |dy: i32, dz: i32| lerp(at(0, dy, dz), at(1, dy, dz), sx);
+    lerp(
+        lerp(row(0, 0), row(1, 0), sy),
+        lerp(row(0, 1), row(1, 1), sy),
+        sz,
+    )
+}
+
 /// Perlin's 12 edge gradients of the unit cube.
 const EDGE_GRADIENTS: [[f32; 3]; 12] = [
     [1.0, 1.0, 0.0],
