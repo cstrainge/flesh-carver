@@ -181,7 +181,7 @@ impl Tool {
             Self::Skin => 'D',
             Self::Mask => 'K',
             Self::Hair => 'A',
-            Self::Duplicate => 'C',
+            Self::Duplicate => 'E',
         }
     }
 

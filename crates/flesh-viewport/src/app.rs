@@ -5585,7 +5585,7 @@ pub mod tests {
         assert!(app.studio.set_tone(knuckle, 0.9));
         app.studio.drop_joint();
         let done = app.studio.contents();
-        app.key(Key::Character("c".into()));
+        app.key(Key::Character("e".into()));
         assert_eq!(app.desk().tool, Tool::Duplicate);
         click(&mut app, "ring", true);
         assert!(app.studio.finished().is_none());
