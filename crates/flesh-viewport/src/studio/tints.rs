@@ -409,6 +409,40 @@ mod tests {
         assert!((fine / coarse - 1.0).abs() < 0.2, "{fine} and {coarse}");
     }
 
+    /// `FLESH_FILE` is the creature.
+    #[test]
+    #[ignore = "only tells how long looks take"]
+    fn time_looks() {
+        let path = std::env::var("FLESH_FILE").unwrap();
+        let document = Document::open(path.as_ref()).unwrap();
+        let mut studio = Studio::open(document).unwrap();
+        studio.finish_clay();
+        for one in 0..=studio.masks().len() {
+            // All of them together come last.
+            let labels = match studio.masks().get(one) {
+                Some(label) => vec![label.clone()],
+                None => studio.masks().to_vec(),
+            };
+            let names: Vec<_> = labels.iter().map(|label| label.name.clone()).collect();
+            let source = studio.new_source().unwrap();
+            let coats = coats(&source.field, &labels, &source.strokes, Coats::default());
+            // Tests make do with coarser ones.
+            for along in [224.0, 896.0] {
+                let since = std::time::Instant::now();
+                let is_off = AtomicBool::new(false);
+                let tint = Tint::new(&source.field, &source.strokes, &coats, along, None, &is_off);
+                let bricks = tint.unwrap().bricks;
+                let on_plates = bricks.iter().filter(|brick| brick.plate.is_some());
+                eprintln!(
+                    "{names:?} at {along}: {:.1?}, {} bricks, {} of them on hard parts",
+                    since.elapsed(),
+                    bricks.len(),
+                    on_plates.count(),
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_stroke_only_redoes_the_looks_near_it() {
         let (mut studio, camera, path) = beast("tints");
