@@ -310,8 +310,7 @@ impl App {
         };
         let ring = (is_working && has_ring && self.aim.is_none() && !self.is_over_panel())
             .then(|| {
-                let [x, y] = self.place(self.cursor);
-                let ray = self.camera.ray(x, y);
+                let ray = self.ray(self.cursor);
                 let hit = self.studio.seen().raycast(self.camera.eye(), ray)?;
                 let [right, _, _] = self.camera.axes();
                 let edge = pixels(&(hit + right * width));
@@ -675,6 +674,7 @@ impl App {
             choices: self.choices.as_deref().filter(|_| self.crashed.is_empty()),
             prefabs: &self.prefabs,
             can_go_back: self.has_begun,
+            opening: self.opening_shown(),
         }
     }
 

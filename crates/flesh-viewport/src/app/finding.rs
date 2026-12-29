@@ -211,7 +211,11 @@ impl App {
 
     /// Whether the cursor is over a panel.
     pub(super) fn is_over_panel(&self) -> bool {
-        self.choices.is_some() || self.next.is_some() || !self.crashed.is_empty() || self.is_covered
+        self.is_opening()
+            || self.choices.is_some()
+            || self.next.is_some()
+            || !self.crashed.is_empty()
+            || self.is_covered
     }
 
     /// Whether a drag from here turns or slides the view, whatever is under it.

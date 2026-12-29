@@ -89,6 +89,16 @@ pub fn with_tip(on: Stateful<Div>, tip: impl Into<SharedString>) -> Stateful<Div
     on.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
 }
 
+/// What a box is for, at its top.
+pub fn title(words: &'static str) -> Div {
+    div()
+        .text_size(px(13.0))
+        .line_height(px(16.0))
+        .font_weight(FontWeight::BOLD)
+        .text_color(tint(BONE))
+        .child(words)
+}
+
 /// Something to click, bright while it `is_on`.
 pub fn button(id: impl Into<ElementId>, is_on: bool) -> Stateful<Div> {
     let (ground, hover) = if is_on {

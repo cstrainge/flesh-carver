@@ -40,6 +40,7 @@ mod clicks;
 mod files;
 mod finding;
 mod keys;
+mod opening;
 mod pointing;
 mod pressing;
 mod pulling;
@@ -51,6 +52,7 @@ mod turning;
 mod typed;
 
 use animate::{Animate, keeps_stage};
+pub use opening::{Made, Progress};
 use reload::Reload;
 use trips::Travel;
 
@@ -62,7 +64,7 @@ const HANDLE_REACH: f32 = 12.0;
 /// How far a hand shakes in a click, in points.
 const SHAKE: f64 = 4.0;
 /// A drag that starts this close beside the creature still takes hold of its edge, in points.
-const BESIDE: f64 = 7.0;
+const BESIDE: f64 = 10.0;
 /// The second click has to come this soon to count with the first.
 const DOUBLE: Duration = Duration::from_millis(500);
 
@@ -136,6 +138,8 @@ pub enum Picked {
     Touched,
     /// The picture of a file is done.
     Drawn(PathBuf, Picture),
+    /// A creature is ready for the table.
+    Made(Made),
     /// From the Dock, or by logging out.
     #[cfg(target_os = "macos")]
     Quit,
@@ -186,8 +190,19 @@ pub enum Errand {
 /// shows its [`Desk`], and draws its [`Frame`].
 ///
 /// Without a file for the creature, it first asks which one to work on.
-pub fn start(creature: Creature, camera: OrbitCamera, show_bones: bool) -> App {
-    start_in(recovery::folder(), creature, camera, show_bones)
+pub fn start(creature: Creature, camera: OrbitCamera) -> App {
+    // It shows once it is whole. The window opens without waiting for that.
+    let stand_in = Creature {
+        studio: opening::stand_in(),
+        path: creature.path.clone(),
+        is_new: creature.is_new,
+        notices: Vec::new(),
+        is_sample: creature.is_sample,
+    };
+    let mut app = start_in(recovery::folder(), stand_in, camera, false);
+    app.is_bare = true;
+    app.finish_first(creature);
+    app
 }
 
 /// The same, with another folder for the copies that outlive a crash, or none at all.
@@ -215,6 +230,12 @@ pub fn start_in(
         keeper: Keeper::start(folder),
         choices: is_asking.then(shelf::creatures),
         is_drawing: false,
+        opening: None,
+        openings: 0,
+        waits_for_picture: false,
+        is_bare: false,
+        is_unseen: false,
+        is_sample: is_asking,
         prefabs: if is_asking {
             prefabs::all(false)
         } else {
@@ -309,7 +330,7 @@ pub fn start_in(
         recent: Vec::new(),
         changed: false,
     };
-    if let Some(missing) = files::missing(&app.notices) {
+    if let Some(missing) = app.missing() {
         app.say(missing);
     }
     app
@@ -548,6 +569,18 @@ pub struct App {
     prefabs: Vec<Prefab>,
     /// Whether a picture of one of them is on its way.
     is_drawing: bool,
+    /// The creature that is on its way to the table.
+    opening: Option<opening::Opening>,
+    /// How many there were.
+    openings: usize,
+    /// Whether the window says when a new creature shows.
+    waits_for_picture: bool,
+    /// Whether what is on the table only stands in for a creature, and must not show.
+    is_bare: bool,
+    /// Whether the window has not shown it yet.
+    is_unseen: bool,
+    /// Whether it is the sample arm, or another ready body.
+    is_sample: bool,
     /// Whether one has been chosen before.
     has_begun: bool,
     home: OrbitCamera,
@@ -733,6 +766,8 @@ impl App {
 
     /// Goes on to this moment. Call it before drawing.
     pub fn go_on_to(&mut self, now: Instant) {
+        // This goes by the real clock, because no trip has it.
+        self.tend_opening(now);
         let now = self.hear_image(now);
         self.follow_trail();
         if self
@@ -809,6 +844,10 @@ impl App {
     /// Does what the artist asked for with the panels. `is_pressing` is whether a button of the
     /// mouse is still down.
     pub fn answer(&mut self, actions: Vec<Action>, answer: Option<Answer>, is_pressing: bool) {
+        let mut actions = actions;
+        if self.is_opening() {
+            actions.retain(Action::goes_elsewhere);
+        }
         self.hear_answer(&actions, is_pressing);
         if let Some(answer) = answer {
             self.recover(answer);
@@ -906,6 +945,7 @@ impl App {
             .chain(survey_comes)
             .chain(laid)
             .chain(take_comes)
+            .chain(self.next_opening(now))
             .chain(work_goes_on)
             .min()
     }
@@ -1097,11 +1137,24 @@ impl App {
         if self.turn.is_none() {
             self.gliding = None;
             // Toward what is under the pointer, or it would leave the window.
-            let ray = self.ray(self.cursor);
-            let under = self.studio.seen().raycast(self.camera.eye(), ray);
-            let point = under.unwrap_or_else(|| self.camera.beside_target(ray));
+            let point = self.under_pointer();
+            self.camera.focus(point);
             self.camera.zoom_to(amount, point);
         }
+    }
+
+    /// What is under the pointer. Beside the creature that is a place as far away as the
+    /// creature is there. The camera's target will not do, because it can be far behind the
+    /// creature, and then a small step from there is a leap for the creature.
+    fn under_pointer(&self) -> Vec3 {
+        let [x, y] = self.place(self.cursor);
+        let (eye, ray) = (self.camera.eye(), self.camera.ray(x, y));
+        let flesh = self.studio.seen();
+        flesh.raycast(eye, ray).unwrap_or_else(|| {
+            let far = (flesh.closest_on_ray(eye, ray) - eye).dot(ray);
+            // It can be behind the camera too.
+            eye + ray * far.max(flesh.distance(eye).value).max(0.02)
+        })
     }
 
     /// Scrolling brings the creature closer, or thickens what is in hand.
@@ -2164,6 +2217,135 @@ pub mod tests {
         assert_ne!(app.camera.yaw, yaw);
     }
 
+    /// Every tool that shapes or paints the skin takes hold right beside a thin finger too, the
+    /// pointer says so before, and a bit further out the view turns.
+    #[test]
+    fn beside_the_edge_the_pointer_tells_what_a_drag_does() {
+        let tools = [
+            (Tool::Sculpt, 1.0),
+            (Tool::Sculpt, 2.5),
+            (Tool::Scar, 1.0),
+            (Tool::Mask, 1.0),
+            (Tool::Shape, 2.5),
+            (Tool::Pose, 1.0),
+        ];
+        let mut wrong = Vec::new();
+        for (tool, closeness) in tools {
+            let mut app = palm();
+            app.act(Action::Pick(tool));
+            app.camera.target = app.studio.flesh().part("index.1").unwrap().posed.start();
+            app.camera.distance = 0.6 * closeness;
+            let bone = &app.studio.flesh().part("index.1").unwrap().posed;
+            let at = spot(&app, bone.start().midpoint(bone.end()));
+            let skin = |app: &mut App, x: f64| {
+                app.cursor = Point::new(x, at.y);
+                app.aside = [0.0; 2];
+                app.is_on_skin()
+            };
+            let mut edges = Vec::new();
+            for x in 1..app.sheet.size[0] {
+                let x = f64::from(x);
+                if skin(&mut app, x) && !skin(&mut app, x - 1.0) {
+                    edges.push(x);
+                }
+            }
+            let edge = edges[0];
+            for (beside, takes) in [(2.0, true), (6.0, true), (9.0, true), (25.0, false)] {
+                let look = app.camera;
+                let from = Point::new(edge - beside, at.y);
+                app.moved(from);
+                app.go_on_to(Instant::now());
+                let hand = app.pointer;
+                if matches!(tool, Tool::Sculpt | Tool::Mask) {
+                    assert_eq!(app.desk().ring.is_some(), takes, "{beside} beside");
+                }
+                drag(&mut app, from, Point::new(from.x - 30.0, from.y - 10.0));
+                let turns = app.camera != look;
+                if turns == takes || turns != (hand == CursorIcon::Grab) {
+                    let name = tool.card().label;
+                    wrong.push(format!(
+                        "{name}, {beside} beside, {closeness} times as far: turns {turns}, {hand:?}"
+                    ));
+                }
+                app.camera = look;
+                while app.studio.can_undo() {
+                    command(&mut app, "z");
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    /// However it got there, and wherever the pointer is.
+    #[test]
+    fn a_notch_of_the_wheel_is_never_a_leap() {
+        let size = |app: &App| {
+            let handles = app.studio.handles().iter();
+            let at: Vec<_> = handles.map(|h| app.camera.locate(h.position)).collect();
+            let wide = |axis: usize| {
+                let along = at.iter().map(|at| at[axis]);
+                let [least, most] = [
+                    along.clone().fold(f32::MAX, f32::min),
+                    along.fold(f32::MIN, f32::max),
+                ];
+                most - least
+            };
+            wide(0).hypot(wide(1))
+        };
+        for far in [0.3, 1.0, 5.0] {
+            let mut app = palm();
+            // Looking at something far behind the creature, or in front of it.
+            let (eye, forward) = (app.camera.eye(), app.camera.axes()[2]);
+            app.camera.distance *= far;
+            app.camera.target = eye + forward * app.camera.distance;
+            let mut before = size(&app);
+            for (x, y) in [(150.0, 150.0), (600.0, 450.0), (900.0, 700.0)] {
+                app.moved(Point::new(x, y));
+                for _ in 0..4 {
+                    app.wheel([0.0, -0.12]);
+                    let after = size(&app);
+                    let by = after / before;
+                    assert!((0.82..0.93).contains(&by), "{far}, {x}: {by}");
+                    before = after;
+                }
+            }
+        }
+    }
+
+    /// The wheel and drags of the view go by what the hand did, not by how long that took.
+    #[test]
+    fn slow_pictures_do_not_change_how_far_the_view_goes() {
+        let ways = [0, 16, 500].map(|wait| {
+            let mut app = palm();
+            let mut now = Instant::now();
+            let mut draw = |app: &mut App| {
+                // At zero nothing is drawn until everything has arrived.
+                if wait > 0 {
+                    now += Duration::from_millis(wait);
+                    app.go_on_to(now);
+                }
+            };
+            for button in [MouseButton::Right, MouseButton::Middle] {
+                app.moved(Point::new(500.0, 400.0));
+                draw(&mut app);
+                app.button(button, true);
+                for step in 1..=5 {
+                    let along = 20.0 * f64::from(step);
+                    app.moved(Point::new(500.0 + along, 400.0 - 0.5 * along));
+                    draw(&mut app);
+                }
+                app.button(button, false);
+                for _ in 0..3 {
+                    app.wheel([0.0, 0.12]);
+                    draw(&mut app);
+                }
+            }
+            app.camera
+        });
+        assert_eq!(ways[0], ways[1]);
+        assert_eq!(ways[1], ways[2]);
+    }
+
     fn hold(app: &mut App, control: bool) {
         app.set_modifiers(Modifiers {
             control,
@@ -2385,19 +2567,19 @@ pub mod tests {
             let has_turned = (before.yaw, before.pitch) != (after.yaw, after.pitch);
             (
                 has_turned,
-                after.distance / before.distance,
+                (after.eye() - before.eye()).dot(before.axes()[2]),
                 app.studio.strokes().len(),
             )
         };
-        let (has_turned, away, _) = dragged(&["v"]);
-        assert!(!has_turned && away == 1.0);
-        let (has_turned, away, _) = dragged(&["z"]);
-        assert!(!has_turned && away < 0.95, "{away}");
+        let (has_turned, closer, _) = dragged(&["v"]);
+        assert!(!has_turned && closer.abs() < 1e-4, "{closer}");
+        let (has_turned, closer, _) = dragged(&["z"]);
+        assert!(!has_turned && closer > 0.1, "{closer}");
         // On the skin too, and without leaving a mark.
         let (has_turned, _, strokes) = dragged(&["v", "z"]);
         assert!(has_turned && strokes == 0);
         // Let go of, they are out of the way.
-        assert_eq!(dragged(&[]), (false, 1.0, 1));
+        assert_eq!(dragged(&[]), (false, 0.0, 1));
     }
 
     #[test]
@@ -2439,7 +2621,16 @@ pub mod tests {
         app.act(Action::Pick(Tool::Hair));
         let middle = on_window(&app, app.studio.handles()[1].position);
         let to = Point::new(middle.x + 80.0, middle.y + 90.0);
+        // Nothing new comes out without the key.
         drag(&mut app, middle, to);
+        assert!(app.studio.locks_of_hair().is_empty());
+        let held = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        app.set_modifiers(held);
+        drag(&mut app, middle, to);
+        app.set_modifiers(Modifiers::default());
         let count = app.studio.locks_of_hair().len();
         assert!(count > 0 && app.studio.has_lock());
 
