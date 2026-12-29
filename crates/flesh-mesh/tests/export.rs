@@ -100,9 +100,23 @@ fn every_version_is_closed_and_all_quads_face_out() {
         // Those are the same few places in all versions.
         let poles = edges.iter().filter(|count| **count != 4).count();
         assert!(poles * 50 < sizes[0], "{poles} poles in version {version}");
-        for p in &mesh.points {
-            assert!(field.whole_skin(*p).abs() < 1e-3);
+        // All of it is on the surface, except that the sharp forks between limbs are rounded off
+        // by a part of a quad.
+        let mut longest = vec![0.0f32; mesh.points.len()];
+        for (a, b) in sides.keys() {
+            let [p, q] = [a, b].map(|i| mesh.points[*i as usize]);
+            longest[*a as usize] = longest[*a as usize].max(p.distance(q));
         }
+        let off = mesh.points.iter().map(|p| field.whole_skin(*p).abs());
+        let off: Vec<f32> = off.collect();
+        for (off, longest) in off.iter().zip(&longest) {
+            assert!(
+                *off < 1e-3 || *off < 0.5 * longest,
+                "{off} in version {version}"
+            );
+        }
+        let rounded = off.iter().filter(|off| **off >= 1e-3).count();
+        assert!(rounded * 100 < off.len(), "{rounded} in version {version}");
     }
 }
 
@@ -2546,4 +2560,37 @@ fn nothing_spans_the_air_between_fingers() {
         worst = worst.max(field.distance(center).value);
     }
     assert!(worst < 0.001, "a quad is {worst} away from the skin");
+}
+
+#[test]
+fn skin_does_not_zigzag_where_limbs_touch() {
+    // Two fingers that lie against each other at an angle, so that the crease between them
+    // runs across the quads.
+    let joint = |x, y, radius| Joint::new(Vec3::new(x, y, 0.0), radius, 0.001);
+    let mut hand = Armature::new("wrist", joint(0.0, -0.3, 0.1));
+    let palm = hand.grow(
+        Armature::ROOT,
+        "palm",
+        joint(0.0, 0.0, 0.1),
+        Bone::default(),
+    );
+    for (side, x) in [("left", 1.0), ("right", -1.0)] {
+        let knuckle = joint(0.03 + 0.05 * x, 0.1 + 0.02 * x, 0.052);
+        let knuckle = hand.grow(palm, format!("knuckle_{side}"), knuckle, Bone::default());
+        let tip = joint(0.16 + 0.12 * x, 0.42 - 0.05 * x, 0.04);
+        hand.grow(knuckle, format!("tip_{side}"), tip, Bone::default());
+    }
+    let field = hand.compile().unwrap();
+    let model = Model::new("hand", &hand, &field).unwrap();
+    let shape = &model.pieces[0].versions[0];
+    let quads = &shape.mesh.quads;
+    let sides = quads
+        .iter()
+        .flat_map(|q| (0..4).map(|k| (q[k], q[(k + 1) % 4])));
+    let jumps = sides.filter(|(a, b)| {
+        let [a, b] = [a, b].map(|i| shape.normals[*i as usize]);
+        a.dot(b) < 0.6
+    });
+    let jumps = jumps.count();
+    assert!(jumps * 1000 < quads.len(), "{jumps} of {}", quads.len());
 }

@@ -14,6 +14,7 @@ use crate::{
     bits::{ball, limb, teeth},
     clips::JIGGLE,
     expressions::faces,
+    iron::soften,
     mesh,
     pack::pack,
     unwrap::{Flat, unwrap},
@@ -684,19 +685,18 @@ fn versions(
     let meshes = mesh(surface, density)?.into_iter().rev();
     let shape = |mesh: Mesh| {
         let points = mesh.points.par_iter();
+        let normals = points.map(|p| light.gradient(*p).normalize_or(Vec3::Y));
+        let mut normals: Vec<Vec3> = normals.collect();
+        soften(light, &mesh, &mut normals);
         // Where skin was stretched over a gap, the surface under it faces another way.
-        let flat = mesh.normals();
-        let normals = points.clone().zip(&flat).map(|(p, flat)| {
-            let normal = light.gradient(*p).normalize_or(Vec3::Y);
-            if normal.dot(*flat) < ASKEW {
-                *flat
-            } else {
-                normal
+        for (normal, flat) in normals.iter_mut().zip(mesh.normals()) {
+            if normal.dot(flat) < ASKEW {
+                *normal = flat;
             }
-        });
+        }
         let weights = weigh(&mesh);
         Shape {
-            normals: normals.collect(),
+            normals,
             weights,
             uvs: Vec::new(),
             open: Vec::new(),
