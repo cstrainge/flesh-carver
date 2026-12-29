@@ -1137,6 +1137,7 @@ fn a_cut_lays_bare_the_muscle_that_is_there() {
         is_muscle: true,
         continues: false,
         is_secondary: false,
+        rooting: flesh_kernel::Rooting::GoesOn,
     });
     let mut body = Field::new(parts);
     let clay = Clay::new(body.clone());

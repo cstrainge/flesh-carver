@@ -170,6 +170,7 @@ mod tests {
                 is_muscle: false,
                 continues: false,
                 is_secondary: false,
+                rooting: crate::Rooting::GoesOn,
             }
         };
         let (from, to) = (-0.3 * Vec3::X, 0.3 * Vec3::X);

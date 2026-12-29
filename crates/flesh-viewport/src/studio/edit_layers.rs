@@ -163,6 +163,49 @@ impl Studio {
         }
     }
 
+    /// Replaces all that a layer does. It is emptied and in hand while `fill` makes ordinary
+    /// edits, and all of it is one step to undo. If `fill` returns `None`, nothing has changed.
+    ///
+    /// The layers in `aside` are hidden meanwhile, so what they do comes on top of the new
+    /// work: a limb's own touches stay when the copy under them is made again. Parts on the
+    /// layer stay too, for `fill` to change or to delete.
+    pub fn refill_layer<T>(
+        &mut self,
+        name: &str,
+        aside: &[&str],
+        fill: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
+        if self.is_shaping() {
+            return None;
+        }
+        self.drop_joint();
+        let before = self.whole();
+        let steps = self.changes.len();
+        let refill = self.document.as_mut()?.open_layer(name, aside)?;
+        let undone = std::mem::take(&mut self.undone);
+        // Their places stay, because undo goes by the number of strokes.
+        for stroke in &mut self.strokes {
+            stroke.retain(|scar| !is_on(scar, name));
+        }
+        self.rebuild();
+        let filled = fill(self);
+        self.drop_joint();
+        if let Some(document) = &mut self.document {
+            document.close_layer(refill, filled.is_some());
+        }
+        self.changes.truncate(steps);
+        if filled.is_some() {
+            let change = Change::Slider(Box::new(before));
+            self.changes.push((self.strokes.len(), change));
+            self.undone.clear();
+        } else {
+            self.swap_whole(before);
+            self.undone = undone;
+        }
+        self.rebuild();
+        filled
+    }
+
     /// Changes the sliders in the file and then the strokes, in one step to undo.
     fn with_strokes(
         &mut self,
@@ -421,6 +464,40 @@ mod tests {
     }
 
     #[test]
+    fn a_plate_is_not_in_hand_while_it_is_hidden() {
+        let (_, _, path) = beast("plate");
+        let plate = "    plate shield {
+      parent = body.points[1]
+      outline = [(0.05, -0.05, 0.2), (-0.05, -0.05, 0.2), (0, 0.05, 0.2)]
+      thickness = 0.01
+      edit = edits_1
+    }
+";
+        let layer = "  sliders {
+    edits_1 {
+      layer = true
+      value = 1
+      range = [0, 1]
+    }
+  }
+";
+        let text = BEAST.replace("  anatomy {\n", &format!("{layer}  anatomy {{\n{plate}"));
+        std::fs::write(&path, text).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        studio.pick_plate("shield".into());
+        assert!(studio.can_row(None));
+        let state = |is_hidden| EditLayer {
+            is_hidden,
+            is_locked: false,
+        };
+        assert!(studio.set_layer("edits_1", state(true)));
+        assert!(studio.picked().is_none() && !studio.can_row(None));
+        assert!(studio.set_layer("edits_1", state(false)));
+        assert_eq!(studio.picked().map(|name| &**name), Some("shield"));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn the_plain_creature_can_be_worked_on_under_a_layer() {
         let (mut studio, camera, path) = beast("under");
         assert!(studio.add_layer());
@@ -465,5 +542,107 @@ mod tests {
         studio.undo();
         assert!(gap(&look(&studio), &both) < 1e-4);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// Two arms, the first of which is worked on and copied, and then again.
+    #[test]
+    fn own_touches_stay_when_the_copy_under_them_is_made_again() {
+        let (_, camera, path) = beast("refill");
+        let text = BEAST.replace(
+            "    }\n  }\n}\n",
+            "    }
+    bone leg {
+      parent = body.points[0]
+      points = [(0.15, 0, 0), (0.5, 0, 0), (0.8, 0, 0)]
+      radius = [0.07, 0.06, 0.04]
+    }
+  }
+}
+",
+        );
+        std::fs::write(&path, text).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        let thick = |studio: &Studio, joint: &str| {
+            let points = &studio.document.as_ref().unwrap().body().points;
+            points
+                .iter()
+                .find(|p| p.joint == joint)
+                .unwrap()
+                .muscle
+                .unwrap()
+        };
+        let thicken = |studio: &mut Studio, joint: &str, size: f32| {
+            let document = studio.document.as_mut().unwrap();
+            assert!(document.set_muscle(joint, size));
+            document.release();
+            let before = studio.body();
+            studio
+                .changes
+                .push((studio.strokes.len(), Change::Shape(before)));
+            studio.rebuild();
+        };
+        let limbs = |studio: &Studio| ["arm.0", "leg.0"].map(|j| studio.armature.find(j).unwrap());
+        let on = |studio: &Studio, layer: &str| {
+            let scars = studio.strokes.iter().flatten();
+            scars.filter(|scar| is_on(scar, layer)).count()
+        };
+        assert!(studio.add_layer());
+        let copy = studio.layer_in_hand().unwrap().name;
+        assert!(studio.add_layer());
+        let own = studio.layer_in_hand().unwrap().name;
+
+        // The first copy, and a touch of its own.
+        studio.pick_layer(None);
+        thicken(&mut studio, "arm.1", 0.5);
+        sculpt(&mut studio, &camera, Vec3::new(0.5, 0.4, 0.09));
+        studio.sculpt_release();
+        let make = |studio: &mut Studio| {
+            studio.refill_layer(&copy, &[&own], |studio| {
+                let [arm, leg] = limbs(studio);
+                studio.duplicate(arm, &[leg])
+            })
+        };
+        assert_eq!(make(&mut studio), Some(1));
+        assert!((thick(&studio, "leg.1") - 0.5).abs() < 1e-3);
+        assert_eq!(on(&studio, &copy), 1);
+        studio.pick_layer(Some(&own));
+        thicken(&mut studio, "leg.1", 1.0);
+        assert!(studio.take_astray().is_none());
+
+        // The first arm gets better, and so does the copy. The touch still adds as much.
+        studio.pick_layer(None);
+        thicken(&mut studio, "arm.1", 0.4);
+        let before = studio.contents();
+        let steps = studio.changes.len();
+        assert_eq!(make(&mut studio), Some(1));
+        let leg = thick(&studio, "leg.1");
+        assert!((leg - 0.9).abs() < 2e-3, "{leg}");
+        assert!((thick(&studio, "arm.1") - 0.4).abs() < 1e-4);
+        assert_eq!(
+            on(&studio, &copy),
+            1,
+            "the copied stroke is not there twice"
+        );
+        assert_eq!(studio.changes.len(), steps + 1);
+        assert!(
+            studio
+                .edit_layers()
+                .iter()
+                .all(|l| !l.layer.unwrap().is_hidden)
+        );
+        assert!(studio.layer_in_hand().is_none());
+
+        let after = studio.contents();
+        studio.undo();
+        assert_eq!(studio.contents(), before);
+        studio.redo();
+        assert_eq!(studio.contents(), after);
+
+        // Nothing happens if it can't be filled.
+        let steps = studio.changes.len();
+        assert_eq!(studio.refill_layer(&copy, &[&own], |_| None::<()>), None);
+        assert_eq!(studio.contents(), after);
+        assert_eq!(studio.changes.len(), steps);
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 }
