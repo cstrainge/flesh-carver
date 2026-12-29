@@ -2,7 +2,7 @@
 
 use std::error::Error;
 
-use super::*;
+use super::{opening::Source, *};
 use crate::{
     export::Exported,
     unreal::{self, Engine, Project},
@@ -42,16 +42,13 @@ impl App {
         match self.next.take() {
             // The creature comes in the next step.
             Some(next) if self.waits_for_trip(&next) => {}
-            Some(Next::New(clay)) => self.show(Creature::start(clay)),
-            Some(Next::From(name)) => {
-                let path = prefabs::body(&name).ok_or(format!("there is no body called {name}"));
-                self.show(
-                    path.map_err(Into::into)
-                        .and_then(|path| Creature::start_from(&path)),
-                );
-            }
-            Some(Next::Demo) => self.show(Ok(Creature::demo())),
-            Some(Next::Open(path)) => self.show(Creature::open(&path, &[])),
+            Some(Next::New(clay)) => self.bring(Source::New(clay), None),
+            Some(Next::From(name)) => match prefabs::body(&name) {
+                Some(path) => self.bring(Source::From(path), None),
+                None => self.say(format!("there is no body called {name}")),
+            },
+            Some(Next::Demo) => self.bring(Source::Demo, None),
+            Some(Next::Open(path)) => self.bring(Source::Open(path), None),
             Some(Next::Quit) => {
                 self.end_trip();
                 self.keeper.finish();
@@ -69,26 +66,7 @@ impl App {
         match answer {
             Answer::BringBack => {
                 let leftover = self.crashed.remove(0);
-                match Creature::restore(leftover.work.clone()) {
-                    Ok(creature) => {
-                        self.show(Ok(creature));
-                        self.keeper.take_over(leftover);
-                        // Letting go of the others means they are offered the next time.
-                        let others = std::mem::take(&mut self.crashed);
-                        let mut back = "It's back. Press Save to keep it.".to_owned();
-                        if !others.is_empty() {
-                            back += " There is more from other windows, and you are asked \
-                                     about that at the next start.";
-                        }
-                        if let Some(missing) = missing(&self.notices) {
-                            back = format!("{back} {missing}");
-                        }
-                        self.say(back);
-                    }
-                    Err(error) => {
-                        self.say(format!("It could not be brought back: {error}"));
-                    }
-                }
+                self.bring(Source::Restore(leftover.work.clone()), Some(leftover));
             }
             Answer::ThrowAway => self.crashed.remove(0).throw_away(),
             Answer::Later => self.crashed.clear(),
@@ -96,27 +74,66 @@ impl App {
         self.redraw();
     }
 
-    /// Puts another creature on the table, whatever is on it.
-    pub(super) fn show(&mut self, creature: Result<Creature, Box<dyn std::error::Error>>) {
-        let creature = match creature {
-            Ok(creature) => creature,
-            Err(error) => return self.say(error.to_string()),
-        };
-        self.stop_playing();
-        self.animate.forget();
+    /// What was left behind by a crash is on the table again.
+    pub(super) fn bring_back(&mut self, leftover: Leftover) {
+        self.keeper.take_over(leftover);
+        // Letting go of the others means they are offered the next time.
+        let others = std::mem::take(&mut self.crashed);
+        let mut back = "It's back. Press Save to keep it.".to_owned();
+        if !others.is_empty() {
+            back += " There is more from other windows, and you are asked about that at the next \
+                     start.";
+        }
+        if let Some(missing) = self.missing() {
+            back = format!("{back} {missing}");
+        }
+        self.say(back);
+    }
+
+    /// Puts a creature on the table, and leaves everything around it as it is.
+    pub(super) fn lay_down(&mut self, creature: Creature) {
         self.studio = creature.studio;
         self.path = creature.path;
         self.is_new = creature.is_new;
-        let starts_empty = creature.is_new && !creature.is_sample;
+        self.is_sample = creature.is_sample;
+        self.is_bare = false;
+        self.is_unseen = self.waits_for_picture;
         self.notices = creature.notices;
+        self.ground = None;
+        self.tall = None;
+        // Even the same file may have changed.
+        self.reload = Reload::default();
+        if let Some(missing) = self.missing() {
+            self.say(missing);
+        }
+        self.changed = true;
+        self.redraw();
+    }
+
+    /// What to say about parts that cannot be shown.
+    pub(super) fn missing(&self) -> Option<String> {
+        let missing = missing(&self.notices)?;
+        Some(match self.is_new {
+            true => missing,
+            false => format!("{missing} The file on disk is untouched."),
+        })
+    }
+
+    /// Puts another creature on the table, whatever is on it.
+    pub(super) fn show(&mut self, creature: Creature) {
+        self.stop_playing();
+        self.animate.forget();
+        let starts_empty = creature.is_new && !creature.is_sample;
+        self.message = None;
+        self.lay_down(creature);
+        // At first it is there to be looked at.
+        self.show_bones = false;
         self.home = self.framed(first_view(&self.studio, starts_empty));
         self.camera = self.home;
         self.looks.clear();
         self.spot = None;
         self.turn = None;
         self.gliding = None;
-        self.ground = None;
-        self.tall = None;
         self.parked = None;
         self.aim = None;
         self.tool = first_tool(starts_empty);
@@ -126,14 +143,6 @@ impl App {
         self.selected = None;
         self.naming = None;
         self.save_error = None;
-        // Even the same file may have changed.
-        self.reload = Reload::default();
-        self.message = None;
-        if let Some(missing) = missing(&self.notices) {
-            self.say(missing);
-        }
-        self.changed = true;
-        self.redraw();
         self.hear_shown();
     }
 

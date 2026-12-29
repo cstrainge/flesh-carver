@@ -38,16 +38,23 @@ fn moving_arm() -> String {
 }
 
 impl Creature {
+    /// The sample arm with all of its sculpting.
     pub fn demo() -> Self {
+        let mut arm = Self::demo_quickly();
+        arm.studio.finish_clay();
+        arm
+    }
+
+    /// The same, but its sculpting still has to come.
+    pub fn demo_quickly() -> Self {
         let path = free_place("arm");
         let draft = Draft {
             texts: [moving_arm(), String::new()],
             saved: [const { String::new() }; 2],
         };
-        let studio = Studio::restore(&path, draft).ok().flatten();
+        let studio = Studio::restore_quickly(&path, draft).ok().flatten();
         let mut studio = studio.expect("the sample arm can be drawn");
         studio.set_clean();
-        studio.hurry();
         studio.flex_when_played();
         Self {
             studio,
@@ -101,10 +108,9 @@ impl Creature {
 
     /// Puts back what was not saved before a crash.
     pub fn restore(work: Work) -> Result<Self, Box<dyn Error>> {
-        let studio = Studio::restore(&work.path, work.draft)?;
-        let mut studio = studio.ok_or("it has nothing to draw")?;
+        let studio = Studio::restore_quickly(&work.path, work.draft)?;
+        let studio = studio.ok_or("it has nothing to draw")?;
         let notices = studio.document().map_or(Ok(Vec::new()), check)?;
-        studio.hurry();
         Ok(Self {
             studio,
             path: Some(work.path),
@@ -123,10 +129,9 @@ impl Creature {
             saved: [const { String::new() }; 2],
         };
         let place = free_place(&name(path));
-        let studio = Studio::restore(&place, draft)?;
+        let studio = Studio::restore_quickly(&place, draft)?;
         let mut studio = studio.ok_or("it has nothing to draw")?;
         studio.set_clean();
-        studio.hurry();
         Ok(Self {
             studio,
             path: Some(place),

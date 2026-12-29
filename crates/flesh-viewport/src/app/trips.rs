@@ -156,7 +156,7 @@ impl App {
             Picked::Piece(path) => Step::Picked(Outcome::Piece(name(path))),
             Picked::Body(path) => Step::Picked(Outcome::Body(name(path))),
             Picked::Exported(told) => Step::Picked(Outcome::Told(told.clone())),
-            Picked::Touched | Picked::Drawn(..) => Step::Picked(Outcome::Touched),
+            Picked::Touched | Picked::Drawn(..) | Picked::Made(_) => Step::Picked(Outcome::Touched),
             #[cfg(target_os = "macos")]
             Picked::Quit => Step::Closing,
         });
@@ -469,7 +469,7 @@ impl App {
             Step::Closing => self.quit(),
             Step::Shown(table) => match creature(table, folder) {
                 Ok(creature) => {
-                    self.show(Ok(creature));
+                    self.show(creature);
                     self.lay(table);
                 }
                 Err(error) => self.say(error.to_string()),

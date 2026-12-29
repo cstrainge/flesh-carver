@@ -388,6 +388,46 @@ fn a_file_that_left_the_window_is_forgotten(cx: &mut TestAppContext) {
     assert_eq!(name, "arm");
 }
 
+/// All ways to open a creature go through this, so none of them may hold up the window.
+#[gpui::test]
+fn the_window_goes_on_while_a_creature_opens(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kept.flesh");
+    let (shell, cx) = open(cx);
+    Creature::demo().studio.save_as(&path).unwrap();
+    let ask = |cx: &mut VisualTestContext| {
+        let start = Instant::now();
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(Action::Open(path.clone()), window, cx);
+        });
+        let took = start.elapsed();
+        // Its sculpting takes seconds, even on a fast computer.
+        assert!(took < Duration::from_millis(500), "{took:?}");
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.app.is_opening());
+            assert!(shell.app.desk().choices.is_none());
+        });
+    };
+    ask(cx);
+    // It can be called off, and leads back to the first card.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.act(Action::StopOpening, window, cx);
+    });
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        assert!(!shell.app.is_opening());
+        assert!(shell.app.desk().choices.is_some());
+        assert_ne!(shell.app.desk().name, "kept");
+    });
+    ask(cx);
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.app.desk().name, "kept");
+        assert!(!shell.app.studio().is_remaking());
+        assert!(!shell.app.desk().show_bones);
+    });
+}
+
 /// The middle of a tab on the left, and of a row beside the tabs.
 fn on_the_bar(shell: &Entity<Shell>, row: usize, is_tab: bool, cx: &mut VisualTestContext) {
     let rooms = shell.read_with(cx, |shell, _| shell.rooms);

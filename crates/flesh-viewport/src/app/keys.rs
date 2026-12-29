@@ -25,6 +25,15 @@ impl App {
     }
 
     pub fn key(&mut self, key: Key) {
+        if self.is_opening() && self.next.is_none() {
+            let is_command = self.modifiers.control_key() || self.modifiers.super_key();
+            match key {
+                Key::Escape => self.leave_opening(),
+                Key::Character(key) if key == "q" && is_command => self.quit(),
+                _ => {}
+            }
+            return;
+        }
         self.hear(|| Step::Key(key.clone()));
         self.follow_trail();
         if self.is_typing {
@@ -305,9 +314,13 @@ impl App {
             self.is_drawing = false;
             return self.redraw();
         }
+        let picked = match picked {
+            Picked::Made(made) => return self.take_made(made),
+            picked => picked,
+        };
         self.hear_picked(&picked);
         match picked {
-            Picked::Drawn(..) => {}
+            Picked::Drawn(..) | Picked::Made(_) => {}
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
             Picked::Export { path, order } => self.export(path, order),
