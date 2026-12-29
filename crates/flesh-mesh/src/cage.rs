@@ -1687,6 +1687,13 @@ fn put(mesh: &mut Mesh, normals: &mut [Vec3], i: usize, mut p: Vec3, mut normal:
     (mesh.points[i], normals[i]) = (p, normal);
 }
 
+/// How fast edges that go through the air slide to where the flesh meets, and how far in one
+/// step, relative to the shortest edge there. Larger steps crumple toes.
+const DOWN: f32 = 1.5;
+const SMALL_STEP: f32 = 0.3;
+/// How many rings of quads around them get more time too.
+const FOLLOW: usize = 6;
+
 /// Evens out a mesh along the surface. The points closest to the `tips` are put right on
 /// them and stay there, which keeps claws sharp.
 fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
@@ -1727,9 +1734,35 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
     // The other side does the same, so it only has to be told.
     let leads = |i: usize| mesh_twin.get(i).is_none_or(|twin| i <= *twin as usize);
 
-    for round in 0..rounds {
+    // Between two fingers an edge can go through the air from one to the other, too far out.
+    let gap = |p: Vec3, q: Vec3| surface.air_between(p, q);
+    let through_air = |points: &[Vec3], near: &[u32], p: Vec3| {
+        let gaps = near.iter().map(|n| gap(p, points[*n as usize]));
+        gaps.map(|gap| gap.max(0.0)).sum::<f32>()
+    };
+    let spans: Vec<Vec<u32>> = (0..near.len())
+        .into_par_iter()
+        .map(|i| {
+            let p = mesh.points[i];
+            let is_span = |n: &&u32| gap(p, mesh.points[**n as usize]) > 0.0;
+            near[i].iter().filter(is_span).copied().collect()
+        })
+        .collect();
+
+    // It takes longer to get down there than to even out the rest, and the skin around has to
+    // follow.
+    let mut is_deep: Vec<bool> = spans.iter().map(|spans| !spans.is_empty()).collect();
+    let more = if is_deep.contains(&true) { rounds } else { 0 };
+    for _ in 0..FOLLOW {
+        let grown = near.iter().zip(&is_deep);
+        is_deep = grown
+            .map(|(near, is)| *is || near.iter().any(|n| is_deep[*n as usize]))
+            .collect();
+    }
+
+    for round in 0..rounds + more {
         let old = &mesh.points;
-        let moved: Vec<Option<(Vec3, Vec3)>> = (0..old.len())
+        let moved: Vec<Option<(Vec3, Vec3, bool)>> = (0..old.len())
             .into_par_iter()
             .map(|i| {
                 let p = old[i];
@@ -1740,11 +1773,22 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
                     way.reject_from_normalized(normals[i]).normalize_or_zero() * way.length()
                 });
                 let way = ways.sum::<Vec3>() / near[i].len() as f32;
-                if !free[i] || !leads(i) {
+                if !free[i] || !leads(i) || (round >= rounds && !is_deep[i]) {
                     return None;
                 }
+                // Down to where they meet, which is the way that the air gets thinner.
+                let down = spans[i].iter().map(|n| {
+                    let q = old[*n as usize];
+                    let wide = gap(p, q).max(0.0);
+                    let facing = -normals[*n as usize].reject_from_normalized(normals[i]);
+                    facing.normalize_or_zero() * wide
+                });
+                let down = down.sum::<Vec3>() / spans[i].len().max(1) as f32;
+                let edges = near[i].iter().map(|n| old[*n as usize].distance(p));
+                let shortest = edges.fold(f32::INFINITY, f32::min);
+                let down = (down * DOWN).clamp_length_max(SMALL_STEP * shortest);
                 let moved = {
-                    let mut p = p + way * 0.5;
+                    let mut p = p + way * 0.5 + down;
                     for _ in 0..3 {
                         let away = surface.distance(p);
                         if away.abs() < 1e-5 {
@@ -1765,11 +1809,20 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
                     };
                     (p, normal)
                 };
-                Some(moved)
+                // Where fingers part, the skin has no one normal, and points would slip from
+                // there out along one of them.
+                let air = through_air(old, &near[i], moved.0);
+                let was = through_air(old, &near[i], p);
+                if air > 0.0 && air > was {
+                    return None;
+                }
+                Some((moved.0, moved.1, air < 0.9 * was))
             })
             .collect();
         for (i, moved) in moved.into_iter().enumerate() {
-            let Some((p, normal)) = moved else { continue };
+            let Some((p, normal, is_down)) = moved else {
+                continue;
+            };
             let worst = |mesh: &Mesh, normals: &[Vec3]| {
                 let squareness = faces[i].iter().map(|quad| mesh.squareness(*quad, normals));
                 squareness.fold(1.0, f32::min)
@@ -1778,7 +1831,7 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
             let old = (mesh.points[i], normals[i]);
             put(mesh, &mut normals, i, p, normal);
             // No step may spoil a quad. A loop could slip off its limb otherwise.
-            if worst(mesh, &normals) < was.min(SQUARE_ENOUGH) {
+            if !is_down && worst(mesh, &normals) < was.min(SQUARE_ENOUGH) {
                 put(mesh, &mut normals, i, old.0, old.1);
             }
         }
@@ -1815,6 +1868,7 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
                 .map(|n| mesh.points[*n as usize].distance(from));
             let step = reach * away.sum::<f32>() / near[i].len() as f32;
             let across = up.any_orthonormal_vector();
+            let air_at = |i: usize, p: Vec3| through_air(&mesh.points, &near[i], p);
             let places = (0..8).map(|k| {
                 let (sin, cos) = (k as f32 * TAU / 8.0).sin_cos();
                 let way = across * cos + up.cross(across) * sin;
@@ -1823,7 +1877,7 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
                     p.x = mesh.middle;
                 }
                 let up = normal(p);
-                if surface.distance(p).abs() > close {
+                if surface.distance(p).abs() > close || (air_at(i, p) > air_at(i, from)) {
                     return (-1.0, p, up);
                 }
                 (worst(p, up), p, up)

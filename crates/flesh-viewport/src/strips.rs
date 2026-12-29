@@ -13,6 +13,13 @@ const EMPTY: f32 = 2.0;
 /// How many samples to start with when it is not known how long they take, and the fewest.
 const FIRST: f32 = 32768.0;
 const FEWEST: f32 = 4096.0;
+/// The most samples for a piece in the first image of something, where one with little in it may
+/// come before one that is all creature, and the most later on, unless pieces of that size are
+/// done in no time.
+const MOST_FIRST: f32 = 262_144.0;
+const MANY: f32 = 524_288.0;
+/// Larger than any image.
+const MOST: f32 = 1e9;
 /// The fewest pixels along the sides of a piece.
 const LEAST_SIDE: u32 = 8;
 
@@ -23,10 +30,14 @@ pub struct Strips {
     most: Cell<f32>,
     /// The most milliseconds that a piece of this image took.
     slowest: Cell<f32>,
+    /// The most samples that it may have for some time, going by pieces that were too slow.
+    roof: Cell<f32>,
     /// How many samples the last piece had that was too slow, and how long it took.
     slow: Cell<Option<[f32; 2]>>,
     /// How many rows the pieces have that go from side to side now.
     band: Cell<u32>,
+    /// How many samples there were along each side of a pixel.
+    on_side: Cell<u32>,
     is_new: Cell<bool>,
 }
 
@@ -58,7 +69,9 @@ impl Strips {
             most: Cell::new(FIRST),
             slowest: Cell::new(0.0),
             slow: Cell::new(None),
+            roof: Cell::new(MOST),
             band: Cell::new(LEAST_SIDE),
+            on_side: Cell::new(1),
             is_new: Cell::new(true),
         }
     }
@@ -75,6 +88,10 @@ impl Strips {
         let [columns, rows] = size;
         if *done >= columns * rows {
             return None;
+        }
+        if *done == 0 && on_side > self.on_side.replace(on_side) {
+            // Samples close together take much longer on some cards than ones far apart.
+            self.doubt();
         }
         let each = (on_side * on_side) as f32;
         let samples = self.most.get();
@@ -127,12 +144,16 @@ impl Strips {
             {
                 // That did not help, so it waits for something else.
                 self.most.set(larger);
+                self.roof.set(self.roof.get().max(larger));
             } else {
                 self.most.set((0.5 * samples).max(FEWEST).min(most));
+                // It would soon be too slow again.
+                self.roof
+                    .set(self.roof.get().min(0.7 * samples).max(FEWEST));
             }
         } else if self.is_new() && (EMPTY..FAST).contains(&took) && samples > 0.5 * most {
             // There is something in it, so the next ones will not take much longer.
-            self.most.set(2.0 * most);
+            self.most.set((2.0 * most).min(MOST_FIRST.max(most)));
         }
     }
 
@@ -147,14 +168,20 @@ impl Strips {
     /// All of an image has been drawn. Only now is it known that no piece is slow.
     pub fn finish(&self) {
         self.is_new.set(false);
-        let gain = match self.slowest.take() {
-            took if took < 0.1 * FAST => 8.0,
-            took if took < 0.5 * FAST => 2.0,
-            took if took < FAST => 1.5,
-            _ => return,
+        let slowest = self.slowest.take();
+        // Something else may have held that piece up.
+        self.roof.set((1.2 * self.roof.get()).min(MOST));
+        let most = self.most.get();
+        // Never by much, because the next image may have more creature in it. One with next to
+        // nothing in it says nothing about that, and does not need larger pieces either.
+        let can_grow = if most < MANY {
+            slowest < FAST
+        } else {
+            (EMPTY..0.4 * FAST).contains(&slowest)
         };
-        // Larger than any image does not help.
-        self.most.set((gain * self.most.get()).min(1e9));
+        if can_grow {
+            self.most.set((2.0 * most).min(self.roof.get()));
+        }
     }
 
     /// There is something else to see now, which may take much longer.
@@ -162,6 +189,7 @@ impl Strips {
         self.most.set(self.most.get().min(FIRST));
         self.slowest.set(0.0);
         self.slow.set(None);
+        self.roof.set(MOST);
         self.is_new.set(true);
     }
 }
@@ -212,12 +240,18 @@ mod tests {
     }
 
     #[test]
-    fn a_light_image_soon_takes_one_piece() {
+    fn a_light_image_soon_takes_few_pieces() {
         let strips = Strips::new();
-        for _ in 0..3 {
+        for _ in 0..8 {
             image(&strips, 1, 0.0, |_, _| 1e-6);
         }
-        assert_eq!(image(&strips, 1, 0.0, |_, _| 1e-6).len(), 1);
+        // Each of them takes next to nothing.
+        assert!(image(&strips, 1, 0.0, |_, _| 1e-6).len() <= 8);
+        let strips = Strips::new();
+        for _ in 0..12 {
+            image(&strips, 1, 0.0, |_, _| 5e-6);
+        }
+        assert!(image(&strips, 1, 0.0, |_, _| 5e-6).len() <= 2);
     }
 
     #[test]
@@ -249,7 +283,7 @@ mod tests {
             assert!(longest(&took) < 2.0 * FAST, "{} ms", longest(&took));
             // Even the first time, when nothing is known until the creature comes.
             assert!(
-                (took.len() as f32) < 0.3 * work + 16.0,
+                (took.len() as f32) < 0.35 * work + 16.0,
                 "{} pieces for {work} ms",
                 took.len()
             );
@@ -335,6 +369,25 @@ mod tests {
                 count < 80 && all < 6000.0,
                 "{round}: {count} pieces, {all} ms"
             );
+        }
+    }
+
+    #[test]
+    fn soft_edges_and_a_creature_that_comes_into_view_are_no_surprise() {
+        // What the dearest spots took on an RTX 3060: a sample of four in a pixel costs several
+        // times as much as one by itself.
+        let strips = Strips::new();
+        for _ in 0..12 {
+            image(&strips, 1, 0.3, |_, _| 2e-7);
+        }
+        for on_side in [1, 1, 2, 2, 1, 2, 1, 1, 2] {
+            let cost = |column: u32, _| match (column > 800, on_side) {
+                (false, _) => 2e-7,
+                (_, 1) => 4e-4,
+                _ => 1.2e-3,
+            };
+            let took = longest(&image(&strips, on_side, 0.3, cost));
+            assert!(took < 4.0 * FAST, "{on_side}: {took} ms");
         }
     }
 
