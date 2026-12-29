@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec2, Vec3, Vec4};
 
-use crate::{Armature, Floor, JointId, Pose};
+use crate::{Armature, Floor, JointId, Pose, tread::settle_in};
 
 /// A pose that knows joints by their names, so that it outlives changes to the body.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -227,7 +227,7 @@ const OPENING: u32 = 5;
 /// place, relative to the size of the body.
 const PLANTED: f32 = 0.02;
 /// How far something may be above the floor and still stand on it, relative to that too.
-const TOUCHES: f32 = 0.02;
+pub(crate) const TOUCHES: f32 = 0.02;
 
 impl Move {
     /// Frames in a second.
@@ -368,7 +368,8 @@ impl Move {
     /// place, stays there on the way.
     ///
     /// On a floor, what touches it in both keys and in the same place stays there too, and
-    /// nothing goes through it on the way.
+    /// nothing goes through it on the way. Soft feet settle into it a little, by how much weight
+    /// they carry.
     pub fn at(&self, armature: &Armature, floor: Option<&Floor>, frame: f32) -> Option<Pose> {
         if self.keys.is_empty() {
             return None;
@@ -378,7 +379,11 @@ impl Move {
             Some((keys, span)) => {
                 let poses = keys.map(|key| key.pose(armature));
                 let between = between(armature, &poses, &span);
-                planted(armature, &between, &poses, &span, floor)
+                let pose = planted(armature, &between, &poses, &span, floor);
+                match floor {
+                    Some(floor) => settle_in(armature, pose, floor),
+                    None => pose,
+                }
             }
             None => Pose::default(),
         };
@@ -530,7 +535,7 @@ fn opening(armature: &Armature, key: &Stance, name: &str) -> f32 {
 }
 
 /// Whether the creature can put a joint on the floor. Bellies of muscles only follow.
-fn can_stand(armature: &Armature, joint: JointId) -> bool {
+pub(crate) fn can_stand(armature: &Armature, joint: JointId) -> bool {
     joint != Armature::ROOT && !armature.is_belly(joint) && !armature.is_secondary(joint)
 }
 

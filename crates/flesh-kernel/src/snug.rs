@@ -254,7 +254,12 @@ impl Snug {
     /// Goes by how far a body says that places are from it.
     pub fn level(&mut self, away: impl Fn(Vec3) -> f32 + Sync) {
         self.points.par_iter_mut().for_each(|point| {
-            point.level = away(point.at + point.out * point.height);
+            // It can be off already before it goes anywhere: in the crease next to a limb the
+            // point lies on flesh that melts a little less.
+            point.level = match point.height == 0.0 {
+                true => 0.0,
+                false => away(point.gone()) - away(point.at),
+            };
         });
     }
 
@@ -939,5 +944,57 @@ impl Hard {
         let t = t.clamp(0.0, 1.0);
         let [from, to] = self.radii;
         p.distance(self.start + along * t) - (from + (to - from) * t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Armature, Bone, Joint, Sac};
+
+    #[test]
+    fn skin_that_stays_is_level_beside_a_rib_too() {
+        let joint = |y: f32| Joint::new(Vec3::Y * y, 0.125, 0.02);
+        let mut body = Armature::new("pelvis", joint(0.0));
+        let root = body.find("pelvis").unwrap();
+        let belly = body.grow(root, "belly", joint(0.22), Bone::default());
+        body.grow(belly, "chest", joint(0.5), Bone::default());
+        let mut from = belly;
+        for i in 0..6 {
+            // Around the back, half sunk into it.
+            let turn = 3.6 + 0.35 * i as f32;
+            let at = Vec3::new(
+                0.145 * turn.cos(),
+                0.36 - 0.02 * i as f32,
+                0.145 * turn.sin(),
+            );
+            let joint = Joint::new(at, 0.02, 0.01);
+            from = body.grow(from, format!("rib.{i}"), joint, Bone::default());
+        }
+        // Something has to hold the skin out, or it is not looked at.
+        body.add_sac(Sac {
+            name: "guts".into(),
+            home: "belly".into(),
+            along: 0.2,
+            at: Vec3::Z * 0.5,
+            size: Vec3::splat(0.6),
+            full: 1.0,
+        });
+        let body = body.compile().unwrap();
+        let mut snug = Tight::new(0.0, &body, &[]).unwrap().pull(&body);
+        let off = |place: &Place| body.bare_skin(place.at).abs();
+        let most = snug.places().iter().map(off).fold(0.0, f32::max);
+        assert!(most > 0.002, "{most}");
+        snug.level(|p| body.bare_skin(p));
+        for place in snug.places() {
+            let less = place.level.abs() - 2.0 * place.height.abs();
+            assert!(
+                less < 1e-4,
+                "{} for {} at {}",
+                place.level,
+                place.height,
+                place.at
+            );
+        }
     }
 }
