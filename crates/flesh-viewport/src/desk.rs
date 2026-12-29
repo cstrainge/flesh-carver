@@ -252,8 +252,8 @@ pub struct Desk<'a> {
     pub limits: Option<Limits>,
     /// Around the places that its limb can glide to, in pixels of the window.
     pub glides: Vec<[f32; 2]>,
-    /// The joints that are locked, in pixels of the window.
-    pub locks: Vec<[f32; 2]>,
+    /// Joints that are locked, in pixels of the window, and whether the lock stands out.
+    pub locks: Vec<([f32; 2], bool)>,
     /// The joints that are pinned, and those that are forced past their limits, in pixels of
     /// the window.
     pub pins: Vec<[f32; 2]>,
