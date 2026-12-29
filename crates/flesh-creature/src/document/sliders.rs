@@ -14,7 +14,7 @@ use super::{Document, own_block, word};
 use crate::body::{is_fat, properties};
 use crate::library::creatures;
 use crate::reshape::{
-    Changes, Difference, Mismatch, count_points, difference, rewritten, short, written,
+    Changes, Difference, Mismatch, count_points, difference, fine, rewritten, short, written,
 };
 use crate::value::Value;
 use crate::{Creature, Library};
@@ -55,8 +55,17 @@ pub(super) fn on_table<'a>(library: &'a Library, name: &str) -> Creature<'a> {
     creature
 }
 
-fn exact(x: f64) -> String {
-    format!("{x:?}")
+/// How many steps there are to a unit in the numbers that sliders come up with.
+const GRID: f64 = 1e6;
+
+/// A number with what the sliders do in it.
+///
+/// It is always one of a fixed grid, a thousandth of a millimeter apart. What the file holds is
+/// rounded much finer than that, see [`fine`]. So a number that nobody touches is on the same
+/// spot of the grid after it has gone into the file and back, however often that happens.
+/// Without the grid, what is rounded off adds up from edit to edit, and limbs wander away.
+fn on_grid(x: f64) -> String {
+    format!("{:?}", (x * GRID).round() / GRID)
 }
 
 /// Puts what the sliders do into the numbers of the creature's own parts.
@@ -77,7 +86,7 @@ fn settle(library: &Library, name: &str) -> Option<(Tree, Settled)> {
             if is_fat("layer", part_name)
                 && let Some(Value::Number(amount)) = change.apply("layer", property, None, 0)
             {
-                let amount = exact(amount);
+                let amount = on_grid(amount);
                 edits.push(Edit::add_primitive(
                     view,
                     "layer",
@@ -95,13 +104,13 @@ fn settle(library: &Library, name: &str) -> Option<(Tree, Settled)> {
             continue;
         };
         if let Some(source) = creature.own_value(part, property) {
-            let text = rewritten(source, &sliders, property, &new, &exact);
+            let text = rewritten(source, &sliders, property, &new, &on_grid);
             edits.push(Edit::replace(source.node, &*text)?);
             settled.insert(key.clone(), (text, Some(source.node.text())));
         } else if !part.properties.iter().any(|p| p.name == property)
             && let Some(block) = own_block(tree, name, part.kind, part.name)
         {
-            let text = written(property, &new, &exact);
+            let text = written(property, &new, &on_grid);
             edits.push(Edit::set_property(block.node(), property, &text)?);
             settled.insert(key.clone(), (text, None));
         }
@@ -157,18 +166,13 @@ fn unsettle(library: &Library, name: &str, settled: &Settled) -> Option<Tree> {
                 &sliders,
                 property,
                 &old,
-                &tidy,
+                &fine,
             ))
         });
-        let text = text.unwrap_or_else(|| written(property, &old, &tidy));
+        let text = text.unwrap_or_else(|| written(property, &old, &fine));
         edits.push(Edit::replace(source.node, text)?);
     }
     tree.apply(edits).ok()
-}
-
-/// A number that went to and fro, without what that left behind it.
-fn tidy(x: f64) -> String {
-    short((x * 1e9).round() / 1e9)
 }
 
 /// The file with one slider somewhere else.
