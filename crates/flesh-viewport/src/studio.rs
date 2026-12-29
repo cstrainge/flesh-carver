@@ -33,7 +33,6 @@ mod duplicates;
 mod expressions;
 mod eyes;
 mod faces;
-mod fades;
 mod fan;
 mod fuse;
 mod group;
@@ -59,6 +58,7 @@ mod reshape;
 mod rows;
 mod sculpt;
 mod select;
+mod sheets;
 mod sliders;
 mod solid;
 mod solid_gizmo;
@@ -300,8 +300,8 @@ pub struct Studio {
     plates_remake: Option<mpsc::Receiver<Vec<Arc<Clay>>>>,
     /// Which strokes were made at once and are still one in the clay.
     in_one: Vec<Range<usize>>,
-    /// Clay for a slider that moves.
-    fade: Option<fades::Fade>,
+    /// The clay of the sliders that have sculpting.
+    sheets: sheets::Sheets,
     surveys: Surveys,
     /// Whether that may take its time. If not, everything waits for the clay.
     in_background: bool,
@@ -483,7 +483,7 @@ impl Studio {
             remake: None,
             plates_remake: None,
             in_one: Vec::new(),
-            fade: None,
+            sheets: sheets::Sheets::default(),
             surveys: Surveys::default(),
             shelving: None,
             // Tests leave the real one alone.
@@ -648,7 +648,7 @@ impl Studio {
         let mut flesh = self.armature.compile().expect("the armature is valid");
         let pelt = self.right_pelt(&flesh);
         flesh.set_stiff(self.stiff());
-        flesh.set_clay(Some(self.clay.clone()));
+        flesh.set_clay(Some(self.clay_on()));
         flesh.set_shells(&self.shells);
         flesh.set_hide(pelt.as_deref());
         flesh
@@ -1542,9 +1542,6 @@ impl Studio {
     /// Lets go of the joint in hand.
     pub fn drop_joint(&mut self) {
         self.drop_grab();
-        if self.release_fade() {
-            self.repose();
-        }
     }
 
     fn drop_grab(&mut self) {
