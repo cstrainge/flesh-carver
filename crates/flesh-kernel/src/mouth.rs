@@ -111,9 +111,9 @@ pub(crate) const SOCKET_ROUND: f32 = 0.012;
 /// How much room flesh leaves around a tooth of the other jaw that runs through it, from how
 /// far along that tooth on, and how round the rim is. Less than [`HIDDEN`], or teeth behind a
 /// lip would make holes in it.
-const ROOM: f32 = 0.0025;
+const ROOM: f32 = 0.0015;
 const ROOM_FROM: f32 = 0.35;
-const ROOM_ROUND: f32 = 0.004;
+const ROOM_ROUND: f32 = 0.009;
 
 /// How far a tooth curves back, relative to how long it is.
 const HOOK: f32 = 0.1;
@@ -1242,7 +1242,7 @@ impl Tooth {
     fn room(&self, q: Vec3) -> f32 {
         let long = self.tip - self.root;
         let t = ((q - self.root).dot(long) / long.length_squared()).clamp(0.0, 1.0);
-        self.away(q) + (ROOM_FROM - t).max(0.0) * long.length()
+        self.away(q) * TOOTH_STEP + (ROOM_FROM - t).max(0.0) * long.length()
     }
 
     /// About how far it is from its surface.

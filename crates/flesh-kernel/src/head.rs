@@ -961,8 +961,12 @@ impl PosedHead {
         let near = (softness - (flesh - head).abs()).max(0.0);
         let melted = flesh.min(head) - near * near / (4.0 * softness);
         // The mouth goes through the bone inside the head too.
-        let mouth = mouth.filter(|_| !self.is_filled);
         mouth.map_or(melted, |mouth| {
+            if self.is_filled {
+                // Scales lie on the flesh around the teeth too.
+                let flesh = melted / place.length;
+                return mouth.socketed(flesh, q, &self.teeth).0 * place.length;
+            }
             let lips = lips.map(|p| place.inside(p));
             let hollow = mouth.hollow_between(lips, skin);
             let flesh = melted / place.length + mouth.sunk(lips);

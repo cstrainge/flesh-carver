@@ -1719,9 +1719,9 @@ const TOOTH_STEP = 0.7;
 const SOCKET = 1.4;
 const SOCKET_HIGH = 0.16;
 const SOCKET_ROUND = 0.012;
-const ROOM = 0.0025;
+const ROOM = 0.0015;
 const ROOM_FROM = 0.35;
-const ROOM_ROUND = 0.004;
+const ROOM_ROUND = 0.009;
 const MOUTH_AHEAD = 0.055;
 // How flat a gullet is, how much skin is left around it, and how dark it gets.
 const GULLET_FLAT = 0.65;
@@ -2198,7 +2198,7 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> vec3f {
             let low = root + long * clamp(dot(here - root, long) / square, 0.0, SOCKET_HIGH);
             let gum = distance(here, low) - SOCKET * head_data[tooth + 3u] * mouth.sockets;
             nearest.y = min(nearest.y, gum);
-            nearest.z = min(nearest.z, away + max(ROOM_FROM - t, 0.0) * size);
+            nearest.z = min(nearest.z, away * TOOTH_STEP + max(ROOM_FROM - t, 0.0) * size);
         }
     }
     return vec3f(nearest.x * TOOTH_STEP, nearest.yz);
