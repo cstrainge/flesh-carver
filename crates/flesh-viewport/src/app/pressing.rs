@@ -5,6 +5,10 @@ use super::*;
 impl App {
     /// Uses the tool on what is under the cursor. Returns `None` if there is nothing.
     pub(super) fn press(&mut self) -> Option<Drag> {
+        // The view can still be turned.
+        if self.waits_for_plugin(None) {
+            return None;
+        }
         if self.playing.is_some() && self.animate.is_on {
             // It can be turned around while it goes on.
             return None;
@@ -36,6 +40,9 @@ impl App {
                 "{why}. Pick another edit layer, or the plain creature."
             ));
             return Some(Drag::Done);
+        }
+        if self.plug_in_hand().is_some() {
+            return self.press_plug().then_some(Drag::Plug);
         }
         let (eye, ray) = (self.camera.eye(), self.ray(self.cursor));
         match self.tool {
@@ -392,6 +399,8 @@ impl App {
                     .sac_press(&self.camera, ray)
                     .then_some(Drag::Sac)
             }
+            // Nothing to take hold of there.
+            Tool::Plug(_) => None,
             Tool::Fat => self
                 .studio
                 .press_fat(&self.camera, ray)
@@ -545,33 +554,53 @@ impl App {
                 Some(Drag::Done)
             }
             Tool::Cut => {
-                let target = if let Some(name) = self.string_under_cursor().and_then(|s| s.name) {
-                    Target::String(name)
-                } else if let Some((lock, along)) = self.lock_under_cursor() {
-                    Target::Lock(lock, along)
-                } else if self.scar_under_cursor().is_some() {
-                    Target::Scar
-                } else if let Some(eye) = self.studio.eye_under(eye, ray) {
-                    Target::Eye(eye)
-                } else if self.marker_under_cursor().is_none()
-                    && let Some(plate) = self.plate_under_cursor()
-                {
-                    Target::Plate(plate)
-                } else if let Some(strap) = self.strap_under_cursor() {
-                    Target::Strap(strap)
-                } else if let Some(web) = self.web_under_cursor() {
-                    Target::Web(web)
-                } else {
-                    Target::Joint(self.joint_under_cursor()?)
-                };
+                let target = self.part_to_cut()?;
                 self.remove(target);
                 Some(Drag::Done)
             }
         }
     }
 
+    /// What a cut here would take off. What lies on top comes first.
+    pub(super) fn part_to_cut(&self) -> Option<Target> {
+        let kinds = [
+            "string", "lock", "scar", "eye", "plate", "muscle", "web", "joint",
+        ];
+        kinds.iter().find_map(|kind| self.part_under_cursor(kind))
+    }
+
+    /// The part of this kind that is under the pointer.
+    pub(super) fn part_under_cursor(&self, kind: &str) -> Option<Target> {
+        match kind {
+            "string" => (self.string_under_cursor()?.name).map(Target::String),
+            "lock" => {
+                let (lock, along) = self.lock_under_cursor()?;
+                Some(Target::Lock(lock, along))
+            }
+            "scar" => self.scar_under_cursor().map(|_| Target::Scar),
+            "eye" => {
+                let ray = self.ray(self.cursor);
+                (self.studio.eye_under(self.camera.eye(), ray)).map(Target::Eye)
+            }
+            // A joint's marker comes first.
+            "plate" if self.marker_under_cursor().is_some() => None,
+            "plate" => self.plate_under_cursor().map(Target::Plate),
+            "muscle" => self.strap_under_cursor().map(Target::Strap),
+            "web" => self.web_under_cursor().map(Target::Web),
+            "joint" => self.joint_under_cursor().map(Target::Joint),
+            _ => None,
+        }
+    }
+
     /// Takes something off the creature.
     pub(super) fn remove(&mut self, target: Target) {
+        if let Some(why_not) = self.take_off(target) {
+            self.say(why_not);
+        }
+    }
+
+    /// The same, and says why if it has to stay.
+    pub(super) fn take_off(&mut self, target: Target) -> Option<&'static str> {
         let (removed, why_not) = match target {
             Target::String(name) => (
                 self.studio.string_delete(&name),
@@ -628,12 +657,10 @@ impl App {
             ),
             Target::Hole(hole) => (self.studio.close_hole(hole), ""),
         };
-        if !removed && !why_not.is_empty() {
-            self.say(why_not);
-        }
         self.doomed.clear();
         self.hovered = None;
         self.changed = true;
+        (!removed && !why_not.is_empty()).then_some(why_not)
     }
 
     /// What the Delete key takes off, whatever tool is in hand: what the pointer is on,

@@ -13,7 +13,10 @@ use std::sync::{
 use flesh_kernel::{Clay, Field, Scar, Vec3};
 use rayon::prelude::*;
 
-use crate::{Coats, bake::Ground};
+use crate::{
+    Coats,
+    bake::{Ground, Near, Seams},
+};
 
 /// Steps of the grid along each side of a brick, and the nodes that those are between.
 pub const STEPS: usize = 4;
@@ -89,8 +92,15 @@ impl Tint {
         let height = |clay: Option<&Clay>| clay.map_or(0.0, |clay| clay.high().max(clay.depth()));
         let sizes = ground.relief_sizes();
         let has_relief = !sizes.is_empty();
-        let skin_relief =
-            |p: Vec3, out: Vec3| ground.reliefs(p, out, &sizes, |p| ground.skin_distance(p));
+        let asks_depth = ground.asks_depth();
+        let skin_corner = |p: Vec3, out: Vec3| Corner {
+            relief: ground.reliefs(p, out, &sizes, |p| ground.skin_distance(p)),
+            depth: if asks_depth {
+                ground.depth(p, out)
+            } else {
+                [0.0; 2]
+            },
+        };
         let on_skin = Sheet {
             plate: None,
             distance: &|p| ground.skin_distance(p),
@@ -99,15 +109,18 @@ impl Tint {
             spots: coats
                 .spots(None)
                 .map(|spots| (spots, height(field.coat().map(|coat| &**coat.clay())))),
-            relief: has_relief.then_some(&skin_relief),
-            look: &|p, out, relief, part| ground.skin_tint(p, out, (&sizes, relief, part)),
+            sizes: &sizes,
+            corner: (has_relief || asks_depth).then_some(&skin_corner),
+            seams: &|p, radius| ground.seams_near(p, radius, None),
+            look: &|p, out, near| ground.skin_tint(p, out, near),
         };
         tint.bricks = on_skin.bricks([low, high], step, is_off)?;
         for (i, plate) in field.plates().iter().enumerate() {
             let reach = Vec3::splat(plate.radius + 2.0 * plate.thickness);
             let middle = plate.inside(plate.center);
-            let plate_relief = |p: Vec3, out: Vec3| {
-                ground.reliefs(p, out, &sizes, |p| ground.plate_distance(i, p))
+            let plate_corner = |p: Vec3, out: Vec3| Corner {
+                relief: ground.reliefs(p, out, &sizes, |p| ground.plate_distance(i, p)),
+                depth: [0.0; 2],
             };
             let spots = coats.spots(Some(&plate.name));
             let shell = field.shells().get(i).and_then(|shell| shell.as_deref());
@@ -117,8 +130,10 @@ impl Tint {
                 outside: &|q| plate.outside(q),
                 is_touched: &is_touched,
                 spots: spots.map(|spots| (spots, height(shell))),
-                relief: has_relief.then_some(&plate_relief),
-                look: &|p, out, relief, part| ground.plate_tint(i, p, out, (&sizes, relief, part)),
+                sizes: &sizes,
+                corner: has_relief.then_some(&plate_corner),
+                seams: &|p, radius| ground.seams_near(p, radius, Some(i)),
+                look: &|p, out, near| ground.plate_tint(i, p, out, near),
             };
             let space = [middle - reach, middle + reach];
             tint.bricks.extend(on_plate.bricks(space, step, is_off)?);
@@ -206,7 +221,14 @@ impl Tint {
 /// How far down in a fold a point is and how far out on an edge, for each size that looks ask for.
 pub(crate) type Relief = Vec<[f32; 2]>;
 
-type LookAt<'a> = dyn Fn(Vec3, Vec3, Option<&[Relief; 8]>, Vec3) -> Stain + Sync + 'a;
+/// What is found out only at the corners of a brick, as it is slow and changes little.
+pub(crate) struct Corner {
+    pub relief: Relief,
+    /// How thin the flesh is and how much bone is close below.
+    pub depth: [f32; 2],
+}
+
+type LookAt<'a> = dyn Fn(Vec3, Vec3, Near) -> Stain + Sync + 'a;
 
 /// What a look comes to at a point: a color and how much is left of what is under it, how rough
 /// it is and how much of a metal.
@@ -223,10 +245,14 @@ struct Sheet<'a> {
     /// Balls around all that has a look, if that is not everywhere, and how much further from
     /// there the surface can be.
     spots: Option<(Vec<(Vec3, f32)>, f32)>,
-    /// Finds out about folds and edges at a point, if looks ask for them.
-    relief: Option<&'a (dyn Fn(Vec3, Vec3) -> Relief + Sync)>,
-    /// Takes a point of the creature and which way is out there, and the relief at the corners of
-    /// its brick with where it is between them.
+    /// The sizes of folds and edges that looks ask for.
+    sizes: &'a [u8],
+    /// Finds out about a corner, if looks ask for any of that.
+    corner: Option<&'a (dyn Fn(Vec3, Vec3) -> Corner + Sync)>,
+    /// Finds what can make a seam within this far of a point.
+    seams: &'a (dyn Fn(Vec3, f32) -> Seams + Sync),
+    /// Takes a point of the creature and which way is out there, and what is known about its
+    /// brick.
     look: &'a LookAt<'a>,
 }
 
@@ -347,20 +373,29 @@ impl Sheet<'_> {
             let p = (self.outside)(on);
             (p, (self.outside)(on + out) - p)
         };
-        let relief: Option<[Relief; 8]> = self.relief.map(|relief| {
+        let corners: Option<[Corner; 8]> = self.corner.map(|find| {
             std::array::from_fn(|i| {
                 let at = [i & 1, i >> 1 & 1, i >> 2].map(|n| (n * STEPS) as f32);
                 let (p, out) = world(onto(Vec3::from_array(at)));
-                relief(p, out)
+                find(p, out)
             })
         });
+        let side = STEPS as f32 * step;
+        // Nodes are moved onto the surface, by up to a brick.
+        let radius = 0.5 * 3f32.sqrt() * side + side;
+        let seams = (self.seams)((self.outside)(corner + 0.5 * side), radius);
         let mut colors = Box::new([[0, 0, 0, 255]; BRICK]);
         let mut surfaces = Box::new([[0; 4]; BRICK]);
         let mut is_blank = true;
         for i in 0..BRICK {
             let (p, out) = world(onto(node(i)));
-            let part = node(i) / STEPS as f32;
-            let (color, keep, rough, metal) = (self.look)(p, out, relief.as_ref(), part);
+            let near = Near {
+                sizes: self.sizes,
+                corners: corners.as_ref(),
+                seams: &seams,
+                part: node(i) / STEPS as f32,
+            };
+            let (color, keep, rough, metal) = (self.look)(p, out, near);
             if keep > 0.998 {
                 continue;
             }

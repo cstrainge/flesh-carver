@@ -100,6 +100,7 @@ impl Tool {
             Self::Muscle => Anatomy::Muscles,
             Self::Fat => Anatomy::Fat,
             Self::Hair => Anatomy::Hair,
+            Self::Plug(tool) => tool.about().depth,
             // They start from what the skin looks like.
             Self::Shape
             | Self::Grow

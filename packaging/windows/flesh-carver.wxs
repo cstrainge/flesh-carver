@@ -44,7 +44,7 @@
         <!-- So that `flesh-carver export` works in any terminal. -->
         <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="no" />
       </Component>
-      <!-- What else lies beside the program. The tools' `extensions` folder will be in there. -->
+      <!-- What else lies beside the program, such as the tools' `extensions` folder. -->
       <Files Directory="INSTALLFOLDER" Include="$(Staged)/**">
         <Exclude Files="$(Staged)/flesh-carver.exe" />
         <Exclude Files="$(Staged)/flesh-carver.com" />
