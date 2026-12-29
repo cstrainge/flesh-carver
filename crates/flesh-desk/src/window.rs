@@ -468,6 +468,7 @@ impl Shell {
         let room = window.viewport_size();
         self.rooms = Rooms::new([room.width, room.height].map(f32::from), self.folds);
         self.rooms.brush = over::brush_width(&self.app.desk());
+        self.rooms.sign = over::sign_width(&self.app.desk());
         if self.app.desk().timeline.is_some() {
             self.rooms.time = Rooms::TIMELINE;
         } else {
@@ -1076,6 +1077,15 @@ impl Shell {
     fn status(&self) -> impl IntoElement + use<> {
         let desk = self.app.desk();
         let told = desk.message.map(str::to_owned);
+        let hint = match &desk.timeline {
+            Some(_) if desk.is_playing => "Playing. Stop it, or click the line, to work on a frame.",
+            Some(line) if line.keys.is_empty() => {
+                "Pose the creature to make the first key. Then click further along and pose it again."
+            }
+            Some(_) => "Posing makes a key at this frame. Drag a key to move it, with Alt to copy it.",
+            None => flesh_viewport::plain::hint(&desk),
+        }
+        .to_owned();
         div()
             .absolute()
             .left_0()
@@ -1090,12 +1100,7 @@ impl Shell {
             .bg(tint(DEEP))
             .text_size(px(13.0))
             .text_color(tint(if told.is_some() { ALARM } else { BONE }))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(told.unwrap_or_else(|| flesh_viewport::plain::hint(&desk).to_owned())),
-            )
+            .child(div().min_w_0().truncate().child(told.unwrap_or(hint)))
     }
 }
 

@@ -137,7 +137,7 @@ impl Shell {
             .bg(tint(PANEL))
             .border_t_1()
             .border_color(tint(EDGE))
-            .child(self.time_buttons(&desk, timeline, cx))
+            .child(self.time_buttons(&desk, timeline, width < 520.0, cx))
             .child(self.line(&desk, timeline, cx));
         Some(all.into_any_element())
     }
@@ -146,6 +146,7 @@ impl Shell {
         &self,
         desk: &Desk<'_>,
         timeline: &Timeline,
+        is_narrow: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let press = |button: gpui::Stateful<gpui::Div>,
@@ -221,12 +222,10 @@ impl Shell {
                 let name = button("which move", shows)
                     .flex_shrink_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(format!("Move: {}", timeline.name)),
-                    )
+                    .child(div().min_w_0().truncate().child(match is_narrow {
+                        true => timeline.name.to_string(),
+                        false => format!("Move: {}", timeline.name),
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.leave_field(window, cx);
                         this.time.shows_moves = !shows;

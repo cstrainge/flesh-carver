@@ -28,6 +28,8 @@ pub struct Rooms {
     /// How wide what belongs to the brush is, over the creature. Whoever lays out the window
     /// says so.
     pub brush: f32,
+    /// How wide the sign is that says which edit layer everything goes on, if there is one.
+    pub sign: f32,
     /// How high the timeline under the creature is. Whoever lays out the window says so.
     pub time: f32,
     /// Whether to save height.
@@ -62,6 +64,7 @@ impl Rooms {
             is_drawer,
             has_all_menus: width >= 900.0,
             brush: 0.0,
+            sign: 0.0,
             time: 0.0,
             is_low: height < 640.0,
         }
@@ -110,6 +113,20 @@ impl Rooms {
         ])
     }
 
+    /// The sign for the edit layer in hand, under the brush. It always has room.
+    pub fn sign(&self) -> Option<[f32; 4]> {
+        let [left, top, width, _] = self.free();
+        let under = self.brush().map_or(0.0, |[.., high]| high + 6.0);
+        let beside = self.ball().map_or(0.0, |[.., wide, _]| wide + Self::GAP);
+        let room = (width - beside - 2.0 * Self::GAP).max(80.0);
+        (self.sign > 0.0).then_some([
+            left + Self::GAP,
+            top + Self::GAP + under,
+            room.min(self.sign),
+            30.0,
+        ])
+    }
+
     /// The ball that turns the view.
     pub fn ball(&self) -> Option<[f32; 4]> {
         let [left, top, width, _] = self.free();
@@ -140,7 +157,7 @@ impl Rooms {
         let is_in = |[left, top, width, height]: [f32; 4]| {
             (left..left + width).contains(&x) && (top..top + height).contains(&y)
         };
-        let over = [self.brush(), self.ball(), self.outline()];
+        let over = [self.brush(), self.sign(), self.ball(), self.outline()];
         is_in(self.free()) && !over.into_iter().flatten().any(is_in)
     }
 }
@@ -155,11 +172,12 @@ mod tests {
             for height in [420.0, 700.0, 1400.0] {
                 let mut rooms = Rooms::new([width as f32, height], Folds::default());
                 rooms.brush = 356.0;
+                rooms.sign = 260.0;
                 let [left, top, wide, high] = rooms.view();
                 assert!(wide >= VIEW && high >= 300.0, "{rooms:?}");
                 assert!(left + wide + rooms.side <= width as f32, "{rooms:?}");
                 assert!(top + high + rooms.bottom <= height, "{rooms:?}");
-                let over = [rooms.brush(), rooms.ball(), rooms.outline()];
+                let over = [rooms.brush(), rooms.sign(), rooms.ball(), rooms.outline()];
                 let over: Vec<_> = over.into_iter().flatten().collect();
                 for (i, [x, y, w, h]) in over.iter().enumerate() {
                     assert!(*x >= left && x + w <= left + wide, "{rooms:?}");

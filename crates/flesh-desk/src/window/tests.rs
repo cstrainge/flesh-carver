@@ -705,3 +705,21 @@ fn a_move_is_made_on_the_timeline(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("n");
     assert!(line(cx).is_none());
 }
+
+#[gpui::test]
+fn a_sign_says_which_edit_layer_is_in_hand(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    let sign = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.rooms.sign());
+    assert_eq!(sign(cx), None);
+    act(&shell, Action::NewLayer, cx);
+    let [left, top, ..] = sign(cx).expect("there is a sign");
+    shell.update(cx, |shell, _| shell.side.open(About::Tool));
+    let at = point(px(left + 12.0), px(top + 12.0));
+    cx.simulate_click(at, gpui::Modifiers::default());
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.side.tab()),
+        About::Creature
+    );
+    act(&shell, Action::PickLayer(None), cx);
+    assert_eq!(sign(cx), None);
+}
