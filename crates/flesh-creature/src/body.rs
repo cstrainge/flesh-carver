@@ -70,9 +70,10 @@ pub(crate) fn is_motion(kind: &str) -> bool {
 
 /// What `layer fat` sets, with the numbers that each can be.
 type SetFlesh = fn(&mut Armature, f32);
-const FLESH: [(&str, &str, SetFlesh); 2] = [
+const FLESH: [(&str, &str, SetFlesh); 3] = [
     ("amount", "from -1 to 1", Armature::set_fat),
     ("jiggle", "from 0 to 1", Armature::set_jiggle),
+    ("tight", "from 0 to 1", Armature::set_tight),
 ];
 
 /// Whether a part says how much fat the whole creature has.

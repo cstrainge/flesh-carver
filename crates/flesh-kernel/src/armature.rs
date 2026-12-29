@@ -221,6 +221,7 @@ pub struct Armature {
     pub(crate) bonds: Vec<[Arc<str>; 2]>,
     fat: Fat,
     jiggle: f32,
+    tight: f32,
     /// Parts and joints that are exported in a layer of their own, with its name.
     layers: Vec<[Arc<str>; 2]>,
 }
@@ -545,6 +546,7 @@ impl Armature {
             bonds: Vec::new(),
             fat: Fat::default(),
             jiggle: 0.0,
+            tight: 0.0,
             layers: Vec::new(),
         }
     }
@@ -760,6 +762,17 @@ impl Armature {
 
     pub fn set_jiggle(&mut self, jiggle: f32) {
         self.jiggle = jiggle.clamp(0.0, 1.0);
+    }
+
+    /// How tight the skin is.
+    pub fn tight(&self) -> f32 {
+        self.tight
+    }
+
+    /// Pulls the skin tight over bones and muscles, from 0 for the shape that the flesh was
+    /// given to 1. It only shows with [clay](crate::Clay) that follows it.
+    pub fn set_tight(&mut self, tight: f32) {
+        self.tight = tight.clamp(0.0, 1.0);
     }
 
     /// Makes the flesh around a joint plumper or bonier than the rest of the creature. See
@@ -2595,6 +2608,7 @@ impl Armature {
         let seat = |plate| self.seat_plate(plate, &field, &keys, &owners, (&frames, &wrings));
         let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
         field.set_creases(self.creases(&fleshed));
+        field.set_tight(self.tight);
         Ok(BodyInPose {
             field,
             seats,
