@@ -10,6 +10,7 @@
 use std::{
     cmp::Ordering,
     collections::{BinaryHeap, HashMap, hash_map::Entry},
+    sync::Arc,
 };
 
 use glam::Vec3;
@@ -22,6 +23,8 @@ const APART: f32 = 0.24;
 /// The same at least and at most, relative to the creature.
 const LEAST: f32 = 0.005;
 const MOST: f32 = 0.02;
+/// Places this far off the skin of a body, relative to its size, belong to another one.
+const OFF: f32 = 1e-3;
 /// More places than this take too long.
 const PLACES: usize = 60_000;
 /// How much it counts how far a vein is from where the blood comes from, next to how long the
@@ -69,8 +72,16 @@ struct Place {
     part: usize,
 }
 
-struct Skin {
+/// Places all over the skin of a body at rest. They take the longest to find, so keep them for
+/// the next time.
+pub struct Ground {
     places: Vec<Place>,
+    /// The names of the parts that they are on.
+    parts: Vec<Arc<str>>,
+}
+
+struct Skin<'a> {
+    places: &'a [Place],
     /// The places next to each, and how hard it is to get there.
     ways: Vec<Vec<(u32, f32)>>,
 }
@@ -124,21 +135,24 @@ struct Vein {
 }
 
 impl Veins {
-    /// Grows them on a body at rest, with everything on it that shows. `clay` is what they are
-    /// going to be a part of. Only what `is_side` holds for is there for them, and only where
-    /// `is_wanted` does they grow; both get the name of a bone and a place on the skin.
+    /// Grows them on a body at rest, whose skin is `ground`, but only where `is_wanted` holds,
+    /// which gets the name of a bone and a place on the skin. `clay` is what they are going to
+    /// be a part of.
     ///
     /// Each vein is a stroke of its own, in more than one piece where it gets thinner. The first
     /// ones are those that others come out of.
     pub fn grow(
         &self,
         body: &Field,
+        ground: &Ground,
         clay: &Clay,
-        is_side: impl Fn(&str, Vec3) -> bool + Sync,
         is_wanted: impl Fn(&str, Vec3) -> bool + Sync,
     ) -> Vec<Vec<Scar>> {
         let size = body.bounding_sphere().1;
-        let skin = Skin::cover(body, size, self.seed, &is_side);
+        let skin = Skin {
+            places: &ground.places,
+            ways: join(body, &ground.places, self.seed),
+        };
         if skin.places.is_empty() {
             return Vec::new();
         }
@@ -154,7 +168,7 @@ impl Veins {
     /// Makes strokes of them.
     fn lay(
         &self,
-        skin: &Skin,
+        skin: &Skin<'_>,
         veins: Vec<Vein>,
         body: &Field,
         clay: &Clay,
@@ -293,27 +307,35 @@ impl Veins {
 
 /// The surface near a place that is almost on it.
 fn onto(body: &Field, p: Vec3) -> Vec3 {
+    let size = body.bounding_sphere().1;
     let mut at = p;
     for _ in 0..4 {
         let value = body.distance(at).value;
-        let slope = slope(body, at, 1e-3 * body.bounding_sphere().1);
+        if value.abs() < 2e-5 * size {
+            break;
+        }
+        let slope = slope(body, at, 1e-3 * size);
         at -= slope * (value / slope.length_squared().max(0.25));
     }
     at
 }
 
+/// How the distance changes around a place, from the corners of a tetrahedron.
 fn slope(body: &Field, p: Vec3, step: f32) -> Vec3 {
-    let along = |e: Vec3| body.distance(p + e * step).value - body.distance(p - e * step).value;
-    Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z)) / (2.0 * step)
+    let corners = [
+        Vec3::new(1.0, -1.0, -1.0),
+        Vec3::new(-1.0, -1.0, 1.0),
+        Vec3::new(-1.0, 1.0, -1.0),
+        Vec3::ONE,
+    ];
+    let pulls = corners.map(|way| way * body.distance(p + way * step).value);
+    pulls.into_iter().sum::<Vec3>() / (4.0 * step)
 }
 
-impl Skin {
-    fn cover(
-        body: &Field,
-        size: f32,
-        seed: u32,
-        is_side: &(impl Fn(&str, Vec3) -> bool + Sync),
-    ) -> Self {
+impl Ground {
+    /// Covers the skin of a body at rest, but only the parts of it that `is_side` holds for.
+    pub fn cover(body: &Field, is_side: impl Fn(&str, Vec3) -> bool + Sync) -> Self {
+        let size = body.bounding_sphere().1;
         // Cubes that the surface goes through, down to how close the places are to be.
         let (middle, radius) = body.bounding_sphere();
         let mut cubes = vec![(middle, 1.05 * radius)];
@@ -342,7 +364,9 @@ impl Skin {
                 }
                 let at = onto(body, *center);
                 let is_here = (at - *center).abs().max_element() <= 1.02 * half;
-                if !is_here || body.is_hard_at(at) || !is_side(&part.name, at) {
+                // In sharp corners it cannot be found.
+                let is_on = body.distance(at).value.abs() < 0.5 * OFF * size;
+                if !is_here || !is_on || body.is_hard_at(at) || !is_side(&part.name, at) {
                     return (None, true);
                 }
                 let out = slope(body, at, 0.3 * apart).normalize_or(Vec3::Y);
@@ -377,10 +401,25 @@ impl Skin {
             }
             cubes = smaller;
         }
-        let ways = join(body, &places, seed);
-        Self { places, ways }
+        let parts = body.parts().iter();
+        Self {
+            places,
+            parts: parts.map(|part| part.name.clone()).collect(),
+        }
     }
 
+    /// Whether this is still the skin of a body.
+    pub fn fits(&self, body: &Field) -> bool {
+        let size = body.bounding_sphere().1;
+        let names = body.parts().iter().map(|part| &part.name);
+        self.parts.iter().eq(names)
+            && self.places.par_iter().all(|place| {
+                body.distance(place.at).value.abs() < OFF * size && !body.is_hard_at(place.at)
+            })
+    }
+}
+
+impl Skin<'_> {
     /// How far each place is from the nearest of some others, going by the ways.
     fn away_from(&self, from: &[u32]) -> Vec<f32> {
         let mut away = vec![f32::INFINITY; self.places.len()];

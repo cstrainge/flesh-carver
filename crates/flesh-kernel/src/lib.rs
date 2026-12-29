@@ -116,5 +116,5 @@ pub use sway::Sway;
 pub use tie::{Lesson, Shift, Tie};
 pub use tug::{Expression, Lip, PosedTug, Tug};
 pub use turning::{Hinge, Turning};
-pub use veins::Veins;
+pub use veins::{Ground, Veins};
 pub use web::{Panel, Web, WebPanel};

@@ -4,7 +4,9 @@
 use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Clay, Finish, JointId, Scar, Side, Vec3, Veins};
+use flesh_kernel::{Brush, Clay, Finish, Ground, JointId, Scar, Side, Vec3, Veins};
+
+use rayon::prelude::*;
 
 use super::{Change, Studio, hide::limb_of};
 use crate::OrbitCamera;
@@ -30,6 +32,13 @@ pub(super) struct VeinHand {
     pub is_open: bool,
     /// What there was before the change that is being made.
     before: Option<(Vec<MaskLabel>, Vec<Vec<Scar>>)>,
+    /// The skin that they grew on last, and whether that was only one side of it.
+    ground: Option<(bool, Ground)>,
+    /// Whether they have to grow anew once the hand lets go. It takes too long for each step of
+    /// a drag.
+    is_due: bool,
+    /// Whether their points are as far apart as they were before they got thicker or thinner.
+    is_rough: bool,
 }
 
 impl Default for VeinHand {
@@ -44,6 +53,9 @@ impl Default for VeinHand {
             limb: None,
             is_open: false,
             before: None,
+            ground: None,
+            is_due: false,
+            is_rough: false,
         }
     }
 }
@@ -134,6 +146,7 @@ impl Studio {
     /// Grows a network of veins in the place of the ones that are there. Returns false if there
     /// is no skin for it.
     pub fn grow_veins(&mut self) -> bool {
+        self.veins.is_due = false;
         self.veins_release();
         let has_grown = self.regrow();
         self.veins_release();
@@ -148,7 +161,8 @@ impl Studio {
     }
 
     /// Makes the veins that are there like this, and the next ones. Thickness and height leave
-    /// them where they are. Anything else grows them anew.
+    /// them where they are. Anything else grows them anew,
+    /// once the hand lets go.
     /// [`veins_release`](Self::veins_release) makes that one step to undo.
     pub fn tune_veins(&mut self, look: Veins) {
         let old = std::mem::replace(&mut self.veins.look, look);
@@ -156,7 +170,9 @@ impl Studio {
             return;
         }
         if (old.seed, old.count) != (look.seed, look.count) {
-            self.regrow();
+            self.veins.is_due = true;
+        }
+        if (old.width, old.height) == (look.width, look.height) {
             return;
         }
         let limbs = self.vein_limbs();
@@ -179,11 +195,30 @@ impl Studio {
                 let wide = if look.width == old.width {
                     wide
                 } else {
-                    clay.resized(&wide, width)
+                    wide.with_width(width)
                 };
                 *scar = clay.measured(&wide.with_brush(Brush::Vein, height));
             }
         }
+        self.veins.is_rough |= look.width != old.width;
+        self.set_veins(strokes);
+    }
+
+    /// Spaces the points of the veins out as is right for how thick those are now.
+    fn respace(&mut self) {
+        let limbs = self.vein_limbs();
+        let mut strokes = self.strokes.clone();
+        let own = |stroke: &&mut Vec<Scar>| self.is_own_vein(stroke, limbs.as_ref());
+        let own = strokes.iter_mut().filter(own).flatten().map(|scar| {
+            let plate = self.plate_of(scar);
+            (self.ground(None, plate.as_deref()), scar)
+        });
+        let own: Vec<(&Clay, &mut Scar)> = own.collect();
+        own.into_par_iter().for_each(|(clay, scar)| {
+            let wide = clay.fitted(scar);
+            let spaced = clay.measured(&clay.resized(&wide, wide.width()));
+            *scar = spaced;
+        });
         self.set_veins(strokes);
     }
 
@@ -213,9 +248,9 @@ impl Studio {
                 stroke.clear();
             }
         }
-        self.ready_clay();
         // Without the clay, or they would run differently each time because of the old ones.
         let body = self.armature.compile().expect("the armature is valid");
+        let clay = Clay::new(body.clone());
         let body = body.with_shortcuts();
         let middle = self.armature.middle();
         let is_side = |part: &str, at: Vec3| {
@@ -239,7 +274,11 @@ impl Studio {
             height: self.veins.look.height * (1.0 - 0.7 * fat.max(0.0)),
             ..self.veins.look
         };
-        let grown = look.grow(&body, &self.clay, is_side, is_wanted);
+        let known = self.veins.ground.take();
+        let known = known.filter(|(half, ground)| *half == self.mirror && ground.fits(&body));
+        let known = known.unwrap_or_else(|| (self.mirror, Ground::cover(&body, is_side)));
+        let grown = look.grow(&body, &known.1, &clay, is_wanted);
+        self.veins.ground = Some(known);
         if grown.is_empty() {
             return false;
         }
@@ -291,6 +330,12 @@ impl Studio {
 
     /// Ends a change to veins, which is one step to undo.
     pub fn veins_release(&mut self) {
+        if std::mem::take(&mut self.veins.is_due) {
+            self.veins.is_rough = false;
+            self.regrow();
+        } else if std::mem::take(&mut self.veins.is_rough) {
+            self.respace();
+        }
         let Some((labels, strokes)) = self.veins.before.take() else {
             return;
         };

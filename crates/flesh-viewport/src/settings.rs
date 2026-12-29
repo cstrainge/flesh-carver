@@ -866,7 +866,7 @@ fn veins(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         "How many",
         look.count as f32,
         Studio::VEIN_COUNTS,
-        "Grows them anew. What you moved by hand is gone then, and undo brings it back.",
+        "Grows them anew when you let go. What you moved by hand is gone then, and undo brings it back.",
         |look, to| Veins {
             count: to.round() as usize,
             ..look

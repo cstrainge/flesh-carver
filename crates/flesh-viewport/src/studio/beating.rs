@@ -1295,6 +1295,7 @@ impl Places {
                 | Edit::CutLock
                 | Edit::Comb
                 | Edit::PaintHair
+                | Edit::Duplicate
                 | Edit::PullWeb
                 | Edit::MoveWeb
                 | Edit::TuneWeb
@@ -1604,7 +1605,9 @@ fn beating(seed: u64) -> Result<(), String> {
             }
             // Clay does not turn into scars.
             for (was, is) in made_with.iter().zip(brushes(&studio)) {
-                if !is.iter().all(|brush| was.contains(brush)) {
+                // New veins take the places of strokes that were taken off.
+                let is_new = was.is_empty() && matches!(edit, Edit::GrowVeins | Edit::TuneVeins);
+                if !is_new && !is.iter().all(|brush| was.contains(brush)) {
                     return Err(format!("a stroke of {was:?} became one of {is:?}"));
                 }
             }
@@ -1651,7 +1654,13 @@ fn beating(seed: u64) -> Result<(), String> {
             let done = match edit {
                 // It is one step, with all the strokes in it. A file can also come back with
                 // fewer strokes, because it has none of limbs that were cut off.
-                Edit::MakeSlider | Edit::Layers | Edit::Reread | Edit::PaintHair => 1,
+                Edit::MakeSlider
+                | Edit::Layers
+                | Edit::Reread
+                | Edit::PaintHair
+                | Edit::Duplicate
+                | Edit::GrowVeins
+                | Edit::TuneVeins => 1,
                 _ => match steps(&studio).checked_sub(then) {
                     Some(done) => done,
                     None => return Err("an edit took back earlier ones".to_owned()),

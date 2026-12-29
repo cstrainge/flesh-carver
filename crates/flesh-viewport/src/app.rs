@@ -1889,7 +1889,10 @@ impl App {
                 self.changed = true;
             }
             Action::Veins(look) => {
-                self.studio.drop_stroke();
+                // That would end the drag of a slider.
+                if self.studio.has_stroke() {
+                    self.studio.drop_stroke();
+                }
                 self.studio.tune_veins(look);
                 self.tuning = Some(Tuning::Veins);
                 self.changed = true;

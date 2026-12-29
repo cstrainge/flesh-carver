@@ -190,7 +190,7 @@ impl Tool {
             Self::Web => 'W',
             Self::Sculpt => 'S',
             Self::Skin => 'D',
-            Self::Vein => 'V',
+            Self::Vein => 'J',
             Self::Mask => 'K',
             Self::Hair => 'A',
             Self::Duplicate => 'E',
