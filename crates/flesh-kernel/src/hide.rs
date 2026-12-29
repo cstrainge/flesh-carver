@@ -17,7 +17,7 @@ use std::{
 
 use glam::{Quat, Vec2, Vec3};
 
-use crate::{Anchor, Field, Part, TaperedCapsule, field::descend, scar::bind};
+use crate::{Anchor, Field, Mask, Part, PosedMask, TaperedCapsule, field::descend, scar::bind};
 
 /// A piece matters up to here, in halves of its size.
 const REACH: f32 = 1.6;
@@ -79,6 +79,8 @@ pub struct Grain {
     pub speckle: f32,
     /// How dark the grooves are, from 0 to 1.
     pub dirt: f32,
+    /// How many pieces are not there, from 0 to 1, with bare skin in their place.
+    pub missing: f32,
 }
 
 impl Default for Grain {
@@ -100,6 +102,7 @@ impl Default for Grain {
             marks: 0.0,
             speckle: 0.0,
             dirt: 0.6,
+            missing: 0.0,
         }
     }
 }
@@ -110,6 +113,9 @@ pub struct Hide {
     pub name: Arc<str>,
     /// The limbs that wear it. If there are none, all do that have no other.
     pub on: Vec<Arc<str>>,
+    /// The [`Mask`] that it lies on. Where the paint fades, its pieces get smaller, flatter
+    /// and fewer. It goes on top of what the limb wears without a mask.
+    pub mask: Option<Arc<str>>,
     /// On the upper side, on the flanks, and on the underside.
     pub zones: [Grain; 3],
     /// Where the upper side ends and where the underside starts: how far up the skin
@@ -125,6 +131,7 @@ impl Default for Hide {
         Self {
             name: "hide".into(),
             on: Vec::new(),
+            mask: None,
             zones: [Grain::default(); 3],
             edges: [0.6, -0.6],
             mark_size: 0.1,
@@ -156,6 +163,7 @@ impl Hide {
                 grain.marks,
                 grain.speckle,
                 grain.dirt,
+                grain.missing,
             ];
             numbers.iter().all(|x| x.is_finite() && *x >= 0.0)
                 && grain.color.is_finite()
@@ -208,6 +216,7 @@ impl Hide {
             marks: mix(own.marks, next.marks),
             speckle: mix(own.speckle, next.speckle),
             dirt: mix(own.dirt, next.dirt),
+            missing: mix(own.missing, next.missing),
             ..*own
         }
     }
@@ -247,6 +256,15 @@ const STRAYED: f32 = 5e-3;
 /// Further than any piece gets lost, in meters, so that spare ones go last.
 const SPARE: f32 = 1e3;
 
+/// With less paint than this, nothing of a patch is there.
+const FAINT: f32 = 0.04;
+/// With this much, nothing of what the limb wears otherwise shows in it.
+const SOLID: f32 = 0.6;
+/// With this much, all of its pieces are there.
+const FULL: f32 = 0.95;
+/// How large the last pieces at the edge of a patch are, relative to the others.
+const SMALLEST: f32 = 0.35;
+
 /// How many steps a piece takes at most on its way down to a lid.
 const LANDING: usize = 40;
 
@@ -268,6 +286,8 @@ struct Piece {
     beside: Vec<Beside>,
     /// Whether another limb hides it at rest. It shows when that swings away.
     is_spare: bool,
+    /// How much of it is left where a mask fades. At 0 nothing is, but its place stays taken.
+    share: f32,
 }
 
 /// A piece that lies next to another one.
@@ -725,13 +745,25 @@ impl Pelt {
     /// Covers a body, which has to be at rest and without a pelt. `None` if there is
     /// nothing to lay.
     pub fn lay(body: &Field, hides: &[Hide]) -> Option<Self> {
+        Self::lay_on(body, hides, &[])
+    }
+
+    /// The same with the masks that some of the hides lie on. Where one is missing, its hide
+    /// lies nowhere.
+    pub fn lay_on(body: &Field, hides: &[Hide], masks: &[Mask]) -> Option<Self> {
+        let paint: Vec<(&Arc<str>, PosedMask)> = masks
+            .iter()
+            .filter(|mask| !mask.is_blank())
+            .map(|mask| (mask.name(), mask.on(body)))
+            .collect();
         // Thin skin is slow to measure, and too thin to carry anything. Where a mouth or an eye
         // opens, the pieces lie as if it did not.
         let body = body.without_webs(|_| true).without_openings();
         let body = body.with_shortcuts();
         let wears = |part: &str| {
-            let own = hides.iter().find(|hide| hide.is_on(part));
-            own.or_else(|| hides.iter().find(|hide| hide.on.is_empty()))
+            let mut whole = hides.iter().filter(|hide| hide.mask.is_none());
+            let own = whole.clone().find(|hide| hide.is_on(part));
+            own.or_else(|| whole.find(|hide| hide.on.is_empty()))
         };
         let grains = hides.iter().flat_map(|hide| hide.zones);
         let largest = grains
@@ -748,10 +780,64 @@ impl Pelt {
         let chains = Chain::all(&body);
         let mut coverings: Vec<Covering> = Vec::new();
         for chain in &chains {
-            if let Some(hide) = wears(&chain.parts[0].name) {
+            let part = &chain.parts[0].name;
+            // Patches go first, and the rest fits in around them.
+            for hide in hides {
+                let Some(name) = &hide.mask else { continue };
+                let paint = paint.iter().find(|(mask, _)| *mask == name);
+                if let Some((_, paint)) = paint.filter(|_| hide.on.is_empty() || hide.is_on(part)) {
+                    let covering = Covering::new(&body, chain, hide);
+                    coverings.push(Covering {
+                        paint: Some(paint),
+                        ..covering
+                    });
+                }
+            }
+            if let Some(hide) = wears(part) {
                 coverings.push(Covering::new(&body, chain, hide));
             }
         }
+        // How much there is of a piece of a covering at a place, and `None` if that is
+        // another's.
+        let share = |covering: &Covering, at: Vec3, out: Vec3, seed: [u32; 3]| {
+            let lost = {
+                let grain = covering.hide.grain(covering.hide.zone(out.y), out.y);
+                dice(seed, 5) < grain.missing
+            };
+            let index = |some: &Covering| std::ptr::from_ref(some) as usize;
+            let others = coverings.iter().filter(|other| {
+                std::ptr::eq(other.chain, covering.chain) && index(other) != index(covering)
+            });
+            let Some(own) = covering.paint.map(|paint| paint.at(at, None)) else {
+                let most = others.filter_map(|other| other.paint);
+                let most = most.map(|paint| paint.at(at, None)).fold(0.0, f32::max);
+                return (most < SOLID).then_some(if lost { 0.0 } else { 1.0 });
+            };
+            let mut has_base = false;
+            for other in others {
+                let Some(paint) = other.paint else {
+                    has_base = true;
+                    continue;
+                };
+                let more = paint.at(at, None);
+                if more > own || (more == own && index(other) < index(covering)) {
+                    return None;
+                }
+            }
+            if own < FAINT {
+                return None;
+            }
+            let full = ease(own / FULL);
+            if dice(seed, 6) > full {
+                // What a limb wears everywhere takes its place.
+                return (!has_base || own >= SOLID).then_some(0.0);
+            }
+            Some(match (lost, has_base) {
+                (true, _) => 0.0,
+                (_, true) => 1.0,
+                _ => SMALLEST + (1.0 - SMALLEST) * full,
+            })
+        };
         for covering in &coverings {
             for piece in covering.rows() {
                 let Piece {
@@ -761,9 +847,12 @@ impl Pelt {
                     look,
                     ..
                 } = &piece;
+                let Some(share) = share(covering, *at, *out, place(*at)) else {
+                    continue;
+                };
                 if pieces.len() < MOST && !near.is_crowded(&pieces, *at, *out, *along, look.half) {
                     near.add(pieces.len(), *at);
-                    pieces.push(piece);
+                    pieces.push(Piece { share, ..piece });
                 }
             }
         }
@@ -782,10 +871,16 @@ impl Pelt {
                         continue;
                     }
                     // What is closest there, even if the rays of another limb came by first.
-                    let owner = coverings.iter().find(|other| other.owns(*at));
+                    let mut owners = coverings.iter().filter(|other| other.owns(*at));
+                    let out = body_normal(&body, *at);
+                    let here = place(*at);
+                    let owner = owners.find(|other| share(other, *at, out, here).is_some());
                     let (covering, way, up) = match owner.filter(|_| !is_own) {
                         Some(owner) => (owner, owner.chain.way_at(*at), body_normal(&body, *at).y),
                         None => (covering, *way, *up),
+                    };
+                    let Some(share) = share(covering, *at, out, here) else {
+                        continue;
                     };
                     let zone = covering.hide.zone(up);
                     let grain = &covering.hide.zones[zone];
@@ -795,9 +890,18 @@ impl Pelt {
                     let piece = covering.piece(*at, way, zone, size, *seed, 0.0);
                     if let Some(piece) = piece.filter(|_| size[1] > 5e-4) {
                         near.add(pieces.len(), piece.at);
-                        pieces.push(piece);
+                        pieces.push(Piece { share, ..piece });
                     }
                 }
+            }
+        }
+        if pieces.iter().any(|piece| piece.share < 1.0) {
+            pieces.retain(|piece| piece.share > 0.0);
+            near.cells.clear();
+            for (i, piece) in pieces.iter_mut().enumerate() {
+                near.add(i, piece.at);
+                piece.look.half = piece.look.half.map(|half| half * piece.share);
+                piece.look.high *= piece.share * piece.share;
             }
         }
         let bound = spread(&pieces, |piece| bind(&body, piece.at));
@@ -815,7 +919,8 @@ impl Pelt {
             wears,
             MOST.saturating_sub(pieces.len()),
         ));
-        let whole = hides.iter().find(|hide| hide.on.is_empty());
+        let mut whole = hides.iter().filter(|hide| hide.mask.is_none());
+        let whole = whole.find(|hide| hide.on.is_empty());
         let skin = whole.map(|hide| {
             let grain = hide.zones[1];
             grain.color * (1.0 - 0.6 * grain.dirt)
@@ -1145,6 +1250,8 @@ struct Covering<'a> {
     body: &'a Field,
     chain: &'a Chain<'a>,
     hide: &'a Hide,
+    /// Where it lies, if that is not everywhere.
+    paint: Option<&'a PosedMask<'a>>,
     /// Rings around it from end to end, the first `low` along it and then `step` apart.
     rings: Vec<Option<Ring>>,
     low: f32,
@@ -1163,6 +1270,7 @@ impl<'a> Covering<'a> {
             body,
             chain,
             hide,
+            paint: None,
             rings: Vec::new(),
             low: 0.0,
             step: 1.0,
@@ -1331,6 +1439,7 @@ impl<'a> Covering<'a> {
             anchors: Vec::new(),
             beside: Vec::new(),
             is_spare: false,
+            share: 1.0,
         })
     }
 }
@@ -1378,6 +1487,11 @@ fn noise(p: Vec3) -> f32 {
     let x = |i: u32| mix(corner(i), corner(i + 1), t.x);
     let v = mix(mix(x(0), x(2), t.y), mix(x(4), x(6), t.y), t.z);
     ease(1.4 * (v - 0.5) + 0.5)
+}
+
+/// Numbers for the dice from a place, which are the same on both sides of the body.
+fn place(at: Vec3) -> [u32; 3] {
+    [at.x.abs(), at.y, at.z].map(|x| (x * 2e3).round() as i32 as u32)
 }
 
 /// A number from 0 to 1 that is always the same for the same place.

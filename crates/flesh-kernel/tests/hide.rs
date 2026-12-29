@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Eye, Field, Grain, Head, Hide, Joint, JointId, Mouth, Pelt, Pose,
-    Quat, Scar, Vec3,
+    Armature, Bone, Brush, Clay, Eye, Field, Grain, Head, Hide, Joint, JointId, Mask, Mouth, Pelt,
+    Pose, Quat, Scar, Tile, Vec3,
 };
 
 fn joint(x: f32, y: f32, z: f32, radius: f32) -> Joint {
@@ -291,4 +291,101 @@ fn skin_that_a_limb_hid_wears_it_once_the_limb_swings_away() {
     let bald = points.iter().filter(|p| bald(p)).count();
     assert!(largest < 0.04, "a piece is {largest} long");
     assert!(bald * 25 < points.len(), "{bald} places are bald");
+}
+
+/// A mask of one dab on the flank at `z`, with a soft edge.
+fn dab(name: &str, rest: &Field, z: f32) -> Mask {
+    let at = |z: f32| {
+        let from = Vec3::new(1.0, 0.52, z);
+        rest.raycast(from, Vec3::NEG_X).unwrap()
+    };
+    let clay = Clay::new(rest.clone());
+    let mut stroke = Scar::painting(name.into(), 0.12, 1.0);
+    for i in 0..4 {
+        stroke.extend(clay.bind(at(z + 0.002 * i as f32)));
+    }
+    let mut mask = Mask::new(name.into(), rest);
+    mask.follow(rest, &[vec![stroke]]);
+    mask
+}
+
+fn patch(name: &str, size: f32, color: Vec3) -> Hide {
+    let mut patch = hide(size);
+    patch.name = name.into();
+    patch.mask = Some(name.into());
+    patch.zones.iter_mut().for_each(|grain| grain.color = color);
+    patch
+}
+
+#[test]
+fn patches_lie_where_their_mask_is_painted_and_thin_out() {
+    let (armature, _) = beast();
+    let rest = armature.compile().unwrap();
+    let masks = [dab("young", &rest, 0.2), dab("old", &rest, -0.25)];
+    let hides = [patch("young", 0.008, Vec3::X), patch("old", 0.014, Vec3::Z)];
+    let laid = |hides: &[Hide]| {
+        let mut dressed = rest.clone();
+        let pelt = Pelt::lay_on(&rest, hides, &masks);
+        dressed.set_hide(pelt.as_ref());
+        dressed
+            .hide()
+            .map_or(Vec::new(), |hide| hide.tiles().to_vec())
+    };
+    let tiles = laid(&hides);
+    let paint = masks.each_ref().map(|mask| mask.on(&rest));
+    let much = |tile: &Tile| paint.each_ref().map(|paint| paint.at(tile.at, None));
+    let is_young = |tile: &&Tile| tile.look.color.x > tile.look.color.z;
+    let young: Vec<Tile> = tiles.iter().filter(is_young).copied().collect();
+    let old: Vec<Tile> = tiles
+        .iter()
+        .filter(|tile| !is_young(tile))
+        .copied()
+        .collect();
+    assert!(
+        young.len() > 40 && old.len() > 15,
+        "{} {}",
+        young.len(),
+        old.len()
+    );
+    assert!(young.iter().all(|tile| much(tile)[0] > 0.02));
+    assert!(old.iter().all(|tile| much(tile)[1] > 0.02));
+
+    // Small and flat ones at the edge, and few of them.
+    let mean = |from: f32, to: f32, what: fn(&Tile) -> f32| {
+        let some = young
+            .iter()
+            .filter(|tile| (from..to).contains(&much(tile)[0]));
+        let some: Vec<f32> = some.map(what).collect();
+        some.iter().sum::<f32>() / some.len().max(1) as f32
+    };
+    let sizes = [(0.02, 0.4), (0.9, 1.1)].map(|(a, b)| mean(a, b, |tile| tile.look.half[0]));
+    let highs = [(0.02, 0.4), (0.9, 1.1)].map(|(a, b)| mean(a, b, |tile| tile.look.high));
+    assert!(sizes[0] > 0.0 && sizes[0] < 0.8 * sizes[1], "{sizes:?}");
+    assert!(highs[0] < 0.7 * highs[1], "{highs:?}");
+
+    // Without paint there is nothing, and with a base there is no bald skin around a patch.
+    assert!(Pelt::lay_on(&rest, &hides, &[]).is_none_or(|pelt| pelt.count() == 0));
+    let mut base = hide(0.02);
+    base.zones
+        .iter_mut()
+        .for_each(|grain| grain.color = Vec3::Y);
+    let all = laid(&[hides[0].clone(), base.clone()]);
+    let bare = skin(&rest).into_iter().filter(|p| {
+        let near = |tile: &Tile| tile.at.distance(*p) < 0.03;
+        !all.iter().any(near)
+    });
+    assert_eq!(bare.count(), 0);
+    let in_core = all.iter().filter(|tile| much(tile)[0] > 0.7);
+    assert!(in_core.clone().count() > 20);
+    assert!(
+        in_core
+            .clone()
+            .all(|tile| tile.look.color.y < tile.look.color.x)
+    );
+
+    // Those that are missing stay so.
+    let full = laid(&[base.clone()]).len() as f32;
+    base.zones.iter_mut().for_each(|grain| grain.missing = 0.3);
+    let left = laid(&[base]).len() as f32 / full;
+    assert!((0.62..0.78).contains(&left), "{left} are left");
 }

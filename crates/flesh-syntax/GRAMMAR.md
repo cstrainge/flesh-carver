@@ -623,7 +623,12 @@ hide hide1 {
      `speckle` turns the spots from whole pieces into fine specks that get denser.
 3. `mark_size` is how large the spots are in meters. `bands` turns them into bands around
    the limb.
-4. `edges = (0.6, -0.6)` says how far up the skin has to face to be the upper side, and
+4. `mask = "young_scales"` limits it to where that mask is painted. Where the paint fades,
+   the pieces get smaller, flatter and fewer until the skin is bare. Several such patches
+   can be on one limb, and where two meet the one with more paint wins. They lie on top of
+   what the limb wears without a mask, which then goes on right up to them. `missing`, which
+   can be three values too, is how many pieces are left out, with bare skin in their place.
+5. `edges = (0.6, -0.6)` says how far up the skin has to face to be the upper side, and
    below which it is the underside, from 1 for straight up to -1.
 
 ## Expressions

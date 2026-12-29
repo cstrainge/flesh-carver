@@ -690,6 +690,20 @@ fn dress(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         Some(limb) => format!("Only {}", limb.replace('_', " ")),
         None => "The whole creature. Click a limb to dress only that one.".to_owned(),
     }));
+    // Clay that is solid is no place to dress.
+    let masks = desk.masks.iter().enumerate();
+    let masks = masks.filter(|(_, mask)| !mask.is_solid()).map(|(i, mask)| {
+        let more = "Only where this mask is painted. Soft edges thin out to bare skin";
+        Press::new(&*mask.name, more, Action::HideMask(Some(i))).picked(desk.hide_mask == Some(i))
+    });
+    let all = "Paint a mask with the Mask tool to dress only patches";
+    let all = Press::new("Everywhere", all, Action::HideMask(None));
+    let mut places = vec![all.picked(desk.hide_mask.is_none())];
+    places.extend(masks);
+    list.push(Setting::Choice {
+        label: "On",
+        options: places,
+    });
     let looks = HideLook::ALL.map(|look| {
         let more = "Start from this one, then set it with the sliders";
         Press::new(look.label(), more, Action::HideLook(look))

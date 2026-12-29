@@ -159,6 +159,7 @@ impl Studio {
             return false;
         }
         let name = self.free_name(&name, Some(mask));
+        self.rename_patches(&old, &name);
         let mut labels = self.masks.labels.clone();
         labels[mask].name = name.clone();
         self.change_masks(labels, |scar| match scar.mask() {

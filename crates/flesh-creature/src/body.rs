@@ -978,6 +978,11 @@ fn hide(part: &Part<'_>, properties: &Properties<'_>) -> Result<Hide, Notice> {
         }
         Some(_) => return Err(fail("needs two numbers for `edges`")),
     }
+    match properties.get("mask") {
+        None => {}
+        Some(Value::Path(mask) | Value::Text(mask)) => hide.mask = Some(mask.as_str().into()),
+        Some(_) => return Err(fail("needs the name of a mask for `mask`")),
+    }
     match properties.get("on") {
         None => {}
         Some(Value::List(limbs)) => {
@@ -995,7 +1000,7 @@ fn hide(part: &Part<'_>, properties: &Properties<'_>) -> Result<Hide, Notice> {
 
 /// The numbers of a [`Grain`], and the least and the most that they can be.
 pub(crate) type GrainNumber = (&'static str, [f32; 2], fn(&mut Grain) -> &mut f32);
-pub(crate) const GRAIN: [GrainNumber; 14] = [
+pub(crate) const GRAIN: [GrainNumber; 15] = [
     ("size", [0.0, 1.0], |grain| &mut grain.size),
     ("long", [0.2, 5.0], |grain| &mut grain.long),
     ("square", [0.0, 1.0], |grain| &mut grain.square),
@@ -1010,6 +1015,7 @@ pub(crate) const GRAIN: [GrainNumber; 14] = [
     ("marks", [0.0, 1.0], |grain| &mut grain.marks),
     ("speckle", [0.0, 1.0], |grain| &mut grain.speckle),
     ("dirt", [0.0, 1.0], |grain| &mut grain.dirt),
+    ("missing", [0.0, 1.0], |grain| &mut grain.missing),
 ];
 pub(crate) type GrainColor = (&'static str, fn(&mut Grain) -> &mut Vec3);
 pub(crate) const GRAIN_COLORS: [GrainColor; 2] = [

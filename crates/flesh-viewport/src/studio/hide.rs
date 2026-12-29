@@ -8,7 +8,7 @@ use std::{
     thread,
 };
 
-use flesh_kernel::{Field, Grain, Hide, Pelt, Vec3};
+use flesh_kernel::{Field, Grain, Hide, Mask, Pelt, Scar, Vec3};
 
 use super::{Body, Change, Studio};
 use crate::Dial;
@@ -25,24 +25,55 @@ pub(crate) struct Wardrobe {
 struct Worn {
     pelt: Option<Arc<Pelt>>,
     hides: Vec<Hide>,
+    /// The paint of the masks that they lie on.
+    paint: Vec<Vec<Scar>>,
     rest: Field,
 }
 
 impl Worn {
-    fn new(rest: Field, hides: Vec<Hide>) -> Self {
+    fn new(rest: Field, hides: Vec<Hide>, paint: Vec<Vec<Scar>>) -> Self {
         Self {
-            pelt: Pelt::lay(&rest, &hides).map(Arc::new),
+            pelt: lay(&rest, &hides, &paint),
             hides,
+            paint,
             rest,
         }
     }
 
-    fn is_for(&self, rest: &Field, hides: &[Hide]) -> bool {
-        self.hides == hides && rest.is_still(&self.rest)
+    fn is_for(&self, rest: &Field, hides: &[Hide], paint: &[Vec<Scar>]) -> bool {
+        self.hides == hides && self.paint == paint && rest.is_still(&self.rest)
     }
 }
 
+/// Lays a pelt, after painting the masks that it needs.
+fn lay(rest: &Field, hides: &[Hide], paint: &[Vec<Scar>]) -> Option<Arc<Pelt>> {
+    let mut masks: Vec<Mask> = Vec::new();
+    for name in hides.iter().filter_map(|hide| hide.mask.as_ref()) {
+        if masks.iter().all(|mask| mask.name() != name) {
+            let mut mask = Mask::new(name.clone(), rest);
+            mask.follow(rest, paint);
+            masks.push(mask);
+        }
+    }
+    Pelt::lay_on(rest, hides, &masks).map(Arc::new)
+}
+
 impl Studio {
+    /// The strokes of the masks that hides lie on.
+    fn patches(&self) -> Vec<Vec<Scar>> {
+        let hides = self.armature.hides().iter();
+        let masks: Vec<&Arc<str>> = hides.filter_map(|hide| hide.mask.as_ref()).collect();
+        if masks.is_empty() {
+            return Vec::new();
+        }
+        let on_one = |scar: &&Scar| scar.mask().is_some_and(|mask| masks.contains(&mask));
+        let strokes = self.strokes.iter();
+        let strokes = strokes.map(|stroke| stroke.iter().filter(on_one).cloned().collect());
+        strokes
+            .filter(|stroke: &Vec<Scar>| !stroke.is_empty())
+            .collect()
+    }
+
     /// Puts the pelt on flesh that has just been made, and starts on another if it is out
     /// of date.
     pub(super) fn wear_hide(&mut self) {
@@ -59,14 +90,19 @@ impl Studio {
             return;
         }
         let rest = self.armature.compile().expect("the armature is valid");
-        if worn.is_some_and(|worn| worn.is_for(&rest, hides)) {
+        // A stroke in hand changes with every move. It counts once it is done.
+        if self.sculpting.is_some() && worn.is_some() {
+            return;
+        }
+        let paint = self.patches();
+        if worn.is_some_and(|worn| worn.is_for(&rest, hides, &paint)) {
             return;
         }
         let hides = hides.to_vec();
         let (done, next) = channel();
         thread::spawn(move || {
             // Nobody listens anymore if the creature was put away.
-            let _ = done.send(Worn::new(rest, hides));
+            let _ = done.send(Worn::new(rest, hides, paint));
         });
         self.wardrobe.next = Some(next);
     }
@@ -107,9 +143,10 @@ impl Studio {
     /// The pelt for the creature as it is now.
     pub(super) fn right_pelt(&self, rest: &Field) -> Option<Arc<Pelt>> {
         let hides = self.armature.hides();
+        let paint = self.patches();
         match &self.wardrobe.worn {
-            Some(worn) if worn.is_for(rest, hides) => worn.pelt.clone(),
-            _ => Pelt::lay(rest, hides).map(Arc::new),
+            Some(worn) if worn.is_for(rest, hides, &paint) => worn.pelt.clone(),
+            _ => lay(rest, hides, &paint),
         }
     }
 }
@@ -228,6 +265,8 @@ impl HideZone {
 pub(crate) struct Dressing {
     /// The limb to dress. All of the creature if there is none.
     limb: Option<Arc<str>>,
+    /// The mask to dress only a patch of it.
+    mask: Option<Arc<str>>,
     zone: HideZone,
     /// The body before the change in hand, the name of the hide if it is not new, and the
     /// hide.
@@ -236,7 +275,7 @@ pub(crate) struct Dressing {
 
 /// What can be dialed, how far, and where it is.
 type GrainDial = (&'static str, [f32; 2], fn(&mut Grain) -> &mut f32);
-const DIALS: [GrainDial; 13] = [
+const DIALS: [GrainDial; 14] = [
     ("Size", [0.004, 0.15], |grain| &mut grain.size),
     ("Long", [0.4, 4.0], |grain| &mut grain.long),
     ("Height", [0.0, 0.4], |grain| &mut grain.relief),
@@ -250,6 +289,7 @@ const DIALS: [GrainDial; 13] = [
     ("Dirt", [0.0, 1.0], |grain| &mut grain.dirt),
     ("Spots", [0.0, 1.0], |grain| &mut grain.marks),
     ("Speckle", [0.0, 1.0], |grain| &mut grain.speckle),
+    ("Missing", [0.0, 0.9], |grain| &mut grain.missing),
 ];
 
 impl Studio {
@@ -270,6 +310,40 @@ impl Studio {
         self.dressing.limb.as_deref()
     }
 
+    /// The number of the mask whose patches are being dressed, if it is not everywhere.
+    pub fn hide_mask(&self) -> Option<usize> {
+        let mask = self.dressing.mask.as_ref()?;
+        self.masks().iter().position(|label| label.name == *mask)
+    }
+
+    pub fn set_hide_mask(&mut self, mask: Option<usize>) {
+        let label = mask.and_then(|mask| self.masks().get(mask));
+        self.dressing.mask = label.map(|label| label.name.clone());
+    }
+
+    /// Takes the hides on a mask along when it gets another name.
+    pub(super) fn rename_patches(&mut self, old: &Arc<str>, new: &Arc<str>) {
+        let hides = self.armature.hides().iter();
+        let on_it: Vec<Hide> = hides
+            .filter(|hide| hide.mask.as_ref() == Some(old))
+            .cloned()
+            .collect();
+        for mut hide in on_it {
+            let before = self.body();
+            hide.mask = Some(new.clone());
+            let name = hide.name.clone();
+            if self.show_hide(&before, Some(&name), &hide).is_some() {
+                if let Some(document) = &mut self.document {
+                    document.release();
+                }
+                self.keep(before);
+            }
+        }
+        if self.dressing.mask.as_ref() == Some(old) {
+            self.dressing.mask = Some(new.clone());
+        }
+    }
+
     pub fn hide_zone(&self) -> HideZone {
         self.dressing.zone
     }
@@ -280,7 +354,11 @@ impl Studio {
 
     /// What the limb in hand wears, or all of the creature.
     pub fn hide_in_hand(&self) -> Option<&Hide> {
-        let hides = || self.armature.hides().iter();
+        let mask = self.hide_mask().and(self.dressing.mask.as_ref());
+        let hides = || {
+            let hides = self.armature.hides().iter();
+            hides.filter(|hide| hide.mask.as_ref() == mask)
+        };
         let of_all = || hides().find(|hide| hide.on.is_empty());
         let Some(limb) = &self.dressing.limb else {
             return of_all();
@@ -345,9 +423,13 @@ impl Studio {
     pub fn undress(&mut self) -> bool {
         self.hide_release();
         let limb = self.dressing.limb.clone();
-        let is_own = |hide: &&Hide| match &limb {
-            Some(limb) => hide.on.contains(limb),
-            None => hide.on.is_empty(),
+        let mask = self.hide_mask().and(self.dressing.mask.clone());
+        let is_own = |hide: &&Hide| {
+            let is_there = match &limb {
+                Some(limb) => hide.on.contains(limb),
+                None => hide.on.is_empty(),
+            };
+            is_there && hide.mask == mask
         };
         let own = self.armature.hides().iter().find(is_own);
         let Some(name) = own.map(|hide| hide.name.clone()) else {
@@ -406,7 +488,11 @@ impl Studio {
                 });
                 name = None;
             }
-            self.dressing.grab = Some((self.body(), name, hide.unwrap_or_default()));
+            let mut hide = hide.unwrap_or_default();
+            if name.is_none() {
+                hide.mask = self.hide_mask().and(self.dressing.mask.clone());
+            }
+            self.dressing.grab = Some((self.body(), name, hide));
         }
         let Some((before, name, mut hide)) = self.dressing.grab.take() else {
             return;
@@ -520,6 +606,61 @@ mod tests {
         }
         assert_eq!(text(&studio), naked);
         assert!(studio.flesh().hide().is_none());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_patch_grows_where_its_mask_is_painted() {
+        let folder = std::env::temp_dir().join(format!("flesh-patches-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("beast.flesh");
+        let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
+        let (middle, radius) = studio.flesh().bounding_sphere();
+        let mut camera = OrbitCamera::framing((middle, radius));
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+        let at = camera.locate(middle);
+        let ray = camera.ray(at[0], at[1]);
+        let paint = |studio: &mut Studio| {
+            assert!(studio.mask_press(&camera, ray, false));
+            studio.sculpt_release();
+        };
+        paint(&mut studio);
+        studio.set_hide_mask(Some(0));
+        assert!(studio.hide_in_hand().is_none());
+        studio.wear_look(HideLook::Pebbles);
+        studio.set_hide_dial(0, 0.004);
+        studio.hide_release();
+        studio.finish_hide();
+        let hit = studio.flesh().raycast(camera.eye(), ray).unwrap();
+        let count = |studio: &Studio| studio.flesh().hide().map_or(0, |hide| hide.tiles().len());
+        let first = count(&studio);
+        assert!(first > 5, "{first} pieces");
+        let reach = 2.0 * studio.mask_width();
+        let tiles = studio.flesh().hide().unwrap().tiles();
+        assert!(tiles.iter().all(|tile| tile.at.distance(hit) < reach));
+
+        // More paint, more pieces.
+        let mut brush = studio.mask_brush();
+        brush.width *= 1.6;
+        studio.set_mask_brush(brush);
+        paint(&mut studio);
+        studio.finish_hide();
+        assert!(count(&studio) > first, "{} pieces", count(&studio));
+
+        // The patch goes along with the name of its mask, also in the file.
+        assert!(studio.rename_mask(0, "old scales-2"));
+        studio.finish_hide();
+        let second = count(&studio);
+        assert!(second > first && studio.hide_mask() == Some(0));
+        studio.save().unwrap();
+        let mut again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        again.finish_clay();
+        again.finish_hide();
+        let hides = again.armature.hides();
+        assert_eq!(hides[0].mask.as_deref(), Some("old_scales-2"));
+        assert_eq!(count(&again), second);
+        assert!(studio.undress());
+        assert!(studio.armature.hides().is_empty());
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -63,6 +63,9 @@ fn lines(hide: &Hide) -> Vec<(&'static str, String)> {
         }
     };
     let mut lines = vec![("on", format!("[{}]", hide.on.join(", ")))];
+    if let Some(mask) = &hide.mask {
+        lines.push(("mask", format!("\"{mask}\"")));
+    }
     for (property, _, field) in GRAIN {
         let texts = zones.each_mut().map(|zone| to_nearest(*field(zone), 1e4));
         lines.push((property, three(texts)));

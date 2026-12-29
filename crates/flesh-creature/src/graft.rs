@@ -329,6 +329,7 @@ fn written(value: &Value) -> String {
         Value::Path(name) => name.clone(),
         Value::Color(color) => format!("#{color:06X}"),
         Value::Bool(is) => is.to_string(),
+        Value::Text(text) => format!("\"{text}\""),
         Value::Other => String::new(),
     }
 }

@@ -553,6 +553,8 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::Hide => {
             studio.dress_press(camera.eye(), ray(place));
             studio.set_hide_zone(dice.pick(&HideZone::ALL).unwrap());
+            let count = studio.masks().len();
+            studio.set_hide_mask(dice.below(count + 1).checked_sub(1));
             studio.wear_look(dice.pick(&HideLook::ALL).unwrap());
             let dials = studio.hide_dials();
             let index = dice.below(dials.len());

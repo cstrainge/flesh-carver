@@ -1306,6 +1306,7 @@ impl App {
             pupil: self.studio.tuned_eye().map(|eye| eye.pupil),
             dressed: self.studio.dressed_limb(),
             hide_zone: self.studio.hide_zone(),
+            hide_mask: self.studio.hide_mask(),
             hide_colors: self.studio.hide_colors(),
             mouth_colors: self.studio.mouth_colors(),
             ball: self.studio.tuned_eye().map(|eye| {
@@ -1736,6 +1737,7 @@ impl App {
             Action::Pupil(pupil) => self.studio.set_pupil(pupil),
             Action::HideLook(look) => self.studio.wear_look(look),
             Action::HideZone(zone) => self.studio.set_hide_zone(zone),
+            Action::HideMask(mask) => self.studio.set_hide_mask(mask),
             Action::HideColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
                 self.studio.set_hide_colors(colors);
