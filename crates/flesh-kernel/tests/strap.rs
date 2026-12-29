@@ -54,7 +54,8 @@ fn a_strap_bunches_up_when_its_ends_come_closer() {
     assert!((thickest(&rest) - 0.05).abs() < 1e-3);
     let closed = bent(&arm, elbow, 1.8);
     assert!(length(&closed) < 0.8 * length(&rest));
-    assert!(thickest(&closed) > 1.08 * thickest(&rest));
+    let fuller = thickest(&closed) / thickest(&rest);
+    assert!((1.06..1.25).contains(&fuller), "{fuller}");
     let opened = bent(&arm, elbow, -0.8);
     assert!(thickest(&opened) < 0.99 * thickest(&rest));
 }

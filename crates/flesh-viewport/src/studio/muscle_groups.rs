@@ -214,7 +214,7 @@ fn new_name(index: usize) -> Arc<str> {
 }
 
 /// How softly new ones go over into the body.
-const SOFT: f32 = 0.35;
+const SOFT: f32 = 0.6;
 
 /// The dials that go in whole steps: how many blocks a muscle is cut into, and on which
 /// layer it is.
