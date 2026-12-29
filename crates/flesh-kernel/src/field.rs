@@ -490,7 +490,8 @@ impl Field {
             for ((wide, head), chin) in wide.iter_mut().zip(&open.heads).zip(&chins) {
                 let deep = BURIED * head.posed.length;
                 let is_buried = |p: &&Vec3| open.distance(head.opened(**p).0).value < -deep;
-                if chin.par_iter().filter(is_buried).count() * 50 > chin.len() {
+                // Some skin at the throat always folds into the neck.
+                if chin.par_iter().filter(is_buried).count() * 10 > chin.len() {
                     *wide = less;
                 }
             }

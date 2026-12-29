@@ -28,7 +28,7 @@ const STRETCH: f32 = 1.5;
 /// Lips that touch would grow together. So a mouth is open while its skin is made, and closes
 /// again afterwards. How far at least, and how far where the jaw does not run into the chest,
 /// in radians.
-const AJAR: [f32; 2] = [0.1, 0.3];
+const AJAR: [f32; 2] = [0.1, 0.5];
 /// A limb that wrings when its end twists gets joints for that if it is this many times as
 /// long as it is thick. In shorter ones the skin hardly pinches.
 const LONG: f32 = 3.5;
