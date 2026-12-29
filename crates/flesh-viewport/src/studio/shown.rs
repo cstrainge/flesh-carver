@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use flesh_kernel::{Armature, Clay, Drift, Field, Pelt, Pose};
+use flesh_kernel::{Armature, Clay, Drift, Field, Pelt, Pose, Press};
 
 use super::Studio;
 
@@ -36,6 +36,7 @@ impl Studio {
     }
 
     fn put_on_both(&mut self, put: impl Fn(&mut Field)) {
+        self.seen.take();
         put(&mut self.flesh);
         if let Some(shown) = &mut self.shown {
             put(shown);
@@ -52,6 +53,10 @@ impl Studio {
 
     pub(super) fn put_on_drift(&mut self, drift: Option<&Arc<Drift>>) {
         self.put_on_both(|flesh| flesh.set_drift(drift.cloned()));
+    }
+
+    pub(super) fn put_on_press(&mut self, press: Option<&Arc<Press>>) {
+        self.put_on_both(|flesh| flesh.set_press(press.cloned()));
     }
 
     pub(super) fn put_on_pelt(&mut self, pelt: Option<&Pelt>) {

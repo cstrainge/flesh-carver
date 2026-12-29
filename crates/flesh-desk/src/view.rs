@@ -308,16 +308,13 @@ impl View {
         engine.creature.expect_hair(&engine.gpu);
     }
 
-    /// Whether to load the creature again, because more of it can be drawn now.
-    pub fn is_due(&self) -> bool {
-        self.engine().creature.is_due()
+    pub fn waits_for_more(&self) -> bool {
+        self.engine().creature.waits_for_more()
     }
 
-    /// When to look at that again, if it is not all there yet.
-    pub fn next_check(&self, now: Instant) -> Option<Instant> {
-        const CHECK: Duration = Duration::from_millis(100);
-        let is_waiting = self.engine().creature.is_waiting();
-        is_waiting.then(|| now + CHECK)
+    /// Whether more can be drawn now than before, once the creature is loaded again.
+    pub fn has_more_come(&self) -> bool {
+        self.engine().creature.has_more_come()
     }
 
     /// Whether to leave the creature as it is for now. See [`Gpu::is_busy`].

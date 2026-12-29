@@ -60,11 +60,13 @@ mod mirror;
 mod mouths;
 mod muscle_groups;
 mod old_strokes;
+mod pads;
 mod pieces;
 mod plates;
 mod reread;
 mod reshape;
 mod rows;
+mod sacs;
 mod sculpt;
 mod segments;
 mod select;
@@ -74,6 +76,7 @@ mod sliders;
 mod solid;
 mod solid_gizmo;
 mod solids;
+mod squish;
 mod stage;
 mod standing;
 pub(crate) mod straps;
@@ -104,6 +107,7 @@ use mirror::{held_in_middle, stretch_twin};
 pub use mouths::Feature;
 pub use muscle_groups::MuscleKind;
 use old_strokes::{Course, PickedStroke};
+pub use pads::READY_FAT;
 use reread::Reread;
 use rows::Row;
 pub use sculpt::Brushes;
@@ -158,6 +162,8 @@ enum Change {
     Slider(Box<Whole>),
     /// The floor was moved.
     Floor(Option<Floor>),
+    /// The mirror was turned on or off.
+    Mirror(bool),
     /// The file was changed by hand and read again.
     Reread(Box<Reread>),
 }
@@ -338,6 +344,7 @@ pub struct Studio {
     press: f32,
     masks: Masks,
     solid: Solid,
+    pads: pads::Pads,
     veins: VeinHand,
     hair: Hair,
     sculpting: Option<Sculpting>,
@@ -357,6 +364,10 @@ pub struct Studio {
     /// The flesh in the hand, to make the creature bonier or plumper.
     pub(crate) kneading: Option<Kneading>,
     pub(crate) fattens_spot: bool,
+    /// Whether the Fat tool puts guts in, and those in hand.
+    stuffs: bool,
+    sac_grab: Option<sacs::SacGrab>,
+    sac_in_hand: Option<Arc<str>>,
     /// Whether the Shape tool only changes the skin near the pointer, and how much of it.
     pub(crate) shapes_spot: bool,
     pub(crate) pinch_size: f32,
@@ -380,6 +391,8 @@ pub struct Studio {
     takes: takes::Takes,
     weight: weight::Weight,
     standing: standing::Standing,
+    /// The ground that the flesh has been pressed on since it last changed.
+    stood: Option<flesh_kernel::Floor>,
     /// Every fan that was made since the creature was opened, in each shape that it had.
     fans: Vec<Made>,
     /// Which of them can be tuned, and after which change that was.
@@ -518,6 +531,7 @@ impl Studio {
             press: 1.0,
             masks: Masks::default(),
             solid: Solid::default(),
+            pads: pads::Pads::default(),
             veins: VeinHand::default(),
             hair: Hair::default(),
             sculpting: None,
@@ -529,6 +543,9 @@ impl Studio {
             flexing: None,
             kneading: None,
             fattens_spot: false,
+            stuffs: false,
+            sac_grab: None,
+            sac_in_hand: None,
             shapes_spot: false,
             pinch_size: crate::shape::PINCH,
             molding: None,
@@ -544,6 +561,7 @@ impl Studio {
             takes: Default::default(),
             weight: Default::default(),
             standing: Default::default(),
+            stood: None,
             fans: Vec::new(),
             fan_found: Cell::default(),
             muscle_found: Cell::default(),
@@ -610,6 +628,9 @@ impl Studio {
     fn open_with(document: Document, in_background: bool) -> Option<Self> {
         let mut studio = Self::lay_out(document)?;
         studio.in_background = in_background;
+        if !in_background {
+            studio.follow_pads();
+        }
         studio.repose();
         studio.set_clean();
         Some(studio)
@@ -721,10 +742,15 @@ impl Studio {
     /// Writes the creature, its scars and its pose to its files. This and
     /// [`save_as`](Self::save_as) are all that ever does.
     pub fn save(&mut self) -> Result<(), SaveError> {
+        let floor = self.standing.set;
         self.settle_floor();
         let carving = self.carving();
         if let Some(document) = &mut self.document {
-            document.save_carving(&carving)?;
+            if let Err(error) = document.save_carving(&carving) {
+                // Nothing came of it, so nothing is different from the file either.
+                self.standing.set = floor;
+                return Err(error);
+            }
             self.set_clean();
             self.shelve_clay();
         }
@@ -2077,8 +2103,10 @@ impl Studio {
 
     /// Brings everything up to date with the body and its pose.
     pub(crate) fn repose(&mut self) {
+        self.stood = None;
         self.muscle_found.take();
         self.limb_root.take();
+        self.wear_pads();
         self.flesh = self
             .armature
             .compile_swaying(&self.pose, &self.sway)
@@ -2314,6 +2342,7 @@ impl Studio {
             ),
             Change::FirstMask(labels) => Change::FirstMask(self.swap_labels(labels)),
             Change::Floor(floor) => Change::Floor(std::mem::replace(&mut self.standing.set, floor)),
+            Change::Mirror(is_on) => Change::Mirror(std::mem::replace(&mut self.mirror, is_on)),
             Change::Slider(whole) => Change::Slider(Box::new(self.swap_whole(*whole))),
             Change::Reread(other) => Change::Reread(Box::new(self.swap_file(*other))),
         };

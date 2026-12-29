@@ -5,7 +5,9 @@
 //! there is.
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Finish, Floor, Gash, Places, Pupil, Spread, Veins, Within};
+use flesh_kernel::{
+    Brush, FatKind, Finish, Floor, Gash, Places, Pupil, Sac, Spread, Veins, Within,
+};
 
 use crate::{
     Anatomy, BoneDial, Brushes, Deed, Dial, Feature, Growth, HairWay, HideLook, HideZone,
@@ -14,6 +16,7 @@ use crate::{
     colors::Color,
     desk::{Action, Desk, command},
     expressions, size, sliders,
+    studio::READY_FAT,
     studio::export_groups::label_of,
 };
 
@@ -333,6 +336,34 @@ fn hidden(desk: &Desk<'_>) -> Vec<Setting> {
     ]
 }
 
+/// How big the guts in hand are, and how full.
+fn guts(desk: &Desk<'_>, list: &mut Vec<Setting>) {
+    let Some(sac) = &desk.sac else {
+        list.push(hint(
+            "Click the creature to put guts in. Drag them to where they belong.",
+        ));
+        return;
+    };
+    let full = Slide::new("Full", sac.full, [0.0, Sac::FULLEST], Action::SacFull);
+    list.push(Setting::Slide(full.between("empty", "bursting")));
+    for (axis, label) in ["Wide", "Long", "Deep"].into_iter().enumerate() {
+        let size = Slide::new(label, sac.size[axis], [0.2, 3.0], move |size| {
+            Action::SacSize(axis, size)
+        });
+        list.push(Setting::Slide(size));
+    }
+    list.push(Setting::Buttons(vec![Press::new(
+        "Take them out",
+        "Removes these guts.",
+        Action::DeleteSac,
+    )]));
+    if desk.tight < 0.2 {
+        list.push(hint(
+            "Pull the skin tight below, and it caves in where guts are missing.",
+        ));
+    }
+}
+
 /// To work on some parts with nothing in the way.
 fn isolate(desk: &Desk<'_>) -> Option<Setting> {
     let more = "What is not selected is still there, but out of sight and out of the way";
@@ -648,16 +679,25 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
         }
         Tool::Fat => {
             let spot = |spot, label: &str, more: &str| {
-                Press::new(label, more, Action::FattenSpot(spot)).picked(desk.fattens_spot == spot)
+                Press::new(label, more, Action::FattenSpot(spot))
+                    .picked(!desk.stuffs && desk.fattens_spot == spot)
             };
             list.push(Setting::Choice {
                 label: "A drag changes",
                 options: vec![
                     spot(false, "Whole creature", "All of it at once."),
                     spot(true, "Just here", "Only the place you take hold of."),
+                    Press::new(
+                        "Guts",
+                        "Soft insides that hold the skin out: a belly, a throat, a hump.",
+                        Action::Stuff(true),
+                    )
+                    .picked(desk.stuffs),
                 ],
             });
-            if desk.fattens_spot {
+            if desk.stuffs {
+                guts(desk, &mut list);
+            } else if desk.fattens_spot {
                 list.push(hint("Try a big belly, or skinny legs."));
             } else {
                 let fat = Slide::new("Build", desk.fat, [-1.0, 1.0], Action::Fat);
@@ -668,6 +708,14 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             list.push(Setting::Slide(tight.between("as shaped", "tight")));
             let jiggle = Slide::new("Jiggle", desk.jiggle, [0.0, 1.0], Action::Jiggle);
             list.push(Setting::Slide(jiggle.between("firm", "waterbed")));
+            let squish = Slide::new("Squish", desk.squish, [0.0, 1.0], Action::Squish)
+                .more("How much it gives way where it meets the ground. Bone stops it.");
+            list.push(Setting::Slide(squish.between("hard", "soft")));
+            let kinds = READY_FAT.map(|(label, more, kind)| {
+                Press::new(label, more, Action::AddFat(label.to_owned(), kind))
+            });
+            list.push(hint("Or paint some on, wherever you want it:"));
+            list.push(Setting::Buttons(kinds.into()));
         }
         Tool::Plate => {
             let kind = |ribs, label: &str, more: &str| {
@@ -865,7 +913,7 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
 /// The brush in hand, or the one that the stroke in hand was made with.
 fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let brushes = desk.brushes;
-    let in_hand = Deed::new(brushes.picked, brushes.strength() < 0.0);
+    let in_hand = Deed::in_hand(brushes);
     let press = |deed: Deed| {
         let mut next = brushes;
         next.picked = deed.brush;
@@ -1179,6 +1227,9 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let Some(mask) = desk.masks.get(picked) else {
         return;
     };
+    if let Some(kind) = mask.fat.filter(|_| !mask.is_locked) {
+        fat_kind(kind, list);
+    }
     list.push(Setting::Switch {
         label: "Export",
         more: "Whether this mask comes out as a texture".to_owned(),
@@ -1206,6 +1257,30 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         Press::new("Clear", clear, Action::ClearMask(picked)),
         Press::new("Delete mask", delete, Action::RemoveMask(picked)),
     ]));
+}
+
+/// What painted fat is like.
+fn fat_kind(kind: FatKind, list: &mut Vec<Setting>) {
+    let mut slide =
+        |label, more: &str, ends: [&'static str; 2], field: fn(&mut FatKind) -> &mut f32| {
+            let mut now = kind;
+            let slide = Slide::new(label, *field(&mut now), [0.0, 1.0], move |v| {
+                let mut kind = kind;
+                *field(&mut kind) = v;
+                Action::FatKind(kind)
+            });
+            list.push(Setting::Slide(slide.more(more).between(ends[0], ends[1])));
+        };
+    let thick = "How far it holds the skin out";
+    slide("Thick", thick, ["thin", "huge"], |kind| &mut kind.thick);
+    let loose = "How much it swings when the creature moves";
+    slide("Jiggle", loose, ["firm", "waterbed"], |kind| {
+        &mut kind.loose
+    });
+    let hang = "How much of it has sunk to the bottom";
+    slide("Hang", hang, ["even", "saggy"], |kind| &mut kind.hang);
+    let lumps = "How uneven it is";
+    slide("Lumps", lumps, ["smooth", "lumpy"], |kind| &mut kind.lumps);
 }
 
 /// One of the layers that the creature has inside.

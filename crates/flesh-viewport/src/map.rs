@@ -1,5 +1,6 @@
 use std::{
     cell::Cell,
+    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -12,9 +13,9 @@ use wgpu::util::DeviceExt;
 
 use crate::{
     Change,
-    drift::{self, no_drift},
+    drift::{self, MovedSkin},
     later::Later,
-    renderer::{Segment, field_shader},
+    renderer::{Abilities, Segment},
 };
 
 /// About how many cells there are, and the most words that they take.
@@ -48,10 +49,10 @@ const SLOW: Duration = Duration::from_millis(200);
 /// `map.wgsl`.
 pub struct SpaceMap {
     layout: wgpu::BindGroupLayout,
-    passes: Passes,
-    /// Those for skin that bends as one piece, once there was some.
-    bending: Option<Later<Passes>>,
-    is_stiff: bool,
+    /// One for each set of abilities that something needed so far. The plain one is always there.
+    passes: HashMap<Abilities, Later<Passes>>,
+    /// The most that may be drawn, if not everything that a creature needs.
+    limit: Option<Abilities>,
     /// How many pages about bent skin there are, and which are free again.
     pages: wgpu::Buffer,
     buffer: wgpu::Buffer,
@@ -69,7 +70,7 @@ pub struct SpaceMap {
     rough: wgpu::TextureView,
     format: wgpu::TextureFormat,
     /// For a creature whose skin is where it belongs.
-    no_drift: wgpu::TextureView,
+    still: MovedSkin,
     grid: Option<Grid>,
 }
 
@@ -108,13 +109,13 @@ impl SpaceMap {
             true => wgpu::TextureFormat::R16Float,
             false => wgpu::TextureFormat::Rgba16Float,
         };
-        let buffers = [0, 2, 3, 5, 6, 7, 8, 9, 10, 13, 14, 16, 17].map(|binding| {
+        let buffers = [0, 2, 3, 5, 6, 7, 8, 9, 10, 13, 14, 16, 18].map(|binding| {
             wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage {
-                        read_only: ![10, 13, 17].contains(&binding),
+                        read_only: ![10, 13, 18].contains(&binding),
                     },
                     has_dynamic_offset: false,
                     min_binding_size: None,
@@ -133,24 +134,25 @@ impl SpaceMap {
             },
             count: None,
         }));
-        entries.push(wgpu::BindGroupLayoutEntry {
-            binding: 15,
+        entries.extend([15, 17].map(|binding| wgpu::BindGroupLayoutEntry {
+            binding,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: wgpu::TextureViewDimension::D3,
+                view_dimension: MovedSkin::dimension(binding),
                 multisampled: false,
             },
             count: None,
-        });
+        }));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("map"),
             entries: &entries,
         });
+        let plain = Abilities::default();
+        let passes = Passes::new(device, &layout, format, plain);
         Self {
-            passes: Passes::new(device, &layout, format, false),
-            bending: None,
-            is_stiff: false,
+            passes: HashMap::from([(plain, Later::ready(passes))]),
+            limit: None,
             pages: buffer(device, 3),
             layout,
             buffer: buffer(device, HEAD),
@@ -172,34 +174,35 @@ impl SpaceMap {
             solid: solid(device, format, [1; 3]),
             rough: solid(device, format, [1; 3]),
             format,
-            no_drift: no_drift(device),
+            still: MovedSkin::none(device),
             grid: None,
         }
     }
 
-    /// Gets ready in the background for skin that bends as one piece.
-    pub fn expect_bending(&mut self, device: &wgpu::Device) {
-        let (device, layout, format) = (device.clone(), self.layout.clone(), self.format);
-        self.bending
-            .get_or_insert_with(|| Later::new(move || Passes::new(&device, &layout, format, true)));
+    /// Gets ready in the background for something that needs these abilities.
+    pub(crate) fn expect(&mut self, device: &wgpu::Device, abilities: Abilities) {
+        self.passes.entry(abilities).or_insert_with(|| {
+            let (device, layout, format) = (device.clone(), self.layout.clone(), self.format);
+            Later::new(move || Passes::new(&device, &layout, format, abilities))
+        });
     }
 
     /// Whether it got ready for that.
-    pub fn can_bend(&self) -> bool {
-        self.bending.as_ref().is_some_and(Later::is_ready)
+    pub(crate) fn is_ready(&self, abilities: Abilities) -> bool {
+        self.passes.get(&abilities).is_some_and(Later::is_ready)
     }
 
-    /// Waits until it is.
+    /// Waits until it is ready for all that it was told to expect.
     pub fn get_ready(&mut self) {
-        if let Some(bending) = &mut self.bending {
-            bending.get();
+        for passes in self.passes.values_mut() {
+            passes.get();
         }
     }
 
-    /// Draws skin that bends as one piece as if each bone had its own, which needs nothing to
-    /// be ready.
-    pub fn set_stiff(&mut self, is_stiff: bool) {
-        self.is_stiff = is_stiff;
+    /// Leaves out what needs other abilities than these: limbs only bend stiffly, or there is no
+    /// floor. Without this it waits until it can draw everything.
+    pub(crate) fn set_limit(&mut self, limit: Abilities) {
+        self.limit = Some(limit);
     }
 
     /// How long the last update waited for the card itself. For timing.
@@ -217,12 +220,12 @@ impl SpaceMap {
         [&self.solid, &self.rough]
     }
 
-    pub(crate) fn no_drift(&self) -> &wgpu::TextureView {
-        &self.no_drift
+    pub(crate) fn still(&self) -> &MovedSkin {
+        &self.still
     }
 
     /// Catches up with a creature that has changed, as `change` says since the last time. `shape` has the buffers of that, each
-    /// with its binding in `field.wgsl`, and its [`drift_texture`](crate::drift_texture), and `scar_height` is the most that scars raise it.
+    /// with its binding in `field.wgsl`, and its [`MovedSkin`], and `scar_height` is the most that scars raise it.
     /// The buffer and the image may be others afterwards.
     pub fn update(
         &mut self,
@@ -230,7 +233,7 @@ impl SpaceMap {
         queue: &wgpu::Queue,
         field: &Field,
         scar_height: f32,
-        (shape, drift): (&[(u32, &wgpu::Buffer)], &wgpu::TextureView),
+        (shape, moved): (&[(u32, &wgpu::Buffer)], &MovedSkin),
         change: &Change,
     ) {
         let segments = shape.iter().find(|(binding, _)| *binding == 0);
@@ -321,14 +324,15 @@ impl SpaceMap {
             (10, &self.buffer),
             (13, &self.list),
             (14, &changes),
-            (17, &self.pages),
+            (18, &self.pages),
         ]);
         let entries = entries.map(|(binding, buffer)| wgpu::BindGroupEntry {
             binding,
             resource: buffer.as_entire_binding(),
         });
         let mut entries: Vec<_> = entries.collect();
-        for (binding, view) in [(11, &self.solid), (12, &self.rough), (15, drift)] {
+        let solids = [(11, &self.solid), (12, &self.rough)];
+        for (binding, view) in solids.into_iter().chain(moved.views()) {
             entries.push(wgpu::BindGroupEntry {
                 binding,
                 resource: wgpu::BindingResource::TextureView(view),
@@ -339,14 +343,12 @@ impl SpaceMap {
             layout: &self.layout,
             entries: &entries,
         });
-        let is_bent = field.one_skin().is_some() && !self.is_stiff;
-        if is_bent {
-            self.expect_bending(device);
-        }
-        let passes = match &mut self.bending {
-            Some(bending) if is_bent => bending.get(),
-            _ => &self.passes,
-        };
+        let needs = Abilities::for_flesh(field);
+        let abilities = self.limit.map_or(needs, |limit| needs.within(limit));
+        self.expect(device, abilities);
+        let is_bent = abilities.bends;
+        let passes = self.passes.get_mut(&abilities).expect("it was asked for");
+        let passes = passes.get();
         let of_blocks = blocks.map(|n| n.div_ceil(BLOCK) as u32);
         let of_cells = blocks.map(|n| n as u32);
         let add = |encoder: &mut wgpu::CommandEncoder, pipeline, [x, y, z]: [u32; 3]| {
@@ -467,9 +469,9 @@ impl Passes {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         format: wgpu::TextureFormat,
-        is_bent: bool,
+        abilities: Abilities,
     ) -> Self {
-        let source = field_shader(is_bent);
+        let source = abilities.shader();
         let source = source.replace("var<storage, read> map", "var<storage, read_write> map");
         let mut drawing = include_str!("shaders/mapping.wgsl").to_owned();
         if format == wgpu::TextureFormat::Rgba16Float {
@@ -588,9 +590,10 @@ impl Grid {
     }
 }
 
-/// How steep the flesh is at most, also where its skin has moved.
+/// How steep the flesh is at most, also where its skin has moved, but not where the floor
+/// presses it.
 fn steepest(field: &Field) -> f32 {
-    field.flesh_slope() * drift::steep(field)
+    field.flesh_slope() * drift::steep_unpressed(field)
 }
 
 fn buffer(device: &wgpu::Device, words: usize) -> wgpu::Buffer {

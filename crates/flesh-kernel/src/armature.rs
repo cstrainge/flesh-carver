@@ -8,9 +8,9 @@ use std::{
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Expression, Eye, Field, Fold, Form, Head, Hide, Miter, Part, Plate,
-    PosedHead, PosedPlate, PosedTug, Root, Rooting, Shaped, Side, Strap, Sway, TaperedCapsule, Tie,
-    Tug, Turning, Web, WebPanel,
+    Beat, CrossSection, Expression, Eye, Field, Fold, Form, Head, Hide, Miter, Pad, Part, Plate,
+    PosedHead, PosedPlate, PosedTug, Root, Rooting, Sac, Shaped, Side, Strap, Sway, TaperedCapsule,
+    Tie, Tug, Turning, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -230,13 +230,18 @@ pub struct Armature {
     hides: Vec<Hide>,
     pub(crate) expressions: Vec<Expression>,
     pub(crate) tugs: Vec<Tug>,
+    /// What holds its skin out from inside.
+    pub(crate) sacs: Vec<Sac>,
     pub(crate) ties: Vec<Tie>,
     pub(crate) beats: Vec<Beat>,
     fuses: Vec<[Arc<str>; 2]>,
     pub(crate) bonds: Vec<[Arc<str>; 2]>,
     fat: Fat,
     jiggle: f32,
+    squish: f32,
     tight: f32,
+    /// Fat that is painted on.
+    pads: Arc<[Pad]>,
     /// Parts and joints that are exported in a layer of their own, with its name.
     layers: Vec<[Arc<str>; 2]>,
     /// Kept from the last time it was compiled.
@@ -559,13 +564,16 @@ impl Armature {
             hides: Vec::new(),
             expressions: Vec::new(),
             tugs: Vec::new(),
+            sacs: Vec::new(),
             ties: Vec::new(),
             beats: Vec::new(),
             fuses: Vec::new(),
             bonds: Vec::new(),
             fat: Fat::default(),
             jiggle: 0.0,
+            squish: Self::SQUISH,
             tight: 0.0,
+            pads: Arc::new([]),
             layers: Vec::new(),
             resting: Resting::default(),
             segments: Vec::new(),
@@ -745,6 +753,9 @@ impl Armature {
         let mut tugs = std::mem::take(&mut self.tugs);
         tugs.retain(|tug| self.find(&tug.home).is_some());
         self.tugs = tugs;
+        let mut sacs = std::mem::take(&mut self.sacs);
+        sacs.retain(|sac| self.find(&sac.home).is_some());
+        self.sacs = sacs;
         let mut straps = std::mem::take(&mut self.straps);
         straps.retain(|strap| strap.ends.iter().all(|end| self.find(&end.home).is_some()));
         self.straps = straps;
@@ -801,6 +812,19 @@ impl Armature {
         self.jiggle = jiggle.clamp(0.0, 1.0);
     }
 
+    /// How much flesh gives way where a creature has nothing to say about it.
+    pub const SQUISH: f32 = 0.5;
+
+    /// How much the flesh gives way where it meets the floor, from 0 for not at all to 1. See
+    /// [`Press`](crate::Press).
+    pub fn squish(&self) -> f32 {
+        self.squish
+    }
+
+    pub fn set_squish(&mut self, squish: f32) {
+        self.squish = squish.clamp(0.0, 1.0);
+    }
+
     /// How tight the skin is.
     pub fn tight(&self) -> f32 {
         self.tight
@@ -810,6 +834,22 @@ impl Armature {
     /// given to 1. It only shows with [clay](crate::Clay) that follows it.
     pub fn set_tight(&mut self, tight: f32) {
         self.tight = tight.clamp(0.0, 1.0);
+    }
+
+    /// Fat that is painted on.
+    pub fn pads(&self) -> &[Pad] {
+        &self.pads
+    }
+
+    /// Paints fat on. A later one decides how loose the flesh is where two overlap. Like tight
+    /// skin it only shows with [clay](crate::Clay) that follows it.
+    pub fn set_pads(&mut self, pads: Vec<Pad>) {
+        self.pads = pads.into();
+    }
+
+    /// Whether any of the flesh can swing.
+    pub fn is_loose(&self) -> bool {
+        self.jiggle > 0.0 || self.pads.iter().any(|pad| pad.kind.loose > 0.0)
     }
 
     /// Makes the flesh around a joint plumper or bonier than the rest of the creature. See
@@ -2117,6 +2157,19 @@ impl Armature {
                 });
             }
         }
+        for sac in &self.sacs {
+            let problem = if names.insert(&sac.name) {
+                sac.problem()
+            } else {
+                Some("name is used twice")
+            };
+            if let Some(problem) = problem {
+                return Err(ArmatureError {
+                    joint: sac.name.to_string(),
+                    problem,
+                });
+            }
+        }
         for tug in &self.tugs {
             let problem = if names.insert(&tug.name) {
                 tug.problem()
@@ -2792,6 +2845,13 @@ impl Armature {
         let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
         field.set_creases(self.creases(&fleshed));
         field.set_tight(self.tight);
+        field.set_pads(self.pads.clone());
+        let lumps = self.sacs.iter().filter_map(|sac| {
+            let part = field.part(&sac.home)?;
+            Some(sac.at_rest(&part.rest))
+        });
+        let lumps: Vec<_> = lumps.filter(|lump| !lump.is_empty()).collect();
+        field.set_lumps(lumps);
         {
             // What the skin stops at.
             let joints = (0..self.joints_count()).map(JointId);

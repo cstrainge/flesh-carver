@@ -187,6 +187,7 @@ pub fn bench(
             let to = position + (right * angle.sin() + up * (1.0 - angle.cos())) * reach;
             studio.pull(eye, (to - eye).normalize(), Follow::Limb);
             studio.wobble(1.0 / 60.0);
+            studio.press_flat();
             frame
         })?;
         rows.push(row);
@@ -287,7 +288,7 @@ impl<'a> Stage<'a> {
             mut whole,
         ] = [const { Vec::new() }; 5];
         let mut sent = Vec::new();
-        let started = Instant::now();
+        let mut started = Instant::now();
         for i in 0..FRAMES {
             let start = Instant::now();
             let frame = step(studio, i);
@@ -306,7 +307,9 @@ impl<'a> Stage<'a> {
                 return Err(LOST.into());
             }
             // The first one also gets everything ready.
-            if i > 0 {
+            if i == 0 {
+                started = Instant::now();
+            } else {
                 thinking.push(thought - start);
                 sending.push((loaded - thought).saturating_sub(waited));
                 mapping.push(mapped - loaded + waited);

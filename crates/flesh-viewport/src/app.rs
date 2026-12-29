@@ -30,7 +30,7 @@ use crate::{
 };
 use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError, Unit};
-use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Vec3};
+use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Sac, Vec3};
 
 mod acts;
 mod animate;
@@ -335,6 +335,8 @@ enum Drag {
     /// Muscles that are being laid, moved, turned or sized.
     Muscles,
     Fat,
+    /// Guts.
+    Sac,
     /// A click that picks the limb for veins to grow on.
     VeinLimb,
     Shape,
@@ -403,6 +405,8 @@ enum Target {
     Mouth,
     /// The pull at the skin that was in hand last.
     Tug,
+    /// The guts that were in hand last.
+    Sac,
     /// A strung muscle.
     Strap(Arc<str>),
     /// Skin between limbs.
@@ -709,6 +713,7 @@ impl App {
             Some((_, Drag::Strap)) => self.pull_strap(),
             Some((_, Drag::Muscles)) => self.pull_muscles(),
             Some((_, Drag::Fat)) => self.pull_fat(),
+            Some((_, Drag::Sac)) => self.pull_sac(),
             Some((_, Drag::Shape)) => self.pull_shape(),
             Some((_, Drag::Fan)) => self.pull_fan(),
             Some((_, Drag::Eye)) => self.pull_eye(),
@@ -727,6 +732,7 @@ impl App {
             None => self.point(),
         }
         self.wobble(now);
+        self.press_flat();
         let is_pointing = !self.is_steering() && self.aim.is_none() && !self.is_over_panel();
         self.lit_bone = match self.drag {
             None if is_pointing => self.bone_under_cursor(),
@@ -973,6 +979,15 @@ impl App {
         let wobbles = self.studio.wobble(since.min(LONGEST_FRAME));
         self.changed |= wobbles;
         self.wobbled = (is_moving || wobbles).then_some(now);
+    }
+
+    /// Lets flesh go flat on the ground while the creature is posed or plays, and not while it
+    /// is worked on.
+    fn press_flat(&mut self) {
+        let is_tuning = matches!(self.tuning, Some(Tuning::Floor));
+        if self.tool == Tool::Pose || self.playing.is_some() || self.swung.is_some() || is_tuning {
+            self.changed |= self.studio.press_flat();
+        }
     }
 
     fn toggle_playing(&mut self) {

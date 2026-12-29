@@ -18,7 +18,7 @@ use wgpu::util::DeviceExt;
 use crate::{
     Change, ClayBuffer, Ground, Light, Lock, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool,
     change::Shape,
-    drift::{self, drift_texture},
+    drift::{self, MovedSkin},
     hair::{self, HairLayer},
     hide::hide_words,
     later::Later,
@@ -35,10 +35,44 @@ pub const FIELD_SHADER: &str = concat!(
     include_str!("shaders/field.wgsl")
 );
 
-/// The same for images and maps. Skin that bends as one piece makes everything slower, so it
-/// is left out unless it `can_bend`.
-pub(crate) fn field_shader(can_bend: bool) -> String {
-    FIELD_SHADER.replace("CAN_BEND = true", &format!("CAN_BEND = {can_bend}"))
+/// What a version of the shader can do. On a card, code costs time even where it finds nothing to
+/// do, so what few creatures need is left out until one does. Each is a `const` in `field.wgsl`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Abilities {
+    /// Presses flesh flat on the floor.
+    pub presses: bool,
+    /// Bends skin as one piece.
+    pub bends: bool,
+}
+
+impl Abilities {
+    /// [`FIELD_SHADER`], which can do everything, with only these.
+    pub fn shader(self) -> String {
+        let switches = [("PRESSES", self.presses), ("CAN_BEND", self.bends)];
+        switches
+            .into_iter()
+            .fold(FIELD_SHADER.to_owned(), |shader, (name, is_on)| {
+                let all = format!("const {name}: bool = true;");
+                debug_assert!(shader.contains(&all), "{name} is no switch");
+                shader.replace(&all, &format!("const {name}: bool = {is_on};"))
+            })
+    }
+
+    /// Those that it takes to draw this.
+    pub fn for_flesh(field: &Field) -> Self {
+        Self {
+            presses: field.press().is_some(),
+            bends: field.one_skin().is_some(),
+        }
+    }
+
+    /// Those that are in both.
+    pub fn within(self, most: Self) -> Self {
+        Self {
+            presses: self.presses && most.presses,
+            bends: self.bends && most.bends,
+        }
+    }
 }
 
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
@@ -1011,11 +1045,10 @@ pub struct Frame {
 }
 
 /// What something that draws the body can do.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Kind {
     is_hairy: bool,
-    /// Whether it can draw skin that bends as one piece.
-    is_bent: bool,
+    abilities: Abilities,
 }
 
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
@@ -1029,13 +1062,12 @@ pub struct Renderer {
     /// How many segments the creature has.
     parts: usize,
     hair: HairLayer,
-    /// What draws the body, each made when it is first needed: without and with hair, and of
-    /// each one for stiff limbs and one for skin that bends as one piece.
-    bodies: [[Option<Later<wgpu::RenderPipeline>>; 2]; 2],
+    /// What draws the body, each made when it is first needed. The first one always stays.
+    bodies: HashMap<Kind, Later<wgpu::RenderPipeline>>,
     /// Which of them the creature is bound to, and which one it needs.
     body: Kind,
     needs: Kind,
-    /// Whether to wait for that, or to draw stiff limbs or no hair until it is there.
+    /// Whether to wait for that, or to leave out what cannot be drawn until it is there.
     is_patient: bool,
     bind_group: wgpu::BindGroup,
     kept: Kept,
@@ -1076,7 +1108,7 @@ impl Renderer {
         };
         let (map, pipeline) = std::thread::scope(|scope| {
             let map = scope.spawn(|| SpaceMap::new(device));
-            let pipeline = body_pipeline(device, format, body, false);
+            let pipeline = body_pipeline(device, format, body, Abilities::default());
             (map.join().expect("the map"), pipeline)
         });
         Self::with(gpu, format, studio, map, (body, pipeline), is_patient)
@@ -1093,7 +1125,7 @@ impl Renderer {
         let device = &gpu.device;
         let body = Kind {
             is_hairy: matches!(body, Body::Hairy),
-            is_bent: false,
+            abilities: Abilities::default(),
         };
         let mut hair = HairLayer::new(gpu, format);
         hair.set(gpu, &studio.seen_hair());
@@ -1113,6 +1145,7 @@ impl Renderer {
         let mut clay = ClayBuffer::new(device);
         clay.update(device, &gpu.queue, studio.seen(), paint(studio));
         let shape = Shape::new(studio.seen());
+        map.set_limit(Abilities::default());
         let mut kept = Kept::default();
         let mut renderer = Self {
             bind_group: bind(
@@ -1146,7 +1179,7 @@ impl Renderer {
             is_bone: false,
             bounds: (Vec3::ZERO, 0.0),
         };
-        *renderer.slot(body) = Some(Later::ready(pipeline));
+        renderer.bodies.insert(body, Later::ready(pipeline));
         renderer.show(gpu, studio, &Change::all());
         renderer
     }
@@ -1161,7 +1194,31 @@ impl Renderer {
 
     /// Gets ready for hair on the side, because that takes a while the first time.
     pub fn expect_hair(&mut self, gpu: &Gpu) {
-        self.expect(gpu, true, false);
+        let abilities = Abilities::default();
+        self.expect(
+            gpu,
+            Kind {
+                is_hairy: true,
+                abilities,
+            },
+        );
+    }
+
+    /// From now on nothing waits for the card to get ready. What it cannot draw yet is left out
+    /// until [`has_more_come`](Self::has_more_come).
+    pub fn hurry(&mut self) {
+        self.is_patient = false;
+    }
+
+    /// Whether something is left out because it cannot be drawn yet.
+    pub fn waits_for_more(&self) -> bool {
+        self.body != self.needs
+            && (self.needs.is_hairy || self.body.abilities != self.needs.abilities)
+    }
+
+    /// Whether loading the creature again would bring some of that.
+    pub fn has_more_come(&self) -> bool {
+        self.waits_for_more() && self.best() != self.body
     }
 
     fn follow_hair(&mut self, gpu: &Gpu, studio: &Studio) {
@@ -1175,48 +1232,47 @@ impl Renderer {
         }
     }
 
-    fn slot(&mut self, body: Kind) -> &mut Option<Later<wgpu::RenderPipeline>> {
-        &mut self.bodies[usize::from(body.is_hairy)][usize::from(body.is_bent)]
-    }
-
     /// Starts to make what draws such a body, if nobody has.
-    fn expect(&mut self, gpu: &Gpu, is_hairy: bool, is_bent: bool) {
+    fn expect(&mut self, gpu: &Gpu, body: Kind) {
         let (device, format) = (gpu.device.clone(), self.format);
-        let slot = self.slot(Kind { is_hairy, is_bent });
-        slot.get_or_insert_with(|| {
+        self.bodies.entry(body).or_insert_with(|| {
             Later::new(move || {
-                let body = if is_hairy { Body::Hairy } else { Body::Bare };
-                body_pipeline(&device, format, body, is_bent)
+                let hair = if body.is_hairy {
+                    Body::Hairy
+                } else {
+                    Body::Bare
+                };
+                body_pipeline(&device, format, hair, body.abilities)
             })
         });
-        if is_bent {
-            self.map.expect_bending(&gpu.device);
-        }
+        self.map.expect(&gpu.device, body.abilities);
     }
 
     fn is_ready(&self, body: Kind) -> bool {
-        let slot = &self.bodies[usize::from(body.is_hairy)][usize::from(body.is_bent)];
-        slot.as_ref().is_some_and(Later::is_ready) && (!body.is_bent || self.map.can_bend())
+        self.bodies.get(&body).is_some_and(Later::is_ready) && self.map.is_ready(body.abilities)
     }
 
     /// The best one for what the creature needs that is ready.
     fn best(&self) -> Kind {
-        let Kind { is_hairy, is_bent } = self.needs;
-        let by_worth = [
-            (is_hairy, is_bent),
-            (!is_hairy, is_bent),
-            (is_hairy, false),
-            (!is_hairy, false),
-        ];
-        let by_worth = by_worth.map(|(is_hairy, is_bent)| Kind { is_hairy, is_bent });
+        let Kind {
+            is_hairy,
+            abilities,
+        } = self.needs;
+        let only = |presses, bends| abilities.within(Abilities { presses, bends });
+        // Hair that is missing shows less than flesh in the wrong place.
+        let by_worth = [(true, true), (false, true), (true, false), (false, false)];
+        let by_worth = by_worth.into_iter().flat_map(|(presses, bends)| {
+            [is_hairy, !is_hairy].map(|is_hairy| Kind {
+                is_hairy,
+                abilities: only(presses, bends),
+            })
+        });
         let ready = by_worth.into_iter().find(|&body| self.is_ready(body));
         ready.expect("the first one stays")
     }
 
     fn pipeline(&self) -> &wgpu::RenderPipeline {
-        let Kind { is_hairy, is_bent } = self.body;
-        let slot = &self.bodies[usize::from(is_hairy)][usize::from(is_bent)];
-        let made = slot.as_ref().and_then(Later::made);
+        let made = self.bodies.get(&self.body).and_then(Later::made);
         made.expect("only what is there is picked")
     }
 
@@ -1224,9 +1280,9 @@ impl Renderer {
     pub(crate) fn set_bald(&mut self, pipeline: wgpu::RenderPipeline) {
         let bald = Kind {
             is_hairy: false,
-            is_bent: false,
+            abilities: Abilities::default(),
         };
-        *self.slot(bald) = Some(Later::ready(pipeline));
+        self.bodies.insert(bald, Later::ready(pipeline));
         // It may take far longer than the last one did.
         self.strips.doubt();
     }
@@ -1252,26 +1308,40 @@ impl Renderer {
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
         let flesh = studio.seen();
-        let is_shaped = |part: &Part| part.posed.shape().is_some();
         self.needs = Kind {
             is_hairy: !self.hair.is_empty(),
-            is_bent: flesh.one_skin().is_some(),
+            abilities: Abilities::for_flesh(flesh),
         };
-        let is_hairy = self.needs.is_hairy;
         if !self.is_ready(self.needs) {
-            self.expect(gpu, is_hairy, false);
+            self.expect(gpu, self.needs);
+            // Good enough until then.
+            let abilities = Abilities::default();
+            self.expect(
+                gpu,
+                Kind {
+                    abilities,
+                    ..self.needs
+                },
+            );
         }
-        if flesh.parts().iter().any(is_shaped) {
-            self.expect(gpu, is_hairy, true);
+        if flesh
+            .parts()
+            .iter()
+            .any(|part| part.posed.shape().is_some())
+        {
+            // It bends as soon as someone poses it.
+            let mut soon = self.needs;
+            soon.abilities.bends = true;
+            self.expect(gpu, soon);
         }
         if self.is_patient {
             self.wait_for(self.needs);
         }
         let body = self.best();
         self.wait_for(body);
-        self.map.set_stiff(!body.is_bent);
+        self.map.set_limit(body.abilities);
         let everything = Change::all();
-        let change = match body.is_bent == self.body.is_bent {
+        let change = match body.abilities == self.body.abilities {
             true => change,
             false => &everything,
         };
@@ -1293,33 +1363,18 @@ impl Renderer {
     }
 
     fn wait_for(&mut self, body: Kind) {
-        if let Some(slot) = self.slot(body) {
-            slot.get();
-        }
-        if body.is_bent {
-            self.map.get_ready();
+        if let Some(made) = self.bodies.get_mut(&body) {
+            made.get();
         }
     }
 
     /// Waits until everything that the creature needs can be drawn. It shows once the creature
     /// is [loaded](Self::load) again.
     pub fn get_ready(&mut self) {
-        for slot in self.bodies.as_flattened_mut().iter_mut().flatten() {
-            slot.get();
+        for body in self.bodies.values_mut() {
+            body.get();
         }
         self.map.get_ready();
-    }
-
-    /// Whether limbs are only stiff, or hair is missing, because something was not ready the
-    /// last time.
-    pub fn is_waiting(&self) -> bool {
-        let is_bald = self.needs.is_hairy && !self.body.is_hairy;
-        is_bald || self.needs.is_bent != self.body.is_bent
-    }
-
-    /// Whether [loading](Self::load) the creature again would show more of that.
-    pub fn is_due(&self) -> bool {
-        self.is_waiting() && self.best() != self.body
     }
 
     fn measure(&mut self, studio: &Studio) {
@@ -1654,14 +1709,14 @@ fn body_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         has_dynamic_offset: false,
         min_binding_size: None,
     };
-    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].map(|binding| {
+    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].map(|binding| {
         let ty = match binding {
             1 => buffer(wgpu::BufferBindingType::Uniform),
-            11 | 12 | 15 => wgpu::BindingType::Texture {
+            11 | 12 | 15 | 17 => wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float {
-                    filterable: binding != 15,
+                    filterable: binding < 15,
                 },
-                view_dimension: wgpu::TextureViewDimension::D3,
+                view_dimension: MovedSkin::dimension(binding),
                 multisampled: false,
             },
             13 => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
@@ -1684,10 +1739,12 @@ pub(crate) fn body_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     body: Body,
-    can_bend: bool,
+    abilities: Abilities,
 ) -> wgpu::RenderPipeline {
     // The map knows where the skin is.
-    let field = field_shader(can_bend).replace("FINDS_ALL = true", "FINDS_ALL = false");
+    let field = abilities
+        .shader()
+        .replace("FINDS_ALL = true", "FINDS_ALL = false");
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("viewport"),
         source: wgpu::ShaderSource::Wgsl((field + VIEWPORT_SHADER).into()),
@@ -1779,9 +1836,9 @@ fn bind(
         (9, &heads),
         (16, &hide),
     ];
-    let drift = match studio.seen().drift() {
-        Some(_) => drift_texture(device, &gpu.queue, studio.seen()),
-        None => map.no_drift().clone(),
+    let moved = match MovedSkin::is_needed(studio.seen()) {
+        true => MovedSkin::new(device, &gpu.queue, studio.seen()),
+        false => map.still().clone(),
     };
     let scar_height = studio.scars().max_relief();
     map.update(
@@ -1789,7 +1846,7 @@ fn bind(
         &gpu.queue,
         studio.seen(),
         scar_height,
-        (&shape, &drift),
+        (&shape, &moved),
         change,
     );
     let rest = [(1, view), (4, &handles), (10, map.buffer()), (14, tiles)];
@@ -1805,16 +1862,12 @@ fn bind(
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
-    for (binding, view) in (11..).zip(map.solid()) {
+    for (binding, view) in (11..).zip(map.solid()).chain(moved.views()) {
         entries.push(wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
         });
     }
-    entries.push(wgpu::BindGroupEntry {
-        binding: 15,
-        resource: wgpu::BindingResource::TextureView(&drift),
-    });
     entries.push(wgpu::BindGroupEntry {
         binding: 13,
         resource: wgpu::BindingResource::Sampler(&sampler),
