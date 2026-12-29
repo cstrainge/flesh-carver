@@ -91,6 +91,11 @@ pub fn bench(
     // Or it would time a creature that does not wear its sculpting yet.
     studio.finish_clay();
     let mut stage = Stage::new(gpu, studio, size)?;
+    // Or it would be drawn without its hair until that is ready.
+    let own = studio.locks_of_hair().to_vec();
+    if !own.is_empty() {
+        stage.renderer.set_hair(gpu, studio, &own);
+    }
     let frame = Frame {
         camera,
         size,
@@ -130,6 +135,10 @@ pub fn bench(
         rows.push(stage.time(what, studio, |_, i| turned(i))?);
     }
     stage.renderer.set_hair(gpu, studio, &[]);
+    if !own.is_empty() {
+        rows.push(stage.time("without hair", studio, |_, i| turned(i))?);
+        stage.renderer.set_hair(gpu, studio, &own);
+    }
 
     // The joint that is furthest out moves little else, and the one in the middle moves the
     // most.

@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{borrow::Cow, cell::RefCell};
 
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{Drift, Field, HairLook, Vec3};
@@ -18,6 +18,9 @@ const HIDING: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: [u32; 2] = [4, 1];
 /// The most strands in a lock, and how far apart the numbers of their first strands are.
 const STRIDE: u32 = 1024;
+/// How many triangles all hair is drawn with at most. A graphics card that takes too long over
+/// one image gets reset.
+const TRIANGLES: u64 = 8_000_000;
 /// How many strands there are in the fullest lock.
 const FULL: f32 = 400.0;
 
@@ -198,6 +201,23 @@ impl Lock {
             }
         })
     }
+}
+
+/// The same locks with fewer strands in each if all of them are too much to draw. The strands
+/// that stay are drawn fatter, so the locks are as full.
+fn thinned(locks: &[Lock]) -> Cow<'_, [Lock]> {
+    let triangles = |lock: &Lock| u64::from(lock.strands.min(STRIDE)) * u64::from(2 * lock.steps());
+    let all: u64 = locks.iter().map(triangles).sum();
+    if all <= TRIANGLES {
+        return locks.into();
+    }
+    let share = TRIANGLES as f64 / all as f64;
+    let mut fewer = locks.to_vec();
+    for lock in &mut fewer {
+        let strands = f64::from(lock.strands.min(STRIDE)) * share;
+        lock.strands = (strands as u32).max(1);
+    }
+    fewer.into()
 }
 
 /// How thick a lock is at a place from 0 at its root to 1 at its tip, relative to the most.
@@ -403,6 +423,7 @@ impl HairLayer {
 
     /// Shows these locks and no others.
     pub fn set(&mut self, gpu: &Gpu, locks: &[Lock]) {
+        let locks = thinned(locks);
         let points: Vec<LockPoint> = locks.iter().flat_map(Lock::packed).collect();
         let bytes: &[u8] = bytemuck::cast_slice(&points);
         if bytes.len() as u64 > self.locks.size() {
@@ -661,6 +682,28 @@ mod tests {
             // Straight through a bend is shorter.
             assert!((gap / gaps[0] - 1.0).abs() < 0.2, "{gaps:?}");
         }
+    }
+
+    #[test]
+    fn there_is_never_more_hair_than_a_card_can_take() {
+        let look = HairLook {
+            wave: 1.0,
+            tight: 1.0,
+            ..HairLook::default()
+        };
+        let mut lock = upright(Vec3::ZERO, 1.0, 0.1);
+        lock.look = look;
+        let triangles = |locks: &[Lock]| -> u64 {
+            let each = locks.iter().map(|l| u64::from(l.strands * 2 * l.steps()));
+            each.sum()
+        };
+        assert_eq!(*thinned(&[lock.clone()]), [lock.clone()]);
+        let many = vec![lock; 3000];
+        assert!(triangles(&many) > 50 * TRIANGLES);
+        let fewer = thinned(&many);
+        let left = triangles(&fewer);
+        assert!(left <= TRIANGLES && left > TRIANGLES / 2, "{left}");
+        assert_eq!(fewer.len(), many.len());
     }
 
     #[test]
