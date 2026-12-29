@@ -186,6 +186,8 @@ pub struct Desk<'a> {
     pub linked: usize,
     /// Whether the limb in hand is one of them, and how many there are like it, if a limb is.
     pub is_linked: bool,
+    /// How many whole limbs are selected together, if not all of them are linked yet.
+    pub can_link: usize,
     pub like: usize,
     pub muscles: MuscleKind,
     /// What a click makes, if not a fan.
@@ -494,7 +496,8 @@ pub enum Action {
     WholeLimb,
     /// Shows the joints of a solid limb, to work on them one by one.
     ItsPoints,
-    /// Links the limb in hand with those that are linked, or also all that are like it.
+    /// Links the limb in hand with those that are linked, or also all that are like it. With
+    /// several limbs selected, it links those.
     Link {
         all: bool,
     },

@@ -2103,11 +2103,14 @@ impl Clay {
             let up = from.dot(out);
             let after = match dab.brush {
                 Brush::Clay => {
-                    // Nearly square, so that strips have an edge, but one that fades.
-                    let [side, ahead] = [across, along].map(|way| from.dot(way).powi(4));
-                    let side = (side + ahead).sqrt().sqrt();
+                    // Strips have an edge to either side, but thin out where they start and
+                    // end, so that short ones run into each other.
+                    let [side, ahead] = [across, along].map(|way| from.dot(way).abs());
                     let weight = 0.35
-                        * fade(((side - 0.3) / 0.5).max(0.0))
+                        * fade(((side - 0.2) / 0.65).max(0.0))
+                        * fade(((ahead - 0.3) / 0.6).max(0.0))
+                        // Nothing further out than the width gets worked on.
+                        * fade(((away.sqrt() - 0.7) / 0.3).max(0.0))
                         * fade(((up.abs() - 0.2) / 0.4).max(0.0));
                     if weight <= 0.0 {
                         continue;
@@ -2116,7 +2119,7 @@ impl Clay {
                     let other = self.others(q, grid);
                     let distance = base - before - other;
                     let lift = strength.signum() * (0.05 + 0.3 * strength.abs());
-                    let plane = (up - lift) * width;
+                    let plane = (up - lift * fade(ahead)) * width;
                     let wanted = if strength > 0.0 {
                         distance.min(plane)
                     } else {

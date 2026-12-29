@@ -634,12 +634,12 @@ impl Studio {
             }
             return;
         }
-        // Nobody else may hold it, or all of it would be copied.
+        // Nobody else may hold it, or all of it would be copied. What shows alone holds it too.
+        self.seen.take();
         if plate.is_none() {
             self.flesh.set_clay(None);
             work(Arc::make_mut(&mut self.clay), &self.strokes);
             self.flesh.set_clay(Some(self.clay.clone()));
-            self.seen.take();
             return;
         }
         self.flesh.set_shells(&[]);
@@ -649,7 +649,6 @@ impl Studio {
             }
         }
         self.flesh.set_shells(&self.shells);
-        self.seen.take();
     }
 
     /// Puts the clay on flesh that has just been made, after bringing it up to date with
@@ -1286,6 +1285,9 @@ pub(super) mod tests {
         again.finish_clay();
         assert!(gap(again.flesh(), studio.flesh()) < 1e-4);
         // It is good to go on with.
+        again.set_brushes(studio.brushes());
+        // A share of this is how wide a brush is, and it is only measured when a file is opened.
+        again.size = studio.size;
         for studio in [&mut again, &mut studio] {
             stroke(studio, &camera, Vec3::Y * -0.08, Vec3::X * 0.05, true);
         }

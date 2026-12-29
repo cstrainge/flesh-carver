@@ -1268,6 +1268,14 @@ impl App {
             is_linked: self
                 .limb_in_hand()
                 .is_some_and(|limb| self.studio.linked().contains(&limb)),
+            can_link: match self.studio.group_limbs() {
+                limbs if self.tool != Tool::Select || limbs.len() < 2 => 0,
+                limbs => {
+                    let linked = self.studio.linked();
+                    let is_done = limbs.iter().all(|limb| linked.contains(limb));
+                    if is_done { 0 } else { limbs.len() }
+                }
+            },
             like: self
                 .limb_in_hand()
                 .map_or(0, |limb| self.studio.limbs_like(limb).len()),
@@ -1747,7 +1755,10 @@ impl App {
                 self.changed = true;
             }
             Action::Link { all } => {
-                if let Some(limb) = self.limb_in_hand() {
+                let group = self.studio.group_limbs();
+                if group.len() > 1 {
+                    self.studio.link(&group);
+                } else if let Some(limb) = self.limb_in_hand() {
                     let limbs = if all {
                         self.studio.limbs_like(limb)
                     } else {
@@ -5329,6 +5340,42 @@ pub mod tests {
         drag_new(&mut app, a, b);
         assert_eq!(app.studio.muscles().len(), 1);
         app
+    }
+
+    #[test]
+    fn limbs_that_are_picked_together_can_be_linked() {
+        let mut app = palm();
+        app.act(Action::Pick(Tool::Select));
+        let offer = |app: &App| {
+            let groups = crate::settings::groups(&app.desk());
+            let settings = groups.into_iter().flat_map(|group| group.settings);
+            let presses = settings.flat_map(|setting| match setting {
+                crate::settings::Setting::Buttons(presses) => presses,
+                _ => Vec::new(),
+            });
+            let labels = presses.map(|press| press.label.to_string());
+            let labels =
+                labels.filter(|label| label.contains("ink these") || label.contains("linked"));
+            labels.collect::<Vec<_>>()
+        };
+        assert!(offer(&app).is_empty());
+        let mut last = None;
+        for finger in ["index", "middle", "ring"] {
+            let part = Part::Limb(finger_start(&app, finger));
+            last = app.studio.toggle_part(part, last);
+        }
+        assert_eq!(offer(&app), ["Link these 3"]);
+        app.act(Action::Link { all: false });
+        assert_eq!(app.studio.linked().len(), 3);
+        assert_eq!(offer(&app), ["Release 3 linked"]);
+        app.act(Action::ReleaseLink);
+        assert!(app.studio.linked().is_empty());
+    }
+
+    fn finger_start(app: &App, finger: &str) -> Arc<str> {
+        let name = format!("{finger}.0");
+        assert!(app.studio.armature().find(&name).is_some(), "{name}");
+        name.into()
     }
 
     #[test]

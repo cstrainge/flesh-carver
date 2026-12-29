@@ -216,6 +216,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds and bones. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
+  Fingers, toes, spines or whole legs can be sculpted all at once: pick one with Select and
+  press *Link all*, or pick several and press *Link these*. A stroke on one lands on all, at
+  the size of each, until you press *Release*. Then each is on its own again.
   Nothing you sculpt is final: pick *Old strokes* on the right and click any stroke, however
   old, to drag it elsewhere, give it another brush, size or strength, or delete it. What you
   sculpted over it later stays and adapts.

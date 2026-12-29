@@ -480,6 +480,29 @@ mod tests {
     }
 
     #[test]
+    fn linked_limbs_are_sculpted_with_the_rest_hidden() {
+        let mut studio = beast("alone");
+        studio.set_mirror(false);
+        let limbs = ["ray1_left.0", "ray2_left.0", "ray3_left.0"];
+        let limbs = limbs.map(|name| studio.armature.find(name).unwrap());
+        studio.link(&limbs);
+        assert!(studio.isolate(&limbs));
+        let clay = Arc::as_ptr(&studio.clay);
+        // The window looks at what shows all the time.
+        studio.seen();
+        stroke_on(&mut studio, "ray1_left", 2, Brush::Inflate);
+        assert_eq!(studio.strokes.len(), 3);
+        assert_eq!(
+            Arc::as_ptr(&studio.clay),
+            clay,
+            "all of the clay was copied"
+        );
+        assert_eq!(studio.isolated().map(<[_]>::len), Some(3));
+        let shown = studio.seen().coat().expect("the clay shows").clay();
+        assert!(Arc::ptr_eq(shown, &studio.clay));
+    }
+
+    #[test]
     fn details_grow_and_shrink_with_their_limb() {
         let mut studio = beast("size");
         studio.set_mirror(false);
