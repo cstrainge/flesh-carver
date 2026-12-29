@@ -3,23 +3,27 @@
 # GitHub's computers.
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot/../.."
-New-Item -ItemType Directory -Force target/pictures, target/logs | Out-Null
+New-Item -ItemType Directory -Force target/pictures | Out-Null
 
 # Whoever has administrator rights in use, as on GitHub, gets no helpers that are installed for one
-# person only. So this starts itself once more without them, as Explorer normally runs.
-$log = "$PWD/target/logs/explorer.txt"
-if ((whoami /groups) -match 'S-1-16-(12288|16384)') {
-    Remove-Item $log -ErrorAction Ignore
-    $again = "$PWD/target/logs/explorer.cmd"
-    Set-Content $again "@cd /d `"$PWD`"", "@pwsh -NoProfile -File `"$PSCommandPath`" > `"$log.part`" 2>&1", "@move `"$log.part`" `"$log`""
-    icacls "$PWD/target" /grant '*S-1-5-32-545:(OI)(CI)M' /q
-    runas /trustlevel:0x20000 "cmd /c $($again.Replace('/', '\'))"
-    "runas ended with $LASTEXITCODE"
-    foreach ($try in 1..180) { if (Test-Path $log) { break }; Start-Sleep -Seconds 1 }
-    Get-Content $log, "$log.part" -ErrorAction Ignore
-    if (-not (Select-String -Quiet 'It all works' $log -ErrorAction Ignore)) { exit 1 }
-    exit 0
+# person only. So this gives those rights up first, and then runs the way Explorer normally does.
+Add-Type @'
+using System; using System.ComponentModel; using System.Runtime.InteropServices;
+public static class Rights {
+    [StructLayout(LayoutKind.Sequential)] struct Label { public IntPtr Sid; public int Attributes; }
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, int access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool ConvertStringSidToSid(string text, out IntPtr sid);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int kind, ref Label label, int size);
+    public static void GiveUp() {
+        if (!OpenProcessToken(GetCurrentProcess(), 0x88, out var token)) throw new Win32Exception();
+        if (!ConvertStringSidToSid("S-1-16-8192", out var sid)) throw new Win32Exception();
+        var label = new Label { Sid = sid, Attributes = 0x20 };
+        if (!SetTokenInformation(token, 25, ref label, Marshal.SizeOf<Label>() + 12)) throw new Win32Exception();
+    }
 }
+'@
+[Rights]::GiveUp()
 whoami /groups | Select-String 'Label'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type @'
