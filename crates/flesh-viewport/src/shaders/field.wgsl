@@ -190,6 +190,7 @@ const PRESSES: bool = true;
 
 /// Whether the samples of a pixel share their steps, see `Abilities`.
 const SHARES_STEPS: bool = true;
+const ASKS_FLESH: bool = true;
 
 fn has_press() -> bool {
     if !PRESSES {
