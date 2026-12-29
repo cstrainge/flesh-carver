@@ -80,7 +80,11 @@ impl Deed {
             ],
             Brush::Flat => [
                 ("Flatten", "Planes off what stands out", colors::FLAT),
-                ("Fill", "Fills up hollows until they are level", colors::FILL),
+                (
+                    "Fill",
+                    "Fills up hollows until they are level",
+                    colors::FILL,
+                ),
             ],
             Brush::Crease => [
                 ("Crease", "Cuts a sharp line", colors::CREASE),

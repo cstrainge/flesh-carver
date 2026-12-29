@@ -1609,7 +1609,8 @@ impl Clay {
         const AROUND: usize = 6;
         let (across, ahead) = (spot.across(), spot.ahead());
         let height = |i: usize| {
-            let turn = (i as f32 + 0.5 * (i / AROUND) as f32) * std::f32::consts::TAU / AROUND as f32;
+            let turn =
+                (i as f32 + 0.5 * (i / AROUND) as f32) * std::f32::consts::TAU / AROUND as f32;
             let away = RINGS[i / AROUND] * width;
             let q = spot.at + (across * turn.cos() + ahead * turn.sin()) * away;
             let distance = self.mold.distance(q) - self.lookup(q, true);
