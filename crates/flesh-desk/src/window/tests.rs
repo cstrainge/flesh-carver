@@ -377,17 +377,16 @@ fn a_slider_follows_the_hand_until_it_lets_go(cx: &mut TestAppContext) {
 fn a_tab_only_changes_the_list(cx: &mut TestAppContext) {
     let (shell, cx) = open_arm(cx);
     act(&shell, Action::Pick(Tool::Pose), cx);
-    // Sculpt is the fourth, and Crease the fourth row of brushes.
+    // Sculpt is the fourth.
     on_the_bar(&shell, 3, true, cx);
     assert_eq!(tool(&shell, cx), Tool::Pose);
     on_the_bar(&shell, 3, false, cx);
     assert_eq!(tool(&shell, cx), Tool::Sculpt);
     let picked = shell.read_with(cx, |shell, _| {
         let entries = crate::bar::entries(&shell.app.desk());
-        let on = entries.into_iter().find(|entry| entry.is_on);
-        on.map(|entry| entry.name)
+        entries.iter().position(|entry| entry.is_on)
     });
-    assert_eq!(picked.as_deref(), Some("Crease"));
+    assert_eq!(picked, Some(3));
 }
 
 #[gpui::test]
