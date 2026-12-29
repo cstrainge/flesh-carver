@@ -77,8 +77,35 @@ impl Studio {
         }
         let like = self.limbs_like(first);
         let limb = homes().find(|limb| like.contains(limb)).unwrap_or(limb);
-        let both = [Some(limb), self.across_from(limb)];
-        both.into_iter().flatten().collect()
+        // A claw that is done is not for the flesh of a finger, but for the claw on it.
+        let is_hard = |limb: JointId| self.is_hard(limb);
+        let limb = match is_hard(first) == is_hard(limb) {
+            true => Some(limb),
+            false if is_hard(first) => self.hard_limb_on(limb),
+            false => homes().find(|limb| !is_hard(*limb)),
+        };
+        let limb = limb.filter(|limb| *limb != first && Some(*limb) != twin);
+        let both = limb.map(|limb| [Some(limb), self.across_from(limb)]);
+        both.into_iter().flatten().flatten().collect()
+    }
+
+    /// Whether a limb is solid all along, as a claw or a horn is.
+    pub fn is_hard(&self, first: JointId) -> bool {
+        let mut joints = self.after_start(self.armature.name(first)).peekable();
+        joints.peek().is_some() && joints.all(|joint| self.armature.is_solid(joint))
+    }
+
+    /// The first solid limb that grows from this one.
+    fn hard_limb_on(&self, limb: JointId) -> Option<JointId> {
+        let (name, _) = self.armature.name(limb).rsplit_once('.')?;
+        let joints = self.armature.joints(&self.pose).into_iter();
+        let mut starts = joints
+            .map(|(joint, _)| joint)
+            .filter(|joint| self.armature.name(*joint).ends_with(".0") && self.is_hard(*joint));
+        starts.find(|start| {
+            let home = self.armature.parent_of(*start);
+            home.is_some_and(|home| self.armature.name(home).split('.').next() == Some(name))
+        })
     }
 
     /// The bones of a limb and of all that hangs on it.
@@ -416,6 +443,53 @@ mod tests {
                 limb,
                 "{joint}"
             );
+        }
+    }
+
+    #[test]
+    fn a_claw_goes_onto_the_claw_of_a_finger_and_not_onto_its_flesh() {
+        let mut studio = Creature::demo().studio;
+        let find = |studio: &Studio, name: &str| studio.armature.find(name).unwrap();
+        let [claw, finger, other] =
+            ["claw_thumb.0", "middle.0", "claw_middle.0"].map(|name| find(&studio, name));
+        assert!(studio.is_hard(claw) && !studio.is_hard(finger));
+        studio.set_finished(Some(claw));
+        assert_eq!(studio.to_make_like_it(finger), [other]);
+        assert_eq!(studio.to_make_like_it(other), [other]);
+        assert!(studio.to_make_like_it(find(&studio, "thumb.0")).is_empty());
+        // The other way round a claw stands for the finger that it is on.
+        studio.set_finished(Some(find(&studio, "index.0")));
+        assert_eq!(studio.to_make_like_it(other), [finger]);
+
+        studio.set_finished(Some(claw));
+        let bones = studio.flesh().parts().len();
+        assert_eq!(studio.duplicate_more(&[other]), Some(1));
+        assert!(!studio.is_hard(find(&studio, "middle.0")));
+        assert_eq!(studio.flesh().parts().len(), bones);
+    }
+
+    #[test]
+    fn a_tendon_stays_on_a_finger_that_becomes_hard() {
+        let mut studio = Creature::demo().studio;
+        let ends = |studio: &Studio| -> Vec<[Vec3; 2]> {
+            let cords = studio.flesh().parts().iter();
+            let cords = cords.filter(|part| part.name.contains("/strap/"));
+            cords
+                .map(|part| [part.posed.start(), part.posed.end()])
+                .collect()
+        };
+        let before = ends(&studio);
+        assert!(!before.is_empty());
+        let form = studio
+            .solid(studio.handle_named("claw_thumb.1").unwrap())
+            .unwrap()
+            .1;
+        let first = studio.handle_named("middle.1").unwrap();
+        assert!(studio.set_solid(first, 1.0, form));
+        studio.drop_joint();
+        assert!(studio.is_hard(studio.armature.find("middle.0").unwrap()));
+        for (a, b) in before.iter().flatten().zip(ends(&studio).iter().flatten()) {
+            assert!(a.distance(*b) < 0.05, "from {a} to {b}");
         }
     }
 

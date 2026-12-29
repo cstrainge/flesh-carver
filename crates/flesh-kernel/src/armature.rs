@@ -3279,11 +3279,20 @@ impl Armature {
                 let bone = parts.iter().find(|(.., part)| part.name == root.home);
                 let seat = match bone {
                     Some((.., part)) => Seat::on([&part.rest, &part.posed][pose], root.along),
-                    // The root is a ball of its own only until something grows from it.
-                    None => {
-                        let (at, turn) = frames[pose][0];
-                        Seat { at, turn }
-                    }
+                    None => match self.solid_bone(&root.home) {
+                        // It may have become solid after the strap was put on it.
+                        Some((rest, pivot)) => {
+                            let start = rest.start();
+                            let (at, turn) = frames[pose][pivot];
+                            let to = at + turn * (start - self.joint(pivot).1.position);
+                            Seat::on(&rest.carried(start, turn, to), root.along)
+                        }
+                        // The root is a ball of its own only until something grows from it.
+                        None => {
+                            let (at, turn) = frames[pose][0];
+                            Seat { at, turn }
+                        }
+                    },
                 };
                 RootSeat {
                     seat,
