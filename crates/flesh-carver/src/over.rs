@@ -7,6 +7,7 @@ use flesh_viewport::{
     Tool,
     ball::{self, BallPart},
     colors::{ALARM, BONE, DIM, EDGE, OXBLOOD, PANEL},
+    commands,
     desk::{Action, Desk, Spin},
     plain,
     settings::{About, BONE_STRENGTH, Group, Setting, Slide},
@@ -150,7 +151,8 @@ impl Shell {
                 }));
             with_tip(
                 switch,
-                "What you do on one side happens on the other too (M)",
+                desk.keymap
+                    .tell("What you do on one side happens on the other too (`M`)"),
             )
         });
         if slides.is_empty() && mirror.is_none() {
@@ -321,8 +323,8 @@ impl Shell {
             look::button("ground", shows).on_click(cx.listener(move |this, _, window, cx| {
                 this.act(Action::ShowGround(!shows), window, cx);
             }));
-        let small = |button: gpui::Stateful<gpui::Div>, name: &'static str, tip: &'static str| {
-            with_tip(button, tip)
+        let small = |button: gpui::Stateful<gpui::Div>, name: &'static str, tip: &str| {
+            with_tip(button, desk.keymap.tell(tip))
                 .flex_1()
                 .h(px(26.0))
                 .px(px(4.0))
@@ -336,11 +338,11 @@ impl Shell {
             }));
         let row = || div().flex().items_center().gap(px(4.0));
         let first = row()
-            .child(small(back, "Back", "The view before this one (comma)"))
+            .child(small(back, "Back", "The view before this one (`,`)"))
             .child(small(
                 ground,
                 "Ground",
-                "A grid under the creature that shows level (G)",
+                "A grid under the creature that shows level (`G`)",
             ));
         let groups = plain::groups(desk);
         let strength = groups.iter().find_map(|group| {
@@ -356,7 +358,7 @@ impl Shell {
             .child(small(
                 bones,
                 "Bones",
-                "Shows the bones and joints, or hides them to see the creature as it is (B)",
+                "Shows the bones and joints, or hides them to see the creature as it is (`B`)",
             ))
             .children(strength);
         div()
@@ -424,10 +426,13 @@ impl Shell {
                     this.act(Action::GoTo(at), window, cx);
                 }),
             );
-        let (words, can) = match (desk.is_close, desk.can_step_in) {
-            (true, _) => ("Space steps back", true),
-            (false, true) => ("Space goes back in", true),
-            (false, false) => ("Whole creature", false),
+        let key = commands::step_key(desk.keymap);
+        let (words, can) = match (desk.is_close, desk.can_step_in, key) {
+            (true, _, Some(key)) => (format!("{key} steps back"), true),
+            (true, _, None) => ("Step back".to_owned(), true),
+            (false, true, Some(key)) => (format!("{key} goes back in"), true),
+            (false, true, None) => ("Go back in".to_owned(), true),
+            (false, false, _) => ("Whole creature".to_owned(), false),
         };
         let step = div()
             .id("step")

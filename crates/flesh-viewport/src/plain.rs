@@ -7,6 +7,7 @@ use flesh_kernel::{Brush, CAPTURED};
 use crate::{
     Kind, MASK_COLORS, Print, Room, Tool, TurnGrip,
     colors::{Color, NOD, SWAY, TWIST},
+    commands,
     desk::{Action, Desk},
     expressions,
     settings::{About, Group, Own, Press, Setting, Slide},
@@ -30,13 +31,17 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
 }
 
 /// How to look at the creature from elsewhere right now.
-pub fn view_hint(desk: &Desk<'_>) -> &'static str {
+pub fn view_hint(desk: &Desk<'_>) -> String {
     let is_trimming = desk.tool == Tool::Sculpt && desk.brushes.picked == Brush::Trim;
     if is_trimming && !desk.picks_strokes {
         // A line can start beside the creature.
-        return "Right-drag to turn, or hold V and Z and drag. Scroll: zoom.";
+        return match commands::turning_keys(desk.keymap) {
+            Some(keys) => format!("Right-drag to turn, or hold {keys} and drag. Scroll: zoom."),
+            None => "Right-drag to turn. Scroll: zoom.".to_owned(),
+        };
     }
     "Drag beside the creature to turn it, or right-drag to turn around a spot. Scroll: zoom."
+        .to_owned()
 }
 
 /// How to print the creature, while that is being asked.
@@ -86,9 +91,10 @@ fn plain(own: Own, desk: &Desk<'_>) -> Vec<Setting> {
         Own::Limits => limits(desk),
         Own::Lock => vec![Setting::Switch {
             label: "Locked",
-            more: "Both sides of it move as one piece. To move one joint alone, hold Ctrl or Cmd \
-                   as you drag it."
-                .to_owned(),
+            more: desk.keymap.tell(
+                "Both sides of it move as one piece. To move one joint alone, hold Ctrl as \
+                   you drag it.",
+            ),
             is_on: desk.turning == Some(Kind::Locked),
             act: |locks| Action::Turning(if locks { Kind::Locked } else { Kind::Free }),
         }],

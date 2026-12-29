@@ -91,6 +91,8 @@ const LINE: f32 = 0.5;
 const SPACING: f32 = 0.15;
 /// How far from the skin [`Brush::Edge`] and [`Brush::Flat`] work, in widths.
 const KEEN: f32 = 0.2;
+/// How deep a stroke of [`Brush::Edge`] cuts into what is beside the edge at most, in widths.
+const SHAVED: f32 = 0.02;
 /// How far [`Brush::Inflate`] swells the skin at most in one stroke, in widths.
 const SWELL: f32 = 0.35;
 /// How steep piled up clay is at least, see [`Dab::steep`].
@@ -628,6 +630,8 @@ struct Dab {
     /// How much the distance to the clay changes there per unit travelled, before the stroke.
     /// It should be 1, and grows where clay is piled up.
     steep: f32,
+    /// Whether [the stroke spares](Scar::spares) what is beside it.
+    spares: bool,
 }
 
 impl Spot {
@@ -659,6 +663,7 @@ impl Dab {
             gape: 0.0,
             flanks: [(zero, zero); 2],
             steep: 1.0,
+            spares: false,
         }
     }
 
@@ -1878,6 +1883,7 @@ impl Clay {
                 _ => [(spot.at, spot.out); 2],
             };
             self.dab(Dab {
+                spares: false,
                 flow: None,
                 brush,
                 spot,
@@ -2022,6 +2028,7 @@ impl Clay {
             self.dab(Dab {
                 flow: None,
                 steep: 1.0,
+                spares: scar.spares(),
                 brush: Brush::Edge,
                 spot,
                 width,
@@ -2122,6 +2129,7 @@ impl Clay {
         };
         self.dab(Dab {
             steep: 1.0,
+            spares: false,
             brush: Brush::Move,
             spot,
             width,
@@ -2942,14 +2950,14 @@ impl Clay {
         finer(near.collect(), &[&shares; 3])
     }
 
-    /// What is on the coarse grid at each node of a fine brick.
-    fn coarse_height(&self, at: [i32; 3]) -> Box<Page> {
+    /// What is on the coarse grid at each node of a fine brick, or was `before` the stroke.
+    fn coarse_height(&self, at: [i32; 3], before: bool) -> Box<Page> {
         const NEAR: usize = SIDE / FINER + 1;
         let above = parent(at).0;
-        let Some(page) = self.page_at(above, 0) else {
+        let page = self.page_at(above, 0);
+        let Some(page) = page.and_then(|page| self.values(page, before)) else {
             return Box::new(EMPTY);
         };
-        let page = &self.pages[page as usize - 1];
         let steps = SIDE / FINER;
         let first = at.map(|i| i.rem_euclid(FINER as i32) as usize * steps);
         let near = (0..NEAR * NEAR * NEAR).map(|i| {
@@ -3140,7 +3148,7 @@ impl Clay {
                 false => self.even_base(*at, GRID).into(),
             };
             let own = page(*at, GRID).unwrap_or(&EMPTY);
-            let coarse = self.coarse_height(*at);
+            let coarse = self.coarse_height(*at, false);
             let stands = std::array::from_fn(|i| own[i] + coarse[i] - base[i]);
             (*at, Box::new(stands))
         });
@@ -3480,11 +3488,20 @@ impl Clay {
             && children(brick)
                 .iter()
                 .all(|at| self.page_at(*at, 2).is_none());
-        let coarse = is_plain.then(|| self.coarse_height(brick));
+        let coarse = is_plain.then(|| self.coarse_height(brick, false));
         let others = |i: usize, q: Vec3| match &coarse {
             Some(coarse) => coarse[i],
             None => self.others(q, grid),
         };
+        // What there was in all when the stroke began.
+        let began = (is_plain && dab.spares).then(|| {
+            let mut began = self.coarse_height(brick, true);
+            let own = self.page_at(brick, grid);
+            if let Some(own) = own.and_then(|page| self.values(page, true)) {
+                began.iter_mut().zip(own).for_each(|(sum, own)| *sum += own);
+            }
+            began
+        });
         let mut new: Option<Box<Page>> = None;
         for (i, &before) in old.iter().enumerate() {
             let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
@@ -3571,7 +3588,16 @@ impl Clay {
                         continue;
                     }
                     let distance = base - before - others(i, q);
-                    let wanted = dab.keen(q, distance);
+                    let mut wanted = dab.keen(q, distance);
+                    if strength > 0.0 && dab.spares {
+                        // What bulges beside the edge is not to be planed off, only cut into a
+                        // bit, and every dab has to agree on how far.
+                        let height = began.as_ref().map(|began| began[i]);
+                        let start = base - height.unwrap_or_else(|| self.lookup(q, true));
+                        let most = SHAVED * width;
+                        let cut = (wanted - start).max(0.0) / most;
+                        wanted = wanted.min(start + most * cut.tanh());
+                    }
                     // Where both are far out or deep inside nothing has to change.
                     let far = distance.min(wanted).max(-distance.max(wanted));
                     let near = fade(((4.0 * far / self.keen_reach(width) - 1.0) / 3.0).max(0.0));
@@ -4252,15 +4278,19 @@ impl Clay {
         let Some(page) = self.page_at(at.to_array().map(|x| x as i32), grid) else {
             return 0.0;
         };
-        let values = if !before {
-            &self.pages[page as usize - 1]
-        } else if self.births[page as usize - 1] > self.patch.since {
-            return 0.0;
-        } else {
-            let old = self.patch.before.get(&page);
-            old.unwrap_or(&self.pages[page as usize - 1])
-        };
-        interpolate(values, (from - at) * SIDE as f32).0
+        self.values(page, before).map_or(0.0, |values| {
+            interpolate(values, (from - at) * SIDE as f32).0
+        })
+    }
+
+    /// What is in a page, or was `before`. None if it was not there yet.
+    fn values(&self, page: u32, before: bool) -> Option<&Page> {
+        let now: &Page = &self.pages[page as usize - 1];
+        if !before {
+            return Some(now);
+        }
+        let is_new = self.births[page as usize - 1] > self.patch.since;
+        (!is_new).then(|| self.patch.before.get(&page).map_or(now, |old| &**old))
     }
 
     fn lookup(&self, q: Vec3, before: bool) -> f32 {

@@ -40,6 +40,7 @@ pub(crate) fn file(kind: Kind, shows: &str) -> String {
         Kind::Plate => "plate",
         Kind::Eye => "eye",
         Kind::Tooth => "tooth",
+        Kind::Hair => "hair",
     };
     format!("{kind}_{shows}.png")
 }
@@ -91,6 +92,8 @@ const BLEED: f32 = 1.0 / 256.0;
 const BAND: usize = 32;
 /// How far around a point other flesh can shade it, relative to the size of the creature.
 const SHADE: f32 = 0.16;
+/// How far out it looks for the other side of a small fold, relative to the same.
+const CREASES: [f32; 2] = [0.0012, 0.004];
 /// How thick flesh has to be to let no light through, relative to the same.
 const OPAQUE: f32 = 0.2;
 /// How far apart pores are, relative to the same. It is 2 to 3 mm on a grown man.
@@ -669,6 +672,8 @@ fn empty(piece: &Patch) -> Look {
             Kind::Plate => PLATE,
             Kind::Eye => piece.eye.map_or(PUPIL, |eye| eye.white),
             Kind::Tooth => TOOTH,
+            // Whoever makes it brings its pictures.
+            Kind::Hair => TOOTH,
         }),
         normal: [128, 128, 255],
         surface: [255, 128, 0],
@@ -708,6 +713,16 @@ impl Ground<'_> {
         normal
             .lerp(out, steep * (1.0 - smoothstep(0.4, 0.95, room)))
             .normalize_or(out)
+    }
+
+    /// How much light gets into the small folds at a point, which are too small for the
+    /// [light](Self::light) at the points of the mesh.
+    fn creased(&self, p: Vec3, out: Vec3, pixel: f32, distance: impl Fn(Vec3) -> f32) -> f32 {
+        let folds = CREASES.map(|far| {
+            let far = (far * self.size).max(2.0 * pixel);
+            1.0 - distance(p + out * far) / far
+        });
+        1.0 - 0.6 * smoothstep(0.06, 0.9, folds[0].max(folds[1]))
     }
 
     fn light(&self, p: Vec3, out: Vec3, is_skin: bool) -> Light {
@@ -1066,6 +1081,8 @@ impl Ground<'_> {
         let socket = sockets.fold(0.0, f32::max);
 
         let [open, thick, red, green, blue, below] = spot.light;
+        let out = spot.normal.normalize_or(Vec3::Y);
+        let open = open * self.creased(p, out, spot.pixel, |p| self.surface(piece, p));
         // What lies under it is in masks of its own, and does not show in the window.
         let color = worn.map_or(FLESH, |worn| FLESH.lerp(worn.color, worn.cover));
         let rough = 0.52 - 0.08 * muscle - 0.1 * bone + 0.14 * (1.0 - open);
@@ -1127,7 +1144,8 @@ impl Ground<'_> {
         let stain = edge
             .max(-180.0 * self.relief.plate_relief(p))
             .clamp(0.0, 1.0);
-        let open = spot.light[0];
+        let out = spot.normal.normalize_or(Vec3::Y);
+        let open = spot.light[0] * self.creased(p, out, spot.pixel, hard);
         let (bare, rough) = match &field.plates()[plate] {
             limb if limb.is_limb => (limb.light_at(p), 0.65 - 0.5 * limb.shine),
             _ => (PLATE, 0.5),
@@ -1199,7 +1217,17 @@ fn turned(spot: &Spot, normal: Vec3) -> [u8; 3] {
     } else {
         Vec3::Z
     };
-    own.to_array().map(|v| bits(0.5 + 0.5 * v))
+    // With 256 steps, broad shiny skin would show bands. Noise of up to one step hides them.
+    let mut seed = spot.p.to_array().iter().fold(0x9e37_79b9_u32, |seed, v| {
+        (seed ^ v.to_bits())
+            .wrapping_mul(0x85eb_ca6b)
+            .rotate_left(13)
+    });
+    own.to_array().map(|v| {
+        seed = (seed ^ (seed >> 15)).wrapping_mul(0x2c1b_3c6d);
+        let part = (seed >> 8) as f32 / (1 << 24) as f32;
+        ((0.5 + 0.5 * v).clamp(0.0, 1.0) * 255.0 + part) as u8
+    })
 }
 
 /// What is painted on an eyeball, as in the window.
