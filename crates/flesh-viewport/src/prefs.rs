@@ -17,6 +17,7 @@ use crate::{
     commands::Entry,
     engines::EngineKind,
     keymap::{Cap, Keymap, Keys, Role},
+    place::{Panels, Place},
 };
 
 const FILE: &str = "preferences.toml";
@@ -517,6 +518,23 @@ impl Prefs {
             table.remove("folders");
             put_folders(table, folders);
         });
+    }
+
+    /// Where the window was.
+    pub fn place(&self) -> Option<Place> {
+        Place::read(&self.known)
+    }
+
+    pub fn keep_place(&mut self, place: &Place) {
+        self.change(|table| place.put(table));
+    }
+
+    pub fn panels(&self) -> Panels {
+        Panels::read(&self.known)
+    }
+
+    pub fn keep_panels(&mut self, panels: &Panels) {
+        self.change(|table| panels.put(table));
     }
 
     pub fn set_project(&mut self, project: &Path) {

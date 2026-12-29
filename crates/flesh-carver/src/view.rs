@@ -390,6 +390,14 @@ impl View {
         self.engine().gpu.is_busy()
     }
 
+    /// Which graphics card draws, and how.
+    pub fn card(&self) -> String {
+        let card = self.engine().gpu.adapter.get_info();
+        let words = [card.name, card.backend.to_string(), card.driver_info];
+        let words: Vec<_> = words.into_iter().filter(|word| !word.is_empty()).collect();
+        words.join(", ")
+    }
+
     /// Whether the graphics card has given up. Only a new view helps then.
     pub fn is_lost(&self) -> bool {
         self.engine().gpu.is_lost()

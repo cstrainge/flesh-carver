@@ -14,8 +14,8 @@ use rayon::prelude::*;
 use crate::{
     Kind, Model, Piece, Shape,
     model::limbs,
-    through::Layers,
-    tint::{Relief, Stain},
+    through::{Layers, Through},
+    tint::{Corner, Relief, Stain},
     unwrap::cells,
 };
 
@@ -104,6 +104,8 @@ const SHADE: f32 = 0.16;
 const CREASES: [f32; 2] = [0.0012, 0.004];
 /// How thick flesh has to be to let no light through, relative to the same.
 const OPAQUE: f32 = 0.2;
+/// Where a seam ends, from the plate that makes it, in parts of the size.
+const SEAM: f32 = 0.008;
 /// How far apart pores are, relative to the same. It is 2 to 3 mm on a grown man.
 const PORES: f32 = 0.0028;
 /// How much of the skin is in a pore, see [`pore`].
@@ -243,14 +245,40 @@ impl Coats {
     }
 }
 
-/// The relief at the corners of a brick, for each of some sizes, and where a point is between them.
-pub(crate) type Near<'a> = (&'a [u8], Option<&'a [Relief; 8]>, Vec3);
+/// What is known about a brick, and where a point is in it.
+#[derive(Clone, Copy)]
+pub(crate) struct Near<'a> {
+    /// The sizes of folds and edges that looks ask for.
+    pub sizes: &'a [u8],
+    pub corners: Option<&'a [Corner; 8]>,
+    pub seams: &'a Seams,
+    /// From 0 to 1 along each axis.
+    pub part: Vec3,
+}
 
-fn near_relief((sizes, corners, part): Near, size: u8) -> [f32; 2] {
-    let which = sizes.iter().position(|known| *known == size);
-    let Some((which, corners)) = which.zip(corners) else {
-        return [0.0; 2];
-    };
+/// What can come close enough to a brick to make a seam in it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Seams {
+    plates: Vec<usize>,
+    skin: bool,
+}
+
+impl Near<'_> {
+    fn relief(&self, size: u8) -> [f32; 2] {
+        let which = self.sizes.iter().position(|known| *known == size);
+        which.map_or([0.0; 2], |which| self.mixed(|corner| corner.relief[which]))
+    }
+
+    /// Something that is known at the corners.
+    fn mixed(&self, known: impl Fn(&Corner) -> [f32; 2]) -> [f32; 2] {
+        self.corners.map_or([0.0; 2], |corners| {
+            mixed(corners.each_ref().map(known), self.part)
+        })
+    }
+}
+
+/// What is between the corners of a cube.
+fn mixed(corners: [[f32; 2]; 8], part: Vec3) -> [f32; 2] {
     let mut sum = [0.0; 2];
     for (i, corner) in corners.iter().enumerate() {
         let side = |axis: usize| {
@@ -261,7 +289,7 @@ fn near_relief((sizes, corners, part): Near, size: u8) -> [f32; 2] {
             }
         };
         let share = side(0) * side(1) * side(2);
-        for (sum, value) in sum.iter_mut().zip(corner[which]) {
+        for (sum, value) in sum.iter_mut().zip(corner) {
             *sum += share * value;
         }
     }
@@ -811,27 +839,28 @@ impl<'a> Ground<'a> {
     /// What all looks and sculpted scars come to at a point of the skin, where `out` is the way
     /// out.
     pub(crate) fn skin_tint(&self, p: Vec3, out: Vec3, near: Near) -> Stain {
-        let (muscle, bone, _) = self.under(p);
-        let needs_light = self.coats.iter().any(|coat| {
+        let asks_under = self.coats.iter().any(|coat| {
             let places = &coat.finish.places;
-            places.thin > 0 || places.bone > 0
+            places.muscle > 0 || places.bone > 0
         });
-        let [_, thick, .., below] = match needs_light {
-            true => self.light(p, out, true),
-            false => [1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+        let (muscle, bone, _) = if asks_under {
+            self.under(p)
+        } else {
+            (0.0, 0.0, 0.0)
         };
+        let [thin, below] = near.mixed(|corner| corner.depth);
         let site = Site {
             bone: bone.max(below),
-            thin: 1.0 - smoothstep(0.1, 0.6, thick),
+            thin,
             muscle,
             ..Site::default()
         };
         let look = self.coated(
             p,
             out,
-            None,
+            (None, Some(near.seams)),
             site,
-            |size| near_relief(near, size),
+            |size| near.relief(size),
             Coated {
                 under: self
                     .field
@@ -857,7 +886,7 @@ impl<'a> Ground<'a> {
 
     /// The same for a plate.
     pub(crate) fn plate_tint(&self, plate: usize, p: Vec3, out: Vec3, near: Near) -> Stain {
-        let hard = |size| near_relief(near, size);
+        let hard = |size| near.relief(size);
         let site = Site::default();
         let limb = &self.field.plates()[plate];
         let bare = Coated {
@@ -873,7 +902,9 @@ impl<'a> Ground<'a> {
             },
             ..Coated::NOTHING
         };
-        self.coated(p, out, Some(plate), site, hard, bare).stain()
+        let seams = Some(near.seams);
+        self.coated(p, out, (Some(plate), seams), site, hard, bare)
+            .stain()
     }
 
     /// The sizes of folds and edges that looks ask for.
@@ -887,6 +918,44 @@ impl<'a> Ground<'a> {
         sizes.sort_unstable();
         sizes.dedup();
         sizes
+    }
+
+    /// Whether any look asks how thin the skin is or how close bone is.
+    pub(crate) fn asks_depth(&self) -> bool {
+        self.coats.iter().any(|coat| {
+            let places = &coat.finish.places;
+            places.thin > 0 || places.bone > 0
+        })
+    }
+
+    /// How thin the flesh is at a point of the skin, and how much bone is close below, both from
+    /// 0 to 1.
+    pub(crate) fn depth(&self, p: Vec3, out: Vec3) -> [f32; 2] {
+        let thick = self.thickness(p, out);
+        [1.0 - smoothstep(0.1, 0.6, thick), self.below(p, out).dense]
+    }
+
+    /// What can make a seam within `radius` of a point, on the skin or on this `plate`.
+    pub(crate) fn seams_near(&self, p: Vec3, radius: f32, plate: Option<usize>) -> Seams {
+        let asks = self.coats.iter().map(|coat| &coat.finish);
+        let asks = asks.filter(|finish| finish.places.seams > 0);
+        let widest = asks.map(|finish| Spread::scale(finish.spread.size));
+        let Some(widest) = widest.reduce(f32::max) else {
+            return Seams::default();
+        };
+        // Distances are not exact everywhere.
+        let far = 1.6 * (radius + SEAM * widest * self.size);
+        let is_near = |i: &usize| {
+            let other = &self.field.plates()[*i];
+            Some(*i) != plate
+                && (plate.is_some() || other.peel > 0.0)
+                && p.distance(other.center) < other.radius + other.thickness + far
+                && self.field.plate_distance(*i, p).abs() < far
+        };
+        Seams {
+            plates: (0..self.field.plates().len()).filter(is_near).collect(),
+            skin: plate.is_some() && self.field.whole_skin(p).abs() < far,
+        }
     }
 
     /// [`relief_at`](Self::relief_at) for each of these sizes, close to a point near the surface.
@@ -996,6 +1065,13 @@ impl<'a> Ground<'a> {
         if !is_skin {
             return [open, 1.0, 0.0, 0.0, 0.0, 0.0];
         }
+        let below = self.below(p, out);
+        let [red, green, blue] = below.color.to_array();
+        [open, self.thickness(p, out), red, green, blue, below.dense]
+    }
+
+    /// How thick the flesh is under a point of the skin, up to 1 where no light gets through.
+    fn thickness(&self, p: Vec3, out: Vec3) -> f32 {
         let deep = OPAQUE * self.size;
         let mut t = 0.03 * deep;
         while t < deep {
@@ -1005,14 +1081,17 @@ impl<'a> Ground<'a> {
             }
             t += inside.max(0.03 * deep);
         }
+        (t / deep).min(1.0)
+    }
+
+    /// What light meets under a point of the skin.
+    fn below(&self, p: Vec3, out: Vec3) -> Through {
         let layers = Layers {
             field: self.field,
             muscles: &self.muscles,
             size: self.size,
         };
-        let below = layers.below(p, out);
-        let [red, green, blue] = below.color.to_array();
-        [open, (t / deep).min(1.0), red, green, blue, below.dense]
+        layers.below(p, out)
     }
 
     fn look(&self, piece: &Patch, spot: &Spot, uv: Vec2) -> Look {
@@ -1075,14 +1154,20 @@ impl<'a> Ground<'a> {
     }
 
     /// How close a point of the skin is to a plate that shows, or one of this `plate` to the skin
-    /// or to another plate: 1 where they touch, and 0 from `scale` times the usual gap on.
-    fn seam_at(&self, p: Vec3, plate: Option<usize>, scale: f32) -> f32 {
-        let far = 0.008 * scale * self.size;
-        let mut gap = match plate {
-            Some(_) => self.field.whole_skin(p).abs(),
-            None => far,
+    /// or to another plate: 1 where they touch, and 0 from `scale` times the usual gap on. `near`
+    /// is all that can matter, if that is known.
+    fn seam_at(&self, p: Vec3, plate: Option<usize>, scale: f32, near: Option<&Seams>) -> f32 {
+        let far = SEAM * scale * self.size;
+        let mut gap = far;
+        if plate.is_some() && near.is_none_or(|near| near.skin) {
+            gap = self.field.whole_skin(p).abs();
+        }
+        let (all, some) = match near {
+            Some(near) => (0..0, near.plates.as_slice()),
+            None => (0..self.field.plates().len(), [].as_slice()),
         };
-        for (i, other) in self.field.plates().iter().enumerate() {
+        for i in all.chain(some.iter().copied()) {
+            let other = &self.field.plates()[i];
             let is_shown = plate.is_some() || other.peel > 0.0;
             let reach = other.radius + other.thickness + far;
             if Some(i) != plate && is_shown && p.distance(other.center) < reach {
@@ -1224,12 +1309,13 @@ impl<'a> Ground<'a> {
     }
 
     /// Puts all materials on what is at a point of the skin or of a plate, where `out` is the
-    /// way out. `site` is what is known about the point already.
+    /// way out. `seams` is all that can make one there,
+    /// if that is known, and `site` what is known about the point already.
     fn coated(
         &self,
         p: Vec3,
         out: Vec3,
-        plate: Option<usize>,
+        (plate, seams): (Option<usize>, Option<&Seams>),
         mut site: Site,
         relief: impl Fn(u8) -> [f32; 2],
         old: Coated,
@@ -1255,7 +1341,7 @@ impl<'a> Ground<'a> {
                     known = Some(spread.size);
                 }
                 if places.seams > 0 {
-                    site.seams = self.seam_at(p, plate, scale);
+                    site.seams = self.seam_at(p, plate, scale, seams);
                 }
                 if places.patchy > 0 {
                     site.blotch = self.blotch(p, spread);
@@ -1384,11 +1470,11 @@ impl<'a> Ground<'a> {
         };
         let folds =
             |size| self.relief_at(p, normal, Spread::scale(size), |p| self.surface(piece, p));
-        let coated = self.coated(p, normal, None, site, folds, old);
+        let coated = self.coated(p, normal, (None, None), site, folds, old);
         let skin = |p| self.surface(piece, p);
         let raised = |q, out| {
             let folds = |size| self.relief_at(q, out, Spread::scale(size), skin);
-            self.coated(q, out, None, site, folds, old).raised
+            self.coated(q, out, (None, None), site, folds, old).raised
         };
         let normal = self.bumped((p, spot.pixel), normal, coated.raised, skin, raised);
         let (color, rough, left) = (coated.color, coated.rough, coated.pores);
@@ -1452,10 +1538,10 @@ impl<'a> Ground<'a> {
             ..Coated::NOTHING
         };
         let folds = |size| self.relief_at(p, normal, Spread::scale(size), hard);
-        let coated = self.coated(p, normal, Some(plate), Site::default(), folds, old);
+        let coated = self.coated(p, normal, (Some(plate), None), Site::default(), folds, old);
         let raised = |q, out| {
             let folds = |size| self.relief_at(q, out, Spread::scale(size), hard);
-            self.coated(q, out, Some(plate), Site::default(), folds, old)
+            self.coated(q, out, (Some(plate), None), Site::default(), folds, old)
                 .raised
         };
         let normal = self.bumped((p, spot.pixel), normal, coated.raised, hard, raised);

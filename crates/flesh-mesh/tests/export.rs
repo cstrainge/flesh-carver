@@ -7,9 +7,11 @@ use flesh_kernel::{
     Head, HeadMap, Joint, JointId, Mask, Mouth, PaintBlend, Part, Places, Plate, Pose, Root, Scar,
     Spread, Stiff, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web, Within,
 };
+use std::sync::atomic::AtomicBool;
+
 use flesh_mesh::{
     Coats, Density, Hold, Inside, Layer, Model, Role, Shape, StripBone, StripMesh, Strips, Surface,
-    Texture, bake, write_fbx, write_obj,
+    Texture, Tint, bake, write_fbx, write_obj,
 };
 
 /// The skin of the deer in `pieces`.
@@ -1476,6 +1478,50 @@ fn wear_shows_what_is_inside_and_buildup_fills_the_seams() {
     assert!(narrow > 20 && usual > narrow, "{narrow} and {usual}");
     // Only around the plate, which is a small part of the creature.
     assert!(usual < SIDE * SIDE / 20, "{usual}");
+
+    // How many nodes the window covers on the skin and on the plate.
+    let nodes = |places| {
+        let layer = Layer {
+            blend: PaintBlend::Normal,
+            clings: false,
+            strength: 1.0,
+            paint: Mask::new("own".into(), &field),
+            wiped: None,
+            finish: Finish { places, ..green },
+        };
+        let coats = Coats {
+            painted: vec![layer],
+            ..Coats::default()
+        };
+        let tint = Tint::new(&field, &[], &coats, 224.0, None, &AtomicBool::new(false)).unwrap();
+        let mut counts = [0; 2];
+        for brick in &tint.bricks {
+            let covered = brick.colors.iter().filter(|color| color[3] < 128);
+            counts[usize::from(brick.plate.is_some())] += covered.count();
+        }
+        counts
+    };
+    let all = nodes(Places {
+        patchy: 1,
+        ..Places::default()
+    });
+    let blotches = nodes(Places {
+        patchy: 60,
+        ..Places::default()
+    });
+    let seams = nodes(Places {
+        seams: 100,
+        ..Places::default()
+    });
+    for i in 0..2 {
+        // Blotches need no other reason to be somewhere, but leave some of it out.
+        assert!(
+            blotches[i] > 0 && blotches[i] < all[i],
+            "{blotches:?} of {all:?}"
+        );
+        assert!(seams[i] > 0 && seams[i] <= all[i], "{seams:?} of {all:?}");
+    }
+    assert!(seams[0] < all[0] / 4, "{seams:?} of {all:?}");
 }
 
 #[test]

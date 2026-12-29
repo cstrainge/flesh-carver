@@ -1704,9 +1704,11 @@ const PLACES: [Place; 10] = [
         "Along the edge of the layer below it, like a rim",
         |to| &mut to.around,
     ),
-    ("Patchy", "Breaks all of that up into blotches", |to| {
-        &mut to.patchy
-    }),
+    (
+        "Patchy",
+        "Breaks all of that up into blotches. By itself, blotches all over",
+        |to| &mut to.patchy,
+    ),
 ];
 
 /// What the brush makes of a cut.

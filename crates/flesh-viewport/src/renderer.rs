@@ -46,6 +46,9 @@ pub(crate) struct Abilities {
     /// one pixel would keep a card busy for too long. The window has few samples, and this would
     /// slow it down.
     pub shares_steps: bool,
+    /// Lights smooth skin by the flesh too, and not by samples of it. That is slow, and shows
+    /// what the quick way gets wrong.
+    pub asks_flesh: bool,
 }
 
 impl Abilities {
@@ -54,6 +57,7 @@ impl Abilities {
         let switches = [
             ("PRESSES", self.presses),
             ("SHARES_STEPS", self.shares_steps),
+            ("ASKS_FLESH", self.asks_flesh),
         ];
         switches
             .into_iter()
@@ -1947,8 +1951,13 @@ fn bind(
 
 #[cfg(test)]
 mod tests {
+    use flesh_kernel::Brush;
+
     use super::*;
-    use crate::{clawed_arm, snapshot::pixels};
+    use crate::{
+        clawed_arm,
+        snapshot::{SNAPSHOT, pixels},
+    };
 
     fn gpu() -> Gpu {
         Gpu::open(&wgpu::Instance::default(), None).expect("a graphics device")
@@ -2001,5 +2010,77 @@ mod tests {
         after[1023] = 1;
         after[1999] = 1;
         assert_eq!(changed(&before, &after), [512..1024, 1536..2000]);
+    }
+
+    /// An arm with wrinkles across it in the middle of the image.
+    fn wrinkled(camera: &OrbitCamera) -> Studio {
+        let mut studio = Studio::new(clawed_arm());
+        studio.set_mirror(false);
+        let widest = studio.sculpt_width() / studio.brushes().width();
+        let mut brushes = studio.brushes();
+        brushes.picked = Brush::Crease;
+        brushes.set_width(0.004 / widest);
+        brushes.set_strength(0.5);
+        studio.set_brushes(brushes);
+        for i in -3..=3 {
+            // At a slant, or every sample along a wrinkle would be as far off.
+            let ray = |k: i32| camera.ray(0.2 * i as f32 + 0.004 * (k * i) as f32, 0.04 * k as f32);
+            studio.sculpt_press(camera, ray(-10), false, false);
+            for k in -9..=10 {
+                studio.sculpt_drag(camera.eye(), ray(k));
+            }
+            studio.sculpt_release();
+        }
+        studio
+    }
+
+    /// The samples in the map know nothing of what is finer than they are.
+    #[test]
+    fn fine_wrinkles_are_lit_as_they_are() {
+        let gpu = match Gpu::open(&wgpu::Instance::default(), None) {
+            Ok(gpu) => gpu,
+            Err(error) => {
+                eprintln!("SKIPPED, no graphics device: {error}");
+                return;
+            }
+        };
+        let limb = Studio::new(clawed_arm())
+            .flesh()
+            .part("elbow")
+            .unwrap()
+            .posed
+            .clone();
+        let mut camera = OrbitCamera::framing((limb.start().lerp(limb.end(), 0.5), 0.06));
+        let studio = wrinkled(&camera);
+        let renderers = [false, true].map(|asks_flesh| {
+            let abilities = Abilities {
+                asks_flesh,
+                ..Abilities::default()
+            };
+            Renderer::able(&gpu, SNAPSHOT, &studio, abilities)
+        });
+        for turn in [0.0, 0.3] {
+            camera.yaw += turn;
+            let frame = Frame {
+                camera,
+                size: [300, 300],
+                samples: 1,
+                show_bones: false,
+                bone_strength: 1.0,
+                lit_bone: None,
+                hot_handle: None,
+                tool: Tool::Pose,
+                ground: None,
+                light: Light::default(),
+            };
+            let [quick, exact] = [&renderers[0], &renderers[1]]
+                .map(|renderer| pixels(&gpu, renderer, &frame).unwrap());
+            let is_other = |(a, b): &(&u8, &u8)| a.abs_diff(**b) > 12;
+            let count = quick.iter().zip(&exact).filter(is_other).count();
+            assert!(
+                count < 30,
+                "{count} numbers are different after turning by {turn}"
+            );
+        }
     }
 }
