@@ -191,7 +191,8 @@ fn solid_distance(p: vec3f, cell: Cell) -> f32 {
 // The samples in the map say where the skin is to within a fraction of the space between them,
 // and cost next to nothing. So a ray follows those until it goes through the skin, and only
 // then a few looks at the flesh itself find the exact place. Where a ray passes so close that
-// the samples cannot tell, it looks at the flesh all along.
+// the samples cannot tell, a few looks around there find out how close, as long as they agree
+// that the flesh is smooth. If they do not, it looks at the flesh all along.
 fn march(origin: vec3f, ray: vec3f) -> f32 {
     let span = bounds_span(origin, ray);
     if span.y < span.x {
@@ -214,17 +215,26 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     // How far to look at the flesh all along.
     var until = 0.0;
     var tries = 0;
+    // How far from the skin it still has to come than this, after it got past some.
+    var passed = 1e30;
+    // The middle of where it grazes, and how far the skin is there and to either side.
+    var middle = 0.0;
+    var heights = vec3f(0.0);
+    var aside = gap;
+    var rounds = 0;
     for (var i = 0; i < MAX_STEPS && t < span.y && steps_left > 0u; i++) {
         let p = origin + ray * t;
         let cell = cell_at(p);
-        if state != SEEKS && cell.room > leap {
+        let goes_on = state == SKIMS || state == WALKS;
+        if goes_on && cell.room > leap {
             t += cell.room;
             close = -1.0;
+            passed = 1e30;
             before = vec2f(t, 1e30);
             continue;
         }
         let steep = max(map_number(cell.at + CELL_STEEP), 1.0);
-        if state != SEEKS {
+        if goes_on {
             let d = solid_distance(p, cell);
             if state == SKIMS {
                 if d <= 0.0 && before.y < 1e30 && before.y > 0.0 {
@@ -238,6 +248,18 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                     last = vec2f(t, 0.0);
                     continue;
                 }
+                if close >= 0.0 && d > before.y + 0.02 * gap && view.scar_height == 0.0 {
+                    state = GRAZES;
+                    tries = 0;
+                    until = t + gap;
+                    // It was close for about as long before that place as it will be after.
+                    rounds = 0;
+                    middle = before.x;
+                    aside = clamp(0.5 * (middle - close), 0.5 * gap, 2.0 * gap);
+                    t = max(middle - aside, span.x);
+                    last = vec2f(t, -1.0);
+                    continue;
+                }
                 // It got close and goes away again, or began in there.
                 if d <= 0.0 || (close >= 0.0 && d > before.y + 0.02 * gap) {
                     state = WALKS;
@@ -246,7 +268,8 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                     last = vec2f(t, -1.0);
                     continue;
                 }
-                if d < band && close < 0.0 {
+                passed = select(max(passed, d), 1e30, d > band);
+                if d < min(band, passed - 0.02 * gap) && close < 0.0 {
                     close = t;
                 }
                 before = vec2f(t, d);
@@ -278,9 +301,78 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
         let scar = skin_scarring(p);
         let away = min(flesh.skin - scar.raised + scar.carved, flesh.hard + scar.gouged);
         let step = away / (slope + view.scar_slope);
+        if state == GRAZES {
+            tries++;
+            let enough = 0.25 * view.pixel * t * (slope + view.scar_slope);
+            var is_smooth = true;
+            if tries == 1 {
+                heights.x = away;
+                last = vec2f(t, away);
+                is_smooth = away > 0.0;
+                t = middle;
+            } else if tries <= 3 && away <= 0.0 {
+                // In between it goes in.
+                let there = mix(last.x, t, last.y / (last.y - away));
+                state = SEEKS;
+                tries = 1;
+                until = there;
+                t = there;
+            } else if tries == 2 {
+                heights.y = away;
+                last = vec2f(t, away);
+                t = middle + aside;
+            } else if tries == 3 {
+                heights.z = away;
+                // The closest place, if this is a parabola.
+                let bend = 0.5 * (heights.x + heights.z) - heights.y;
+                let lean = 0.5 * (heights.z - heights.x);
+                let along = -0.5 * lean / max(bend, 1e-12);
+                is_smooth = bend > 0.0 && abs(along) < 2.0;
+                heights = vec3f(bend, heights.y + 0.5 * lean * along, 0.0);
+                t = max(middle + along * aside, span.x);
+            } else if away > enough + 4.0 * abs(away - heights.y) {
+                // Past it.
+                state = SKIMS;
+                t = max(t, middle + aside);
+                close = -1.0;
+                passed = 0.0;
+                before = vec2f(t, 1e30);
+            } else if abs(away) <= enough {
+                // Close enough to count as skin, from where it first gets that close.
+                return max(t - aside * sqrt((enough - away) / heights.x), span.x);
+            } else if away > 0.0 {
+                // Too close to tell, so once more from closer by.
+                rounds++;
+                is_smooth = rounds < 3;
+                tries = 0;
+                middle = t;
+                aside *= 0.3;
+                t = middle - aside;
+            } else {
+                last = vec2f(t, away);
+                state = SEEKS;
+                tries = 1;
+                t -= aside * sqrt(-away / heights.x);
+                until = t;
+            }
+            if !is_smooth {
+                state = WALKS;
+                t = max(close - gap, span.x);
+                last = vec2f(t, -1.0);
+            }
+            continue;
+        }
         if state == SEEKS {
             if abs(step) < 0.25 * view.pixel * t {
-                return t;
+                // It was outside before this or inside behind it, or this is the far side of
+                // something thinner than the samples can tell.
+                if tries == 0 || last.y * (t - last.x) > 0.0 {
+                    return t;
+                }
+                state = WALKS;
+                t = max(close - gap, span.x);
+                last = vec2f(t, -1.0);
+                continue;
             }
             var next = t + 1.2 * away;
             if tries > 0 && away != last.y {
@@ -315,9 +407,11 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
 var<private> found: Flesh;
 
 // What a ray does: follow the samples, look for the exact place, or look at the flesh all along.
+// Where it passes close by, it first looks for how close it gets.
 const SKIMS = 0u;
 const SEEKS = 1u;
 const WALKS = 2u;
+const GRAZES = 3u;
 
 // Shadows and occlusion ignore scars, which are too shallow to cast any.
 fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
