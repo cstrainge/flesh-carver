@@ -877,6 +877,7 @@ impl App {
         self.swing(now);
         self.changed |= self.studio.change_hide();
         self.changed |= self.studio.tend_clay();
+        self.changed |= self.studio.tend_tint();
         self.check_unsaved();
         self.watch();
         self.reload();
@@ -1018,7 +1019,8 @@ impl App {
             || self.gliding.is_some();
         let message_ends = self.message.as_ref().map(|(_, until)| *until);
         let written = self.writing.is_some().then(|| now + WRITE_CHECK);
-        let clay_comes = self.studio.is_remaking().then(|| now + CLAY_CHECK);
+        let clay_comes =
+            (self.studio.is_remaking() || self.studio.is_tinting()).then(|| now + CLAY_CHECK);
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
         let take_comes = self.studio.take_done().map(|_| now + TAKE_CHECK);
         let laid = self.studio.is_laying().then(|| now + LAYING);

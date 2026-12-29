@@ -25,6 +25,7 @@ use crate::{
     map::MapPrograms,
     overlay::{self, Overlay},
     strips::{Piece, Strips},
+    tint::TintLayer,
 };
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
@@ -1033,6 +1034,7 @@ pub struct Renderer {
     overlay: Overlay,
     tiles: wgpu::Buffer,
     clay: ClayBuffer,
+    tint: TintLayer,
     map: SpaceMap,
     shape: Shape,
     flesh_slope: f32,
@@ -1106,8 +1108,12 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let mut tint = TintLayer::new(device, &gpu.queue);
+        tint.update(device, &gpu.queue, studio.tint(), studio.seen());
         let mut clay = ClayBuffer::new(device);
-        clay.update(device, &gpu.queue, studio.seen(), paint(studio));
+        let bones = studio.bones_for_looks();
+        let paint = paint(studio);
+        clay.update(device, &gpu.queue, studio.seen(), paint, bones.as_ref());
         let shape = Shape::new(studio.seen());
         map.ignores_press = studio.seen().press().is_some();
         let mut kept = Kept::default();
@@ -1116,7 +1122,7 @@ impl Renderer {
                 gpu,
                 &mut kept,
                 [&view_buffer, &tiles],
-                &clay,
+                (&clay, &tint),
                 (&mut map, &shape, &Change::all()),
                 studio,
             ),
@@ -1130,6 +1136,7 @@ impl Renderer {
             parts: studio.seen().parts().len(),
             hair,
             clay,
+            tint,
             map,
             bald: (!is_hairy).then(|| pipeline.clone()),
             hairy: is_hairy.then_some(pipeline),
@@ -1314,8 +1321,7 @@ impl Renderer {
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
         self.follow_hair(gpu, studio);
-        self.clay
-            .update(&gpu.device, &gpu.queue, studio.seen(), paint(studio));
+        self.follow_looks(gpu, studio);
         let change = self.shape.update(studio.seen());
         self.show(gpu, studio, &change);
     }
@@ -1324,10 +1330,18 @@ impl Renderer {
     pub fn load_anew(&mut self, gpu: &Gpu, studio: &Studio) {
         self.follow_hair(gpu, studio);
         self.clay = ClayBuffer::new(&gpu.device);
-        self.clay
-            .update(&gpu.device, &gpu.queue, studio.seen(), paint(studio));
+        self.follow_looks(gpu, studio);
         self.shape = Shape::new(studio.seen());
         self.show(gpu, studio, &Change::all());
+    }
+
+    /// Catches up with the clay and all that colors it.
+    fn follow_looks(&mut self, gpu: &Gpu, studio: &Studio) {
+        let (device, queue, flesh) = (&gpu.device, &gpu.queue, studio.seen());
+        self.tint.update(device, queue, studio.tint(), flesh);
+        let bones = studio.bones_for_looks();
+        self.clay
+            .update(device, queue, flesh, paint(studio), bones.as_ref());
     }
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
@@ -1344,7 +1358,7 @@ impl Renderer {
             gpu,
             &mut self.kept,
             [&self.view_buffer, &self.tiles],
-            &self.clay,
+            (&self.clay, &self.tint),
             (&mut self.map, &self.shape, change),
             studio,
         );
@@ -1752,12 +1766,20 @@ fn body_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         has_dynamic_offset: false,
         min_binding_size: None,
     };
-    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].map(|binding| {
+    let entries = [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+    ]
+    .map(|binding| {
         let ty = match binding {
             1 => buffer(wgpu::BufferBindingType::Uniform),
-            11 | 12 | 15 | 17 => wgpu::BindingType::Texture {
+            18 => wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Uint,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            11 | 12 | 15 | 17 | 19 | 20 => wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float {
-                    filterable: binding < 15,
+                    filterable: !matches!(binding, 15 | 17),
                 },
                 view_dimension: MovedSkin::dimension(binding),
                 multisampled: false,
@@ -1825,6 +1847,9 @@ pub(crate) fn body_pipeline(
 /// The mask that shows, and what it is drawn with.
 fn paint(studio: &Studio) -> Option<(&Mask, Vec3)> {
     let mask = studio.shown_mask()?;
+    if studio.shows_look_of(studio.picked_mask()?) {
+        return None;
+    }
     let color = MASK_COLORS[studio.picked_mask()? % MASK_COLORS.len()];
     // From what screens take to amounts of light.
     let light = color.map(|v| (f32::from(v) / 255.0).powf(2.2));
@@ -1841,7 +1866,7 @@ fn bind(
     gpu: &Gpu,
     kept: &mut Kept,
     [view, tiles]: [&wgpu::Buffer; 2],
-    clay: &ClayBuffer,
+    (clay, tint): (&ClayBuffer, &TintLayer),
     (map, shape, change): (&mut SpaceMap, &Shape, &Change),
     studio: &Studio,
 ) -> wgpu::BindGroup {
@@ -1898,6 +1923,12 @@ fn bind(
         ..Default::default()
     });
     for (binding, view) in (11..).zip(map.solid()).chain(moved.views()) {
+        entries.push(wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        });
+    }
+    for (binding, view) in (18..).zip(tint.views()) {
         entries.push(wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),

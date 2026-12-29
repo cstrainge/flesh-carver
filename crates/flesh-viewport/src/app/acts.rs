@@ -493,6 +493,16 @@ impl App {
                     self.studio.set_mask_strength(mask, strength);
                 }
             }
+            Action::MaskBlend(blend) => {
+                if let Some(mask) = self.studio.picked_mask() {
+                    self.studio.set_mask_blend(mask, blend);
+                }
+            }
+            Action::MaskClings(clings) => {
+                if let Some(mask) = self.studio.picked_mask() {
+                    self.studio.cling_mask(mask, clings);
+                }
+            }
             Action::HideMask(is_hidden) => {
                 if let Some(mask) = self.studio.picked_mask() {
                     self.studio.hide_mask(mask, is_hidden);
