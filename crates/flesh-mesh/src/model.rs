@@ -186,6 +186,11 @@ pub struct Shape {
     pub uvs: Vec<[Vec2; 4]>,
     /// Where the points of the skin are with its mouths open, if it has any.
     pub(crate) open: Vec<Vec3>,
+    /// The normals of the skin with its mouths open, if it has any.
+    pub(crate) open_normals: Vec<Vec3>,
+    /// Normals for programs that turn them with the joints, as game engines do, and Blender
+    /// does not. Skin that a jaw stretches needs others there. Empty if they are the same.
+    pub(crate) turning: Vec<Vec3>,
     /// For every point, how deep the nearest bone is and how far the skin sinks when it is
     /// drawn tight, if this is flesh around bones.
     pub depths: Vec<Vec2>,
@@ -319,7 +324,7 @@ impl Model {
             let closed: Vec<Vec3> = closed.collect();
             let old = std::mem::replace(&mut shape.mesh.points, closed);
             spread_cheeks(shape, &old, &ajar, Surface::skin(&shut));
-            close_normals(shape, &old, &ajar);
+            close_normals(shape, &old, &ajar, &skeleton.jaws);
             if !ajar.heads().is_empty() {
                 shape.open = old;
             }
@@ -458,8 +463,21 @@ impl Model {
     /// where its root will be. `ground` is how high that is, which is below its lowest point
     /// if nobody knows. What it plays moves along.
     pub fn for_unreal(&self, ground: Option<f32>) -> Self {
-        let mut one = self.gathered(|_| 0);
+        let mut own = self.clone();
+        for shape in own.pieces.iter_mut().flat_map(|piece| &mut piece.versions) {
+            if !shape.turning.is_empty() {
+                shape.normals = std::mem::take(&mut shape.turning);
+            }
+        }
+        let mut one = own.gathered(|_| 0);
+        // Unreal takes no dots in the names of shapes, and warns about each.
+        let mut taken: Vec<String> = one.faces.iter().map(|face| face.name.clone()).collect();
         for bend in &mut one.bends {
+            bend.name = bend.name.replace(|c: char| !c.is_alphanumeric(), "_");
+            while taken.contains(&bend.name) {
+                bend.name.push('_');
+            }
+            taken.push(bend.name.clone());
             // What belongs to plates has become a part of the skin.
             if self
                 .pieces
@@ -657,31 +675,55 @@ fn spread_cheeks(shape: &mut Shape, open: &[Vec3], ajar: &Field, shut: Surface) 
     }
 }
 
-/// Turns the normals of a skin whose mouths were just closed. `open` is where its points were.
-fn close_normals(shape: &mut Shape, open: &[Vec3], ajar: &Field) {
-    let mesh = &shape.mesh;
-    let normals = mesh.normals();
-    let (before, after) = (areas(&mesh.quads, open), areas(&mesh.quads, &mesh.points));
-    for (i, was) in open.iter().enumerate() {
-        let now = mesh.points[i];
-        if now == *was {
-            continue;
-        }
-        // Skin that is squashed between shut jaws has no good normal of its own. It gets the
-        // one that the jaw turns into the right one when it opens.
-        let turned = ajar.heads().iter().fold(shape.normals[i], |normal, head| {
-            let Some(mouth) = head.mouth else {
-                return normal;
-            };
+/// Works out the normals of a skin whose mouths were just closed. `open` is where its points
+/// were, and its normals are still those from there.
+fn close_normals(shape: &mut Shape, open: &[Vec3], ajar: &Field, jaws: &[Option<usize>]) {
+    let weights = &shape.weights;
+    // The joints that open the mouths, and how much of that a point does.
+    let turns = |i: usize| {
+        let heads = ajar.heads().iter().zip(jaws);
+        heads.filter_map(move |(head, jaw)| {
+            let (mouth, jaw) = (head.mouth?, (*jaw)?);
+            let share = weights[i].iter().find(|(joint, _)| *joint == jaw)?.1;
             let hinge = head.posed.outside(mouth.hinge());
-            let axis = head.posed.turn * Vec3::X;
-            let [from, to] = [*was, now].map(|p| (p - hinge).reject_from_normalized(axis));
-            let angle = from.cross(to).dot(axis).atan2(from.dot(to));
-            Quat::from_axis_angle(axis, angle) * normal
+            let turn = mouth.open - head.rest_open;
+            Some((share, hinge, head.posed.turn * Vec3::X, turn))
+        })
+    };
+    let mesh = &shape.mesh;
+    let mut wide = mesh.clone();
+    for (i, p) in wide.points.iter_mut().enumerate() {
+        for (share, hinge, axis, turn) in turns(i) {
+            *p = p.lerp(
+                hinge + Quat::from_axis_angle(axis, turn) * (*p - hinge),
+                share,
+            );
+        }
+    }
+    let (shut, wide) = (mesh.normals(), wide.normals());
+    let (before, after) = (areas(&mesh.quads, open), areas(&mesh.quads, &mesh.points));
+    let all = (0..open.len()).map(|i| {
+        let own = shape.normals[i];
+        if mesh.points[i] == open[i] {
+            return [own; 3];
+        }
+        let (closed, opened) = (shut[i], wide[i]);
+        let back = turns(i).fold(opened, |normal, (share, _, axis, turn)| {
+            // What a mix of standing still and turning with the jaw turns by.
+            let (sin, cos) = turn.sin_cos();
+            let turn = (share * sin).atan2(1.0 - share + share * cos);
+            Quat::from_axis_angle(axis, -turn) * normal
         });
+        // Skin that is squashed while the mouth is shut shows more when it is open.
         let left = after[i] / before[i].max(1e-12);
-        let own = ((left - 0.3) / 0.4).clamp(0.0, 1.0);
-        shape.normals[i] = turned.lerp(normals[i], own).normalize_or(turned);
+        let shows = ((left - 0.3) / 0.4).clamp(0.0, 1.0);
+        [closed, opened, back.lerp(closed, shows).normalize_or(back)]
+    });
+    let all: Vec<[Vec3; 3]> = all.collect();
+    let [closed, opened, turning] = [0, 1, 2].map(|k| all.iter().map(|n| n[k]).collect());
+    shape.normals = closed;
+    if !ajar.heads().is_empty() {
+        (shape.open_normals, shape.turning) = (opened, turning);
     }
 }
 
@@ -709,6 +751,8 @@ fn versions(
             weights,
             uvs: Vec::new(),
             open: Vec::new(),
+            open_normals: Vec::new(),
+            turning: Vec::new(),
             depths: Vec::new(),
             kinds: Vec::new(),
             mesh,

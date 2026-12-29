@@ -25,12 +25,24 @@ enum Value<'a> {
     Long(i64),
     Double(f64),
     Text(&'a str),
+    Raw(&'a [u8]),
     Ints(Vec<i32>),
     Longs(Vec<i64>),
     Floats(Vec<f32>),
     Doubles(Vec<f64>),
 }
-use Value::{Bool, Double, Doubles, Floats, Int, Ints, Long, Longs, Text};
+use Value::{Bool, Double, Doubles, Floats, Int, Ints, Long, Longs, Raw, Text};
+
+/// Autodesk's reader, which Unreal has too, takes no file unless these three belong together.
+/// They are the same in every file, so that the same creature gives the same bytes.
+const FILE_ID: [u8; 16] = [
+    0x28, 0xb3, 0x2a, 0xeb, 0xb6, 0x24, 0xcc, 0xc2, 0xbf, 0xc8, 0xb0, 0x2a, 0xa9, 0x2b, 0xfc, 0xf1,
+];
+const CREATED: &str = "1970-01-01 10:00:00:000";
+/// How the footer starts.
+const SEAL: [u8; 16] = [
+    0xfa, 0xbc, 0xab, 0x09, 0xd0, 0xc8, 0xd4, 0x66, 0xb1, 0x76, 0xfb, 0x83, 0x1c, 0xf7, 0x26, 0x7e,
+];
 
 /// Writes a creature as a binary FBX file: its quads, its skeleton with weights, and all
 /// its versions in groups that game engines switch between by distance. If its textures are
@@ -59,7 +71,7 @@ pub fn unreal_file(creature: &str, file: &str) -> String {
 }
 
 /// A name that Unreal takes as it is.
-fn plain(name: &str) -> String {
+pub fn plain(name: &str) -> String {
     name.replace(|c: char| !c.is_alphanumeric(), "_")
 }
 
@@ -122,6 +134,7 @@ impl<W: Write + Seek> Scene<W> {
                 Long(v) => to.append_i64(*v)?,
                 Double(v) => to.append_f64(*v)?,
                 Text(v) => to.append_string_direct(v)?,
+                Raw(v) => to.append_binary_direct(v)?,
                 Ints(v) => to.append_arr_i32_from_iter(packed(v.len()), v.iter().copied())?,
                 Longs(v) => to.append_arr_i64_from_iter(packed(v.len()), v.iter().copied())?,
                 Floats(v) => to.append_arr_f32_from_iter(packed(v.len()), v.iter().copied())?,
@@ -197,7 +210,13 @@ impl<W: Write + Seek> Scene<W> {
             self.clip(model, &joints)?;
         }
         for clip in &model.clips {
-            self.play(clip, &self.called(model, &clip.name), &joints)?;
+            // Unreal puts the name of the file in front, unless there is just one. That one it
+            // calls `Anim`, whatever we say.
+            let name = match self.is_unreal {
+                true => format!("_{}", plain(&clip.name)),
+                false => clip.name.clone(),
+            };
+            self.play(clip, &name, &joints)?;
         }
         self.close()?;
 
@@ -209,7 +228,11 @@ impl<W: Write + Seek> Scene<W> {
             self.node("C", &[Text("OP"), Long(from), Long(to), Text(property)])?;
         }
         self.close()?;
-        self.to.finalize_and_flush(&FbxFooter::default())?;
+        let footer = FbxFooter {
+            unknown1: Some(&SEAL),
+            ..FbxFooter::default()
+        };
+        self.to.finalize_and_flush(&footer)?;
         Ok(())
     }
 
@@ -232,6 +255,8 @@ impl<W: Write + Seek> Scene<W> {
         self.node("FBXVersion", &[Int(7400)])?;
         self.node("Creator", &[Text("FleshCarver")])?;
         self.close()?;
+        self.node("FileId", &[Raw(&FILE_ID)])?;
+        self.node("CreationTime", &[Text(CREATED)])?;
         self.node("Creator", &[Text("FleshCarver")])?;
 
         self.open("GlobalSettings", &[])?;
@@ -498,7 +523,11 @@ impl<W: Write + Seek> Scene<W> {
         // The group goes into the bind pose as well, or that lacks what the meshes hang from.
         let mut meshes = vec![id];
         for (i, shape) in piece.versions.iter().enumerate() {
-            let name = format!("{group}_LOD{i}");
+            // Unreal wants the number first, and warns about anything else.
+            let name = match self.is_unreal {
+                true => format!("LOD{i}_{group}"),
+                false => format!("{group}_LOD{i}"),
+            };
             // Tools that know nothing of versions would show all of them in one place.
             let mesh = self.model(
                 &name,
@@ -802,6 +831,11 @@ impl<W: Write + Seek> Scene<W> {
         self.close()?;
         self.close()?;
         let layer = self.object("AnimationLayer", name, ["AnimLayer", ""])?;
+        // It counts in full, which goes without saying. But an object with nothing in it gets
+        // no end mark, and Unreal then drops the whole clip without a word.
+        self.open("Properties70", &[])?;
+        self.property("Weight", ["Number", "", "A"], vec![Double(100.0)])?;
+        self.close()?;
         self.close()?;
         self.links.push((layer, stack));
         Ok(layer)

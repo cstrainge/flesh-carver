@@ -53,8 +53,13 @@ impl Document {
     /// Changes an eye to `eye`, which has the same name, as a move in a drag. Returns false
     /// if there is no such eye.
     pub fn set_eye(&mut self, eye: &Eye) -> bool {
-        let old = self.eye(&eye.name);
-        let lines = old.and_then(|old| self.eye_lines(eye, &old));
+        let lines = self.eye(&eye.name).and_then(|old| {
+            let before = self.eye_lines(&old, &old)?;
+            let mut lines = self.eye_lines(eye, &old)?;
+            // What stays is not written again, or it would be rounded.
+            lines.retain(|line| !before.contains(line));
+            Some(lines)
+        });
         self.set_lines("eye", &eye.name, lines)
     }
 

@@ -14,7 +14,7 @@ pub fn snapshot(
     locks: &[Lock],
     path: &Path,
 ) -> Result<(), Box<dyn Error>> {
-    let mut renderer = Renderer::new(gpu, SNAPSHOT, studio);
+    let mut renderer = Renderer::for_pictures(gpu, studio);
     if !locks.is_empty() {
         renderer.set_hair(gpu, studio, locks);
     }

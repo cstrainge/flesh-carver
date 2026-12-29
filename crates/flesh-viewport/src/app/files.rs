@@ -1,6 +1,12 @@
 //! Opening, saving and exporting, and the questions about it.
 
+use std::error::Error;
+
 use super::*;
+use crate::{
+    export::Exported,
+    unreal::{self, Project},
+};
 
 impl App {
     /// Takes the keyboard from the field that has it. The panels hand over what was typed when
@@ -340,6 +346,95 @@ impl App {
         })));
     }
 
+    /// Sends the creature where it went last time, with nothing to answer.
+    pub(super) fn send_to_unreal(&mut self) {
+        let last = prefs::unreal_project().and_then(|last| Project::open(&last).ok());
+        match last {
+            Some(project) => self.send(project),
+            // The first time, or the project is gone.
+            None => self.ask_where_to_send(),
+        }
+    }
+
+    pub(super) fn ask_where_to_send(&mut self) {
+        if !self.can_send() {
+            return;
+        }
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title("Which Unreal project?")
+            .add_filter("Unreal project", &["uproject"]);
+        // Where Unreal puts them.
+        let usual = shelf::documents().join("Unreal Projects");
+        if usual.is_dir() {
+            dialog = dialog.set_directory(usual);
+        }
+        self.ask_for_file(dialog, false, Picked::Project);
+    }
+
+    pub(super) fn pick_project(&mut self, path: &Path) {
+        match Project::open(path) {
+            Ok(project) => {
+                prefs::set_unreal_project(project.folder());
+                self.send(project);
+            }
+            Err(error) => self.say(format!("Nothing was sent: {error}")),
+        }
+    }
+
+    fn can_send(&mut self) -> bool {
+        if self.is_kept_by_slider() {
+            return false;
+        }
+        if self.is_new {
+            // Unreal tells creatures apart by their names, and all new ones have the same.
+            self.say("Save it first. Unreal needs a name to know it by.");
+            return false;
+        }
+        if Arc::strong_count(&self.sending) > 1 {
+            self.say("The last one is still on its way to Unreal.");
+            return false;
+        }
+        true
+    }
+
+    fn send(&mut self, project: Project) {
+        if !self.can_send() {
+            return;
+        }
+        let (name, to) = (unreal::name(self.name()), project.name());
+        let side = self.order.side / 1024;
+        self.say(format!(
+            "Sending {name} to {to} with {side}K textures. That takes a minute or two."
+        ));
+        let settings = Settings {
+            for_unreal: true,
+            is_sent: true,
+            side: self.order.side,
+            ..Settings::default()
+        };
+        let path = project.file(&name);
+        let write = self.exporter(name.clone(), path, settings);
+        let sending = self.sending.clone();
+        self.errands.push(Errand::Work(Box::new(move || {
+            let send = || -> Result<bool, Box<dyn Error>> {
+                let is_changed = project.prepare()?;
+                project.hold(&name)?;
+                project.release(&name, &write()?.moves)?;
+                Ok(is_changed)
+            };
+            let told = match send() {
+                Ok(false) => format!("{name} is in {to}. Unreal takes it in when it is open."),
+                Ok(true) => format!(
+                    "{name} is in {to}, with a plugin that takes it in. If Unreal is open, \
+                     restart it once."
+                ),
+                Err(error) => format!("Nothing was sent: {error}"),
+            };
+            drop(sending);
+            Picked::Exported(told)
+        })));
+    }
+
     /// Writes the creature for other tools. That takes a minute or more, so it happens on
     /// the side.
     pub(super) fn export(&mut self, mut path: PathBuf, order: Parcel) {
@@ -347,7 +442,31 @@ impl App {
             path.set_extension("fbx");
         }
         self.say("Turning flesh into quads...");
-        let (name, armature) = (self.name().to_owned(), self.studio.shown_armature().clone());
+        let settings = Settings {
+            in_layers: order.in_layers,
+            for_unreal: order.for_unreal,
+            side: order.side,
+            ..Settings::default()
+        };
+        let write = self.exporter(self.name().to_owned(), path, settings);
+        self.errands.push(Errand::Work(Box::new(move || {
+            let told = write().map_or_else(
+                |error| format!("Nothing was exported: {error}"),
+                |exported| exported.told,
+            );
+            Picked::Exported(told)
+        })));
+    }
+
+    /// What writes the creature as it is now, at its real size, whatever is done to it
+    /// meanwhile.
+    fn exporter(
+        &mut self,
+        name: String,
+        path: PathBuf,
+        settings: Settings,
+    ) -> impl FnOnce() -> Result<Exported, Box<dyn Error>> + Send + use<> {
+        let armature = self.studio.shown_armature().clone();
         let original = self.studio.original();
         let size = Size {
             scale: self.studio.scale(),
@@ -359,15 +478,8 @@ impl App {
         let floor = self.studio.standing_on();
         let scars = self.studio.strokes().to_vec();
         let masks = self.studio.masks().to_vec();
-        self.errands.push(Errand::Work(Box::new(move || {
-            let settings = Settings {
-                in_layers: order.in_layers,
-                for_unreal: order.for_unreal,
-                side: order.side,
-                size,
-                ..Settings::default()
-            };
-            let told = export(
+        move || {
+            export(
                 &name,
                 &armature,
                 original.as_ref(),
@@ -377,14 +489,9 @@ impl App {
                 &scars,
                 &masks,
                 &path,
-                &settings,
-            );
-            let told = told.map_or_else(
-                |error| format!("Nothing was exported: {error}"),
-                |exported| exported.told,
-            );
-            Picked::Exported(told)
-        })));
+                &Settings { size, ..settings },
+            )
+        }
     }
 
     pub(super) fn finish_saving(&mut self, saved: Result<(), SaveError>) {
@@ -418,5 +525,57 @@ impl App {
                 self.save_error = Some(why);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::app::{first_view, start_in};
+
+    #[test]
+    fn a_creature_goes_to_unreal_in_one_go() {
+        let folder = std::env::temp_dir().join(format!("flesh-send-{}", std::process::id()));
+        let game = folder.join("Game");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join("Game.uproject"), "{}").unwrap();
+        let project = Project::open(&game).unwrap();
+        let path = folder.join("my worm.flesh");
+        let worm = "creature worm {\n  anatomy {\n    bone body {\n      \
+                    points = [(0, 0, 0), (0, 0.4, 0), (0, 0.8, 0)]\n      \
+                    radius = [0.2, 0.18, 0.1]\n    }\n  }\n}\n";
+        fs::write(&path, worm).unwrap();
+        let creature = Creature::open(&path, &[]).unwrap();
+        let camera = first_view(&creature.studio, false);
+        let mut app = start_in(None, creature, camera, true);
+        app.order.side = 64;
+        app.errands();
+
+        app.is_new = true;
+        app.send(project.clone());
+        assert!(app.errands().is_empty(), "it has no name yet");
+        app.is_new = false;
+        app.send(project.clone());
+        let work = app.errands();
+        app.send(project.clone());
+        assert!(app.errands().is_empty(), "one is still on its way");
+
+        let ready = project.file("my_worm").with_file_name("ready");
+        assert!(!ready.exists());
+        for errand in work {
+            let Errand::Work(work) = errand else {
+                panic!("it needs nothing else");
+            };
+            let Picked::Exported(told) = work() else {
+                panic!("it says how it went");
+            };
+            assert!(told.contains("restart"), "{told}");
+        }
+        assert!(ready.exists() && project.file("my_worm").exists());
+        app.send(project);
+        assert_eq!(app.errands().len(), 1, "the next one can go");
+        fs::remove_dir_all(folder).unwrap();
     }
 }
