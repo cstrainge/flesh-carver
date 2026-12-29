@@ -707,7 +707,7 @@ From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out
 - `flesh-carver`: the program itself, with its window and its panels.
 - `flesh-desk`: the next window, made with GPUI, which gets the new layout. Start it with
   `cargo run --release -p flesh-desk`. On Linux it needs
-  `libxkbcommon-x11-dev` to build.
+  `libfontconfig-dev` and `libxkbcommon-x11-dev` to build.
   Do not run it on a Mac for now: it made the graphics card of one restart.
 
 ## License
