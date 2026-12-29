@@ -10,7 +10,7 @@ use std::{
 
 use flesh_creature::MaskLabel;
 use flesh_kernel::{Armature, Field, Mask, Scar};
-use flesh_mesh::{Model, Print, Size, Solid, Texture, bake, write_fbx, write_obj};
+use flesh_mesh::{Coats, Model, Print, Size, Solid, Texture, bake, write_fbx, write_obj};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -95,18 +95,26 @@ pub fn export(
     path: &Path,
     settings: &Settings,
 ) -> Result<Exported, Box<dyn Error>> {
+    let painted = |label: &MaskLabel| {
+        let mut mask = Mask::new(label.name.clone(), flesh);
+        mask.follow(flesh, scars);
+        mask
+    };
+    let looks = masks
+        .iter()
+        .filter_map(|label| Some((label, label.finish?)));
+    let coats = Coats {
+        painted: looks
+            .map(|(label, finish)| (painted(label), finish))
+            .collect(),
+        sculpted: Mask::of_scars(flesh, scars),
+    };
     let masks = masks.iter().filter(|mask| mask.exports);
-    let masks: Vec<_> = masks
-        .map(|label| {
-            let mut mask = Mask::new(label.name.clone(), flesh);
-            mask.follow(flesh, scars);
-            mask
-        })
-        .collect();
+    let masks: Vec<_> = masks.map(painted).collect();
     if !settings.in_layers {
         let mut model = Model::variant(name, armature, original, flesh)?;
         model.size = settings.size;
-        return write(&model, scars, &masks, path, settings);
+        return write(&model, scars, &masks, &coats, path, settings);
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ending = path.extension().unwrap_or_default().to_string_lossy();
@@ -121,7 +129,8 @@ pub fn export(
         // A creature may come from someone else, and must not pick the folder.
         let layer = layer.replace(|c: char| !c.is_alphanumeric() && c != '-', "_");
         let file = format!("{stem}_{layer}.{ending}");
-        write(model, scars, &masks, &path.with_file_name(file), settings)
+        let path = path.with_file_name(file);
+        write(model, scars, &masks, &coats, &path, settings)
     });
     let mut all = told.collect::<Result<Vec<_>, _>>()?.into_iter();
     let mut first = all.next().expect("there are at least two");
@@ -156,6 +165,7 @@ fn write(
     model: &Model,
     scars: &[Vec<Scar>],
     masks: &[Mask],
+    coats: &Coats,
     path: &Path,
     settings: &Settings,
 ) -> Result<Exported, Box<dyn Error>> {
@@ -178,7 +188,7 @@ fn write(
         Some("fbx") => {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             let folder = format!("{stem}_textures");
-            let textures = bake(model, scars.iter().flatten(), masks, settings.side);
+            let textures = bake(model, scars.iter().flatten(), masks, coats, settings.side);
             let there = path.with_file_name(&folder);
             fs::create_dir_all(&there)?;
             let saved = textures.par_iter().map(|texture| save(texture, &there));

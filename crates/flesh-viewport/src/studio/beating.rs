@@ -787,7 +787,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::Mask => {
             let mask = dice.below(studio.masks().len());
             studio.show_masks(dice.below(2) == 0);
-            match dice.below(6) {
+            match dice.below(7) {
                 _ if studio.masks().is_empty() => studio.add_mask(),
                 0 => studio.add_mask(),
                 1 => studio.remove_mask(mask),
@@ -795,6 +795,17 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 3 => studio.export_mask(mask, dice.below(2) == 0),
                 4 => {
                     studio.rename_mask(mask, ["mist", "Glow", "a b"][dice.below(3)]);
+                }
+                5 => {
+                    for _ in 0..dice.below(3) {
+                        let shine = dice.below(101) as u8;
+                        let look = flesh_kernel::Finish {
+                            shine,
+                            ..flesh_kernel::Finish::SCAR
+                        };
+                        studio.set_mask_finish((shine > 20).then_some(look));
+                    }
+                    studio.finish_release();
                 }
                 _ => studio.pick_mask(mask),
             }

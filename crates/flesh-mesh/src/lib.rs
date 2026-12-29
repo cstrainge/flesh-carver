@@ -67,7 +67,7 @@ mod twins;
 mod unwrap;
 mod webs;
 
-pub use bake::{Texture, bake};
+pub use bake::{Coats, Texture, bake};
 pub use bends::{Bend, Moves};
 pub use cage::{Density, Mesh, MeshError, mesh};
 pub use expressions::Face;

@@ -8,7 +8,47 @@ use std::sync::Arc;
 
 use glam::Vec3;
 
-use crate::{Clay, Coat, Field, PosedPlate, Scar};
+use crate::{Brush, Clay, Coat, Field, PosedPlate, Scar};
+
+/// What the creature looks like where a mask is painted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Finish {
+    /// As a screen takes it (sRGB).
+    pub color: [u8; 3],
+    /// From dull at 0 to wet at 100.
+    pub shine: u8,
+    /// How much is left of the pores, from 0 to 100.
+    pub pores: u8,
+}
+
+impl Finish {
+    /// Old scar tissue: pale, a bit shinier than skin, and without pores.
+    pub const SCAR: Self = Self {
+        color: [0x95, 0x5f, 0x57],
+        shine: 64,
+        pores: 0,
+    };
+
+    /// The light that its color gives off.
+    pub fn light(&self) -> Vec3 {
+        Vec3::from(self.color.map(|v| match f32::from(v) / 255.0 {
+            v if v <= 0.040_45 => v / 12.92,
+            v => ((v + 0.055) / 1.055).powf(2.4),
+        }))
+    }
+
+    /// The same in the color that gives off this light.
+    pub fn with_light(self, light: Vec3) -> Self {
+        let color = light.to_array().map(|v| match v.clamp(0.0, 1.0) {
+            v if v <= 0.003_130_8 => 12.92 * v,
+            v => 1.055 * v.powf(1.0 / 2.4) - 0.055,
+        });
+        Self {
+            color: color.map(|v| (255.0 * v).round() as u8),
+            ..self
+        }
+    }
+}
 
 /// One mask, on the skin and on all plates. See the [module](self).
 ///
@@ -47,6 +87,34 @@ impl Mask {
         });
         mask.follow(body, strokes);
         Some(mask)
+    }
+
+    /// Where the Scar brush has left tissue that healed, and where cuts that are still open.
+    /// Neither is there if there are no such strokes. `rest` is the body at rest.
+    pub fn of_scars(rest: &Field, strokes: &[Vec<Scar>]) -> [Option<Self>; 2] {
+        // How much of the breadth of the brush such a scar takes up. See `wound`.
+        [(false, 0.55), (true, 0.4)].map(|(is_fresh, breadth)| {
+            // No mask of the artist can be called that.
+            let name: Arc<str> = if is_fresh { "open cuts" } else { "scar tissue" }.into();
+            let paint = |scar: &Scar| match scar.brush() {
+                Some((Brush::Scar, strength)) if (strength < 0.0) == is_fresh => {
+                    let paint = scar.with_width(breadth * scar.width());
+                    let paint = paint.with_brush(Brush::Paint, strength.abs().min(1.0));
+                    Some(paint.on_mask(name.clone()))
+                }
+                _ => None,
+            };
+            let strokes: Vec<Vec<Scar>> = strokes
+                .iter()
+                .map(|stroke| stroke.iter().filter_map(paint).collect::<Vec<_>>())
+                .filter(|stroke| !stroke.is_empty())
+                .collect();
+            (!strokes.is_empty()).then(|| {
+                let mut mask = Self::new(name.clone(), rest);
+                mask.follow(rest, &strokes);
+                mask
+            })
+        })
     }
 
     /// Whether it is what [`over`](Self::over) would make of these.

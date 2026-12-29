@@ -6,7 +6,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, MaskLabel, Unit};
-use flesh_kernel::{Floor, Pupil, Vec3};
+use flesh_kernel::{Finish, Floor, Pupil, Vec3};
 use flesh_mesh::Print;
 
 use crate::{
@@ -438,6 +438,9 @@ pub enum Action {
     PickMask(usize),
     RenameMask(usize, String),
     ExportMask(bool),
+    /// What the creature looks like where the mask in hand is painted, or no change.
+    MaskFinish(Option<Finish>),
+    MaskColor([f32; 3]),
     ClearMask(usize),
     RemoveMask(usize),
     MaskBrush(MaskBrush),
