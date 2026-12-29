@@ -481,8 +481,11 @@ fn bone(desk: &Desk<'_>) -> Vec<Setting> {
         }
         BoneDial::Segments(count) => {
             let act = |to: f32| Action::Bone(BoneDial::Segments(to.round() as usize));
-            Slide::new("Segments", count as f32, [1.0, 40.0], act)
-                .more("Divides the bones of this limb evenly, like a spine. They stay one bone.")
+            let more = "Divides the bones of this limb evenly, like a spine. They stay one bone.";
+            Slide {
+                counts: true,
+                ..Slide::new("Segments", count as f32, [1.0, 40.0], act).more(more)
+            }
         }
     });
     slides.map(Setting::Slide).collect()

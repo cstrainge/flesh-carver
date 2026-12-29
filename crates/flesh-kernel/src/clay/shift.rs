@@ -296,7 +296,7 @@ mod tests {
         (anew.low, anew.first, anew.size) = (clay.low, clay.first, clay.size);
         anew.index = vec![0; clay.index.len()];
         let pull = anew.own_tight(&[]);
-        for task in anew.tasks(pull.as_ref(), &[], &[]) {
+        for task in anew.tasks(None, pull.as_ref(), &[], &[]) {
             anew.carry_out(task);
         }
         let voxel = clay.voxel;
