@@ -63,7 +63,7 @@ pub use clay::ClayBuffer;
 pub use coming::Coming;
 pub use deed::Deed;
 pub use demo::{clawed_arm, dragon, fat_ogre, many_knees};
-pub use drift::drift_texture;
+pub use drift::MovedSkin;
 pub use ground::Ground;
 pub use hair::Lock;
 pub use light::Light;
@@ -77,8 +77,8 @@ pub use renderer::{
 pub use small::Small;
 pub use snapshot::{SNAPSHOT, pixels, save_image, snapshot};
 pub use studio::{
-    BoneDial, Brushes, CornerDot, Feature, Gizmo, Grip, HairWay, Handle, HideLook, HideZone,
-    HungBeat, HungString, Kind, Knot, KnotKind, MaskBrush, MuscleHold, MuscleKind, OwnSlider, Part,
-    Pull, Pulled, Room, Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
+    BoneDial, Brushes, CornerDot, Feature, Gizmo, Grip, Growth, HairWay, Handle, HideLook,
+    HideZone, HungBeat, HungString, Kind, Knot, KnotKind, MaskBrush, MuscleHold, MuscleKind,
+    OwnSlider, Part, Pull, Pulled, Room, Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
 pub use tools::{Card, Dial, Icon, Markers, Tab, Tool};

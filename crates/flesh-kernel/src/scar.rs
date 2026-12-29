@@ -577,6 +577,11 @@ impl Scar {
     /// new bone with an old name then does not bring back old scars.
     pub fn prune(&mut self, flesh: &Field) {
         let is_there = |anchor: &Anchor| {
+            // The flesh does not know how a bone is divided, only whether that limb is there.
+            if let Some((limb, _)) = anchor.bone.split_once('/') {
+                let limbs = flesh.parts().iter().map(|part| part.name.split('.').next());
+                return limbs.flatten().any(|name| name == limb);
+            }
             flesh.part(&anchor.bone).is_some() || flesh.plate(&anchor.bone).is_some()
         };
         let points = std::mem::take(&mut self.points).into_iter();

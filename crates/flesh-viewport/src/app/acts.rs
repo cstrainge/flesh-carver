@@ -44,7 +44,11 @@ impl App {
             Action::Browse => self.browse(),
             Action::Save => self.save(),
             Action::SaveAs => self.ask_where_to_save(),
-            Action::AskToExport { in_layers } => {
+            Action::AskToExport {
+                in_layers,
+                for_unreal,
+            } => {
+                self.order.for_unreal = for_unreal;
                 self.order.in_layers = in_layers;
                 self.asks_to_export = !self.is_kept_by_slider();
             }
@@ -294,6 +298,7 @@ impl App {
                 }
             }
             Action::Pull(pull) => self.studio.set_pull_kind(pull),
+            Action::Growth(growth) => self.studio.set_growth(growth),
             Action::Pin(is_pinned) => {
                 self.stop_playing();
                 if let Some(handle) = self.pinnable() {
@@ -339,6 +344,14 @@ impl App {
                 let now = self.now();
                 self.wobbled.get_or_insert(now);
                 self.tuning = Some(Tuning::Joint);
+            }
+            Action::Squish(squish) => {
+                self.stop_playing();
+                if !self.studio.set_squish(squish) {
+                    self.say("Something else in the creature's file sets how soft this is.");
+                }
+                self.tuning = Some(Tuning::Joint);
+                self.changed = true;
             }
             Action::Tight(tight) => {
                 self.stop_playing();
@@ -409,6 +422,15 @@ impl App {
             Action::VeinsAllOver => self.studio.vein_everywhere(),
             Action::AddMask => self.studio.add_mask(),
             Action::PickSolid => self.studio.pick_solid(),
+            Action::AddFat(name, kind) => {
+                self.stop_playing();
+                self.studio.add_fat(&name, kind);
+                self.pick(Tool::Mask);
+            }
+            Action::FatKind(kind) => {
+                self.tuning = Some(Tuning::Finish);
+                self.studio.set_fat_kind(kind);
+            }
             Action::PickMask(mask) => self.studio.pick_mask(mask),
             Action::RenameMask(..) | Action::RenameExpression(..) if self.drag.is_some() => {
                 self.renamed = Some(action);
@@ -486,6 +508,14 @@ impl App {
             Action::RemoveMask(mask) => self.studio.remove_mask(mask),
             Action::ShapeSpot(only) => self.studio.shape_spot(only),
             Action::FattenSpot(only) => self.studio.fatten_spot(only),
+            Action::Stuff(stuffs) => self.studio.stuff(stuffs),
+            Action::SacFull(full) => self.tune_sac(|sac| sac.full = full),
+            Action::SacSize(axis, size) => self.tune_sac(|sac| {
+                if axis < 3 {
+                    sac.size[axis] = size;
+                }
+            }),
+            Action::DeleteSac => self.remove(Target::Sac),
             Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
             Action::StretchSkin(stretches) => {
                 self.studio.stretch_skin(stretches);
@@ -851,7 +881,7 @@ impl App {
             return self.say("The demo arm has only one side. Start a new creature to mirror.");
         }
         self.stop_playing();
-        self.studio.set_mirror(on);
+        self.studio.turn_mirror(on);
         self.say(if on {
             "Mirror is on. New parts and changes go on both sides."
         } else {

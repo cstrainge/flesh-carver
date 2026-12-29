@@ -4,9 +4,9 @@ use std::{io::Cursor, sync::Arc};
 
 use flesh_kernel::{
     Armature, Bone, Expression, Eye, Floor, Head, HeadMap, Joint, Mouth, Move, Pose, Quat, Stance,
-    Vec3,
+    Take, Vec3,
 };
-use flesh_mesh::{Clip, Model, Surface, write_fbx};
+use flesh_mesh::{Clip, JIGGLE, Model, Surface, write_fbx, write_unreal_fbx};
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
@@ -170,6 +170,35 @@ fn it_looks_cocks_its_head_and_blinks_once_as_a_clip() {
 
     let mut file = Cursor::new(Vec::new());
     write_fbx(&model.joined(), None, &mut file).unwrap();
+
+    // Unreal gets the same moves with one mesh, z up and the ground at 0.
+    let one = model.for_unreal(Some(-0.1));
+    assert!(one.pieces.len() == 1 && model.pieces.len() == 4);
+    let sizes = |model: &Model| model.sizes();
+    assert_eq!(sizes(&one), sizes(&model));
+    for frame in [0, 20, 30] {
+        let ours = played(&model, clip, frame);
+        let theirs = played(&one, &one.clips[0], frame);
+        for (a, b) in ours.iter().zip(theirs) {
+            let a = Vec3::new(a.x, -a.z, a.y + 0.1);
+            assert!(a.distance(b) < 1e-4, "{a} against {b} at {frame}");
+        }
+    }
+    let mut file = Cursor::new(Vec::new());
+    write_unreal_fbx(&one, Some("skins"), &mut file).unwrap();
+    let file = file.into_inner();
+    let has = |text: &str| file.windows(text.len()).any(|part| part == text.as_bytes());
+    for name in [
+        "root",
+        "creature_look",
+        "creature_flesh",
+        "creature_skin_normal.png",
+        "creature_eye_color.png",
+        "creature_tooth_color.png",
+    ] {
+        assert!(has(name), "no {name}");
+    }
+    assert!(!has("Bend every joint"));
 }
 
 #[test]
@@ -249,4 +278,116 @@ fn a_loose_tail_trails_behind_in_a_clip() {
     assert!(loose[0].angle_between(loose[24]) < 1e-3);
     let far = loose.iter().map(|turn| turn.angle_between(loose[0]));
     assert!(far.fold(0.0, f32::max) > 0.05);
+}
+
+#[test]
+fn soft_flesh_jiggles_in_a_clip_as_on_the_timeline() {
+    let joint = |x, radius| Joint::new(Vec3::new(x, 0.0, 0.0), radius, 0.03);
+    let body = |jiggle: f32, long: f32| {
+        let mut body = Armature::new("hip", joint(-0.3 * long, 0.12));
+        let chest = body.grow(Armature::ROOT, "chest", joint(0.1, 0.13), Bone::default());
+        body.grow(chest, "neck", joint(0.1 + 0.3 * long, 0.1), Bone::default());
+        body.set_jiggle(jiggle);
+        body
+    };
+    let mut shake = Move::new("shake", 30, true);
+    for (frame, angle) in [(0, 0.0), (8, 0.7), (16, -0.7), (24, 0.0)] {
+        let mut pose = Pose::default();
+        pose.bend(Armature::ROOT, Quat::from_rotation_z(angle));
+        shake.set_key(frame, Stance::of(&body(0.0, 1.0), &pose));
+    }
+    let shake = &shake;
+    let model = |own: &Armature, original: Option<&Armature>| {
+        let field = own.compile().unwrap();
+        let mut model = Model::variant("slug", own, original, &field).unwrap();
+        let moves = std::slice::from_ref(shake);
+        model.add_moves(own, original, &field, moves, None);
+        model
+    };
+    let soft = body(0.8, 1.0);
+    let [firm, soft_model] = [&body(0.0, 1.0), &soft].map(|own| model(own, None));
+    let names = |model: &Model| -> Vec<String> {
+        model
+            .joints
+            .iter()
+            .map(|joint| joint.name.clone())
+            .collect()
+    };
+    assert!(names(&firm).iter().all(|name| !name.ends_with(JIGGLE)));
+    let bones = names(&soft_model);
+    assert_eq!(
+        bones.iter().filter(|name| name.ends_with(JIGGLE)).count(),
+        2
+    );
+
+    // It is much closer to the skin on the timeline than if it only followed the bones.
+    let take = Take::work_out(&soft, shake, None, None, |_| true).unwrap();
+    let mut off = [0.0f32; 2];
+    for frame in 0..=shake.frames {
+        let pose = shake.at(&soft, None, frame as f32).unwrap();
+        let there = soft.compile_posed(&pose).unwrap();
+        let Some(drift) = take.drift(&there, frame as f32) else {
+            continue;
+        };
+        let stiff = played(&firm, &firm.clips[0], frame as usize);
+        let loose = played(&soft_model, &soft_model.clips[0], frame as usize);
+        for (stiff, loose) in stiff.iter().zip(&loose) {
+            let wanted = drift.carried(*stiff);
+            off[0] += stiff.distance_squared(wanted);
+            off[1] += loose.distance_squared(wanted);
+        }
+    }
+    assert!(off[1] < 0.4 * off[0], "{off:?}");
+
+    // A variant has the same bones, whatever its own flesh is like.
+    let other = model(&body(0.0, 1.4), Some(&soft));
+    assert_eq!(names(&other), bones);
+}
+
+#[test]
+fn skin_bends_the_same_with_bones_for_soft_flesh() {
+    let joint = |x, y, z, radius| Joint::new(Vec3::new(x, y, z), radius, 0.03);
+    let model = |jiggle: f32| {
+        // Many limbs meet at the chest, more than a point has room for.
+        let mut body = Armature::new("hip", joint(0.0, 0.5, -0.35, 0.11));
+        let bone = Bone::default;
+        let chest = joint(0.0, 0.5, 0.0, 0.13);
+        let chest = body.grow(Armature::ROOT, "chest", chest, bone());
+        let neck = body.grow(chest, "neck", joint(0.0, 0.62, 0.2, 0.09), bone());
+        body.grow(neck, "head", joint(0.0, 0.75, 0.3, 0.08), bone());
+        for (side, x) in [("left", 1.0), ("right", -1.0)] {
+            let shoulder = joint(0.09 * x, 0.45, 0.02, 0.08);
+            let shoulder = body.grow(chest, format!("shoulder_{side}"), shoulder, bone());
+            let foot = joint(0.09 * x, 0.1, 0.02, 0.05);
+            body.grow(shoulder, format!("foot_{side}"), foot, bone());
+        }
+        body.set_jiggle(jiggle);
+        Model::new("dog", &body, &body.compile().unwrap()).unwrap()
+    };
+    let [firm, soft] = [0.0, 0.6].map(model);
+    assert!(soft.joints.len() > firm.joints.len() + 3);
+    let [ours, theirs] = [&soft, &firm].map(|model| &model.pieces[0].versions[0].weights);
+    for (ours, theirs) in ours.iter().zip(theirs) {
+        assert!(ours.len() <= 4);
+        for (i, joint) in firm.joints.iter().enumerate() {
+            let follows = |own: usize| {
+                let own = &soft.joints[own];
+                let is_soft = own.name.ends_with(JIGGLE);
+                let own = own
+                    .parent
+                    .filter(|_| is_soft)
+                    .map_or(own, |on| &soft.joints[on]);
+                own.name == joint.name
+            };
+            let ours = ours.iter().filter(|(own, _)| follows(*own));
+            let ours: f32 = ours.map(|(_, share)| share).sum();
+            let theirs = theirs.iter().filter(|(own, _)| *own == i);
+            let theirs: f32 = theirs.map(|(_, share)| share).sum();
+            assert!(
+                (ours - theirs).abs() < 0.2,
+                "{}: {ours} {theirs}",
+                joint.name
+            );
+        }
+    }
 }

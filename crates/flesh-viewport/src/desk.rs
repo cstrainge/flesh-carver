@@ -6,13 +6,13 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, EditLayer, MaskLabel, Unit};
-use flesh_kernel::{Finish, Floor, PaintBlend, Pupil, Vec3, Veins, Within};
+use flesh_kernel::{FatKind, Finish, Floor, PaintBlend, Pupil, Sac, Vec3, Veins, Within};
 use flesh_mesh::Print;
 
 use crate::{
-    Anatomy, Axis, BoneDial, Brushes, Dial, Face, Feature, Grip, HairWay, HideLook, HideZone, Kind,
-    Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool, TurnGrip,
-    app::Tunes, colors::Color, export::Parcel, hand::CursorIcon, prefabs::Prefab,
+    Anatomy, Axis, BoneDial, Brushes, Dial, Face, Feature, Grip, Growth, HairWay, HideLook,
+    HideZone, Kind, Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool,
+    TurnGrip, app::Tunes, colors::Color, export::Parcel, hand::CursorIcon, prefabs::Prefab,
 };
 
 /// The brush, in pixels of the window.
@@ -174,10 +174,14 @@ pub struct Desk<'a> {
     pub fat: f32,
     /// How loose all of its flesh is, from 0 to 1.
     pub jiggle: f32,
+    pub squish: f32,
     /// How tight its skin is, from 0 to 1.
     pub tight: f32,
     /// Whether a drag only fattens one place.
     pub fattens_spot: bool,
+    /// Whether a click puts guts in, and those that were in hand last.
+    pub stuffs: bool,
+    pub sac: Option<Sac>,
     pub shapes_spot: bool,
     /// Whether what is selected could be on the other side too, but is not.
     pub can_copy: bool,
@@ -318,6 +322,8 @@ pub struct Desk<'a> {
     pub drawn: Vec<[f32; 2]>,
     /// What a drag with Pose does.
     pub pull: Pull,
+    /// What a drag that makes a limb does.
+    pub growth: Growth,
     /// Whether the selected joint is pinned, if there is one.
     pub is_pinned: Option<bool>,
     pub is_broken: bool,
@@ -504,10 +510,12 @@ pub enum Action {
     Browse,
     Save,
     SaveAs,
-    /// Asks how to export the creature for other tools: as one, or with its bones and its
-    /// flesh in a file each.
+    /// Asks how to export the creature for other tools: as one, with its bones and its
+    /// flesh in a file each, or ready for Unreal.
     AskToExport {
         in_layers: bool,
+        #[serde(default)]
+        for_unreal: bool,
     },
     /// Changes the answer to that.
     SetExport(Parcel),
@@ -611,6 +619,8 @@ pub enum Action {
     BendFollows(bool),
     /// What the next drag with Pose does.
     Pull(Pull),
+    /// What the next new limb with Grow follows.
+    Growth(Growth),
     /// Pins the selected joint where it is, or lets it go.
     Pin(bool),
     /// Lets all pins go.
@@ -623,8 +633,16 @@ pub enum Action {
     TieEnds(bool),
     Fat(f32),
     Jiggle(f32),
+    Squish(f32),
     Tight(f32),
     FattenSpot(bool),
+    /// Puts guts in with the Fat tool.
+    Stuff(bool),
+    /// How full the guts in hand are.
+    SacFull(f32),
+    /// How far they go one way: side, along or front.
+    SacSize(usize, f32),
+    DeleteSac,
     ShapeSpot(bool),
     LimbFollows(bool),
     /// Whether a brush is narrower where a pen presses less.
@@ -634,6 +652,9 @@ pub enum Action {
     AddMask,
     /// Takes the mask in hand that says which clay is solid.
     PickSolid,
+    /// Makes a mask that is fat of this kind, and paints it.
+    AddFat(String, FatKind),
+    FatKind(FatKind),
     PickMask(usize),
     RenameMask(usize, String),
     ExportMask(bool),

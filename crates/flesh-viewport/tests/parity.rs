@@ -3,14 +3,14 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Expression, Eye, Field, Form,
-    Grain, Head, HeadMap, Hide, Joint, Mask, Miter, Mouth, Part, Pelt, Plate, Pose, Quat, Root,
-    Rooting, Scar, ScarRelief, Shaped, Skin, Stiff, Strap, TaperedCapsule, Tug, Turning, Vec2,
-    Vec3, Web,
+    Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Expression, Eye, Field, Floor,
+    Form, Grain, Head, HeadMap, Hide, Joint, Mask, Miter, Mouth, Part, Pelt, Plate, Pose, Press,
+    Quat, Root, Rooting, Scar, ScarRelief, Shaped, Skin, Stiff, Strap, TaperedCapsule, Tug,
+    Turning, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
-    Change, ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap,
-    clawed_arm, drift_texture, head_buffer, hide_buffer, web_buffer,
+    Change, ClayBuffer, FIELD_SHADER, Gpu, MovedSkin, PlateBuffers, ScarBuffers, Segment, SpaceMap,
+    clawed_arm, head_buffer, hide_buffer, web_buffer,
 };
 use wgpu::util::DeviceExt;
 
@@ -142,7 +142,7 @@ fn run(
     clay.update(device, &gpu.queue, field, mask, None);
     let segments = input(bytemuck::cast_slice(&segments));
     let points_in = input(bytemuck::cast_slice(points));
-    let drift = drift_texture(device, &gpu.queue, field);
+    let moved = MovedSkin::new(device, &gpu.queue, field);
     let group = |index, buffers: &[(u32, &wgpu::Buffer)]| {
         let mut entries: Vec<_> = buffers
             .iter()
@@ -152,10 +152,11 @@ fn run(
             })
             .collect();
         if index == 0 {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 15,
-                resource: wgpu::BindingResource::TextureView(&drift),
-            });
+            let views = moved.views();
+            entries.extend(views.map(|(binding, view)| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            }));
         }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -175,13 +176,16 @@ fn run(
         (16, &hide),
     ];
     let mut map = SpaceMap::new(device);
+    if field.press().is_some() {
+        map.prepare_press(device);
+    }
     if is_mapped {
         map.update(
             device,
             &gpu.queue,
             field,
             scar_height,
-            (&shape, &drift),
+            (&shape, &moved),
             &Change::all(),
         );
     }
@@ -974,9 +978,32 @@ fn they_agree_on_skin_that_moved() {
         (scaly, ScarRelief::default()),
         (tortured(), ScarRelief::default()),
     ] {
+        let pressed = pressed(&field);
         field.set_drift(Some(drift.clone()));
+        compare(&gpu, field.clone(), scars.clone());
+        // On the floor as well, and then only that.
+        field.set_press(Some(pressed));
+        compare(&gpu, field.clone(), scars.clone());
+        field.set_drift(None);
         compare(&gpu, field, scars);
     }
+}
+
+/// On a slanted floor that is a bit too high.
+fn pressed(field: &Field) -> Arc<Press> {
+    let (low, high) = field.bounding_box();
+    // Nothing is hard in it.
+    let bones = Armature::new("far", Joint::new(Vec3::Y * 9.0, 0.01, 0.0));
+    let bones = bones.compile().unwrap();
+    let press = (1..9).find_map(|i| {
+        let floor = Floor {
+            height: low.y + 0.1 * i as f32 * (high.y - low.y),
+            tilt: [0.1, -0.2],
+        };
+        let press = Press::new(field, &bones, &floor, 1.0)?;
+        (press.most() > 0.002).then_some(press)
+    });
+    Arc::new(press.expect("it touches the floor"))
 }
 
 /// Measures the same points with both.

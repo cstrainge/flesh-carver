@@ -399,9 +399,9 @@ struct Tint {
 }
 
 // TintLayer in tint.rs has what is in these.
-@group(0) @binding(17) var tint_table: texture_2d<u32>;
-@group(0) @binding(18) var tint_colors: texture_3d<f32>;
-@group(0) @binding(19) var tint_surfaces: texture_3d<f32>;
+@group(0) @binding(18) var tint_table: texture_2d<u32>;
+@group(0) @binding(19) var tint_colors: texture_3d<f32>;
+@group(0) @binding(20) var tint_surfaces: texture_3d<f32>;
 const TINT_WIDTH = 1024u;
 const TINT_HEAD = 2u;
 const TINT_NODES = 5.0;

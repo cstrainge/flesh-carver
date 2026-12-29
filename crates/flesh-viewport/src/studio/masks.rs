@@ -200,7 +200,10 @@ impl Studio {
         }
         self.masks.is_open = true;
         if self.masks.labels.is_empty() {
-            self.add_mask();
+            let old = self.swap_labels(vec![MaskLabel::new(self.free_name("mask", None))]);
+            self.changes
+                .push((self.strokes.len(), Change::FirstMask(old)));
+            self.undone.clear();
         }
         self.follow_mask();
         let Some(picked) = self.picked_mask() else {
@@ -307,7 +310,11 @@ impl Studio {
         self.tune_mask(mask, |label| label.strength = strength);
     }
 
-    fn tune_mask(&mut self, mask: usize, tune: impl FnOnce(&mut MaskLabel)) {
+    pub(super) fn is_tuning_mask(&self) -> bool {
+        self.masks.tuned.is_some()
+    }
+
+    pub(super) fn tune_mask(&mut self, mask: usize, tune: impl FnOnce(&mut MaskLabel)) {
         let old = self.masks.labels.clone();
         let Some(label) = self.masks.labels.get_mut(mask) else {
             return;
@@ -328,7 +335,9 @@ impl Studio {
     }
 
     pub fn finish_release(&mut self) {
-        self.masks.tuned = None;
+        if self.masks.tuned.take().is_some() && self.has_fat_masks() {
+            self.repose();
+        }
     }
 
     /// Changes how the color of the look of a mask mixes with what is below.

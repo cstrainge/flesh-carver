@@ -26,6 +26,7 @@ use crate::{
     Anchor, Crease, Field, Part, PosedHead, PosedPlate, Scar, Stiff, StiffNow, TaperedCapsule,
     bony::{self, Bones},
     crease::Line,
+    pad::stamp,
     scar,
     snug::{Snug, Tight},
     tip::Print,
@@ -887,6 +888,16 @@ impl Clay {
             && self.bones.iter().enumerate().all(is_near)
     }
 
+    /// Whether it can stay on a body. What holds the skin out from inside has to be right below
+    /// it, so then it takes the very same one.
+    fn goes_on(&self, rest: &Field, strokes: &[Vec<Scar>]) -> bool {
+        let is_same = || {
+            let own = self.mold.body();
+            own.is_none_or(|own| stamp(own) == stamp(rest))
+        };
+        self.fits(rest) && (!self.has_creases() || rest.tight(strokes).is_none() || is_same())
+    }
+
     /// Whether these strokes, and no others, are in it. Scars do not count.
     pub fn holds(&self, strokes: &[Vec<Scar>]) -> bool {
         let is_stroke = |deed: &&Deed| matches!(deed, Deed::Stroke(_));
@@ -948,11 +959,13 @@ impl Clay {
         };
         let all = self.tasks(tight.as_ref(), &creases, strokes);
         let [old, new] = self.compare(&all);
-        let fits = rest.is_none_or(|rest| self.fits(rest));
+        let fits = rest.is_none_or(|rest| self.goes_on(rest, strokes));
         if let Some(rest) = rest.filter(|rest| !fits && self.can_move_to(rest)) {
             let shift = self.shift_to(rest);
             // If it is most of it anyway, a grid that was made for the new body is better.
-            if 2 * self.moved_by(&shift) < self.strokes.len() {
+            // Tight skin is a single pull, but measuring the body for it takes far longer.
+            let is_mostly_same = 2 * shift.len() < self.cells.len();
+            if is_mostly_same || 2 * self.moved_by(&shift) < self.strokes.len() {
                 return self.replace(old, &all[new], Some(shift), stop);
             }
         }
@@ -1126,7 +1139,7 @@ impl Clay {
         let tight = rest.tight(strokes);
         let all = self.tasks(tight.as_ref(), rest.creases(), strokes);
         let [old, new] = self.compare(&all);
-        if !self.remembers(old.start) || !self.fits(rest) {
+        if !self.remembers(old.start) || !self.goes_on(rest, strokes) {
             return None;
         }
         if old.is_empty() && new.is_empty() {
@@ -1997,7 +2010,8 @@ impl Clay {
         let Some(body) = mold.body() else {
             return;
         };
-        let snug = tight.pull(body);
+        let mut snug = tight.pull(body);
+        snug.level(|p| self.mold.distance(p));
         self.clock += 1;
         let brick = self.voxel * SIDE as f32;
         let mut bricks = BTreeSet::new();
@@ -2008,7 +2022,7 @@ impl Clay {
                 continue;
             }
             // From above the higher surface to below the lower one, and what is next to that.
-            let around = 0.5 * brick + snug.gap();
+            let around = 0.5 * brick + snug.gap() * place.apart();
             let low = place.height.min(0.0);
             // What pushes it out can stand out further between two places.
             let high = match place.pushed > 0.0 {
@@ -2034,14 +2048,21 @@ impl Clay {
             }
         }
         let bricks: Vec<_> = bricks.into_iter().collect();
-        // Skin only goes further out where it spans a groove, so there is room.
+        // Guts can hold the skin further out than there was a grid for.
+        let ends = |pick: fn(i32, i32) -> i32| {
+            let all = bricks.iter().copied();
+            all.reduce(|a, b| [0, 1, 2].map(|i| pick(a[i], b[i])))
+        };
+        if let Some((low, high)) = ends(i32::min).zip(ends(i32::max)) {
+            self.make_room_for(low, high);
+        }
         let bricks: Vec<_> = bricks
             .into_iter()
             .filter(|at| self.slot(*at).is_some())
             .collect();
         self.reserve(&bricks, 0, 0.0);
         let this = &*self;
-        let inside = snug.inside(body);
+        let inside = snug.inside();
         // It is smooth, so every other node is enough.
         const HALF: usize = SIDE / 2;
         let rough = spread(&bricks, |at| {
@@ -2126,7 +2147,8 @@ impl Clay {
 
     /// How far out tight skin went, seen from a point near it.
     fn height_of(&self, snug: &Snug, at: Vec3) -> f32 {
-        let (there, known) = snug.height_there(at, self.below(at).1.normalize_or(Vec3::Y));
+        let (away, slope) = self.below(at);
+        let (there, known) = snug.height_there(at, away, slope.normalize_or(Vec3::Y));
         if known >= 1.0 {
             return there;
         }
@@ -2985,6 +3007,11 @@ impl Clay {
         let reach = dab.width / brick + 3.0;
         let low = (from.min(to) - reach).floor().as_ivec3().to_array();
         let high = (from.max(to) + reach).floor().as_ivec3().to_array();
+        self.make_room_for(low, high);
+    }
+
+    /// Makes the grid bigger if these coarse bricks are not in it.
+    fn make_room_for(&mut self, low: [i32; 3], high: [i32; 3]) {
         let last = [0, 1, 2].map(|i| self.first[i] + self.size[i] as i32 - 1);
         if (0..3).all(|i| low[i] >= self.first[i] && high[i] <= last[i]) {
             return;

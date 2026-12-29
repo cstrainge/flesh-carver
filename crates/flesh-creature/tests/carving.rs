@@ -242,6 +242,7 @@ fn a_new_limb_does_not_take_the_scars_of_one_that_is_gone() {
         toward: None,
         extend: false,
         base: Vec3::Y * 0.4,
+        through: &[],
         tip: Vec3::new(-0.4, 0.4, 0.0),
         radii: [0.05, 0.04],
         softness: 0.03,

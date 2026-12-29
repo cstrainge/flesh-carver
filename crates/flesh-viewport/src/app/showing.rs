@@ -209,6 +209,9 @@ impl App {
         if is_working && self.tunes() == Tunes::Web {
             marks.extend(self.studio.web_marks());
         }
+        if is_working && self.tool == Tool::Fat && self.studio.stuffs() {
+            marks.extend(self.studio.sac_lines());
+        }
         if self.tool == Tool::Web && self.studio.has_line() {
             marks.push(self.studio.web_line());
         }
@@ -393,6 +396,7 @@ impl App {
             },
             drawn: self.studio.drawn_line().iter().map(pixels).collect(),
             pull: self.studio.pull_kind(),
+            growth: self.studio.growth(),
             is_pinned: self.pinnable().map(|handle| self.studio.is_pinned(handle)),
             is_broken: self
                 .turned()
@@ -502,8 +506,11 @@ impl App {
             wring: self.turned().and_then(|joint| self.studio.wring(joint)),
             fat: self.studio.fat(),
             jiggle: self.studio.jiggle(),
+            squish: self.studio.squish(),
             tight: self.studio.tight(),
             fattens_spot: self.studio.fattens_spot(),
+            stuffs: self.studio.stuffs(),
+            sac: self.studio.picked_sac().cloned(),
             shapes_spot: self.studio.shapes_spot(),
             can_copy: self
                 .to_copy()
