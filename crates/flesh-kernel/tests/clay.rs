@@ -1141,3 +1141,39 @@ fn a_stroke_of_clay_shows_no_ribs_and_no_grid() {
         );
     }
 }
+
+/// A round limb along x, thicker towards one side and as round as an arm.
+fn round_limb() -> Field {
+    let mut limb = Armature::new("near", Joint::new(Vec3::X * -0.2, 0.05, 0.06));
+    let near = limb.find("near").unwrap();
+    let far = Joint::new(Vec3::X * 0.4 + Vec3::Z * 0.03, 0.06, 0.05);
+    limb.grow(near, "far", far, Bone::default());
+    limb.compile().unwrap()
+}
+
+#[test]
+fn edge_on_a_round_limb_stays_under_the_hand() {
+    let bare = Clay::new(round_limb());
+    for width in [0.03, 0.05] {
+        let mut stroke = Scar::sculpting(Brush::Edge, width, 0.7);
+        for i in 0..30 {
+            let from = Vec3::new(-0.06 + i as f32 * 0.004, 0.4, 0.01);
+            let p = round_limb().raycast(from, -Vec3::Y).expect("it is below");
+            stroke.extend(bare.bind(p));
+        }
+        let mut clay = bare.clone();
+        clay.add(&[stroke]);
+        let body = wearing(&round_limb(), &clay);
+        for x in [-0.04, -0.01, 0.02, 0.04] {
+            // The edge is where the skin is furthest out.
+            let height = |z: &f32| {
+                let p = body.raycast(Vec3::new(x, 0.5, *z), -Vec3::Y);
+                p.expect("the limb is below").y
+            };
+            let sides = (-60..60).map(|i| i as f32 * 0.0005);
+            let top = sides.max_by(|a, b| height(a).total_cmp(&height(b)));
+            let away = (top.unwrap() - 0.01).abs();
+            assert!(away < 0.1 * width, "{width} {x}: {away}");
+        }
+    }
+}

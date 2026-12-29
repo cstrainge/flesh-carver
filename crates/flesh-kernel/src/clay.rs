@@ -1973,8 +1973,12 @@ impl Clay {
             let [turned, sum] = around(middle, window);
             middle = if turned > 0.0 { sum / turned } else { 0.0 };
         }
-        // Hardly a rim.
-        let sure = 1.0 - fade(((around(middle, 1.0)[0] - 0.1) / 0.4).max(0.0));
+        // Hardly a rim. Nor is a round limb one: that turns as much everywhere, and the edge
+        // goes where the hand is. But it is when the brush reaches around to the other side.
+        let ease = |x: f32| 1.0 - fade(x.max(0.0));
+        let [near, turned, whole] = [0.6, 1.0, 1.8].map(|window| around(middle, window)[0]);
+        let keen = ease((near / whole.max(1e-6) - 0.42) / 0.2);
+        let sure = ease((turned - 0.1) / 0.4) * keen.max(ease((whole - 1.7) / 0.3));
         let limit = (STEPS - COVER) as f32;
         let middle = (middle * sure).clamp(-limit, limit) + STEPS as f32;
         [0.0, -(COVER as f32), COVER as f32].map(|offset| {
@@ -2138,9 +2142,9 @@ impl Clay {
                 self.work(dab, grid(BROAD));
                 self.polish(&dab);
             }
-            // A line is much narrower than the brush.
+            // A line is much narrower than the brush, and so is an edge.
             Brush::Crease | Brush::Scar => self.work(dab, grid(4.0 * BROAD)),
-            Brush::Edge => self.work(dab, grid(2.0 * BROAD)),
+            Brush::Edge => self.work(dab, grid(4.0 * BROAD)),
             Brush::Folds | Brush::Bone => self.work(dab, grid(BROAD_FOLDS)),
             Brush::Smooth => {
                 for grid in [2, 0] {
