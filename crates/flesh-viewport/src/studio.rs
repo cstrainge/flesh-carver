@@ -262,6 +262,8 @@ pub(crate) struct Grab {
     pub(crate) moved: bool,
     /// The creature's file when it was grabbed, if it has one.
     text: Option<String>,
+    /// What was sculpted, if that had to move to other parts of a bone.
+    carved: Option<Vec<Vec<Scar>>>,
 }
 
 /// A creature on the table: its body, its pose, its scars, and the hand that
@@ -955,7 +957,34 @@ impl Studio {
                 part.name.clone()
             }
         };
-        Some((hit, self.armature.find(&name)?))
+        let end = match name.split_once('/') {
+            Some((limb, _)) => self.end_beside(limb, hit),
+            None => self.armature.find(&name),
+        };
+        Some((hit, end?))
+    }
+
+    /// The joint at the end of that bone of a divided limb which is nearest to a point. The
+    /// segments go on across the joints, so their names don't tell.
+    fn end_beside(&self, limb: &str, p: Vec3) -> Option<JointId> {
+        let joints = self.armature.joints(&self.pose);
+        let place = |joint| {
+            let mut all = joints.iter();
+            all.find(|(at, _)| *at == joint).map(|(_, place)| *place)
+        };
+        let is_on = |joint: &JointId| {
+            let name = self.armature.name(*joint);
+            name.split('.').next() == Some(limb)
+        };
+        let away = |joint: JointId| {
+            let [from, to] = [place(self.armature.parent_of(joint)?)?, place(joint)?];
+            let along = to - from;
+            let t = (p - from).dot(along) / along.length_squared().max(1e-12);
+            Some((joint, p.distance(from + t.clamp(0.0, 1.0) * along)))
+        };
+        let joints = joints.iter().map(|(joint, _)| *joint).filter(is_on);
+        let nearest = joints.filter_map(away).min_by(|a, b| a.1.total_cmp(&b.1));
+        nearest.map(|(joint, _)| joint)
     }
 
     /// The handle to pull at so that what is under a ray swings from where it starts: a hand
@@ -1116,6 +1145,7 @@ impl Studio {
             grown: None,
             moved: false,
             text: self.document.as_ref().map(Document::text),
+            carved: None,
         }
     }
 
@@ -1664,15 +1694,23 @@ impl Studio {
                 self.note_pose(grab.pose);
                 return;
             }
-            let change = Change::Shape(grab.before);
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
+            match grab.carved {
+                Some(carved) => self.remember_bones(grab.before, grab.pose, carved),
+                None => {
+                    let change = Change::Shape(grab.before);
+                    self.changes.push((self.strokes.len(), change));
+                    self.undone.clear();
+                }
+            }
             if is_rounded {
                 self.rebuild();
             }
         } else if grab.moved {
             // It ended up back where it was.
             self.pose = grab.pose;
+            if let Some(carved) = grab.carved {
+                self.strokes = carved;
+            }
             self.set_body(grab.before);
             self.repose();
         }

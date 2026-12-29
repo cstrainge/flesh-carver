@@ -1942,6 +1942,51 @@ pub mod tests {
     }
 
     #[test]
+    fn a_limb_on_a_locked_bone_is_picked_like_any_other() {
+        let mut app = palm();
+        app.act(Action::Pick(Tool::Select));
+        let host = app.studio.armature().find("thumb.0").unwrap();
+        let host = app.studio.armature().parent_of(host).unwrap();
+        assert!(app.studio.armature().is_locked(host));
+        let bone = &app.studio.flesh().part("thumb.1").unwrap().posed;
+        let middle = bone.start().midpoint(bone.end());
+        app.camera.target = middle;
+        app.camera.distance = 0.6;
+        let on = spot(&app, middle);
+        drag(&mut app, on, on);
+        let limb = app.limb_in_hand().filter(|_| app.is_whole).unwrap();
+        assert_eq!(app.studio.armature().name(limb), "thumb.0");
+
+        // Its sizes are lengths, and it gets thicker without its lock or its palm changing.
+        let groups = crate::settings::groups(&app.desk());
+        let slides = groups.iter().flat_map(|group| &group.settings);
+        let slides = slides.filter_map(|setting| match setting {
+            crate::settings::Setting::Slide(slide) => Some((&*slide.label, slide.says.as_deref())),
+            _ => None,
+        });
+        let sizes: Vec<_> = slides.filter(|(_, says)| says.is_some()).collect();
+        assert_eq!(sizes.len(), 4, "{sizes:?}");
+        assert_eq!(sizes[0].0, "Length");
+        assert!(
+            sizes.iter().all(|(_, says)| says.unwrap().ends_with(" mm")),
+            "{sizes:?}"
+        );
+        let radius = |app: &App, name: &str| {
+            let body = app.studio.armature();
+            body.joint_at_rest(body.find(name).unwrap()).radius
+        };
+        let was = ["thumb.1", "hand.1"].map(|name| radius(&app, name));
+        let thick = app.studio.whole_limb_dials(limb)[1].value;
+        app.act(Action::Dial(1, 1.2 * thick));
+        let now = ["thumb.1", "hand.1"].map(|name| radius(&app, name));
+        assert!(
+            (now[0] / was[0] - 1.2).abs() < 0.01 && now[1] == was[1],
+            "{was:?} {now:?}"
+        );
+        assert!(app.studio.armature().is_locked(host));
+    }
+
+    #[test]
     fn select_grabs_what_is_lit() {
         let mut app = padded_thumb();
         let muscle = app.studio.muscles()[0].clone();

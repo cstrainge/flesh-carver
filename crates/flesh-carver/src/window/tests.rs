@@ -450,20 +450,25 @@ fn another_tool_shows_its_settings_from_the_top(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_tab_only_changes_the_list(cx: &mut TestAppContext) {
+fn a_tab_takes_the_tool_it_had_last(cx: &mut TestAppContext) {
     let (shell, cx) = open_arm(cx);
     act(&shell, Action::Pick(Tool::Pose), cx);
-    // Sculpt is the fourth.
+    let pair = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            let entries = crate::bar::entries(&shell.app.desk());
+            let on = entries.iter().find(|entry| entry.is_on);
+            on.and_then(|entry| entry.pair)
+        })
+    };
+    // Sculpt is the fourth, and so is Clay in its list.
     on_the_bar(&shell, 3, true, cx);
-    assert_eq!(tool(&shell, cx), Tool::Pose);
-    on_the_bar(&shell, 3, false, cx);
-    assert_eq!(tool(&shell, cx), Tool::Sculpt);
-    let picked = shell.read_with(cx, |shell, _| {
-        let entries = crate::bar::entries(&shell.app.desk());
-        let on = entries.iter().find(|entry| entry.is_on);
-        on.and_then(|entry| entry.pair)
-    });
-    assert_eq!(picked, Some(3));
+    assert_eq!((tool(&shell, cx), pair(cx)), (Tool::Sculpt, Some(3)));
+    on_the_bar(&shell, 4, false, cx);
+    assert_eq!((tool(&shell, cx), pair(cx)), (Tool::Sculpt, Some(4)));
+    on_the_bar(&shell, 0, true, cx);
+    assert_eq!(tool(&shell, cx), Tool::Select);
+    on_the_bar(&shell, 3, true, cx);
+    assert_eq!((tool(&shell, cx), pair(cx)), (Tool::Sculpt, Some(4)));
 }
 
 #[gpui::test]

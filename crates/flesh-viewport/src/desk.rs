@@ -288,6 +288,8 @@ pub struct Desk<'a> {
     pub height: Option<f64>,
     /// What the artist picked to see sizes in.
     pub unit: Option<Unit>,
+    /// How much bigger the creature is in the end than it is here.
+    pub scale: f32,
     /// Whether the creature has a file to keep sliders in.
     pub can_make_sliders: bool,
     /// The slider that the creature is reshaped for, or `Some(None)` for a new one.

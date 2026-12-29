@@ -104,6 +104,9 @@ impl Studio {
                 if plate.is_some() && self.is_in_hidden_group(name) {
                     return false;
                 }
+                if self.armature.heads().iter().any(|head| *head.name == *name) {
+                    return !self.is_in_hidden_group(name);
+                }
                 let joint = self.armature.find(plate.map_or(name, |plate| &plate.home));
                 joint.is_some_and(|joint| self.shows_bone(joint))
             })
