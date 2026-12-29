@@ -12,7 +12,7 @@ use flesh_kernel::{Armature, Bulge, Field, Pattern, Root, Side, Strap, Vec3, twi
 use super::{
     Body, Change, Strung, Studio,
     carry::Carry,
-    select::{ARROW, Gizmo, Grip, SHAKE, dot, length, minus, plus, pull_around},
+    select::{ARROW, Gizmo, Grip, SHAKE, dot, length, minus, plus, pull_around, side_seen},
     straps::{COUNT, bulging_at, size, thickest_at},
 };
 use crate::{Dial, OrbitCamera};
@@ -202,6 +202,7 @@ enum How {
     },
     Turn {
         pull: [f32; 2],
+        side: f32,
     },
     Size,
 }
@@ -570,6 +571,7 @@ impl Studio {
             }
             Some(Grip::Turn) => How::Turn {
                 pull: pull_around(camera.locate(middle), at),
+                side: side_seen(&skin, &pattern, camera),
             },
             Some(Grip::Size) => How::Size,
             Some(Grip::End(_)) => How::SlideEnd {
@@ -1278,7 +1280,7 @@ impl Moved {
                 bring_end(&mut self.pattern, skin, to, [*far; 2]);
                 pattern = self.pattern.clone();
             }
-            How::Turn { pull } => pattern.turn(dot(by, *pull)),
+            How::Turn { pull, side } => pattern.turn(*side * dot(by, *pull)),
             How::Size => {
                 let [now, first] = [at, from].map(|at| length(minus(at, middle)));
                 factor = (now / first.max(1e-3)).clamp(SIZES[0], SIZES[1]);

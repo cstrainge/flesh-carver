@@ -112,6 +112,7 @@ use reread::Reread;
 use rows::Row;
 pub use sculpt::Brushes;
 use sculpt::{Remake, Sculpting, Shelving};
+pub(crate) use select::shaft;
 pub use select::{CornerDot, Gizmo, Grip};
 pub use sliders::OwnSlider;
 use sliders::{Mark, Whole};
@@ -1512,10 +1513,8 @@ impl Studio {
                 let (joint, before) = (grab.joint, before.armature.clone());
                 let aspect = before.aspect(joint);
                 self.grab = Some(grab);
-                if self.set_shapes(
-                    &before,
-                    &[(joint, flesh_creature::Shape { radius, aspect })],
-                ) {
+                let shape = flesh_creature::Shape { radius, aspect };
+                if self.set_shapes(&before, &[(joint, shape)], None) {
                     return;
                 }
                 let Some(held) = self.grab.take() else {
@@ -2175,6 +2174,11 @@ impl Studio {
     pub fn can_undo(&self) -> bool {
         let [changes, strokes] = self.floor();
         self.changes.len() > changes || self.strokes.len() > strokes
+    }
+
+    /// How many changes and strokes there are to take back.
+    pub fn edits(&self) -> [usize; 2] {
+        [self.changes.len(), self.strokes.len()]
     }
 
     /// Whether [`redo`](Self::redo) would do anything.
