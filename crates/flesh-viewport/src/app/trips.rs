@@ -213,6 +213,7 @@ impl App {
             Action::Muscles(studio.muscle_kind()),
             Action::Pull(studio.pull_kind()),
             Action::Growth(studio.growth()),
+            Action::Drawn(studio.drawn()),
             Action::HideZone(studio.hide_zone()),
             Action::DrawRibs(studio.draws_ribs()),
             Action::ShapeSpot(studio.shapes_spot()),
