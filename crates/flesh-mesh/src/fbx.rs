@@ -65,6 +65,16 @@ pub fn write_unreal_fbx(
     finished(scene.and_then(|scene| scene.write(model, textures)))
 }
 
+/// The same for Unity, which has y up and wants the materials without textures: our plugin there
+/// makes them. `model` is [made for engines](Model::for_engine).
+pub fn write_unity_fbx(model: &Model, to: impl Write + Seek) -> io::Result<()> {
+    let scene = Scene::new(to, model.size, false).map(|scene| Scene {
+        is_game: true,
+        ..scene
+    });
+    finished(scene.and_then(|scene| scene.write(model, None)))
+}
+
 /// What a texture is called in Unreal.
 pub fn unreal_file(creature: &str, file: &str) -> String {
     format!("{}_{file}", plain(creature))
@@ -98,6 +108,9 @@ struct Scene<W: Write + Seek> {
     /// In meters.
     unit: f32,
     is_unreal: bool,
+    /// Whether it is for a game engine, Unreal or another one. They get a bone on the ground, and
+    /// only the moves of the artist.
+    is_game: bool,
     /// The bone on the ground, if there is one.
     root: Option<i64>,
 }
@@ -109,6 +122,7 @@ impl<W: Write + Seek> Scene<W> {
             scale: size.scale / unit,
             unit,
             is_unreal,
+            is_game: is_unreal,
             root: None,
             to: Writer::new(to, FbxVersion::V7_4)?,
             last_id: 1_000_000,
@@ -252,7 +266,7 @@ impl<W: Write + Seek> Scene<W> {
 
     /// Whether there is a clip that bends every joint. A game has no use for it.
     fn shows_off(&self, model: &Model) -> bool {
-        !self.is_unreal && clip_length(model) > 0
+        !self.is_game && clip_length(model) > 0
     }
 
     fn header(&mut self, model: &Model, is_painted: bool) -> Result<(), Error> {
@@ -327,7 +341,7 @@ impl<W: Write + Seek> Scene<W> {
         let bending = shows_off * (bending_joints(model).len() + shifted);
         let played = shows_off * played;
         let clips = shows_off + model.clips.len();
-        let joints = model.joints.len() + usize::from(self.is_unreal);
+        let joints = model.joints.len() + usize::from(self.is_game);
         let shapes_in = |has: &dyn Fn(usize) -> bool| -> usize {
             let pieces = model.pieces.iter().enumerate();
             let pieces = pieces.filter(|(i, _)| has(*i));
@@ -469,7 +483,7 @@ impl<W: Write + Seek> Scene<W> {
         let mut joints = Vec::new();
         // Games move a creature by a bone on the ground between its feet.
         let mut root = 0;
-        if self.is_unreal {
+        if self.is_game {
             root = self.limb(model.root_name(), Vec3::ZERO, Quat::IDENTITY, 0)?;
             self.root = Some(root);
         }
@@ -506,7 +520,7 @@ impl<W: Write + Seek> Scene<W> {
         let attribute = self.object("NodeAttribute", &piece.name, ["NodeAttribute", "LodGroup"])?;
         self.node("TypeFlags", &[Text("LodGroup")])?;
         self.close()?;
-        let group = match self.is_unreal {
+        let group = match self.is_game {
             true => plain(&model.name),
             false => format!("{}_{}", model.name, piece.name),
         };
@@ -538,7 +552,7 @@ impl<W: Write + Seek> Scene<W> {
                 "Mesh",
                 Vec3::ZERO,
                 Quat::IDENTITY,
-                i == 0 || self.is_unreal,
+                i == 0 || self.is_game,
             )?;
             let geometry = self.geometry(&name, shape, piece.kind, &kinds)?;
             let skin = self.object("Deformer", &name, ["Deformer", "Skin"])?;
