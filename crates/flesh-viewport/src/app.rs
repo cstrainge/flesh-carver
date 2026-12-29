@@ -44,7 +44,9 @@ mod files;
 mod finding;
 mod keys;
 mod opening;
+mod plugs;
 mod pointing;
+mod portraits;
 mod prefer;
 mod pressing;
 mod pulling;
@@ -151,7 +153,8 @@ pub enum Picked {
     /// Something may have written to the creature's file.
     Touched,
     /// The picture of a file is done.
-    Drawn(PathBuf, Picture),
+    /// The pictures of these files.
+    Drawn(Vec<(PathBuf, Picture)>),
     /// A creature is ready for the table.
     Made(Made),
     /// From the Dock, or by logging out.
@@ -240,6 +243,7 @@ pub fn start_in(
     notices.extend(prefs.trouble());
     let camera = between_panels(camera);
     let mut app = App {
+        plugins: plugs::Plugins::default(),
         has_own_place: false,
         errands: Vec::new(),
         wants_drawing: Cell::new(true),
@@ -255,6 +259,8 @@ pub fn start_in(
         keeper: Keeper::start(folder),
         choices: is_asking.then(shelf::creatures),
         is_drawing: false,
+        has_looked: false,
+        portrait: Default::default(),
         opening: None,
         openings: 0,
         waits_for_picture: false,
@@ -426,6 +432,8 @@ enum Drag {
     /// Muscles that are being laid, moved, turned or sized.
     Muscles,
     Fat,
+    /// Whatever a plugin's tool does.
+    Plug,
     /// Guts.
     Sac,
     /// A click that picks the limb for veins to grow on.
@@ -484,6 +492,7 @@ struct Aim {
 }
 
 /// Something that can be taken off the creature.
+#[derive(Clone)]
 enum Target {
     String(Arc<str>),
     /// The one under the cursor.
@@ -529,6 +538,8 @@ enum Tuning {
 
 /// How often to look whether scales are ready to put on.
 const LAYING: Duration = Duration::from_millis(60);
+/// How often to look whether hair lies on the body again.
+const COMBING: Duration = Duration::from_millis(30);
 
 /// What the dials are for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -560,6 +571,7 @@ pub enum Tunes {
 }
 
 pub struct App {
+    plugins: plugs::Plugins,
     /// Whether the Sculpt tool changes strokes that are there instead of making new ones.
     picks_strokes: bool,
     /// The stroke that a click would pick.
@@ -599,8 +611,11 @@ pub struct App {
     /// The creatures to choose from, while choosing one.
     choices: Option<Vec<PathBuf>>,
     prefabs: Vec<Prefab>,
-    /// Whether a picture of one of them is on its way.
+    /// Whether somebody is looking for their pictures, or drawing one.
     is_drawing: bool,
+    /// Whether those that were kept have been looked for.
+    has_looked: bool,
+    portrait: portraits::Portrait,
     /// The creature that is on its way to the table.
     opening: Option<opening::Opening>,
     /// How many there were.
@@ -785,6 +800,7 @@ impl App {
     /// Whether the creature is in the middle of a movement.
     fn is_busy(&self) -> bool {
         self.drag.is_some()
+            || self.is_plugin_at_work()
             || self.tuning.is_some()
             || self.playing.is_some()
             || self.swung.is_some()
@@ -836,6 +852,7 @@ impl App {
             is_new: self.is_new,
             draft,
         }));
+        self.keep_portrait();
     }
 
     /// Goes on to this moment. Call it before drawing.
@@ -867,7 +884,9 @@ impl App {
         self.changed |= self.studio.tend_weight();
         self.glide(now);
         self.swing(now);
+        self.tend_plugs();
         self.changed |= self.studio.change_hide();
+        self.changed |= self.studio.tend_hair();
         self.changed |= self.studio.tend_clay();
         self.changed |= self.studio.tend_tint();
         self.check_unsaved();
@@ -997,6 +1016,9 @@ impl App {
     pub fn changed(&mut self) -> Option<&Studio> {
         let has_changed = std::mem::take(&mut self.changed);
         self.is_unchecked |= has_changed;
+        if has_changed {
+            self.portrait.forget();
+        }
         has_changed.then_some(&self.studio)
     }
 
@@ -1013,6 +1035,7 @@ impl App {
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
         let take_comes = self.studio.take_done().map(|_| now + TAKE_CHECK);
         let laid = self.studio.is_laying().then(|| now + LAYING);
+        let combed = self.studio.is_hair_behind().then(|| now + COMBING);
         let work_goes_on = (!self.works.is_empty()).then(|| now + WORK_CHECK);
         let moves = is_moving.then_some(now);
         moves
@@ -1022,6 +1045,7 @@ impl App {
             .chain(written)
             .chain(survey_comes)
             .chain(laid)
+            .chain(combed)
             .chain(take_comes)
             .chain(self.next_opening(now))
             .chain(work_goes_on)

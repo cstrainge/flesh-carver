@@ -1,0 +1,19 @@
+{
+  "id": "variants",
+  "name": "Variants",
+  "version": "1.0.0",
+  "app": "0.1",
+  "commands": [
+    {
+      "id": "export",
+      "label": "Export variants from a table",
+      "more": "Makes one export for each row of a CSV file, with the sliders set as it says",
+      "tags": ["batch", "crowd", "csv", "spreadsheet", "export many"],
+      "menu": "File",
+      "inputs": [
+        { "id": "table", "label": "The table", "kind": "file" },
+        { "id": "into", "label": "Where they go", "kind": "folder" }
+      ]
+    }
+  ]
+}

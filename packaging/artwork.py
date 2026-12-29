@@ -9,6 +9,8 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 HERE = Path(__file__).parent
 FONTS = HERE.parent / "crates/flesh-carver/fonts"
 BALL = Image.open(HERE / "clay-ball.png").convert("RGBA")
+# The same from closer by, with the cut wide open.
+CUT = Image.open(HERE / "clay-cut.png").convert("RGBA")
 # As in the program: crates/flesh-viewport/src/colors.rs, and the tile behind the Mac icon.
 SLATE, NIGHT = (62, 69, 83), (22, 25, 31)
 PANEL, OXBLOOD, BONE = (0x16, 0x19, 0x1F), (0x7A, 0x23, 0x2D), (0xF7, 0xF5, 0xF0)
@@ -20,9 +22,9 @@ def fade(size, top, bottom):
     return Image.composite(Image.new("RGB", size, bottom), Image.new("RGB", size, top), line)
 
 
-def ball(picture, width, at, turn=0, shade=0.55):
+def ball(picture, width, at, turn=0, shade=0.55, art=BALL):
     """Puts the ball there, with a soft shadow below it. `at` is its middle."""
-    art = BALL.rotate(turn, Image.BICUBIC, expand=True)
+    art = art.rotate(turn, Image.BICUBIC, expand=True)
     art = art.crop(art.getbbox())
     art = art.resize((width, round(art.height * width / art.width)), Image.LANCZOS)
     corner = (at[0] - art.width // 2, at[1] - art.height // 2)
@@ -85,5 +87,19 @@ def mac():
         picture.save(HERE / "mac" / name, dpi=(72 * scale, 72 * scale))
 
 
+def about():
+    """Behind the text in the About window, which is 720 by 440. Twice that stays sharp on a dense
+    screen. The right side is empty, because the program writes there itself."""
+    size, foot = (1440, 880), 744
+    picture = fade(size, SLATE, NIGHT)
+    ball(picture, 740, (238, 500), art=CUT)
+    draw = ImageDraw.Draw(picture)
+    draw.rectangle((0, foot, *size), PANEL)
+    draw.rectangle((0, foot, size[0], foot + 3), OXBLOOD)
+    folder = HERE.parent / "crates/flesh-carver/pictures"
+    picture.save(folder / "about.jpg", quality=90, subsampling=0, optimize=True)
+
+
 windows()
 mac()
+about()

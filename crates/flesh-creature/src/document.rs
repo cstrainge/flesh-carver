@@ -1197,9 +1197,7 @@ impl Document {
             ("tip_color", form.tip_color, old.tip_color, plain.tip_color),
         ] {
             if new != plain || old != plain {
-                let color = new.clamp(Vec3::ZERO, Vec3::ONE) * 255.0;
-                let [r, g, b] = color.to_array().map(|part| part.round() as u8);
-                lines.push((name, format!("#{r:02X}{g:02X}{b:02X}")));
+                lines.push((name, hex(new)));
             }
         }
         let (kind, limb) = (target.kind.clone(), target.spline.clone());
@@ -1705,7 +1703,9 @@ impl Document {
             dome,
             ride,
             sink,
+            shine,
         ] = plate_numbers(&plate).map(|n| n.to_string());
+        let color = hex(plate.color);
         let outline = corners(&plate.outline);
         let sharp = indexes(&plate.sharp);
         let holes = indexes(&plate.holes);
@@ -1738,6 +1738,12 @@ impl Document {
         }
         if plate.lift != Vec3::ZERO {
             lines.push(("lift", &*lift));
+        }
+        if plate.color != Form::BONE {
+            lines.push(("color", &*color));
+        }
+        if plate.shine != 0.0 {
+            lines.push(("shine", &*shine));
         }
         let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
         Edit::add_primitive(view, kind, name, &lines)
@@ -1805,6 +1811,7 @@ impl Document {
                     "dome",
                     "ride",
                     "sink",
+                    "shine",
                 ]
                 .into_iter()
                 .zip(numbers);
@@ -1820,6 +1827,9 @@ impl Document {
                 }
                 if plate.lift.distance(old.lift) > 1e-4 {
                     lines.push(("lift", tuple(plate.lift)));
+                }
+                if plate.color != old.color {
+                    lines.push(("color", hex(plate.color)));
                 }
                 let place = |plate: &Plate| (plate.home.clone(), plate.along);
                 if place(plate) != place(&old) || plate.outline != old.outline {
@@ -2359,6 +2369,15 @@ impl Document {
         true
     }
 
+    /// What `redo` would bring back. Without it there is nothing, until it is put back.
+    pub fn take_redo(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.redo)
+    }
+
+    pub fn put_redo(&mut self, redo: Vec<String>) {
+        self.redo = redo;
+    }
+
     /// Repeats the last drag that was undone. Returns false if there is none.
     pub fn redo(&mut self) -> bool {
         self.cancel();
@@ -2414,8 +2433,15 @@ fn beat_lines(beat: &Beat) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// A color as it is written down.
+fn hex(color: Vec3) -> String {
+    let color = color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0;
+    let [r, g, b] = color.to_array().map(|part| part.round() as u8);
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
 /// The numbers of a plate as they are written down.
-fn plate_numbers(plate: &Plate) -> [Num; 9] {
+fn plate_numbers(plate: &Plate) -> [Num; 10] {
     [
         (plate.thickness, 1e5),
         (plate.depth, 1e2),
@@ -2426,6 +2452,7 @@ fn plate_numbers(plate: &Plate) -> [Num; 9] {
         (plate.dome, 1e2),
         (plate.ride.unwrap_or(-1.0), 1e2),
         (plate.sink, 1e2),
+        (plate.shine, 1e2),
     ]
     .map(|(x, per_unit): (f32, f64)| Num::from((f64::from(x) * per_unit).round() / per_unit))
 }

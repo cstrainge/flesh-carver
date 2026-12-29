@@ -19,6 +19,7 @@ mod creature;
 mod export;
 mod info;
 mod ledger;
+pub mod plugins;
 mod print;
 mod replay;
 mod set;
@@ -35,6 +36,8 @@ Commands, which open no window and need no graphics card:
   set CREATURE        Move sliders or joints and save the result
   info CREATURE...    List sliders, joints, masks and layers
   check CREATURE...   Fail if anything in a creature cannot be read
+  plugins             List the tools and commands in TypeScript, and whether they start
+  run PLUGIN.COMMAND  Run a command of a plugin on a creature
   replay RECORDING    Do again what was recorded in the window, and tell what happened
 
 COMMAND --help tells more.";
@@ -70,6 +73,12 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Option<ExitCode> {
         "info" => (info::run, info::USAGE),
         "replay" => (replay::run, replay::USAGE),
         "check" => (info::check, info::CHECK_USAGE),
+        "plugins" => return Some(plugins::list()),
+        "run" => return Some(plugins::run(args)),
+        "time-plugins" => return Some(plugins::time(args)),
+        flesh_plugins::HOST_FLAG => {
+            return Some(flesh_plugins::serve(Path::new(args.first()?)));
+        }
         _ => return None,
     };
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
