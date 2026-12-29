@@ -1935,7 +1935,8 @@ fn mouth_hollow(mouth: Mouth, on_upper: vec3f, on_lower: vec3f, skin: f32) -> f3
     }
     let away = from_gullet(mouth, on_upper.x, upper).x;
     let gullet = max(away - mouth.gullet, skin + GULLET_SKIN);
-    return -round_max(-hollow, -gullet, 0.5 * mouth.gullet);
+    let both = -round_max(-hollow, -gullet, 0.5 * mouth.gullet);
+    return min(hollow, max(both, skin + GULLET_SKIN));
 }
 
 // How far a place is from the middle of the gullet, and how far along that it is.

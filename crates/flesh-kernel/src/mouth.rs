@@ -705,7 +705,9 @@ impl Mouth {
         }
         let (away, _) = self.along_gullet(lips[0].x, upper);
         let gullet = (away - self.gullet_wide).max(skin + GULLET_SKIN);
-        -round_max(-hollow, -gullet, 0.5 * self.gullet_wide)
+        let both = -round_max(-hollow, -gullet, 0.5 * self.gullet_wide);
+        // Where they run into each other it gets wider, but never through a thin cheek.
+        hollow.min(both.max(skin + GULLET_SKIN))
     }
 
     /// Where the gullet begins, between the jaws, and where it ends, along the line of

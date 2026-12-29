@@ -745,6 +745,41 @@ fn a_gullet_goes_back_into_the_dark() {
 }
 
 #[test]
+fn a_gullet_stays_inside_of_narrow_cheeks() {
+    let compiled = |mouth: Option<Mouth>| {
+        let mut armature = neck();
+        let head = armature.head_mut("head").unwrap();
+        for along in [0.5, 0.6, 0.7] {
+            head.map = head.map.pull(along, 0.5, 0.5, 0.12);
+            head.map = head.map.pull(along, 0.0, 2.0, 0.12);
+            head.map = head.map.pull(along, 1.0, 2.0, 0.12);
+        }
+        head.mouth = mouth;
+        armature.compile().unwrap()
+    };
+    let mouth = |gullet: f32| {
+        Some(Mouth {
+            gullet,
+            cheeks: 0.2,
+            ..Mouth::default()
+        })
+    };
+    let heads = [None, mouth(0.0), mouth(1.0)].map(compiled);
+    let away = |i: usize, p: Vec3| heads[i].heads()[0].distance(p).value;
+    let mut near = 0;
+    for p in points(&heads[0].heads()[0]) {
+        let before = away(0, p);
+        // Under the skin of the cheeks, where the mouth alone leaves some.
+        if (-0.006..-0.0005).contains(&before) && away(1, p) < -1e-4 {
+            near += 1;
+            let after = away(2, p);
+            assert!(after < 0.0, "a hole at {p}: {before} {after}");
+        }
+    }
+    assert!(near > 15, "{near}");
+}
+
+#[test]
 fn skin_sinks_in_only_where_a_jaw_stretches_it() {
     let skin = |open: f32, folds: f32| {
         let mouth = Mouth {
