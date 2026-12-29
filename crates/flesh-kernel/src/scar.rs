@@ -31,6 +31,8 @@ pub struct Scar {
     brush: Option<(Brush, f32)>,
     /// The [`Mask`](crate::Mask) that it is painted on, instead of changing the shape.
     mask: Option<Arc<str>>,
+    /// Whether it is on the bones inside of the flesh, and not on the skin.
+    in_bone: bool,
     /// How thick the limb was where it was made, if it grows and shrinks with that.
     girth: Option<f32>,
     /// How a lock of hair runs: how far each place along it is from its root, in the frame of
@@ -177,10 +179,16 @@ impl Scar {
         let root = self.points.first();
         let root = root.and_then(|anchors| {
             let free = place_freely(flesh, anchors)?;
-            // Where skin is rough, the way to it can lead far aside.
-            let most = 2.5 * flesh.distance(free).value.abs() + 1e-4;
-            let aside = (place(flesh, anchors)? - free).clamp_length_max(most);
-            Some((free + aside, turn_of(flesh, anchors)?))
+            // Where skin is rough, the way to it can lead far aside, or end in the air.
+            let away = |p: Vec3| flesh.distance(p).value.abs();
+            let (gap, laid) = (away(free), place(flesh, anchors)?);
+            let is_there =
+                laid.distance(free) <= 2.5 * gap + 1e-4 && away(laid) <= 0.1 * gap + 1e-3;
+            let root = match is_there {
+                true => laid,
+                false => flesh.settle_on_top(free),
+            };
+            Some((root, turn_of(flesh, anchors)?))
         });
         let (Some(hair), Some((root, turn))) = (&self.hair, root) else {
             return Vec::new();
@@ -192,7 +200,26 @@ impl Scar {
     /// Whether it changes the shape of the skin or of a plate, as a brush does. Scars, paint and
     /// hair do not.
     pub fn is_clay(&self) -> bool {
+        !self.in_bone && self.is_shaping()
+    }
+
+    /// Whether it changes a shape, wherever that is.
+    pub fn is_shaping(&self) -> bool {
         self.mask.is_none() && self.brush.is_some_and(|(brush, _)| brush != Brush::Hair)
+    }
+
+    /// Whether it is on the bones [inside](crate::Armature::compile_bones) of the flesh. The
+    /// skin knows nothing of it then.
+    pub fn is_in_bone(&self) -> bool {
+        self.in_bone
+    }
+
+    /// The same stroke on the bones, or on the skin.
+    pub fn put_in_bone(&self, in_bone: bool) -> Self {
+        Self {
+            in_bone,
+            ..self.clone()
+        }
     }
 
     /// The mask that it is painted on, or `None` if it changes the shape.
@@ -245,11 +272,21 @@ impl Scar {
             && self.brush == other.brush
             && self.dose() == other.dose()
             && self.mask == other.mask
+            && self.in_bone == other.in_bone
             && self.hair == other.hair
             && self.look == other.look
             && self.points == other.points
             && self.presses == other.presses
             && self.tapers == other.tapers
+    }
+
+    /// The mask that all [veins](Brush::Vein) are on by themselves, for programs that color them
+    /// or let light through the skin. It can be painted on like any other.
+    pub const VEINS: &str = "veins";
+
+    /// Whether this is a vein and `mask` the one that has them all.
+    pub fn is_vein_on(&self, mask: &str) -> bool {
+        mask == Self::VEINS && matches!(self.brush, Some((Brush::Vein, _)))
     }
 
     /// What it was sculpted with and how strongly, or `None` for a scar.
@@ -371,6 +408,7 @@ impl Scar {
             width: self.width,
             brush: self.brush,
             mask: self.mask.clone(),
+            in_bone: self.in_bone,
             girth: self.girth,
             hair: self.hair.clone(),
             look: self.look,
@@ -425,6 +463,7 @@ impl Scar {
             width,
             brush: None,
             mask: None,
+            in_bone: false,
             girth: None,
             hair: None,
             look: HairLook::default(),
@@ -517,6 +556,11 @@ impl Scar {
     /// new bone with an old name then does not bring back old scars.
     pub fn prune(&mut self, flesh: &Field) {
         let is_there = |anchor: &Anchor| {
+            // The flesh does not know how a bone is divided, only whether that limb is there.
+            if let Some((limb, _)) = anchor.bone.split_once('/') {
+                let limbs = flesh.parts().iter().map(|part| part.name.split('.').next());
+                return limbs.flatten().any(|name| name == limb);
+            }
             flesh.part(&anchor.bone).is_some() || flesh.plate(&anchor.bone).is_some()
         };
         let points = std::mem::take(&mut self.points).into_iter();

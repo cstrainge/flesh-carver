@@ -105,6 +105,7 @@ pub(crate) fn ball(eye: &PosedEye, cuts: usize, joint: usize) -> Shape {
         uvs: Vec::new(),
         open: Vec::new(),
         depths: Vec::new(),
+        kinds: Vec::new(),
         mesh: Mesh {
             flats,
             points: points.collect(),
@@ -125,6 +126,7 @@ pub(crate) fn teeth(head: &PosedHead, count: usize, joints: [usize; 2]) -> Shape
         uvs: Vec::new(),
         open: Vec::new(),
         depths: Vec::new(),
+        kinds: Vec::new(),
         normals: Vec::new(),
         weights: Vec::new(),
     };
@@ -143,7 +145,15 @@ pub(crate) fn teeth(head: &PosedHead, count: usize, joints: [usize; 2]) -> Shape
             let flat = Vec3::new(p.x, 0.0, p.z);
             let far = p.x.abs().max(p.z.abs());
             let out = spread(flat / far.max(1e-6)).normalize_or_zero() * far;
-            let q = middle + (right * out.x + front * out.z) * wide;
+            let out = right * out.x + front * out.z;
+            // The end is as round as it is blunt.
+            let q = if p.y >= 1.0 {
+                tooth.surface(middle, (out + along * (1.0 - far)).normalize())
+            } else if p.y > -1.0 {
+                tooth.surface(middle, out)
+            } else {
+                middle + out * wide
+            };
             let q = match head.mouth {
                 Some(mouth) if tooth.is_lower => mouth.dropped(q),
                 _ => q,
@@ -322,6 +332,7 @@ pub(crate) fn limb(
         uvs: Vec::new(),
         open: Vec::new(),
         depths: Vec::new(),
+        kinds: Vec::new(),
         normals: mesh.normals(),
         weights: mesh.points.iter().map(|p| shares(*p)).collect(),
         mesh,

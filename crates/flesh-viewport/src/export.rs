@@ -11,9 +11,10 @@ use std::{
 };
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Armature, Cuts, Field, Mask, Move, Scar};
+use flesh_kernel::{Armature, Cuts, Field, Floor, Mask, Move, Scar};
 use flesh_mesh::{
-    Coats, Inside, Layer, Model, Print, Size, Solid, Texture, bake, write_fbx, write_obj,
+    Coats, Inside, Layer, Model, Print, Size, Solid, Texture, bake, unreal_file, write_fbx,
+    write_obj, write_unreal_fbx,
 };
 use serde::{Deserialize, Serialize};
 
@@ -35,8 +36,21 @@ pub const TEXTURES: &str = "With its bones, every level of detail and its textur
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Parcel {
     pub in_layers: bool,
+    #[serde(default)]
+    pub for_unreal: bool,
     /// How many pixels the textures have along each side.
     pub side: usize,
+}
+
+impl Parcel {
+    /// What to call it when the artist is asked how it should be.
+    pub fn title(&self) -> &'static str {
+        match (self.for_unreal, self.in_layers) {
+            (true, _) => "Export for Unreal",
+            (false, true) => "Export bones and flesh apart",
+            (false, false) => "Export whole creature",
+        }
+    }
 }
 
 /// What to write, and how fine.
@@ -44,6 +58,8 @@ pub struct Parcel {
 pub struct Settings {
     /// A file for each layer, named after the one that was asked for.
     pub in_layers: bool,
+    /// Makes an `.fbx` that can be dropped into Unreal with nothing to set.
+    pub for_unreal: bool,
     /// Which level of detail an `.obj` has, from 0, the finest, to 2. An `.fbx` has them all.
     pub version: usize,
     /// How many times larger the real creature is, and the unit of the file.
@@ -56,6 +72,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             in_layers: false,
+            for_unreal: false,
             version: 0,
             size: Size::default(),
             side: NORMAL,
@@ -117,6 +134,7 @@ pub fn export(
     original: Option<&Armature>,
     flesh: &Field,
     moves: &[Move],
+    floor: Option<&Floor>,
     scars: &[Vec<Scar>],
     masks: &[MaskLabel],
     path: &Path,
@@ -158,15 +176,15 @@ pub fn export(
     if !settings.in_layers {
         let mut model = Model::variant(name, armature, original, flesh)?;
         model.size = settings.size;
-        model.add_moves(armature, original, flesh, moves);
-        return write(&model, scars, &masks, &coats, path, settings);
+        model.add_moves(armature, original, flesh, moves, floor);
+        return write(&model, floor, scars, &masks, &coats, path, settings);
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ending = path.extension().unwrap_or_default().to_string_lossy();
     let mut layers = Model::layers(name, armature, original, flesh)?;
     for (_, model) in &mut layers {
         model.size = settings.size;
-        model.add_moves(armature, original, flesh, moves);
+        model.add_moves(armature, original, flesh, moves, floor);
     }
     if layers.len() < 2 {
         return Err("it has nothing hard in it that could be a layer of its own".into());
@@ -176,7 +194,7 @@ pub fn export(
         let layer = layer.replace(|c: char| !c.is_alphanumeric() && c != '-', "_");
         let file = format!("{stem}_{layer}.{ending}");
         let path = path.with_file_name(file);
-        write(model, scars, &masks, &coats, &path, settings)
+        write(model, floor, scars, &masks, &coats, &path, settings)
     });
     let mut all = told.collect::<Result<Vec<_>, _>>()?.into_iter();
     let mut first = all.next().expect("there are at least two");
@@ -209,6 +227,7 @@ pub fn print(flesh: &Field, print: &Print, path: &Path) -> Result<String, Box<dy
 
 fn write(
     model: &Model,
+    floor: Option<&Floor>,
     scars: &[Vec<Scar>],
     masks: &[Mask],
     coats: &Coats,
@@ -240,20 +259,24 @@ fn write(
             // they take a lot of memory.
             let (ready, next) = mpsc::sync_channel::<Texture>(0);
             let next = Mutex::new(next);
+            let called = |texture: &Texture| match settings.for_unreal {
+                true => unreal_file(&model.name, &texture.file()),
+                false => texture.file(),
+            };
             let pack = || -> io::Result<()> {
                 loop {
                     let texture = next.lock().expect("nobody panics").recv();
                     let Ok(texture) = texture else {
                         return Ok(());
                     };
-                    save(&texture, &there)?;
+                    save(&texture, &there.join(called(&texture)), settings)?;
                 }
             };
             thread::scope(|scope| {
                 let packers = [(); PACKERS].map(|()| scope.spawn(pack));
                 let scars = scars.iter().flatten();
                 let baked = bake(model, scars, masks, coats, settings.side, |texture| {
-                    files.push(there.join(texture.file()));
+                    files.push(there.join(called(&texture)));
                     ready.send(texture)
                 });
                 drop(ready);
@@ -262,7 +285,13 @@ fn write(
                 }
                 baked.map_err(io::Error::other)
             })?;
-            whole(path, |to| write_fbx(&model.joined(), Some(&folder), to))?;
+            whole(path, |to| {
+                if settings.for_unreal {
+                    let model = model.for_unreal(floor.map(|floor| floor.height));
+                    return write_unreal_fbx(&model, Some(&folder), to);
+                }
+                write_fbx(&model.joined(), Some(&folder), to)
+            })?;
             told += &format!(". Its textures are in {folder}.");
         }
         _ => return Err("a mesh is an .fbx or an .obj file".into()),
@@ -293,8 +322,8 @@ fn whole(path: &Path, write: impl FnOnce(BufWriter<&File>) -> io::Result<()>) ->
     written
 }
 
-fn save(texture: &Texture, folder: &Path) -> io::Result<()> {
-    let to = BufWriter::new(File::create(folder.join(texture.file()))?);
+fn save(texture: &Texture, path: &Path, settings: &Settings) -> io::Result<()> {
+    let to = BufWriter::new(File::create(path)?);
     let side = texture.side as u32;
     let mut png = png::Encoder::new(to, side, side);
     png.set_color(match texture.channels {
@@ -305,7 +334,16 @@ fn save(texture: &Texture, folder: &Path) -> io::Result<()> {
         png.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
     }
     let mut png = png.write_header()?;
-    png.write_image_data(&texture.pixels)?;
+    if settings.for_unreal && texture.shows == "normal" {
+        // In Unreal green points down.
+        let mut pixels = texture.pixels.clone();
+        for green in pixels.iter_mut().skip(1).step_by(3) {
+            *green = 255 - *green;
+        }
+        png.write_image_data(&pixels)?;
+    } else {
+        png.write_image_data(&texture.pixels)?;
+    }
     png.finish()?;
     Ok(())
 }

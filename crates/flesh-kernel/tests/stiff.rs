@@ -147,3 +147,23 @@ fn at_rest_nothing_is_different() {
     let p = top(&rest, 0.04, 0.0);
     assert_eq!(rest.coat().unwrap().to_mold(p, 0.0), Some(p));
 }
+
+#[test]
+fn a_wide_patch_is_solid_in_the_middle_too() {
+    let (armature, _) = arm();
+    let rest = armature.compile().unwrap();
+    let clay = Clay::new(rest.clone());
+    let mut dab = Scar::painting("solid".into(), 0.3, 1.0);
+    for x in -10..=10 {
+        dab.extend(clay.bind(top(&rest, -0.2 + 0.006 * x as f32, 0.0)));
+    }
+    let mut mask = Mask::new("solid".into(), &rest);
+    mask.follow(&rest, &[vec![dab]]);
+    let stiff = Stiff::new(&mask, 0.0).expect("some is solid");
+    assert_eq!(stiff.patches().len(), 1);
+    for x in -10..=10 {
+        let p = top(&rest, -0.2 + 0.006 * x as f32, 0.0);
+        let solid = stiff.patches()[0].at(p);
+        assert!(solid > 0.9, "{solid} at {x}");
+    }
+}

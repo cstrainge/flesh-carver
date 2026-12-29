@@ -69,6 +69,11 @@ struct Place {
 
 /// The folder for copies. Nobody has to look in there.
 pub fn folder() -> Option<PathBuf> {
+    Some(data()?.join("Recovery"))
+}
+
+/// Where the program keeps what is only for itself.
+pub(crate) fn data() -> Option<PathBuf> {
     let var = |name| std::env::var_os(name).filter(|value| !value.is_empty());
     let home = || var("HOME").map(PathBuf::from);
     let data = if cfg!(windows) {
@@ -79,7 +84,7 @@ pub fn folder() -> Option<PathBuf> {
         let state = var("XDG_STATE_HOME").map(PathBuf::from);
         state.or_else(|| Some(home()?.join(".local").join("state")))
     };
-    Some(data?.join("FleshCarver").join("Recovery"))
+    Some(data?.join("FleshCarver"))
 }
 
 /// All that crashes left behind, the newest first.

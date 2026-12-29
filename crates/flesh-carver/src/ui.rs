@@ -175,17 +175,32 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     let more = format!("Carry on under another name (Shift+{command}+S)");
                     press(Button::new("Save as"), more, Action::SaveAs);
                     let export = ui.menu_button("Export", |ui| {
-                        for (in_layers, name, more) in [
-                            (false, "Whole creature", "One file with everything in it"),
+                        for (in_layers, for_unreal, name, more) in [
+                            (
+                                false,
+                                false,
+                                "Whole creature",
+                                "One file with everything in it",
+                            ),
+                            (
+                                false,
+                                true,
+                                "For Unreal",
+                                "One file to drop into Unreal, with nothing to set",
+                            ),
                             (
                                 true,
+                                false,
                                 "Bones and flesh apart",
                                 "Two files on the same skeleton, for flesh that an engine \
                                  draws in its own way, like mist or slime",
                             ),
                         ] {
                             if ui.button(name).on_hover_text(more).clicked() {
-                                actions.push(Action::AskToExport { in_layers });
+                                actions.push(Action::AskToExport {
+                                    in_layers,
+                                    for_unreal,
+                                });
                                 ui.close();
                             }
                         }
@@ -564,10 +579,7 @@ fn exporting(context: &Context, mut order: Parcel, actions: &mut Vec<Action>) {
         .backdrop_color(Color32::from_black_alpha(140));
     modal.show(context, |ui| {
         ui.set_width(380.0);
-        let title = match order.in_layers {
-            true => "Export bones and flesh apart",
-            false => "Export whole creature",
-        };
+        let title = order.title();
         ui.label(RichText::new(title).size(22.0).strong());
         ui.label(RichText::new(TEXTURES).color(DIM));
         ui.add_space(10.0);
@@ -755,8 +767,8 @@ mod tests {
 
     #[test]
     fn the_tools_stand_in_more_columns_in_a_low_window() {
-        assert_eq!(tools_abreast(920.0), 1);
-        // One column of 19 tools needs 910.
+        assert_eq!(tools_abreast(960.0), 1);
+        // One column of 20 tools needs 950.
         assert_eq!(tools_abreast(800.0), 2);
         // Full HD at 150%, less the title and task bars.
         assert_eq!(tools_abreast(640.0), 2);

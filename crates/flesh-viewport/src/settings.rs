@@ -5,15 +5,19 @@
 //! there is.
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Finish, Floor, Gash, Places, Pupil, Spread, Within};
+use flesh_kernel::{
+    Brush, FatKind, Finish, Floor, Gash, Places, Pupil, Sac, Spread, Veins, Within,
+};
 
 use crate::{
-    Brushes, Deed, Dial, Feature, HairWay, HideLook, HideZone, MaskBrush, MuscleKind, Pull, Stop,
-    Studio, Tool, TurnGrip,
+    Anatomy, BoneDial, Brushes, Deed, Dial, Feature, Growth, HairWay, HideLook, HideZone,
+    MaskBrush, MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
     app::Tunes,
     colors::Color,
     desk::{Action, Desk, command},
     expressions, size, sliders,
+    studio::READY_FAT,
+    studio::export_groups::label_of,
 };
 
 /// Settings that belong together, under a title.
@@ -245,7 +249,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         (About::Selected, "Solid shape", shape),
         (About::Selected, "Solid surface", surface),
     ];
-    let bones = [
+    let on_creature = [
         (About::Creature, "Bones", bones(desk)),
         (About::Creature, "Ground", ground(desk)),
     ];
@@ -259,14 +263,61 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     shaping
         .chain([titled((About::Creature, "Hidden parts", hidden(desk)))])
         .chain(expressions::shaping(desk))
+        // All tools work on what this says, so it must never be out of sight.
+        .chain([titled((About::Creature, "Anatomy", anatomy(desk)))])
         .chain(of_tools.into_iter().map(titled))
         .chain(sliders::layers(desk))
         .chain(sliders::groups(desk))
         .chain(expressions::group(desk))
+        .chain([titled((
+            About::Creature,
+            "Export groups",
+            export_groups(desk),
+        ))])
         .chain(size::group(desk))
-        .chain(bones.into_iter().map(titled))
+        .chain(on_creature.into_iter().map(titled))
         .filter(|group| !group.settings.is_empty())
         .collect()
+}
+
+/// Which file the selected parts go in, and what else there is.
+fn export_groups(desk: &Desk<'_>) -> Vec<Setting> {
+    let mut list = Vec::new();
+    let press = |(name, count): &(String, usize)| {
+        let label = label_of(name);
+        let parts = if *count == 1 { "part" } else { "parts" };
+        match &desk.export_group {
+            Some(now) => {
+                let more = format!("Put this with the {count} {parts} there");
+                let is_on = now.as_ref() == Some(name);
+                Press::new(label, more, Action::ExportGroup(name.clone())).picked(is_on)
+            }
+            None => {
+                let more = format!("Select the {count} {parts} in it");
+                Press::new(label, more, Action::PickExportGroup(name.clone()))
+            }
+        }
+    };
+    let mut groups: Vec<_> = desk.export_groups.iter().map(press).collect();
+    if let Some(now) = &desk.export_group {
+        list.push(Setting::Text {
+            label: "Group",
+            more: "Hard parts with the same name here leave in a file of their own with \
+                   *Export bones and flesh apart*. All files have the same skeleton."
+                .to_owned(),
+            value: now.as_deref().map(label_of).unwrap_or_default(),
+            act: Box::new(Action::ExportGroup),
+        });
+        if now.is_some() {
+            let more = "Hard parts without a group go with the bones";
+            let none = Press::new("None", more, Action::ExportGroup(String::new()));
+            groups.push(none);
+        }
+    }
+    if !groups.is_empty() {
+        list.push(Setting::Buttons(groups));
+    }
+    list
 }
 
 /// The way back, with any tool in hand.
@@ -283,6 +334,34 @@ fn hidden(desk: &Desk<'_>) -> Vec<Setting> {
         hint(what),
         Setting::Buttons(vec![Press::new("Show everything", more, Action::ShowAll)]),
     ]
+}
+
+/// How big the guts in hand are, and how full.
+fn guts(desk: &Desk<'_>, list: &mut Vec<Setting>) {
+    let Some(sac) = &desk.sac else {
+        list.push(hint(
+            "Click the creature to put guts in. Drag them to where they belong.",
+        ));
+        return;
+    };
+    let full = Slide::new("Full", sac.full, [0.0, Sac::FULLEST], Action::SacFull);
+    list.push(Setting::Slide(full.between("empty", "bursting")));
+    for (axis, label) in ["Wide", "Long", "Deep"].into_iter().enumerate() {
+        let size = Slide::new(label, sac.size[axis], [0.2, 3.0], move |size| {
+            Action::SacSize(axis, size)
+        });
+        list.push(Setting::Slide(size));
+    }
+    list.push(Setting::Buttons(vec![Press::new(
+        "Take them out",
+        "Removes these guts.",
+        Action::DeleteSac,
+    )]));
+    if desk.tight < 0.2 {
+        list.push(hint(
+            "Pull the skin tight below, and it caves in where guts are missing.",
+        ));
+    }
 }
 
 /// To work on some parts with nothing in the way.
@@ -340,6 +419,52 @@ fn bones(desk: &Desk<'_>) -> Vec<Setting> {
         .collect()
 }
 
+/// How deep down in the body the work is.
+fn anatomy(desk: &Desk<'_>) -> Vec<Setting> {
+    // The others look like the whole creature so far.
+    let options = [
+        (Anatomy::Clothes, "All"),
+        (Anatomy::Skin, "Skin"),
+        (Anatomy::Bones, "Bones"),
+    ];
+    let is_at = |to: Anatomy| match to {
+        Anatomy::Clothes => desk.depth >= Anatomy::Hair,
+        Anatomy::Skin => !desk.depth.is_bare() && desk.depth < Anatomy::Hair,
+        _ => desk.depth.is_bare(),
+    };
+    let options = options
+        .map(|(to, label)| Press::new(label, to.hint(), Action::Depth(to)).picked(is_at(to)));
+    vec![Setting::Choice {
+        label: "Show and work on",
+        options: options.into(),
+    }]
+}
+
+/// The hard bone at the selected joint.
+fn bone(desk: &Desk<'_>) -> Vec<Setting> {
+    let slides = desk.bone.iter().flatten().map(|dial| match *dial {
+        BoneDial::Thickness(value) => {
+            let act = |to| Action::Bone(BoneDial::Thickness(to));
+            Slide::new("Bone thickness", value, [0.05, 1.5], act)
+                .logarithmic()
+                .more("Next to the flesh around it. Past 1 it is thicker than that.")
+        }
+        BoneDial::Width(value) => {
+            let act = |to| Action::Bone(BoneDial::Width(to));
+            Slide::new("Bone width", value, [0.2, 5.0], act)
+                .logarithmic()
+                .between("deep", "wide")
+                .more("Wide and flat like a shoulder blade, or narrow and deep like a keel.")
+        }
+        BoneDial::Segments(count) => {
+            let act = |to: f32| Action::Bone(BoneDial::Segments(to.round() as usize));
+            Slide::new("Segments", count as f32, [1.0, 40.0], act)
+                .more("Divides the bones of this limb evenly, like a spine. They stay one bone.")
+        }
+    });
+    slides.map(Setting::Slide).collect()
+}
+
 /// Only while it shows.
 fn ground(desk: &Desk<'_>) -> Vec<Setting> {
     let Some(floor) = desk.floor.filter(|_| desk.shows_ground) else {
@@ -378,6 +503,9 @@ fn ground(desk: &Desk<'_>) -> Vec<Setting> {
 }
 
 fn selected_title(desk: &Desk<'_>) -> &'static str {
+    if desk.has_stroke && desk.brushes.picked == Brush::Vein {
+        return "This vein";
+    }
     if desk.has_stroke {
         return "This stroke";
     }
@@ -447,6 +575,7 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 label: "A drag",
                 options: pulls(desk),
             });
+            list.extend(expressions::eyes(desk));
             if !desk.pins.is_empty() {
                 let unpin = Press::new("Unpin all", "Lets every pin go", Action::Unpin);
                 list.push(Setting::Buttons(vec![unpin]));
@@ -468,8 +597,28 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             if desk.thickness.is_none() {
                 list.push(hint("Click a joint to set how thick it is."));
             }
+            if desk.depth.is_bare() {
+                list.push(hint(
+                    "Drag a segment of a divided bone along it. The ones around it give way.",
+                ));
+            }
         }
         Tool::Grow => {
+            let way = |growth, label: &str, more: &str| {
+                Press::new(label, more, Action::Growth(growth)).picked(desk.growth == growth)
+            };
+            list.push(Setting::Choice {
+                label: "A new limb",
+                options: vec![
+                    way(Growth::Pull, "Straight", "Pulls it out to the pointer."),
+                    way(
+                        Growth::Draw,
+                        "Drawn",
+                        "Grows it along the line you draw, for horns, tentacles and tails. \
+                         Scroll while you draw to make it thicker or thinner.",
+                    ),
+                ],
+            });
             if desk.thickness.is_none() {
                 list.push(hint("Click a joint to set how thick it is."));
             }
@@ -530,16 +679,25 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
         }
         Tool::Fat => {
             let spot = |spot, label: &str, more: &str| {
-                Press::new(label, more, Action::FattenSpot(spot)).picked(desk.fattens_spot == spot)
+                Press::new(label, more, Action::FattenSpot(spot))
+                    .picked(!desk.stuffs && desk.fattens_spot == spot)
             };
             list.push(Setting::Choice {
                 label: "A drag changes",
                 options: vec![
                     spot(false, "Whole creature", "All of it at once."),
                     spot(true, "Just here", "Only the place you take hold of."),
+                    Press::new(
+                        "Guts",
+                        "Soft insides that hold the skin out: a belly, a throat, a hump.",
+                        Action::Stuff(true),
+                    )
+                    .picked(desk.stuffs),
                 ],
             });
-            if desk.fattens_spot {
+            if desk.stuffs {
+                guts(desk, &mut list);
+            } else if desk.fattens_spot {
                 list.push(hint("Try a big belly, or skinny legs."));
             } else {
                 let fat = Slide::new("Build", desk.fat, [-1.0, 1.0], Action::Fat);
@@ -550,6 +708,14 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             list.push(Setting::Slide(tight.between("as shaped", "tight")));
             let jiggle = Slide::new("Jiggle", desk.jiggle, [0.0, 1.0], Action::Jiggle);
             list.push(Setting::Slide(jiggle.between("firm", "waterbed")));
+            let squish = Slide::new("Squish", desk.squish, [0.0, 1.0], Action::Squish)
+                .more("How much it gives way where it meets the ground. Bone stops it.");
+            list.push(Setting::Slide(squish.between("hard", "soft")));
+            let kinds = READY_FAT.map(|(label, more, kind)| {
+                Press::new(label, more, Action::AddFat(label.to_owned(), kind))
+            });
+            list.push(hint("Or paint some on, wherever you want it:"));
+            list.push(Setting::Buttons(kinds.into()));
         }
         Tool::Plate => {
             let kind = |ribs, label: &str, more: &str| {
@@ -580,6 +746,7 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
         Tool::Sculpt => sculpt(desk, &mut list),
         Tool::Skin => dress(desk, &mut list),
         Tool::Mask => mask(desk, &mut list),
+        Tool::Vein => veins(desk, &mut list),
         Tool::Hair => hair(desk, &mut list),
         Tool::Cut => list.push(hint("Undo brings it back.")),
         Tool::Duplicate => match desk.to_match {
@@ -593,6 +760,16 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 };
                 let all = Press::new(label, more, Action::DuplicateToAll);
                 list.push(Setting::Buttons(vec![all]));
+                if let Some(is_on) = desk.starts_over {
+                    let more = "The others lose the sculpting and settings of their own and end up \
+                                like the first one. Otherwise those stay on top of what is copied";
+                    list.push(Setting::Switch {
+                        label: "Start over from the first",
+                        more: more.to_owned(),
+                        is_on,
+                        act: Action::StartOver,
+                    });
+                }
             }
         },
         Tool::Fuse => {
@@ -706,6 +883,16 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         ],
     });
     if !desk.picks_strokes {
+        if let Some(is_on) = desk.all_segments {
+            list.push(Setting::Switch {
+                label: "All segments at once",
+                more: "What you sculpt on one segment of a bone goes on all of them, each at its \
+                       own size. Switch it off to rough up single ones."
+                    .to_owned(),
+                is_on,
+                act: Action::AllSegments,
+            });
+        }
         if desk.linked > 1 {
             let text = "What you sculpt on one linked limb goes on all of them.";
             list.push(hint(text));
@@ -726,7 +913,7 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
 /// The brush in hand, or the one that the stroke in hand was made with.
 fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let brushes = desk.brushes;
-    let in_hand = Deed::new(brushes.picked, brushes.strength() < 0.0);
+    let in_hand = Deed::in_hand(brushes);
     let press = |deed: Deed| {
         let mut next = brushes;
         next.picked = deed.brush;
@@ -881,6 +1068,112 @@ fn dress(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     )]));
 }
 
+/// The button that grows them comes first.
+fn veins(desk: &Desk<'_>, list: &mut Vec<Setting>) {
+    let look = desk.veins;
+    let grow = match desk.has_veins {
+        false => Press::new("Grow veins", "A whole network at once", Action::GrowVeins),
+        true => Press::new(
+            "Grow others",
+            "Another pattern in the place of these. Undo brings them back.",
+            Action::OtherVeins,
+        ),
+    };
+    list.push(Setting::Buttons(vec![grow]));
+    list.push(hint(match desk.veined {
+        Some(limb) => format!(
+            "Only on {} and what comes out of it",
+            limb.replace('_', " ")
+        ),
+        None => "On the whole creature. Click bare skin to grow them on one limb.".to_owned(),
+    }));
+    let slide = |label, value, range, more: &str, act: fn(Veins, f32) -> Veins| {
+        let slide = Slide::new(label, value, range, move |to| Action::Veins(act(look, to)));
+        slide.more(more)
+    };
+    let count = slide(
+        "How many",
+        look.count as f32,
+        Studio::VEIN_COUNTS,
+        "Grows them anew when you let go. What you moved by hand is gone then, and undo brings it back.",
+        |look, to| Veins {
+            count: to.round() as usize,
+            ..look
+        },
+    );
+    let width = slide(
+        "Thickness",
+        look.width,
+        Studio::VEIN_WIDTHS,
+        "How thick all of them are. They stay where they are.",
+        |look, width| Veins { width, ..look },
+    );
+    let height = slide(
+        "Height",
+        look.height,
+        [-1.0, 1.0],
+        "How far they stand out",
+        |look, height| Veins { height, ..look },
+    );
+    let seed = slide(
+        "Pattern",
+        look.seed as f32,
+        Studio::VEIN_SEEDS,
+        "The same number grows the same veins on the same body.",
+        |look, to| Veins {
+            seed: to.round() as u32,
+            ..look
+        },
+    );
+    list.push(Setting::Slide(Slide {
+        counts: true,
+        ..count.logarithmic()
+    }));
+    list.push(Setting::Slide(width.logarithmic()));
+    list.push(Setting::Slide(height.between("cracks", "ropes")));
+    list.push(Setting::Slide(Slide {
+        counts: true,
+        ..seed
+    }));
+    let mut buttons = Vec::new();
+    if desk.veined.is_some() {
+        let more = "Grow them on all of it again";
+        buttons.push(Press::new("Whole creature", more, Action::VeinsAllOver));
+    }
+    if desk.has_veins {
+        let more = "Take them all off. Undo brings them back.";
+        buttons.push(Press::new("Remove veins", more, Action::ClearVeins));
+    }
+    if !buttons.is_empty() {
+        list.push(Setting::Buttons(buttons));
+    }
+}
+
+/// How thick the vein in hand is, and how far it stands out.
+fn vein(desk: &Desk<'_>, list: &mut Vec<Setting>) {
+    let brushes = desk.brushes;
+    let width = Slide::new(
+        "Thickness",
+        brushes.width(),
+        Brushes::WIDTHS,
+        move |width| {
+            let mut brushes = brushes;
+            brushes.set_width(width);
+            Action::Sculpt(brushes)
+        },
+    );
+    let height = Slide::new("Height", brushes.strength(), [-1.0, 1.0], move |height| {
+        let mut brushes = brushes;
+        brushes.set_strength(height);
+        Action::Sculpt(brushes)
+    });
+    list.push(Setting::Slide(width.logarithmic()));
+    list.push(Setting::Slide(height.between("cracks", "ropes")));
+    list.push(hint(
+        "Drag it to bend it. Delete takes it off, with all that come out of it.",
+    ));
+}
+
 /// How broad the brush for masks is.
 fn paint_size(brush: MaskBrush) -> Setting {
     let size = Slide::new("Size", brush.width, Brushes::WIDTHS, move |width| {
@@ -934,6 +1227,9 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let Some(mask) = desk.masks.get(picked) else {
         return;
     };
+    if let Some(kind) = mask.fat.filter(|_| !mask.is_locked) {
+        fat_kind(kind, list);
+    }
     list.push(Setting::Switch {
         label: "Export",
         more: "Whether this mask comes out as a texture".to_owned(),
@@ -961,6 +1257,30 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         Press::new("Clear", clear, Action::ClearMask(picked)),
         Press::new("Delete mask", delete, Action::RemoveMask(picked)),
     ]));
+}
+
+/// What painted fat is like.
+fn fat_kind(kind: FatKind, list: &mut Vec<Setting>) {
+    let mut slide =
+        |label, more: &str, ends: [&'static str; 2], field: fn(&mut FatKind) -> &mut f32| {
+            let mut now = kind;
+            let slide = Slide::new(label, *field(&mut now), [0.0, 1.0], move |v| {
+                let mut kind = kind;
+                *field(&mut kind) = v;
+                Action::FatKind(kind)
+            });
+            list.push(Setting::Slide(slide.more(more).between(ends[0], ends[1])));
+        };
+    let thick = "How far it holds the skin out";
+    slide("Thick", thick, ["thin", "huge"], |kind| &mut kind.thick);
+    let loose = "How much it swings when the creature moves";
+    slide("Jiggle", loose, ["firm", "waterbed"], |kind| {
+        &mut kind.loose
+    });
+    let hang = "How much of it has sunk to the bottom";
+    slide("Hang", hang, ["even", "saggy"], |kind| &mut kind.hang);
+    let lumps = "How uneven it is";
+    slide("Lumps", lumps, ["smooth", "lumpy"], |kind| &mut kind.lumps);
 }
 
 /// One of the layers that the creature has inside.
@@ -1307,16 +1627,25 @@ fn surface(look: Finish, list: &mut Vec<Setting>) {
 }
 
 fn fan(desk: &Desk<'_>, list: &mut Vec<Setting>) {
-    let eye = "Click anywhere on the skin to open an eye. Drag its middle to move it, or its edge \
-               to shape it.";
-    let mouth = "Click the end of a limb to cut a mouth. Drag a jaw to open it, its lips to bend \
-                 them, or a tooth to make it longer.";
+    let key = command();
+    let eye = format!(
+        "Hold {key} and click the skin to open an eye. Drag its middle to move it, or its edge to \
+         shape it."
+    );
+    let mouth = format!(
+        "Hold {key} and click the end of a limb to cut a mouth. Drag a jaw to open it, its lips to \
+         bend them, or a tooth to make it longer."
+    );
     let pieces = desk.pieces.iter().map(|piece| {
-        let more = "What your next drag pulls out of the body. Scroll while you pull.";
+        let more =
+            format!("What a drag with {key} held pulls out of the body. Scroll while you pull.");
         let is_next = desk.feature.is_none() && desk.piece.as_ref() == Some(piece);
         Press::new(piece_label(piece), more, Action::Piece(piece.clone())).picked(is_next)
     });
-    let features = [(Feature::Eye, "Eye", eye), (Feature::Mouth, "Mouth", mouth)];
+    let features = [
+        (Feature::Eye, "Eye", eye.clone()),
+        (Feature::Mouth, "Mouth", mouth.clone()),
+    ];
     let features = features.map(|(feature, label, more)| {
         Press::new(label, more, Action::Feature(feature)).picked(desk.feature == Some(feature))
     });
@@ -1354,6 +1683,10 @@ fn rerun() -> Setting {
 /// What belongs to the part that is selected, besides its dials.
 fn selected(desk: &Desk<'_>) -> Vec<Setting> {
     let mut list = Vec::new();
+    if desk.has_stroke && desk.brushes.picked == Brush::Vein {
+        vein(desk, &mut list);
+        return list;
+    }
     if desk.has_stroke {
         brush(desk, &mut list);
         return list;
@@ -1520,7 +1853,10 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         let slide = Slide::new("Thickness", thickness, [0.002, most], Action::Thickness);
         list.push(Setting::Slide(slide.logarithmic().more("[ and ]")));
     }
-    list.extend(creases(desk));
+    list.extend(bone(desk));
+    if !desk.depth.is_bare() {
+        list.extend(creases(desk));
+    }
     if let Some(colors) = desk.solid_colors {
         list.push(Setting::Colors {
             colors: ["Color", "Second"].into_iter().zip(colors).collect(),
@@ -1618,7 +1954,25 @@ fn eye(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             act: |colors| Action::EyeColors([colors[0], colors[1]]),
         });
     }
-    list.push(hint("Drag its edge to shape it."));
+    if !has_ball {
+        let way = |is_socket: bool, label: &str, more: &str| {
+            Press::new(label, more, Action::Socket(is_socket)).picked(desk.is_socket == is_socket)
+        };
+        list.push(Setting::Choice {
+            label: "Behind it",
+            options: vec![
+                way(
+                    true,
+                    "Round",
+                    "A socket that lids bend around, as if the ball was taken out",
+                ),
+                way(false, "Straight", "A hole that goes straight in"),
+            ],
+        });
+    }
+    list.push(hint(
+        "Drag its edge to shape it. From the side, that pulls the lid away from the face.",
+    ));
 }
 
 /// How firm the flesh is at the selected joint.
@@ -1726,7 +2080,7 @@ fn pulls(desk: &Desk<'_>) -> Vec<Press> {
 }
 
 /// How the file of a piece is shown: `long_claw` is "Long claw".
-fn piece_label(name: &str) -> String {
+pub(crate) fn piece_label(name: &str) -> String {
     let name = name.replace(['_', '-'], " ");
     let mut letters = name.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);

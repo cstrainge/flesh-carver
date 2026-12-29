@@ -6,13 +6,13 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, EditLayer, MaskLabel, Unit};
-use flesh_kernel::{Finish, Floor, Pupil, Vec3, Within};
+use flesh_kernel::{FatKind, Finish, Floor, Pupil, Sac, Vec3, Veins, Within};
 use flesh_mesh::Print;
 
 use crate::{
-    Axis, Brushes, Dial, Face, Feature, Grip, HairWay, HideLook, HideZone, Kind, Light, MaskBrush,
-    MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes,
-    colors::Color, export::Parcel, hand::CursorIcon,
+    Anatomy, Axis, BoneDial, Brushes, Dial, Face, Feature, Grip, Growth, HairWay, HideLook,
+    HideZone, Kind, Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool,
+    TurnGrip, app::Tunes, colors::Color, export::Parcel, hand::CursorIcon, prefabs::Prefab,
 };
 
 /// The brush, in pixels of the window.
@@ -126,6 +126,10 @@ pub struct Desk<'a> {
     /// The light that is being moved.
     pub sun: Option<Sun>,
     pub tool: Tool,
+    /// How deep down in the body the work is. What is further out does not show.
+    pub depth: Anatomy,
+    /// What the creature has any of, from the inside out.
+    pub has: [bool; Anatomy::ALL.len()],
     pub name: &'a str,
     pub saved: Saved<'a>,
     /// Whether to ask what to do with unsaved work.
@@ -158,6 +162,8 @@ pub struct Desk<'a> {
     pub thickness: Option<f32>,
     /// What that is colored with, if it is solid.
     pub solid_colors: Option<[[f32; 3]; 2]>,
+    /// The hard bone at the selected joint, while the work is on those.
+    pub bone: Option<[BoneDial; 3]>,
     /// How firm the flesh is at the selected joint.
     pub tone: Option<f32>,
     /// How deep the skin creases at the selected joint, or on the whole limb in hand.
@@ -168,10 +174,14 @@ pub struct Desk<'a> {
     pub fat: f32,
     /// How loose all of its flesh is, from 0 to 1.
     pub jiggle: f32,
+    pub squish: f32,
     /// How tight its skin is, from 0 to 1.
     pub tight: f32,
     /// Whether a drag only fattens one place.
     pub fattens_spot: bool,
+    /// Whether a click puts guts in, and those that were in hand last.
+    pub stuffs: bool,
+    pub sac: Option<Sac>,
     pub shapes_spot: bool,
     /// Whether what is selected could be on the other side too, but is not.
     pub can_copy: bool,
@@ -205,6 +215,9 @@ pub struct Desk<'a> {
     /// How many limbs are like the one that the others are to be made like, without itself.
     /// `None` if none is picked.
     pub to_match: Option<usize>,
+    /// Whether the others lose their own touches when they are made like it again. `None` if
+    /// there are no copies yet.
+    pub starts_over: Option<bool>,
     /// How many whole limbs are selected together, if not all of them are linked yet.
     pub can_link: usize,
     pub like: usize,
@@ -224,6 +237,8 @@ pub struct Desk<'a> {
     pub mouth_colors: Option<[Vec3; 2]>,
     /// Whether that eye has a ball, and the colors of its iris and the rest.
     pub ball: Option<(bool, [[f32; 3]; 2])>,
+    /// Whether it is round behind that eye where it has none.
+    pub is_socket: bool,
     pub brushes: Brushes,
     /// Whether a click picks a stroke that was sculpted before, and whether one is in hand,
     /// which the brushes then are for.
@@ -238,6 +253,10 @@ pub struct Desk<'a> {
     pub has_hair: bool,
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,
+    /// What veins are like, whether there are some, and the only limb that they grow on.
+    pub veins: Veins,
+    pub has_veins: bool,
+    pub veined: Option<&'a str>,
     pub masks: &'a [MaskLabel],
     /// What the thickness of the layers inside goes by.
     pub girth: f32,
@@ -255,6 +274,8 @@ pub struct Desk<'a> {
     pub shaped: Option<Arc<str>>,
     /// Whether a drag for that takes hold of skin wherever it starts.
     pub pulls_skin: bool,
+    /// Whether all eyes are posed together, if there are more than two.
+    pub eyes_together: Option<bool>,
     /// Whether a pull at the skin was in hand last.
     pub has_tug: bool,
     pub sliders: Vec<OwnSlider>,
@@ -283,6 +304,8 @@ pub struct Desk<'a> {
     pub message: Option<&'a str>,
     pub strings: Vec<Line>,
     pub hearts: Vec<Heart>,
+    /// Where the weight is while a move is being made.
+    pub ghost: Option<Ghost>,
     pub dots: Vec<Dot>,
     pub gizmo: Option<Handles>,
     /// How far the selected joint turns, to drag.
@@ -299,6 +322,8 @@ pub struct Desk<'a> {
     pub drawn: Vec<[f32; 2]>,
     /// What a drag with Pose does.
     pub pull: Pull,
+    /// What a drag that makes a limb does.
+    pub growth: Growth,
     /// Whether the selected joint is pinned, if there is one.
     pub is_pinned: Option<bool>,
     pub is_broken: bool,
@@ -308,6 +333,13 @@ pub struct Desk<'a> {
     pub turning: Option<Kind>,
     /// Whether the selected limb stays out of the exported skeleton, if it can.
     pub is_secondary: Option<bool>,
+    /// The export group that what is selected is in, if anything is: no name if it is in
+    /// none, or if there are several.
+    pub export_group: Option<Option<String>>,
+    /// Whether a stroke on one segment of a bone goes on all of them, if there are any.
+    pub all_segments: Option<bool>,
+    /// All of them, with how many parts are in each.
+    pub export_groups: Vec<(String, usize)>,
     /// Whether the limits of joints are being set, and not poses.
     pub sets_limits: bool,
     /// Whether it cannot bend forward and back, bend to the side, or twist.
@@ -359,6 +391,8 @@ pub struct Desk<'a> {
     pub recent: &'a [String],
     /// The creatures to choose from, while choosing one.
     pub choices: Option<&'a [PathBuf]>,
+    /// What the grid shows while there is something to choose, and nothing otherwise.
+    pub prefabs: &'a [Prefab],
     /// Whether there is a creature to go back to without choosing.
     pub can_go_back: bool,
 }
@@ -395,12 +429,25 @@ pub struct Timeline {
     /// How much is worked out of how loose things swing in it, from 0 to 1, while that is
     /// under way.
     pub worked_out: Option<f32>,
+    /// Whether it shows where the weight is and wants to go.
+    pub shows_weight: bool,
+    /// Whether that is somewhere else than the keys have it, at any frame.
+    pub wants_elsewhere: bool,
 }
 
 impl Timeline {
     pub fn has_key(&self) -> bool {
         self.keys.contains(&(self.frame.round() as u32))
     }
+}
+
+/// Where the weight of the creature is and where it wants the bones, in pixels of the window.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ghost {
+    /// None where they are fine.
+    pub bones: Vec<[[f32; 2]; 2]>,
+    /// From the weight straight down to the floor.
+    pub weight: [[f32; 2]; 2],
 }
 
 /// What the artist asked for. Recordings have these in them, so whatever is in one has to be
@@ -429,6 +476,10 @@ pub enum Action {
     LookAtMe,
     /// Shuts all eyes at this frame and opens them again.
     Blink,
+    /// Whether to show where the weight is in a move, and where it wants the body.
+    ShowWeight(bool),
+    /// Puts the keys of the move where the weight wants them.
+    TakeWeight,
     DeleteKey(u32),
     /// Puts a key at another frame, or a copy of it.
     SlideKey {
@@ -444,19 +495,27 @@ pub enum Action {
     /// Gives all hair the look that is set.
     StyleAllHair,
     Pick(Tool),
+    /// Goes down into the body, or back out.
+    Depth(Anatomy),
     /// Lists the creatures to choose from.
     Choose,
     GoBack,
     New(Clay),
+    /// A new creature that starts out like the body with this name.
+    StartFrom(String),
+    /// Asks for a name to keep the whole creature under, to start others from.
+    KeepBody,
     Demo,
     Open(PathBuf),
     Browse,
     Save,
     SaveAs,
-    /// Asks how to export the creature for other tools: as one, or with its bones and its
-    /// flesh in a file each.
+    /// Asks how to export the creature for other tools: as one, with its bones and its
+    /// flesh in a file each, or ready for Unreal.
     AskToExport {
         in_layers: bool,
+        #[serde(default)]
+        for_unreal: bool,
     },
     /// Changes the answer to that.
     SetExport(Parcel),
@@ -534,10 +593,18 @@ pub enum Action {
     Relax,
     Thickness(f32),
     Tone(f32),
+    /// Changes the hard bone at the selected joint.
+    Bone(BoneDial),
     Crease(f32),
     Wring(f32),
     /// Keeps the limb out of the exported skeleton, or puts it back.
     Secondary(bool),
+    /// Puts what is selected in the export group with this name, or in none without a name.
+    ExportGroup(String),
+    /// Selects all that is in one.
+    PickExportGroup(String),
+    /// Whether what is sculpted on one segment of a bone goes on all of them.
+    AllSegments(bool),
     Turning(Kind),
     /// Shows the limits of joints to change them, or puts them away.
     SetLimits(bool),
@@ -552,6 +619,8 @@ pub enum Action {
     BendFollows(bool),
     /// What the next drag with Pose does.
     Pull(Pull),
+    /// What the next new limb with Grow follows.
+    Growth(Growth),
     /// Pins the selected joint where it is, or lets it go.
     Pin(bool),
     /// Lets all pins go.
@@ -564,8 +633,16 @@ pub enum Action {
     TieEnds(bool),
     Fat(f32),
     Jiggle(f32),
+    Squish(f32),
     Tight(f32),
     FattenSpot(bool),
+    /// Puts guts in with the Fat tool.
+    Stuff(bool),
+    /// How full the guts in hand are.
+    SacFull(f32),
+    /// How far they go one way: side, along or front.
+    SacSize(usize, f32),
+    DeleteSac,
     ShapeSpot(bool),
     LimbFollows(bool),
     /// Whether a brush is narrower where a pen presses less.
@@ -575,6 +652,9 @@ pub enum Action {
     AddMask,
     /// Takes the mask in hand that says which clay is solid.
     PickSolid,
+    /// Makes a mask that is fat of this kind, and paints it.
+    AddFat(String, FatKind),
+    FatKind(FatKind),
     PickMask(usize),
     RenameMask(usize, String),
     ExportMask(bool),
@@ -596,6 +676,13 @@ pub enum Action {
     ClearMask(usize),
     RemoveMask(usize),
     MaskBrush(MaskBrush),
+    /// Grows veins in the place of those that are there, or others.
+    GrowVeins,
+    OtherVeins,
+    Veins(Veins),
+    ClearVeins,
+    /// Lets veins grow on the whole creature again.
+    VeinsAllOver,
     DrawRibs(bool),
     StretchSkin(bool),
     /// Lets the plate in hand ride over the joint under it, or fixes it to its bone.
@@ -615,6 +702,8 @@ pub enum Action {
     HideColors([Vec3; 2]),
     Undress,
     Ball(bool),
+    /// Whether it is round behind an eye without a ball, instead of straight.
+    Socket(bool),
     MouthColors([[f32; 3]; 2]),
     EyeColors([[f32; 3]; 2]),
     Dial(usize, f32),
@@ -625,6 +714,8 @@ pub enum Action {
     ItsPoints,
     /// Makes all limbs that are like the picked one the same.
     DuplicateToAll,
+    /// Whether limbs lose their own touches when they are made like the picked one again.
+    StartOver(bool),
     /// Links the limb in hand with those that are linked, or also all that are like it. With
     /// several limbs selected, it links those.
     Link {
@@ -641,6 +732,8 @@ pub enum Action {
     FinishExpression,
     CancelExpression,
     PullSkin(bool),
+    /// Whether all eyes do what one of them is posed to do.
+    PoseEyes(bool),
     ResetSliders,
     ShuffleSliders,
     /// From now on, all that is reshaped goes into a new slider.

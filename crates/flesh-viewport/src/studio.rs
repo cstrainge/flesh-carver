@@ -13,7 +13,7 @@ use flesh_kernel::{
 };
 
 use crate::{
-    Dial, OrbitCamera, Tool,
+    Anatomy, Dial, OrbitCamera, Tool,
     fat::Kneading,
     larder,
     muscles::Flexing,
@@ -28,9 +28,13 @@ mod carry;
 mod cleave;
 mod combing;
 mod covers;
+mod depth;
+pub use depth::BoneDial;
 mod drags;
+mod drawn_limbs;
 mod duplicates;
 mod edit_layers;
+pub(crate) mod export_groups;
 mod expressions;
 mod eyes;
 mod faces;
@@ -56,12 +60,15 @@ mod mirror;
 mod mouths;
 mod muscle_groups;
 mod old_strokes;
+mod pads;
 mod pieces;
 mod plates;
 mod reread;
 mod reshape;
 mod rows;
+mod sacs;
 mod sculpt;
+mod segments;
 mod select;
 mod sheets;
 mod shown;
@@ -69,6 +76,7 @@ mod sliders;
 mod solid;
 mod solid_gizmo;
 mod solids;
+mod squish;
 mod stage;
 mod standing;
 pub(crate) mod straps;
@@ -77,11 +85,14 @@ mod surveys;
 mod takes;
 mod tight;
 mod trim;
+mod veins;
 mod webbing;
 mod webs;
+mod weight;
 mod whole_limb;
 
 pub use drags::Pull;
+pub use drawn_limbs::Growth;
 use fan::Made;
 pub use group::Part;
 use hide::{Dressing, Wardrobe};
@@ -96,6 +107,7 @@ use mirror::{held_in_middle, stretch_twin};
 pub use mouths::Feature;
 pub use muscle_groups::MuscleKind;
 use old_strokes::{Course, PickedStroke};
+pub use pads::READY_FAT;
 use reread::Reread;
 use rows::Row;
 pub use sculpt::Brushes;
@@ -109,7 +121,9 @@ pub use straps::{Knot, KnotKind, MuscleHold, Strung};
 pub use strings::{HungBeat, HungString, Tied};
 use surveys::Surveys;
 pub use trim::Trimmed;
+use veins::VeinHand;
 pub use webbing::Webbed;
+pub use weight::Ghost;
 pub(crate) use whole_limb::WHOLE;
 use whole_limb::{LimbRoot, Measure};
 
@@ -142,10 +156,14 @@ enum Change {
     Stroke(usize, Vec<Scar>),
     /// A mask was added, renamed, cleared or taken off.
     Masks(Vec<MaskLabel>, Vec<Vec<Scar>>),
+    /// The first mask, which came by itself with the stroke after this. They go together.
+    FirstMask(Vec<MaskLabel>),
     /// Many things changed in one step, such as all that was done for a slider.
     Slider(Box<Whole>),
     /// The floor was moved.
     Floor(Option<Floor>),
+    /// The mirror was turned on or off.
+    Mirror(bool),
     /// The file was changed by hand and read again.
     Reread(Box<Reread>),
 }
@@ -195,8 +213,12 @@ const GLIDE: f32 = 1.5;
 
 /// How thick a new limb is, relative to what it grows from.
 const LIMB: f32 = 0.5;
+/// The same on a head, where limbs are ears and horns.
+const EAR: f32 = 0.5;
 /// How thick a new joint is, relative to the one before it.
 const TAPER: f32 = 0.85;
+/// How thick the end of a limb is that was drawn, relative to its start.
+const DRAWN_TAPER: f32 = 0.4;
 /// How broadly a new limb melts into the body, relative to its thickness.
 const LIMB_SOFTNESS: f32 = 0.6;
 /// The thinnest and thickest that a joint can be made by hand, in meters.
@@ -254,6 +276,7 @@ pub struct Studio {
     pub(crate) pose: Pose,
     /// What the next drag does to it.
     pulling: Pull,
+    growth: Growth,
     /// Whether what is done on one side happens on the other too.
     mirror: bool,
     pub(crate) flesh: Field,
@@ -272,8 +295,12 @@ pub struct Studio {
     bundles: Vec<Range<usize>>,
     /// The limbs that get what is sculpted on any of them, by their names.
     linked: Vec<Arc<str>>,
+    /// Whether a stroke on one segment of a bone goes on the others too.
+    all_segments: bool,
     /// The limb that others are to be made like, by the joint that it starts at.
     finished: Option<Arc<str>>,
+    /// Whether copies replace what was done to the others on their own.
+    starts_over: bool,
     /// The limbs that were made like it since, which are one step to undo together.
     duplicated: Option<duplicates::Run>,
     /// How everything was before the slider that is being made.
@@ -288,6 +315,10 @@ pub struct Studio {
     brush: f32,
     /// All sculpting, in one layer on the skin.
     clay: Arc<Clay>,
+    /// How deep down in the body the work is.
+    depth: Anatomy,
+    /// The clay on the skin while the work is on the bones, and the other way around.
+    aside: Option<Arc<Clay>>,
     wardrobe: Wardrobe,
     dressing: Dressing,
     /// Clay on its way to where it is kept, and the folder for that.
@@ -313,6 +344,8 @@ pub struct Studio {
     press: f32,
     masks: Masks,
     solid: Solid,
+    pads: pads::Pads,
+    veins: VeinHand,
     hair: Hair,
     sculpting: Option<Sculpting>,
     /// The stroke that was picked to be changed.
@@ -331,6 +364,10 @@ pub struct Studio {
     /// The flesh in the hand, to make the creature bonier or plumper.
     pub(crate) kneading: Option<Kneading>,
     pub(crate) fattens_spot: bool,
+    /// Whether the Fat tool puts guts in, and those in hand.
+    stuffs: bool,
+    sac_grab: Option<sacs::SacGrab>,
+    sac_in_hand: Option<Arc<str>>,
     /// Whether the Shape tool only changes the skin near the pointer, and how much of it.
     pub(crate) shapes_spot: bool,
     pub(crate) pinch_size: f32,
@@ -352,7 +389,10 @@ pub struct Studio {
     sway: Sway,
     loose: jiggle::LooseSkin,
     takes: takes::Takes,
+    weight: weight::Weight,
     standing: standing::Standing,
+    /// The ground that the flesh has been pressed on since it last changed.
+    stood: Option<flesh_kernel::Floor>,
     /// Every fan that was made since the creature was opened, in each shape that it had.
     fans: Vec<Made>,
     /// Which of them can be tuned, and after which change that was.
@@ -365,6 +405,8 @@ pub struct Studio {
     tug_in_hand: Option<Arc<str>>,
     /// Whether a drag for an expression takes hold of skin wherever it starts.
     pulls_skin: bool,
+    /// Whether all eyes do what one of them is posed to do.
+    eyes_together: bool,
     /// The pose to go back to when the expression that is being made is done, and the body
     /// that it was for.
     posed_before: Option<(Armature, Pose)>,
@@ -449,6 +491,7 @@ impl Studio {
             points,
             pose: Pose::default(),
             pulling: Pull::default(),
+            growth: Growth::default(),
             mirror: false,
             strokes: Vec::new(),
             opened: 0,
@@ -457,7 +500,9 @@ impl Studio {
             undone: Vec::new(),
             bundles: Vec::new(),
             linked: Vec::new(),
+            all_segments: false,
             finished: None,
+            starts_over: false,
             duplicated: None,
             mark: None,
             handles: Vec::new(),
@@ -467,6 +512,8 @@ impl Studio {
             scars: ScarRelief::default(),
             brush: Self::BRUSH,
             clay: Arc::new(Clay::new(flesh.clone())),
+            depth: Anatomy::default(),
+            aside: None,
             wardrobe: Wardrobe::default(),
             dressing: Dressing::default(),
             remake: None,
@@ -484,6 +531,8 @@ impl Studio {
             press: 1.0,
             masks: Masks::default(),
             solid: Solid::default(),
+            pads: pads::Pads::default(),
+            veins: VeinHand::default(),
             hair: Hair::default(),
             sculpting: None,
             picked_stroke: None,
@@ -494,6 +543,9 @@ impl Studio {
             flexing: None,
             kneading: None,
             fattens_spot: false,
+            stuffs: false,
+            sac_grab: None,
+            sac_in_hand: None,
             shapes_spot: false,
             pinch_size: crate::shape::PINCH,
             molding: None,
@@ -507,13 +559,16 @@ impl Studio {
             sway: Sway::default(),
             loose: jiggle::LooseSkin::default(),
             takes: Default::default(),
+            weight: Default::default(),
             standing: Default::default(),
+            stood: None,
             fans: Vec::new(),
             fan_found: Cell::default(),
             muscle_found: Cell::default(),
             feature: None,
             tug_in_hand: None,
             pulls_skin: false,
+            eyes_together: false,
             posed_before: None,
             expressed_from: 0,
             mouth_in_hand: None,
@@ -573,6 +628,9 @@ impl Studio {
     fn open_with(document: Document, in_background: bool) -> Option<Self> {
         let mut studio = Self::lay_out(document)?;
         studio.in_background = in_background;
+        if !in_background {
+            studio.follow_pads();
+        }
         studio.repose();
         studio.set_clean();
         Some(studio)
@@ -624,8 +682,9 @@ impl Studio {
         let shown = self.shown_armature().compile();
         let mut flesh = shown.expect("the armature is valid");
         let pelt = self.right_pelt(&flesh);
+        let clay = self.clay_on_skin();
         flesh.set_stiff(self.stiff());
-        flesh.set_clay(Some(self.clay_on()));
+        flesh.set_clay(Some(clay));
         flesh.set_shells(&self.shells);
         flesh.set_hide(pelt.as_deref());
         flesh
@@ -683,10 +742,15 @@ impl Studio {
     /// Writes the creature, its scars and its pose to its files. This and
     /// [`save_as`](Self::save_as) are all that ever does.
     pub fn save(&mut self) -> Result<(), SaveError> {
+        let floor = self.standing.set;
         self.settle_floor();
         let carving = self.carving();
         if let Some(document) = &mut self.document {
-            document.save_carving(&carving)?;
+            if let Err(error) = document.save_carving(&carving) {
+                // Nothing came of it, so nothing is different from the file either.
+                self.standing.set = floor;
+                return Err(error);
+            }
             self.set_clean();
             self.shelve_clay();
         }
@@ -848,7 +912,7 @@ impl Studio {
     /// The ends of the bone in the flesh under a ray.
     pub fn bone_ends_under(&self, origin: Vec3, ray: Vec3) -> Option<[Vec3; 2]> {
         let hit = self.seen().raycast(origin, ray)?;
-        let weights = self.flesh().weights(hit, 0.0);
+        let weights = self.seen().weights(hit, 0.0);
         let bones = weights.iter().filter(|(part, _)| !part.is_muscle);
         let (part, _) = bones.max_by(|a, b| a.1.total_cmp(&b.1))?;
         Some([part.posed.start(), part.posed.end()])
@@ -877,11 +941,11 @@ impl Studio {
     /// Where a ray meets the flesh, and the joint at the end of the bone there.
     fn held_bone(&self, origin: Vec3, ray: Vec3) -> Option<(Vec3, JointId)> {
         let hit = self.seen().raycast(origin, ray)?;
-        let solid = self.flesh().plate_at(hit).filter(|plate| plate.is_limb);
+        let solid = self.seen().plate_at(hit).filter(|plate| plate.is_limb);
         let name = match solid {
             Some(solid) => solid.name.clone(),
             None => {
-                let weights = self.flesh().weights(hit, 0.0);
+                let weights = self.seen().weights(hit, 0.0);
                 let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
                 part.name.clone()
             }
@@ -1057,14 +1121,31 @@ impl Studio {
         }
     }
 
+    /// The bone that a head is on, and how far the skin of the head is from it, if that is
+    /// what is there.
+    fn skull_under(&self, hit: Vec3) -> Option<(&flesh_kernel::Part, f32)> {
+        let head = self.flesh().head_at(hit)?;
+        let mut heads = self.armature.heads().iter();
+        let own = heads.find(|own| own.name == head.name)?;
+        let mut parts = self.flesh().parts().iter();
+        let part = parts.find(|part| part.name == own.home)?;
+        Some((part, head.spot(hit).away))
+    }
+
     /// Takes hold of the flesh under a ray, to [`pull`](Self::pull) a new limb out of
     /// it. The end of a limb gets longer instead. Returns false if the ray misses.
     pub fn grab_flesh(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
         let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
-        let weights = self.flesh().weights(hit, 0.0);
-        let Some((part, _)) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else {
+        // The skin of a head is not that of the bones under it.
+        let head = self.skull_under(hit);
+        let weights = self.seen().weights(hit, 0.0);
+        let nearest = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1));
+        let Some(part) = head
+            .map(|(part, _)| part)
+            .or(nearest.map(|(part, _)| *part))
+        else {
             return false;
         };
         let Some(end) = self.armature.find(&part.name) else {
@@ -1077,7 +1158,9 @@ impl Studio {
             from.distance(bone.end()) < (0.6 * bone.radii()[1]).max(0.15 * bone.length());
         let mut bud = match self.armature.parent_of(end) {
             Some(parent)
-                if !(near_end && self.armature.is_tip(end)) && !self.armature.is_sprout(end) =>
+                if head.is_some()
+                    || !(near_end && self.armature.is_tip(end))
+                        && !self.armature.is_sprout(end) =>
             {
                 let [a, b] = [parent, end].map(|j| self.armature.joint_at_rest(j).radius);
                 Bud {
@@ -1085,7 +1168,7 @@ impl Studio {
                     toward: Some((end, t)),
                     base: None,
                     extend: false,
-                    radius: (a + (b - a) * t) * LIMB,
+                    radius: LIMB * head.map_or(a + (b - a) * t, |(_, away)| EAR * away),
                 }
             }
             _ => self.bud_at(end),
@@ -1206,6 +1289,11 @@ impl Studio {
         };
         let [thin, thick] = THICKNESS;
         grab.thicker = (grab.thicker * factor).clamp(thin / radius, thick / radius);
+        if let Some(line) = &grab.line
+            && grab.bud.is_some()
+        {
+            grab.line = Some(line.drawn_again(radius * grab.thicker));
+        }
         self.carry_on();
     }
 
@@ -1396,7 +1484,18 @@ impl Studio {
         };
         let before = &grab.before;
         if let Some(bud) = grab.bud {
-            let shape = grow_limb(self.document.as_mut(), &grab, bud, self.mirror);
+            let along = match self.growth {
+                Growth::Pull => Some(vec![grab.to]),
+                Growth::Draw => drawn_limbs::joints(&grab, bud),
+            };
+            let shape = along.and_then(|along| {
+                grow_limb(self.document.as_mut(), &grab, bud, &along, self.mirror)
+            });
+            if let Some(document) = &mut self.document
+                && shape.is_none()
+            {
+                document.cancel();
+            }
             grab.grown = shape.as_ref().map(|(_, tip)| *tip);
             // Not out of the body yet. Letting go now leaves it as it was.
             let body = shape.map_or_else(|| before.clone(), |(body, _)| body);
@@ -1473,13 +1572,22 @@ impl Studio {
                     armature = moved.unwrap_or(armature);
                 }
                 let shapes = reshape::filled([&before.armature, &armature], lead, &others);
-                let mut is_wider = false;
+                let mut named: Vec<(String, flesh_creature::Shape)> = Vec::new();
                 for (joint, shape) in &shapes {
                     let name = before.armature.name(*joint);
                     let twin = before.armature.twin(name).filter(|_| self.mirror);
-                    for name in twin.as_deref().into_iter().chain([name]) {
-                        let shape = [(name.to_owned(), *shape)];
-                        is_wider |= document.also(|document| document.set_shape(&shape));
+                    let names = twin.as_deref().into_iter().chain([name]);
+                    for name in names {
+                        // Of both sides of the body, the one that comes last counts.
+                        named.retain(|(other, _)| other != name);
+                        named.push((name.to_owned(), *shape));
+                    }
+                }
+                let mut is_wider = document.also(|document| document.set_shape(&named));
+                if !is_wider {
+                    // One that cannot get wider does not hold up the others.
+                    for shape in named.chunks(1) {
+                        is_wider |= document.also(|document| document.set_shape(shape));
                     }
                 }
                 if is_wider && let Some(built) = document.build().armature {
@@ -1938,6 +2046,7 @@ impl Studio {
     pub fn stop_playing(&mut self) {
         self.stage = None;
         self.takes.step_down();
+        self.weight.step_down();
         if self.takes.hide() {
             self.sway.stop();
         }
@@ -1994,13 +2103,18 @@ impl Studio {
 
     /// Brings everything up to date with the body and its pose.
     pub(crate) fn repose(&mut self) {
+        self.stood = None;
         self.muscle_found.take();
         self.limb_root.take();
+        self.wear_pads();
         self.flesh = self
             .armature
             .compile_swaying(&self.pose, &self.sway)
             .expect("moving joints keeps an armature valid");
         let pose = self.sway.pose(&self.armature, &self.pose);
+        if self.is_in_bones() {
+            self.flesh = self.armature.compile_bones(&pose, &self.flesh);
+        }
         self.shown = self.find_shown(&pose);
         self.dose_strokes();
         self.isolate_again();
@@ -2151,6 +2265,11 @@ impl Studio {
                 self.undone.push(Edit::Stroke(stroke));
             }
             self.repose();
+            let strokes = self.strokes.len();
+            let latest = self.changes.get(first..).and_then(|new| new.last());
+            if matches!(latest, Some((then, Change::FirstMask(_))) if *then == strokes) {
+                self.undo();
+            }
         }
         self.find_stroke_again();
     }
@@ -2178,6 +2297,10 @@ impl Studio {
                 self.changes.push((self.strokes.len(), before));
                 if reshaped {
                     self.rebuild();
+                }
+                let is_first_mask = matches!(self.changes.last(), Some((_, Change::FirstMask(_))));
+                if is_first_mask && matches!(self.undone.last(), Some(Edit::Stroke(_))) {
+                    self.redo();
                 }
             }
             None => {}
@@ -2217,7 +2340,9 @@ impl Studio {
                 self.swap_labels(labels),
                 std::mem::replace(&mut self.strokes, strokes),
             ),
+            Change::FirstMask(labels) => Change::FirstMask(self.swap_labels(labels)),
             Change::Floor(floor) => Change::Floor(std::mem::replace(&mut self.standing.set, floor)),
+            Change::Mirror(is_on) => Change::Mirror(std::mem::replace(&mut self.mirror, is_on)),
             Change::Slider(whole) => Change::Slider(Box::new(self.swap_whole(*whole))),
             Change::Reread(other) => Change::Reread(Box::new(self.swap_file(*other))),
         };
@@ -2302,6 +2427,8 @@ impl Studio {
         let strand = |scar: &Scar| match scar.brush() {
             // It is in the clay.
             Some(_) => Strand::default(),
+            // It is in the skin.
+            None if self.is_in_bones() && self.plate_of(scar).is_none() => Strand::default(),
             None => scar.strand(self.flesh()),
         };
         stroke.iter().map(strand).collect()
@@ -2388,14 +2515,20 @@ fn grow_limb(
     document: Option<&mut Document>,
     grab: &Grab,
     bud: Bud,
+    along: &[Vec3],
     mirror: bool,
 ) -> Option<(Body, JointId)> {
     let old = &grab.before.armature;
     // A limb that carries on keeps its thickness where it is.
     let base = bud.radius * if bud.extend { 1.0 } else { grab.thicker };
-    let radius = (bud.radius * TAPER * grab.thicker).max(THICKNESS[0]);
+    let taper = match along.len() {
+        1 => TAPER,
+        _ => DRAWN_TAPER,
+    };
+    let radius = (bud.radius * taper * grab.thicker).max(THICKNESS[0]);
     let softness = base * LIMB_SOFTNESS;
-    let buried = grab.flesh.distance(grab.to).value < -radius;
+    let to = *along.last()?;
+    let buried = grab.flesh.distance(to).value < -radius;
 
     // A number that no limb has yet.
     let new = (1..)
@@ -2420,7 +2553,27 @@ fn grow_limb(
         armature.sprout(bud.from, bud.toward, name, Joint::new(at, base, softness))
     };
     let base_at = armature.joint_at_rest(start).position;
-    let tip = armature.rest_beyond(pose, start, grab.to);
+    let tip = armature.rest_beyond(pose, start, to);
+    let mut before = armature.joints(pose).into_iter();
+    let mut last = before.find(|(joint, _)| *joint == start)?.1;
+    let steps = along
+        .iter()
+        .map(|at| at.distance(std::mem::replace(&mut last, *at)));
+    let steps: Vec<_> = steps.collect();
+    let long = steps.iter().sum::<f32>().max(1e-6);
+    let mut so_far = 0.0;
+    let through = along[..along.len() - 1].iter().zip(&steps);
+    let through = through.map(|(at, step)| {
+        so_far += step / long;
+        let radius = base + (radius - base) * so_far;
+        (armature.rest_beyond(pose, start, *at), radius)
+    });
+    let through: Vec<_> = through.collect();
+    let middle = old.middle();
+    let flat = through
+        .iter()
+        .map(|(at, radius)| (at.with_x(middle), *radius));
+    let flat: Vec<_> = flat.collect();
 
     if let Some(document) = document {
         if buried {
@@ -2432,13 +2585,14 @@ fn grow_limb(
             toward: bud.toward.map(|(next, t)| (old.name(next), t)),
             extend: bud.extend,
             base: base_at,
+            through: &through,
             tip,
             radii: [base, radius],
             softness,
             called: Called::Alone,
         };
         let (shoot, twin) = match mirror {
-            true => shoot_and_twin(old, shoot),
+            true => shoot_and_twin(old, shoot, &flat),
             false => (shoot, None),
         };
         let grown = document.grow(&shoot)?;
@@ -2456,26 +2610,36 @@ fn grow_limb(
         return None;
     }
     let name = match old.name(bud.from).rsplit_once('.') {
-        Some((limb, i)) if bud.extend => i.parse().ok().map(|i: usize| (limb, i + 1)),
+        Some((limb, i)) if bud.extend => i.parse().ok().map(|i: usize| (limb.to_owned(), i + 1)),
         _ => None,
     };
-    let name = match name {
-        Some((limb, i)) => format!("{limb}.{i}"),
-        None => format!("limb{new}.1"),
-    };
+    let (limb, first) = name.unwrap_or_else(|| (format!("limb{new}"), 1));
     // Carries on in the shape that the limb had where it ended.
     let last = armature.bone(start).unwrap_or_default();
     let bone = Bone {
         sections: [last.sections[1], CrossSection::ROUND],
         ..last
     };
-    let grown = armature.grow(start, name, Joint::new(tip, radius, softness), bone);
+    let further = Bone {
+        sections: [CrossSection::ROUND; 2],
+        ..bone.clone()
+    };
+    let mut bone = Some(bone);
+    let mut grown = start;
+    let mut points = Vec::new();
+    for (i, (at, radius)) in through.iter().chain([&(tip, radius)]).enumerate() {
+        let name = format!("{limb}.{}", first + i);
+        let joint = Joint::new(*at, *radius, softness);
+        let bone = bone.take().unwrap_or_else(|| further.clone());
+        grown = armature.grow(grown, name, joint, bone);
+        points.push(grown);
+    }
     let mut body = grab.before.clone();
     body.armature = armature;
     if !bud.extend {
         body.points.push(start);
     }
-    body.points.push(grown);
+    body.points.extend(points);
     Some((body, grown))
 }
 
@@ -2484,6 +2648,7 @@ struct TwinShoot {
     from: Arc<str>,
     toward: Option<(Arc<str>, f32)>,
     base: Vec3,
+    through: Vec<(Vec3, f32)>,
     tip: Vec3,
 }
 
@@ -2493,6 +2658,7 @@ impl TwinShoot {
             from: &self.from,
             toward: self.toward.as_ref().map(|(next, t)| (&**next, *t)),
             base: self.base,
+            through: &self.through,
             tip: self.tip,
             called: Called::TwinOf(grown),
             ..*first
@@ -2501,8 +2667,12 @@ impl TwinShoot {
 }
 
 /// Gives a new piece of limb a twin on the other side. One that comes out of the middle
-/// of the body and stays there has none, and is put right in the middle.
-fn shoot_and_twin<'a>(body: &Armature, mut shoot: Shoot<'a>) -> (Shoot<'a>, Option<TwinShoot>) {
+/// of the body and stays there has none, and is put right in the middle, on `flat`.
+fn shoot_and_twin<'a>(
+    body: &Armature,
+    mut shoot: Shoot<'a>,
+    flat: &'a [(Vec3, f32)],
+) -> (Shoot<'a>, Option<TwinShoot>) {
     let alone = (shoot, None);
     let Some(from) = body.twin(shoot.from) else {
         return alone;
@@ -2517,11 +2687,18 @@ fn shoot_and_twin<'a>(body: &Armature, mut shoot: Shoot<'a>) -> (Shoot<'a>, Opti
     let middle = body.middle();
     if *from == *shoot.from {
         let off = |at: Vec3| (at.x - middle).abs();
-        if shoot.extend || off(shoot.base) < shoot.radii[0] && off(shoot.tip) < shoot.radii[1] {
+        let mut on_the_way = shoot.through.iter();
+        let stays = off(shoot.base) < shoot.radii[0]
+            && off(shoot.tip) < shoot.radii[1]
+            && on_the_way.all(|(at, radius)| off(*at) < *radius);
+        if stays || shoot.extend && shoot.through.is_empty() {
             shoot.base.x = middle;
             shoot.tip.x = middle;
+            shoot.through = flat;
             return (shoot, None);
         }
+        // What is drawn to the side from the end of a tail makes a pair there.
+        shoot.extend = false;
     }
     let side = Side::of(shoot.from).unwrap_or(Side::at(shoot.tip.x - middle));
     shoot.called = Called::On(side);
@@ -2542,6 +2719,11 @@ fn shoot_and_twin<'a>(body: &Armature, mut shoot: Shoot<'a>) -> (Shoot<'a>, Opti
         from,
         toward,
         base: there + mirrored(shoot.base - here),
+        through: shoot
+            .through
+            .iter()
+            .map(|(at, radius)| (there + mirrored(*at - here), *radius))
+            .collect(),
         tip: there + mirrored(shoot.tip - here),
     };
     (shoot, Some(twin))

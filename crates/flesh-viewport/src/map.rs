@@ -12,8 +12,8 @@ use wgpu::util::DeviceExt;
 
 use crate::{
     Change,
-    drift::{self, no_drift},
-    renderer::{FIELD_SHADER, Segment},
+    drift::{self, MovedSkin},
+    renderer::{Abilities, Segment},
 };
 
 /// About how many cells there are, and the most words that they take.
@@ -43,13 +43,11 @@ const SLOW: Duration = Duration::from_millis(200);
 /// only look at what is near. Without it everything looks the same, only slower. See
 /// `map.wgsl`.
 pub struct SpaceMap {
-    layout: wgpu::BindGroupLayout,
-    blocks: wgpu::ComputePipeline,
-    touched: wgpu::ComputePipeline,
-    cells: wgpu::ComputePipeline,
-    near: wgpu::ComputePipeline,
-    listing: wgpu::ComputePipeline,
-    samples: wgpu::ComputePipeline,
+    programs: MapPrograms,
+    /// Those for flesh that is pressed by the floor, once some was.
+    pressing: Option<MapPrograms>,
+    /// Draws the flesh as if there were no floor, because the body cannot be drawn pressed yet.
+    pub(crate) ignores_press: bool,
     buffer: wgpu::Buffer,
     /// The cells near the skin.
     list: wgpu::Buffer,
@@ -58,12 +56,14 @@ pub struct SpaceMap {
     rows: wgpu::Buffer,
     /// How long it took the last time to draw all of it.
     whole: Cell<Duration>,
+    /// How long the last update waited for the card, when it went in slices.
+    waited: Cell<Duration>,
     /// Samples of the distance near the skin, and one for each cell.
     solid: wgpu::TextureView,
     rough: wgpu::TextureView,
     format: wgpu::TextureFormat,
     /// For a creature whose skin is where it belongs.
-    no_drift: wgpu::TextureView,
+    still: MovedSkin,
     grid: Option<Grid>,
 }
 
@@ -81,17 +81,26 @@ struct Grid {
     scars: f32,
 }
 
-impl SpaceMap {
-    /// Without anything on it.
-    pub fn new(device: &wgpu::Device) -> Self {
-        let source = FIELD_SHADER.replace("var<storage, read> map", "var<storage, read_write> map");
+/// What draws a [`SpaceMap`].
+pub(crate) struct MapPrograms {
+    layout: wgpu::BindGroupLayout,
+    blocks: wgpu::ComputePipeline,
+    touched: wgpu::ComputePipeline,
+    cells: wgpu::ComputePipeline,
+    near: wgpu::ComputePipeline,
+    listing: wgpu::ComputePipeline,
+    samples: wgpu::ComputePipeline,
+}
+
+impl MapPrograms {
+    /// Those that press flesh flat are slower even where there is none to press.
+    pub fn new(device: &wgpu::Device, abilities: Abilities) -> Self {
+        let source = abilities
+            .shader()
+            .replace("var<storage, read> map", "var<storage, read_write> map");
         let mut drawing = include_str!("shaders/mapping.wgsl").to_owned();
-        // Where a card cannot write to an image of single small numbers, this one takes up
-        // four times the room.
-        let mut format = wgpu::TextureFormat::R16Float;
-        let own = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
-        if !device.features().contains(own) {
-            format = wgpu::TextureFormat::Rgba16Float;
+        let format = solid_format(device);
+        if format != wgpu::TextureFormat::R16Float {
             drawing = drawing.replace("r16float", "rgba16float");
         }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -122,16 +131,16 @@ impl SpaceMap {
             },
             count: None,
         }));
-        entries.push(wgpu::BindGroupLayoutEntry {
-            binding: 15,
+        entries.extend([15, 17].map(|binding| wgpu::BindGroupLayoutEntry {
+            binding,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: wgpu::TextureViewDimension::D3,
+                view_dimension: MovedSkin::dimension(binding),
                 multisampled: false,
             },
             count: None,
-        });
+        }));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("map"),
             entries: &entries,
@@ -166,13 +175,37 @@ impl SpaceMap {
                 .map(|made| made.join().expect("a program for the map"))
         });
         Self {
+            layout,
             blocks,
             touched,
             cells,
             near,
             listing,
             samples,
-            layout,
+        }
+    }
+}
+
+/// How a card can store the samples.
+fn solid_format(device: &wgpu::Device) -> wgpu::TextureFormat {
+    // Where a card cannot write to an image of single small numbers, this one takes up
+    // four times the room.
+    let own = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+    if device.features().contains(own) {
+        wgpu::TextureFormat::R16Float
+    } else {
+        wgpu::TextureFormat::Rgba16Float
+    }
+}
+
+impl SpaceMap {
+    /// Without anything on it.
+    pub fn new(device: &wgpu::Device) -> Self {
+        let format = solid_format(device);
+        Self {
+            programs: MapPrograms::new(device, Abilities::default()),
+            pressing: None,
+            ignores_press: false,
             buffer: buffer(device, HEAD),
             list: buffer(device, LIST_HEAD),
             groups: device.create_buffer(&wgpu::BufferDescriptor {
@@ -188,16 +221,39 @@ impl SpaceMap {
                 mapped_at_creation: false,
             }),
             whole: Cell::new(Duration::ZERO),
+            waited: Cell::new(Duration::ZERO),
             solid: solid(device, format, [1; 3]),
             rough: solid(device, format, [1; 3]),
             format,
-            no_drift: no_drift(device),
+            still: MovedSkin::none(device),
             grid: None,
         }
     }
 
+    /// How long the last update waited for the card itself. For timing.
+    pub fn waited(&self) -> Duration {
+        self.waited.get()
+    }
+
     pub fn buffer(&self) -> &wgpu::Buffer {
         &self.buffer
+    }
+
+    /// Whether flesh that is pressed by the floor can be drawn.
+    pub(crate) fn can_press(&self) -> bool {
+        self.pressing.is_some()
+    }
+
+    pub(crate) fn set_pressing(&mut self, programs: MapPrograms) {
+        self.pressing = Some(programs);
+    }
+
+    /// Gets ready for flesh that is pressed by the floor. Without this, it is drawn as if there
+    /// were no floor.
+    pub fn prepare_press(&mut self, device: &wgpu::Device) {
+        if !self.can_press() {
+            self.set_pressing(MapPrograms::new(device, Abilities { presses: true }));
+        }
     }
 
     /// The distance to the flesh in the box of the map: blurred a little near the skin, and
@@ -206,12 +262,12 @@ impl SpaceMap {
         [&self.solid, &self.rough]
     }
 
-    pub(crate) fn no_drift(&self) -> &wgpu::TextureView {
-        &self.no_drift
+    pub(crate) fn still(&self) -> &MovedSkin {
+        &self.still
     }
 
     /// Catches up with a creature that has changed, as `change` says since the last time. `shape` has the buffers of that, each
-    /// with its binding in `field.wgsl`, and its [`drift_texture`](crate::drift_texture), and `scar_height` is the most that scars raise it.
+    /// with its binding in `field.wgsl`, and its [`MovedSkin`], and `scar_height` is the most that scars raise it.
     /// The buffer and the image may be others afterwards.
     pub fn update(
         &mut self,
@@ -219,9 +275,10 @@ impl SpaceMap {
         queue: &wgpu::Queue,
         field: &Field,
         scar_height: f32,
-        (shape, drift): (&[(u32, &wgpu::Buffer)], &wgpu::TextureView),
+        (shape, moved): (&[(u32, &wgpu::Buffer)], &MovedSkin),
         change: &Change,
     ) {
+        let is_pressed = field.press().is_some() && !self.ignores_press;
         let segments = shape.iter().find(|(binding, _)| *binding == 0);
         let segments = segments.map_or(0, |(_, buffer)| buffer.size() as usize);
         let marks = [segments / size_of::<Segment>(), field.plates().len()];
@@ -280,12 +337,15 @@ impl SpaceMap {
             changes.extend((0..count).map(|i| bits.get(i).copied().unwrap_or(0)));
         }
         changes.extend(change.spheres.as_flattened().iter().map(|n| n.to_bits()));
+        crate::renderer::send(4 * changes.len());
         let changes = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("changes"),
             contents: bytemuck::cast_slice(&changes),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
         self.grid = Some(grid);
+        let pressing = self.pressing.as_ref().filter(|_| is_pressed);
+        let programs = pressing.unwrap_or(&self.programs);
 
         let entries =
             shape
@@ -297,7 +357,8 @@ impl SpaceMap {
             resource: buffer.as_entire_binding(),
         });
         let mut entries: Vec<_> = entries.collect();
-        for (binding, view) in [(11, &self.solid), (12, &self.rough), (15, drift)] {
+        let solids = [(11, &self.solid), (12, &self.rough)];
+        for (binding, view) in solids.into_iter().chain(moved.views()) {
             entries.push(wgpu::BindGroupEntry {
                 binding,
                 resource: wgpu::BindingResource::TextureView(view),
@@ -305,7 +366,7 @@ impl SpaceMap {
         }
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("map"),
-            layout: &self.layout,
+            layout: &programs.layout,
             entries: &entries,
         });
         let of_blocks = blocks.map(|n| n.div_ceil(BLOCK) as u32);
@@ -331,32 +392,34 @@ impl SpaceMap {
             };
             wait();
             let start = Instant::now();
-            run(&self.blocks, of_blocks);
-            run(&self.touched, of_blocks);
+            run(&programs.blocks, of_blocks);
+            run(&programs.touched, of_blocks);
             let [x, y, layers] = of_cells;
             in_parts(layers, |first, count| {
                 queue.write_buffer(&changes, FIRST_LAYER, bytemuck::bytes_of(&first));
-                run(&self.cells, [x, y, count]);
+                run(&programs.cells, [x, y, count]);
             });
-            run(&self.near, of_cells);
-            run(&self.listing, of_cells);
+            run(&programs.near, of_cells);
+            run(&programs.listing, of_cells);
             let rows = self.listed_rows(device, queue).unwrap_or(0);
             in_parts(rows, |first, count| {
                 queue.write_buffer(&changes, FIRST_ROW, bytemuck::bytes_of(&first));
-                run(&self.samples, [LIST_ROW, count, 1]);
+                run(&programs.samples, [LIST_ROW, count, 1]);
             });
             if is_all {
                 self.whole.set(start.elapsed());
             }
+            self.waited.set(start.elapsed());
             return;
         }
+        self.waited.set(Duration::ZERO);
         let mut encoder = encoder();
         for (pipeline, groups) in [
-            (&self.blocks, of_blocks),
-            (&self.touched, of_blocks),
-            (&self.cells, of_cells),
-            (&self.near, of_cells),
-            (&self.listing, of_cells),
+            (&programs.blocks, of_blocks),
+            (&programs.touched, of_blocks),
+            (&programs.cells, of_cells),
+            (&programs.near, of_cells),
+            (&programs.listing, of_cells),
         ] {
             add(&mut encoder, pipeline, groups);
         }
@@ -364,7 +427,7 @@ impl SpaceMap {
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_bind_group(0, &group, &[]);
-            pass.set_pipeline(&self.samples);
+            pass.set_pipeline(&programs.samples);
             pass.dispatch_workgroups_indirect(&self.groups, 0);
         }
         queue.submit([encoder.finish()]);
@@ -457,9 +520,10 @@ impl Grid {
     }
 }
 
-/// How steep the flesh is at most, also where its skin has moved.
+/// How steep the flesh is at most, also where its skin has moved, but not where the floor
+/// presses it.
 fn steepest(field: &Field) -> f32 {
-    field.flesh_slope() * drift::steep(field)
+    field.flesh_slope() * drift::steep_unpressed(field)
 }
 
 fn buffer(device: &wgpu::Device, words: usize) -> wgpu::Buffer {

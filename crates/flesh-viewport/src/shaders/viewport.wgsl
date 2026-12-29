@@ -12,6 +12,8 @@ struct View {
     samples: u32,
     // Toward the lamp, and toward the brighter side of the sky.
     lamp: vec3f,
+    // 1 if the creature is only its bones.
+    is_bone: u32,
     sky: vec3f,
     bounds_center: vec3f,
     show_bones: u32,
@@ -67,6 +69,8 @@ const TILE_JOINT = 0x80000000u;
 
 // Palette from the design specification, converted from sRGB to linear.
 const OXBLOOD = vec3f(0.0685, 0.0075, 0.0110); // #4A151B
+// Bones with no flesh on them.
+const BARE_BONE = vec3f(0.30, 0.245, 0.17);
 const SLATE = vec3f(0.0130, 0.0160, 0.0222); // #1E2229
 const BONE = vec3f(0.9301, 0.9131, 0.8714); // #F7F5F0
 const HELPER = vec3f(0.1590, 0.4735, 0.8070); // #6FB7E8
@@ -103,7 +107,46 @@ fn cube_corner(i: u32) -> vec3f {
 
 // `skin` is how far from the skin `p` is. This goes round and round because drivers copy the
 // whole of `field_distance` to each place that calls it, and take a minute over a few of them.
+// The way out of the skin by the samples in the map, measured over the corners of a cube that
+// reaches `h` to each side. It costs next to nothing.
+fn sampled_slope(p: vec3f, h: f32) -> vec3f {
+    var slope = vec3f(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let way = cube_corner(i);
+        let there = textureSampleLevel(solid, solid_sampler, (p + way * h - map_low()) / map_box(), 0.0).x;
+        let across = textureSampleLevel(solid, solid_sampler, (p - way * h - map_low()) / map_box(), 0.0).x;
+        slope += way * (there - across);
+    }
+    return slope / (8.0 * h);
+}
+
+// The same from two cubes, or 0 where they do not agree: there is a crease then, or something
+// finer than the samples.
+fn smooth_normal(p: vec3f) -> vec3f {
+    let gap = map_number(MAP_EDGE) / f32(CELL_SAMPLES);
+    let fine = sampled_slope(p, 0.5 * gap);
+    let broad = sampled_slope(p, gap);
+    let most = select(SMOOTH, SMOOTH_MOVING, view.share < 1.0);
+    if distance(fine, broad) > most * length(fine) {
+        return vec3f(0.0);
+    }
+    return normalize(fine + (fine - broad) / 3.0);
+}
+// How far apart the two may be, for each unit of slope. While something moves faster than the card
+// can follow, a little more is better than fewer pixels.
+const SMOOTH = 0.01;
+const SMOOTH_MOVING = 0.03;
+
 fn surface_normal(p: vec3f, h: f32, skin: f32) -> vec3f {
+    // The samples know nothing of scars. And where a pixel covers more than they do, the flesh
+    // comes out smoother than they are, which would show as a seam.
+    let gap = map_number(MAP_EDGE) / f32(CELL_SAMPLES);
+    if view.scar_height == 0.0 && h < 0.5 * gap {
+        let smoothed = smooth_normal(p);
+        if any(smoothed != vec3f(0.0)) {
+            return smoothed;
+        }
+    }
     clay_measure(p, h * sqrt(3.0), skin);
     var slope = vec3f(0.0);
     for (var i = 0u; i < 4u; i++) {
@@ -144,43 +187,117 @@ fn solid_distance(p: vec3f, cell: Cell) -> f32 {
 }
 
 // Distance to the surface along the ray, or -1 for a miss.
+//
+// The samples in the map say where the skin is to within a fraction of the space between them,
+// and cost next to nothing. So a ray follows those until it goes through the skin, and only
+// then a few looks at the flesh itself find the exact place. Where a ray passes so close that
+// the samples cannot tell, it looks at the flesh all along.
 fn march(origin: vec3f, ray: vec3f) -> f32 {
     let span = bounds_span(origin, ray);
     if span.y < span.x {
         return -1.0;
     }
     let edge = map_number(MAP_EDGE);
+    let gap = edge / f32(CELL_SAMPLES);
     // Smaller leaps than this are not worth a look.
     let leap = 0.25 * edge;
-    let blur = 1.5 * edge / f32(CELL_SAMPLES);
+    let blur = 1.5 * gap;
+    // This close, something may be there that the samples miss.
+    let band = 0.6 * gap + view.scar_height;
     var t = span.x;
     // Where it was last, and how far from the skin.
     var last = vec2f(t, -1.0);
+    var state = SKIMS;
+    // Where it got close to the skin, and what the samples said last.
+    var close = -1.0;
+    var before = vec2f(t, 1e30);
+    // How far to look at the flesh all along.
+    var until = 0.0;
+    var tries = 0;
     for (var i = 0; i < MAX_STEPS && t < span.y && steps_left > 0u; i++) {
         let p = origin + ray * t;
         let cell = cell_at(p);
-        if cell.room > leap {
+        if state != SEEKS && cell.room > leap {
             t += cell.room;
+            close = -1.0;
+            before = vec2f(t, 1e30);
             continue;
         }
         let steep = max(map_number(cell.at + CELL_STEEP), 1.0);
-        let around = solid_distance(p, cell) / steep - blur - view.scar_height;
-        if around > 0.0 {
-            t += clamp(around, 0.1 * blur, edge);
-            continue;
+        if state != SEEKS {
+            let d = solid_distance(p, cell);
+            if state == SKIMS {
+                if d <= 0.0 && before.y < 1e30 && before.y > 0.0 {
+                    state = SEEKS;
+                    tries = 0;
+                    until = t + gap;
+                    t = mix(before.x, t, before.y / (before.y - d));
+                    if close < 0.0 {
+                        close = before.x;
+                    }
+                    last = vec2f(t, 0.0);
+                    continue;
+                }
+                // It got close and goes away again, or began in there.
+                if d <= 0.0 || (close >= 0.0 && d > before.y + 0.02 * gap) {
+                    state = WALKS;
+                    until = t + gap;
+                    t = max(select(t, close, close >= 0.0) - gap, span.x);
+                    last = vec2f(t, -1.0);
+                    continue;
+                }
+                if d < band && close < 0.0 {
+                    close = t;
+                }
+                before = vec2f(t, d);
+                t += clamp(d / steep, 0.15 * gap, edge);
+                continue;
+            }
+            if t > until && d > band {
+                state = SKIMS;
+                close = -1.0;
+                before = vec2f(t, d);
+                continue;
+            }
+            let around = d / steep - blur - view.scar_height;
+            if around > 0.0 {
+                t += clamp(around, 0.1 * blur, edge);
+                continue;
+            }
         }
         let flesh = flesh_in(p, view.flesh_slope, cell.at);
+        found = flesh;
         let slope = min(flesh.slope, 1.15 * steep);
         // Until the flesh is close, scars cannot matter. This keeps their steeper
         // slope from slowing down the whole ray.
         let clear = (flesh.distance - view.scar_height) / slope;
-        if clear > 0.002 {
+        if state == WALKS && clear > 0.002 {
             t += min(clear, flesh.horizon);
             continue;
         }
         let scar = skin_scarring(p);
         let away = min(flesh.skin - scar.raised + scar.carved, flesh.hard + scar.gouged);
         let step = away / (slope + view.scar_slope);
+        if state == SEEKS {
+            if abs(step) < 0.25 * view.pixel * t {
+                return t;
+            }
+            var next = t + 1.2 * away;
+            if tries > 0 && away != last.y {
+                next = t - away * (t - last.x) / (away - last.y);
+            }
+            tries++;
+            if tries > 5 || abs(next - until) > 3.0 * gap {
+                // Not as the samples say.
+                state = WALKS;
+                t = max(close - gap, span.x);
+                last = vec2f(t, -1.0);
+                continue;
+            }
+            last = vec2f(t, away);
+            t = next;
+            continue;
+        }
         if step < 0.25 * view.pixel * t {
             if away < 0.0 && last.y > 0.0 {
                 // It went too far, so the skin is somewhere in between.
@@ -193,6 +310,14 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     }
     return -1.0;
 }
+
+// What the last ray that met the creature came upon.
+var<private> found: Flesh;
+
+// What a ray does: follow the samples, look for the exact place, or look at the flesh all along.
+const SKIMS = 0u;
+const SEEKS = 1u;
+const WALKS = 2u;
 
 // Shadows and occlusion ignore scars, which are too shallow to cast any.
 fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
@@ -275,14 +400,16 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let cut = smoothstep(0.25, 0.75, scar.wound);
     // Wet and dark, down into the throat.
     let mouth = in_mouth(p);
-    let inside = mouth.w;
-    var outside = OXBLOOD;
+    let socket = in_socket(p);
+    let inside = max(mouth.w, socket);
+    var outside = select(OXBLOOD, BARE_BONE, view.is_bone != 0u);
     if sizes.hide != 0u {
         let worn = worn_at(skin_source(p).at);
         outside = mix(outside, worn.color, worn.cover);
     }
     outside = mix(outside, HOLLOW, in_hollow(p));
-    let bare_tissue = mix(mix(outside, RAW, layers.raw), mouth.xyz, inside);
+    let lined = mix(mix(outside, RAW, layers.raw), mouth.xyz, mouth.w);
+    let bare_tissue = mix(lined, vec3f(0.115, 0.010, 0.017), socket);
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, 1e6);
@@ -515,7 +642,7 @@ fn shade(uv: vec2f) -> vec4f {
     let t = march(view.eye, ray);
     if t >= 0.0 {
         let p = view.eye + ray * t;
-        let layers = flesh_near(p, 1.0);
+        let layers = found;
         let normal = surface_normal(p, max(view.pixel * t, 2e-4), layers.skin);
         color = clay(p, normal, ray, layers);
         if view.show_plates != 0u && layers.skin < layers.hard {

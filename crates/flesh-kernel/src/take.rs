@@ -9,7 +9,7 @@ use std::sync::Arc;
 use glam::Vec3;
 
 use crate::{
-    Armature, Drift, Field, Joint, JointId, Move, Pose, Skin, Sway,
+    Armature, Drift, Field, Floor, Joint, JointId, Move, Pose, Skin, Sway,
     memo::{Digest, Key},
 };
 
@@ -27,6 +27,7 @@ const HANG: i32 = 90;
 pub struct Take {
     /// The move that it is of.
     of: Move,
+    floor: Option<Floor>,
     body: Key,
     frames: Vec<Kept>,
     skin: Option<Skin>,
@@ -54,6 +55,7 @@ impl Take {
     pub fn work_out(
         armature: &Armature,
         of: &Move,
+        floor: Option<&Floor>,
         skin: Option<Skin>,
         mut goes_on: impl FnMut(f32) -> bool,
     ) -> Option<Self> {
@@ -91,7 +93,7 @@ impl Take {
         let before = if of.loops { RUN_UP } else { HANG };
         let all = (before + count) as f32;
         let pose_at = |frame: f32| {
-            let mut pose = of.at(armature, frame)?;
+            let mut pose = of.at(armature, floor, frame)?;
             pose.run(frame.max(0.0) / Move::RATE);
             Some(pose)
         };
@@ -127,15 +129,16 @@ impl Take {
         }
         Some(Self {
             of: of.clone(),
+            floor: floor.copied(),
             body: body_key(armature),
             frames,
             skin,
         })
     }
 
-    /// Whether it is still what comes out for this move.
-    pub fn is_of(&self, of: &Move) -> bool {
-        self.of == *of
+    /// Whether it is still what comes out for this move on this floor.
+    pub fn is_of(&self, of: &Move, floor: Option<&Floor>) -> bool {
+        self.of == *of && self.floor.as_ref() == floor
     }
 
     /// Whether it is still what comes out for this body. That takes a moment to find out.
@@ -161,6 +164,33 @@ impl Take {
         let both = a.skin.as_ref()?.iter().zip(b.skin.as_ref()?.iter());
         let away: Vec<Vec3> = both.map(|(a, b)| a.lerp(*b, part)).collect();
         self.skin.as_ref()?.drift_of(body, &away)
+    }
+
+    /// How far the soft flesh around the bones to some joints is from where the bones have it at
+    /// a frame, for the body as it is then, with its [sway](Self::sway). See
+    /// [`Armature::lumps`].
+    pub fn lumps(
+        &self,
+        armature: &Armature,
+        body: &Field,
+        joints: &[JointId],
+        frame: f32,
+    ) -> Vec<Vec3> {
+        let drift = self.drift(body, frame);
+        let (Some(skin), Some(drift)) = (&self.skin, drift) else {
+            return vec![Vec3::ZERO; joints.len()];
+        };
+        let bones = joints.iter().map(|joint| {
+            // A muscle on the bone divides it.
+            let mut parts = vec![armature.name(*joint)];
+            let mut before = armature.parent_of(*joint);
+            while let Some(belly) = before.filter(|joint| armature.is_belly(*joint)) {
+                parts.insert(0, armature.name(belly));
+                before = armature.parent_of(belly);
+            }
+            parts
+        });
+        skin.lumps_in(body, &drift, &bones.collect::<Vec<_>>())
     }
 
     /// The frames before and after a moment, and how far it is from one to the other.

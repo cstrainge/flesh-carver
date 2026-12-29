@@ -27,6 +27,15 @@ impl Studio {
         }
         let only = self.seen.get_or_init(|| {
             self.flesh().only(|name| {
+                // A segment of a bone is no joint. It goes with its limb.
+                if let Some((limb, _)) = name.split_once('/') {
+                    let mut joints = self.points.iter();
+                    return joints.any(|joint| {
+                        let own = self.armature.name(*joint);
+                        own.split_once('.').map_or(own, |(own, _)| own) == limb
+                            && self.shows_bone(*joint)
+                    });
+                }
                 // A plate goes with the bone that it lies on.
                 let plate = self.plate_named(name);
                 let joint = self.armature.find(plate.map_or(name, |plate| &plate.home));
@@ -72,7 +81,7 @@ impl Studio {
     pub fn group_starts(&self) -> Vec<JointId> {
         let starts = self.group.iter().filter_map(|part| match part {
             Part::Limb(name) | Part::Joint(name) => self.armature.find(name),
-            Part::Plate(_) => None,
+            Part::Plate(_) | Part::Strap(_) => None,
         });
         starts.collect()
     }
@@ -212,6 +221,28 @@ mod tests {
     }
 
     #[test]
+    fn no_hidden_bone_lights_up_through_the_flesh_that_shows() {
+        // The thick palm hides the one beside it, whose bone runs through its flesh.
+        let text = HAND.replace(
+            "(0.2, 0, 0), (0.4, 0, 0), (0.6, 0, 0)",
+            "(0.02, 0, 0), (0.03, 0.3, 0)",
+        );
+        let mut studio = open("beside", &text.replace("radius = 0.03", "radius = 0.14"));
+        let finger = studio.armature.find("finger.0").unwrap();
+        assert!(studio.isolate(&[finger]));
+        let own = studio.seen().parts()[0].posed.clone();
+        for i in 0..40 {
+            let from = Vec3::new(0.3 * (i as f32 / 20.0 - 1.0), 0.25, 5.0);
+            if let Some(lit) = studio.bone_ends_under(from, -Vec3::Z) {
+                assert_eq!(lit, [own.start(), own.end()]);
+            }
+            if let Some(held) = studio.handle_under(from, -Vec3::Z, false) {
+                assert!(studio.handle_name(held).starts_with("finger."));
+            }
+        }
+    }
+
+    #[test]
     fn a_limb_alone_looks_as_it_does_on_the_body() {
         let text = include_str!("../../../../samples/arm.flesh");
         let mut studio = open("arm", text);
@@ -237,5 +268,29 @@ mod tests {
             }
             studio.show_all();
         }
+    }
+
+    #[test]
+    fn a_divided_bone_shows_with_its_limb() {
+        let hand = HAND.replacen(
+            "radius = 0.03",
+            "radius = 0.03\n            segments = [1, 1, 1]",
+            1,
+        );
+        let mut studio = open("segments", &hand);
+        studio.set_depth(crate::Anatomy::Bones);
+        let count = |studio: &Studio, limb: &str| {
+            let parts = studio.seen().parts().iter();
+            parts.filter(|part| part.name.starts_with(limb)).count()
+        };
+        assert!(count(&studio, "thumb/") == 3 && count(&studio, "finger") > 0);
+        let thumb = studio
+            .armature
+            .find("thumb.0")
+            .or(studio.armature.find("thumb"));
+        assert!(studio.isolate(&[thumb.unwrap()]));
+        assert_eq!(count(&studio, "thumb/"), 3);
+        assert_eq!(count(&studio, "finger"), 0);
+        assert!(studio.seen().is_bones());
     }
 }

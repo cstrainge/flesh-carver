@@ -263,7 +263,7 @@ impl Shell {
         };
         if let Some(studio) = self.app.changed() {
             screen.load(studio);
-        } else if screen.has_hair_come() {
+        } else if screen.has_more_come() {
             screen.load(self.app.studio());
         }
         if let Err(error) = screen.get_ready(self.app.studio()) {
@@ -462,6 +462,8 @@ fn key(key: keyboard::Key) -> Option<Key> {
         keyboard::Key::Named(NamedKey::Space) => Key::Space,
         keyboard::Key::Named(NamedKey::Delete) => Key::Delete,
         keyboard::Key::Named(NamedKey::Backspace) => Key::Backspace,
+        keyboard::Key::Named(NamedKey::PageUp) => Key::PageUp,
+        keyboard::Key::Named(NamedKey::PageDown) => Key::PageDown,
         _ => return None,
     })
 }

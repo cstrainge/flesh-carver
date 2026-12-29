@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec2, Vec3, Vec4};
 
-use crate::{Armature, JointId, Pose};
+use crate::{Armature, Floor, JointId, Pose};
 
 /// A pose that knows joints by their names, so that it outlives changes to the body.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -223,9 +223,11 @@ pub struct Move {
 const CLOSING: u32 = 3;
 const OPENING: u32 = 5;
 
-/// How far a pinned joint may be apart in two keys and still count as standing in one
+/// How far a joint that stands still may be apart in two keys and still count as standing in one
 /// place, relative to the size of the body.
 const PLANTED: f32 = 0.02;
+/// How far something may be above the floor and still stand on it, relative to that too.
+const TOUCHES: f32 = 0.02;
 
 impl Move {
     /// Frames in a second.
@@ -309,7 +311,7 @@ impl Move {
 
     /// Shuts all eyes at a frame, and has them open again soon after. They close faster than
     /// they open. Returns false if the creature has no lids, or no key says how it stands.
-    pub fn blink(&mut self, armature: &Armature, frame: u32) -> bool {
+    pub fn blink(&mut self, armature: &Armature, floor: Option<&Floor>, frame: u32) -> bool {
         let mut eyes = Only::default();
         for eye in armature.eyes().iter().filter(|eye| eye.lids > 0) {
             eyes.add_face(&eye.name);
@@ -320,7 +322,7 @@ impl Move {
             frame,
             (frame + OPENING).min(last),
         ];
-        let poses = around.map(|at| self.at(armature, at as f32));
+        let poses = around.map(|at| self.at(armature, floor, at as f32));
         let [Some(before), Some(mut shut), Some(after)] = poses else {
             return false;
         };
@@ -364,7 +366,10 @@ impl Move {
     /// Each part swings through a key without stopping if it goes on the same way, and never
     /// goes further than the keys say. What is pinned in two keys in a row, and in the same
     /// place, stays there on the way.
-    pub fn at(&self, armature: &Armature, frame: f32) -> Option<Pose> {
+    ///
+    /// On a floor, what touches it in both keys and in the same place stays there too, and
+    /// nothing goes through it on the way.
+    pub fn at(&self, armature: &Armature, floor: Option<&Floor>, frame: f32) -> Option<Pose> {
         if self.keys.is_empty() {
             return None;
         }
@@ -373,7 +378,7 @@ impl Move {
             Some((keys, span)) => {
                 let poses = keys.map(|key| key.pose(armature));
                 let between = between(armature, &poses, &span);
-                planted(armature, &between, [&poses[1], &poses[2]])
+                planted(armature, &between, &poses, &span, floor)
             }
             None => Pose::default(),
         };
@@ -524,30 +529,80 @@ fn opening(armature: &Armature, key: &Stance, name: &str) -> f32 {
     }
 }
 
-/// Keeps what is pinned in both keys where it is.
-fn planted(armature: &Armature, pose: &Pose, keys: [&Pose; 2]) -> Pose {
-    let [from, to] = keys;
-    let pins = from.pins().iter().filter(|pin| to.is_pinned(**pin));
-    let pins: Vec<JointId> = pins.copied().collect();
-    if pins.is_empty() {
+/// Whether the creature can put a joint on the floor. Bellies of muscles only follow.
+fn can_stand(armature: &Armature, joint: JointId) -> bool {
+    joint != Armature::ROOT && !armature.is_belly(joint) && !armature.is_secondary(joint)
+}
+
+/// What touches the floor in a pose, and where.
+pub(crate) fn stands_on(armature: &Armature, pose: &Pose, floor: &Floor) -> Vec<(JointId, Vec3)> {
+    let mut joints = armature.joints(pose);
+    let start = joints[0].1;
+    let reach = joints.iter().map(|(_, at)| at.distance(start));
+    let size = reach.fold(0.0, f32::max);
+    joints.retain(|(joint, at)| {
+        let above = floor.above(*at) - armature.joint_at_rest(*joint).radius;
+        can_stand(armature, *joint) && above < TOUCHES * size
+    });
+    joints
+}
+
+/// Keeps what stands still on its place while the body moves, and everything out of the floor.
+///
+/// What is pinned in both keys around this moment stands still, and so does what is on the
+/// floor there, if that is one place. Something on the floor in both that goes a little way
+/// glides along it. Anything else only comes as deep into the floor as the keys have it.
+fn planted(
+    armature: &Armature,
+    pose: &Pose,
+    keys: &[Pose; 4],
+    span: &Span,
+    floor: Option<&Floor>,
+) -> Pose {
+    let [_, from, to, _] = keys;
+    let pinned = |joint: JointId| from.is_pinned(joint) && to.is_pinned(joint);
+    if floor.is_none() && !from.pins().iter().any(|pin| pinned(*pin)) {
         return pose.clone();
     }
-    let places = keys.map(|pose| armature.joints(pose));
-    let start = places[0].first().map_or(Vec3::ZERO, |(_, at)| *at);
-    let reach = places[0].iter().map(|(_, at)| at.distance(start));
+    let places = keys.each_ref().map(|pose| armature.joints(pose));
+    let now = armature.joints(pose);
+    let start = now.first().map_or(Vec3::ZERO, |(_, at)| *at);
+    let reach = now.iter().map(|(_, at)| at.distance(start));
     let size = reach.fold(0.0, f32::max);
-    let place = |i: usize, pin: JointId| {
-        let mut joints = places[i].iter();
-        joints.find(|(joint, _)| *joint == pin).map(|(_, at)| *at)
-    };
-    let stays = pins.into_iter().filter_map(|pin| {
-        let (from, to) = (place(0, pin)?, place(1, pin)?);
-        (from.distance(to) < PLANTED * size).then_some((pin, from.midpoint(to)))
+    let goals = now.iter().enumerate().filter_map(|(i, (joint, at))| {
+        let of = |key: usize| places[key][i].1;
+        let step = of(1).distance(of(2));
+        let along = || Vec3::from(span.mix([0, 1, 2, 3].map(|key| of(key).to_array())));
+        if pinned(*joint) && step < PLANTED * size {
+            return Some((*joint, along()));
+        }
+        let floor = floor?;
+        if !can_stand(armature, *joint) {
+            return None;
+        }
+        // How far its flesh is above the floor, or below.
+        let radius = armature.joint_at_rest(*joint).radius;
+        let above = |at: Vec3| floor.above(at) - radius;
+        let [before, after] = [above(of(1)), above(of(2))];
+        let is_on = before.max(after) < TOUCHES * size;
+        if is_on && step < PLANTED * size {
+            return Some((*joint, along()));
+        }
+        let [lowest] = span.mix([0, 1, 2, 3].map(|key| [above(of(key)).min(0.0)]));
+        let sunk = lowest - above(*at);
+        (sunk > 0.0).then(|| (*joint, *at + floor.up() * sunk))
     });
-    let stays: Vec<_> = stays.collect();
-    match stays.is_empty() {
+    // What cannot move by itself, such as the trunk, goes with the body.
+    let goals: Vec<_> = goals
+        .filter(|(joint, _)| !armature.pivots(pose, *joint).is_empty())
+        .collect();
+    let is_there = |(joint, to): &(JointId, Vec3)| {
+        let mut all = now.iter();
+        all.any(|(own, at)| own == joint && at.distance(*to) < 1e-5 * size)
+    };
+    match goals.iter().all(is_there) {
         true => pose.clone(),
-        false => armature.plant(pose, &stays, Vec3::Z),
+        false => armature.plant(pose, &goals, Vec3::Z),
     }
 }
 

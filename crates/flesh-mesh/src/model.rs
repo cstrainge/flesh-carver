@@ -1,5 +1,8 @@
 use crate::maps::HashMap;
-use std::hash::{Hash, Hasher};
+use std::{
+    f32::consts::FRAC_PI_2,
+    hash::{Hash, Hasher},
+};
 
 use flesh_kernel::{Armature, Field, JointId, Quat, Vec3};
 use glam::Vec2;
@@ -9,6 +12,7 @@ use crate::{
     Bend, Clip, Density, Face, Mesh, MeshError, Surface,
     bends::{Bending, Moves, bends, plate_shares},
     bits::{ball, limb, teeth},
+    clips::JIGGLE,
     expressions::faces,
     mesh,
     pack::pack,
@@ -28,9 +32,10 @@ const TINY: f32 = 0.012;
 const STOUT: f32 = 0.045;
 /// How broadly skin stretches over a joint, relative to how thick the limb is.
 const STRETCH: f32 = 1.5;
-/// Lips that touch would grow together. So a mouth is at least this far open while its skin
-/// is made, in radians, and closes again afterwards.
-const AJAR: f32 = 0.5;
+/// Lips that touch would grow together. So a mouth is open while its skin is made, and closes
+/// again afterwards. How far at least, and how far where the jaw does not run into the chest,
+/// in radians.
+const AJAR: [f32; 2] = [0.1, 0.5];
 /// A limb that wrings when its end twists gets joints for that if it is this many times as
 /// long as it is thick. In shorter ones the skin hardly pinches.
 const LONG: f32 = 3.5;
@@ -40,6 +45,8 @@ const BIG: f32 = 0.12;
 const NEAR: f32 = 3.0;
 /// How many joints spread the twist along it, evenly up to its end.
 pub(crate) const TWISTS: usize = 2;
+/// A normal that is further off its quads than this, as a cosine, gives way to theirs.
+const ASKEW: f32 = 0.2;
 /// Skin that shrinks to less than this when a mouth shuts is spread out again, with so many
 /// rings of quads around it, in so many rounds.
 const SQUASHED: f32 = 0.6;
@@ -117,6 +124,8 @@ pub enum Role {
     Eye,
     /// Turns a part of the way along when the end of its limb twists. See [`Twist`].
     Twist,
+    /// Shifts the soft flesh around the middle of a bone, for it to jiggle.
+    Jiggle,
 }
 
 /// How a long limb wrings when what is at its end twists, like a forearm with its hand. The
@@ -178,9 +187,20 @@ pub struct Shape {
     /// For every point, how deep the nearest bone is and how far the skin sinks when it is
     /// drawn tight, if this is flesh around bones.
     pub depths: Vec<Vec2>,
+    /// Where quads of another kind than the piece begin, and which, if it is made of several.
+    pub(crate) kinds: Vec<(usize, Kind)>,
 }
 
 impl Shape {
+    /// What each quad is made of, in a piece of this kind.
+    pub(crate) fn kinds(&self, own: Kind) -> Vec<Kind> {
+        let mut kinds = vec![own; self.mesh.quads.len()];
+        for (from, kind) in &self.kinds {
+            kinds[*from..].fill(*kind);
+        }
+        kinds
+    }
+
     /// Adds another hard one, and tells how many points there were before.
     fn append(&mut self, other: &Self) -> u32 {
         let before = self.mesh.points.len() as u32;
@@ -190,6 +210,9 @@ impl Shape {
         self.normals.extend(&other.normals);
         self.weights.extend(other.weights.iter().cloned());
         self.uvs.extend(&other.uvs);
+        if !self.depths.is_empty() {
+            self.depths.resize(self.mesh.points.len(), Vec2::ZERO);
+        }
         before
     }
 
@@ -279,11 +302,14 @@ impl Model {
             cuts: CUTS,
         };
 
-        let ajar = field.with_mouths_open(AJAR);
+        let ajar = field.with_mouths_ajar(AJAR[0], AJAR[1]);
         let weigh = |mesh: &Mesh| skeleton.weights(&ajar, mesh);
+        // Lids are thin, so nothing that looks for their outside may find the hollow behind.
+        // How they are made knows that shape, and only the normals need it.
+        let [full, empty] = [ajar.with_full_sockets(), ajar.without_balls()];
         let mut skin = match layer {
             Layer::Bones => Vec::new(),
-            _ => versions(Surface::skin(&ajar), density, weigh)?,
+            _ => versions([&full, &empty].map(Surface::skin), density, weigh)?,
         };
         let shut = field.without_openings();
         for shape in &mut skin {
@@ -334,7 +360,7 @@ impl Model {
             let shares = skeleton.wrung(shares, plate.center);
             (
                 plate,
-                versions(Surface::plate(field, i), density, |mesh| {
+                versions([Surface::plate(field, i); 2], density, |mesh| {
                     vec![shares.clone(); mesh.points.len()]
                 }),
             )
@@ -422,7 +448,76 @@ impl Model {
     /// painted before, because each part has its own look.
     pub fn joined(&self) -> Self {
         let place = |name: &str| self.pieces.iter().position(|piece| piece.name == name);
-        let host = |i: usize| self.pieces[i].on.as_deref().and_then(place).unwrap_or(i);
+        self.gathered(|i| self.pieces[i].on.as_deref().and_then(place).unwrap_or(i))
+    }
+
+    /// The same model as Unreal likes it: a single piece, with z up, standing on the ground
+    /// where its root will be. `ground` is how high that is, which is below its lowest point
+    /// if nobody knows. What it plays moves along.
+    pub fn for_unreal(&self, ground: Option<f32>) -> Self {
+        let mut one = self.gathered(|_| 0);
+        for bend in &mut one.bends {
+            // What belongs to plates has become a part of the skin.
+            if self
+                .pieces
+                .first()
+                .is_some_and(|piece| piece.kind == Kind::Skin)
+            {
+                for (_, versions) in std::mem::take(&mut bend.plates) {
+                    if bend.moves.is_empty() {
+                        bend.moves = versions;
+                    } else {
+                        let own = bend.moves.iter_mut().zip(versions);
+                        own.for_each(|(own, more)| own.extend(more));
+                    }
+                }
+            }
+        }
+        let points = one
+            .pieces
+            .iter()
+            .flat_map(|piece| &piece.versions[0].mesh.points);
+        let lowest = points.map(|p| p.y).fold(f32::INFINITY, f32::min);
+        let down = Vec3::Y * ground.unwrap_or(if lowest.is_finite() { lowest } else { 0.0 });
+        let turn = |v: Vec3| Vec3::new(v.x, -v.z, v.y);
+        let turned = Quat::from_rotation_x(FRAC_PI_2);
+        for shape in one.pieces.iter_mut().flat_map(|piece| &mut piece.versions) {
+            shape
+                .mesh
+                .points
+                .iter_mut()
+                .for_each(|p| *p = turn(*p - down));
+            shape.normals.iter_mut().for_each(|n| *n = turn(*n));
+        }
+        let bends = one.bends.iter_mut();
+        let bends = bends.flat_map(|b| {
+            b.moves
+                .iter_mut()
+                .chain(b.plates.iter_mut().flat_map(|(_, all)| all))
+        });
+        let faces = one.faces.iter_mut().flat_map(|face| &mut face.moves);
+        for (_, by, normal) in bends.chain(faces.flat_map(|(_, all)| all)).flatten() {
+            (*by, *normal) = (turn(*by), turn(*normal));
+        }
+        for joint in &mut one.joints {
+            joint.position = turn(joint.position - down);
+            joint.turn = turned * joint.turn;
+        }
+        for track in one.clips.iter_mut().flat_map(|clip| &mut clip.tracks) {
+            // All others are relative to their parents.
+            if one.joints[track.joint].parent.is_none() {
+                track.turns.iter_mut().for_each(|to| *to = turned * *to);
+                track
+                    .places
+                    .iter_mut()
+                    .for_each(|at| *at = turn(*at - down));
+            }
+        }
+        one
+    }
+
+    /// The same model with every piece made a part of its host.
+    fn gathered(&self, host: impl Fn(usize) -> usize) -> Self {
         let mut pieces: Vec<Piece> = Vec::new();
         // Where each piece went, and how many points were there before, in every version.
         let mut went = vec![(0, Vec::new()); self.pieces.len()];
@@ -435,8 +530,16 @@ impl Model {
         for (i, piece) in self.pieces.iter().enumerate() {
             if host(i) != i {
                 let to = went[host(i)].0;
+                let own = pieces[to].kind;
                 let versions = pieces[to].versions.iter_mut().zip(&piece.versions);
-                went[i] = (to, versions.map(|(all, part)| all.append(part)).collect());
+                let before = versions.map(|(all, part)| {
+                    let last = all.kinds.last().map_or(own, |(_, kind)| *kind);
+                    if last != piece.kind {
+                        all.kinds.push((all.mesh.quads.len(), piece.kind));
+                    }
+                    all.append(part)
+                });
+                went[i] = (to, before.collect());
             }
         }
         let gather = |moves: &[(usize, Vec<Moves>)]| {
@@ -579,17 +682,25 @@ fn close_normals(shape: &mut Shape, open: &[Vec3], ajar: &Field) {
     }
 }
 
+/// `light` is the surface that the normals are from.
 fn versions(
-    surface: Surface,
+    [surface, light]: [Surface; 2],
     density: Density,
     weigh: impl Fn(&Mesh) -> Vec<Shares>,
 ) -> Result<Vec<Shape>, MeshError> {
     let meshes = mesh(surface, density)?.into_iter().rev();
     let shape = |mesh: Mesh| {
         let points = mesh.points.par_iter();
-        let normals = points
-            .clone()
-            .map(|p| surface.gradient(*p).normalize_or(Vec3::Y));
+        // Where skin was stretched over a gap, the surface under it faces another way.
+        let flat = mesh.normals();
+        let normals = points.clone().zip(&flat).map(|(p, flat)| {
+            let normal = light.gradient(*p).normalize_or(Vec3::Y);
+            if normal.dot(*flat) < ASKEW {
+                *flat
+            } else {
+                normal
+            }
+        });
         let weights = weigh(&mesh);
         Shape {
             normals: normals.collect(),
@@ -597,6 +708,7 @@ fn versions(
             uvs: Vec::new(),
             open: Vec::new(),
             depths: Vec::new(),
+            kinds: Vec::new(),
             mesh,
         }
     };
@@ -649,7 +761,7 @@ pub(crate) fn limbs(joints: &[Joint]) -> Vec<usize> {
     for (i, joint) in joints.iter().enumerate() {
         let on = joint.parent.filter(|parent| {
             let children = (0..joints.len()).filter(|j| joints[*j].parent == Some(*parent));
-            matches!(joint.role, Role::Eye | Role::Twist)
+            matches!(joint.role, Role::Eye | Role::Twist | Role::Jiggle)
                 || is_bone(i) && children.filter(|j| is_bone(*j)).count() == 1
         });
         limbs.push(on.map_or(i, |parent| limbs[parent]));
@@ -698,6 +810,9 @@ pub(crate) struct Skeleton {
     /// The limbs that wring, and which of them each part of the field is in.
     pub(crate) limbs: Vec<Wrung>,
     wrings: Vec<Option<usize>>,
+    /// The flesh that jiggles, and which of it is around each part of the field.
+    soft: Vec<Soft>,
+    jiggles: Vec<Option<usize>>,
     /// The joint of the jaw in each head of the field that has a mouth.
     pub(crate) jaws: Vec<Option<usize>>,
     /// The joints of each eye of the field: the ball, the upper and the lower lid.
@@ -747,6 +862,16 @@ impl Wrung {
     }
 }
 
+/// The flesh around a bone that has a joint of its own to jiggle with.
+struct Soft {
+    /// What it is made of. A muscle on the bone divides it.
+    bones: Vec<JointId>,
+    joint: usize,
+    /// What it hangs on. It moves all skin around the bone that this would move otherwise, up
+    /// to where the next flesh takes over, because skin does not jiggle less at a joint.
+    parent: usize,
+}
+
 /// What the variants of a creature come from.
 pub(crate) struct Original<'a> {
     pub(crate) armature: &'a Armature,
@@ -792,6 +917,7 @@ impl Skeleton {
         Self {
             movers: movers.collect(),
             wrings: wrings(&self.limbs, armature, field),
+            jiggles: jiggles(&self.soft, armature, field),
             ..self
         }
     }
@@ -827,6 +953,8 @@ impl Skeleton {
             movers: Vec::new(),
             limbs: Vec::new(),
             wrings: Vec::new(),
+            soft: Vec::new(),
+            jiggles: Vec::new(),
             jaws: Vec::new(),
             eyes: Vec::new(),
         };
@@ -904,7 +1032,62 @@ impl Skeleton {
             skeleton.eyes.push(EyeJoints { ball, lids });
         }
         skeleton.add_twists([armature, original], field, secondary);
+        skeleton.add_jiggles([armature, original], field);
         skeleton
+    }
+
+    /// Adds the joints that move soft flesh, after all others, if the creature jiggles.
+    fn add_jiggles(&mut self, [armature, original]: [&Armature; 2], field: &Field) {
+        // Of the original, or some variants would have more joints.
+        let lumps = match original.jiggle() > 0.0 {
+            true => original.lumps(),
+            false => Vec::new(),
+        };
+        for lump in lumps {
+            let name = original.name(lump.joint);
+            let Some(joint) = armature.find(name) else {
+                continue;
+            };
+            let mut bones = vec![joint];
+            let mut start = armature.parent_of(joint);
+            while let Some(belly) = start.filter(|start| armature.is_belly(*start)) {
+                bones.push(belly);
+                start = armature.parent_of(belly);
+            }
+            let Some(start) = start else {
+                continue;
+            };
+            let mover = self.mover(armature, name);
+            // On a limb that wrings it goes along with what wrings the most like its middle.
+            let limb = self.limbs.iter().find(|limb| limb.bones.contains(&joint));
+            let parent = limb.map_or(mover, |limb| {
+                let ends = original
+                    .wrung_before(limb.id)
+                    .map_or(limb.ends, |(_, from)| {
+                        [from, original.joint_at_rest(limb.id).position]
+                    });
+                let way = ends[1] - ends[0];
+                let t = (lump.at - ends[0]).dot(way) / way.length_squared().max(1e-12);
+                match (t.clamp(0.0, 1.0) * TWISTS as f32).round() as usize {
+                    0 => mover,
+                    i => limb.first + i - 1,
+                }
+            });
+            let ends = [start, joint].map(|id| armature.joint_at_rest(id).position);
+            self.soft.push(Soft {
+                bones,
+                joint: self.joints.len(),
+                parent,
+            });
+            self.joints.push(Joint {
+                name: format!("{name}{JIGGLE}"),
+                role: Role::Jiggle,
+                parent: Some(parent),
+                position: 0.5 * (ends[0] + ends[1]),
+                turn: self.joints[parent].turn,
+            });
+        }
+        self.jiggles = jiggles(&self.soft, armature, field);
     }
 
     /// Adds the joints that spread a twist along long limbs, after all others.
@@ -1106,14 +1289,15 @@ impl Skeleton {
                 Some((_, sum)) => *sum += share,
                 None => shares.push((joint, share)),
             };
-            match self.wrings[index].map(|limb| &self.limbs[limb]) {
-                Some(limb) => {
-                    let split = limb.split(self.movers[index], share, limb.along(p));
-                    split
-                        .into_iter()
-                        .for_each(|(joint, share)| add(joint, share));
-                }
-                None => add(self.movers[index], share),
+            let own = self.movers[index];
+            let split = match self.wrings[index].map(|limb| &self.limbs[limb]) {
+                Some(limb) => limb.split(own, share, limb.along(p)),
+                None => [(own, share), (own, 0.0)],
+            };
+            let soft = self.jiggles[index].map(|soft| &self.soft[soft]);
+            for (joint, own) in split {
+                let soft = soft.filter(|soft| soft.parent == joint);
+                add(soft.map_or(joint, |soft| soft.joint), own);
             }
         }
         (shares, thick)
@@ -1161,6 +1345,15 @@ impl Skeleton {
         }
         shares
     }
+}
+
+/// Which soft flesh is around each part of a field.
+fn jiggles(soft: &[Soft], armature: &Armature, field: &Field) -> Vec<Option<usize>> {
+    let parts = field.parts().iter().map(|part| {
+        let bone = armature.find(&part.name)?;
+        soft.iter().position(|soft| soft.bones.contains(&bone))
+    });
+    parts.collect()
 }
 
 /// Which of the limbs that wring each part of a field is in.

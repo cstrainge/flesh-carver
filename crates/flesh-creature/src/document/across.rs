@@ -82,7 +82,7 @@ pub fn lone(body: &Armature, name: &str) -> Option<String> {
 
 /// What a joint or part is called after its part got a new name.
 pub(super) fn renamed(name: &str, names: &Names) -> Option<String> {
-    let part = name.split('.').next()?;
+    let part = name.split(['.', '/']).next()?;
     Some(format!("{}{}", names.get(part)?, &name[part.len()..]))
 }
 
@@ -268,6 +268,10 @@ fn on_part(body: &Body, part: &str) -> HashSet<String> {
     let eyes = eyes.filter(|eye| parts.contains(&part_of(&eye.home)));
     let eyes: Vec<_> = eyes.map(|eye| eye.name.to_string()).collect();
     parts.extend(eyes);
+    let sacs = body.armature.iter().flat_map(|body| body.sacs());
+    let sacs = sacs.filter(|sac| parts.contains(&part_of(&sac.home)));
+    let sacs: Vec<_> = sacs.map(|sac| sac.name.to_string()).collect();
+    parts.extend(sacs);
     let tugs = body.armature.iter().flat_map(|body| body.tugs());
     let tugs = tugs.filter(|tug| parts.contains(&part_of(&tug.home)));
     let tugs: Vec<_> = tugs.map(|tug| tug.name.to_string()).collect();

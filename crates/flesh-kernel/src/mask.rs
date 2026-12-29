@@ -304,6 +304,11 @@ impl Mask {
         })
     }
 
+    /// Whether it shows those of the strokes that are for it, and no others.
+    pub fn holds(&self, strokes: &[Vec<Scar>]) -> bool {
+        self.skin.holds(strokes)
+    }
+
     /// Whether it is what [`over`](Self::over) would make of these.
     pub fn is_over(&self, clay: &Clay, strokes: &[Vec<Scar>]) -> bool {
         self.skin.shares_mold(clay) && self.skin.holds(strokes)
@@ -321,7 +326,8 @@ impl Mask {
         }
         let painted = rest.plates().iter().filter(|plate| {
             let scars = strokes.iter().flatten();
-            let mut scars = scars.filter(|scar| scar.mask() == Some(&self.name));
+            let mut scars =
+                scars.filter(|scar| scar.mask() == Some(&self.name) || scar.is_vein_on(&self.name));
             scars.any(|scar| {
                 let first = scar.points().first().and_then(|anchors| anchors.first());
                 first.is_some_and(|anchor| anchor.bone == plate.name)

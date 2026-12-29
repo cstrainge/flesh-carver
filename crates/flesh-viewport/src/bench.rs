@@ -8,6 +8,7 @@ use std::{
 
 use flesh_kernel::{Follow, Vec3};
 
+use crate::renderer::sent as sent_so_far;
 use crate::{Frame, Gpu, Ground, LOST, Light, Lock, OrbitCamera, Renderer, Studio, Tool};
 
 /// The most images of each kind, and how long to keep going on a slow computer.
@@ -36,12 +37,14 @@ impl Times {
 /// A line of the [`Report`].
 pub struct Row {
     pub what: &'static str,
-    /// Changing the creature, all of it on the processor.
+    /// Work on the processor before there is anything to draw.
     pub thinking: Times,
-    /// Handing the change to the graphics card, until it has its map of the space around the
-    /// creature again.
+    /// Getting what changed to the graphics card, and how many bytes that was.
+    pub sending: Times,
+    pub sent: u64,
+    /// The card works out anew where there is flesh.
     pub mapping: Times,
-    /// Drawing the image on the graphics card.
+    /// The card draws the image.
     pub drawing: Times,
     pub whole: Times,
     /// From a move of the hand until there is an image that shows it. The one before has to
@@ -62,22 +65,33 @@ impl fmt::Display for Report {
         writeln!(f, "{}, {width}x{height} pixels", self.card)?;
         writeln!(
             f,
-            "{:<16}{:>10}{:>10}{:>10}{:>10}{:>10}{:>8}{:>10}",
-            "milliseconds", "thinking", "mapping", "drawing", "all", "worst 5%", "fps", "lag"
+            "{:<16}{:>9}{:>9}{:>9}{:>9}{:>9}{:>9}{:>6}{:>9}{:>9}",
+            "milliseconds",
+            "thinking",
+            "sending",
+            "mapping",
+            "drawing",
+            "all",
+            "worst 5%",
+            "fps",
+            "lag",
+            "kB sent"
         )?;
         for row in &self.rows {
             let ms = |time: Duration| 1000.0 * time.as_secs_f32();
-            let all = ms(row.whole.within(0.5));
+            let both = ms(row.whole.within(0.5));
             writeln!(
                 f,
-                "{:<16}{:>10.1}{:>10.1}{:>10.1}{all:>10.1}{:>10.1}{:>8.0}{:>10.1}",
+                "{:<16}{:>9.1}{:>9.1}{:>9.1}{:>9.1}{both:>9.1}{:>9.1}{:>6.0}{:>9.1}{:>9.1}",
                 row.what,
                 ms(row.thinking.within(0.5)),
+                ms(row.sending.within(0.5)),
                 ms(row.mapping.within(0.5)),
                 ms(row.drawing.within(0.5)),
                 ms(row.whole.within(0.95)),
-                1000.0 / all.max(1e-3),
+                1000.0 / both.max(1e-3),
                 ms(row.behind.within(0.5)),
+                row.sent as f32 / 1000.0,
             )?;
         }
         Ok(())
@@ -95,6 +109,8 @@ pub fn bench(
     // Or it would time a creature that does not wear its sculpting yet.
     studio.finish_clay();
     let mut stage = Stage::new(gpu, studio, size)?;
+    // As in the window, where nothing slow keeps the hand waiting.
+    studio.hurry();
     // Or it would be drawn without its hair until that is ready.
     let own = studio.locks_of_hair().to_vec();
     if !own.is_empty() {
@@ -171,6 +187,7 @@ pub fn bench(
             let to = position + (right * angle.sin() + up * (1.0 - angle.cos())) * reach;
             studio.pull(eye, (to - eye).normalize(), Follow::Limb);
             studio.wobble(1.0 / 60.0);
+            studio.press_flat();
             frame
         })?;
         rows.push(row);
@@ -260,18 +277,27 @@ impl<'a> Stage<'a> {
         studio: &mut Studio,
         mut step: impl FnMut(&mut Studio, usize) -> Frame,
     ) -> Result<Row, Box<dyn Error>> {
-        let changes = what.starts_with("posing") || matches!(what, "stretching" | "sculpting");
-        let [mut thinking, mut mapping, mut drawing, mut whole] = [const { Vec::new() }; 4];
-        let started = Instant::now();
+        let changes = what.starts_with("posing") || what == "stretching" || what == "sculpting";
+        let [
+            mut thinking,
+            mut sending,
+            mut mapping,
+            mut drawing,
+            mut whole,
+        ] = [const { Vec::new() }; 5];
+        let mut sent = Vec::new();
+        let mut started = Instant::now();
         for i in 0..FRAMES {
             let start = Instant::now();
             let frame = step(studio, i);
             let thought = Instant::now();
+            let before = sent_so_far();
             if changes {
                 self.renderer.load(self.gpu, studio);
-                // Or what the card still has to do would count as drawing.
-                self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
             }
+            let loaded = Instant::now();
+            let waited = self.renderer.settle(self.gpu);
+            let waited = if changes { waited } else { Duration::ZERO };
             let mapped = Instant::now();
             self.renderer.draw(self.gpu, &self.target, &frame);
             self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
@@ -279,10 +305,14 @@ impl<'a> Stage<'a> {
                 return Err(LOST.into());
             }
             // The first one also gets everything ready.
-            if i > 0 {
+            if i == 0 {
+                started = Instant::now();
+            } else {
                 thinking.push(thought - start);
-                mapping.push(mapped - thought);
+                sending.push((loaded - thought).saturating_sub(waited));
+                mapping.push(mapped - loaded + waited);
                 drawing.push(mapped.elapsed());
+                sent.push(sent_so_far() - before);
                 whole.push(start.elapsed());
                 if started.elapsed() > PATIENCE {
                     break;
@@ -295,6 +325,11 @@ impl<'a> Stage<'a> {
             what,
             behind: Times::new(behind),
             thinking: Times::new(thinking),
+            sending: Times::new(sending),
+            sent: {
+                sent.sort();
+                sent.get(sent.len() / 2).copied().unwrap_or(0)
+            },
             mapping: Times::new(mapping),
             drawing: Times::new(drawing),
             whole: Times::new(whole),
