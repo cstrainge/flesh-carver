@@ -599,6 +599,12 @@ impl App {
             {
                 return Some(Target::Hole(hole));
             }
+            // What is picked goes, and not another part that the pointer happens to rest on.
+            if self.tool == Tool::Select
+                && let Some(picked) = self.picked_target()
+            {
+                return Some(picked);
+            }
             if shows_joints && let Some(handle) = self.marker_under_cursor() {
                 return Some(Target::Joint(handle));
             }
@@ -638,6 +644,11 @@ impl App {
                 return Some(Target::Web(web));
             }
         }
+        self.picked_target()
+    }
+
+    /// What is picked, for Delete.
+    fn picked_target(&self) -> Option<Target> {
         if let Some(limb) = self.limb_in_hand().filter(|_| self.is_whole) {
             return Some(Target::Limb(limb));
         }

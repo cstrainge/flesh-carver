@@ -1580,6 +1580,33 @@ pub mod tests {
     }
 
     #[test]
+    fn delete_takes_what_is_picked_and_not_what_is_under_the_pointer() {
+        let mut app = padded_thumb();
+        let name = app.studio.muscles()[0].clone();
+        let line = app.studio.strap_line(&name);
+        let on = spot(&app, line[line.len() / 2]);
+        app.act(Action::Pick(Tool::Select));
+        app.pick_part(Some(Part::Limb("pinky.0".into())));
+        let camera = app.camera;
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.act(Action::Delete);
+        let has = |app: &App, joint: &str| app.studio.armature().find(joint).is_some();
+        let has_muscle = |app: &App| {
+            let mut straps = app.studio.armature().straps().iter();
+            straps.any(|strap| strap.name == name)
+        };
+        assert!(!has(&app, "pinky.1") && has_muscle(&app));
+        // With nothing picked, the pointer says what goes.
+        app.pick_part(None);
+        app.camera = camera;
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.act(Action::Delete);
+        assert!(!has_muscle(&app) && has(&app, "thumb.1"));
+    }
+
+    #[test]
     fn a_muscle_beside_the_picked_parts_is_taken_at_once() {
         let mut app = padded_thumb();
         let name = app.studio.muscles()[0].clone();

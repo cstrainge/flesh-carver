@@ -36,6 +36,10 @@ pub(crate) struct Molding {
     /// The bone under it, and the place on that bone.
     bone: TaperedCapsule,
     along: Vec3,
+    /// Whether the body grows all around there. A ball has no direction to be wide in, and
+    /// muscles on a bone go by how thick the limb is, and not by how wide it is for its
+    /// depth.
+    is_round: bool,
     /// The points around it and how much each goes along.
     spot: Vec<(JointId, f32)>,
     /// Known once it has been pulled a little.
@@ -98,9 +102,22 @@ impl Molding {
     /// Works out whether a pull makes the body wider or deeper. That is up to how the
     /// skin faces there and where the pointer goes. `None` if it only goes along the body.
     fn way(&self, pull: Vec3) -> Option<Way> {
-        let [side, _, front] = self.bone.frame_at(self.bone.coords(self.hit).t);
         let out = (self.hit - self.along).normalize_or_zero();
         let goes = pull.normalize_or_zero();
+        if self.is_round {
+            let seen = out.reject_from_normalized(self.facing);
+            // In the middle of the body, any way is out of it.
+            let seen = match seen.length() < ANY_SIDE {
+                true => goes,
+                false => seen.normalize(),
+            };
+            return (goes.dot(seen).abs() > LEAST_OUT).then(|| Way {
+                seen,
+                is_width: true,
+                from: self.hit.distance(self.along),
+            });
+        }
+        let [side, _, front] = self.bone.frame_at(self.bone.coords(self.hit).t);
         let ways = [(side, true), (front, false)].map(|(axis, is_width)| {
             let seen = axis.reject_from_normalized(self.facing);
             let faces = out.dot(axis);
@@ -120,13 +137,16 @@ impl Molding {
         });
         let [wide, deep] = ways;
         let (score, axis, is_width) = if wide.0 >= deep.0 { wide } else { deep };
-        (score > 0.03).then(|| Way {
+        (score > LEAST_OUT).then(|| Way {
             seen: axis.reject_from_normalized(self.facing),
             is_width,
             from: reach(&self.bone, self.along, axis),
         })
     }
 }
+
+/// How much of a pull has to go in or out, to count as one.
+const LEAST_OUT: f32 = 0.03;
 
 /// How far the flesh of a bone reaches from a place on it.
 pub(crate) fn reach(bone: &TaperedCapsule, from: Vec3, way: Vec3) -> f32 {
@@ -378,14 +398,31 @@ impl Studio {
         let weights = self.flesh().weights(hit, 0.0);
         let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
         let bone = &part.posed;
-        let along = bone.start().lerp(bone.end(), bone.coords(hit).t);
+        let mut along = bone.start().lerp(bone.end(), bone.coords(hit).t);
         let [_, _, facing] = camera.axes();
+        let spot = self.around(&part.name, hit)?;
+        let mut is_round = bone.inv_length() == 0.0;
+        if let [(before, _), (after, _)] = spot[..] {
+            let up = |joint: &JointId| self.armature.parent_of(*joint);
+            let between = std::iter::successors(Some(after), up);
+            let mut between = between.take_while(|joint| *joint != before);
+            let handle = |joint| self.handles().iter().find(|handle| handle.joint == joint);
+            if let (Some(from), Some(to)) = (handle(before), handle(after))
+                && between.any(|joint| self.armature.is_belly(joint))
+            {
+                is_round = true;
+                let line = to.position - from.position;
+                let t = (hit - from.position).dot(line) / line.length_squared().max(1e-12);
+                along = from.position + line * t.clamp(0.0, 1.0);
+            }
+        }
         Some(Molding {
             hit,
             facing,
             bone: bone.clone(),
             along,
-            spot: self.around(&part.name, hit)?,
+            is_round,
+            spot,
             way: None,
         })
     }
@@ -419,7 +456,7 @@ impl Studio {
         let by = pull.dot(way.seen) / way.seen.length_squared();
         let more = by / way.from.max(1e-4);
         let spot = molding.spot.clone();
-        let is_ball = molding.bone.inv_length() == 0.0;
+        let is_round = molding.is_round;
         // Every pull starts over from the body as it was.
         self.hold_all();
         let Some(grab) = &self.grab else {
@@ -432,8 +469,7 @@ impl Studio {
                 aspect: before.aspect(*joint),
             };
             let by = 1.0 + more * share;
-            let shape = if is_ball {
-                // It has no direction to be wide in, so all of it grows.
+            let shape = if is_round {
                 let [thin, thick] = THICKNESS;
                 let radius = (shape.radius * by).clamp(thin, thick);
                 Shape { radius, ..shape }
@@ -930,6 +966,30 @@ mod tests {
         assert_ne!(shape("limb_left.1").1, 1.0);
         assert_eq!(shape("limb_left.1"), shape("limb_right.1"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_muscled_limb_swells_as_far_as_it_is_pulled_and_where() {
+        let mut studio = crate::shelf::Creature::demo().studio;
+        let camera = look(&studio, 0.0);
+        let [from, to] = ["arm.0", "arm.1"].map(|name| joint(&studio, name));
+        let across = (to - from).cross(camera.axes()[2]).normalize();
+        for (along, side) in [(0.3, 1.0), (0.3, -1.0), (0.6, 1.0), (0.6, -1.0)] {
+            let across = across * side;
+            let at = from.lerp(to, along);
+            // The ends are left out, since other limbs and the body lie there.
+            let places = [0.3, 0.45, 0.6].map(|along| from.lerp(to, along));
+            let all = |studio: &Studio| places.map(|at| skin(studio, at, across));
+            let (before, was) = (all(&studio), skin(&studio, at, across));
+            let hold = at + across * was * 0.9;
+            drag(&mut studio, &camera, hold, hold + across * 0.05);
+            let moved = skin(&studio, at, across) - was;
+            assert!((0.035..0.065).contains(&moved), "{along} {side}: {moved}");
+            for (before, after) in before.into_iter().zip(all(&studio)) {
+                assert!(after < before * 2.1, "{along} {side}: {before} {after}");
+            }
+            studio.undo();
+        }
     }
 
     #[test]
