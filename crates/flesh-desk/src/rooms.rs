@@ -1,6 +1,8 @@
 //! How the window is shared out. Everything that is laid out asks here, so that nothing ends up
 //! outside of it, whatever size it has.
 
+use flesh_viewport::ball;
+
 /// What the artist has put away.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Folds {
@@ -23,9 +25,15 @@ pub struct Rooms {
     pub is_drawer: bool,
     /// Whether the menus have their names along the top, or are all in one.
     pub has_all_menus: bool,
+    /// How wide what belongs to the brush is, over the creature. Whoever lays out the window
+    /// says so.
+    pub brush: f32,
     /// Whether to save height.
     pub is_low: bool,
 }
+
+/// The ball with its buttons.
+const BALL: [f32; 2] = [ball::ROOM[0], ball::ROOM[1] + 30.0];
 
 /// Less than this is not enough to work on a creature.
 const VIEW: f32 = 300.0;
@@ -51,6 +59,7 @@ impl Rooms {
             side: if is_folded { 0.0 } else { side.min(width) },
             is_drawer,
             has_all_menus: width >= 900.0,
+            brush: 0.0,
             is_low: height < 640.0,
         }
     }
@@ -67,11 +76,61 @@ impl Rooms {
         ]
     }
 
-    /// Whether the creature can be reached here, and no panel is in the way.
-    pub fn shows_creature_at(&self, [x, y]: [f32; 2]) -> bool {
+    /// What of that no panel covers.
+    fn free(&self) -> [f32; 4] {
         let [left, top, width, height] = self.view();
         let right = (left + width).min(self.window[0] - self.side);
-        (left..right).contains(&x) && (top..top + height).contains(&y)
+        [left, top, right - left, height]
+    }
+
+    /// How wide the small outline is.
+    pub const OUTLINE: f32 = 132.0;
+    const GAP: f32 = 10.0;
+
+    /// The size and strength of the brush, over the creature, if there is room for them.
+    pub fn brush(&self) -> Option<[f32; 4]> {
+        let [left, top, width, _] = self.free();
+        let wide = self.brush;
+        (wide > 0.0 && width >= wide + BALL[0] + 3.0 * Self::GAP).then_some([
+            left + Self::GAP,
+            top + Self::GAP,
+            wide,
+            44.0,
+        ])
+    }
+
+    /// The ball that turns the view.
+    pub fn ball(&self) -> Option<[f32; 4]> {
+        let [left, top, width, _] = self.free();
+        let [wide, high] = BALL;
+        (width >= wide + 2.0 * Self::GAP).then_some([
+            left + width - wide - Self::GAP,
+            top + Self::GAP,
+            wide,
+            high,
+        ])
+    }
+
+    /// The outline of the whole creature.
+    pub fn outline(&self) -> Option<[f32; 4]> {
+        let [left, top, width, height] = self.free();
+        let (wide, high) = (Self::OUTLINE, Self::OUTLINE + 24.0);
+        let has_room = height >= BALL[1] + high + 3.0 * Self::GAP;
+        (has_room && width >= wide + 2.0 * Self::GAP).then_some([
+            left + width - wide - Self::GAP,
+            top + height - high - Self::GAP,
+            wide,
+            high,
+        ])
+    }
+
+    /// Whether the creature can be reached here, and no panel is in the way.
+    pub fn shows_creature_at(&self, [x, y]: [f32; 2]) -> bool {
+        let is_in = |[left, top, width, height]: [f32; 4]| {
+            (left..left + width).contains(&x) && (top..top + height).contains(&y)
+        };
+        let over = [self.brush(), self.ball(), self.outline()];
+        is_in(self.free()) && !over.into_iter().flatten().any(is_in)
     }
 }
 
@@ -83,11 +142,23 @@ mod tests {
     fn there_is_room_for_the_creature_in_any_window() {
         for width in (640..3000).step_by(20) {
             for height in [420.0, 700.0, 1400.0] {
-                let rooms = Rooms::new([width as f32, height], Folds::default());
+                let mut rooms = Rooms::new([width as f32, height], Folds::default());
+                rooms.brush = 356.0;
                 let [left, top, wide, high] = rooms.view();
                 assert!(wide >= VIEW && high >= 300.0, "{rooms:?}");
                 assert!(left + wide + rooms.side <= width as f32, "{rooms:?}");
                 assert!(top + high + rooms.bottom <= height, "{rooms:?}");
+                let over = [rooms.brush(), rooms.ball(), rooms.outline()];
+                let over: Vec<_> = over.into_iter().flatten().collect();
+                for (i, [x, y, w, h]) in over.iter().enumerate() {
+                    assert!(*x >= left && x + w <= left + wide, "{rooms:?}");
+                    assert!(*y >= top && y + h <= top + high, "{rooms:?}");
+                    for [x2, y2, w2, h2] in &over[..i] {
+                        let is_beside = x + w <= *x2 || x2 + w2 <= *x;
+                        assert!(is_beside || y + h <= *y2 || y2 + h2 <= *y, "{rooms:?}");
+                    }
+                }
+                assert!(rooms.ball().is_some(), "{rooms:?}");
             }
         }
     }
@@ -102,8 +173,8 @@ mod tests {
         let [rooms, shut] = [open, Folds::default()].map(|folds| Rooms::new(small, folds));
         assert_eq!(rooms.view(), shut.view());
         assert_eq!((rooms.side, shut.side), (272.0, 0.0));
-        assert!(!rooms.shows_creature_at([600.0, 200.0]));
-        assert!(shut.shows_creature_at([600.0, 200.0]));
+        assert!(!rooms.shows_creature_at([400.0, 300.0]));
+        assert!(shut.shows_creature_at([400.0, 300.0]));
         assert!(!shut.shows_creature_at([100.0, 200.0]));
     }
 }

@@ -39,7 +39,8 @@ that were exported before are replaced, creatures never are.
   --lod N            For obj: which level of detail, from 0, the finest (default), to 2
   --unit UNIT        mm, cm, m, in or ft, for a tool that expects something else than
                      centimeters in an .fbx, which says so itself, and meters in an .obj
-  --texture-size N   Pixels along each side of a texture (default 2048)
+  --texture-size N   4k (default), 8k for a hero, 2k or 1k for crowds, or how many pixels each
+                     side has, from 16 to 8192
   --strict           Fail if anything in a creature cannot be read, instead of leaving it out
 
 Many variants of a single creature:
@@ -93,7 +94,13 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
             "--fat" => changes.fat = Some(fat(&value()?)?),
             "--layers" => settings.in_layers = true,
             "--lod" => lod = Some(number::<usize>(&flag, &value()?)?),
-            "--texture-size" => settings.side = number(&flag, &value()?)?,
+            "--texture-size" => {
+                let asked = value()?.to_lowercase();
+                settings.side = match asked.strip_suffix('k') {
+                    Some(thousands) => 1024 * number::<usize>(&flag, thousands)?.min(1024),
+                    None => number(&flag, &asked)?,
+                }
+            }
             "--unit" => settings.size.unit = Some(unit(&value()?)?),
             "--strict" => strict = true,
             "--variants" => table = Some(PathBuf::from(value()?)),
@@ -104,7 +111,9 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
         }
     }
     if !(16..=8192).contains(&settings.side) {
-        return Err("--texture-size goes from 16 to 8192".to_owned().into());
+        return Err("--texture-size goes from 16 to 8192, or from 1k to 8k"
+            .to_owned()
+            .into());
     }
     if out.is_some() && (folder.is_some() || format.is_some()) {
         let problem = "--out names the whole file, so leave out --out-dir and --format";

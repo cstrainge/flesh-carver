@@ -92,8 +92,8 @@ pub fn marks(desk: &Desk<'_>, scale: f32, is_on_creature: bool) -> Vec<Mark> {
     for ends in &desk.bonds {
         sheet.outlined(ends, 3.0, OXBLOOD);
     }
-    for lock in &desk.locks {
-        sheet.padlock(*lock, OXBLOOD);
+    for (lock, stands_out) in &desk.locks {
+        sheet.padlock(*lock, OXBLOOD, if *stands_out { 1.0 } else { 0.35 });
     }
     sheet.outlined(&desk.glides, 2.0, OUT);
     if let Some(limits) = &desk.limits {
@@ -368,7 +368,7 @@ impl Sheet {
             }
         }
         for lock in &limits.stuck {
-            self.padlock(*lock, STUCK);
+            self.padlock(*lock, STUCK, 1.0);
         }
         for (grip, way) in &limits.bends {
             // Bending is what most joints are for, so it stands out.
@@ -419,17 +419,18 @@ impl Sheet {
         }
     }
 
-    fn padlock(&mut self, at: [f32; 2], color: Color) {
+    fn padlock(&mut self, at: [f32; 2], color: Color, strength: f32) {
+        let [panel, bone, color] = [PANEL, BONE, color].map(|color| color.faded(strength));
         let at = self.place(at);
         let shackle: Vec<Vec2> = (0..=12)
             .map(|i| PI * i as f32 / 12.0)
             .map(|angle| at + vec2(-4.5 * angle.cos(), -3.0 - 6.0 * angle.sin()))
             .collect();
-        self.line(shackle.clone(), 6.0, PANEL);
-        self.line(shackle, 2.5, BONE);
+        self.line(shackle.clone(), 6.0, panel);
+        self.line(shackle, 2.5, bone);
         let body = at + vec2(0.0, 3.0);
-        self.square(body, vec2(15.0, 11.0), 2.5, color, Some((2.0, BONE)));
-        self.disc(body, 1.8, BONE, None);
+        self.square(body, vec2(15.0, 11.0), 2.5, color, Some((2.0, bone)));
+        self.disc(body, 1.8, bone, None);
     }
 
     /// A map pin with its tip on the joint.
@@ -465,6 +466,12 @@ impl Sheet {
                 let ends = [[size, 0.0], [0.0, size], [-size, 0.0], [0.0, -size]];
                 let ends = ends.map(|end| at + Vec2::from(end));
                 return self.shape(ends, BONE, Some((1.5, PANEL)));
+            }
+            Look::Thick => {
+                let size = if dot.is_hot { 10.0 } else { 7.0 };
+                self.square(at, Vec2::splat(size + 3.0), 2.0, PANEL, None);
+                self.square(at, Vec2::splat(size), 1.0, BONE, None);
+                return;
             }
             Look::Touching => {
                 // Two drops side by side.

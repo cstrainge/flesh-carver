@@ -74,6 +74,15 @@ pub struct Root {
 }
 
 impl Root {
+    /// A place right on a bone.
+    pub fn on(home: impl Into<Arc<str>>, along: f32) -> Self {
+        Self {
+            home: home.into(),
+            along,
+            offset: Vec3::ZERO,
+        }
+    }
+
     /// The place on the bone under a point on the resting skin of `flesh`. `None` if
     /// there is no bone.
     pub fn at_rest(flesh: &Field, p: Vec3) -> Option<Self> {
@@ -90,6 +99,18 @@ impl Root {
     pub fn place(&self, flesh: &Field) -> Option<Vec3> {
         let home = flesh.part(&self.home)?;
         Some(Seat::on(&home.rest, self.along).outside(self.offset))
+    }
+
+    /// The bone's own frame there, at rest and where it is now.
+    pub fn seats(&self, flesh: &Field) -> Option<[Seat; 2]> {
+        let home = flesh.part(&self.home)?;
+        Some([&home.rest, &home.posed].map(|bone| Seat::on(bone, self.along)))
+    }
+
+    /// Where it is now.
+    pub fn posed(&self, flesh: &Field) -> Option<Vec3> {
+        let [_, posed] = self.seats(flesh)?;
+        Some(posed.outside(self.offset))
     }
 
     /// The same place, counted from another point along its bone, which is `length`
@@ -343,22 +364,29 @@ impl Strap {
     }
 
     /// Steers it over a place on the resting skin of `flesh`, by one of its bulges.
-    pub fn steer(&mut self, index: usize, flesh: &Field, to: Vec3) -> bool {
-        let [Some(from), Some(end)] = [0, 1].map(|end| self.ends[end].place(flesh)) else {
+    pub fn steer(&mut self, index: usize, flesh: &Field, from: Vec3, to: Vec3) -> bool {
+        let [Some(start), Some(end)] = [0, 1].map(|end| self.ends[end].place(flesh)) else {
             return false;
         };
-        let chord = end - from;
+        let chord = end - start;
         let long = chord.length();
         if long < 1e-4 || index >= self.bulges.len() {
             return false;
         }
-        let at = (to - from).dot(chord) / (long * long);
-        let outs = [from, end].map(|p| flesh.normal_at_rest(p));
-        let out = outs[0].lerp(outs[1], at.clamp(0.0, 1.0));
-        let side = chord.cross(square(out, chord)) / long;
-        let aside = (to - from).dot(side) / long;
-        let radius = self.bulges[index].radius;
-        self.set_bulge(index, Bulge { at, radius, aside });
+        let along = |p: Vec3| (p - start).dot(chord) / (long * long);
+        let outs = [start, end].map(|p| flesh.normal_at_rest(p));
+        let aside = |p: Vec3| {
+            let out = outs[0].lerp(outs[1], along(p).clamp(0.0, 1.0));
+            let side = chord.cross(square(out, chord)) / long;
+            (p - start).dot(side) / long
+        };
+        let bulge = self.bulges[index];
+        let to = Bulge {
+            at: bulge.at + along(to) - along(from),
+            aside: bulge.aside + aside(to) - aside(from),
+            ..bulge
+        };
+        self.set_bulge(index, to);
         true
     }
 

@@ -40,12 +40,14 @@ struct View {
     // How many pixels a tile has along each side, and how many tiles are in a row.
     tile_side: u32,
     tile_columns: u32,
+    // How many pixels along each side this image has for one of the sharp image.
+    share: f32,
     lit_start: vec3f,
     // How many pixels lines take for one that they are meant to be wide.
     line: f32,
     lit_end: vec3f,
-    // How many pixels along each side this image has for one of the sharp image.
-    share: f32,
+    // 1 to only tell how much of each pixel the creature covers.
+    is_outline: u32,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
@@ -523,7 +525,7 @@ fn shade(uv: vec2f) -> vec4f {
     var ahead = max(t, 0.0) * dot(ray, view.forward);
     if shows_bones() {
         let cover = bone_cover(ray, pixel_at(uv));
-        color = covered(color, cover);
+        color = under_bones(color, cover);
         // Bones show through hair as they do through flesh.
         ahead = select(ahead, 0.001, max(cover.x, cover.y) > 0.3);
     }
@@ -538,7 +540,7 @@ fn pixel_at(uv: vec2f) -> vec2f {
     return (0.5 + vec2f(0.5, -0.5) * uv) * view.size;
 }
 
-fn covered(color: vec3f, cover: vec2f) -> vec3f {
+fn under_bones(color: vec3f, cover: vec2f) -> vec3f {
     return mix(mix(color, HELPER, cover.y), BONE, cover.x);
 }
 
@@ -569,8 +571,11 @@ fn quick_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     count_all();
     let uv = (position.xy / view.size * 2.0 - 1.0) * vec2f(1.0, -1.0);
     let ray = normalize(view.forward + view.right * uv.x + view.up * uv.y);
-    var color = background(uv);
     let t = quick_march(view.eye, ray);
+    if view.is_outline != 0u {
+        return vec4f(1.0, 1.0, 1.0, f32(t >= 0.0));
+    }
+    var color = background(uv);
     if t >= 0.0 {
         let p = view.eye + ray * t;
         let h = map_number(MAP_EDGE) / f32(CELL_SAMPLES);
@@ -589,15 +594,25 @@ fn quick_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
         color = mix(color, BONE, ground_cover(ray, 1e30));
     }
     if shows_bones() {
-        color = covered(color, bone_cover(ray, pixel_at(uv)));
+        color = under_bones(color, bone_cover(ray, pixel_at(uv)));
     }
     return vec4f(min(color, vec3f(1.0)), 1.0);
+}
+
+// Whether a ray through the middle of the pixel meets the creature.
+fn covered(position: vec2f) -> f32 {
+    let uv = position / view.size * 2.0 - 1.0;
+    let ray = normalize(view.forward + view.right * uv.x - view.up * uv.y);
+    return f32(march(view.eye, ray) >= 0.0);
 }
 
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     count_all();
     let samples = view.samples;
+    if view.is_outline != 0u {
+        return vec4f(1.0, 1.0, 1.0, covered(position.xy));
+    }
     var color = vec3f(0.0);
     for (var i = 0u; i < samples * samples; i++) {
         let offset = (vec2f(f32(i % samples), f32(i / samples)) + 0.5) / f32(samples) - 0.5;
@@ -628,5 +643,6 @@ fn deep_fragment(@builtin(position) position: vec4f) -> Deep {
             ahead = select(min(ahead, seen.w), seen.w, ahead == 0.0);
         }
     }
-    return Deep(vec4f(color / f32(samples * samples), 1.0), ahead);
+    let cover = select(1.0, f32(ahead > 0.0), view.is_outline != 0u);
+    return Deep(vec4f(color / f32(samples * samples), cover), ahead);
 }
