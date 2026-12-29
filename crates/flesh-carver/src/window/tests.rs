@@ -2,7 +2,12 @@ use gpui::{Entity, FileDropEvent, TestAppContext, TouchPhase, VisualTestContext,
 use gpui_component::input::InputState;
 
 use flesh_creature::Clay;
-use flesh_viewport::{Anatomy, Tool, settings::About};
+use flesh_viewport::{
+    Anatomy, HairWay, Tool,
+    keymap::{Cap, Keymap, Keys, Role},
+    prefs::{self, Choices, Preference},
+    settings::About,
+};
 
 use super::*;
 
@@ -46,7 +51,11 @@ fn keys_say_what_they_type() {
     assert_eq!(key(&stroke("z", None, command)), character("z"));
     assert_eq!(key(&stroke("z", None, both)), character("Z"));
     assert_eq!(key(&stroke("space", Some(" "), none)), Some(Key::Space));
-    assert_eq!(key(&stroke("f5", None, none)), None);
+    assert_eq!(
+        key(&stroke("f5", None, none)),
+        Some(Key::Other("f5".into()))
+    );
+    assert_eq!(key(&stroke("f23", None, none)), None);
 }
 
 /// The same with the sample arm on the table.
@@ -59,6 +68,19 @@ fn open_arm(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) 
 fn act(shell: &Entity<Shell>, action: Action, cx: &mut VisualTestContext) {
     shell.update_in(cx, |shell, window, cx| shell.act(action, window, cx));
     cx.run_until_parked();
+    wait_for_card(shell, cx);
+}
+
+/// Waits until nothing is in front of a creature that was opened. The clock of the tests stands
+/// still, but the card goes by the real one.
+fn wait_for_card(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    let start = Instant::now();
+    while shell.read_with(cx, |shell, _| shell.app.is_opening()) {
+        assert!(start.elapsed() < Duration::from_secs(60), "it never opens");
+        std::thread::sleep(Duration::from_millis(20));
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
 }
 
 fn tool(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Tool {
@@ -107,6 +129,7 @@ fn bone(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> [gpui::Point<Pixel
 
 /// Something to lose.
 fn sculpt(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    wait_for_card(shell, cx);
     act(shell, Action::Pick(Tool::Sculpt), cx);
     let [from, to] = bone(shell, cx);
     drag(from + (to - from) * 0.3, from + (to - from) * 0.7, cx);
@@ -386,6 +409,46 @@ fn a_file_that_left_the_window_is_forgotten(cx: &mut TestAppContext) {
     cx.simulate_click(position, Default::default());
     let name = shell.read_with(cx, |shell, _| shell.app.desk().name.to_owned());
     assert_eq!(name, "arm");
+}
+
+/// All ways to open a creature go through this, so none of them may hold up the window.
+#[gpui::test]
+fn the_window_goes_on_while_a_creature_opens(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kept.flesh");
+    let (shell, cx) = open(cx);
+    Creature::demo().studio.save_as(&path).unwrap();
+    let ask = |cx: &mut VisualTestContext| {
+        let start = Instant::now();
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(Action::Open(path.clone()), window, cx);
+        });
+        let took = start.elapsed();
+        // Its sculpting takes seconds, even on a fast computer.
+        assert!(took < Duration::from_millis(500), "{took:?}");
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.app.is_opening());
+            assert!(shell.app.desk().choices.is_none());
+        });
+    };
+    ask(cx);
+    // It can be called off, and leads back to the first card.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.act(Action::StopOpening, window, cx);
+    });
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        assert!(!shell.app.is_opening());
+        assert!(shell.app.desk().choices.is_some());
+        assert_ne!(shell.app.desk().name, "kept");
+    });
+    ask(cx);
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.app.desk().name, "kept");
+        assert!(!shell.app.studio().is_remaking());
+        assert!(!shell.app.desk().show_bones);
+    });
 }
 
 /// The middle of a tab on the left, and of a row beside the tabs.
@@ -840,6 +903,55 @@ fn the_timeline_has_all_its_buttons_in_any_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn hair_and_feathers_grow_and_comb_with_the_mouse(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    let none = gpui::Modifiers::default();
+    let hair = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.app.studio().all_hair().into_owned())
+    };
+    let pull = |held: gpui::Modifiers, cx: &mut VisualTestContext| {
+        let [from, to] = bone(&shell, cx);
+        let along = to - from;
+        let from = from + along * 0.5;
+        // Off to the side of the limb.
+        let to = from + point(-along.y, along.x) * 0.6;
+        cx.simulate_mouse_move(from, None, held);
+        cx.simulate_mouse_down(from, MouseButton::Left, held);
+        for step in 1..=10 {
+            let at = from + (to - from) * (step as f32 / 10.0);
+            cx.simulate_mouse_move(at, MouseButton::Left, held);
+        }
+        cx.simulate_mouse_up(to, MouseButton::Left, held);
+        cx.run_until_parked();
+    };
+    let key = gpui::Modifiers {
+        control: !cfg!(target_os = "macos"),
+        platform: cfg!(target_os = "macos"),
+        ..none
+    };
+    act(&shell, Action::Pick(Tool::Hair), cx);
+    for way in [HairWay::Pull, HairWay::Feathers] {
+        act(&shell, Action::Hair(way), cx);
+        let before = hair(cx).len();
+        pull(none, cx);
+        assert_eq!(hair(cx).len(), before, "{way:?} without the key");
+        pull(key, cx);
+        assert!(hair(cx).len() > before, "{way:?} with the key");
+    }
+    // The brush and the comb need no key.
+    act(&shell, Action::Hair(HairWay::Paint), cx);
+    let before = hair(cx).len();
+    pull(none, cx);
+    let grown = hair(cx);
+    assert!(grown.len() > before + 3, "{} painted", grown.len() - before);
+    act(&shell, Action::Hair(HairWay::Comb), cx);
+    pull(none, cx);
+    let combed = hair(cx);
+    assert_eq!(combed.len(), grown.len());
+    assert!(combed != grown, "the comb moved nothing");
+}
+
+#[gpui::test]
 fn the_keys_at_the_bottom_can_be_clicked(cx: &mut TestAppContext) {
     let (shell, cx) = open_arm(cx);
     cx.simulate_keystrokes("5");
@@ -893,5 +1005,176 @@ fn the_help_card_never_covers_the_creature_where_there_is_room(cx: &mut TestAppC
         cx.simulate_keystrokes("escape");
         let after = shell.read_with(cx, |shell, _| shell.rooms.view());
         assert_eq!(before, after);
+    }
+}
+
+fn preferences(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    let keys = if cfg!(target_os = "macos") {
+        "cmd-,"
+    } else {
+        "ctrl-,"
+    };
+    cx.simulate_keystrokes(keys);
+    assert!(shell.read_with(cx, |shell, _| shell.preferences.is_some()));
+}
+
+/// The key that a command has now.
+fn has_key(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> Option<String> {
+    shell.read_with(cx, |shell, _| {
+        let entries = shell.app.entries();
+        let entry = entries.iter().find(|entry| entry.id == id).unwrap();
+        entry.command.keys.first().map(|keys| keys.label())
+    })
+}
+
+fn wait_for(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| {
+        shell.wait_for(id.to_owned(), window, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_key_is_changed_by_pressing_the_new_one(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    cx.simulate_keystrokes("2");
+    preferences(&shell, cx);
+    // Typing goes to the search, and to no tool.
+    cx.simulate_input("sculpt");
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+    wait_for(&shell, "tool-sculpt", cx);
+    cx.simulate_keystrokes("f9");
+    assert_eq!(has_key(&shell, "tool-sculpt", cx).as_deref(), Some("F9"));
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+    cx.simulate_keystrokes("escape");
+    assert!(shell.read_with(cx, |shell, _| shell.preferences.is_none()));
+    cx.simulate_keystrokes("f9");
+    assert_eq!(tool(&shell, cx), Tool::Sculpt);
+}
+
+#[gpui::test]
+fn a_key_that_is_taken_is_only_taken_after_a_yes(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    preferences(&shell, cx);
+    let sculpt = has_key(&shell, "tool-sculpt", cx).unwrap();
+    let pose = has_key(&shell, "tool-pose", cx);
+    for says_yes in [false, true] {
+        wait_for(&shell, "tool-pose", cx);
+        cx.simulate_keystrokes(&sculpt.to_lowercase());
+        shell.read_with(cx, |shell, _| {
+            let page = shell.preferences.as_ref().unwrap();
+            assert_eq!(page.clash_with(), ["Tool: Sculpt"]);
+        });
+        assert_eq!(has_key(&shell, "tool-pose", cx), pose);
+        shell.update_in(cx, |shell, window, cx| shell.settle(says_yes, window, cx));
+    }
+    assert_eq!(has_key(&shell, "tool-pose", cx), Some(sculpt.clone()));
+    assert_ne!(has_key(&shell, "tool-sculpt", cx), Some(sculpt.clone()));
+    // Back to how it was, which takes it from nothing.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.reset_key("tool-pose", window, cx);
+    });
+    assert_eq!(has_key(&shell, "tool-pose", cx), pose);
+    assert_eq!(has_key(&shell, "tool-sculpt", cx), Some(sculpt));
+}
+
+#[gpui::test]
+fn escape_goes_back_one_step_at_a_time(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    preferences(&shell, cx);
+    let before = has_key(&shell, "undo", cx);
+    wait_for(&shell, "undo", cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(has_key(&shell, "undo", cx), before);
+    assert!(shell.read_with(cx, |shell, _| shell.preferences.is_some()));
+    cx.simulate_keystrokes("escape");
+    assert!(shell.read_with(cx, |shell, _| shell.preferences.is_none()));
+}
+
+#[gpui::test]
+fn escape_goes_back_from_the_export(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    preferences(&shell, cx);
+    shell.update_in(cx, |shell, window, cx| shell.ask_what_to_export(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    assert!(shell.read_with(cx, |shell, _| shell.preferences.is_some()));
+    cx.simulate_keystrokes("escape");
+    assert!(shell.read_with(cx, |shell, _| shell.preferences.is_none()));
+}
+
+/// What a file would change, and it stays that way until a yes.
+#[gpui::test]
+fn an_import_waits_for_a_yes_and_can_be_undone(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    preferences(&shell, cx);
+    let before = has_key(&shell, "tool-sculpt", cx);
+    let mut keymap = Keymap::default();
+    keymap.set("tool-sculpt", vec![Keys::parse("F9").unwrap()]);
+    let choices = Choices {
+        keymap,
+        ..Choices::default()
+    };
+    let name = format!("flesh-import-{}.toml", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, prefs::exported(&choices, None)).unwrap();
+    for says_yes in [false, true] {
+        shell.update_in(cx, |shell, window, cx| {
+            shell.app.read_prefs(&path);
+            shell.follow(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.app.import().is_some()));
+        assert_eq!(has_key(&shell, "tool-sculpt", cx), before);
+        if says_yes {
+            let taken = Preference::Take(Box::new(choices.clone()));
+            act(&shell, Action::Prefer(taken), cx);
+        } else {
+            cx.simulate_keystrokes("escape");
+        }
+        assert!(shell.read_with(cx, |shell, _| shell.app.import().is_none()));
+    }
+    assert_eq!(has_key(&shell, "tool-sculpt", cx).as_deref(), Some("F9"));
+    act(&shell, Action::Prefer(Preference::Undo), cx);
+    assert_eq!(has_key(&shell, "tool-sculpt", cx), before);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[gpui::test]
+fn a_key_to_hold_is_changed_by_holding_the_new_one(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    preferences(&shell, cx);
+    wait_for(&shell, "make", cx);
+    cx.simulate_modifiers_change(gpui::Modifiers {
+        alt: true,
+        ..gpui::Modifiers::default()
+    });
+    cx.simulate_modifiers_change(gpui::Modifiers::default());
+    let caps = shell.read_with(cx, |shell, _| {
+        let keymap = shell.app.desk().keymap;
+        [keymap.cap(Role::Make), keymap.cap(Role::Opposite)]
+    });
+    assert_eq!(caps, [Cap::Alt, Cap::Ctrl]);
+}
+
+/// All of the page can be reached in the smallest window.
+#[gpui::test]
+fn the_preferences_fit_any_window(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    preferences(&shell, cx);
+    for (width, height) in [(1600.0, 1000.0), (640.0, 420.0)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        let places = shell.read_with(cx, |shell, _| shell.preferences.as_ref().unwrap().places());
+        // Export, Import, Undo, Reset all, what is between, and Close.
+        assert_eq!(places.len(), 6);
+        for at in places {
+            let end = at.bottom_right();
+            assert!(
+                at.left() >= px(0.0) && at.top() >= px(0.0),
+                "{width}: {at:?}"
+            );
+            assert!(end.x <= px(width) && end.y <= px(height), "{width}: {at:?}");
+        }
     }
 }

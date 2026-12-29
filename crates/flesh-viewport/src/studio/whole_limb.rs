@@ -190,6 +190,61 @@ impl Studio {
         joints.collect()
     }
 
+    #[cfg(test)]
+    pub(crate) fn start_of(&self, first: JointId) -> Vec3 {
+        self.limb_line(first)[0].1
+    }
+
+    /// A line around a limb as the camera sees it, by its first joint.
+    pub fn limb_outline(&self, first: JointId, camera: &OrbitCamera) -> Vec<Vec3> {
+        /// How far it stays off the limb, in window heights.
+        const GAP: f32 = 0.006;
+        const CAP: usize = 8;
+        let line = self.limb_line(first);
+        let far = |joint: JointId, at: Vec3| {
+            self.armature.joint_at_rest(joint).radius + GAP * height_at(camera, at)
+        };
+        let joints: Vec<_> = line
+            .iter()
+            .map(|(joint, at)| (*at, far(*joint, *at)))
+            .collect();
+        let [right, up, _] = camera.axes();
+        // Across the bones on the image, to the left of the way they go.
+        let sides: Vec<Vec3> = joints
+            .windows(2)
+            .map(|two| {
+                let way = two[1].0 - two[0].0;
+                let [x, y] = [way.dot(right), way.dot(up)];
+                (up * x - right * y).normalize_or(up)
+            })
+            .collect();
+        let (Some(first_side), Some(last_side)) = (sides.first(), sides.last()) else {
+            return Vec::new();
+        };
+        let side = |i: usize| {
+            let before = sides[i.saturating_sub(1)];
+            let after = sides[i.min(sides.len() - 1)];
+            (before + after).normalize_or(after)
+        };
+        let forward = right.cross(up);
+        let cap = |(at, radius): (Vec3, f32), side: Vec3| {
+            (0..=CAP).map(move |i| {
+                let angle = -std::f32::consts::PI * i as f32 / CAP as f32;
+                at + Quat::from_axis_angle(forward, angle) * side * radius
+            })
+        };
+        let inner = 1..joints.len() - 1;
+        let there = inner.clone().map(|i| joints[i].0 + side(i) * joints[i].1);
+        let back = inner.rev().map(|i| joints[i].0 - side(i) * joints[i].1);
+        let mut path: Vec<Vec3> = there
+            .chain(cap(joints[joints.len() - 1], *last_side))
+            .chain(back)
+            .chain(cap(joints[0], -*first_side))
+            .collect();
+        path.extend(path.first().copied());
+        path
+    }
+
     /// The gizmo of a limb, by its first joint.
     pub fn limb_gizmo(&self, first: JointId, camera: &OrbitCamera) -> Option<Gizmo> {
         let root = self.limb_root(first)?;

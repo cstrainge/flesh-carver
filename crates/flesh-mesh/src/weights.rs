@@ -48,7 +48,7 @@ impl Skeleton {
         }
         let limbs = evened(mesh, limbs, &thick, self.joints.len());
         let mut less = vec![LESS; limbs.len()];
-        for hung in &mesh.hung {
+        for hung in mesh.hung.iter().filter(|hung| hung.panel.is_some()) {
             less[hung.point as usize] = LESS_HANGING;
         }
         let few = limbs.into_iter().zip(&less);
@@ -67,7 +67,7 @@ impl Skeleton {
     fn softened(&self, mesh: &Mesh, mut shares: Vec<Shares>) -> Vec<Shares> {
         let near = mesh.neighbors();
         let mut hangs = vec![false; shares.len()];
-        for hung in &mesh.hung {
+        for hung in mesh.hung.iter().filter(|hung| hung.panel.is_some()) {
             hangs[hung.point as usize] = true;
         }
         let all = |shares: &Shares| shares.iter().map(|(joint, _)| *joint).collect::<Vec<_>>();

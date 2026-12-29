@@ -213,14 +213,27 @@ impl Options {
         }
         Ok(Some(options))
     }
+
+    /// Whoever double-clicked a file sees no terminal, so the window has to say what is wrong
+    /// with it. It asks what to work on instead.
+    fn explain_in_window(&self, error: Box<dyn Error>) -> Result<Creature, Box<dyn Error>> {
+        let wants_window = self.shot.is_none() && self.export.is_none() && !self.bench;
+        let Some(path) = self.creature.as_ref().filter(|_| wants_window) else {
+            return Err(error);
+        };
+        let told = format!("{} cannot be opened: {error}", shelf::name(path));
+        eprintln!("flesh-carver: {told}");
+        let mut arm = Creature::demo_quickly();
+        arm.notices.push(told);
+        Ok(arm)
+    }
 }
 
-/// Does what `args` ask for. A window opens with the creature, where to look at it from, and
-/// whether its bones show. `more_usage` goes below the help.
+/// Does what `args` ask for. A window opens with the creature, and where to look at it from. `more_usage` goes below the help.
 pub fn run(
     args: impl Iterator<Item = String>,
     more_usage: &str,
-    open_window: impl FnOnce(Creature, OrbitCamera, bool) -> Result<(), Box<dyn Error>>,
+    open_window: impl FnOnce(Creature, OrbitCamera) -> Result<(), Box<dyn Error>>,
 ) -> ExitCode {
     let options = match Options::parse(args) {
         Ok(Some(options)) => options,
@@ -233,7 +246,8 @@ pub fn run(
             return ExitCode::from(2);
         }
     };
-    match load(&options).and_then(|creature| start(creature, options, open_window)) {
+    let loaded = load(&options).or_else(|error| options.explain_in_window(error));
+    match loaded.and_then(|creature| start(creature, options, open_window)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("flesh-carver: {error}");
@@ -269,7 +283,7 @@ fn load(options: &Options) -> Result<Creature, Box<dyn Error>> {
         if !options.sliders.is_empty() {
             return Err("--set needs a creature file".into());
         }
-        let mut arm = Creature::demo();
+        let mut arm = Creature::demo_quickly();
         arm.studio.set_bend(options.bend);
         return Ok(arm);
     };
@@ -283,10 +297,13 @@ fn load(options: &Options) -> Result<Creature, Box<dyn Error>> {
 fn start(
     mut creature: Creature,
     options: Options,
-    open_window: impl FnOnce(Creature, OrbitCamera, bool) -> Result<(), Box<dyn Error>>,
+    open_window: impl FnOnce(Creature, OrbitCamera) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     if options.export.is_some() || options.shot.is_some() {
         creature.studio.finish_clay();
+    }
+    if options.shot.is_some() {
+        creature.studio.finish_tint();
     }
     if let Some(path) = &options.export {
         if let Some(fat) = options.fat {
@@ -358,7 +375,7 @@ fn start(
         return Ok(());
     }
     let Some(path) = &options.shot else {
-        return open_window(creature, camera, options.show_bones);
+        return open_window(creature, camera);
     };
     if let Some(fat) = options.fat {
         creature.studio.set_fat(fat);
@@ -422,4 +439,34 @@ fn start(
         save_image(&gpu, &renderer, &frame, &path)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_broken_file_opens_the_window_and_says_so() {
+        let path = std::env::temp_dir().join(format!("broken-{}.flesh", std::process::id()));
+        std::fs::write(&path, "not a creature (((").unwrap();
+        let file = path.to_str().unwrap().to_owned();
+        let mut told = None;
+        let window = |creature, camera| {
+            let mut app = app::start(creature, camera);
+            // The sample gets ready meanwhile, which must not wipe it away.
+            app.wait_for_creature();
+            told = app.desk().message.map(str::to_owned);
+            app.act(crate::desk::Action::Demo);
+            assert_eq!(app.desk().message, None);
+            Ok(())
+        };
+        let _ = run([file.clone()].into_iter(), "", window);
+        assert!(told.unwrap().contains("cannot be opened"));
+
+        // A script has to learn of it, though.
+        let shot = [file, "--shot".into(), "never.png".into()];
+        let ended = run(shot.into_iter(), "", |_, _| panic!("it opened a window"));
+        assert_ne!(ended, ExitCode::SUCCESS);
+        std::fs::remove_file(path).unwrap();
+    }
 }

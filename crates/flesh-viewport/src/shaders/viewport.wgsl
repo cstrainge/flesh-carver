@@ -159,6 +159,11 @@ fn skin_at(p: vec3f, h: f32, skin: f32) -> Skin {
         let smoothed = smooth_normal(p);
         if any(smoothed != vec3f(0.0)) {
             out.normal = smoothed;
+            if tint_entry(0u).y != 0u {
+                // `tinted` goes by where the skin was at rest.
+                clay_measure(p, h * sqrt(3.0), skin);
+                clay_measured();
+            }
             if !may_shine_through(p, smoothed) {
                 return out;
             }
@@ -675,6 +680,73 @@ fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32
     return color + vec3f(0.85) * glint + vec3f(0.16, 0.19, 0.25) * sheen * occlusion;
 }
 
+// What the looks on the creature come to at a point: a color to add to what is left of its own,
+// and how rough and metallic they make it, both as much as they cover.
+struct Tint {
+    color: vec3f,
+    keep: f32,
+    rough: f32,
+    metal: f32,
+}
+
+// TintLayer in tint.rs has what is in these.
+@group(0) @binding(18) var tint_table: texture_2d<u32>;
+@group(0) @binding(19) var tint_colors: texture_3d<f32>;
+@group(0) @binding(20) var tint_surfaces: texture_3d<f32>;
+const TINT_WIDTH = 1024u;
+const TINT_HEAD = 2u;
+const TINT_NODES = 5.0;
+
+fn tint_entry(i: u32) -> vec2u {
+    return textureLoad(tint_table, vec2u(i % TINT_WIDTH, i / TINT_WIDTH), 0).xy;
+}
+
+// `skin_at` has to have been there before. It knows where the skin was at rest.
+fn tinted(p: vec3f, plate: u32) -> Tint {
+    let none = Tint(vec3f(0.0), 1.0, 0.0, 0.0);
+    let head = tint_entry(0u);
+    if head.y == 0u {
+        return none;
+    }
+    var q = clay_middle;
+    if plate != NO_PLATE {
+        q = in_plate(plate, p);
+    } else if (sizes.clay & 3u) == 0u {
+        clay_at = clay_data[CLAY_LOOKS];
+        if clay_at == 0u {
+            return none;
+        }
+        q = clay_to_mold(skin_source(p).at, 0.0).xyz;
+        clay_at = 0u;
+    }
+    let at = q / bitcast<f32>(head.x);
+    let brick = floor(at);
+    let which = vec3u(vec3i(brick) & vec3i(1023));
+    let place = which.x | (which.y << 10u) | (which.z << 20u);
+    let on = select(plate + 1u, 0u, plate == NO_PLATE);
+    let mixed = (place * 0x9e3779b1u) ^ (on * 0x85ebca77u);
+    var slot = (mixed ^ (mixed >> 15u)) & head.y;
+    var found = 0u;
+    while spend() {
+        let entry = tint_entry(TINT_HEAD + slot);
+        if entry.y == 0u {
+            return none;
+        }
+        if entry.x == place && (entry.y >> 20u) == on {
+            found = (entry.y & 0xfffffu) - 1u;
+            break;
+        }
+        slot = (slot + 1u) & head.y;
+    }
+    let wide = tint_entry(1u);
+    let corner = vec3f(vec3u(found % wide.x, found / wide.x % wide.x, found / wide.x / wide.x));
+    let node = corner * TINT_NODES + 0.5 + (at - brick) * (TINT_NODES - 1.0);
+    let there = node / (vec3f(wide.xxy) * TINT_NODES);
+    let color = textureSampleLevel(tint_colors, solid_sampler, there, 0.0);
+    let surface = textureSampleLevel(tint_surfaces, solid_sampler, there, 0.0);
+    return Tint(color.rgb * color.rgb, color.a, surface.x, surface.y);
+}
+
 fn clay(p: vec3f, surface: Skin, ray: vec3f, layers: Flesh) -> vec3f {
     let n = surface.normal;
     let key = view.lamp;
@@ -725,11 +797,22 @@ fn clay(p: vec3f, surface: Skin, ray: vec3f, layers: Flesh) -> vec3f {
         solid = ivory_at(p);
     }
     let plate = mix(solid, STAIN, clamp(stain, 0.0, 1.0) * 0.85);
-    var color = mix(tissue * mix(1.0, 0.6, cut), plate, bare) * (direct + sky);
-    let through = surface.sheer * (1.0 - bare) * (1.0 - inside);
-    color += (tissue + 0.02) * BACKLIT * (LAMP * 1.6 * through * shadow);
+    var color = mix(tissue * mix(1.0, 0.6, cut), plate, bare);
     // Teeth are hard but no plate, and take no paint.
     let is_tooth = bare > 0.5 && layers.plate == NO_PLATE;
+    var tint = Tint(vec3f(0.0), 1.0, 0.0, 0.0);
+    if !is_tooth {
+        tint = tinted(p, select(NO_PLATE, layers.plate, bare > 0.5));
+    }
+    let covered = 1.0 - tint.keep;
+    color = color * tint.keep + tint.color;
+    // Metal has no color of its own but that of what shows in it.
+    let mirror = reflect(ray, n);
+    let around = mix(0.25, 1.3, smoothstep(-0.3, 0.8, dot(mirror, view.sky))) * vec3f(0.90, 0.95, 1.0) * occlusion;
+    // Light that comes through takes on the color of the skin, paint and all.
+    let through = surface.sheer * (1.0 - bare) * (1.0 - inside) * (1.0 - tint.metal);
+    let glow = (color + 0.02) * BACKLIT * (LAMP * 1.6 * through * shadow);
+    color = color * mix(direct + sky, 0.35 * direct + around, tint.metal); + glow;
     if clay_data[CLAY_MASK] != 0u && !is_tooth {
         let paint = painted(p, select(NO_PLATE, layers.plate, bare > 0.5));
         let coat = clay_vector(CLAY_PAINT).xyz * (0.4 * direct + 0.6 * sky + 0.1);
@@ -738,7 +821,12 @@ fn clay(p: vec3f, surface: Skin, ray: vec3f, layers: Flesh) -> vec3f {
 
     let halfway = normalize(key - ray);
     let gloss = pow(max(dot(n, halfway), 0.0), 42.0) * mix(0.16, 0.5, max(max(healed * 0.6, max(cut, max(inside, 1.6 * layers.raw))) * (1.0 - bare), shine * bare));
-    color += BONE * gloss * shadow * max(facing, 0.0);
+    // What a look covers shines as it says: the smoother, the smaller and brighter.
+    let rough = clamp(tint.rough / max(covered, 1e-3), 0.05, 1.0);
+    let shiny = pow(1.0 - rough, 2.0);
+    let own = pow(max(dot(n, halfway), 0.0), mix(6.0, 220.0, shiny)) * mix(0.03, 1.1, shiny);
+    let glint = mix(BONE, tint.color / max(max(tint.color.x, max(tint.color.y, tint.color.z)), 1e-3), tint.metal);
+    color += (BONE * gloss * tint.keep + glint * own * covered * (1.0 + tint.metal)) * shadow * max(facing, 0.0);
 
     // A thin line at the outline. If it were wider, all of a palm that is seen at a shallow angle
     // would turn pale, with an edge where a finger bends away.

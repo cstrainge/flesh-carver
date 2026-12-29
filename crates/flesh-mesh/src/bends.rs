@@ -299,14 +299,15 @@ impl Fold {
 
     fn moves(&self, rest: &Field, shape: &Shape) -> Moves {
         let own = shape.mesh.hung.iter();
-        let own = own.filter(|hung| self.panels.contains(&hung.panel));
-        let moves = own.filter_map(|hung| {
+        let own = own.filter_map(|hung| Some((hung, hung.panel?)));
+        let own = own.filter(|(_, panel)| self.panels.contains(panel));
+        let moves = own.filter_map(|(hung, panel)| {
             let [front, on] = hung.facing;
-            let row = hung.panel - self.panels.start;
+            let row = panel - self.panels.start;
             let along = (row as f32 + hung.along) / self.panels.len() as f32;
             let share = 1.0 - 2.0 * (along - self.at).abs();
             let [from, to] = self.deepest[row];
-            let (high, slope) = rest.webs()[hung.panel].panel.shut(hung.across);
+            let (high, slope) = rest.webs()[panel].panel.shut(hung.across);
             let deep = (from + (to - from) * hung.along) * share;
             let leaning = (front - on * (slope * share)).normalize_or(front);
             let normal = (leaning - front) * hung.side;

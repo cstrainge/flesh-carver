@@ -934,7 +934,9 @@ const CLAY_PAINT = 18u;
 const CLAY_STIFF = 21u;
 // A number that is wrong should not keep the card busy.
 const MOST_PATCHES = 512u;
-const CLAY_HEAD = 22u;
+// Where the bones for looks are, or 0 if the clay on the skin has them.
+const CLAY_LOOKS = 22u;
+const CLAY_HEAD = 23u;
 const PATCH_WORDS = 20u;
 // The words of one bone, of one cell and of one page.
 const BONE_WORDS = 35u;
@@ -951,6 +953,9 @@ var<private> clay_at: u32 = 0u;
 // mold than the flesh is, or its facets would show. The numbers say how much more.
 var<private> clay_middle: vec3f;
 var<private> clay_spread: vec3f = vec3f(1.0);
+// What the broader look leaves out of how high the clay is there. Without this, thick clay would
+// come out lower than it is, and what is buried in it would seem to be the surface.
+var<private> clay_missed: f32 = 0.0;
 // The same place now, and how far around it is measured. 0 is when nothing is.
 var<private> clay_spot: vec3f;
 var<private> clay_step: f32 = 0.0;
@@ -1279,7 +1284,7 @@ fn clay_height(p: vec3f, skin: f32) -> vec3f {
     let height = clay_coarse(clay_middle + offset * clay_spread.x) / clay_spread.x
         + clay_fine(clay_middle + offset * clay_spread.y) / clay_spread.y
         + clay_finest(clay_middle + offset * clay_spread.z) / clay_spread.z;
-    return vec3f(height, slope, 1.0);
+    return vec3f(height + clay_missed, slope, 1.0);
 }
 
 // Gets ready to measure a normal at `p` from points this far from it. Until
@@ -1293,8 +1298,18 @@ fn clay_measure(p: vec3f, reach: f32, skin: f32) {
     clay_step = reach;
     if (sizes.clay & 3u) != 0u {
         let source = skin_source(p).at;
-        clay_middle = clay_to_mold(source, skin + clay_height(source, skin).x).xyz;
-        clay_spread = clay_spread_for(reach);
+        clay_look_around(clay_to_mold(source, skin + clay_height(source, skin).x).xyz, reach);
+    }
+}
+
+// Looks at the clay at hand more broadly around this place on its mold.
+fn clay_look_around(middle: vec3f, reach: f32) {
+    clay_middle = middle;
+    clay_spread = clay_spread_for(reach);
+    clay_missed = 0.0;
+    if any(clay_spread != vec3f(1.0)) {
+        let heights = vec3f(clay_coarse(middle), clay_fine(middle), clay_finest(middle));
+        clay_missed = dot(heights, 1.0 - 1.0 / clay_spread);
     }
 }
 
@@ -1342,13 +1357,14 @@ fn clay_on_plate(index: u32) -> u32 {
 fn clay_coat_plate(index: u32, q: vec3f, bare: f32) -> Coated {
     let middle = clay_middle;
     let spread = clay_spread;
+    let missed = clay_missed;
     if clay_step > 0.0 {
-        clay_middle = in_plate(index, clay_spot);
-        clay_spread = clay_spread_for(clay_step);
+        clay_look_around(in_plate(index, clay_spot), clay_step);
     }
     let coated = clay_coat(q, bare, plates[index].slope, clay_number(clay_at + CLAY_REACH));
     clay_middle = middle;
     clay_spread = spread;
+    clay_missed = missed;
     return coated;
 }
 
@@ -1393,6 +1409,7 @@ fn painted(p: vec3f, plate: u32) -> f32 {
 fn clay_measured() {
     clay_step = 0.0;
     clay_spread = vec3f(1.0);
+    clay_missed = 0.0;
 }
 
 // How many heads and eyes there are, where the eyes and the shaped bones start, then
@@ -2535,8 +2552,9 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
     }
     if sizes.hide != 0u {
         let high = hide_number(8u);
-        // Further out it does not matter which piece is near.
-        if layers.skin > 2.0 * high {
+        // Further out it does not matter which piece is near. All points that a normal is
+        // measured from have to be on the same side of that, or it comes out bent.
+        if layers.skin > 2.0 * high && clay_step <= 0.0 {
             horizon_from_here = min(horizon_from_here, (layers.skin - high) / layers.slope);
             layers.skin -= high;
         } else {

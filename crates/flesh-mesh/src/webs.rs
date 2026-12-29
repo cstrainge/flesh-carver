@@ -311,7 +311,7 @@ impl Sheet<'_> {
         Hung {
             point: 0,
             holds,
-            panel: self.places[index],
+            panel: Some(self.places[index]),
             across: u,
             along: v,
             facing: [front, (on - back).normalize_or_zero()],

@@ -21,6 +21,9 @@ const HELD: f32 = 0.97;
 const MOST: usize = 4;
 /// How far a twist turns, in radians, for each width that the second point is away.
 pub(super) const TURN: f32 = 3.0;
+/// The most that it gets to, in radians, however far away that is. The bone below stays where it
+/// is, and flesh that is wound up more than that turns into thin sheets around it.
+const TURNED: f32 = 1.6;
 /// The same for how much a lump grows: by e to the power of this.
 pub(super) const GROWTH: f32 = 1.5;
 /// How much further out than the brush is wide something still moves. That is only what gives
@@ -110,8 +113,9 @@ fn weights(node: usize) -> (usize, [f32; 3]) {
 
 impl Flow {
     /// Where what ends up at the nodes of a page comes from, as a way from each of them. Next to
-    /// bones that is only right to about a voxel, unless it has to be `exact`.
-    pub fn sources(&self, corner: Vec3, voxel: f32, exact: bool) -> Box<[Vec3; PAGE]> {
+    /// bones that is only right to about a voxel, unless it has to be `exact`. `even` works out
+    /// every one: where a page like that meets one of the others, the difference shows as a line.
+    pub fn sources(&self, corner: Vec3, voxel: f32, exact: bool, even: bool) -> Box<[Vec3; PAGE]> {
         let mut ways = Box::new([Vec3::ZERO; PAGE]);
         let place = |node: [usize; 3]| corner + Vec3::from_array(node.map(|i| i as f32)) * voxel;
         let way = |node: [usize; 3]| {
@@ -119,7 +123,7 @@ impl Flow {
             self.source(q) - q
         };
         let mut knots = [Vec3::ZERO; KNOTS * KNOTS * KNOTS];
-        let mut is_rough = self.width < ROUGH * voxel;
+        let mut is_rough = even || self.width < ROUGH * voxel;
         for (i, to) in knots.iter_mut().enumerate() {
             let knot = [i % KNOTS, i / KNOTS % KNOTS, i / KNOTS / KNOTS].map(|i| i * LEAP);
             if is_rough {
@@ -229,6 +233,15 @@ impl Flow {
 }
 
 impl Clay {
+    /// How far a twist with a brush of this width gets when the hand goes this far: the further,
+    /// the more the flesh resists. The stroke keeps what comes out of this, so it is up to the
+    /// tool to ask.
+    #[must_use]
+    pub fn resisted_twist(by: f32, width: f32) -> f32 {
+        let most = TURNED / TURN * width;
+        most * (by / most).tanh()
+    }
+
     /// Drags flesh along with a brush that took hold at one place and let go at another.
     pub(super) fn drag(&mut self, brush: Brush, width: f32, strength: f32, [from, to]: [Vec3; 2]) {
         let way = (to - from) / width;
@@ -331,7 +344,7 @@ mod tests {
                 [0.1, 0.5, 0.0],
             ] {
                 let corner = Vec3::from_array(corner);
-                let ways = flow.sources(corner, voxel, true);
+                let ways = flow.sources(corner, voxel, true, false);
                 for (i, way) in ways.iter().enumerate() {
                     let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
                     let q = corner + Vec3::from_array(node.map(|i| i as f32)) * voxel;

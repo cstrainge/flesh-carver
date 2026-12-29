@@ -638,6 +638,14 @@ impl Armature {
         self.sprout_at(joint.0).is_some()
     }
 
+    /// The first joints of the limbs that [sprout](Self::sprout) from a joint, or from a bone
+    /// that starts there.
+    pub fn sprouts_on(&self, joint: JointId) -> impl Iterator<Item = JointId> {
+        let limbs = (1..).zip(&self.limbs);
+        let limbs = limbs.filter(move |(_, limb)| limb.parent == joint.0 && limb.sprout.is_some());
+        limbs.map(|(index, _)| JointId(index))
+    }
+
     /// The ends of the bone that a limb [sprouts](Self::sprout) from.
     pub fn bone_under(&self, joint: JointId) -> [Option<JointId>; 2] {
         let Some(sprout) = self.sprout_at(joint.0) else {
