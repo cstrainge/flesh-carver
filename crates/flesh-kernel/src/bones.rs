@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 
-use crate::{Armature, CrossSection, Field, JointId, Part, Pose, TaperedCapsule};
+use crate::{Armature, CrossSection, Field, JointId, Part, Pose, Rooting, TaperedCapsule};
 
 /// How thick a bone is next to its flesh, if nobody says.
 const CORE: f32 = 0.4;
@@ -178,6 +178,7 @@ impl Armature {
             is_muscle: false,
             continues: false,
             is_secondary,
+            rooting: Rooting::GoesOn,
         };
 
         let mut parts = Vec::new();

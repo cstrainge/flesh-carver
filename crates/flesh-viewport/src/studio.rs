@@ -42,6 +42,7 @@ mod fuse;
 mod group;
 mod group_gizmo;
 mod growing_hair;
+mod hair_style;
 mod hide;
 mod in_hand;
 mod isolate;

@@ -2,7 +2,7 @@
 
 use std::f32::consts::TAU;
 
-use flesh_kernel::{Armature, Field, Quat, Scar, Strand, Vec2, Vec3};
+use flesh_kernel::{Armature, Field, HairLook, Quat, Scar, Strand, Vec2, Vec3};
 use rayon::prelude::*;
 
 use super::{
@@ -89,6 +89,7 @@ struct Soil<'a> {
     strands: &'a [Vec<Strand>],
     size: f32,
     brush: HairBrush,
+    look: HairLook,
 }
 
 /// A place for a lock.
@@ -113,6 +114,7 @@ impl Studio {
             strands: &self.strands,
             size: self.size,
             brush: self.hair.brush,
+            look: self.hair.look,
         }
     }
 
@@ -388,7 +390,7 @@ impl Soil<'_> {
             );
             run.push(before + (at - before).normalize_or(heading) * step);
         }
-        Scar::lock(width, brush.fill, self.flesh, &run)
+        Scar::lock(width, brush.fill, self.flesh, &run).map(|lock| lock.with_look(self.look))
     }
 
     /// Whether what a lock grows on is hard all through, as a claw is.
