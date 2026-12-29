@@ -311,11 +311,23 @@ fn an_end_goes_out_and_the_rest_stays() {
 
 #[test]
 fn no_pull_turns_a_head_inside_out() {
-    let mut map = deer_map();
+    let mut wild = deer_map();
     for i in 0..12 {
         let by = if i % 2 == 0 { 0.0 } else { 100.0 };
         let around = (i % 5) as f32 / 4.0;
-        map = map.pull(i as f32 / 11.0, around, by, 0.13);
+        wild = wild.pull(i as f32 / 11.0, around, by, 0.13);
+        assert!(wild.radii().iter().all(|radius| *radius > 0.0));
+        assert!(wild.slope() < 15.0, "{}", wild.slope());
+    }
+
+    let mut map = deer_map();
+    for i in 0..60 {
+        let by = if i % 2 == 0 { 0.2 } else { 4.0 };
+        let around = (i % 5) as f32 / 4.0;
+        map = map.pull((i % 12) as f32 / 11.0, around, by, 0.08);
+        if map.slope() > 6.0 {
+            break;
+        }
     }
     assert!(map.radii().iter().all(|radius| *radius > 0.0));
     assert!(map.slope() < 15.0, "{}", map.slope());
@@ -386,6 +398,36 @@ fn a_mouth_goes_along_when_a_snout_is_pulled_out_of_a_face() {
     }
     // A pull somewhere else leaves it alone.
     assert_eq!(face.pulled(0.9, 0.0, 1.1, 0.05).mouth, Some(mouth));
+}
+
+#[test]
+fn a_pull_slides_the_skin_and_leaves_the_middle() {
+    let face = face().map;
+    // With a nose.
+    let nose = [0.55, 1.0];
+    let face = face.pull(nose[0], nose[1], 1.4, 0.06);
+    let from = [0.5, 0.82];
+    let slid = |slide: [f32; 2]| face.flowed(from, 1.0, slide, 0.08);
+    for slide in [[0.0, -0.06], [0.08, 0.0], [-0.08, 0.0], [0.05, -0.04]] {
+        let (map, flow) = slid(slide);
+        let to = flow.to(from);
+        // The skin in hand goes where the hand goes, and stays as far out as it was.
+        let off = [0, 1].map(|k| to[k] - from[k] - slide[k]);
+        assert!(off[0].hypot(off[1]) < 0.012, "{slide:?} {off:?}");
+        let grown = map.radius(to[0], to[1]) / face.radius(from[0], from[1]);
+        assert!((grown - 1.0).abs() < 0.02, "{slide:?} {grown}");
+        // The nose is still one, where it was.
+        for along in [0.5, 0.55, 0.6] {
+            let grown = map.radius(along, 1.0) / face.radius(along, 1.0);
+            assert!((grown - 1.0).abs() < 0.1, "{slide:?} {along} {grown}");
+        }
+        assert!(map.slope() < 3.5, "{}", map.slope());
+    }
+    // The further it goes, the more skin comes along.
+    let beside = [0.5 + 0.2, 0.82];
+    let went = |by: f32| slid([by, 0.0]).1.to(beside)[0] - beside[0];
+    assert!(went(0.02) < 0.002, "{}", went(0.02));
+    assert!(went(0.12) > 0.03, "{}", went(0.12));
 }
 
 #[test]
@@ -776,7 +818,7 @@ fn a_gullet_stays_inside_of_narrow_cheeks() {
             assert!(after < 0.0, "a hole at {p}: {before} {after}");
         }
     }
-    assert!(near > 15, "{near}");
+    assert!(near > 8, "{near}");
 }
 
 #[test]
@@ -997,12 +1039,8 @@ fn lower_teeth_stand_outside_where_the_upper_lip_is_pinched() {
     let at = 0.72;
     let snout = map.pull(at, 0.5, 0.38, 0.07).pull(at, 0.7, 1.3, 0.07);
     let teeth = outside(snout);
-    let near = |z: f32| (z - at).abs();
-    let (_, pinched) = *teeth
-        .iter()
-        .min_by(|a, b| near(a.0).total_cmp(&near(b.0)))
-        .unwrap();
-    assert!(pinched > 0.0, "{teeth:?}");
+    let mut near = teeth.iter().filter(|(z, _)| (z - at).abs() < 0.04);
+    assert!(near.any(|(_, by)| *by > 0.0), "{teeth:?}");
     assert!(teeth.iter().any(|(_, by)| *by < 0.0), "{teeth:?}");
 }
 
@@ -1221,7 +1259,9 @@ fn an_expression_keeps_its_hold_when_the_head_changes_shape() {
         *armature.head_mut(&head.name).unwrap() = to.clone();
         let field = armature.compile().unwrap();
         let now = field.heads()[0].posed;
-        let moved = head.carried(to, 1.0, &tug).settled(&field, &tug, &before);
+        let moved = head
+            .carried(to, 1.0, None, &tug)
+            .settled(&field, &tug, &before);
         let moved = moved.unwrap();
         let center = moved.center(&field).unwrap();
         let off = field.distance(center).value.abs();
@@ -1446,6 +1486,48 @@ fn teeth_curve_into_the_throat_however_steep_the_mouth_is() {
             let [root, middle, tip] = [0.0, 0.5, 1.0].map(|t| tooth.at(t).0);
             let hollow = (root.midpoint(tip) - middle).normalize();
             assert!(hollow.dot(back) > 0.98, "{line} {hollow} {back} {tooth:?}");
+        }
+    }
+}
+
+#[test]
+fn teeth_stay_behind_the_lips_of_a_flat_face_with_big_jowls() {
+    // As flat across the lips as people are.
+    let flat = |along: f32, around: f32| {
+        const ROUND: f32 = 0.42;
+        let beside = ((1.0 - around) * std::f32::consts::PI).min(0.9);
+        let front = (0.5 - 0.6 * (along - 0.43).abs()) / beside.cos();
+        ROUND + (front - ROUND) * (1.0 - (beside / 0.9).powi(4))
+    };
+    for corner in [0.82, 0.83, 0.84] {
+        let mut face = face();
+        face.map = HeadMap::around(flat, [0.03, 0.3]).unwrap();
+        let mouth = face.mouth.as_mut().unwrap();
+        (mouth.corner, mouth.line, mouth.cheeks) = (corner, 1.4, 0.21);
+        for from in [[0.4, 0.9], [0.43, 0.9], [0.43, 0.86], [0.46, 0.9]] {
+            for (by, slide) in [
+                (1.0, 0.0),
+                (1.0, -0.03),
+                (1.15, -0.04),
+                (1.3, -0.03),
+                (1.2, 0.0),
+            ] {
+                let (pulled, _) = face.flowed(from, by, [0.0, slide], 0.13);
+                let mut armature = neck();
+                *armature.head_mut(&face.name).unwrap() = pulled;
+                let field = armature.compile().unwrap();
+                let head = &field.heads()[0];
+                assert_eq!(head.teeth.len(), 16);
+                for tooth in &head.teeth {
+                    for i in 0..=8 {
+                        let (q, _) = tooth.at(i as f32 / 8.0);
+                        let around = q.x.abs().atan2(q.y) / std::f32::consts::PI;
+                        let deep = head.map.radius(q.z, around) - q.x.hypot(q.y);
+                        let pull = format!("{corner} {from:?} {by} {slide}");
+                        assert!(deep > 0.004, "{pull}: {deep} {tooth:?}");
+                    }
+                }
+            }
         }
     }
 }

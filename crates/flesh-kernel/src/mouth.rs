@@ -1125,11 +1125,8 @@ impl Mouth {
                 let wide = |lip: Vec3, inset: f32| wide_at(along, lip, inset);
                 // Where the upper lip is pinched, the lower teeth stand outside instead.
                 let [upper, lower] = [LIP, -LIP].map(|off| wide(off * up, 0.0).unwrap_or(0.0));
-                // At the front of a flat face the skin goes almost straight across, and much
-                // further to the side is hardly any further out.
-                let at = |side: f32| skin(place(along, upper + side) + LIP * up);
-                let slope = ((at(2e-3) - at(-2e-3)) / 4e-3).clamp(0.0, 1.0);
-                let pinch = (slope * (lower - upper) / PINCH).clamp(0.0, 1.0);
+                // Unless none are to hang out.
+                let pinch = self.overbite * ((lower - upper) / PINCH).clamp(0.0, 1.0);
                 let mut bite = OVERBITE[jaw];
                 if !is_lower {
                     // Without a gap between the lips they hang in front of the lower one.
