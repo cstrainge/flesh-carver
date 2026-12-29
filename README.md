@@ -103,8 +103,11 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   loose limbs and all. Drag a key to change when it happens, or hold Alt to leave a copy
   behind. A creature can have many *Moves*, and *Loop* makes one go round and round. What is
   pinned in two keys in a row stays put on the way, so a foot does not slip. The pose that the
-  creature has outside of the timeline stays as it is. The sample arm comes with one, *fist*.
-  Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around. In Play eyes blink, and a creature
+  creature has outside of the timeline stays as it is. Jaws, eyes and expressions have small
+  keys of their own, so the head goes on turning through a wink. *Blink* shuts all eyes at the
+  frame you are on and opens them again right after. The sample arm comes with one, *fist*.
+  Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around.
+  *Look at me* turns all eyes to you. In Play eyes blink, and a creature
   that has no pose bites.
   *New expression* teaches the creature something to do, such as a snarl. Pick a name, drag the
   face to where the snarl takes it, and press *Done*. From then on a slider plays it. Jaws,
