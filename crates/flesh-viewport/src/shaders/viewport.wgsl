@@ -194,6 +194,10 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
         last = vec2f(t, away);
         t += min(step, flesh.horizon);
     }
+    if t < span.y && steps_left > 0u && last.y >= 0.0 && t - last.x < blur {
+        // Out of patience right along the skin, not past it.
+        return t;
+    }
     return -1.0;
 }
 
@@ -621,12 +625,34 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
         return vec4f(1.0, 1.0, 1.0, covered(position.xy));
     }
     var color = vec3f(0.0);
+    // A few slow rays in one pixel would keep the card busy for too long, and no smaller piece of
+    // the image helps against that. Such a pixel makes do with fewer samples.
+    var unfinished = vec3f(0.0);
+    var spent = 0u;
+    var count = 0u;
     for (var i = 0u; i < samples * samples; i++) {
-        let offset = (vec2f(f32(i % samples), f32(i / samples)) + 0.5) / f32(samples) - 0.5;
+        // One more try if the first ray did not get anywhere.
+        if spent >= select(MOST_STEPS, 2u * MOST_STEPS, count == 0u) {
+            break;
+        }
+        // From the middle, and then all over the pixel.
+        let spot = (samples * samples / 2u + i * (samples + 1u)) % (samples * samples);
+        let offset = (vec2f(f32(spot % samples), f32(spot / samples)) + 0.5) / f32(samples) - 0.5;
         let uv = (position.xy + offset) / view.size * 2.0 - 1.0;
-        color += shade(vec2f(uv.x, -uv.y)).xyz;
+        let seen = shade(vec2f(uv.x, -uv.y)).xyz;
+        spent += MOST_STEPS - steps_left;
+        if steps_left > 0u {
+            color += seen;
+            count++;
+        } else if count == 0u {
+            // Better than nothing, until one gets to its end.
+            unfinished = seen;
+        }
     }
-    return vec4f(color / f32(samples * samples), 1.0);
+    if count == 0u {
+        return vec4f(unfinished, 1.0);
+    }
+    return vec4f(color / f32(count), 1.0);
 }
 
 struct Deep {

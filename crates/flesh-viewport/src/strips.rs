@@ -177,7 +177,7 @@ impl Strips {
         let can_grow = if most < MANY {
             slowest < FAST
         } else {
-            (EMPTY..0.4 * FAST).contains(&slowest)
+            (EMPTY..0.8 * FAST).contains(&slowest)
         };
         if can_grow {
             self.most.set((2.0 * most).min(self.roof.get()));
