@@ -43,6 +43,7 @@ use crate::{
     pen::Pen,
     rooms::{Folds, Rooms},
     side::Side,
+    timeline::Time,
     view::{Sharpness, View},
 };
 
@@ -208,6 +209,7 @@ pub struct Shell {
     pub app: App,
     pub bar: Bar,
     pub side: Side,
+    pub time: Time,
     folds: Folds,
     rooms: Rooms,
     view: Option<View>,
@@ -251,10 +253,12 @@ impl Shell {
             may_close.unwrap_or(true)
         });
         app.give_own_place();
+        app.give_timeline();
         Self {
             app,
             bar: Bar::default(),
             side: Side::default(),
+            time: Time::default(),
             folds: Folds::default(),
             rooms: Rooms::new([1280.0, 800.0], Folds::default()),
             view: None,
@@ -464,6 +468,12 @@ impl Shell {
         let room = window.viewport_size();
         self.rooms = Rooms::new([room.width, room.height].map(f32::from), self.folds);
         self.rooms.brush = over::brush_width(&self.app.desk());
+        if self.app.desk().timeline.is_some() {
+            self.rooms.time = Rooms::TIMELINE;
+        } else {
+            self.time.shows_moves = false;
+            self.end_typing(false, window, cx);
+        }
         let [_, _, width, height] = self.rooms.view();
         self.app.set_sheet(Sheet {
             size: [width, height].map(|side| ((side * scale).round() as u32).max(1)),
@@ -611,7 +621,10 @@ impl Shell {
         let Some(button) = button(event.button) else {
             return;
         };
-        if self.drop_slider(window, cx) || self.drop_color(window, cx) || self.drop_ball(window, cx)
+        if self.drop_slider(window, cx)
+            || self.drop_color(window, cx)
+            || self.drop_ball(window, cx)
+            || self.drop_time(event.modifiers.alt, window, cx)
         {
             return;
         }
@@ -659,12 +672,15 @@ impl Shell {
         if self.pull_slider(event.position, window, cx)
             || self.pull_color(event.position, window, cx)
             || self.pull_ball(event.position, window, cx)
+            || self.pull_time(event.position, window, cx)
         {
             return;
         }
         self.app.set_modifiers(modifiers(event.modifiers));
-        let is_typing =
-            self.search.is_some() || self.note.is_some() || self.side.is_typing(window, cx);
+        let is_typing = self.search.is_some()
+            || self.note.is_some()
+            || self.is_typing_time()
+            || self.side.is_typing(window, cx);
         let is_covered = is_typing || !self.shows_creature_at(event.position);
         self.app.set_panels(is_covered, is_typing);
         self.feel_pen();
@@ -693,11 +709,15 @@ impl Shell {
             }
             return;
         }
+        if self.time.shows_moves && event.keystroke.key == "escape" {
+            self.time.shows_moves = false;
+            return cx.notify();
+        }
         if self.menu_key(&event.keystroke.key, window, cx) {
             return;
         }
         // Letters go into the field and are no keys for tools then.
-        if self.note.is_some() || self.side.is_typing(window, cx) {
+        if self.note.is_some() || self.is_typing_time() || self.side.is_typing(window, cx) {
             self.app.set_panels(true, true);
         }
         if let Some(key) = key(&event.keystroke)
@@ -1287,7 +1307,9 @@ impl Render for Shell {
             .children(self.over(&rooms, cx))
             .children((rooms.tools > 0.0).then(|| self.tool_bar(&rooms, cx)))
             .children((rooms.side > 0.0).then(|| self.side(&rooms, window, cx)))
+            .children(self.timeline(&rooms, cx))
             .child(self.status())
+            .children(self.moves(&rooms, cx))
             .children(self.behind_menu(cx))
             .child(self.top(&rooms, cx))
             .children(self.question(cx))

@@ -637,3 +637,71 @@ fn the_graphics_card_is_started_again_twice_a_minute(cx: &mut TestAppContext) {
         assert!(shell.may_try_again(after(90)));
     });
 }
+
+/// A point on the line of time, as a share of its frames, with `up` from its bottom.
+fn on_line(
+    share: f32,
+    up: f32,
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> gpui::Point<Pixels> {
+    let [left, top, width, height] = shell.read_with(cx, |shell, _| shell.rooms.time().unwrap());
+    // The padding of the panel, and how far the line stays from its own edges.
+    let [start, long] = [left + 6.0 + 14.0, width - 2.0 * 20.0];
+    point(px(start + share * long), px(top + height - 6.0 - up))
+}
+
+#[gpui::test]
+fn a_move_is_made_on_the_timeline(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    act(&shell, Action::Demo, cx);
+    let line = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.app.desk().timeline.clone())
+    };
+    let before = shell.read_with(cx, |shell, _| shell.rooms.view());
+    cx.simulate_keystrokes("2 n");
+    let start = line(cx).expect("the timeline is open");
+    // The creature makes room for it.
+    let after = shell.read_with(cx, |shell, _| shell.rooms.view());
+    assert_eq!(after[3] + Rooms::TIMELINE, before[3]);
+
+    act(&shell, Action::NewMove, cx);
+    cx.simulate_keystrokes("i");
+    assert_eq!(line(cx).unwrap().keys, [0]);
+    let frames = line(cx).unwrap().frames;
+    let at = on_line(0.5, 30.0, &shell, cx);
+    cx.simulate_click(at, gpui::Modifiers::default());
+    assert_eq!(line(cx).unwrap().frame, 0.5 * frames as f32);
+    cx.simulate_keystrokes("i");
+    assert_eq!(line(cx).unwrap().keys, [0, frames / 2]);
+
+    // Dragging a key moves it, and with Alt it leaves a copy.
+    let [from, to] = [0.5, 0.25].map(|share| on_line(share, 13.0, &shell, cx));
+    drag(from, to, cx);
+    assert_eq!(line(cx).unwrap().keys, [0, frames / 4]);
+    cx.simulate_keystrokes("ctrl-z");
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(line(cx).unwrap().keys, [0, frames / 2]);
+
+    // How long it takes is typed, and so is its name.
+    shell.update_in(cx, |shell, window, cx| shell.type_length(window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("90");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(line(cx).unwrap().frames, 90);
+    shell.update_in(cx, |shell, window, cx| shell.type_name(window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("sculpt");
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+    cx.simulate_keystrokes("escape");
+    assert_ne!(&*line(cx).unwrap().name, "sculpt");
+    shell.update_in(cx, |shell, window, cx| shell.type_name(window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("wave");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(&*line(cx).unwrap().name, "wave");
+    assert_eq!(line(cx).unwrap().names.len(), start.names.len() + 1);
+
+    cx.simulate_keystrokes("n");
+    assert!(line(cx).is_none());
+}

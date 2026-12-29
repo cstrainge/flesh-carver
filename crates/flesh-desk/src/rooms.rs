@@ -28,6 +28,8 @@ pub struct Rooms {
     /// How wide what belongs to the brush is, over the creature. Whoever lays out the window
     /// says so.
     pub brush: f32,
+    /// How high the timeline under the creature is. Whoever lays out the window says so.
+    pub time: f32,
     /// Whether to save height.
     pub is_low: bool,
 }
@@ -60,6 +62,7 @@ impl Rooms {
             is_drawer,
             has_all_menus: width >= 900.0,
             brush: 0.0,
+            time: 0.0,
             is_low: height < 640.0,
         }
     }
@@ -72,8 +75,16 @@ impl Rooms {
             self.tools,
             self.top,
             (width - self.tools - side).max(1.0),
-            (height - self.top - self.bottom).max(1.0),
+            (height - self.top - self.bottom - self.time).max(1.0),
         ]
+    }
+
+    /// How high the timeline wants to be.
+    pub const TIMELINE: f32 = 90.0;
+
+    pub fn time(&self) -> Option<[f32; 4]> {
+        let [left, top, width, height] = self.view();
+        (self.time > 0.0).then_some([left, top + height, width, self.time])
     }
 
     /// What of that no panel covers.
@@ -159,6 +170,13 @@ mod tests {
                     }
                 }
                 assert!(rooms.ball().is_some(), "{rooms:?}");
+                assert_eq!(rooms.time(), None);
+                rooms.time = Rooms::TIMELINE;
+                let [x, y, w, h] = rooms.time().unwrap();
+                assert_eq!([x, w], [left, wide]);
+                assert_eq!(y + h + rooms.bottom, height);
+                let [.., creature] = rooms.view();
+                assert!(creature > 250.0 && y >= top + creature, "{rooms:?}");
             }
         }
     }
