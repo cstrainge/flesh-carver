@@ -411,6 +411,12 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             studio.stand("move1", dice.below(48) as u32);
             studio.blink();
             studio.tend_take();
+            studio.show_weight(dice.below(2) == 0);
+            studio.tend_weight();
+            studio.ghost(dice.between(0.0, 48.0));
+            if dice.below(4) == 0 {
+                studio.take_weight();
+            }
             studio.perform("move1", dice.between(0.0, 48.0), 0.3);
             studio.stop_playing();
         }
@@ -757,7 +763,10 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let Some(eye) = dice.pick(&eyes) else {
                 return name;
             };
-            let from = camera.locate(eye);
+            // Its rim gives another shape, or pulls the lid out from the side.
+            let off = dice.pick(&[0.0, 0.0, 0.02, 0.05]).unwrap();
+            let [x, y] = camera.locate(eye);
+            let from = [x + off, y];
             if studio.eye_under(camera.eye(), ray(from)).is_none() {
                 return "an eye that is out of sight".to_owned();
             }
@@ -772,6 +781,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 if dice.below(4) == 0 {
                     let has_ball = studio.tuned_eye().is_some_and(|eye| eye.has_ball);
                     studio.set_ball(!has_ball);
+                    studio.set_socket(dice.below(2) == 0);
                 }
                 let dials = studio.eye_dials();
                 let index = dice.below(dials.len());
@@ -807,6 +817,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 }
             }
             studio.set_pulls_skin(dice.below(2) == 0);
+            studio.set_eyes_together(dice.below(2) == 0);
             if studio.tug_press(&camera, ray(place)) {
                 for at in on_way(place, to, 3) {
                     studio.tug_drag(camera.eye(), ray(at));

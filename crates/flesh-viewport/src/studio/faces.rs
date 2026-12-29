@@ -225,6 +225,40 @@ impl Studio {
         })
     }
 
+    /// Whether there are more eyes than a mirror can pose at once.
+    pub fn has_many_eyes(&self) -> bool {
+        self.armature.eyes().len() > 2
+    }
+
+    /// Whether all eyes do what one of them is posed to do.
+    pub fn eyes_together(&self) -> bool {
+        self.eyes_together
+    }
+
+    pub fn set_eyes_together(&mut self, together: bool) {
+        self.eyes_together = together;
+    }
+
+    /// The same part of all eyes that have it, to look the same way or be as open.
+    fn all_eyes(&self, of: &str, part: &str, to: f32) -> Vec<(String, f32)> {
+        let lid = part.strip_prefix(".lid").and_then(|lid| lid.parse().ok());
+        let eyes = self.armature.eyes().iter().filter(|eye| match part {
+            ".look_front" | ".look_up" => eye.has_ball,
+            _ => eye.lids >= lid.unwrap_or(1),
+        });
+        // Eyes in front look at the same thing, as two of them do under a mirror.
+        let flesh = self.flesh();
+        let way = |name: &str| {
+            let mut eyes = flesh.eyes().iter().filter(|_| part == ".look_front");
+            let eye = eyes.find(|eye| *eye.name == *name);
+            let eye = eye.filter(|eye| (eye.turn * Vec3::Z).z > IN_FRONT);
+            eye.map_or(1.0, |eye| eye.front)
+        };
+        let to = to * way(of);
+        eyes.map(|eye| (format!("{}{part}", eye.name), to * way(&eye.name)))
+            .collect()
+    }
+
     /// Opens a jaw or an eye this far, and its twin if the mirror is on.
     fn set_opening(&mut self, name: &str, to: f32) {
         let part = self
@@ -249,7 +283,16 @@ impl Studio {
         });
         let other = if crosses { -to } else { to };
         let twin = twin.filter(|_| self.mirror).map(|twin| (twin, other));
-        for (name, to) in [Some((name.to_owned(), to)), twin].into_iter().flatten() {
+        let all = match &part {
+            Some((eye, part)) if self.eyes_together && self.has_many_eyes() => {
+                self.all_eyes(eye, part, to)
+            }
+            _ => [Some((name.to_owned(), to)), twin]
+                .into_iter()
+                .flatten()
+                .collect(),
+        };
+        for (name, to) in all {
             if let Some(rest) = self.opening_at_rest(&name) {
                 let is_open = (to - rest).abs() > AT_REST;
                 self.pose.open(&name, is_open.then_some(to));
@@ -327,5 +370,78 @@ impl Studio {
                 pose.open(&name, to.map(|to| between(rest, to)));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flesh_creature::Document;
+
+    use super::*;
+
+    #[test]
+    fn seventeen_eyes_blink_as_one() {
+        use std::fmt::Write as _;
+        let mut text = "creature watcher {\n  anatomy {\n    bone body {\n      \
+             points = [(0, 0, 0), (0, 0.4, 0)]\n      radius = 0.2\n    }\n"
+            .to_owned();
+        for i in 0..17 {
+            let (across, up) = (0.4 * (i % 5) as f32 - 0.8, 0.1 + 0.2 * (i / 5) as f32);
+            let lids = if i == 16 { 0 } else { 2 };
+            writeln!(
+                text,
+                "    eye watch{i} {{\n      parent = body.points[{up}]\n      \
+                 toward = ({across}, 0, 1)\n      size = 0.03\n      lids = {lids}\n    }}"
+            )
+            .unwrap();
+        }
+        text.push_str("  }\n}\n");
+        let folder = std::env::temp_dir().join(format!("flesh-watcher-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("watcher.flesh");
+        std::fs::write(&path, text).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(studio.has_many_eyes());
+        let moved = |studio: &Studio| {
+            let eyes = (0..17).filter(|i| studio.is_face_posed(&format!("watch{i}")));
+            eyes.count()
+        };
+
+        studio.new_expression("eyeBlink");
+        studio.turn_face(&"watch3".into(), 0.0);
+        studio.face_release();
+        assert_eq!(moved(&studio), 1);
+        studio.undo();
+        assert_eq!(moved(&studio), 0);
+
+        // The one without lids stays out of it.
+        studio.set_eyes_together(true);
+        studio.turn_face(&"watch3".into(), 0.0);
+        studio.face_release();
+        assert_eq!(moved(&studio), 16);
+        studio.finish_expression();
+        assert_eq!(moved(&studio), 0);
+        studio.express("eyeBlink", 1.0);
+        let open = |studio: &Studio| {
+            let eyes = studio.flesh().eyes().iter();
+            eyes.flat_map(|eye| &eye.lids)
+                .filter(|lid| lid.open > 0.01)
+                .count()
+        };
+        assert_eq!(open(&studio), 0);
+        studio.express("eyeBlink", 0.0);
+
+        // They look the same way, not crosswise.
+        studio.turn_face(&"watch3.look_front".into(), 0.4);
+        studio.face_release();
+        let flesh = studio.flesh();
+        let mut turned = flesh.eyes().iter().map(|eye| {
+            let ahead = eye.turn.inverse() * (eye.gaze * Vec3::Z);
+            ahead.x
+        });
+        let first = turned.next().unwrap();
+        assert!(first.abs() > 0.2);
+        assert!(turned.all(|x| (x - first).abs() < 1e-3));
     }
 }

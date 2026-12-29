@@ -3,7 +3,7 @@
 
 use std::f32::consts::PI;
 
-use flesh_kernel::{Armature, Field, Floor, JointId, Move, Pose, Quat, Vec3};
+use flesh_kernel::{Armature, Field, Floor, JointId, Move, Pose, Quat, Take, Vec3};
 
 use crate::{
     Bend, Model,
@@ -79,7 +79,13 @@ struct Mover<'a> {
 
 impl Mover<'_> {
     fn clip(&self, model: &Model, one: &Move) -> Option<Clip> {
-        let poses = (0..=one.frames).map(|frame| self.pose(one, frame));
+        // Limbs that are loose swing as they do on the timeline. Jiggle is not for bones.
+        let mut firm = self.armature.clone();
+        firm.set_jiggle(0.0);
+        let take = Take::has_any(&firm)
+            .then(|| Take::work_out(&firm, one, self.floor, None, |_| true))
+            .flatten();
+        let poses = (0..=one.frames).map(|frame| self.pose(one, take.as_ref(), frame));
         let poses: Vec<[Pose; 2]> = poses.collect::<Option<_>>()?;
         let placed: Vec<_> = poses.iter().map(|[_, bare]| self.placed(bare)).collect();
         let far = STILL * self.rest.bounding_sphere().1;
@@ -125,9 +131,12 @@ impl Mover<'_> {
 
     /// The creature at a frame, and the same without its expressions. Their shapes hold all
     /// that those do, also to the bones.
-    fn pose(&self, one: &Move, frame: u32) -> Option<[Pose; 2]> {
+    fn pose(&self, one: &Move, take: Option<&Take>, frame: u32) -> Option<[Pose; 2]> {
         // What loops is at its start again after its last frame, and the clip ends there.
-        let pose = one.at(self.armature, self.floor, frame as f32)?;
+        let mut pose = one.at(self.armature, self.floor, frame as f32)?;
+        if let Some(take) = take {
+            pose = take.sway(frame as f32).pose(self.armature, &pose);
+        }
         let mut bare = pose.clone();
         for (name, _) in pose.expressions() {
             bare.express(name, 0.0);

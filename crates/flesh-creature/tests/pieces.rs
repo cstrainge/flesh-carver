@@ -91,7 +91,7 @@ fn every_piece_that_comes_with_the_app_works() {
     let (all, notices) = pieces::all();
     assert!(notices.is_empty(), "{notices:?}");
     let names: Vec<_> = all.iter().map(|piece| &*piece.name).collect();
-    for name in ["claw", "deer", "fin", "hand", "hoof", "paw", "wing"] {
+    for name in ["claw", "deer", "ear", "fin", "hand", "hoof", "paw", "wing"] {
         assert!(names.contains(&name), "{name}");
     }
     for piece in &all {

@@ -664,6 +664,21 @@ fn moves(timeline: &Timeline) -> Vec<Command> {
         )
         .words("eyes lids wink shut close"),
         Command::new(
+            match timeline.shows_weight {
+                true => "Move: Hide the weight",
+                false => "Move: Show the weight",
+            },
+            "Where the weight is, and a ghost where it wants the body to go",
+            Action::ShowWeight(!timeline.shows_weight),
+        )
+        .words("physics balance gravity heavy ghost mass"),
+        Command::new(
+            "Move: Go where the weight wants",
+            "Puts the keys where the ghost is. Undo brings them back",
+            Action::TakeWeight,
+        )
+        .words("physics balance gravity ghost jump fall take"),
+        Command::new(
             "Move: Next key",
             "Goes to the next key pose",
             Action::GoToKey { forward: true },

@@ -12,6 +12,7 @@ use super::App;
 use crate::{
     Tool,
     desk::{Action, Timeline},
+    studio::Ghost,
 };
 
 /// How long a move is that has no key yet.
@@ -52,6 +53,8 @@ pub(super) fn keeps_stage(action: &Action) -> bool {
             | Action::GoToKey { .. }
             | Action::SetKey
             | Action::Blink
+            | Action::ShowWeight(_)
+            | Action::TakeWeight
             | Action::DeleteKey(_)
             | Action::SlideKey { .. }
             | Action::Play
@@ -107,8 +110,16 @@ impl App {
             can_blink: self.studio.has_lids(),
             frame: self.animate.frame,
             worked_out: self.studio.take_done(),
+            shows_weight: self.studio.shows_weight(),
+            wants_elsewhere: self.studio.wants_elsewhere(),
             name,
         })
+    }
+
+    /// Where the weight is at the frame that shows, if it does.
+    pub(super) fn weight_ghost(&self) -> Option<Ghost> {
+        let is_on = self.animate.is_on && self.studio.shows_weight();
+        is_on.then(|| self.studio.ghost(self.animate.frame))?
     }
 
     pub(super) fn set_animating(&mut self, on: bool) {
@@ -290,6 +301,18 @@ impl App {
                     self.say("There are no eyelids to blink with.");
                 }
                 self.changed = true;
+            }
+            Action::ShowWeight(shows) => {
+                self.studio.show_weight(shows);
+                self.changed = true;
+            }
+            Action::TakeWeight => {
+                self.pause();
+                if self.studio.take_weight() {
+                    self.scrub_to(now);
+                } else {
+                    self.say("Its weight is fine where it is.");
+                }
             }
             Action::DeleteKey(frame) => self.delete_key(frame),
             Action::SlideKey { from, to, copies } => {

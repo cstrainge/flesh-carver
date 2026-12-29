@@ -85,6 +85,7 @@ mod trim;
 mod veins;
 mod webbing;
 mod webs;
+mod weight;
 mod whole_limb;
 
 pub use drags::Pull;
@@ -117,6 +118,7 @@ use surveys::Surveys;
 pub use trim::Trimmed;
 use veins::VeinHand;
 pub use webbing::Webbed;
+pub use weight::Ghost;
 pub(crate) use whole_limb::WHOLE;
 use whole_limb::{LimbRoot, Measure};
 
@@ -202,6 +204,8 @@ const GLIDE: f32 = 1.5;
 
 /// How thick a new limb is, relative to what it grows from.
 const LIMB: f32 = 0.5;
+/// The same on a head, where limbs are ears and horns.
+const EAR: f32 = 0.5;
 /// How thick a new joint is, relative to the one before it.
 const TAPER: f32 = 0.85;
 /// How broadly a new limb melts into the body, relative to its thickness.
@@ -368,6 +372,7 @@ pub struct Studio {
     sway: Sway,
     loose: jiggle::LooseSkin,
     takes: takes::Takes,
+    weight: weight::Weight,
     standing: standing::Standing,
     /// Every fan that was made since the creature was opened, in each shape that it had.
     fans: Vec<Made>,
@@ -381,6 +386,8 @@ pub struct Studio {
     tug_in_hand: Option<Arc<str>>,
     /// Whether a drag for an expression takes hold of skin wherever it starts.
     pulls_skin: bool,
+    /// Whether all eyes do what one of them is posed to do.
+    eyes_together: bool,
     /// The pose to go back to when the expression that is being made is done, and the body
     /// that it was for.
     posed_before: Option<(Armature, Pose)>,
@@ -528,6 +535,7 @@ impl Studio {
             sway: Sway::default(),
             loose: jiggle::LooseSkin::default(),
             takes: Default::default(),
+            weight: Default::default(),
             standing: Default::default(),
             fans: Vec::new(),
             fan_found: Cell::default(),
@@ -535,6 +543,7 @@ impl Studio {
             feature: None,
             tug_in_hand: None,
             pulls_skin: false,
+            eyes_together: false,
             posed_before: None,
             expressed_from: 0,
             mouth_in_hand: None,
@@ -1079,14 +1088,31 @@ impl Studio {
         }
     }
 
+    /// The bone that a head is on, and how far the skin of the head is from it, if that is
+    /// what is there.
+    fn skull_under(&self, hit: Vec3) -> Option<(&flesh_kernel::Part, f32)> {
+        let head = self.flesh().head_at(hit)?;
+        let mut heads = self.armature.heads().iter();
+        let own = heads.find(|own| own.name == head.name)?;
+        let mut parts = self.flesh().parts().iter();
+        let part = parts.find(|part| part.name == own.home)?;
+        Some((part, head.spot(hit).away))
+    }
+
     /// Takes hold of the flesh under a ray, to [`pull`](Self::pull) a new limb out of
     /// it. The end of a limb gets longer instead. Returns false if the ray misses.
     pub fn grab_flesh(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
         let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
+        // The skin of a head is not that of the bones under it.
+        let head = self.skull_under(hit);
         let weights = self.flesh().weights(hit, 0.0);
-        let Some((part, _)) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else {
+        let nearest = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1));
+        let Some(part) = head
+            .map(|(part, _)| part)
+            .or(nearest.map(|(part, _)| *part))
+        else {
             return false;
         };
         let Some(end) = self.armature.find(&part.name) else {
@@ -1099,7 +1125,9 @@ impl Studio {
             from.distance(bone.end()) < (0.6 * bone.radii()[1]).max(0.15 * bone.length());
         let mut bud = match self.armature.parent_of(end) {
             Some(parent)
-                if !(near_end && self.armature.is_tip(end)) && !self.armature.is_sprout(end) =>
+                if head.is_some()
+                    || !(near_end && self.armature.is_tip(end))
+                        && !self.armature.is_sprout(end) =>
             {
                 let [a, b] = [parent, end].map(|j| self.armature.joint_at_rest(j).radius);
                 Bud {
@@ -1107,7 +1135,7 @@ impl Studio {
                     toward: Some((end, t)),
                     base: None,
                     extend: false,
-                    radius: (a + (b - a) * t) * LIMB,
+                    radius: LIMB * head.map_or(a + (b - a) * t, |(_, away)| EAR * away),
                 }
             }
             _ => self.bud_at(end),
@@ -1960,6 +1988,7 @@ impl Studio {
     pub fn stop_playing(&mut self) {
         self.stage = None;
         self.takes.step_down();
+        self.weight.step_down();
         if self.takes.hide() {
             self.sway.stop();
         }
