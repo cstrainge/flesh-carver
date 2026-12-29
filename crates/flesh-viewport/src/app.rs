@@ -4804,6 +4804,34 @@ pub mod tests {
     }
 
     #[test]
+    fn a_pull_that_lasts_does_not_fall_behind() {
+        let mut app = table();
+        let from = joint(&app, 1);
+        app.moved(from);
+        app.go_on_to(Instant::now());
+        app.button(MouseButton::Left, true);
+        // Five seconds of a hand that moves 60 times each, while a step takes 300 ms.
+        let mut steps = 0;
+        for i in 1..=300 {
+            app.moved(Point::new(from.x + 0.3 * f64::from(i), from.y));
+            if i % 18 == 0 {
+                app.go_on_to(Instant::now());
+                steps += usize::from(app.changed().is_some());
+            }
+        }
+        assert!((10..=16).contains(&steps), "{steps} steps");
+        app.go_on_to(Instant::now());
+        app.changed();
+        let there = app.studio.handles()[1].position;
+        for _ in 0..3 {
+            app.go_on_to(Instant::now());
+            assert!(app.changed().is_none(), "it moves on without the hand");
+        }
+        assert_eq!(app.studio.handles()[1].position, there);
+        app.button(MouseButton::Left, false);
+    }
+
+    #[test]
     fn a_click_selects_a_joint_and_one_beside_it_lets_go() {
         let mut app = table();
         app.act(Action::Pick(Tool::Select));

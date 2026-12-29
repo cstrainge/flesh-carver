@@ -199,6 +199,11 @@ impl View {
         self.engine().creature.has_hair_come()
     }
 
+    /// Whether to leave the creature as it is for now. See [`Gpu::is_busy`].
+    pub fn is_busy(&self) -> bool {
+        self.engine().gpu.is_busy()
+    }
+
     /// How many of the pixels along each side to draw while something moves.
     pub fn share(&self) -> f32 {
         match self {

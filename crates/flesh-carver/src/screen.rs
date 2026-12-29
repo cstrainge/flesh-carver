@@ -96,6 +96,11 @@ impl Screen {
         self.gpu.is_lost()
     }
 
+    /// Whether to leave everything as it is for now. See [`Gpu::is_busy`].
+    pub fn is_busy(&self) -> bool {
+        self.gpu.is_busy()
+    }
+
     /// Draws to this window from now on. The panels must be new to `context`.
     pub fn on(
         window: Arc<Window>,

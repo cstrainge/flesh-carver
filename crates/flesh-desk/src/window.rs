@@ -172,6 +172,8 @@ pub struct Shell {
     folds: Folds,
     rooms: Rooms,
     view: Option<View>,
+    /// Whether what the hand did has to wait for the next image.
+    is_behind: bool,
     /// Why there is no view, if there never will be.
     problem: Option<String>,
     sharpness: Sharpness,
@@ -208,6 +210,7 @@ impl Shell {
             folds: Folds::default(),
             rooms: Rooms::new([1280.0, 800.0], Folds::default()),
             view: None,
+            is_behind: false,
             problem: None,
             sharpness: Sharpness::default(),
             path: Path::default(),
@@ -377,7 +380,12 @@ impl Shell {
             size: [width, height].map(|side| ((side * scale).round() as u32).max(1)),
             scale: scale.into(),
         });
-        self.app.go_on_to(Instant::now());
+        // Until the last image is done, the hand may do whatever it likes, and only where it is
+        // by then counts.
+        self.is_behind = self.view.as_ref().is_some_and(View::is_busy);
+        if !self.is_behind {
+            self.app.go_on_to(Instant::now());
+        }
         window.set_window_edited(self.app.is_unsaved());
         let brush = self.app.desk().ring.map(|ring| ring.at);
         self.app.set_brush(brush);
@@ -413,7 +421,7 @@ impl Shell {
             }
         };
         // The panels were laid out before the creature was measured anew.
-        let again = (is_behind || changed.is_some()).then_some(now);
+        let again = (is_behind || self.is_behind || changed.is_some()).then_some(now);
         let next = again
             .into_iter()
             .chain(self.sharpness.sharpens_at())
