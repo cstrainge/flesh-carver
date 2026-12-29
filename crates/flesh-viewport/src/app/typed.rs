@@ -1,14 +1,15 @@
 //! What is set comes back as it was set: right away, and after saving and opening again.
 //!
-//! `FLESH_STEADY` names another creature to try, besides the sample arm.
+//! `FLESH_STEADY` names another creature to try, besides the sample arm and the beast.
 
 use std::{fs, path::Path, time::Instant};
 
-use super::{App, first_view, start_in};
+use super::{App, Tunes, first_view, start_in};
 use crate::{
     desk::Action,
     settings::{self, Setting},
     shelf::Creature,
+    studio::Part,
     tools::{Dial, Tool},
 };
 
@@ -59,7 +60,9 @@ fn save(app: &mut App) {
 
 /// The creatures to try, with the names of some of their limbs.
 fn creatures(test: &str) -> Vec<(std::path::PathBuf, Vec<String>)> {
-    let arm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/arm.flesh");
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let arm = here.join("../../samples/arm.flesh");
+    let beast = here.join("tests/fixtures/beast.flesh");
     let other = std::env::var_os("FLESH_STEADY").map(Into::into);
     let folder = std::env::temp_dir().join(format!("typed-{test}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
@@ -69,7 +72,7 @@ fn creatures(test: &str) -> Vec<(std::path::PathBuf, Vec<String>)> {
         let limbs: Vec<_> = names
             .filter_map(|name| name.strip_suffix(".2"))
             .map(str::to_owned)
-            .take(4)
+            .take(2)
             .collect();
         let to = folder.join(from.file_name().unwrap());
         fs::write(
@@ -79,7 +82,7 @@ fn creatures(test: &str) -> Vec<(std::path::PathBuf, Vec<String>)> {
         .unwrap();
         (to, limbs)
     };
-    std::iter::once(arm).chain(other).map(copy).collect()
+    [arm, beast].into_iter().chain(other).map(copy).collect()
 }
 
 fn height(app: &App) -> String {
@@ -181,4 +184,91 @@ fn a_dial_comes_back_as_it_was_set() {
             }
         }
     }
+}
+
+/// Muscles, plates, eyes and mouths that go to and fro, and are saved and opened in between.
+#[test]
+fn the_dials_of_parts_go_to_and_fro_without_a_trace() {
+    for (path, _) in creatures("parts") {
+        let fresh = open(&path);
+        let armature = fresh.studio.armature();
+        let straps = armature.straps().iter().take(2);
+        let straps = straps.map(|it| (Tunes::Strap, it.name.clone()));
+        let plates = armature.plates().iter().take(2);
+        let plates = plates.map(|it| (Tunes::Plate, it.name.clone()));
+        let eyes = armature.eyes().iter().take(1);
+        let eyes = eyes.map(|it| (Tunes::Eye, it.name.clone()));
+        let mouths = armature.heads().iter().filter(|head| head.mouth.is_some());
+        let mouths = mouths.map(|it| (Tunes::Mouth, it.name.clone()));
+        let parts: Vec<_> = straps.chain(plates).chain(eyes).chain(mouths).collect();
+        for (kind, name) in parts {
+            let pick = |app: &mut App| {
+                app.pick_part(None);
+                match kind {
+                    Tunes::Strap => app.pick_part(Some(Part::Strap(name.clone()))),
+                    Tunes::Plate => app.pick_part(Some(Part::Plate(name.clone()))),
+                    Tunes::Eye => {
+                        app.studio.tune_this_eye(&name);
+                        app.tuned = Some(Tunes::Eye);
+                    }
+                    _ => {
+                        app.studio.tune_this_mouth(&name);
+                        app.tuned = Some(Tunes::Mouth);
+                    }
+                }
+            };
+            let mut app = open(&path);
+            pick(&mut app);
+            let places = dials(&app).into_iter().map(|dial| {
+                let [low, high] = dial.range;
+                (dial.label, [0.37, 0.71].map(|t| low + t * (high - low)))
+            });
+            let places: Vec<_> = places.collect();
+            assert!(!places.is_empty(), "{name}");
+            let mut before: [Option<String>; 2] = [None, None];
+            for round in 0..8 {
+                for (label, to) in &places {
+                    // Some are only there with others, and how many muscles or teeth
+                    // there are makes other ones.
+                    let index = dials(&app).iter().position(|dial| dial.label == *label);
+                    let Some(index) = index.filter(|_| !matches!(&**label, "Muscles" | "Teeth"))
+                    else {
+                        continue;
+                    };
+                    let is_length = to[1] < 0.1;
+                    let to = to[round % 2];
+                    act(&mut app, Action::Dial(index, to));
+                    let now = dials(&app).into_iter().find(|dial| dial.label == *label);
+                    let now = now.map_or(to, |dial| dial.value);
+                    assert!(!is_far(now, to, is_length), "{name} {label}: {to} is {now}");
+                }
+                let set = values(&app);
+                save(&mut app);
+                app = open(&path);
+                pick(&mut app);
+                assert_eq!(values(&app), set, "{name} {round}");
+                let now = fs::read_to_string(&path).unwrap();
+                match &before[round % 2] {
+                    // The first time there and back, numbers may get rounder.
+                    Some(before) if round >= 4 => {
+                        let lines = before.lines().zip(now.lines());
+                        let changed: Vec<_> = lines.filter(|(a, b)| a != b).take(5).collect();
+                        assert!(*before == now, "{name} {round}: {changed:?}");
+                    }
+                    _ => before[round % 2] = Some(now),
+                }
+            }
+        }
+    }
+}
+
+/// Whether a dial is not where it was set. Some only count, and the others go in steps too
+/// small to see.
+fn is_far(now: f32, to: f32, is_length: bool) -> bool {
+    let step = match now.fract() == 0.0 {
+        true => 0.5,
+        false if is_length => 1e-4,
+        false => 0.006,
+    };
+    (now - to).abs() > step
 }

@@ -261,6 +261,8 @@ pub(crate) struct Grab {
     pub(crate) moved: bool,
     /// The creature's file when it was grabbed, if it has one.
     text: Option<String>,
+    /// What was sculpted, if that had to move to other parts of a bone.
+    carved: Option<Vec<Vec<Scar>>>,
 }
 
 /// A creature on the table: its body, its pose, its scars, and the hand that
@@ -415,6 +417,8 @@ pub struct Studio {
     expressed_from: usize,
     /// The head whose mouth was in hand last.
     mouth_in_hand: Option<Arc<str>>,
+    /// The mouth whose number of teeth changed last.
+    recounted: Option<mouths::Recounted>,
     /// The skin between limbs that was selected last.
     web_in_hand: Option<Arc<str>>,
     webbing: webbing::Webbing,
@@ -575,6 +579,7 @@ impl Studio {
             posed_before: None,
             expressed_from: 0,
             mouth_in_hand: None,
+            recounted: None,
             web_in_hand: None,
             webbing: webbing::Webbing::default(),
             eye_in_hand: None,
@@ -1115,6 +1120,7 @@ impl Studio {
             grown: None,
             moved: false,
             text: self.document.as_ref().map(Document::text),
+            carved: None,
         }
     }
 
@@ -1663,15 +1669,23 @@ impl Studio {
                 self.note_pose(grab.pose);
                 return;
             }
-            let change = Change::Shape(grab.before);
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
+            match grab.carved {
+                Some(carved) => self.remember_bones(grab.before, grab.pose, carved),
+                None => {
+                    let change = Change::Shape(grab.before);
+                    self.changes.push((self.strokes.len(), change));
+                    self.undone.clear();
+                }
+            }
             if is_rounded {
                 self.rebuild();
             }
         } else if grab.moved {
             // It ended up back where it was.
             self.pose = grab.pose;
+            if let Some(carved) = grab.carved {
+                self.strokes = carved;
+            }
             self.set_body(grab.before);
             self.repose();
         }
