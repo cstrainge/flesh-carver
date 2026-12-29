@@ -25,7 +25,7 @@ Copy-Item crates/flesh-carver/fonts/OFL.txt "$staged/FONT-LICENSE.txt"
 $version = (cargo pkgid -p flesh-carver) -replace '.*[#@]', ''
 dotnet tool update --global wix --version $wix
 wix extension add --global "WixToolset.UI.wixext/$wix"
-wix build -arch x64 -ext WixToolset.UI.wixext -d "Version=$version" -d "Staged=$staged" `
+wix build -arch x64 -ext WixToolset.UI.wixext -d "Version=$version" -d "Staged=$(Resolve-Path $staged)" `
     -o target/downloads/Flesh-Carver-Windows.msi packaging/windows/flesh-carver.wxs packaging/windows/pages.wxs
 wix msi validate target/downloads/Flesh-Carver-Windows.msi
 Write-Output "Made target/downloads/Flesh-Carver-Windows.msi, version $version."

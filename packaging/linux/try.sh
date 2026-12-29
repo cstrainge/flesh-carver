@@ -16,17 +16,17 @@ apt-get install -y -qq --no-install-recommends ./target/downloads/Flesh-Carver-L
 flesh-carver check "$creature"
 [ -f /opt/flesh-carver/LIBRARIES.txt ]
 apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers xvfb xdotool imagemagick \
-    xdg-utils shared-mime-info desktop-file-utils > /dev/null
+    libglib2.0-bin shared-mime-info desktop-file-utils > /dev/null
 desktop-file-validate /usr/share/applications/flesh-carver.desktop
 cp "$creature" /tmp/arm.flesh
-[ "$(xdg-mime query filetype /tmp/arm.flesh)" = application/x-flesh-carver ]
-[ "$(xdg-mime query default application/x-flesh-carver)" = flesh-carver.desktop ]
+gio info -a standard::content-type /tmp/arm.flesh | grep -q application/x-flesh-carver
+gio mime application/x-flesh-carver | grep -q flesh-carver.desktop
 
 export DISPLAY=:7 GALLIVM_PERF=nopt HOME=/tmp/home
 mkdir -p "$HOME"
 Xvfb :7 -screen 0 1400x900x24 > /dev/null 2>&1 &
 sleep 2
-xdg-open /tmp/arm.flesh &
+gio open /tmp/arm.flesh &
 sleep 40
 window=$(xdotool search --onlyvisible --class flesh-carver | head -1)
 echo "Window: $(xdotool getwindowname "$window")"

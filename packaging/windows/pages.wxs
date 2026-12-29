@@ -3,6 +3,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Fragment>
     <WixVariable Id="WixUIBannerBmp" Value="packaging/windows/banner.jpg" />
+    <WixVariable Id="WixUIDialogBmp" Value="packaging/windows/first.jpg" />
     <Binary Id="First" SourceFile="packaging/windows/first.jpg" />
     <Binary Id="Other" SourceFile="packaging/windows/other.jpg" />
 
@@ -19,6 +20,7 @@
       <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI Semibold" Size="10" Red="247" Green="245" Blue="240" />
       <Property Id="DefaultUIFont" Value="Plain" />
 
+      <UIRef Id="WixUI_Common" />
       <DialogRef Id="ErrorDlg" />
       <DialogRef Id="FilesInUse" />
       <DialogRef Id="MsiRMFilesInUse" />

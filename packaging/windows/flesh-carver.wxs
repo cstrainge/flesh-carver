@@ -25,8 +25,6 @@
     <Feature Id="Everything" AllowAbsent="no">
       <Component Id="Program" Directory="INSTALLFOLDER">
         <File Id="Program" Source="$(Staged)/flesh-carver.exe" KeyPath="yes" />
-        <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Flesh Carver"
-                  Description="Sculpt creatures" Icon="FleshCarver.ico" Advertise="no" />
         <!-- A double-click on a creature opens it. -->
         <RegistryKey Root="HKMU" Key="Software\Classes\FleshCarver.Creature">
           <RegistryValue Type="string" Value="Flesh Carver Creature" />
@@ -34,6 +32,12 @@
           <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#Program]&quot; &quot;%1&quot;" />
         </RegistryKey>
         <RegistryValue Root="HKMU" Key="Software\Classes\.flesh" Type="string" Value="FleshCarver.Creature" />
+      </Component>
+      <Component Id="StartMenu" Directory="INSTALLFOLDER">
+        <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Flesh Carver" Target="[#Program]"
+                  Description="Sculpt creatures" Icon="FleshCarver.ico" />
+        <!-- Windows Installer knows by it whether the shortcut is there. -->
+        <RegistryValue Root="HKCU" Key="Software\FleshCarver" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
       </Component>
       <Component Id="Commands" Directory="INSTALLFOLDER">
         <File Id="Commands" Source="$(Staged)/flesh-carver.com" KeyPath="yes" />

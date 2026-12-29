@@ -13,4 +13,4 @@ show_status_bar = show_tab_view = show_toolbar = show_pathbar = show_sidebar = F
 icon_size = 128
 text_size = 13
 icon_locations = {"Flesh Carver.app": (170, 250), "Applications": (490, 250)}
-hide_extensions = ["Flesh Carver.app"]
+# No `hide_extensions` for the app: that puts a mark on it, and macOS then calls its signature broken.
