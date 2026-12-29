@@ -13,9 +13,9 @@ use flesh_mesh::{Print, Size};
 use crate::settings::FLOPPY;
 use crate::studio::{WHOLE, Webbed};
 use crate::{
-    Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, KnotKind,
-    Light, Looks, Markers, MaskBrush, MuscleHold, OrbitCamera, Part, Pulled, Room, Strung, Studio,
-    Tied, Tool, Turn, TurnGrip,
+    Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HairWay, HungString,
+    KnotKind, Light, Looks, Markers, MaskBrush, MuscleHold, OrbitCamera, Part, Pulled, Room,
+    Strung, Studio, Tied, Tool, Turn, TurnGrip,
     commands::{self, Hold},
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle, Sun},
     export::{self, Parcel, Settings, export},
@@ -1019,7 +1019,11 @@ impl App {
                 is_hot: hot.as_ref() == Some(&meeting.limbs),
             }));
         }
-        if is_working && self.tool == Tool::Hair && !self.studio.is_pulling_lock() && !self.combs()
+        if is_working
+            && self.tool == Tool::Hair
+            && !self.studio.is_pulling_lock()
+            && !self.combs()
+            && !self.studio.paints_hair()
         {
             let hot = self
                 .touch()
@@ -1104,12 +1108,23 @@ impl App {
         if is_working && self.tool == Tool::Hair && self.drag.is_none() {
             marks.extend(self.studio.lock_lines(None));
         }
+        let mut others = Vec::new();
+        if is_working && self.tool == Tool::Duplicate {
+            let first = self.studio.finished();
+            marks.extend(
+                first
+                    .into_iter()
+                    .flat_map(|limb| self.studio.tree_lines(limb)),
+            );
+            let hot = self.limb_to_duplicate().into_iter();
+            others.extend(hot.flat_map(|limb| self.studio.tree_lines(limb)));
+        }
         let marks = marks.iter().map(|mark| mark.iter().map(pixels).collect());
         let faint = self
             .stroke_under
             .map(|stroke| self.studio.stroke_lines(Some(stroke)));
         let linked = matches!(self.tool, Tool::Select).then(|| self.studio.linked_lines());
-        let faint = faint.into_iter().chain(linked).flatten();
+        let faint = faint.into_iter().chain(linked).chain([others]).flatten();
         let faint = faint.map(|line| line.iter().map(pixels).collect());
         let corner = |at: Point| [at.x as f32, at.y as f32];
         // How wide the brush is on the skin under the pointer.
@@ -1140,10 +1155,16 @@ impl App {
             _ => paints,
         };
         let comb = || {
-            let at = self
-                .studio
-                .comb_place(&self.camera, self.place(self.cursor))?;
-            let edge = at + self.camera.axes()[0] * self.studio.comb_width();
+            let place = self.place(self.cursor);
+            let (at, width) = if self.combs() {
+                let at = self.studio.comb_place(&self.camera, place)?;
+                (at, self.studio.comb_width())
+            } else {
+                let ray = self.camera.ray(place[0], place[1]);
+                let at = self.studio.seen().raycast(self.camera.eye(), ray)?;
+                (at, self.studio.hair_brush_width())
+            };
+            let edge = at + self.camera.axes()[0] * width;
             let [middle, edge] = [at, edge].map(|p| pixels(&p));
             Some(desk::Ring {
                 echoes: Vec::new(),
@@ -1188,7 +1209,8 @@ impl App {
                 })
             })
             .flatten();
-        let has_comb = is_working && self.combs() && !self.is_over_panel();
+        let has_comb = self.combs() || self.paints_hair();
+        let has_comb = is_working && has_comb && !self.is_over_panel();
         let ring = ring.or_else(|| has_comb.then(comb).flatten());
         Desk {
             camera: self.camera,
@@ -1211,7 +1233,7 @@ impl App {
             faint: faint.collect(),
             picks_strokes: self.picks_strokes,
             has_lock: self.studio.has_lock(),
-            combs: self.studio.combs(),
+            hair_way: self.studio.hair_way(),
             has_stroke: self.studio.has_stroke(),
             can_join: self.studio.can_join(),
             cut: self
@@ -1359,6 +1381,11 @@ impl App {
             },
             piece: self.studio.piece().map(str::to_owned),
             linked: self.studio.linked().len(),
+            to_match: self
+                .studio
+                .finished()
+                .filter(|_| self.tool == Tool::Duplicate)
+                .map(|limb| self.studio.others_like(limb).len()),
             is_linked: self
                 .limb_in_hand()
                 .is_some_and(|limb| self.studio.linked().contains(&limb)),
@@ -1811,8 +1838,8 @@ impl App {
                 self.picks_strokes = picks;
                 self.changed = true;
             }
-            Action::Comb(combs) => {
-                self.studio.set_combs(combs);
+            Action::Hair(way) => {
+                self.studio.set_hair_way(way);
                 self.changed = true;
             }
             Action::MaskBrush(brush) => self.studio.set_mask_brush(brush),
@@ -1942,6 +1969,12 @@ impl App {
                 }
             }
             Action::ReleaseLink => self.studio.release_link(),
+            Action::DuplicateToAll => {
+                if let Some(first) = self.studio.finished() {
+                    let others = self.studio.others_like(first);
+                    self.duplicate(&others);
+                }
+            }
             Action::Dial(index, value) => {
                 self.tuning = Some(Tuning::Dial);
                 match self.tunes() {
@@ -2111,7 +2144,7 @@ impl App {
         self.studio.pull_row(false);
         self.studio.set_sets_limits(false);
         self.studio.drop_stroke();
-        self.studio.set_combs(false);
+        self.studio.set_hair_way(HairWay::Pull);
         self.picks_strokes = false;
         if tool != Tool::Pose {
             self.studio.finish_expression();
@@ -2590,7 +2623,8 @@ impl App {
             | Tool::Sculpt
             | Tool::Mask
             | Tool::Hair
-            | Tool::Fuse => None,
+            | Tool::Fuse
+            | Tool::Duplicate => None,
         }
     }
 
@@ -2870,7 +2904,8 @@ impl App {
             | Tool::Mask
             | Tool::Hair
             | Tool::Plate
-            | Tool::Fuse => None,
+            | Tool::Fuse
+            | Tool::Duplicate => None,
             // New limbs come out of the flesh itself, and muscles go on it.
             Tool::Grow | Tool::Muscle => self.marker_under_cursor(),
             // What is solid has no flesh to pull at, so any place on it will do.
@@ -2991,6 +3026,33 @@ impl App {
         self.studio.meeting_near(&self.camera, at, reach)
     }
 
+    /// The limbs that a click here is about: the one to take as done, or with Shift the one
+    /// that is to be made like it, and with the mirror on the one across from that.
+    fn limb_to_duplicate(&self) -> Vec<JointId> {
+        let is_elsewhere = self.is_over_panel() || self.aim.is_some() || self.drag.is_some();
+        if self.tool != Tool::Duplicate || is_elsewhere || self.modifiers.alt_key() {
+            return Vec::new();
+        }
+        let under = self
+            .studio
+            .limb_under(&self.camera, self.place(self.cursor));
+        match under {
+            Some(limb) if self.modifiers.shift_key() => self.studio.to_make_like_it(limb),
+            limb => limb.into_iter().collect(),
+        }
+    }
+
+    /// Makes limbs like the one that is done.
+    fn duplicate(&mut self, onto: &[JointId]) {
+        self.stop_playing();
+        match self.studio.duplicate_more(onto) {
+            Some(1) => self.say("Done. Undo takes it back."),
+            Some(count) => self.say(format!("Done on {count} limbs. Undo takes it back.")),
+            None => self.say("These two can't be made alike."),
+        }
+        self.changed = true;
+    }
+
     /// Works out what a drag from here would do, to show it.
     fn point(&mut self) {
         self.hovered = None;
@@ -3004,7 +3066,9 @@ impl App {
         self.pointer = CursorIcon::Grab;
         // To a brush, Shift and Alt mean something else.
         let has_brush = (self.tool == Tool::Sculpt || self.paints()) && !self.picks_strokes;
-        let is_steering = self.is_steering() && !has_brush && !self.combs();
+        let has_brush =
+            has_brush || self.combs() || self.paints_hair() || self.tool == Tool::Duplicate;
+        let is_steering = self.is_steering() && !has_brush;
         let is_elsewhere = self.is_over_panel() || self.aim.is_some();
         if is_steering || self.playing.is_some() || is_elsewhere {
             return;
@@ -3051,6 +3115,15 @@ impl App {
                 return;
             }
         }
+        if self.tool == Tool::Duplicate {
+            if !self.limb_to_duplicate().is_empty() {
+                self.pointer = match self.modifiers.shift_key() {
+                    true => CursorIcon::Copy,
+                    false => CursorIcon::PointingHand,
+                };
+            }
+            return;
+        }
         if self.tool == Tool::Fuse {
             if self.meeting_under_cursor().is_some() {
                 self.pointer = CursorIcon::PointingHand;
@@ -3070,7 +3143,7 @@ impl App {
             && let Some((at, reach)) = self.touch()
         {
             self.pointer = CursorIcon::Crosshair;
-            if self.combs() {
+            if self.combs() || self.paints_hair() {
                 return;
             }
             if self.studio.lock_dot_near(&self.camera, at, reach).is_some() {
@@ -3251,7 +3324,8 @@ impl App {
                 | Tool::Mask
                 | Tool::Hair
                 | Tool::Cut
-                | Tool::Fuse => CursorIcon::Crosshair,
+                | Tool::Fuse
+                | Tool::Duplicate => CursorIcon::Crosshair,
             };
         }
     }
@@ -3715,6 +3789,11 @@ impl App {
                     let is_down = self.studio.comb_press(&self.camera, at);
                     return is_down.then_some(Drag::Lock);
                 }
+                if self.paints_hair() {
+                    let takes_off = self.digs();
+                    let is_down = self.studio.hair_press(&self.camera, at, takes_off);
+                    return is_down.then_some(Drag::Lock);
+                }
                 if self.studio.lock_press(&self.camera, at, reach) {
                     return Some(Drag::Lock);
                 }
@@ -3724,6 +3803,12 @@ impl App {
                 }
                 self.studio.seen().raycast(eye, ray)?;
                 self.say("Hair does not grow on eyes and teeth.");
+                Some(Drag::Done)
+            }
+            Tool::Duplicate => {
+                let limb = self.limb_to_duplicate().first().copied()?;
+                self.studio.set_finished(Some(limb));
+                self.changed = true;
                 Some(Drag::Done)
             }
             Tool::Fuse => {
@@ -4055,6 +4140,26 @@ impl App {
             None => {}
         }
         self.changed = true;
+    }
+
+    /// Makes the limb under the cursor like the one that is done. Returns false if there is
+    /// none, or with another tool in hand.
+    fn press_duplicate(&mut self) -> bool {
+        let limbs = self.limb_to_duplicate();
+        if limbs.is_empty() {
+            let at = self.place(self.cursor);
+            let is_on_limb =
+                self.tool == Tool::Duplicate && self.studio.limb_under(&self.camera, at).is_some();
+            if is_on_limb {
+                self.say(match self.studio.finished() {
+                    None => "Click the limb that is done first, without Shift.",
+                    Some(_) => "This is the limb that is done. Shift-click another one.",
+                });
+            }
+            return is_on_limb;
+        }
+        self.duplicate(&limbs);
+        true
     }
 
     /// Adds what is under the cursor to what is selected, or takes it out. Returns false
@@ -4517,7 +4622,10 @@ impl App {
                 self.leave_field();
                 let drag = match button {
                     MouseButton::Left if !self.holds.is_empty() => self.held_drag(),
-                    MouseButton::Left if self.modifiers.shift_key() && self.add_part() => {
+                    MouseButton::Left
+                        if self.modifiers.shift_key()
+                            && (self.add_part() || self.press_duplicate()) =>
+                    {
                         Drag::Done
                     }
                     // Beside the creature these turn and slide the view as ever.
@@ -4527,6 +4635,9 @@ impl App {
                                 && self.modifiers.alt_key())
                             && self.is_on_skin() =>
                     {
+                        self.press().unwrap_or(Drag::Orbit)
+                    }
+                    MouseButton::Left if self.paints_hair() && self.is_on_skin() => {
                         self.press().unwrap_or(Drag::Orbit)
                     }
                     MouseButton::Left if self.combs() && !self.modifiers.alt_key() => {
@@ -4604,6 +4715,11 @@ impl App {
     fn combs(&self) -> bool {
         let is_held = self.modifiers.shift_key() && !self.has_command();
         self.tool == Tool::Hair && (self.studio.combs() || is_held)
+    }
+
+    /// Whether a drag grows hair, or takes it off while Alt is held.
+    fn paints_hair(&self) -> bool {
+        self.tool == Tool::Hair && self.studio.paints_hair() && !self.combs()
     }
 
     /// Finishes the drag that is going on, if any.
@@ -4729,9 +4845,11 @@ impl App {
                 }
             }
             Some((_, Drag::Lock)) => {
-                let pulled = self.studio.lock_release();
-                if self.studio.combs() || self.modifiers.shift_key() {
-                    // A click with the comb does nothing.
+                let pulled = self.studio.hair_click(&self.camera);
+                if pulled == Pulled::Full {
+                    self.say("That is all the hair a creature can have. Use fewer, thicker locks.");
+                } else if self.studio.hair_way() != HairWay::Pull || self.modifiers.shift_key() {
+                    // Only a click with a bare hand picks a lock.
                 } else if !self.is_dragged {
                     if let Some((at, reach)) = self.touch() {
                         self.studio.pick_lock(&self.camera, at, reach);
@@ -5547,6 +5665,54 @@ pub mod tests {
     }
 
     #[test]
+    fn a_click_and_shift_clicks_make_fingers_like_the_first() {
+        let mut app = palm();
+        let click = |app: &mut App, finger: &str, has_shift: bool| {
+            let joint = app.studio.handle_named(&format!("{finger}.2")).unwrap();
+            app.moved(self::joint(app, joint));
+            app.set_modifiers(Modifiers {
+                shift: has_shift,
+                ..Modifiers::default()
+            });
+            app.go_on_to(Instant::now());
+            app.button(MouseButton::Left, true);
+            app.button(MouseButton::Left, false);
+            app.set_modifiers(Modifiers::default());
+        };
+        let tone = |app: &App, finger: &str| {
+            let joint = app.studio.armature().find(&format!("{finger}.2")).unwrap();
+            app.studio.armature().joint_at_rest(joint).tone
+        };
+        let before = app.studio.contents();
+        let was = tone(&app, "middle");
+        let knuckle = app.studio.handle_named("index.2").unwrap();
+        assert!(app.studio.set_tone(knuckle, 0.9));
+        app.studio.drop_joint();
+        let done = app.studio.contents();
+        app.key(Key::Character("e".into()));
+        assert_eq!(app.desk().tool, Tool::Duplicate);
+        click(&mut app, "ring", true);
+        assert!(app.studio.finished().is_none());
+        click(&mut app, "index", false);
+        assert_eq!(app.desk().to_match, Some(3));
+        click(&mut app, "ring", true);
+        click(&mut app, "pinky", true);
+        for finger in ["index", "ring", "pinky"] {
+            assert!((tone(&app, finger) - 0.9).abs() < 1e-3, "{finger}");
+        }
+        assert_eq!(tone(&app, "middle"), was);
+
+        // Both are one step.
+        command(&mut app, "z");
+        assert_eq!(app.studio.contents(), done);
+        app.act(Action::DuplicateToAll);
+        assert!((tone(&app, "middle") - 0.9).abs() < 1e-3);
+        command(&mut app, "z");
+        command(&mut app, "z");
+        assert_eq!(app.studio.contents(), before);
+    }
+
+    #[test]
     fn the_title_tells_the_version_and_the_file() {
         let mut app = table();
         app.set_build("abc123");
@@ -6298,7 +6464,10 @@ pub mod tests {
 
         // The comb takes all of it along, and so does Shift. Neither makes another.
         for shift in [false, true] {
-            app.act(Action::Comb(!shift));
+            app.act(Action::Hair(match shift {
+                true => HairWay::Pull,
+                false => HairWay::Comb,
+            }));
             app.set_modifiers(Modifiers {
                 shift,
                 ..Modifiers::default()

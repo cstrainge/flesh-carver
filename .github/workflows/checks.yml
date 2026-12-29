@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
       - run: cargo fmt --all --check
-      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-x11-dev
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
@@ -73,7 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev mesa-vulkan-drivers
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-x11-dev mesa-vulkan-drivers
       - uses: Swatinem/rust-cache@v2
       # The editing tests are far too slow without --release.
       - run: cargo test --locked --release ${{ matrix.part.args }}

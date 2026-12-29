@@ -419,6 +419,7 @@ fn pick(tool: Tool, is_in_hand: bool) -> Command {
         Tool::Hair => "fur mane beard whisker lash tendril strand lock comb brush",
         Tool::Cut => "remove delete chop erase",
         Tool::Fuse => "melt merge blend weld join",
+        Tool::Duplicate => "copy clone repeat same again other limb leg finger",
     };
     let card = tool.card();
     let label = format!("Tool: {}", card.label);
@@ -984,6 +985,8 @@ mod tests {
             .collect();
         let search = search_keys();
         keys.extend(search.iter().map(|keys| (keys, "the search")));
+        let held = HOLDS.map(|(key, _)| plain(key));
+        keys.extend(held.iter().map(|keys| (keys, "a key to hold")));
         for (i, (own, label)) in keys.iter().enumerate() {
             for (other, other_label) in &keys[..i] {
                 let own = own.label();

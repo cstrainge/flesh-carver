@@ -49,8 +49,8 @@ pub use body::{Body, Handle};
 pub use carving::{Carving, MaskLabel};
 pub use document::{
     Called, Clay, Cleave, Cleft, Document, Draft, Fan, FanNames, FanSide, FanSkin, Given, Graft,
-    Grafted, LimbCopy, New, Ray, Renumbered, SaveError, Shape, Shaped, Shoot, Slide, Twin, alike,
-    alike_with, lone,
+    Grafted, LimbCopy, New, NewPart, Ray, Renumbered, SaveError, Shape, Shaped, Shoot, Slide, Twin,
+    Work, alike, alike_with, lone,
 };
 pub use flesh_syntax::Unit;
 pub use graft::{Fit, Piece, arc};

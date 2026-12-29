@@ -29,6 +29,7 @@ mod cleave;
 mod combing;
 mod covers;
 mod drags;
+mod duplicates;
 mod edit_layers;
 mod expressions;
 mod eyes;
@@ -36,6 +37,7 @@ mod faces;
 mod fan;
 mod fuse;
 mod group;
+mod growing_hair;
 mod hide;
 mod isolate;
 mod jiggle;
@@ -87,7 +89,7 @@ use limbs::LimbGrab;
 use limits::TurnGrab;
 pub use limits::{Kind, Room, Stop, TurnDial, TurnGrip};
 use locks::Hair;
-pub use locks::Pulled;
+pub use locks::{HairWay, Pulled};
 pub use masks::MaskBrush;
 use masks::Masks;
 use mirror::{held_in_middle, stretch_twin};
@@ -275,6 +277,10 @@ pub struct Studio {
     bundles: Vec<Range<usize>>,
     /// The limbs that get what is sculpted on any of them, by their names.
     linked: Vec<Arc<str>>,
+    /// The limb that others are to be made like, by the joint that it starts at.
+    finished: Option<Arc<str>>,
+    /// The limbs that were made like it since, which are one step to undo together.
+    duplicated: Option<duplicates::Run>,
     /// How everything was before the slider that is being made.
     mark: Option<Mark>,
     handles: Vec<Handle>,
@@ -467,6 +473,8 @@ impl Studio {
             undone: Vec::new(),
             bundles: Vec::new(),
             linked: Vec::new(),
+            finished: None,
+            duplicated: None,
             mark: None,
             handles: Vec::new(),
             grab: None,
