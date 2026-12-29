@@ -280,6 +280,15 @@ impl Scar {
             && self.tapers == other.tapers
     }
 
+    /// The mask that all [veins](Brush::Vein) are on by themselves, for programs that color them
+    /// or let light through the skin. It can be painted on like any other.
+    pub const VEINS: &str = "veins";
+
+    /// Whether this is a vein and `mask` the one that has them all.
+    pub fn is_vein_on(&self, mask: &str) -> bool {
+        mask == Self::VEINS && matches!(self.brush, Some((Brush::Vein, _)))
+    }
+
     /// What it was sculpted with and how strongly, or `None` for a scar.
     pub fn brush(&self) -> Option<(Brush, f32)> {
         self.brush

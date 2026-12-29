@@ -281,9 +281,12 @@ impl Model {
 
         let ajar = field.with_mouths_ajar(AJAR[0], AJAR[1]);
         let weigh = |mesh: &Mesh| skeleton.weights(&ajar, mesh);
+        // Lids are thin, so nothing that looks for their outside may find the hollow behind.
+        // How they are made knows that shape, and only the normals need it.
+        let [full, empty] = [ajar.with_full_sockets(), ajar.without_balls()];
         let mut skin = match layer {
             Layer::Bones => Vec::new(),
-            _ => versions(Surface::skin(&ajar), density, weigh)?,
+            _ => versions([&full, &empty].map(Surface::skin), density, weigh)?,
         };
         let shut = field.without_openings();
         for shape in &mut skin {
@@ -330,7 +333,7 @@ impl Model {
             let shares = skeleton.wrung(shares, plate.center);
             (
                 plate,
-                versions(Surface::plate(field, i), density, |mesh| {
+                versions([Surface::plate(field, i); 2], density, |mesh| {
                     vec![shares.clone(); mesh.points.len()]
                 }),
             )
@@ -575,8 +578,9 @@ fn close_normals(shape: &mut Shape, open: &[Vec3], ajar: &Field) {
     }
 }
 
+/// `light` is the surface that the normals are from.
 fn versions(
-    surface: Surface,
+    [surface, light]: [Surface; 2],
     density: Density,
     weigh: impl Fn(&Mesh) -> Vec<Shares>,
 ) -> Result<Vec<Shape>, MeshError> {
@@ -586,7 +590,7 @@ fn versions(
         // Where skin was stretched over a gap, the surface under it faces another way.
         let flat = mesh.normals();
         let normals = points.clone().zip(&flat).map(|(p, flat)| {
-            let normal = surface.gradient(*p).normalize_or(Vec3::Y);
+            let normal = light.gradient(*p).normalize_or(Vec3::Y);
             if normal.dot(*flat) < ASKEW {
                 *flat
             } else {

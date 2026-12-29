@@ -16,6 +16,13 @@ pub(super) struct Standing {
     before: Option<Option<Floor>>,
 }
 
+impl Standing {
+    /// Where it is, if anyone has looked yet.
+    pub(super) fn now(&self) -> Option<Floor> {
+        self.set.or(self.found)
+    }
+}
+
 impl Studio {
     /// What the creature stands on.
     pub fn standing_on(&mut self) -> Floor {
