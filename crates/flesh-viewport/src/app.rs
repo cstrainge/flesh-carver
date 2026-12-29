@@ -1013,6 +1013,8 @@ impl App {
 
     fn undo(&mut self, redo: bool) {
         self.stop_playing();
+        // It is about what was done before, and may not be true any more.
+        self.message = None;
         // The line is what was done last, though nothing on the creature.
         if !redo && self.studio.has_line() {
             return self.studio.drop_line();

@@ -24,6 +24,7 @@ use rayon::prelude::*;
 
 use crate::{
     Anchor, Crease, Field, Part, PosedHead, PosedPlate, Scar, Stiff, StiffNow, TaperedCapsule,
+    WebPanel,
     bony::{self, Bones},
     crease::Line,
     pad::stamp,
@@ -891,7 +892,8 @@ impl Clay {
 
     /// Whether this clay can go on a body, which has to be at rest. It can if the bones
     /// are the same, not much longer or thicker, and in much the same place next to each
-    /// other. A plate has to have the same shape, but may be anywhere.
+    /// other, with the same muscles on them and webs between them. A plate has to have the
+    /// same shape, but may be anywhere.
     pub fn fits(&self, rest: &Field) -> bool {
         if let Mold::Plate(plate) = &*self.mold {
             let there = rest.plate(&plate.name);
@@ -927,6 +929,91 @@ impl Clay {
                 .zip(&self.bones)
                 .all(|(part, bone)| fits(part, bone))
             && self.bones.iter().enumerate().all(is_near)
+            && self.has_muscles_of(rest)
+            && self.has_webs_of(rest)
+    }
+
+    /// Whether the muscles of a body are the ones that it was made on, wherever their bones
+    /// have gone since.
+    fn has_muscles_of(&self, rest: &Field) -> bool {
+        let Some(mold) = self.mold.body() else {
+            return true;
+        };
+        let [then, now]: [Vec<&Part>; 2] = [mold, rest].map(|body| {
+            let parts = body.parts().iter();
+            parts.filter(|part| part.is_muscle).collect()
+        });
+        let bones: HashMap<_, _> = rest
+            .parts()
+            .iter()
+            .filter(|part| !part.is_muscle)
+            .map(|part| (&*part.name, &part.rest))
+            .collect();
+        let is_same = |(then, now): (&&Part, &&Part)| {
+            let marks = |part: &Part| {
+                [0.0, 0.5, 1.0].map(|t| {
+                    [0.0, 0.25, 0.5, 0.75].map(|turn| {
+                        let (skin, _) = part.rest.skin_at(t, turn * std::f32::consts::TAU);
+                        skin
+                    })
+                })
+            };
+            let [old, new] = [*then, *now].map(marks);
+            if old == new {
+                return true;
+            }
+            let near = |bone: &Bone, p: Vec3| {
+                let (t, away) = axis(&bone.rest, p);
+                away - radius(&bone.rest, t)
+            };
+            old.iter().zip(&new).all(|(old, new)| {
+                let middle = old.iter().sum::<Vec3>() / old.len() as f32;
+                let owner = self
+                    .bones
+                    .iter()
+                    .min_by(|a, b| near(a, middle).total_cmp(&near(b, middle)));
+                let Some((owner, bone)) =
+                    owner.and_then(|owner| Some((owner, bones.get(&*owner.name)?)))
+                else {
+                    return false;
+                };
+                let slack = STRETCH * now.rest.thickest();
+                let mut both = old.iter().zip(new);
+                both.all(|(old, new)| carry(&owner.rest, bone, *old).distance(*new) <= slack)
+            })
+        };
+        then.len() == now.len() && then.iter().zip(&now).all(is_same)
+    }
+
+    /// Whether the webs of a body are the ones that it was made on, wherever their bones have
+    /// gone since.
+    fn has_webs_of(&self, rest: &Field) -> bool {
+        let Some(mold) = self.mold.body() else {
+            return true;
+        };
+        let is_same = |(then, now): (&WebPanel, &WebPanel)| {
+            let (old, new) = (&then.panel, &now.panel);
+            let bones = |i: usize| {
+                let then = mold.parts().get(then.bones[i])?;
+                let now = rest.parts().get(now.bones[i])?;
+                (then.name == now.name).then_some((&then.rest, &now.rest))
+            };
+            // The first two corners are on the first bone and the others on the second.
+            let stays = |i: usize| {
+                bones(i / 2).is_some_and(|(then, now)| {
+                    let (t, _) = axis(now, new.corners[i]);
+                    let away = carry(then, now, old.corners[i]).distance(new.corners[i]);
+                    away <= STRETCH * radius(now, t)
+                })
+            };
+            let near = |a: f32, b: f32| (a - b).abs() <= STRETCH * a.max(b);
+            then.is_frill == now.is_frill
+                && (0..4).all(stays)
+                && (0..2).all(|i| near(old.thick[i], new.thick[i]))
+                && (old.hang - new.hang).abs() <= STRETCH * old.radius.max(new.radius)
+        };
+        let [then, now] = [mold, rest].map(Field::webs);
+        then.len() == now.len() && then.iter().zip(now).all(is_same)
     }
 
     /// Whether it can stay on a body. What holds the skin out from inside has to be right below

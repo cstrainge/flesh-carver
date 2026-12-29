@@ -115,6 +115,9 @@ impl App {
                     true => CursorIcon::Copy,
                     false => CursorIcon::PointingHand,
                 };
+            } else if !self.modifiers.shift_key() && !self.modifiers.alt_key() && self.is_on_skin()
+            {
+                self.pointer = CursorIcon::Default;
             }
             return;
         }
