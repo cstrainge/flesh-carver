@@ -638,7 +638,8 @@ hide hide1 {
      `ridge` up to 3 how high its keel is, and `rough` how cracked it is. `lean` raises the
      far edge, so that it seems to lie over the next.
    - `color` is that of the skin, `mark` that of its spots, and `marks` how many there are.
-     `speckle` turns the spots from whole pieces into fine specks that get denser.
+     Spots run on from one piece to the next. `speckle` breaks them up into fine specks that
+     get denser.
    - `missing` is how many pieces are left out, with bare skin in their place.
 3. `mark_size` is how large the spots are in meters. `bands` turns them into bands around
    the limb.

@@ -475,6 +475,10 @@ fn a_pose_opens_jaws_and_eyes() {
     pose.open("head", Some(9.0)).open("eye", Some(f32::NAN));
     let most = armature.compile_posed(&pose).unwrap();
     assert_eq!(most.heads()[0].mouth.unwrap().open, Mouth::WIDEST);
+    let mut stopped = armature.clone();
+    stopped.head_mut("head").unwrap().mouth = Some(Mouth { stop: 0.3, ..mouth });
+    let stopped = stopped.compile_posed(&pose).unwrap();
+    assert_eq!(stopped.heads()[0].mouth.unwrap().open, 0.3);
     assert_eq!(pose.opening("eye"), None);
     // What is gone is forgotten.
     pose.open("ghost", Some(1.0));
@@ -573,7 +577,7 @@ fn lower_teeth_stand_outside_where_the_upper_lip_is_pinched() {
         ..Mouth::default()
     };
     // How far outside of the skin above the lips the tip of each lower tooth is.
-    let outside = |map: Arc<HeadMap>| -> Vec<(f32, f32)> {
+    let outside = |map: Arc<HeadMap>, mouth: Mouth| -> Vec<(f32, f32)> {
         let lower = |tooth: &flesh_kernel::Tooth| tooth.is_lower;
         let mut armature = neck();
         let head = armature.head_mut("head").unwrap();
@@ -587,10 +591,20 @@ fn lower_teeth_stand_outside_where_the_upper_lip_is_pinched() {
         teeth.map(|tooth| (tooth.tip.z, by(tooth.tip))).collect()
     };
     let map = deer_map();
-    assert!(outside(map.clone()).iter().all(|(_, by)| *by < 0.0));
+    assert!(outside(map.clone(), mouth).iter().all(|(_, by)| *by < 0.0));
+    // With no pinch at all once the two rows are told to interlock.
+    let crossed = outside(
+        map.clone(),
+        Mouth {
+            cross: 1.0,
+            ..mouth
+        },
+    );
+    let out = crossed.iter().filter(|(_, by)| *by > 0.0).count();
+    assert!(2 * out > crossed.len(), "{crossed:?}");
     let at = 0.72;
     let snout = map.pull(at, 0.5, 0.45, 0.07).pull(at, 0.7, 1.3, 0.07);
-    let teeth = outside(snout);
+    let teeth = outside(snout, mouth);
     let near = |z: f32| (z - at).abs();
     let (_, pinched) = *teeth
         .iter()

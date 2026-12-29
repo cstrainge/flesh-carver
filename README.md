@@ -170,7 +170,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Mouth* cuts a mouth into a head, or into the end of any limb, where you click. Drag a jaw
   to open it. Drag where the lips meet to bend them, and drag a tooth to make it longer or
   shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
-  teeth hang over the lip, the tongue, and all the teeth at once. Pose moves the jaw and the eyelids
+  teeth hang over the lip, the tongue, and all the teeth at once. *Interlock* brings the lower
+  teeth out between the upper ones, and *Stops at* is as far as any pose can open the jaw. Pose moves the jaw and the eyelids
   too, and clay on the jaw comes along.
 - **Prefabs.** *Keep as prefab* in the search (`Ctrl+Shift+P`) keeps a whole creature in
   `Documents/FleshCarver/Bodies`, to start others from. A folder called `bodies` next to the

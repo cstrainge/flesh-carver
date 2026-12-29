@@ -82,8 +82,8 @@ pub struct Grain {
     /// The color of the marks, and how many of the pieces have it, from 0 to 1.
     pub mark: Vec3,
     pub marks: f32,
-    /// How much of a mark is fine specks that get denser, from 0 to 1. At 0 whole pieces
-    /// have its color.
+    /// How much of a mark is fine specks that get denser, from 0 to 1. At 0 its color is
+    /// even, and runs on from one piece to the next.
     pub speckle: f32,
     /// How dark the grooves are, from 0 to 1.
     pub dirt: f32,
