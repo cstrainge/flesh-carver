@@ -57,8 +57,8 @@ impl Unit {
     /// A length as a person would write it, such as `1.85 m`.
     pub fn show(self, meters: f64) -> String {
         let value = meters / self.meters();
-        // Three digits that count, and every whole one.
-        let digits = 2 - value.abs().max(1e-9).log10().floor() as i32;
+        // Six digits that count, so that what somebody typed comes back as they typed it.
+        let digits = 5 - value.abs().max(1e-9).log10().floor() as i32;
         let text = format!("{value:.*}", digits.clamp(0, 6) as usize);
         let text = match text.contains('.') {
             true => text.trim_end_matches('0').trim_end_matches('.'),
@@ -120,7 +120,8 @@ mod tests {
     fn lengths_are_shown_with_what_counts() {
         for (unit, meters, text) in [
             (Unit::Millimeters, 1.8, "1800 mm"),
-            (Unit::Millimeters, 0.012345, "12.3 mm"),
+            (Unit::Millimeters, 0.012345, "12.345 mm"),
+            (Unit::Millimeters, 1.2345, "1234.5 mm"),
             (Unit::Meters, 120.0, "120 m"),
             (Unit::Feet, 1.8288, "6 ft"),
             (Unit::Millimeters, 0.0005, "0.5 mm"),

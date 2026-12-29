@@ -260,6 +260,12 @@ impl Studio {
         grip.or(is_middle.then_some(Grip::Middle))
     }
 
+    /// Takes hold of a whole limb by its flesh, to slide it over the body.
+    pub fn limb_flesh_press(&mut self, first: JointId, camera: &OrbitCamera, at: [f32; 2]) -> bool {
+        self.limb_grip = Some(Grip::Middle);
+        self.limb_press_at(first, camera, at)
+    }
+
     /// Takes hold of a limb by its gizmo. Returns false if it is not here.
     pub fn limb_grip_press(
         &mut self,
@@ -561,7 +567,7 @@ impl Studio {
             (*joint, shape)
         });
         let shapes: Vec<_> = shapes.collect();
-        let is_done = self.set_shapes(&before, &shapes);
+        let is_done = self.set_shapes(&before, &shapes, None);
         if let Some(grab) = self.grab.as_mut().filter(|_| is_done) {
             grab.moved = true;
         }
