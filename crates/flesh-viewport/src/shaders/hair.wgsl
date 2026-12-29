@@ -191,6 +191,9 @@ fn barb(lock: u32, index: u32, corner: u32) -> Strand {
         let shaft = shaft_at(lock, s);
         let flat = cross(shaft.side, shaft.ahead);
         let hand = f32(index & 1u) * 2.0 - 1.0;
+        // Fluff stands out all around the shaft.
+        let around = 3.14 * loose * loose * (chance(seed + 4u) - 0.5);
+        let side = shaft.side * cos(around) + flat * sin(around);
         let reach = wide * sqrt(smoothstep(0.0, 0.3, s)) * sqrt(max(1.0 - pow(s, 5.0), 0.0))
             * (1.0 - 0.45 * loose * chance(seed));
         // They lean toward the tip. Loose ones go where they want, and curl.
@@ -198,11 +201,11 @@ fn barb(lock: u32, index: u32, corner: u32) -> Strand {
         let curl = loose * 2.4 * (chance(seed + 2u) - 0.5);
         // All alike where it is closed, or feathers that lie on each other would mingle.
         let cup = 0.04 + 0.1 * loose * chance(seed + 3u);
-        p = shaft.at + reach * (shaft.side * hand * t + shaft.ahead * lean * t * (0.6 + 0.4 * t)
+        p = shaft.at + reach * (side * hand * t + shaft.ahead * lean * t * (0.6 + 0.4 * t)
             + flat * (curl - cup) * t * t);
-        along = normalize(shaft.side * hand + shaft.ahead * lean * (0.6 + 0.8 * t) + flat * (curl - cup) * 2.0 * t);
+        along = normalize(side * hand + shaft.ahead * lean * (0.6 + 0.8 * t) + flat * (curl - cup) * 2.0 * t);
         across = normalize(cross(flat, along));
-        out = normalize(cross(along, across) - shaft.side * hand * 0.25);
+        out = normalize(cross(along, across) - side * hand * 0.25);
         if dot(out, flat) < 0.0 {
             out = -out;
         }

@@ -46,8 +46,10 @@ struct Vane {
     side: Vec3,
 }
 
-/// How many strands a feather is drawn with, and the fewest that still show what it is.
+/// How many strands a closed feather is drawn with, how many more fluff has, and the fewest that
+/// still show what it is.
 const BARBS: u32 = 113;
+const FLUFF: f32 = 260.0;
 const FEWEST_BARBS: u32 = 17;
 const BARB_STEPS: u32 = 5;
 /// How much each feather is turned around its shaft, so that it lies over the next.
@@ -113,6 +115,7 @@ impl Lock {
         let side = way.normalize_or(Vec3::Y).cross(flat);
         let side = side.normalize_or(way.normalize_or(Vec3::Y).any_orthonormal_vector());
         let side = if side.dot(next) < 0.0 { -side } else { side };
+        let zipped = zipped.clamp(0.0, 1.0);
         let points = std::array::from_fn(|i| {
             let t = i as f32 / (POINTS - 1) as f32;
             let sag = flat * (SAG * long * t * t);
@@ -120,11 +123,11 @@ impl Lock {
         });
         Self {
             points,
-            strands: BARBS,
+            strands: BARBS + (FLUFF * (1.0 - zipped).powi(2)) as u32,
             look,
             seed,
             vane: Some(Vane {
-                zipped: zipped.clamp(0.0, 1.0),
+                zipped,
                 side: side * LAP.cos() + flat * LAP.sin(),
             }),
         }
