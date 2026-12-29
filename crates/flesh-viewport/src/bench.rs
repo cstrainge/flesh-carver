@@ -137,6 +137,10 @@ pub fn bench(
         }
     };
     rows.push(stage.time("turning", studio, |_, i| turned(i))?);
+    if std::env::var_os("FLESH_ONLY").is_some() {
+        let info = gpu.adapter.get_info();
+        return Ok(Report { card: info.name, size, rows });
+    }
     let smooth = |i| Frame {
         samples: 2,
         ..turned(i)

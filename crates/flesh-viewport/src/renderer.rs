@@ -1393,7 +1393,7 @@ pub(crate) fn body_pipeline(
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("viewport"),
-        source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{VIEWPORT_SHADER}").into()),
+        source: wgpu::ShaderSource::Wgsl(tried().into()),
     });
     let targets = [Some(format.into()), Some(hair::DEPTH.into())];
     let (entry, targets) = match body {
@@ -1524,4 +1524,25 @@ fn bind(
         layout: &body_layout(device),
         entries: &entries,
     })
+}
+
+/// The shader without the stages that `FLESH_TRY` names. An experiment, not for main.
+fn tried() -> String {
+    let mut text = format!("{FIELD_SHADER}{VIEWPORT_SHADER}");
+    let what = std::env::var("FLESH_TRY").unwrap_or_default();
+    let mut swap = |name: &str, old: &str, new: &str| {
+        assert!(text.contains(old), "{old}");
+        if what.split(',').any(|part| part == name) {
+            text = text.replacen(old, new, 1);
+        }
+    };
+    swap("normal", "    if distance(fine, broad) > most * length(fine) {", "    if false {");
+    swap("normal", "    // The samples know nothing of scars.", "    if true { return smooth_normal(p); }\n    // The samples know nothing of scars.");
+    swap("seek", "            if abs(step) < 0.25 * view.pixel * t {\n", "            if true {\n");
+    swap("walk", "                    state = WALKS;\n                    until = t + gap;", "                    if true { if d <= 0.0 { return t; } close = -1.0; before = vec2f(t, d); t += 0.5 * gap; continue; }\n                    state = WALKS;\n                    until = t + gap;");
+    swap("walk", "                // Not as the samples say.\n", "                if true { found = flesh; return t; }\n");
+    swap("color", "    let scar = skin_scarring(p);\n    let healed", "    if true { return OXBLOOD * (direct + sky); }\n    let scar = skin_scarring(p);\n    let healed");
+    swap("light", "    let shadow = soft_shadow(p + n * 0.003, key);\n    let occlusion = ambient_occlusion(p, n);", "    let shadow = 1.0; let occlusion = 1.0;");
+    swap("bones", "    if shows_bones() {\n        let cover", "    if false {\n        let cover");
+    text
 }
