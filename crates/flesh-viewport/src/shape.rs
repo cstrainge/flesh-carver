@@ -60,7 +60,8 @@ pub(crate) struct Pinch {
     length: f32,
 }
 
-/// Skin that faces this much along a head is the end of it.
+/// Skin that faces this much along a head is the end of it, where that rounds off. The
+/// brow over a snout can face as much to the front.
 const IS_END: f32 = 0.6;
 /// How far a neck that covers the skin of a head can be from that, relative to its length.
 const COVERED: f32 = 0.25;
@@ -206,7 +207,12 @@ impl Studio {
         let front = head.posed.turn * Vec3::Z;
         let away = |by: f32| head.distance(hit + front * by * length).value;
         let faces = (away(H) - away(-H)) / (2.0 * H * length);
-        let end = (faces.abs() > IS_END).then_some(usize::from(faces > 0.0));
+        let [back, tip] = own.map.ends();
+        let rounds_off = match faces > 0.0 {
+            true => spot.along > 1.0 - tip,
+            false => spot.along < back,
+        };
+        let end = (faces.abs() > IS_END && rounds_off).then_some(usize::from(faces > 0.0));
         let out = match end {
             Some(0) => -front,
             Some(_) => front,
@@ -610,6 +616,24 @@ mod tests {
         assert!((nose(&again) - nose(&studio)).abs() < 1e-3);
         studio.undo();
         assert_eq!(text(&studio), before);
+
+        // A steep brow faces forward too, but the nose is not what is pulled there.
+        let middle = |z: f32| Vec3::new(0.0, 0.3, z);
+        let top = |studio: &Studio, z: f32| skin(studio, middle(z), Vec3::Y);
+        let brow = middle(0.13) + Vec3::Y * (top(&studio, 0.13) - 0.003);
+        drag(&mut studio, &side, brow, brow + Vec3::Y * 0.08);
+        let was = nose(&studio);
+        let slope = (0..60).map(|i| 0.14 + 0.002 * i as f32);
+        let fall = |z: &f32| top(&studio, *z) - top(&studio, *z + 0.004);
+        let steep = slope.max_by(|a, b| fall(a).total_cmp(&fall(b))).unwrap();
+        assert!(fall(&steep) > 0.0035, "{steep} {}", fall(&steep));
+        let from = middle(steep) + Vec3::Y * (top(&studio, steep) - 0.003);
+        drag(&mut studio, &side, from, from + Vec3::new(0.0, 0.04, 0.01));
+        assert!(
+            (nose(&studio) - was).abs() < 2e-3,
+            "{was} {}",
+            nose(&studio)
+        );
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
