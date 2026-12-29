@@ -34,6 +34,11 @@ impl Dice {
         z ^ (z >> 31)
     }
 
+    /// Others, whose rolls leave these as they are.
+    fn aside(&self) -> Self {
+        Self(!self.0 << 5)
+    }
+
     fn below(&mut self, count: usize) -> usize {
         (self.roll() % count.max(1) as u64) as usize
     }
@@ -1273,7 +1278,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let brush = studio.mask_brush();
             studio.set_mask_brush(MaskBrush {
                 width: dice.between(0.006, 0.2),
-                tip: Tip::presets()[dice.below(14)].2,
+                tip: Tip::presets()[dice.aside().below(14)].2,
                 ..brush
             });
             let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
@@ -1298,6 +1303,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                     studio.rename_mask(mask, ["mist", "Glow", "a b"][dice.below(3)]);
                 }
                 5 => {
+                    let own = &mut dice.aside();
                     for _ in 0..dice.below(3) {
                         let shine = dice.below(101) as u8;
                         let look = flesh_kernel::Finish {
@@ -1314,17 +1320,17 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                                 ..flesh_kernel::Spread::default()
                             },
                             wears: dice.below(101) as u8,
-                            raised: dice.below(201) as i8,
-                            keeps_color: dice.below(3) == 0,
-                            keeps_shine: dice.below(3) == 0,
+                            raised: own.below(201) as i8,
+                            keeps_color: own.below(3) == 0,
+                            keeps_shine: own.below(3) == 0,
                             ..flesh_kernel::Finish::SCAR
                         };
                         studio.set_mask_finish((shine > 20).then_some(look));
                     }
                     studio.set_mask_strength(mask, dice.between(0.0, 1.0));
-                    let (blend, ..) = PaintBlend::ALL[dice.below(PaintBlend::ALL.len())];
+                    let (blend, ..) = PaintBlend::ALL[own.below(PaintBlend::ALL.len())];
                     studio.set_mask_blend(mask, blend);
-                    studio.cling_mask(mask, dice.below(3) == 0);
+                    studio.cling_mask(mask, own.below(3) == 0);
                     studio.finish_release();
                 }
                 6 => studio.move_mask(mask, dice.below(2) == 0),
