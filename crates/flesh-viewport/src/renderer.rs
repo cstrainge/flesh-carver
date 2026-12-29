@@ -725,7 +725,6 @@ pub(crate) fn sent() -> u64 {
 }
 
 fn storage(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer {
-    if std::env::var_os("SENT").is_some() { eprintln!("{label} {}", contents.len()); }
     send(contents.len());
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),

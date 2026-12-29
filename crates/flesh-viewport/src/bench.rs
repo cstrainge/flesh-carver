@@ -107,6 +107,8 @@ pub fn bench(
     size: [u32; 2],
 ) -> Result<Report, Box<dyn Error>> {
     let mut stage = Stage::new(gpu, studio, size)?;
+    // As in the window, where nothing slow keeps the hand waiting.
+    studio.hurry();
     let frame = Frame {
         camera,
         size,

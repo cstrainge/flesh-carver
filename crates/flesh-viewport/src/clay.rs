@@ -179,7 +179,6 @@ impl ClayBuffer {
         }
 
         let write = |word: usize, words: &[u32]| {
-            if std::env::var_os("SENT").is_some() { eprintln!("clay {}", 4 * words.len()); }
             crate::renderer::send(4 * words.len());
             queue.write_buffer(&self.buffer, 4 * word as u64, bytemuck::cast_slice(words));
         };
