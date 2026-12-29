@@ -142,6 +142,10 @@ pub struct Desk<'a> {
     pub can_play: bool,
     pub is_playing: bool,
     pub is_posed: bool,
+    /// Whether the window can show a timeline.
+    pub can_animate: bool,
+    /// The move that is being made, while there is one.
+    pub timeline: Option<Timeline>,
     /// How thick the selected joint is.
     pub thickness: Option<f32>,
     /// What that is colored with, if it is solid.
@@ -156,6 +160,8 @@ pub struct Desk<'a> {
     pub fat: f32,
     /// How loose all of its flesh is, from 0 to 1.
     pub jiggle: f32,
+    /// How tight its skin is, from 0 to 1.
+    pub tight: f32,
     /// Whether a drag only fattens one place.
     pub fattens_spot: bool,
     pub shapes_spot: bool,
@@ -208,6 +214,8 @@ pub struct Desk<'a> {
     pub has_stroke: bool,
     /// Whether a lock of hair is picked.
     pub has_lock: bool,
+    /// Whether a drag combs hair instead of pulling out more.
+    pub combs: bool,
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,
     pub masks: &'a [MaskLabel],
@@ -335,12 +343,60 @@ pub enum Saved<'a> {
     Failed(&'a str),
 }
 
+/// A move of the creature along a line of time, in frames.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Timeline {
+    /// All moves of the creature.
+    pub names: Vec<Arc<str>>,
+    /// This one. It is not among the others until it has a key.
+    pub name: Arc<str>,
+    pub frames: u32,
+    pub loops: bool,
+    /// Where its key poses are.
+    pub keys: Vec<u32>,
+    /// Where the creature is right now.
+    pub frame: f32,
+}
+
+impl Timeline {
+    pub fn has_key(&self) -> bool {
+        self.keys.contains(&(self.frame.round() as u32))
+    }
+}
+
 /// What the artist asked for. Recordings have these in them, so whatever is in one has to be
 /// readable by serde, and must not say where a file is. See [`trip`](crate::trip).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
+    /// Opens or closes the timeline.
+    Animate(bool),
+    PickMove(String),
+    NewMove,
+    /// Gives the move on the timeline another name.
+    NameMove(String),
+    DeleteMove,
+    /// Whether the move goes on from its start when it is over.
+    LoopMove(bool),
+    /// How many frames it takes.
+    MoveLength(u32),
+    GoToFrame(u32),
+    /// To the next key pose, or the one before.
+    GoToKey {
+        forward: bool,
+    },
+    /// Makes a key of how the creature stands now.
+    SetKey,
+    DeleteKey(u32),
+    /// Puts a key at another frame, or a copy of it.
+    SlideKey {
+        from: u32,
+        to: u32,
+        copies: bool,
+    },
     /// Whether to change old strokes instead of making new ones.
     PickStrokes(bool),
+    /// Whether to comb the hair instead of pulling out more.
+    Comb(bool),
     Pick(Tool),
     /// Lists the creatures to choose from.
     Choose,
@@ -462,6 +518,7 @@ pub enum Action {
     TieEnds(bool),
     Fat(f32),
     Jiggle(f32),
+    Tight(f32),
     FattenSpot(bool),
     ShapeSpot(bool),
     LimbFollows(bool),
