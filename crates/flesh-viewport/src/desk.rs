@@ -12,8 +12,8 @@ use flesh_mesh::Print;
 use crate::{
     Anatomy, Axis, BoneDial, Brushes, Dial, Drawn, Face, FaceDial, FacePart, Feature, Grip, Growth,
     HairWay, HideLook, HideZone, Kind, Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull,
-    Room, Stop, Tool, TurnGrip, app::Tunes, colors::Color, export::Parcel, hand::CursorIcon,
-    hand::Modifiers, keymap::Keymap, prefabs::Prefab, prefs::Preference,
+    Room, Stop, Tool, TurnGrip, app::Tunes, colors::Color, engines, export::Parcel,
+    hand::CursorIcon, hand::Modifiers, keymap::Keymap, prefabs::Prefab, prefs::Preference,
 };
 
 /// A part of the face that a drag would open or turn, in pixels of the window.
@@ -560,12 +560,13 @@ pub enum Action {
     SetExport(Parcel),
     /// Exports it like that, or lets it be.
     Export(bool),
-    /// Sends it into the Unreal project from last time, or asks which one it is.
-    SendToUnreal,
+    /// Sends it into the game from last time, or asks which one it is.
+    #[serde(alias = "SendToUnreal")]
+    SendToGame,
     /// Asks for another project, and sends it there.
     SendElsewhere,
-    /// Asks for a name, makes a project of that name, and opens it with the creature in it.
-    SendToNew,
+    /// Asks for a name, makes a project of that name for this engine, and opens it with the creature in it.
+    SendToNew(engines::EngineKind),
     /// Asks how to print the creature.
     AskToPrint,
     /// Changes the answer to that.
