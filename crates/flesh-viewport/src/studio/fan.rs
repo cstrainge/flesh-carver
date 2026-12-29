@@ -228,7 +228,7 @@ impl Studio {
 
     /// Whether a ray hits a fan that was made here.
     pub fn is_on_fan(&self, origin: Vec3, ray: Vec3) -> bool {
-        let Some(hit) = self.flesh.raycast(origin, ray) else {
+        let Some(hit) = self.seen().raycast(origin, ray) else {
             return false;
         };
         let has = |names: &[String], name: &str| names.iter().any(|own| own == name);
@@ -270,7 +270,7 @@ impl Studio {
     /// if there is nothing here.
     pub fn fan_press(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
         let ray = camera.ray(at[0], at[1]);
-        let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
+        let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
         let [_, _, facing] = camera.axes();
@@ -288,7 +288,7 @@ impl Studio {
     /// The nose of the head under a ray, if a pull there is to aim that head and it cannot
     /// be made anew. That is so once it has eyes, or when it comes from a file.
     pub fn nose_under(&self, origin: Vec3, ray: Vec3) -> Option<usize> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         let head = self.flesh.head_at(hit)?;
         let is_as_made = || {
             let limb = self.limb_at(hit);
@@ -307,7 +307,7 @@ impl Studio {
     /// Selects the hand or fin under a ray, to tune it. Returns false if there is none, or
     /// if something else has changed it since it was made.
     pub fn pick_fan(&mut self, origin: Vec3, ray: Vec3) -> bool {
-        let made = self.flesh.raycast(origin, ray).and_then(|hit| {
+        let made = self.seen().raycast(origin, ray).and_then(|hit| {
             let web = self.flesh.web_at(hit);
             let (made, ..) = match web {
                 Some(web) => self.made_of(&web.web, true)?,
@@ -744,7 +744,7 @@ impl Studio {
 
     /// The skin between limbs that a ray hits first.
     pub fn web_under(&self, origin: Vec3, ray: Vec3) -> Option<Arc<str>> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         self.flesh.web_at(hit).map(|web| web.web.clone())
     }
 

@@ -261,7 +261,7 @@ impl Studio {
 
     fn skin_to_pull(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Vec3> {
         self.shaped()?;
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
+        let hit = self.seen().raycast(camera.eye(), ray)?;
         if self.flesh.eye_at(hit).is_some() || self.flesh.is_hard_at(hit) {
             return None;
         }

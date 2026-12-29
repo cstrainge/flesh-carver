@@ -2,7 +2,7 @@
 //! turning and sizing several at once.
 
 use std::{
-    f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU},
+    f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2},
     sync::Arc,
 };
 
@@ -12,7 +12,7 @@ use flesh_kernel::{Armature, Bulge, Field, Pattern, Root, Side, Strap, Vec3, twi
 use super::{
     Body, Change, Strung, Studio,
     carry::Carry,
-    select::{ARROW, Gizmo, Grip, SHAKE, dot, length, minus, plus},
+    select::{ARROW, Gizmo, Grip, SHAKE, dot, length, minus, plus, pull_around},
     straps::{COUNT, bulging_at, size, thickest_at},
 };
 use crate::{Dial, OrbitCamera};
@@ -201,8 +201,7 @@ enum How {
         far: Vec3,
     },
     Turn {
-        last: f32,
-        turned: f32,
+        pull: [f32; 2],
     },
     Size,
 }
@@ -321,7 +320,7 @@ impl Studio {
             let at = camera.locate(p);
             // Those on the far side are not what the box is drawn around.
             let ray = (p - camera.eye()).normalize_or_zero();
-            let hit = self.flesh.raycast(camera.eye(), ray);
+            let hit = self.seen().raycast(camera.eye(), ray);
             let far = camera.eye().distance(p);
             (0..2).all(|i| at[i] >= a[i].min(b[i]) && at[i] <= a[i].max(b[i]))
                 && hit.is_none_or(|hit| camera.eye().distance(hit) > far - 0.1 * far)
@@ -557,8 +556,7 @@ impl Studio {
                 }
             }
             Some(Grip::Turn) => How::Turn {
-                last: angle(minus(at, camera.locate(middle))),
-                turned: 0.0,
+                pull: pull_around(camera.locate(middle), at),
             },
             Some(Grip::Size) => How::Size,
             Some(Grip::End(_)) => How::SlideEnd {
@@ -1240,10 +1238,6 @@ fn respread(skin: &Field, row: &[Strap], what: usize, value: f32) -> Vec<Strap> 
     spread.collect()
 }
 
-fn angle(a: [f32; 2]) -> f32 {
-    a[1].atan2(a[0])
-}
-
 impl Moved {
     /// The muscles with the pointer at a point of the image, `by` from where it was.
     fn to(
@@ -1270,12 +1264,7 @@ impl Moved {
                 bring_end(&mut self.pattern, skin, to, [*far; 2]);
                 pattern = self.pattern.clone();
             }
-            How::Turn { last, turned } => {
-                let now = angle(minus(at, middle));
-                *turned += (now - *last + PI).rem_euclid(TAU) - PI;
-                *last = now;
-                pattern.turn(*turned);
-            }
+            How::Turn { pull } => pattern.turn(dot(by, *pull)),
             How::Size => {
                 let [now, first] = [at, from].map(|at| length(minus(at, middle)));
                 factor = (now / first.max(1e-3)).clamp(SIZES[0], SIZES[1]);
@@ -1530,14 +1519,15 @@ mod tests {
         let (m, r) = (gizmo.middle, gizmo.ring.unwrap());
         assert!(studio.muscle_grip_press(&camera, [m[0] - r, m[1]], Grip::Turn));
         for i in 0..=8 {
-            let turn = PI + 0.5 * PI * i as f32 / 8.0;
-            let at = [m[0] + r * turn.cos(), m[1] + r * turn.sin()];
+            // Straight on, even where the ring has turned off.
+            let at = [m[0] - r, m[1] - r * FRAC_PI_2 * i as f32 / 8.0];
             studio.muscles_drag(&camera, at, false);
         }
         studio.muscles_release();
         let after = way(&studio);
+        let angle = |way: [f32; 2]| way[1].atan2(way[0]);
         let turned = angle(after) - angle(before);
-        assert!((turned - 0.5 * PI).abs() < 0.35, "{turned}");
+        assert!((turned - FRAC_PI_2).abs() < 0.35, "{turned}");
         assert_even(&studio);
         let turned = studio.armature.straps().to_vec();
 

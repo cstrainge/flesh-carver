@@ -1,6 +1,21 @@
 // GPU mirror of flesh-kernel's Field. tests/parity.rs checks that the two agree,
 // so change them together.
 
+// How many more steps all loops together may take for this ray. Some of them are as long as a
+// number in a buffer says, and a graphics card that is stuck in one is reset, which takes other
+// programs down with it. One that runs out is only a little wrong.
+const MOST_STEPS = 60000u;
+var<private> steps_left: u32 = MOST_STEPS;
+
+// Counts a step of a loop. Returns false if there are none left.
+fn spend() -> bool {
+    if steps_left == 0u {
+        return false;
+    }
+    steps_left--;
+    return true;
+}
+
 struct Segment {
     start: vec3f,
     inv_length: f32,
@@ -612,7 +627,7 @@ fn rod_distance(index: u32, q: vec3f) -> f32 {
     var least = 1e6;
     var piece = 0u;
     var along = 0.0;
-    for (var i = 0u; i + 1u < count; i++) {
+    for (var i = 0u; i + 1u < count && spend(); i++) {
         let a = corners[first + i];
         let step = corners[first + i + 1u] - a;
         let offset = q - a.xyz;
@@ -642,7 +657,7 @@ fn plate_distance(index: u32, q: vec3f) -> f32 {
     var within = false;
     let first = plates[index].first;
     let count = plates[index].count;
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let a = corners[first + i].xyz;
         let along = corners[first + u32(corners[first + i].w)].xyz - a;
         var offset = q - a;
@@ -702,7 +717,7 @@ fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
     }
     loop {
         // The next plate that is marked.
-        while bits == 0u && (word + 1u) * 32u < count {
+        while bits == 0u && (word + 1u) * 32u < count && spend() {
             word++;
             bits = 0xffffffffu;
             if cell != 0u {
@@ -710,7 +725,7 @@ fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
             }
         }
         let i = word * 32u + countTrailingZeros(bits);
-        if bits == 0u || i >= count {
+        if bits == 0u || i >= count || !spend() {
             break;
         }
         bits &= bits - 1u;
@@ -780,6 +795,8 @@ const CLAY_MASK = 17u;
 const CLAY_PAINT = 18u;
 // Where the lists of the solid clay near each bone start, or 0 if nothing is solid.
 const CLAY_STIFF = 21u;
+// A number that is wrong should not keep the card busy.
+const MOST_PATCHES = 512u;
 const CLAY_HEAD = 22u;
 const PATCH_WORDS = 20u;
 // The words of one bone, of one cell and of one page.
@@ -991,28 +1008,30 @@ fn stiff_share(word: u32, q: vec3f) -> f32 {
     }
     let low = vec3u(at);
     let t = fract(at);
-    var sheets = vec2f(0.0);
-    for (var z = 0u; z < 2u; z++) {
-        let a = mix(stiff_node(word, low + vec3u(0u, 0u, z)), stiff_node(word, low + vec3u(1u, 0u, z)), t.x);
-        let b = mix(stiff_node(word, low + vec3u(0u, 1u, z)), stiff_node(word, low + vec3u(1u, 1u, z)), t.x);
-        sheets[z] = mix(a, b, t.y);
-    }
-    return mix(sheets.x, sheets.y, t.z);
+    return mix(stiff_sheet(word, low, t.xy), stiff_sheet(word, low + vec3u(0u, 0u, 1u), t.xy), t.z);
+}
+
+fn stiff_sheet(word: u32, low: vec3u, t: vec2f) -> f32 {
+    let a = mix(stiff_node(word, low), stiff_node(word, low + vec3u(1u, 0u, 0u)), t.x);
+    let b = mix(stiff_node(word, low + vec3u(0u, 1u, 0u)), stiff_node(word, low + vec3u(1u, 1u, 0u)), t.x);
+    return mix(a, b, t.y);
 }
 
 // Solid clay only goes along as a whole. `q` is where `p` was on the mold if its clay is soft,
 // on the skin of this bone.
 fn clay_held(p: vec3f, q: vec3f, bone: u32) -> vec3f {
+    // Those of the clay on the body, also for a mask, which may have other bones.
     let lists = clay_data[CLAY_STIFF];
-    if lists == 0u {
+    let bones = clay_data[CLAY_BONES];
+    if lists == 0u || bone >= bones {
         return q;
     }
     let first = clay_data[lists + 2u * bone];
-    let count = clay_data[lists + 2u * bone + 1u];
-    let patches = lists + 2u * clay_data[clay_at + CLAY_BONES];
+    let count = min(clay_data[lists + 2u * bone + 1u], MOST_PATCHES);
+    let patches = lists + 2u * bones;
     var off = vec3f(0.0);
     var total = 0.0;
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let word = patches + PATCH_WORDS * clay_data[first + i];
         let now = clay_vector(word);
         let off_center = p - now.xyz;
@@ -1039,7 +1058,8 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
     let p = jaws_relaxed(posed);
     var owner = 0u;
     var nearest = 1e6;
-    for (var i = 0u; i < clay_data[clay_at + CLAY_BONES]; i++) {
+    let bones = clay_data[clay_at + CLAY_BONES];
+    for (var i = 0u; i < bones && spend(); i++) {
         let word = clay_at + CLAY_HEAD + i * BONE_WORDS;
         let bone = clay_bone(word);
         let from_axis = clay_away(bone, p);
@@ -1059,7 +1079,7 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
     let count = clay_data[owner + 15u];
     for (var step = 0; step < CLAY_TRIES; step++) {
         var back = vec4f(0.0);
-        for (var i = 0u; i < count; i++) {
+        for (var i = 0u; i < count && spend(); i++) {
             let word = clay_at + CLAY_HEAD + clay_data[first + i] * BONE_WORDS;
             let now = clay_bone_now(word);
             let mold = clay_bone(word + 16u);
@@ -1382,7 +1402,7 @@ fn eye_gap(at: u32, q: vec2f) -> f32 {
     let least = head_data[at + 113u];
     var gap = eye_evened(open.x, length(open.yz), least);
     let lids = u32(head_data[at + 15u]);
-    for (var i = 0u; i < lids; i++) {
+    for (var i = 0u; i < lids && spend(); i++) {
         let lid = at + EYE_FLAPS + i * 4u;
         let way = vec2f(head_data[lid], head_data[lid + 1u]);
         let beyond = dot(q, way) - head_data[lid + 3u];
@@ -1469,7 +1489,7 @@ struct Eyed {
 fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
     var eyed = Eyed(flesh, 1e6, 0u);
     let count = u32(head_data[1]);
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let at = u32(head_data[2]) + i * EYE_SIZE;
         let size = head_data[at + 3u];
         let away = distance(p, head_vector(at)) / size;
@@ -1510,7 +1530,7 @@ fn in_hollow(posed: vec3f) -> f32 {
     let p = posed + (pulled_back(still).at - still);
     var dark = 0.0;
     let count = u32(head_data[1]);
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let at = u32(head_data[2]) + i * EYE_SIZE;
         let size = head_data[at + 3u];
         let offset = p - head_vector(at);
@@ -1531,7 +1551,7 @@ fn in_hollow(posed: vec3f) -> f32 {
 fn reopened(p: vec3f, flesh: f32, high: f32) -> f32 {
     var d = flesh;
     let count = u32(head_data[1]);
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let at = u32(head_data[2]) + i * EYE_SIZE;
         let size = head_data[at + 3u];
         let skin = d / size;
@@ -1696,7 +1716,7 @@ fn pulled_back(p: vec3f) -> Pulled {
     var all = vec3f(0.0);
     var upper = vec3f(0.0);
     var lower = vec3f(0.0);
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let at = u32(head_data[5]) + i * TUG_SIZE;
         let reach = head_data[at + 3u];
         let away = distance(p, head_vector(at));
@@ -1807,7 +1827,7 @@ fn mouth_of(at: u32) -> Mouth {
 fn jaws_relaxed(posed: vec3f) -> vec3f {
     var p = posed;
     let count = sizes.heads;
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         let mouth = mouth_of(at);
         let rest = head_data[at + 27u];
@@ -1865,7 +1885,7 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
     let start = u32(head_data[at + 24u]);
     let count = u32(head_data[at + 25u]);
     var nearest = 1e6;
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let tooth = start + i * TOOTH_SIZE;
         let here = select(upper, lower, head_data[tooth + 7u] > 0.0);
         let root = head_vector(tooth);
@@ -1883,7 +1903,7 @@ fn ivory_at(p: vec3f) -> vec3f {
     var nearest = 1e6;
     var ivory = vec3f(0.27, 0.21, 0.135);
     let count = sizes.heads;
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         if head_data[at + 19u] <= 0.0 {
             continue;
@@ -1910,7 +1930,7 @@ fn in_mouth(posed: vec3f) -> vec4f {
     let p = pulled.at;
     var deepest = vec4f(0.0);
     let count = sizes.heads;
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         if head_data[at + 19u] <= 0.0 {
             continue;
@@ -1953,7 +1973,7 @@ fn with_heads(posed: vec3f, pulled: Pulled, flesh: f32, slope: f32) -> Melted {
     let steep = drift_steep();
     var melted = Melted(flesh, slope, 1e6, 1e6);
     let count = sizes.heads;
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         let size = head_data[at + 3u];
         let softness = head_data[at + 13u];
@@ -2107,7 +2127,7 @@ fn hide_at(p: vec3f) -> Worn {
     var second = HIDE_REACH;
     var best = 0u;
     var spot = vec2f(0.0);
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let tile = hide_data[3] + TILE_WORDS * hide_data[first_tile + i];
         let on = on_tile(tile, p);
         if on.z < first {
@@ -2159,7 +2179,7 @@ fn hide_at(p: vec3f) -> Worn {
 fn worn_at(p: vec3f) -> Worn {
     var worn = hide_at(p);
     let count = sizes.heads;
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         if head_data[at + 19u] <= 0.0 {
             continue;
@@ -2239,7 +2259,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
     }
     loop {
         // The next segment that is marked.
-        while bits == 0u && (word + 1u) * 32u < count {
+        while bits == 0u && (word + 1u) * 32u < count && spend() {
             word++;
             bits = 0xffffffffu;
             if cell != 0u {
@@ -2247,7 +2267,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
             }
         }
         let i = word * 32u + countTrailingZeros(bits);
-        if bits == 0u || i >= count {
+        if bits == 0u || i >= count || !spend() {
             break;
         }
         bits &= bits - 1u;
@@ -2308,7 +2328,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         d = min(d, smooth_min(under, segment_distance(i, p), softness, ball, segments[i].seam));
     }
     d = min(d, nearest_group);
-    for (var i = 0u; i < web_count; i++) {
+    for (var i = 0u; i < web_count && spend(); i++) {
         // Further away than this it does not reach past the flesh.
         let away = (distance(p, webs[i].center) - webs[i].radius) / webs[i].steep;
         if away < d + webs[i].softness {
@@ -2397,7 +2417,7 @@ fn scarring(p: vec3f) -> Scarring {
     if sizes.scar_points < 2u {
         return most;
     }
-    for (var i = 0u; i < sizes.scar_chunks; i++) {
+    for (var i = 0u; i < sizes.scar_chunks && spend(); i++) {
         let chunk = scar_chunks[i];
         if distance(p, chunk.center) >= chunk.radius {
             continue;

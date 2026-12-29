@@ -1,9 +1,13 @@
 //! The window: it tells the [`App`] what the hand does, and shows what the app says.
 
-use std::{error::Error, path::PathBuf, time::Instant};
+use std::{
+    error::Error,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use flesh_viewport::{
-    OrbitCamera,
+    LOST, OrbitCamera,
     app::{self, App, Errand, Picked},
     hand::{Key, Modifiers, MouseButton, Point, Sheet},
     shelf::Creature,
@@ -19,6 +23,11 @@ use winit::{
 
 use crate::{about, screen::Screen, side, ui};
 
+/// How often the graphics card may give up within a minute.
+const MOST_LOSSES: usize = 2;
+/// How often to look whether the graphics card is done with the last image.
+const BUSY_CHECK: Duration = Duration::from_millis(1);
+
 struct Shell {
     app: App,
     context: egui::Context,
@@ -28,6 +37,8 @@ struct Shell {
     cursor: Point,
     held: Modifiers,
     screen: Option<Screen>,
+    /// When the graphics card gave up.
+    losses: Vec<Instant>,
     failure: Option<Box<dyn Error>>,
 }
 
@@ -54,6 +65,7 @@ pub fn run(
         cursor: Point::default(),
         held: Modifiers::default(),
         screen: None,
+        losses: Vec::new(),
         failure: None,
     };
     events.run_app(&mut shell)?;
@@ -64,6 +76,43 @@ impl Shell {
     fn fail(&mut self, events: &ActiveEventLoop, error: Box<dyn Error>) {
         self.failure = Some(error);
         events.exit();
+    }
+
+    /// Starts over with the graphics card if it has given up. The creature is not on there, so
+    /// nothing is lost. Returns whether there is a screen that works.
+    fn recover(&mut self, events: &ActiveEventLoop) -> bool {
+        let Some(screen) = self.screen.take_if(|screen| screen.is_lost()) else {
+            return self.screen.is_some();
+        };
+        let now = Instant::now();
+        self.losses.retain(|at| now - *at < Duration::from_secs(60));
+        self.losses.push(now);
+        if self.losses.len() > MOST_LOSSES {
+            // Each time disturbs all other programs as well.
+            self.fail(events, LOST.into());
+            return false;
+        }
+        let window = screen.window.clone();
+        // A window has only one surface.
+        drop(screen);
+        // The old one would only send what changes in the pictures of the panels.
+        let context = egui::Context::default();
+        ui::set_look(&context);
+        let memory = self.context.memory(|memory| memory.clone());
+        context.memory_mut(|there| *there = memory);
+        context.data_mut(|data| data.remove_by_type::<egui::TextureHandle>());
+        self.context = context;
+        match Screen::on(window, events, self.app.studio(), &self.context) {
+            Ok(screen) => {
+                screen.window.request_redraw();
+                self.screen = Some(screen);
+                true
+            }
+            Err(error) => {
+                self.fail(events, error);
+                false
+            }
+        }
     }
 
     /// Tells the app what the window and its panels are like now.
@@ -154,7 +203,14 @@ impl Shell {
     }
 
     fn draw(&mut self, events: &ActiveEventLoop) {
+        if !self.recover(events) {
+            return;
+        }
         let now = Instant::now();
+        if self.screen.as_ref().is_some_and(Screen::is_busy) {
+            events.set_control_flow(ControlFlow::WaitUntil(now + BUSY_CHECK));
+            return;
+        }
         self.update();
         self.app.go_on_to(now);
         #[cfg(target_os = "macos")]
@@ -197,8 +253,15 @@ impl Shell {
         }
         let again = match screen.draw(frame, output, is_still) {
             Ok(again) => again,
+            Err(_) if screen.is_lost() => {
+                screen.window.request_redraw();
+                return;
+            }
             Err(error) => return self.fail(events, error),
         };
+        if screen.is_lost() {
+            screen.window.request_redraw();
+        }
         let next = again.into_iter().chain(self.app.next_change(now)).min();
         // The panels show what was there before the actions.
         if acted || next.is_some_and(|at| at <= Instant::now()) {
