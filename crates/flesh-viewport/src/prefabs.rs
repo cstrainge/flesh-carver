@@ -7,12 +7,12 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use flesh_creature::{Clay, pieces};
 
-use crate::{desk::Action, recovery, shelf};
+use crate::{desk::Action, larder, paper, portrait, recovery, shelf};
 
 /// How big the pictures are that the program draws.
 const SIZE: &str = "660x450";
@@ -20,6 +20,9 @@ const SIZE: &str = "660x450";
 const CLOSE: &str = "1.2";
 /// The first picture after an update can take a minute, while the graphics card gets ready.
 const LONGEST: Duration = Duration::from_secs(180);
+
+/// How many bytes all of those can take up.
+const MOST: u64 = 100 << 20;
 
 /// Where in the grid something is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,9 +95,51 @@ pub struct Prefab {
     pub path: Option<PathBuf>,
     /// The file that its picture is of.
     pub(crate) drawn_from: Option<PathBuf>,
+    /// Whether to have it drawn if there is no picture. Creatures get theirs when the artist
+    /// works on them.
+    draws: bool,
+}
+
+/// What to know to look for a picture away from the window.
+pub(crate) struct Sketch {
+    path: PathBuf,
+    draws: bool,
+    is_creature: bool,
+}
+
+impl Sketch {
+    /// The picture that there is, or whether there will be one.
+    pub fn find(self) -> (PathBuf, Picture) {
+        let beside = || {
+            fs::read(self.path.with_extension("png"))
+                .ok()
+                .map(Arc::from)
+        };
+        let drawn = || portrait::look_at(&place(&self.path)?.1);
+        // One that lies next to a creature can be of anything.
+        let png = match self.is_creature {
+            true => portrait::of(&self.path)
+                .and_then(|png| paper::wrap(&png))
+                .map(Arc::from),
+            false => beside().or_else(drawn).or_else(|| portrait::of(&self.path)),
+        };
+        let without = match self.draws {
+            true => Picture::Soon,
+            false => Picture::Missing,
+        };
+        (self.path, png.map_or(without, Picture::Ready))
+    }
 }
 
 impl Prefab {
+    pub(crate) fn sketch(&self) -> Option<Sketch> {
+        Some(Sketch {
+            path: self.drawn_from.clone()?,
+            draws: self.draws,
+            is_creature: self.tab == Tab::Recent,
+        })
+    }
+
     /// Whether it is one of those that somebody is looking for.
     pub fn is_like(&self, words: &str) -> bool {
         let name = self.name.to_lowercase();
@@ -126,6 +171,7 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
         action,
         path: None,
         drawn_from: None,
+        draws: false,
     };
     let mut all = vec![
         made("Ball of clay", Action::New(Clay::Ball)),
@@ -138,9 +184,10 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
     all.extend(bodies.map(|(name, path)| Prefab {
         tab: tab(&path, &own, Tab::Bodies),
         does: Does::Starts,
-        picture: picture(&path),
+        picture: Picture::Soon,
         problem: shelf::problem(&path),
         action: Action::StartFrom(name.clone()),
+        draws: true,
         name: nice(&name),
         drawn_from: Some(path.clone()),
         path: Some(path),
@@ -169,10 +216,11 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
                 .as_deref()
                 .map_or(Tab::Parts, |path| tab(path, &own, Tab::Parts)),
             does: Does::Adds,
-            picture: match drawn_from.as_deref().map_or(Picture::Missing, picture) {
-                Picture::Soon if !has_shape => Picture::Missing,
-                picture => picture,
+            picture: match drawn_from {
+                Some(_) => Picture::Soon,
+                None => Picture::Missing,
             },
+            draws: has_shape,
             problem: broken.or(alone),
             action: Action::Piece(name.clone()),
             name: nice(called.as_deref().unwrap_or(&name)),
@@ -184,9 +232,10 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
         name: shelf::name(&path),
         tab: Tab::Recent,
         does: Does::Opens,
-        picture: picture(&path),
+        picture: Picture::Soon,
         problem: shelf::problem(&path),
         action: Action::Open(path.clone()),
+        draws: false,
         drawn_from: Some(path.clone()),
         path: Some(path),
     }));
@@ -219,12 +268,9 @@ fn lay_out(name: &str, text: &str) -> Option<PathBuf> {
     Some(file)
 }
 
-/// The picture with the name of a file, next to it, or the one that was drawn of the file as
-/// it is now.
-fn picture(path: &Path) -> Picture {
-    let drawn = || fs::read(place(path)?.1).ok();
-    let png = fs::read(path.with_extension("png")).ok().or_else(drawn);
-    png.map_or(Picture::Soon, |png| Picture::Ready(png.into()))
+/// Where the pictures are that the program draws of bodies and parts.
+pub(crate) fn pictures() -> Option<PathBuf> {
+    Some(larder::caches()?.join("Pictures"))
 }
 
 /// Where the picture of a file goes: what all of its pictures start with, and the one of how
@@ -239,8 +285,7 @@ fn place(path: &Path) -> Option<(String, PathBuf)> {
     // A new version may draw it differently.
     let version = env!("CARGO_PKG_VERSION").as_bytes();
     let now = number(&[&fs::read(path).ok()?, version]);
-    let folder = recovery::data()?.join("Pictures");
-    let picture = folder.join(format!("{file}-{now:016x}.png"));
+    let picture = pictures()?.join(format!("{file}-{now:016x}.png"));
     Some((file, picture))
 }
 
@@ -289,6 +334,11 @@ fn draw_with(program: Option<PathBuf>, path: &Path) -> Option<Picture> {
             }
         }
         let _ = fs::rename(&draft, &picture);
+        portrait::tidy(folder, SystemTime::now(), MOST);
+        // Where they were before, among things that are worth keeping.
+        if let Some(before) = recovery::data() {
+            let _ = portrait::clear(&before.join("Pictures"));
+        }
     } else {
         let _ = fs::remove_file(&draft);
     }
@@ -337,9 +387,21 @@ mod tests {
         fs::write(&file, "two").unwrap();
         let after = place(&file).unwrap();
         assert!(after.0 == before.0 && after.1 != before.1);
-        assert!(matches!(picture(&file), Picture::Soon));
+        let look = |draws, is_creature| {
+            let path = file.clone();
+            let sketch = Sketch {
+                path,
+                draws,
+                is_creature,
+            };
+            sketch.find().1
+        };
+        assert!(matches!(look(true, false), Picture::Soon));
+        assert!(matches!(look(false, false), Picture::Missing));
         fs::write(folder.join("thing.png"), "a picture").unwrap();
-        assert!(matches!(picture(&file), Picture::Ready(_)));
+        assert!(matches!(look(true, false), Picture::Ready(_)));
+        // A creature may have looked like that once, or never.
+        assert!(matches!(look(false, true), Picture::Missing));
         // Without a program that can draw there is none, and nobody waits for it.
         assert!(draw_with(None, &file).is_none());
         fs::remove_dir_all(folder).unwrap();

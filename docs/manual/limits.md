@@ -7,7 +7,7 @@ What doesn't work yet, or hasn't been tried. Take a line out once it's no longer
 - On a Mac, the graphics card of a MacBook restarted in two runs on 28 December 2026. That has been
   worked on since, but nobody has tried it on a Mac again yet. So save your work in other programs
   first. Commands such as `flesh-carver export` don't use the graphics card, so they are safe.
-- The view doesn't show the looks of masks and cuts. They are in the exported textures.
+- The view shows the color and shine of masks and cuts, but not their pores, **Height** and **Light through**. Those are in the exported textures.
 - Hair doesn't swing, and exports leave it out.
 
 ## Exports

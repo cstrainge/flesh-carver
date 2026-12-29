@@ -34,6 +34,10 @@ silhouette is off. So go ahead: sculpt every last wrinkle on the neck, then deci
 wrong and drag it out twice as long. The wrinkles come along. And every stroke you ever made is
 still there to grab, move, change or bin.
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/cstrainge/flesh-carver/main/docs/readme/crocodile.png" width="900" alt="The same crocodile twice: as nature made it, and with a ridiculously long neck that kept every scale and fold">
+</p>
+
 ### There's meat under that skin
 
 Bend an arm and the biceps bunches up, the triceps stretches, and the flesh folds in the crook.
@@ -53,15 +57,14 @@ symmetrical.
 
 ## Get your hands dirty
 
-You need [Rust](https://rustup.rs). Then:
+You need [Rust](https://rustup.rs). On Linux, first run
+`sudo apt install libfontconfig-dev libxkbcommon-x11-dev`. On a Mac, save your work in other
+programs before you start it. Then:
 
 ```sh
 cargo install flesh-carver
 flesh-carver
 ```
-
-On Linux, first run `sudo apt install libfontconfig-dev libxkbcommon-x11-dev`. On a Mac, save
-your work in other programs before the first start.
 
 1. Pick **Bare torso**.
 2. Pick **Grow**, hold `Ctrl` (`Cmd` on a Mac) and drag out of the body. That's a limb. Pull

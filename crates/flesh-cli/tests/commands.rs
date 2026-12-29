@@ -391,6 +391,17 @@ fn a_print_is_as_large_as_asked() {
 }
 
 #[test]
+fn a_long_print_leaves_a_folder_of_just_its_own_pieces() {
+    let folder = Folder::new("pieces");
+    let imp = folder.write("imp.flesh", IMP);
+    let pieces = || fs::read_dir(folder.0.join("imp_pieces")).unwrap().count();
+    ends_with(0, &["print", &imp, "--size", "60", "--pieces", "20"]);
+    let many = pieces();
+    ends_with(0, &["print", &imp, "--size", "60", "--pieces", "40"]);
+    assert!(many > pieces() && pieces() > 1, "{many}, then {}", pieces());
+}
+
+#[test]
 fn an_export_is_as_large_as_the_real_creature() {
     let folder = Folder::new("real");
     let imp = folder.write("imp.flesh", IMP);

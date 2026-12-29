@@ -11,7 +11,7 @@ use std::{
 };
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Armature, Cuts, Field, Floor, Mask, Move, Scar};
+use flesh_kernel::{Armature, Cuts, Field, Finish, Floor, Mask, Move, Scar};
 use flesh_mesh::{
     Coats, Inside, Layer, Model, Print, Size, Solid, Texture, bake, unreal_file, write_fbx,
     write_glb, write_obj, write_unity_fbx, write_unreal_fbx,
@@ -156,6 +156,74 @@ impl Skeleton {
     }
 }
 
+fn painted(flesh: &Field, label: &MaskLabel, scars: &[Vec<Scar>], before: Option<Mask>) -> Mask {
+    let mut mask = before.unwrap_or_else(|| Mask::new(label.name.clone(), flesh));
+    mask.follow(flesh, scars);
+    mask
+}
+
+/// What the masks and strokes of a creature at rest make it look like. It is quicker with what
+/// they made of it a moment `before`.
+pub(crate) fn coats(
+    flesh: &Field,
+    masks: &[MaskLabel],
+    scars: &[Vec<Scar>],
+    before: Coats,
+) -> Coats {
+    let known: Vec<Mask> = before
+        .painted
+        .into_iter()
+        .map(|layer| layer.paint)
+        .collect();
+    // Clay of sliders is not in there.
+    let is_all = scars.iter().flatten().all(|scar| scar.slider().is_none());
+    let clay = flesh.coat().filter(|_| is_all).map(|coat| &**coat.clay());
+    let outside: Vec<&MaskLabel> = masks
+        .iter()
+        .filter(|label| label.inside.is_none() && !label.is_solid())
+        .collect();
+    let shows = |label: &MaskLabel| {
+        let is_seen = !label.is_hidden && label.strength > 0;
+        is_seen && label.finish.is_some()
+    };
+    // One that does not show itself still leads the one above it.
+    let is_needed = |i: usize| {
+        let above = outside[i + 1..].iter().take_while(|label| label.follows());
+        let mut above = above.copied();
+        shows(outside[i]) || above.any(shows)
+    };
+    let looks = (0..outside.len()).filter(|i| is_needed(*i)).map(|i| {
+        let label = outside[i];
+        let strength = if shows(label) { label.strength } else { 0 };
+        (label, label.finish.unwrap_or(Finish::SCAR), strength)
+    });
+    Coats {
+        painted: looks
+            .map(|(label, finish, strength)| Layer {
+                paint: {
+                    let known = known.iter().find(|mask| *mask.name() == label.name);
+                    painted(flesh, label, scars, known.cloned())
+                },
+                wiped: Mask::of_wiped(flesh, &label.name, scars),
+                finish,
+                strength: f32::from(strength) / 100.0,
+                blend: label.blend,
+                clings: label.clings,
+            })
+            .collect(),
+        sculpted: Mask::of_scars(flesh, scars),
+        inside: Inside {
+            layers: masks
+                .iter()
+                .rev()
+                .filter(|label| !label.is_hidden)
+                .filter_map(|label| Some((label.inside?, label.finish?)))
+                .collect(),
+            cuts: Cuts::following(flesh, scars, before.inside.cuts, clay),
+        },
+    }
+}
+
 /// Writes a creature for Blender, a game engine or a cloth tool. The ending of the file
 /// picks the format. `original` is what it is a [variant](crate::Studio::original) of. An
 /// `.fbx` or a `.glb` gets a folder with textures next to it. A new one in the same place replaces it.
@@ -174,39 +242,13 @@ pub fn export(
     doing: Hears<'_>,
 ) -> Result<Exported, Box<dyn Error>> {
     doing("Turning flesh into quads".into());
-    let painted = |label: &MaskLabel| {
-        let mut mask = Mask::new(label.name.clone(), flesh);
-        mask.follow(flesh, scars);
-        mask
-    };
-    let looks = masks
-        .iter()
-        .filter(|label| !label.is_hidden && label.strength > 0 && label.inside.is_none())
-        .filter_map(|label| Some((label, label.finish?)));
-    let coats = Coats {
-        painted: looks
-            .map(|(label, finish)| Layer {
-                paint: painted(label),
-                wiped: Mask::of_wiped(flesh, &label.name, scars),
-                finish,
-                strength: f32::from(label.strength) / 100.0,
-            })
-            .collect(),
-        sculpted: Mask::of_scars(flesh, scars),
-        inside: Inside {
-            layers: masks
-                .iter()
-                .rev()
-                .filter(|label| !label.is_hidden)
-                .filter_map(|label| Some((label.inside?, label.finish?)))
-                .collect(),
-            cuts: Cuts::new(flesh, scars),
-        },
-    };
+    let coats = coats(flesh, masks, scars, Coats::default());
     let masks = masks
         .iter()
         .filter(|mask| mask.exports && mask.inside.is_none());
-    let masks: Vec<_> = masks.map(painted).collect();
+    let masks: Vec<_> = masks
+        .map(|label| painted(flesh, label, scars, None))
+        .collect();
     let behind = left_behind(scars).map_or(String::new(), |what| format!(" {what}"));
     if !settings.in_layers {
         let mut model = Model::variant(name, armature, original, flesh)?;
@@ -251,13 +293,22 @@ pub fn print(
     print: &Print,
     path: &Path,
 ) -> Result<String, Box<dyn Error>> {
-    let solid = Solid::new(flesh, print)?;
-    solid.write_stl(BufWriter::new(File::create(path)?))?;
+    let solids = Solid::pieces(flesh, print)?;
     let file = path.file_name().unwrap_or_default().to_string_lossy();
-    let mut told = format!(
-        "Exported {file}, {:.0} mm at its longest, with {:.0} ml of resin",
+    let mut told = if let [solid] = &*solids {
+        solid.write_stl(BufWriter::new(File::create(path)?))?;
+        format!("Exported {file}")
+    } else {
+        let folder = write_pieces(&solids, path)?;
+        let count = solids.len();
+        format!("Exported {count} pieces to {folder}, numbered from the ground up")
+    };
+    let solid = &solids[0];
+    let volume = solids.iter().map(|solid| solid.volume).sum::<f32>();
+    told += &format!(
+        ", {:.0} mm at its longest, with {:.0} ml of resin",
         print.size,
-        solid.volume.max(1.0)
+        volume.max(1.0)
     );
     if solid.drains > 0 {
         told += &format!(" and {} drain holes", solid.drains);
@@ -270,6 +321,24 @@ pub fn print(
         told += &format!(" {behind}");
     }
     Ok(told)
+}
+
+/// Puts each piece in a folder next to where one file would go. Returns its name.
+fn write_pieces(solids: &[Solid], path: &Path) -> io::Result<String> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let folder = format!("{stem}_pieces");
+    let there = path.with_file_name(&folder);
+    fs::create_dir_all(&there)?;
+    let file = |i: usize| there.join(format!("{stem}_{i}.stl"));
+    for (i, solid) in solids.iter().enumerate() {
+        solid.write_stl(BufWriter::new(File::create(file(i + 1))?))?;
+    }
+    // Those left from last time would not fit.
+    let old = (solids.len() + 1..).map(file);
+    for old in old.take_while(|old| old.is_file()) {
+        fs::remove_file(old)?;
+    }
+    Ok(folder)
 }
 
 #[expect(clippy::too_many_arguments)]
