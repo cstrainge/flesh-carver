@@ -254,7 +254,7 @@ pub fn fat_ogre() -> Armature {
     let joint =
         |x: f32, y: f32, z: f32, radius: f32| Joint::new(Vec3::new(x, y, z), radius, 0.5 * radius);
     let mut body = Armature::new("hips", joint(0.0, 1.0, 0.0, 0.34));
-    let mut grow = |body: &mut Armature, from, name: &str, joint: Joint| {
+    let grow = |body: &mut Armature, from, name: &str, joint: Joint| {
         body.grow(from, name, joint, bone(Vec3::Z))
     };
     let belly = grow(

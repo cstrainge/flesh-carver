@@ -1,5 +1,6 @@
 use std::{
     cell::Cell,
+    collections::HashMap,
     error::Error,
     ops::Range,
     sync::Arc,
@@ -334,6 +335,13 @@ pub struct ScarBuffers {
 
 impl ScarBuffers {
     pub fn new(device: &wgpu::Device, relief: &ScarRelief) -> Self {
+        Self::of(
+            &mut |label, contents| storage(device, label, contents),
+            relief,
+        )
+    }
+
+    fn of(make: Make, relief: &ScarRelief) -> Self {
         let mut chunks: Vec<Chunk> = relief
             .chunks()
             .iter()
@@ -357,8 +365,8 @@ impl ScarBuffers {
             points.push([0.0; 4]);
         }
         Self {
-            chunks: storage(device, "scar chunks", bytemuck::cast_slice(&chunks)),
-            points: storage(device, "scar points", bytemuck::cast_slice(&points)),
+            chunks: make("scar chunks", bytemuck::cast_slice(&chunks)),
+            points: make("scar points", bytemuck::cast_slice(&points)),
         }
     }
 }
@@ -419,18 +427,22 @@ pub struct PlateBuffers {
 impl PlateBuffers {
     pub fn new(device: &wgpu::Device, field: &Field) -> Self {
         let (plates, corners) = plate_shapes(field);
-        Self::of(device, &plates, &corners)
+        Self::of(
+            &mut |label, contents| storage(device, label, contents),
+            &plates,
+            &corners,
+        )
     }
 
-    pub(crate) fn of(device: &wgpu::Device, plates: &[PlateShape], corners: &[[f32; 4]]) -> Self {
+    fn of(make: Make, plates: &[PlateShape], corners: &[[f32; 4]]) -> Self {
         // Buffers cannot be empty. The shader takes a single corner for no plates.
         let none = [PlateShape::zeroed()];
         let is_empty = plates.is_empty();
         let plates = if is_empty { &none } else { plates };
         let corners = if is_empty { &[[0.0; 4]] } else { corners };
         Self {
-            plates: storage(device, "plates", bytemuck::cast_slice(plates)),
-            corners: storage(device, "plate corners", bytemuck::cast_slice(corners)),
+            plates: make("plates", bytemuck::cast_slice(plates)),
+            corners: make("plate corners", bytemuck::cast_slice(corners)),
         }
     }
 }
@@ -730,8 +742,52 @@ fn storage(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer 
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
         contents,
-        usage: wgpu::BufferUsages::STORAGE,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
     })
+}
+
+/// Gets a buffer with this name and these contents to the card.
+type Make<'a> = &'a mut dyn FnMut(&'static str, &[u8]) -> wgpu::Buffer;
+
+/// The buffers that went to the card last, and what is in them. Most of a creature stays as it is
+/// while something is pulled, and does not have to be sent again.
+#[derive(Default)]
+struct Kept(HashMap<&'static str, (wgpu::Buffer, Vec<u8>)>);
+
+impl Kept {
+    fn make(&mut self, gpu: &Gpu, label: &'static str, contents: &[u8]) -> wgpu::Buffer {
+        if let Some((buffer, before)) = self.0.get_mut(label)
+            && before.len() == contents.len()
+        {
+            for bytes in changed(before, contents) {
+                send(bytes.len());
+                let at = bytes.start as u64;
+                gpu.queue.write_buffer(buffer, at, &contents[bytes.clone()]);
+                before[bytes.clone()].copy_from_slice(&contents[bytes]);
+            }
+            return buffer.clone();
+        }
+        let buffer = storage(&gpu.device, label, contents);
+        self.0.insert(label, (buffer.clone(), contents.to_vec()));
+        buffer
+    }
+}
+
+/// Where two contents of the same length differ, a few hundred bytes at a time.
+fn changed(before: &[u8], after: &[u8]) -> Vec<Range<usize>> {
+    const STEP: usize = 512;
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for (i, (old, new)) in before.chunks(STEP).zip(after.chunks(STEP)).enumerate() {
+        if old == new {
+            continue;
+        }
+        let start = i * STEP;
+        match runs.last_mut() {
+            Some(last) if last.end == start => last.end += new.len(),
+            _ => runs.push(start..start + new.len()),
+        }
+    }
+    runs
 }
 
 /// `View` in `viewport.wgsl`.
@@ -825,6 +881,7 @@ pub struct Renderer {
     /// Which one the creature is bound to.
     is_hairy: bool,
     bind_group: wgpu::BindGroup,
+    kept: Kept,
     view_buffer: wgpu::Buffer,
     overlay: Overlay,
     tiles: wgpu::Buffer,
@@ -884,14 +941,17 @@ impl Renderer {
         let mut clay = ClayBuffer::new(device);
         clay.update(device, &gpu.queue, studio.flesh(), paint(studio));
         let shape = Shape::new(studio.flesh());
+        let mut kept = Kept::default();
         let mut renderer = Self {
             bind_group: bind(
                 gpu,
+                &mut kept,
                 [&view_buffer, &tiles],
                 &clay,
                 (&mut map, &shape, &Change::all()),
                 studio,
             ),
+            kept,
             shape,
             format,
             strips: Strips::new(),
@@ -1021,6 +1081,7 @@ impl Renderer {
         self.parts = parts;
         self.bind_group = bind(
             gpu,
+            &mut self.kept,
             [&self.view_buffer, &self.tiles],
             &self.clay,
             (&mut self.map, &self.shape, change),
@@ -1443,14 +1504,16 @@ const NOWHERE: [f32; 4] = [1e6, 1e6, 1e6, 0.0];
 
 fn bind(
     gpu: &Gpu,
+    kept: &mut Kept,
     [view, tiles]: [&wgpu::Buffer; 2],
     clay: &ClayBuffer,
     (map, shape, change): (&mut SpaceMap, &Shape, &Change),
     studio: &Studio,
 ) -> wgpu::BindGroup {
     let device = &gpu.device;
-    let segments = storage(device, "segments", bytemuck::cast_slice(&shape.segments));
-    let scars = ScarBuffers::new(device, studio.scars());
+    let mut make = |label, contents: &[u8]| kept.make(gpu, label, contents);
+    let segments = make("segments", bytemuck::cast_slice(&shape.segments));
+    let scars = ScarBuffers::of(&mut make, studio.scars());
     let handles: Vec<[f32; 4]> = studio
         .handles()
         .iter()
@@ -1463,11 +1526,12 @@ fn bind(
             handle.position.extend(f32::from(is_secondary)).into()
         })
         .collect();
-    let handles = storage(device, "handles", bytemuck::cast_slice(&handles));
-    let plates = PlateBuffers::of(device, &shape.plates, &shape.corners);
-    let webs = storage(device, "webs", bytemuck::cast_slice(&shape.webs));
-    let heads = storage(device, "heads", bytemuck::cast_slice(&shape.heads));
-    let hide = hide_buffer(device, studio.flesh());
+    let handles = make("handles", bytemuck::cast_slice(&handles));
+    let plates = PlateBuffers::of(&mut make, &shape.plates, &shape.corners);
+    let webs = make("webs", bytemuck::cast_slice(&shape.webs));
+    let heads = make("heads", bytemuck::cast_slice(&shape.heads));
+    let words = hide_words(studio.flesh().hide());
+    let hide = make("hide", bytemuck::cast_slice(&words));
     let shape = [
         (0, &segments),
         (2, &scars.chunks),
@@ -1524,4 +1588,20 @@ fn bind(
         layout: &body_layout(device),
         entries: &entries,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed;
+
+    #[test]
+    fn only_what_differs_is_sent() {
+        let before = vec![0u8; 2000];
+        assert!(changed(&before, &before).is_empty());
+        let mut after = before.clone();
+        after[600] = 1;
+        after[1023] = 1;
+        after[1999] = 1;
+        assert_eq!(changed(&before, &after), [512..1024, 1536..2000]);
+    }
 }
