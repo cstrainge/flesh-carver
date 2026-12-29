@@ -1151,8 +1151,11 @@ fn stretching_arm() -> (Armature, Pose) {
 
 /// Thick muscles on the same arm, which has fingers that only touch each other.
 fn muscled_arm() -> Field {
-    let (mut arm, pose) = stretching_arm();
+    let (mut arm, _) = stretching_arm();
     let [elbow, wrist] = ["elbow", "wrist"].map(|name| arm.find(name).unwrap());
+    // The elbow is a muscle's belly here, which no pose can turn.
+    let mut pose = Pose::default();
+    pose.bend(wrist, Quat::from_rotation_y(0.9));
     arm.add_muscle(elbow, wrist, 1.4);
     for y in [-0.025, 0.025] {
         let root = Joint::new(Vec3::new(0.55, y, 0.0), 0.02, 0.02);
