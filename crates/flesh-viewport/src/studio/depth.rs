@@ -160,7 +160,10 @@ impl Studio {
             return self.clay_on();
         };
         let mut clay = clay.clone();
-        if !clay.fits(rest) || !clay.holds(&self.strokes) || !clay.is_creased_like(rest) {
+        if !clay.fits(rest)
+            || !clay.holds(&self.strokes)
+            || !clay.is_creased_like(rest, &self.strokes)
+        {
             Arc::make_mut(&mut clay).follow(rest, &self.strokes);
         }
         self.worn_on_skin(&clay)

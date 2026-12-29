@@ -719,7 +719,7 @@ impl Studio {
     pub(super) fn wear_clay(&mut self) {
         self.surveys.is_clay_ready = false;
         if self.sculpting.is_none() && !self.wear_in_one() {
-            let is_creased = self.clay.is_creased_like(&self.flesh);
+            let is_creased = self.clay.is_creased_like(&self.flesh, &self.strokes);
             if !self.clay.holds(&self.strokes) || !is_creased {
                 let rest = self.resting_shape();
                 let behind = self.clay.is_behind(&rest, &self.strokes);
@@ -753,7 +753,7 @@ impl Studio {
     fn wear_in_one(&mut self) -> bool {
         let count = self.strokes.len();
         self.in_one.retain(|range| range.end <= count);
-        if self.in_one.is_empty() || !self.clay.is_creased_like(&self.flesh) {
+        if self.in_one.is_empty() || !self.clay.is_creased_like(&self.flesh, &self.strokes) {
             return false;
         }
         let is_in = |i: usize| self.in_one.iter().any(|one| one.start < i && i < one.end);
@@ -881,8 +881,9 @@ impl Studio {
 
     /// Whether a change to an old stroke is on its way and does not show yet.
     pub fn is_catching_up(&self) -> bool {
-        let is_current =
-            || self.clay.holds(&self.strokes) && self.clay.is_creased_like(&self.flesh);
+        let is_current = || {
+            self.clay.holds(&self.strokes) && self.clay.is_creased_like(&self.flesh, &self.strokes)
+        };
         self.remake.is_some() && !is_current()
     }
 

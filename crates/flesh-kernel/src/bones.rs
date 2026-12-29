@@ -221,7 +221,7 @@ impl Armature {
         joints.find(|joint| limb_of(self.name(*joint)) == limb)
     }
 
-    fn joint_ids(&self) -> impl Iterator<Item = JointId> {
+    pub(crate) fn joint_ids(&self) -> impl Iterator<Item = JointId> {
         (0..self.joints_count()).map(JointId)
     }
 

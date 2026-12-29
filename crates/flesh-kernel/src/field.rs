@@ -382,14 +382,15 @@ impl Field {
         self.skeleton = skeleton;
     }
 
-    /// The bones inside of it at rest, if anyone needed them.
+    /// The bones inside of it at rest.
     pub(crate) fn skeleton(&self) -> Option<&Skeleton> {
         self.skeleton.as_deref()
     }
 
-    /// How tight the skin is over what is inside, unless it stays as it was shaped.
-    pub(crate) fn tight(&self) -> Option<Tight> {
-        Tight::new(self.tight, self)
+    /// How tight the skin is over what is inside, unless it stays as it was shaped. The
+    /// [strokes](Scar::is_in_bone) on the bones make a difference to that.
+    pub(crate) fn tight(&self, strokes: &[Vec<crate::Scar>]) -> Option<Tight> {
+        Tight::new(self.tight, self, strokes)
     }
 
     /// Where the skin creases as joints bend it. They only show with [clay](Clay) that

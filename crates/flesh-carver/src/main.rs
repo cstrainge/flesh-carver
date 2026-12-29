@@ -306,6 +306,9 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
         creature.studio.release_fat();
     }
     creature.studio.set_depth(options.depth);
+    if options.depth.is_bare() {
+        creature.studio.finish_clay();
+    }
     if options.bench {
         let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
         let size = options.size.unwrap_or([2560, 1600]);
