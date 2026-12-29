@@ -205,6 +205,13 @@ impl<'a> Surface<'a> {
         Self { swell, ..self }
     }
 
+    /// How far an edge goes through the air instead of along the skin, or less than 0 if it
+    /// does not. Edges between two fingers do, when they are too far out.
+    pub(crate) fn air_between(self, p: Vec3, q: Vec3) -> f32 {
+        const LEAST: f32 = 0.1;
+        self.distance(0.5 * (p + q)) - LEAST * p.distance(q)
+    }
+
     pub fn distance(self, p: Vec3) -> f32 {
         let away = self.own_distance(p) - self.swell;
         if self.least == 0.0 {

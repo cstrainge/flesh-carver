@@ -102,7 +102,7 @@ impl Studio {
     }
 
     /// Gives the creature layers inside to start from, if it has none.
-    pub(super) fn fill_inside(&mut self) {
+    pub fn fill_inside(&mut self) {
         if self.masks.labels.iter().any(|label| label.inside.is_some()) {
             return;
         }

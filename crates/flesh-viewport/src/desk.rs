@@ -150,6 +150,8 @@ pub struct Desk<'a> {
     pub can_play: bool,
     pub is_playing: bool,
     pub is_posed: bool,
+    /// Whether there are eyeballs to turn.
+    pub has_gaze: bool,
     /// Whether the window can show a timeline.
     pub can_animate: bool,
     /// The move that is being made, while there is one.
@@ -384,6 +386,10 @@ pub struct Timeline {
     pub loops: bool,
     /// Where its key poses are.
     pub keys: Vec<u32>,
+    /// Those that only hold some of the face.
+    pub face_keys: Vec<u32>,
+    /// Whether there are eyelids.
+    pub can_blink: bool,
     /// Where the creature is right now.
     pub frame: f32,
 }
@@ -416,6 +422,10 @@ pub enum Action {
     },
     /// Makes a key of how the creature stands now.
     SetKey,
+    /// Turns all eyes to whoever is looking at the creature.
+    LookAtMe,
+    /// Shuts all eyes at this frame and opens them again.
+    Blink,
     DeleteKey(u32),
     /// Puts a key at another frame, or a copy of it.
     SlideKey {
