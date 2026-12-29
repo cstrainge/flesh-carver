@@ -93,8 +93,10 @@ impl Studio {
             worn.follow(&self.strokes);
         }
         let worn = self.wardrobe.worn.as_ref();
-        self.flesh
-            .set_hide(worn.and_then(|worn| worn.painted.as_deref()));
+        let painted = worn.and_then(|worn| worn.painted.clone());
+        self.put_on_pelt(painted.as_deref());
+        let hides = self.armature.hides();
+        let worn = self.wardrobe.worn.as_ref();
         if self.wardrobe.next.is_some() {
             return;
         }
@@ -304,7 +306,7 @@ impl Studio {
     /// is nothing or it was picked before.
     pub fn dress_press(&mut self, origin: Vec3, ray: Vec3) {
         let limb = self.seen().raycast(origin, ray).and_then(|hit| {
-            let weights = self.flesh.weights(hit, 0.0);
+            let weights = self.flesh().weights(hit, 0.0);
             let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
             Some(Arc::from(limb_of(&part.name)))
         });
@@ -397,7 +399,7 @@ impl Studio {
         };
         // Pieces lie on skin only.
         let hit = self.seen().raycast(camera.eye(), ray);
-        if hit.is_none_or(|hit| self.flesh.is_hard_at(hit)) {
+        if hit.is_none_or(|hit| self.flesh().is_hard_at(hit)) {
             return false;
         }
         let known = self.masks().iter().position(|label| label.name == name);
@@ -515,7 +517,7 @@ impl Studio {
 
     /// The limb on the other side, if the mirror is on.
     fn twin_limb(&self, limb: &Arc<str>) -> Option<Arc<str>> {
-        let parts = self.flesh.parts().iter();
+        let parts = self.flesh().parts().iter();
         let mut bones = parts.filter(|part| !part.is_muscle && limb_of(&part.name) == &**limb);
         let twin = self.other(&bones.next()?.name)?;
         Some(limb_of(&twin).into()).filter(|twin| twin != limb)

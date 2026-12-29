@@ -33,14 +33,26 @@ impl Deed {
         Self::pair(Brush::Bone),
         Self::pair(Brush::Edge),
     ];
-    pub const LAST: Self = Self::plain(Brush::Folds);
+    pub const LAST: [Self; 2] = [Self::plain(Brush::Folds), Self::plain(Brush::Trim)];
 
     /// `digs` counts only for a brush that has an opposite.
     pub fn new(brush: Brush, digs: bool) -> Self {
-        let has_other = !matches!(brush, Brush::Smooth | Brush::Move | Brush::Folds);
+        let has_other = !matches!(
+            brush,
+            Brush::Smooth | Brush::Move | Brush::Folds | Brush::Trim
+        );
         Self {
             brush,
             is_other: digs && has_other,
+        }
+    }
+
+    /// Strokes of one brush can be done with another if this is the same for both.
+    pub fn kind(brush: Brush) -> u8 {
+        match brush {
+            Brush::Move => 1,
+            Brush::Trim => 2,
+            _ => 0,
         }
     }
 
@@ -128,6 +140,10 @@ impl Deed {
                 [("Smooth", more, colors::SMOOTH); 2]
             }
             Brush::Move => [("Move", "Grabs a lump and pulls it along", colors::MOVE); 2],
+            Brush::Trim => {
+                let more = "Slices off what is past a line you draw";
+                [("Trim", more, colors::TRIM); 2]
+            }
             Brush::Folds => {
                 let more = "Wrinkles the skin, most of all at the joints";
                 [("Folds", more, colors::FOLDS); 2]
@@ -157,7 +173,7 @@ mod tests {
     #[test]
     fn every_brush_has_a_color_that_shows() {
         let mut looks: Vec<_> = Deed::ROWS.into_iter().flatten().map(Deed::look).collect();
-        looks.push(Deed::LAST.look());
+        looks.extend(Deed::LAST.map(Deed::look));
         looks.extend([false, true].map(|digs| Deed::new(Brush::Paint, digs).look()));
         // Flesh in the light of the scene and in its shade, and the dark around it.
         let behind = [[0x8A, 0x30, 0x3A], [0x3A, 0x12, 0x18], [0x20, 0x25, 0x2C]];

@@ -12,7 +12,7 @@ use super::Studio;
 /// The skin of the creature, if any of its flesh is loose.
 #[derive(Default)]
 pub(super) struct LooseSkin {
-    skin: Option<Skin>,
+    pub skin: Option<Skin>,
     under_way: Option<mpsc::Receiver<Skin>>,
     /// Whether to slap it once it is there.
     is_slapped: bool,
@@ -94,7 +94,8 @@ impl Studio {
         }
         let is_moving = skin.advance(&self.flesh, seconds);
         if is_moving || self.flesh.drift().is_none() {
-            self.flesh.set_drift(skin.drift().map(Arc::new));
+            let drift = skin.drift().map(Arc::new);
+            self.put_on_drift(drift.as_ref());
         }
         is_moving
     }
@@ -118,7 +119,7 @@ impl Studio {
         }
         let has_moved = self.flesh.drift().is_some();
         if has_moved {
-            self.flesh.set_drift(None);
+            self.put_on_drift(None);
         }
         has_moved
     }

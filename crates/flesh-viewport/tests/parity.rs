@@ -5,7 +5,8 @@ use std::sync::Arc;
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Expression, Eye, Field, Form,
     Grain, Head, HeadMap, Hide, Joint, Mask, Miter, Mouth, Part, Pelt, Plate, Pose, Quat, Root,
-    Scar, ScarRelief, Shaped, Skin, Stiff, Strap, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web,
+    Rooting, Scar, ScarRelief, Shaped, Skin, Stiff, Strap, TaperedCapsule, Tug, Turning, Vec2,
+    Vec3, Web,
 };
 use flesh_viewport::{
     Change, ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap,
@@ -232,6 +233,7 @@ fn contoured(wring: [f32; 2]) -> Field {
         is_muscle: false,
         continues,
         is_secondary: false,
+        rooting: Rooting::GoesOn,
     };
     Field::new(vec![
         part("upper", bone(ends[0], knee, [0.2, 0.15], [0.0, 0.5]), false),
@@ -250,6 +252,7 @@ fn tortured() -> Field {
         is_muscle: false,
         continues: false,
         is_secondary: false,
+        rooting: Rooting::GoesOn,
     };
     let bone =
         |along: Vec3, sections| TaperedCapsule::new(-along, along, 0.2, 0.08, Vec3::Z, sections);
@@ -553,6 +556,8 @@ fn chewing() -> [Field; 2] {
         mouth: Some(Mouth {
             open: 0.2,
             teeth: 0,
+            lips: std::array::from_fn(|i| [0.0, -0.02, -0.035, -0.02][i % 4]),
+            bends: 9,
             ..Mouth::default()
         }),
     });

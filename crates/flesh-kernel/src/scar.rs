@@ -3,7 +3,9 @@ use std::sync::Arc;
 use glam::{Quat, Vec3};
 use rayon::prelude::*;
 
-use crate::{Brush, Coords, Detail, Field, Part, PosedPlate, Seat, TaperedCapsule, mirrored};
+use crate::{
+    Brush, Coords, Detail, Field, HairLook, Part, PosedPlate, Seat, TaperedCapsule, mirrored,
+};
 
 /// How far a scar's relief reaches from its center line, in widths.
 const REACH: f32 = 2.0;
@@ -34,6 +36,7 @@ pub struct Scar {
     /// How a lock of hair runs: how far each place along it is from its root, in the frame of
     /// what the root is on.
     hair: Option<Arc<[Vec3]>>,
+    look: HairLook,
     /// The slider of the creature that it belongs to, and how much of it shows.
     slider: Option<Arc<str>>,
     dose: f32,
@@ -45,6 +48,31 @@ pub struct Scar {
     tapers: bool,
     /// Whether it opens the skin, so that what is inside shows. See [`Cuts`](crate::Cuts).
     cuts: bool,
+    gash: Gash,
+}
+
+/// What the brush makes of a [cut](Scar::cuts), whatever it goes through. Each is from 0 to 100.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct Gash {
+    /// From sliced to torn.
+    pub ragged: u8,
+    /// From how it is anyway to dripping.
+    pub wet: u8,
+    /// From not at all to charred.
+    pub burnt: u8,
+}
+
+/// One of the numbers in [`Gash`], and its word in the creature's file.
+pub type GashNumber = (&'static str, fn(&mut Gash) -> &mut u8);
+
+impl Gash {
+    pub const ALL: [GashNumber; 3] = [
+        ("ragged", |gash| &mut gash.ragged),
+        ("wet", |gash| &mut gash.wet),
+        ("burnt", |gash| &mut gash.burnt),
+    ];
 }
 
 /// One bone's say in where a point goes.
@@ -130,6 +158,19 @@ impl Scar {
         self.hair.as_deref()
     }
 
+    /// What the hairs in a lock are like.
+    pub fn look(&self) -> HairLook {
+        self.look
+    }
+
+    /// The same lock with other hairs in it.
+    pub fn with_look(&self, look: HairLook) -> Self {
+        Self {
+            look: look.tamed(),
+            ..self.clone()
+        }
+    }
+
     /// Where a lock of hair goes in the pose of `flesh`, from its root to its tip, if nothing
     /// is in its way. Empty if this is something else, or what it was on is gone.
     pub fn run(&self, flesh: &Field) -> Vec<Vec3> {
@@ -205,6 +246,7 @@ impl Scar {
             && self.dose() == other.dose()
             && self.mask == other.mask
             && self.hair == other.hair
+            && self.look == other.look
             && self.points == other.points
             && self.presses == other.presses
             && self.tapers == other.tapers
@@ -241,6 +283,19 @@ impl Scar {
         self.cuts
     }
 
+    /// The same stroke with cuts like that.
+    pub fn with_gash(&self, gash: Gash) -> Self {
+        Self {
+            gash,
+            ..self.clone()
+        }
+    }
+
+    /// What its cuts look like, if it [cuts](Self::cuts).
+    pub fn gash(&self) -> Gash {
+        self.gash
+    }
+
     /// How wide the brush is where a pen presses this hard.
     pub fn width_for(&self, press: f32) -> f32 {
         // Something always stays, or a line would have holes.
@@ -266,9 +321,13 @@ impl Scar {
         });
         let scar = self.with_each_point(points);
         // Half of a pull goes somewhere else.
-        let is_torn =
-            matches!(self.brush, Some((Brush::Move, _))) && scar.points.len() != self.points.len();
+        let is_torn = self.is_whole_only() && scar.points.len() != self.points.len();
         (scar.is_visible() && !is_torn).then_some(scar)
+    }
+
+    /// Whether each of its points means something else, so that none can be left out or added.
+    pub fn is_whole_only(&self) -> bool {
+        matches!(self.brush, Some((Brush::Move | Brush::Trim, _)))
     }
 
     /// The same stroke with another brush.
@@ -300,12 +359,14 @@ impl Scar {
             mask: self.mask.clone(),
             girth: self.girth,
             hair: self.hair.clone(),
+            look: self.look,
             slider: self.slider.clone(),
             dose: self.dose,
             points,
             presses,
             tapers: self.tapers,
             cuts: self.cuts,
+            gash: self.gash,
         }
     }
 
@@ -352,12 +413,14 @@ impl Scar {
             mask: None,
             girth: None,
             hair: None,
+            look: HairLook::default(),
             slider: None,
             dose: 1.0,
             points,
             presses: Vec::new(),
             tapers: false,
             cuts: false,
+            gash: Gash::default(),
         }
     }
 
@@ -426,6 +489,7 @@ impl Scar {
     pub fn is_visible(&self) -> bool {
         match self.brush {
             Some((Brush::Move, _)) | None => self.points.len() > 1,
+            Some((Brush::Trim, _)) => self.points.len() == 4,
             Some((Brush::Hair, _)) => {
                 let is_long = |hair: &Arc<[Vec3]>| hair.iter().any(|p| *p != Vec3::ZERO);
                 !self.points.is_empty() && self.hair.as_ref().is_some_and(is_long)
@@ -455,6 +519,20 @@ impl Scar {
     pub fn moved_over(&self, old: &Field, new: &Field) -> Vec<Self> {
         if self.hair.is_some() {
             return self.moved_lock(old, new).into_iter().collect();
+        }
+        if matches!(self.brush, Some((Brush::Trim, _))) {
+            let points = self
+                .points
+                .iter()
+                .filter_map(|anchors| place_freely(old, anchors));
+            let points = points.map(|p| match self.points[0].first() {
+                Some(anchor) if let Some(plate) = new.plate(&anchor.bone) => {
+                    vec![bind_to_plate(plate, p)]
+                }
+                _ => bind(new, p),
+            });
+            let cut = self.with_points(points.collect());
+            return cut.is_visible().then_some(cut).into_iter().collect();
         }
         let is_pull = matches!(self.brush, Some((Brush::Move, _)));
         let mut pieces: Vec<Self> = Vec::new();
