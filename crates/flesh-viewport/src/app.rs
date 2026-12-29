@@ -1060,6 +1060,16 @@ impl App {
                         is_hot: *is_picked,
                     }),
             );
+            // Where a drag would take hold of the skin, and not of what is under it.
+            if self.drag.is_none() && self.hovered.is_none() && self.studio.shaped().is_some() {
+                let ray = self.ray(self.cursor);
+                let skin = self.studio.skin_under(&self.camera, ray);
+                dots.extend(skin.map(|at| desk::Dot {
+                    at: pixels(&at),
+                    look: Look::Bulge,
+                    is_hot: true,
+                }));
+            }
         }
         let shows_muscles = is_working && matches!(self.tool, Tool::Select | Tool::Muscle);
         let gizmo = (is_working && self.tool == Tool::Select)

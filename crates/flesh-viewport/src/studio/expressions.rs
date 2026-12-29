@@ -15,6 +15,8 @@ const REACHES: [f32; 2] = [0.2, 4.0];
 /// This far from the line where they meet, relative to the length of the head, a drag takes
 /// the lower lip and not the jaw.
 const LIP: f32 = 0.06;
+/// The same relative to how deep the jaw is there.
+const LIP_SHARE: f32 = 0.25;
 
 /// A pull at the skin in the hand.
 pub(crate) struct TugGrab {
@@ -269,6 +271,11 @@ impl Studio {
         self.skin_to_pull(camera, ray).is_some()
     }
 
+    /// The skin that a drag from there would pull at.
+    pub fn skin_under(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Vec3> {
+        self.skin_to_pull(camera, ray).map(|[_, skin]| skin)
+    }
+
     /// What a ray hits, and the skin that a drag from there pulls at.
     fn skin_to_pull(&self, camera: &OrbitCamera, ray: Vec3) -> Option<[Vec3; 2]> {
         self.shaped()?;
@@ -293,7 +300,9 @@ impl Studio {
         let is_on_lip = || {
             let at = head.shut_at(self.flesh.untugged(hit));
             let [behind, above] = head.mouth.unwrap_or_default().from_lips(at);
-            behind > -LIP && above.abs() < LIP
+            // Below that, most of the jaw is left to take hold of.
+            let chin = at.y - above + head.map.skin(at.z, 1.0);
+            behind > -LIP && above.abs() < (LIP_SHARE * chin).clamp(0.5 * LIP, LIP)
         };
         (!is_on_jaw || is_on_lip()).then_some([hit; 2])
     }
@@ -573,6 +582,16 @@ mod tests {
         let [_, lip] = studio.skin_to_pull(&camera, to_tooth).unwrap();
         assert!(head.tooth_at(lip).is_none() && head.in_mouth(lip) <= 0.0);
         assert!(lip.y > hit.y && lip.distance(hit) < 0.15 * head.posed.length);
+
+        // The lip is a thin edge, and the rest of the jaw is the jaw.
+        let lip = head.mouth.unwrap();
+        let along = (0..200).map(|i| -0.001 * i as f32);
+        let below = along
+            .filter(|up| studio.is_on_tug(&camera, at(*up, 0.75)))
+            .last();
+        let chin = -head.map.skin(0.75, 1.0);
+        let left = below.unwrap_or(0.0) - chin;
+        assert!(left > 0.4 * -chin, "{below:?} {chin} {lip:?}");
 
         // The jaw opens, and that goes into it.
         assert!(!studio.tug_press(&camera, at(-0.12, 0.6)));
