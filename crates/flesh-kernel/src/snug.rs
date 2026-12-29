@@ -72,8 +72,6 @@ const DONE: f32 = 2e-3;
 const FELT: f32 = 0.5;
 /// How broadly skin goes over into what pushes it out, relative to the limb.
 const BLEND: f32 = 0.25;
-/// How far a bone has to stand out more than usual to count in full, relative to the limb.
-const SHAPED: f32 = 0.03;
 /// How far out bones can push the skin, relative to the limb.
 const FURTHEST: f32 = 1.0;
 
@@ -802,13 +800,15 @@ impl<'a> Inside<'a> {
         })
     }
 
-    /// How much the bone near a place was made to stand out, from 0 for not at all to 1.
-    /// One that nobody touched stays inside, even where the flesh is flat and it is round.
-    fn shaped(&self, bare: f32, bone: f32, radius: f32) -> f32 {
+    /// How far the bone near a place can push the skin: no further than it was made to stand out. One that nobody touched stays inside,
+    /// even where the flesh is flat and it is round. What was sculpted on it comes out bit by
+    /// bit from where it starts, or there would be a step.
+    fn most(&self, bare: f32, bone: f32, radius: f32) -> f32 {
+        let most = FURTHEST * radius;
         if self.is_thick {
-            return 1.0;
+            return most;
         }
-        ((bare - bone) / (SHAPED * radius)).clamp(0.0, 1.0)
+        (bare - bone).clamp(0.0, most)
     }
 
     /// How far bones push the skin out here. Nothing else can, because muscles, plates and
@@ -822,7 +822,7 @@ impl<'a> Inside<'a> {
             let p = at + out * pushed;
             let bone = self.to_bones(p);
             let deep = (SKIN + BLEND) * radius - bone;
-            if deep < 1e-3 * radius || self.shaped(bones.body_at_rest(p), bone, radius) == 0.0 {
+            if deep < 1e-3 * radius || self.most(bones.body_at_rest(p), bone, radius) == 0.0 {
                 break;
             }
             pushed += deep;
@@ -863,14 +863,14 @@ impl<'a> Inside<'a> {
             return height;
         }
         let bone = sculpted(bones, at, bare);
-        let share = self.shaped(bare, bone, radius);
+        let most = self.most(bare, bone, radius);
         let blend = BLEND * radius;
         let skin = base - height;
         let bone = bone - SKIN * radius;
         let near = (blend - (skin - bone).abs()).max(0.0) / blend;
         // Rounded where one goes over into the other.
         let both = skin.min(bone) - 0.25 * near * near * blend;
-        height + share * (skin - both).min(FURTHEST * radius)
+        height + (skin - both).min(most)
     }
 
     /// How far in from a place on the skin there is something that holds it. Below 0 the skin
@@ -1003,5 +1003,51 @@ mod tests {
                 place.at
             );
         }
+    }
+
+    #[test]
+    fn a_bone_comes_out_without_a_step() {
+        let joint = |y: f32| Joint::new(Vec3::Y * y, 0.12, 0.02);
+        let mut body = Armature::new("pelvis", joint(0.0));
+        let root = body.find("pelvis").unwrap();
+        body.grow(root, "chest", joint(0.5), Bone::default());
+        // A rib right under the skin.
+        let ends = [-0.08, 0.08].map(|x| Vec3::new(x, 0.25, 0.098));
+        let from = body.grow(
+            root,
+            "rib.0",
+            Joint::new(ends[0], 0.02, 0.01),
+            Bone::default(),
+        );
+        let to = body.grow(
+            from,
+            "rib.1",
+            Joint::new(ends[1], 0.02, 0.01),
+            Bone::default(),
+        );
+        for joint in [from, to] {
+            body.set_core(joint, Some(0.7));
+        }
+        let rest = body.compile().unwrap();
+        let bones = body.compile_bones(&Default::default(), &rest);
+        let mut scar = Scar::sculpting(crate::Brush::Clay, 0.02, 1.0);
+        let at = bones.raycast(Vec3::new(0.0, 0.25, 1.0), -Vec3::Z).unwrap();
+        for _ in 0..6 {
+            scar.extend(Clay::new(bones.clone()).bind(at));
+        }
+        let strokes = [vec![scar.put_in_bone(true)]];
+        let snug = Tight::new(0.0, &rest, &strokes).unwrap().pull(&rest);
+        let inside = snug.inside().unwrap();
+        let step = 2.5e-4;
+        let heights = (0..400).map(|i| {
+            let at = rest.settle_at_rest(Vec3::new((i - 200) as f32 * step, 0.25, 0.12));
+            inside.over_bones(at, 0.0, 0.0, || inside.thickness(at))
+        });
+        let heights: Vec<f32> = heights.collect();
+        let most = heights.iter().copied().fold(0.0, f32::max);
+        assert!(most > 0.003, "it shows: {most}");
+        let steep = heights.windows(2).map(|two| (two[1] - two[0]).abs() / step);
+        let steep = steep.fold(0.0, f32::max);
+        assert!(steep < 1.3, "{steep}");
     }
 }
