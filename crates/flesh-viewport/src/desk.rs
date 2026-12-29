@@ -106,6 +106,11 @@ pub const WHICH: &str = "Its file was changed outside the app, and you have chan
 
 /// What the panels show.
 pub struct Desk<'a> {
+    /// The commands and tools of plugins.
+    pub plugged: &'a [crate::plugged::Plugged],
+    /// The one whose panel is open.
+    pub open_plug: Option<&'a crate::plugged::Plugged>,
+    pub is_plugin_at_work: bool,
     pub camera: OrbitCamera,
     /// What the view turns around right now.
     pub turns: Option<Axis>,
@@ -470,6 +475,12 @@ pub struct Ghost {
 /// readable by serde, and must not say where a file is. See [`trip`](crate::trip).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
+    /// Opens the panel of a plugin's command, or takes its tool in hand.
+    PickPlug(String),
+    TurnPlugDial(String, String, f32),
+    RunPlug(String),
+    /// Takes back all that it did, too.
+    StopPlug,
     /// Opens or closes the timeline.
     Animate(bool),
     PickMove(String),

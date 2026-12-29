@@ -1,0 +1,29 @@
+{
+  "id": "plump",
+  "name": "Fat",
+  "version": "1.0.0",
+  "app": "0.1",
+  "commands": [
+    {
+      "id": "starve",
+      "label": "Starve it",
+      "more": "Makes the whole creature bonier, a bit at a time",
+      "tags": ["make it thinner", "skinny", "starving", "skin and bones"],
+      "menu": "Tools",
+      "inputs": [
+        { "id": "by", "label": "How much", "kind": "number", "range": [0, 1], "value": 0.3 }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "id": "fat",
+      "label": "Fat, in TypeScript",
+      "more": "Pull the flesh out to make it plumper, push it in for bones",
+      "tags": ["plump", "chubby", "belly", "thin"],
+      "inputs": [
+        { "id": "spot", "label": "Just here", "more": "Only the place you take hold of", "kind": "switch", "value": false }
+      ]
+    }
+  ]
+}

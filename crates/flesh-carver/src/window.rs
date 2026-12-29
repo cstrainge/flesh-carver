@@ -111,6 +111,8 @@ fn run(
     );
     let mut app = app::start(creature, camera, shows_bones);
     app.set_build(env!("FLESH_BUILD"));
+    let shelf = flesh_cli::plugins::Shelf::standard(flesh_plugins::Way::Process);
+    app.plug_in(Box::new(shelf));
     let platform = platform()?;
     let application = gpui::Application::with_platform(platform);
     #[cfg(target_os = "macos")]

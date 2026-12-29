@@ -5,6 +5,10 @@ use super::*;
 impl App {
     /// Uses the tool on what is under the cursor. Returns `None` if there is nothing.
     pub(super) fn press(&mut self) -> Option<Drag> {
+        // The view can still be turned.
+        if self.waits_for_plugin(None) {
+            return None;
+        }
         if self.playing.is_some() && self.animate.is_on {
             // It can be turned around while it goes on.
             return None;
@@ -385,6 +389,9 @@ impl App {
                 self.studio
                     .sac_press(&self.camera, ray)
                     .then_some(Drag::Sac)
+            }
+            Tool::Fat if self.plug_in_hand().is_some() => {
+                (self.is_on_skin() && self.press_plug()).then_some(Drag::Plug)
             }
             Tool::Fat => self
                 .studio

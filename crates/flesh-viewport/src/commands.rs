@@ -262,6 +262,7 @@ pub fn all(desk: &Desk<'_>) -> Vec<Command> {
     list.extend(Tool::ALL.map(|tool| pick(tool, tool == desk.tool)));
     list.extend(edits(desk));
     list.extend(views(desk));
+    list.extend(plugged(desk));
     // Before the settings of all tools, because it is what the artist has in hand.
     list.extend(joints_and_masks(desk));
     list.extend(expressions(desk));
@@ -527,6 +528,19 @@ fn edits(desk: &Desk<'_>) -> Vec<Command> {
         .words("smaller thinner size brush")
         .keys([plain("[")]),
     ]
+}
+
+/// What plugins bring along, in a part of its own at the end of the menu.
+fn plugged(desk: &Desk<'_>) -> Vec<Command> {
+    let open = desk.open_plug.map(|plugged| &plugged.id);
+    let command = |one: &crate::plugged::Plugged| {
+        let more = format!("{}. From {}.", one.more, one.from);
+        Command::new(&*one.label, more, Action::PickPlug(one.id.clone()))
+            .words(&*one.words)
+            .on(open == Some(&one.id))
+            .under(Menu::Tools, 99)
+    };
+    desk.plugged.iter().map(command).collect()
 }
 
 fn views(desk: &Desk<'_>) -> Vec<Command> {

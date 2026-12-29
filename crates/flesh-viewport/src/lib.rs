@@ -39,6 +39,7 @@ mod overlay;
 mod pace;
 pub mod page;
 pub mod plain;
+pub mod plugged;
 pub mod prefabs;
 mod prefs;
 pub mod recovery;

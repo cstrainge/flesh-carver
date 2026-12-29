@@ -19,6 +19,7 @@ mod creature;
 mod export;
 mod info;
 mod ledger;
+pub mod plugins;
 mod print;
 mod replay;
 mod set;
@@ -70,6 +71,11 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Option<ExitCode> {
         "info" => (info::run, info::USAGE),
         "replay" => (replay::run, replay::USAGE),
         "check" => (info::check, info::CHECK_USAGE),
+        "run" => return Some(plugins::run(args)),
+        "time-plugins" => return Some(plugins::time(args)),
+        flesh_plugins::HOST_FLAG => {
+            return Some(flesh_plugins::serve(Path::new(args.first()?)));
+        }
         _ => return None,
     };
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
