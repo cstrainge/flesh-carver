@@ -265,6 +265,35 @@ fn is_command(one: &Plugged) -> bool {
     one.tool.is_none() && one.drives.is_none()
 }
 
+/// `flesh-carver plugins`: which there are, and whether each of them starts.
+pub fn list() -> ExitCode {
+    let mut shelf = Shelf::standard(Way::Process);
+    if shelf.plugins.is_empty() {
+        eprintln!(
+            "There are no plugins. They belong in a folder called extensions beside the program."
+        );
+        return ExitCode::FAILURE;
+    }
+    let mut all_start = true;
+    for plugin in &mut shelf.plugins {
+        let started = plugin.tell(&json!({ "is": "nothing" }));
+        let step = started.map(|()| plugin.go_on(Duration::from_secs(20), |_| Ok(Value::Null)));
+        let went = match step {
+            Ok(Step::Done(_)) => "it starts".to_owned(),
+            Ok(Step::Working) => "it does not answer".to_owned(),
+            Ok(Step::Failed(why)) | Err(why) => why,
+        };
+        all_start &= went == "it starts";
+        let manifest = &plugin.manifest;
+        println!("{} {}: {went}", manifest.name, manifest.version);
+    }
+    if all_start {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 /// `flesh-carver run PLUGIN.COMMAND CREATURE.flesh [options]`
 pub fn run(args: Vec<String>) -> ExitCode {
     match try_run(args) {

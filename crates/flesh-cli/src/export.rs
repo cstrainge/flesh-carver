@@ -13,8 +13,8 @@ use std::{
 use flesh_creature::Document;
 use flesh_kernel::Quat;
 use flesh_viewport::{
+    engines::{self, Project},
     export::{Settings, Skeleton, export},
-    unreal::{self, Project},
 };
 
 use crate::{
@@ -31,22 +31,26 @@ Usage: flesh-carver export CREATURE... [options]
 Makes a mesh of each creature at rest. A folder stands for all .flesh files in it. Files
 that were exported before are replaced, creatures never are.
 
-  --out FILE         Where to put it, for a single creature. Ends in .fbx or .obj
+  --out FILE         Where to put it, for a single creature. Ends in .fbx, .glb or
+                     .obj
   --out-dir FOLDER   Where to put them, named after the creatures. The folder is made if
                      need be. Without either, they go next to their creatures
-  --format fbx|obj   With --out-dir or neither: fbx (default) has bones, textures and all
-                     levels of detail, obj has quads alone
+  --format KIND      With --out-dir or neither: fbx (default) has bones, textures and all
+                     levels of detail, glb has the same with one level, for
+                     Godot and other engines, obj has quads alone
   --set NAME=VALUE   Move a slider first. Can be repeated. The creature's file stays as it is
   --fat AMOUNT       From -1, skin and bones, to 1, plump
   --layers           Bones and flesh in a file each
   --unreal           An .fbx to drop into Unreal with nothing to set: one mesh on a root bone,
                      and names that start with the creature's
-  --send-to PROJECT  The same, but straight into an Unreal project on this computer, given as
-                     its folder or .uproject file. The first time adds a plugin to it, which
-                     brings creatures into the open editor, with materials and moves
-  --lod N            For obj: which level of detail, from 0, the finest (default), to 2
+  --send-to PROJECT  The same, but straight into an Unreal or Godot project on this computer,
+                     given as its folder, .uproject or project.godot. The first time adds a
+                     plugin to it, which brings creatures into the open editor, with materials
+                     and moves
+  --lod N            For glb and obj: which level of detail, from 0, the finest (default), to 2
   --unit UNIT        mm, cm, m, in or ft, for a tool that expects something else than
-                     centimeters in an .fbx, which says so itself, and meters in an .obj
+                     centimeters in an .fbx, which says so itself, and meters in an .obj.
+                     A .glb is always in meters
   --texture-size N   4k (default), 8k for a hero, 2k or 1k for crowds, or how many pixels each
                      side has, from 16 to 8192
   --strict           Fail if anything in a creature cannot be read, instead of leaving it out
@@ -77,7 +81,7 @@ struct Job {
 
 /// What goes for all jobs.
 struct Run {
-    /// The Unreal project it all goes to.
+    /// The game it all goes to.
     project: Option<Project>,
     settings: Settings,
     strict: bool,
@@ -106,8 +110,6 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
             "--layers" => settings.in_layers = true,
             "--unreal" => settings.for_unreal = true,
             "--send-to" => {
-                settings.for_unreal = true;
-                settings.is_sent = true;
                 let there = Project::open(Path::new(&value()?));
                 project = Some(there.map_err(|error| error.to_string())?);
             }
@@ -144,16 +146,29 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
                        and --layers";
         return Err(problem.to_owned().into());
     }
-    let ending = match &out {
-        Some(out) => out.extension().unwrap_or_default().to_string_lossy().into(),
+    let own = out
+        .clone()
+        .or(project.as_ref().map(|project| project.file("any")));
+    let ending = match own {
+        Some(own) => own.extension().unwrap_or_default().to_string_lossy().into(),
         None => format.unwrap_or("fbx".into()),
     };
     let ending = ending.to_lowercase();
-    if ending != "fbx" && ending != "obj" {
-        return Err("a mesh is an .fbx or an .obj file".to_owned().into());
+    if !["fbx", "glb", "obj"].contains(&&*ending) {
+        return Err("a mesh is an .fbx, a .glb or an .obj file"
+            .to_owned()
+            .into());
     }
     if settings.for_unreal && ending != "fbx" {
         return Err("--unreal makes an .fbx".to_owned().into());
+    }
+    if ending == "glb" && settings.size.unit.is_some() {
+        return Err("a .glb is always in meters, so leave out --unit"
+            .to_owned()
+            .into());
+    }
+    if let Some(project) = &project {
+        settings = project.settings(settings);
     }
     if let Some(lod) = lod {
         if ending == "fbx" {
@@ -190,7 +205,7 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
         }
     };
     let fitting = |called: String| match &project {
-        Some(_) => unreal::name(&called),
+        Some(_) => engines::name(&called),
         None => called,
     };
     let jobs: Vec<Job> = if let Some(table) = &table {
@@ -249,8 +264,9 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
         && project.prepare().map_err(|error| error.to_string())?
     {
         println!(
-            "The Flesh Carver plugin in the project is new or has changed. If Unreal is open, \
-             restart it once."
+            "The Flesh Carver plugin in the project is new or has changed. If {} is open, \
+             restart it once.",
+            project.kind().name()
         );
     }
     let run = Run {
@@ -268,7 +284,7 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
         .iter()
         .filter(|skeleton| skeleton.is_none())
         .count();
-    if table.is_some() && ending == "fbx" {
+    if table.is_some() && ending != "obj" {
         let named = jobs.iter().map(|job| &*job.called).zip(&skeletons);
         let made: Vec<_> = named
             .filter_map(|(name, s)| Some((name, s.as_ref()?)))

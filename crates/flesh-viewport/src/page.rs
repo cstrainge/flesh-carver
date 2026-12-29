@@ -57,9 +57,19 @@ fn source(tool: Tool) -> &'static str {
     }
 }
 
-/// The picture of that name, as a PNG.
-pub fn picture(_name: &str) -> Option<&'static [u8]> {
-    None
+/// How wide each picture is for its height. The card has to know before one is loaded.
+pub const PICTURE_RATIO: f32 = 1000.0 / 428.0;
+
+/// The picture of that name, as a WebP.
+pub fn picture(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "select" => include_bytes!("../help/pictures/select.webp"),
+        "pose" => include_bytes!("../help/pictures/pose.webp"),
+        "grow" => include_bytes!("../help/pictures/grow.webp"),
+        "sculpt" => include_bytes!("../help/pictures/sculpt.webp"),
+        "muscle" => include_bytes!("../help/pictures/muscle.webp"),
+        _ => return None,
+    })
 }
 
 /// The whole card, with the keys as they are now.
@@ -202,7 +212,17 @@ mod tests {
         for block in texts.flat_map(blocks) {
             let text = match &block {
                 Block::Picture(name, shows) => {
-                    assert!(picture(name).is_some(), "there is no picture {name}");
+                    let picture = picture(name);
+                    let picture = picture.unwrap_or_else(|| panic!("there is no picture {name}"));
+                    // Where a lossy WebP says how big it is.
+                    assert_eq!(&picture[12..16], b"VP8 ", "{name}");
+                    let [width, height] =
+                        [26, 28].map(|at| u16::from_le_bytes([picture[at], picture[at + 1]]));
+                    let ratio = f32::from(width) / f32::from(height);
+                    assert!(
+                        (ratio - PICTURE_RATIO).abs() < 0.01,
+                        "{name} is {width}x{height}"
+                    );
                     shows
                 }
                 Block::Title(text)

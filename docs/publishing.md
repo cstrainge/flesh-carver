@@ -37,6 +37,9 @@ cargo publish --workspace
   `flesh-carver`. Copies that others took by then stay around.
 - The page shows the README as it was when that version was published. Its pictures come from the
   newest `main`, so don't move or delete one that a published README shows.
+- crates.io looks for relative paths in the README in `crates/flesh-carver`, not at the top of the
+  repository. So the README needs whole `https://` addresses for pictures and links. 0.0.0 did
+  not have them, which is why there are copies in `crates/flesh-carver/docs`.
 
 ## Files in the packages
 

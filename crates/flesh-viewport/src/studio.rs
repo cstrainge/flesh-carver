@@ -41,6 +41,7 @@ pub(crate) mod export_groups;
 mod expressions;
 mod eyes;
 mod faces;
+pub use faces::{FaceDial, FacePart};
 mod fan;
 mod feathers;
 mod fuse;

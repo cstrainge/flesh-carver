@@ -1,11 +1,11 @@
 //! What a click takes hold of, all over a creature with hundreds of small parts.
 
-use std::path::Path;
+use std::{path::Path, time::Instant};
 
 use super::{App, first_view, start_in};
 use crate::{
     desk::Action,
-    hand::{Point, Sheet},
+    hand::{MouseButton, Point, Sheet},
     shelf::Creature,
     tools::Tool,
 };
@@ -172,4 +172,61 @@ fn the_handles_of_a_part_are_where_it_starts() {
         assert!(app.studio.start_of(first).distance(was) < 1e-4);
     }
     assert!(count > 3, "{count}");
+}
+
+/// With a heavy creature, a whole drag can go by between two images. It must do the same as
+/// with an image for each step, and never go by what was under the pointer before.
+#[test]
+fn a_slow_wide_window_changes_nothing() {
+    for tool in [Tool::Select, Tool::Pose] {
+        let mut app = mantis();
+        app.act(Action::Pick(tool));
+        let mut spots = std::collections::BTreeMap::new();
+        everywhere(&mut app, |app, part| {
+            let place = (app.camera, app.cursor);
+            spots.entry(limb(part).to_owned()).or_insert(place);
+        });
+        // The same places in a window that is more than twice as high, and wider still.
+        let by = 2100.0 / 900.0;
+        app.set_sheet(Sheet {
+            size: [3840, 2100],
+            scale: 1.5,
+        });
+        let there = |at: Point| Point::new((at.x - 600.0) * by + 1920.0, at.y * by);
+        for name in ["shin_left", "mid_shin_left", "hind_thigh_left"] {
+            let (camera, at) = spots[name];
+            let from = there(at);
+            let to = Point::new(from.x + 60.0, from.y + 35.0);
+            let mut ends = Vec::new();
+            for is_slow in [false, true] {
+                app.act(Action::Deselect);
+                app.camera = camera;
+                app.moved(there(spots["coxa_right"].1));
+                app.go_on_to(Instant::now());
+                if is_slow {
+                    app.moved(from);
+                    app.button(MouseButton::Left, true);
+                    app.moved(to);
+                    app.button(MouseButton::Left, false);
+                } else {
+                    super::tests::drag(&mut app, from, to);
+                }
+                app.go_on_to(Instant::now());
+                let turn = app.studio.turn_of(&format!("{name}.0"));
+                let first = app.studio.armature().find(&format!("{name}.0")).unwrap();
+                ends.push((app.selected.clone(), turn, app.studio.start_of(first)));
+                app.act(Action::Undo);
+            }
+            let [(quick, turn, place), (slow, other, spot)] = &ends[..] else {
+                unreachable!()
+            };
+            assert_eq!(quick, slow, "{name} with {}", tool.card().label);
+            let off = (turn.angle_between(*other), place.distance(*spot));
+            assert!(off.0 < 0.05 && off.1 < 0.02, "{name}: {off:?}");
+            assert!(
+                quick.as_deref().is_some_and(|it| limb(it) == name),
+                "{quick:?}"
+            );
+        }
+    }
 }

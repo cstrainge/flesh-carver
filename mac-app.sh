@@ -6,6 +6,7 @@
 #                   app is only sealed: fine on your own Mac, not trusted on others.
 #   NOTARY_PROFILE  what `notarytool store-credentials` saved your Apple account as. With it,
 #                   Apple checks the app, and target/ also gets a .zip to hand out.
+#   UNIVERSAL       set to 1, the app runs on Intel Macs as well. That builds it twice.
 set -eu
 cd "$(dirname "$0")"
 
@@ -24,6 +25,7 @@ entitlements=crates/flesh-carver/mac.entitlements
 # The files it opens. Leave the ending empty if there are none.
 file_ending=flesh
 file_kind="Flesh Carver Creature"
+file_icon=packaging/mac/creature.icns
 
 fail() {
     echo "$1" >&2
@@ -38,8 +40,18 @@ if [ -n "$notary_profile" ] && [ "$sign_as" = - ]; then
 fi
 
 export CARGO_TARGET_DIR="$PWD/target"
-cargo build --release -p "$crate"
-program=target/release/$crate
+if [ "${UNIVERSAL:-}" = 1 ]; then
+    # Otherwise each half asks for another macOS.
+    export MACOSX_DEPLOYMENT_TARGET=11.0
+    cargo build --locked --release -p "$crate" --target aarch64-apple-darwin --target x86_64-apple-darwin
+    mkdir -p target/universal
+    program=target/universal/$crate
+    lipo -create -output "$program" \
+        "target/aarch64-apple-darwin/release/$crate" "target/x86_64-apple-darwin/release/$crate"
+else
+    cargo build --release -p "$crate"
+    program=target/release/$crate
+fi
 version=$(cargo pkgid -p "$crate")
 version=${version##*[#@]}
 # Goes up by itself, so that macOS can tell two builds of a version apart.
@@ -56,10 +68,14 @@ cp "$icon" "$app/Contents/Resources/$crate.icns"
 for resource in $resources; do
     cp -R "$resource" "$app/Contents/Resources/"
 done
+# Only there after packaging/licenses.sh, which an app to hand out needs.
+[ ! -f target/staged/LIBRARIES.txt ] || cp target/staged/LIBRARIES.txt "$app/Contents/Resources/"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
 files=
 if [ -n "$file_ending" ]; then
+    cp "$file_icon" "$app/Contents/Resources/"
+    file_icon_name=$(basename "$file_icon" .icns)
     files="
     <key>CFBundleDocumentTypes</key>
     <array>
@@ -69,7 +85,7 @@ if [ -n "$file_ending" ]; then
             <key>CFBundleTypeRole</key>
             <string>Editor</string>
             <key>CFBundleTypeIconFile</key>
-            <string>$crate</string>
+            <string>$file_icon_name</string>
             <key>LSHandlerRank</key>
             <string>Owner</string>
             <key>LSItemContentTypes</key>
@@ -86,7 +102,7 @@ if [ -n "$file_ending" ]; then
             <key>UTTypeDescription</key>
             <string>$file_kind</string>
             <key>UTTypeIconFile</key>
-            <string>$crate</string>
+            <string>$file_icon_name</string>
             <key>UTTypeConformsTo</key>
             <array>
                 <string>public.utf8-plain-text</string>

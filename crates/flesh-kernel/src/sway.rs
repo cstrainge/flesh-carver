@@ -225,7 +225,11 @@ impl Sway {
                 pose.bend(joint, (trail.turn * pose.rotation(joint)).normalize());
             }
         }
-        pose
+        if self.limbs.is_empty() {
+            return pose;
+        }
+        // Two tied hands swing together.
+        armature.closed(&pose, None)
     }
 
     pub(crate) fn of(&self, plate: &str) -> Shift {

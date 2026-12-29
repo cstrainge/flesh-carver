@@ -31,11 +31,13 @@ use std::{error::Error, path::Path, process::ExitCode};
 pub const USAGE: &str = "\
 Commands, which open no window and need no graphics card:
 
-  export CREATURE...  Make .fbx or .obj files for a game engine
+  export CREATURE...  Make .fbx, .glb or .obj files for a game engine
   print CREATURE      Make an .stl file for a resin printer
   set CREATURE        Move sliders or joints and save the result
   info CREATURE...    List sliders, joints, masks and layers
   check CREATURE...   Fail if anything in a creature cannot be read
+  plugins             List the tools and commands in TypeScript, and whether they start
+  run PLUGIN.COMMAND  Run a command of a plugin on a creature
   replay RECORDING    Do again what was recorded in the window, and tell what happened
 
 COMMAND --help tells more.";
@@ -71,6 +73,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Option<ExitCode> {
         "info" => (info::run, info::USAGE),
         "replay" => (replay::run, replay::USAGE),
         "check" => (info::check, info::CHECK_USAGE),
+        "plugins" => return Some(plugins::list()),
         "run" => return Some(plugins::run(args)),
         "time-plugins" => return Some(plugins::time(args)),
         flesh_plugins::HOST_FLAG => {

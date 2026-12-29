@@ -1,6 +1,6 @@
 # Your first creature
 
-Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
+Pick **Bare torso** to get a body to pull limbs out of, or start from **Ball of clay**. Nothing is
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
 `.flesh` file on the window.
 

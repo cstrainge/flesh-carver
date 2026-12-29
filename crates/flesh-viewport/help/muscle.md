@@ -1,6 +1,8 @@
 # Muscle
 Puts muscles on the body. They bulge and stretch when the creature moves.
 
+![A drag from the body to the arm makes a muscle, and its handles show.](muscle)
+
 1. Hold `Ctrl` and drag from where the muscle starts to where it ends.
 2. Let go of the key. From now on, a drag only changes what is there.
 3. Drag the **dots** to move its ends. Drag the **diamond** to bend it around something.
