@@ -862,7 +862,7 @@ impl Studio {
     /// The ends of the bone in the flesh under a ray.
     pub fn bone_ends_under(&self, origin: Vec3, ray: Vec3) -> Option<[Vec3; 2]> {
         let hit = self.seen().raycast(origin, ray)?;
-        let weights = self.flesh().weights(hit, 0.0);
+        let weights = self.seen().weights(hit, 0.0);
         let bones = weights.iter().filter(|(part, _)| !part.is_muscle);
         let (part, _) = bones.max_by(|a, b| a.1.total_cmp(&b.1))?;
         Some([part.posed.start(), part.posed.end()])
@@ -891,11 +891,11 @@ impl Studio {
     /// Where a ray meets the flesh, and the joint at the end of the bone there.
     fn held_bone(&self, origin: Vec3, ray: Vec3) -> Option<(Vec3, JointId)> {
         let hit = self.seen().raycast(origin, ray)?;
-        let solid = self.flesh().plate_at(hit).filter(|plate| plate.is_limb);
+        let solid = self.seen().plate_at(hit).filter(|plate| plate.is_limb);
         let name = match solid {
             Some(solid) => solid.name.clone(),
             None => {
-                let weights = self.flesh().weights(hit, 0.0);
+                let weights = self.seen().weights(hit, 0.0);
                 let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
                 part.name.clone()
             }
@@ -1077,7 +1077,7 @@ impl Studio {
         let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
-        let weights = self.flesh().weights(hit, 0.0);
+        let weights = self.seen().weights(hit, 0.0);
         let Some((part, _)) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else {
             return false;
         };

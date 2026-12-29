@@ -221,6 +221,28 @@ mod tests {
     }
 
     #[test]
+    fn no_hidden_bone_lights_up_through_the_flesh_that_shows() {
+        // The thick palm hides the one beside it, whose bone runs through its flesh.
+        let text = HAND.replace(
+            "(0.2, 0, 0), (0.4, 0, 0), (0.6, 0, 0)",
+            "(0.02, 0, 0), (0.03, 0.3, 0)",
+        );
+        let mut studio = open("beside", &text.replace("radius = 0.03", "radius = 0.14"));
+        let finger = studio.armature.find("finger.0").unwrap();
+        assert!(studio.isolate(&[finger]));
+        let own = studio.seen().parts()[0].posed.clone();
+        for i in 0..40 {
+            let from = Vec3::new(0.3 * (i as f32 / 20.0 - 1.0), 0.25, 5.0);
+            if let Some(lit) = studio.bone_ends_under(from, -Vec3::Z) {
+                assert_eq!(lit, [own.start(), own.end()]);
+            }
+            if let Some(held) = studio.handle_under(from, -Vec3::Z, false) {
+                assert!(studio.handle_name(held).starts_with("finger."));
+            }
+        }
+    }
+
+    #[test]
     fn a_limb_alone_looks_as_it_does_on_the_body() {
         let text = include_str!("../../../../samples/arm.flesh");
         let mut studio = open("arm", text);
