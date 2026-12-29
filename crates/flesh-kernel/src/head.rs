@@ -13,6 +13,10 @@ use crate::{
 const GLOOM: f32 = 0.94;
 /// How deep what goes along with stretched skin is, and over how much more that fades.
 const SINKS: [f32; 2] = [0.045, 0.03];
+/// How deep behind the skin of a shut head the inside of the mouth starts for strokes from
+/// outside, and over how much more they fade out, and the same for the distance from the mouth.
+const BEHIND_LIPS: [f32; 2] = [0.004, 0.018];
+const AROUND_MOUTH: [f32; 2] = [0.03, 0.03];
 /// Headroom on the slope, which is measured on the surface and not proven.
 const SLOPE_MARGIN: f32 = 1.05;
 /// How blunt the ends of a head are. 2 is an ellipse, and more is boxier.
@@ -759,6 +763,22 @@ impl PosedHead {
         };
         let near = 1.0 - away(0.001, 0.011, mouth.hollow(q, skin));
         near * away(0.004, 0.014, -skin - mouth.sunk([q; 2]))
+    }
+
+    /// How far behind the lips a point is, from 0 on the outside to 1, whether in the hollow
+    /// or in the flesh around it, as far as clay on either jaw gets.
+    pub fn within_lips(&self, p: Vec3) -> f32 {
+        let Some(mouth) = self.mouth else {
+            return 0.0;
+        };
+        let q = self.inside(p);
+        let skin = self.map.height(mouth.shut(q));
+        let deep = crate::mouth::smooth((-skin - BEHIND_LIPS[0]) / BEHIND_LIPS[1]);
+        if deep <= 0.0 {
+            return 0.0;
+        }
+        deep * (1.0
+            - crate::mouth::smooth((mouth.hollow(q, skin) - AROUND_MOUTH[0]) / AROUND_MOUTH[1]))
     }
 
     /// How the skin at a point got to where it is by [sinking in](Mouth::folds), the other way

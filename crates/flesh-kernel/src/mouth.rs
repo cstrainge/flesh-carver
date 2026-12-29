@@ -1348,7 +1348,7 @@ fn round_max(a: f32, b: f32, round: f32) -> f32 {
 }
 
 /// From 0 to 1, slowly at both ends.
-fn smooth(x: f32) -> f32 {
+pub(crate) fn smooth(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
 }
