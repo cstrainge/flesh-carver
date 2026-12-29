@@ -409,6 +409,7 @@ impl App {
             } else {
                 Vec::new()
             },
+            stopped: self.studio.stopped().iter().map(pixels).collect(),
             drawn: self.studio.drawn_line().iter().map(pixels).collect(),
             pull: self.studio.pull_kind(),
             growth: self.studio.growth(),

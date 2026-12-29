@@ -100,6 +100,39 @@ pub enum TurnGrip {
     Twist,
 }
 
+/// Whether a joint is as far as its limits let it go in some way. Where they let it go nowhere,
+/// it does not count.
+fn is_at_end(limits: Turning, [nod, sway, twist]: [f32; 3]) -> bool {
+    let is_there = |at: f32, ends: [f32; 2], most: f32| {
+        let mut ends = ends.into_iter();
+        ends.any(|end| {
+            let end_far = end.abs();
+            end_far > AT_STOP && end_far < most - AT_STOP && (at - end).abs() < AT_STOP
+        })
+    };
+    match limits {
+        Turning::Free | Turning::Locked => false,
+        Turning::Hinge {
+            range,
+            give,
+            twist: around,
+            ..
+        } => {
+            is_there(nod, range, Turning::FARTHEST)
+                || is_there(sway, give, Turning::MOST_GIVE)
+                || is_there(twist, around, Turning::FARTHEST)
+        }
+        Turning::Cone {
+            width,
+            twist: around,
+            ..
+        } => {
+            is_there(nod, [width; 2], Turning::FARTHEST)
+                || is_there(twist, around, Turning::FARTHEST)
+        }
+    }
+}
+
 impl TurnGrip {
     fn poses(self) -> bool {
         matches!(self, Self::Nod | Self::Sway | Self::Twist)
@@ -452,6 +485,25 @@ impl Studio {
                 && angle > limit - AT_STOP,
             is_back,
         })
+    }
+
+    /// The joints that cannot go on the way they are turned, out of those that a pull at the
+    /// joint in the hand turns.
+    pub fn stopped(&self) -> Vec<Vec3> {
+        let Some(grab) = self.grab.as_ref().filter(|grab| grab.tool == Tool::Pose) else {
+            return Vec::new();
+        };
+        let settled = self.armature.settled(&self.pose);
+        let on_way = |joint: JointId| joint != grab.joint && self.leads_to(joint, grab.joint);
+        let handles = self.handles.iter().enumerate();
+        let handles = handles.filter(|(_, handle)| on_way(handle.joint));
+        let stopped = handles.filter(|(i, handle)| {
+            let limits = self.limits(*i);
+            let turn = settled.rotation(handle.joint);
+            let parts = self.armature.turn_parts(handle.joint, turn, limits);
+            !self.pose.is_broken(handle.joint) && is_at_end(limits, parts)
+        });
+        stopped.map(|(_, handle)| handle.position).collect()
     }
 
     /// The limits to change by posing. A joint without any gets a hinge that bends the way
@@ -2092,6 +2144,14 @@ mod tests {
             [175.0, forward, 80.0, 80.0, 175.0, 175.0]
         );
         assert!(studio.stop(elbow).unwrap().is_limit);
+        // It says so while the hand is pulled, and only then.
+        assert!(studio.stopped().is_empty());
+        let hand = handle(&studio, "arm_left.3");
+        let at = studio.handles()[hand].position - camera.eye();
+        studio.grab(hand, &camera, at.normalize(), Tool::Pose);
+        let elbow_at = studio.handles()[elbow].position;
+        assert_eq!(studio.stopped(), [elbow_at]);
+        studio.drop_joint();
         turn(&mut studio, &camera, "arm_left.2", nod, -1.6);
         let back = studio.stop(elbow).unwrap();
         assert!(!back.is_limit && (back.angle - 0.4).abs() < 0.1, "{back:?}");
