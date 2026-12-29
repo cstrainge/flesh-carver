@@ -125,6 +125,11 @@ impl App {
         });
     }
 
+    /// Whether each step has to be done before the next, to be the same in a replay.
+    pub(super) fn is_on_trip(&self) -> bool {
+        self.travel.trip.is_some() || self.travel.is_replay
+    }
+
     /// Writes down what the creature is like now, if that is known.
     pub(super) fn hear_edit(&mut self, draft: Option<&Draft>) {
         if self.travel.trip.is_none() {
@@ -266,6 +271,8 @@ impl App {
         self.let_go();
         self.finish_tuning();
         self.deselect();
+        // A check that is still on its way knows an older creature than the trip starts with.
+        self.check_unsaved_now();
         let Some(table) = self.table() else {
             return self.say("This creature has no file, so there is nothing to record.");
         };

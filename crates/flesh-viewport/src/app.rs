@@ -4,6 +4,7 @@ use std::{
     cell::Cell,
     f32::consts::TAU,
     path::{Path, PathBuf},
+    sync::mpsc::{Receiver, TryRecvError},
     sync::{Arc, Weak},
     time::{Duration, Instant},
 };
@@ -29,7 +30,7 @@ use crate::{
     watch::Watch,
 };
 use flesh_creature::pieces;
-use flesh_creature::{Clay, SaveError, Unit};
+use flesh_creature::{Clay, Draft, SaveError, Unit};
 use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Sac, Vec3};
 
 mod acts;
@@ -100,6 +101,8 @@ const MESSAGE_SECONDS: u64 = 6;
 const RESULT_SECONDS: u64 = 30;
 /// How long to wait before looking again at what is done on the side.
 const WORK_CHECK: Duration = Duration::from_millis(500);
+/// The same for whether there is anything to save.
+const WRITE_CHECK: Duration = Duration::from_millis(50);
 /// How long to wait before looking again whether new clay is done.
 const CLAY_CHECK: Duration = Duration::from_millis(100);
 /// The same for a move that is being worked out.
@@ -305,6 +308,7 @@ pub fn start_in(
         wobbled: None,
         is_unsaved: false,
         is_unchecked: true,
+        writing: None,
         save_error: None,
         reload: Reload::default(),
         next: None,
@@ -684,6 +688,8 @@ pub struct App {
     is_unsaved: bool,
     /// Whether that has to be worked out again.
     is_unchecked: bool,
+    /// That on its way: what the files would hold.
+    writing: Option<Receiver<[String; 2]>>,
     /// Why it could not be saved, until it can.
     save_error: Option<String>,
     reload: Reload,
@@ -747,11 +753,40 @@ impl App {
     /// Works out whether there is anything to save, once the hand is still.
     fn check_unsaved(&mut self) {
         self.is_unchecked |= self.changed;
+        let written = self.writing.as_ref().map(Receiver::try_recv);
+        match written {
+            Some(Err(TryRecvError::Empty)) => return,
+            Some(Err(TryRecvError::Disconnected)) => return self.check_unsaved_now(),
+            Some(Ok(texts)) => {
+                self.writing = None;
+                let draft = self.studio.unsaved_in(Some(texts));
+                self.redraw();
+                self.note_unsaved(draft);
+            }
+            None => {}
+        }
         if !self.is_unchecked || self.is_busy() {
             return;
         }
+        if self.studio.is_hurrying() && !self.is_on_trip() {
+            self.is_unchecked = false;
+            self.writing = self.studio.write_aside();
+            if self.writing.is_some() {
+                return;
+            }
+        }
+        self.check_unsaved_now();
+    }
+
+    /// The same without waiting for anything. Closing asks the creature itself.
+    fn check_unsaved_now(&mut self) {
+        self.writing = None;
         self.is_unchecked = false;
         let draft = self.studio.unsaved();
+        self.note_unsaved(draft);
+    }
+
+    fn note_unsaved(&mut self, draft: Option<Draft>) {
         self.hear_edit(draft.as_ref());
         self.is_unsaved = draft.is_some();
         let path = self.path.as_ref();
@@ -930,6 +965,7 @@ impl App {
             || self.wobbled.is_some()
             || self.gliding.is_some();
         let message_ends = self.message.as_ref().map(|(_, until)| *until);
+        let written = self.writing.is_some().then(|| now + WRITE_CHECK);
         let clay_comes = self.studio.is_remaking().then(|| now + CLAY_CHECK);
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
         let take_comes = self.studio.take_done().map(|_| now + TAKE_CHECK);
@@ -940,6 +976,7 @@ impl App {
             .into_iter()
             .chain(message_ends)
             .chain(clay_comes)
+            .chain(written)
             .chain(survey_comes)
             .chain(laid)
             .chain(take_comes)
@@ -2342,6 +2379,63 @@ pub mod tests {
         });
         assert_eq!(ways[0], ways[1]);
         assert_eq!(ways[1], ways[2]);
+    }
+
+    /// Finding out whether there is something to save takes long for a big creature, so it
+    /// happens on the side. That may show late, but nothing may get lost by it.
+    #[test]
+    fn work_that_was_not_checked_yet_is_not_lost() {
+        let edited = || {
+            let mut app = table();
+            app.studio.hurry();
+            app.act(Action::Pick(Tool::Shape));
+            let settle = |app: &mut App| {
+                for _ in 0..2000 {
+                    app.go_on_to(Instant::now());
+                    if app.writing.is_none() && !app.is_unchecked && !app.changed {
+                        return;
+                    }
+                    let _ = app.changed();
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                panic!("it never gets done");
+            };
+            settle(&mut app);
+            assert!(!app.is_unsaved());
+            let from = joint(&app, 1);
+            drag(&mut app, from, Point::new(from.x - 60.0, from.y));
+            assert!(app.studio.is_unsaved());
+            (app, settle)
+        };
+        // Closing right away asks, whatever is known by then.
+        let (mut app, _) = edited();
+        app.quit();
+        assert!(app.asks_to_save() && !app.is_done());
+        let (mut app, _) = edited();
+        app.go_on_to(Instant::now());
+        app.quit();
+        assert!(app.asks_to_save() && !app.is_done());
+
+        let (mut app, settle) = edited();
+        settle(&mut app);
+        assert!(app.is_unsaved());
+        // What comes from before a save says nothing about the creature after it.
+        app.is_unchecked = true;
+        app.go_on_to(Instant::now());
+        app.check_unsaved_now();
+        assert!(app.writing.is_none() && app.is_unsaved());
+        // An edit during the check is checked too.
+        command(&mut app, "z");
+        app.is_unchecked = true;
+        app.go_on_to(Instant::now());
+        command(&mut app, "y");
+        settle(&mut app);
+        assert!(app.is_unsaved());
+        command(&mut app, "z");
+        settle(&mut app);
+        assert!(!app.is_unsaved());
+        app.quit();
+        assert!(app.is_done());
     }
 
     fn hold(app: &mut App, control: bool) {

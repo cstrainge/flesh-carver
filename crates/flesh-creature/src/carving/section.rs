@@ -176,7 +176,7 @@ pub(super) struct Entry {
 }
 
 /// An entry as someone wrote it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Written {
     /// The number of its first line.
     pub at: usize,
@@ -192,7 +192,7 @@ pub(super) struct Written {
 }
 
 /// How the block was written when it was read.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Layout {
     open: Option<String>,
     close: Option<String>,
