@@ -491,12 +491,12 @@ fn furthest(a: &[f32], b: &[f32]) -> f32 {
     gaps.fold(0.0, f32::max)
 }
 
-/// Every third stroke belongs to a slider, which stands here.
+/// Every third stroke is done this much. On the skin a slider has clay of its own instead, see
+/// `Stack`, but on plates and in paint its strokes still come and go like this.
 fn dosed(strokes: &[Vec<Scar>], dose: f32) -> Vec<Vec<Scar>> {
     let mut strokes = strokes.to_vec();
     for stroke in strokes.iter_mut().step_by(3) {
         for scar in stroke {
-            *scar = scar.on_slider(Some("scabs".into()));
             scar.set_dose(dose);
         }
     }
