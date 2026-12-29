@@ -458,9 +458,10 @@ impl Grid {
     }
 }
 
-/// How steep the flesh is at most, also where its skin has moved.
+/// How steep the flesh is at most, also where its skin has moved, but not where the floor
+/// presses it.
 fn steepest(field: &Field) -> f32 {
-    field.flesh_slope() * drift::steep(field)
+    field.flesh_slope() * drift::steep_unpressed(field)
 }
 
 fn buffer(device: &wgpu::Device, words: usize) -> wgpu::Buffer {

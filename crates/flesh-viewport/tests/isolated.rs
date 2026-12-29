@@ -178,3 +178,41 @@ fn loose_flesh_leaves_nothing_behind() {
     studio.lay_flat();
     pair.check(&studio, "lying flat");
 }
+
+#[test]
+fn flesh_on_the_floor_leaves_nothing_behind() {
+    let mut studio = Studio::new(clawed_arm());
+    let mut pair = Pair::new(&studio);
+    let camera = pair.frame.camera;
+    let eye = camera.eye();
+    let mut floor = studio.standing_on();
+    floor.height += 0.04;
+    studio.set_floor(floor);
+    studio.release_floor();
+    assert!(studio.press_flat());
+    pair.check(&studio, "standing");
+    let handle = studio.handles().len() - 1;
+    let at = studio.handles()[handle].position;
+    studio.grab(handle, &camera, (at - eye).normalize(), Tool::Pose);
+    // Slowly first, and then through the floor and out of it again.
+    for (i, down) in [0.002, 0.004, 0.006, 0.008, 0.2, 0.4, 0.41, 0.42, 0.1, -0.1]
+        .into_iter()
+        .enumerate()
+    {
+        let to = at - Vec3::Y * down;
+        studio.pull(eye, (to - eye).normalize(), Follow::Limb);
+        studio.press_flat();
+        pair.check(&studio, &format!("step {i}"));
+    }
+    studio.drop_joint();
+    for i in 0..12 {
+        floor.height += if i < 9 { 0.0015 } else { -0.04 };
+        floor.tilt[0] += 0.004;
+        studio.set_floor(floor);
+        studio.press_flat();
+        pair.check(&studio, &format!("moving the floor, {i}"));
+    }
+    studio.release_floor();
+    studio.lay_flat();
+    pair.check(&studio, "standing up");
+}

@@ -33,7 +33,7 @@ const STEEP: f32 = 1.2;
 const ROUNDS: usize = 60;
 const EAGER: f32 = 1.85;
 /// Along the longer side of the map, for what [`Press::reach`] tells apart.
-const PATCHES: usize = 6;
+const PATCHES: usize = 5;
 /// Skin that is this near is as good as reached.
 const NEAR: f32 = 1e-4;
 
@@ -53,8 +53,8 @@ pub struct Press {
     slope: f32,
     most: f32,
     high: f32,
-    /// The most that flesh is still below the floor.
-    sunk: f32,
+    /// How far below the floor the skin over each place would be without it.
+    sunk: Vec<f32>,
 }
 
 /// A limb that comes near the floor.
@@ -190,9 +190,8 @@ impl Press {
             high: 0.0,
             sunk: columns
                 .iter()
-                .flatten()
-                .map(|c| c.sunk - c.push)
-                .fold(0.0, f32::max),
+                .map(|column| column.map_or(0.0, |column| column.sunk))
+                .collect(),
         };
         press.places = press.push(&columns);
         press.measure();
@@ -420,9 +419,9 @@ impl Press {
         self.slope
     }
 
-    /// Spheres around all the flesh that is pushed further than `least`, as middles and radii.
-    /// Hardly more than a dozen.
-    pub fn reach(&self, least: f32) -> Vec<(Vec3, f32)> {
+    /// Spheres around all the flesh that is pushed further than `least`, and by more than that
+    /// further or less than by `other`, as middles and radii. Some two dozen at most.
+    pub fn reach(&self, other: Option<&Self>, least: f32) -> Vec<(Vec3, f32)> {
         let [nx, ny] = self.counts;
         let patch = nx.max(ny).div_ceil(PATCHES);
         let mut spheres = Vec::new();
@@ -435,17 +434,18 @@ impl Press {
                     for i in x.saturating_sub(1)..(x + patch + 1).min(nx) {
                         let [out, aside, up, end] = self.places[i + nx * j];
                         if Vec3::new(out, aside, up).length_squared() > least * least {
-                            is_pushed = true;
+                            is_pushed |=
+                                other.is_none_or(|other| self.differs(other, [i, j], least));
                             high = high.max(end);
-                            low = low.max(up);
+                            low = low.max(up).max(self.sunk[i + nx * j]);
                         }
                     }
                 }
                 if !is_pushed {
                     continue;
                 }
-                // Flesh that is not lifted enough can lie below the floor by as much again.
-                let deep = low + self.sunk;
+                // To where it was, and a bit more for what comes from the side.
+                let deep = low + self.side;
                 let wide = self.side * (patch as f32 + 1.0);
                 let flat = self.low
                     + self.side * (Vec2::new(x as f32, y as f32) + 0.5 * (patch as f32 - 1.0));
@@ -458,6 +458,17 @@ impl Press {
             }
         }
         spheres
+    }
+
+    /// Whether flesh over a place goes elsewhere than with another floor or pose.
+    fn differs(&self, other: &Self, [i, j]: [usize; 2], least: f32) -> bool {
+        let flat = self.low + self.side * Vec2::new(i as f32, j as f32);
+        let foot = self.middle + self.along[0] * flat.x + self.along[1] * flat.y;
+        let end = self.places[i + self.counts[0] * j][3];
+        [0.0, 0.5].into_iter().any(|share| {
+            let p = foot + self.up * share * end;
+            self.from(p).distance_squared(other.from(p)) > least * least
+        })
     }
 
     /// The same numbers for the graphics card, in rows of four. The first row says where the

@@ -10,6 +10,8 @@ const SPOTS: f32 = 20.0;
 /// Skin that moved less than this share of the creature's size stays as it was drawn. It adds
 /// up until it is more.
 const STILL: f32 = 2e-4;
+/// How often in a row flesh on the floor that hardly moved can be left as it was drawn.
+const MOST_SKIPS: usize = 8;
 
 /// Where skin is that is not where the bones have it.
 #[derive(Clone)]
@@ -131,6 +133,11 @@ pub(crate) fn steep(field: &Field) -> f32 {
     1.0 + field.moved_slope()
 }
 
+/// The same without what the floor does.
+pub(crate) fn steep_unpressed(field: &Field) -> f32 {
+    1.0 + field.drift().map_or(0.0, |drift| drift.slope())
+}
+
 /// Where the skin was the last time that each place was drawn.
 #[derive(Default)]
 pub(crate) struct Drawn {
@@ -141,22 +148,29 @@ pub(crate) struct Drawn {
     held: Vec<Vec3>,
     /// What was pressed by the floor.
     press: Option<Arc<Press>>,
+    /// How often only what differs from that was drawn again.
+    skips: usize,
 }
 
 impl Drawn {
     /// Catches up with the skin, and returns where it moved as spheres. `None` if that can be
     /// anywhere.
     pub fn update(&mut self, field: &Field) -> Option<Vec<(Vec3, f32)>> {
-        let is_same = match (&self.press, field.press()) {
-            (Some(before), Some(now)) => Arc::ptr_eq(before, now),
-            (None, None) => true,
-            _ => false,
-        };
-        let before = std::mem::replace(&mut self.press, field.press().cloned());
-        let pressed = before.iter().chain(field.press()).filter(|_| !is_same);
-        let (low, high) = field.bounding_box();
-        let still = STILL * (high - low).max_element();
-        let pressed: Vec<_> = pressed.flat_map(|press| press.reach(still)).collect();
+        let before = std::mem::take(&mut self.press);
+        let now = field.press();
+        let mut pressed = Vec::new();
+        if before.is_some() || now.is_some() {
+            let (low, high) = field.bounding_box();
+            let still = 0.25 * STILL * (high - low).max_element();
+            // What is skipped would add up little by little.
+            self.skips = (self.skips + 1) % MOST_SKIPS;
+            let is_exact = self.skips == 0;
+            for (one, other) in [(before.as_ref(), now), (now, before.as_ref())] {
+                let other = other.filter(|_| !is_exact).map(|press| &**press);
+                pressed.extend(one.into_iter().flat_map(|press| press.reach(other, still)));
+            }
+        }
+        self.press = now.cloned();
         let mut moved = self.follow(field)?;
         moved.extend(pressed);
         Some(moved)

@@ -110,36 +110,3 @@ mod tests {
         assert!(below.value > 0.0);
     }
 }
-#[cfg(test)]
-mod zz {
-    #[test]
-    fn zz_time() {
-        let creature = crate::shelf::Creature::open("/tmp/fl/arm_on.flesh".as_ref(), &[]);
-        let Ok(creature) = creature else { panic!("no") };
-        let mut studio = creature.studio;
-        studio.finish_clay();
-        for i in 0..4 {
-            studio.repose();
-            let t = std::time::Instant::now();
-            let floor = studio.standing_on();
-            let pose = studio.sway.pose(&studio.armature, &studio.pose);
-            let bones = studio.armature.compile_bones(&pose, &studio.flesh);
-            let a = t.elapsed();
-            let press = flesh_kernel::Press::new(&studio.flesh, &bones, &floor, 1.0);
-            let b = t.elapsed();
-            let p = press.map(|p| (p.slope(), p.most(), p.rows().0, p.reach(2e-4).len()));
-            let t = std::time::Instant::now();
-            for k in 0..2000 {
-                std::hint::black_box(studio.flesh.distance(flesh_kernel::Vec3::new(
-                    0.0,
-                    -0.05,
-                    k as f32 * 1e-5,
-                )));
-            }
-            println!(
-                "ZZ {i} bones {a:?} press {b:?} {p:?} one look {:?}",
-                t.elapsed() / 2000
-            );
-        }
-    }
-}
