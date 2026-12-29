@@ -19,6 +19,9 @@ const FEWEST: f32 = 4096.0;
 /// come before one that is all creature, and the most later on, unless pieces of that size are
 /// done in no time.
 const MOST_FIRST: f32 = 262_144.0;
+/// How many milliseconds a piece should take when the creature has just changed all over. Even
+/// if it is now many times as dear, that is far from too long.
+const SHORT: f32 = 25.0;
 const MANY: f32 = 524_288.0;
 /// Larger than any image.
 const MOST: f32 = 1e9;
@@ -32,6 +35,8 @@ pub struct Strips {
     most: Cell<f32>,
     /// The most milliseconds that a piece of this image took.
     slowest: Cell<f32>,
+    /// The same for the last image that was finished.
+    before: Cell<f32>,
     /// The most samples that it may have for some time, going by pieces that were too slow.
     roof: Cell<f32>,
     /// How many samples the last piece had that was too slow, and how long it took.
@@ -70,6 +75,7 @@ impl Strips {
         Self {
             most: Cell::new(FIRST),
             slowest: Cell::new(0.0),
+            before: Cell::new(MOST),
             slow: Cell::new(None),
             roof: Cell::new(MOST),
             band: Cell::new(LEAST_SIDE),
@@ -171,6 +177,9 @@ impl Strips {
     pub fn finish(&self) {
         self.is_new.set(false);
         let slowest = self.slowest.take();
+        // One with next to nothing in it says nothing about the creature.
+        self.before
+            .set(if slowest < EMPTY { MOST } else { slowest });
         // Something else may have held that piece up.
         self.roof.set((1.2 * self.roof.get()).min(MOST));
         let most = self.most.get();
@@ -188,7 +197,13 @@ impl Strips {
 
     /// The same creature has changed all over, which may take somewhat longer.
     pub fn doubt_a_little(&self) {
-        self.most.set(self.most.get().min(MOST_FIRST));
+        // What was seen a moment ago says how much room there is, so that a stroke or a pull does
+        // not start over with small pieces.
+        let part = (SHORT / self.before.get()).min(1.0);
+        let most = self.most.get();
+        self.most.set(most.min(MOST_FIRST.max(part * most)));
+        // Nothing has been drawn in between if it changes again.
+        self.before.set(part * self.before.get());
         self.is_new.set(true);
     }
 
@@ -196,6 +211,7 @@ impl Strips {
     pub fn doubt(&self) {
         self.most.set(self.most.get().min(FIRST));
         self.slowest.set(0.0);
+        self.before.set(MOST);
         self.slow.set(None);
         self.roof.set(MOST);
         self.is_new.set(true);
@@ -281,8 +297,12 @@ mod tests {
             // As when a stroke makes the clay thicker than it was.
             strips.doubt_a_little();
             let pieces = image(&strips, 1, 0.2, cost).len();
-            assert!(pieces <= 20, "{pieces} pieces");
+            assert!(pieces <= 6, "{pieces} pieces");
         }
+        // Even one that has become ten times as dear is not too much at once.
+        strips.doubt_a_little();
+        let most = longest(&image(&strips, 1, 0.2, |x, y| 10.0 * cost(x, y)));
+        assert!(most < 4.0 * FAST, "{most} ms");
     }
 
     #[test]
