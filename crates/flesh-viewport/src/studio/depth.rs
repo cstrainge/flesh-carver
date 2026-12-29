@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use flesh_creature::Document;
-use flesh_kernel::{Clay, Field, JointId, Pose, Scar, Vec3};
+use flesh_kernel::{Armature, Clay, Field, JointId, Pose, Scar, Vec3};
 
 use super::{Handle, Studio, sheets::Sheets, surveys::Surveys};
 use crate::{Anatomy, Tool};
@@ -134,8 +134,51 @@ impl Studio {
         if let Some(grab) = &mut self.grab {
             grab.moved = true;
         }
+        if matches!(dial, BoneDial::Segments(_)) {
+            self.keep_carving(joint);
+        }
         self.repose();
         true
+    }
+
+    /// Puts what is sculpted on a limb's bones on the parts that they are divided into now. It
+    /// starts from what was there when the drag began, so a long drag wears nothing off.
+    fn keep_carving(&mut self, joint: JointId) {
+        let name = self.armature.name(joint);
+        let limbs = [Some(name.into()), self.other(name)];
+        let limbs = limbs.map(|name| name?.split('.').next().map(str::to_owned));
+        let is_on = |scar: &Scar| {
+            let mut anchors = scar.points().iter().flatten();
+            scar.is_in_bone()
+                && anchors.any(|anchor| {
+                    let limb = anchor.bone.split(['.', '/']).next();
+                    limbs.iter().flatten().any(|name| Some(&**name) == limb)
+                })
+        };
+        let Some(grab) = &mut self.grab else {
+            return;
+        };
+        let carved = grab.carved.as_ref().unwrap_or(&self.strokes);
+        if !carved.iter().flatten().any(is_on) {
+            return;
+        }
+        let bones = |armature: &Armature| {
+            let flesh = armature.compile().ok()?;
+            Some(armature.compile_bones(&Pose::default(), &flesh))
+        };
+        let (Some(old), Some(new)) = (bones(&grab.before.armature), bones(&self.armature)) else {
+            return;
+        };
+        let moved = carved.iter().map(|stroke| {
+            let scars = stroke.iter().flat_map(|scar| match is_on(scar) {
+                true => scar.moved_over(&old, &new),
+                false => vec![scar.clone()],
+            });
+            scars.collect()
+        });
+        let moved = moved.collect();
+        let before = std::mem::replace(&mut self.strokes, moved);
+        grab.carved.get_or_insert(before);
     }
 
     /// What the clay is on: the flesh at rest, or the bones.
@@ -163,7 +206,7 @@ impl Studio {
         let rest = &self.armature.compile().expect("the armature is valid");
         let mut clay = clay.clone();
         if !clay.fits(rest)
-            || !clay.holds(&self.strokes)
+            || !clay.holds_all_of(rest, &self.strokes)
             || !clay.is_creased_like(rest, &self.strokes)
         {
             Arc::make_mut(&mut clay).follow(rest, &self.strokes);
@@ -306,9 +349,36 @@ mod tests {
         assert_eq!(again.handles().len(), joints);
         assert_eq!(again.strokes(), strokes);
 
-        assert!(studio.shape_bone(arm, BoneDial::Segments(1)));
-        studio.drop_joint();
-        assert_eq!(count(&studio), 0);
+        // What is sculpted stays where it is, however the bone is divided.
+        let (mut plain, _, other) = beast("plain-vertebrae");
+        plain.set_depth(Anatomy::Bones);
+        let strokes = studio.strokes().to_vec();
+        for to in [7, 1, 5] {
+            for passing in [3, 9, to] {
+                assert!(studio.shape_bone(arm, BoneDial::Segments(passing)));
+            }
+            studio.drop_joint();
+            assert_eq!(count(&studio), if to == 1 { 0 } else { 2 * to });
+            assert_eq!(studio.strokes().last().unwrap().len(), 2);
+            // What is under it can be thinner now, such as between two segments.
+            assert!(plain.shape_bone(arm, BoneDial::Segments(to)));
+            plain.drop_joint();
+            let now = furthest(&studio, &camera, x, y);
+            let lump = furthest(&plain, &camera, x, y) - now;
+            let was = bone - sculpted;
+            assert!(lump > 0.7 * was, "{to}: {lump} {was}");
+            assert!((now - sculpted).abs() < was, "{to}: {now} {sculpted}");
+        }
+        for _ in 0..3 {
+            studio.undo();
+        }
+        assert_eq!(count(&studio), 10);
+        assert_eq!(studio.strokes(), strokes);
+        assert!((furthest(&studio, &camera, x, y) - sculpted).abs() < 1e-5);
+        studio.redo();
+        assert_eq!(count(&studio), 14);
+        assert!((furthest(&studio, &camera, x, y) - sculpted).abs() < 1e-3);
+        std::fs::remove_dir_all(other.parent().unwrap()).unwrap();
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

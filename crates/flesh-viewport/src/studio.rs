@@ -261,6 +261,8 @@ pub(crate) struct Grab {
     pub(crate) moved: bool,
     /// The creature's file when it was grabbed, if it has one.
     text: Option<String>,
+    /// What was sculpted, if that had to move to other parts of a bone.
+    carved: Option<Vec<Vec<Scar>>>,
 }
 
 /// A creature on the table: its body, its pose, its scars, and the hand that
@@ -1118,6 +1120,7 @@ impl Studio {
             grown: None,
             moved: false,
             text: self.document.as_ref().map(Document::text),
+            carved: None,
         }
     }
 
@@ -1666,15 +1669,23 @@ impl Studio {
                 self.note_pose(grab.pose);
                 return;
             }
-            let change = Change::Shape(grab.before);
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
+            match grab.carved {
+                Some(carved) => self.remember_bones(grab.before, grab.pose, carved),
+                None => {
+                    let change = Change::Shape(grab.before);
+                    self.changes.push((self.strokes.len(), change));
+                    self.undone.clear();
+                }
+            }
             if is_rounded {
                 self.rebuild();
             }
         } else if grab.moved {
             // It ended up back where it was.
             self.pose = grab.pose;
+            if let Some(carved) = grab.carved {
+                self.strokes = carved;
+            }
             self.set_body(grab.before);
             self.repose();
         }
