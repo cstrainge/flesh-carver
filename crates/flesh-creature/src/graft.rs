@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use flesh_kernel::{Quat, Vec3};
+use flesh_kernel::{Quat, Scar, Vec3};
 use flesh_syntax::Num;
 use flesh_syntax::ast::AssignOp;
 
@@ -81,6 +81,8 @@ pub struct Piece {
     pub arm: Vec3,
     /// How thick its first limb is where it starts.
     pub thick: f32,
+    /// What was sculpted into it.
+    pub(crate) strokes: Vec<Vec<Scar>>,
 }
 
 /// A part that is ready to be written into another file.
@@ -172,7 +174,12 @@ impl Piece {
         let copied = all_on(creature, seeds.map(|part| part.name).collect());
         let thick = start.radius;
         let blocks = blocks(creature, &copied, hangs);
-        Ok(Self { blocks, arm, thick })
+        Ok(Self {
+            blocks,
+            arm,
+            thick,
+            strokes: Vec::new(),
+        })
     }
 }
 

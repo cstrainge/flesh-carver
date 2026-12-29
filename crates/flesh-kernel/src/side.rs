@@ -310,7 +310,7 @@ impl Scar {
             let flesh = body.compile().ok()?;
             let plate = flesh.plate(name)?;
             let points = self.points().iter().flatten().map(|anchor| {
-                let there = plate.outside(anchor.coords.direction * anchor.coords.height);
+                let there = plate.outside(plate.held(anchor.coords));
                 vec![bind_to_plate(plate, mirrored(there))]
             });
             let twin = self.with_points(points.collect());

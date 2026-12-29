@@ -12,7 +12,7 @@ use flesh_kernel::{
 };
 
 use super::across::{OFFSETS, PLACES};
-use super::grafts::{host_of, limbs, stem};
+use super::grafts::{count, host_of, limbs, stem};
 use super::{Document, NO_PARTS, parts_in, tuple, turns_text};
 use crate::body::{Body, is_limb, parent_place, position, properties};
 use crate::graft::{Fit, Meaning, Names, all_on, fitted, meaning, mentions, written};
@@ -156,19 +156,30 @@ impl Table<'_> {
         while let Some([from, to]) = pairs.get(next).cloned() {
             next += 1;
             let mut free = self.hung(&to);
-            for limb in self.hung(&from) {
-                if limb == to {
-                    continue;
-                }
+            free.retain(|limb| *limb != from);
+            let mut lone = Vec::new();
+            for limb in self.hung(&from).into_iter().filter(|limb| *limb != to) {
                 let at = document.seat_of(&limb).unwrap_or(0.0);
                 let at = self.across((&from, at), &to);
                 let far = |other: &String| (document.seat_of(other).unwrap_or(0.0) - at).abs();
                 let alike = free.iter().enumerate();
                 let alike = alike.filter(|(_, other)| stem(other) == stem(&limb));
                 let nearest = alike.min_by(|a, b| far(a.1).total_cmp(&far(b.1)));
-                if let Some((i, _)) = nearest {
-                    pairs.push([limb, free.remove(i)]);
+                match nearest {
+                    Some((i, _)) => pairs.push([limb, free.remove(i)]),
+                    None => lone.push(limb),
                 }
+            }
+            // Others can have names of their own, such as the claws of an index and a thumb.
+            let is_solid = |limb: &str| {
+                let end = self.armature.find(&format!("{limb}.1"));
+                let bone = end.and_then(|end| self.armature.bone(end));
+                bone.is_some_and(|bone| bone.solid >= 0.5)
+            };
+            for limb in lone {
+                let kind = |limb: &str| (count(self.armature, limb), is_solid(limb));
+                let alike = free.iter().position(|other| kind(other) == kind(&limb));
+                pairs.extend(alike.map(|i| [limb, free.remove(i)]));
             }
         }
         pairs
@@ -378,7 +389,7 @@ impl Document {
             None => {
                 let has_twin = twin_name(onto).is_some_and(|twin| part(&twin).is_some());
                 let side = Side::of(onto).filter(|_| has_twin);
-                self.graft_names(new.iter().map(|part| part.name), side)?
+                self.graft_names(new.iter().map(|part| part.name), side, None)?
             }
         };
         names.extend(
