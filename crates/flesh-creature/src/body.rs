@@ -2,7 +2,7 @@ use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source, pieces};
 use flesh_kernel::{
-    Armature, Beat, Bone, Bulge, Contour, CrossSection, Expression, Eye, Form, Grain, Head,
+    Armature, Beat, Bend, Bone, Bulge, Contour, CrossSection, Expression, Eye, Form, Grain, Head,
     HeadMap, Hide, Hook, Joint, JointId, Lesson, Mouth, Plate, Pupil, Quat, Root, Shaped, Shift,
     Strap, Tie, Tug, Turning, Vec2, Vec3, Web,
 };
@@ -595,9 +595,19 @@ fn strap(
     };
     let wide = wide.ok_or_else(|| fail("needs two widths written like `wide = [3, 1]`"))?;
     let wide = wide.map(|wide| wide as f32);
+    let bends = match properties.get("bends") {
+        None => Some(Vec::new()),
+        Some(Value::List(bends)) => bends.iter().map(bend).collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    let mut bends =
+        bends.ok_or_else(|| fail("needs bends written like `[(0.3, 0.1), (0.7, -0.05)]`"))?;
     let shape = match properties.get("shape") {
         None => Some(Vec::new()),
-        Some(Value::List(bulges)) => bulges.iter().map(bulge).collect::<Option<Vec<_>>>(),
+        Some(Value::List(bulges)) => bulges
+            .iter()
+            .map(|value| bulge(value, &mut bends))
+            .collect::<Option<Vec<_>>>(),
         _ => None,
     };
     let mut bulges =
@@ -606,6 +616,9 @@ fn strap(
     bulges.retain(|bulge| bulge.at > 0.0 && bulge.at < 1.0);
     bulges.sort_by(|a, b| a.at.total_cmp(&b.at));
     bulges.dedup_by(|a, b| a.at == b.at);
+    bends.retain(|bend| bend.at > 0.0 && bend.at < 1.0);
+    bends.sort_by(|a, b| a.at.total_cmp(&b.at));
+    bends.dedup_by(|a, b| a.at == b.at);
     for bulge in &mut bulges {
         bulge.radius = bulge.radius.clamp(thinnest, thickest);
     }
@@ -614,6 +627,7 @@ fn strap(
         ends: [end("from")?, end("to")?],
         thickness: number("thickness", 0.01)?.clamp(thinnest, thickest),
         bulges,
+        bends,
         flat: number("flat", 0.0)?.clamp(0.0, 1.0),
         tone: number("tone", 0.5)?.clamp(0.0, 1.0),
         soft: number("soft", 0.0)?.clamp(0.0, 1.0),
@@ -629,20 +643,39 @@ fn strap(
     })
 }
 
-/// Where a muscle is how thick, and how far to the side it runs there.
-fn bulge(value: &Value) -> Option<Bulge> {
+/// Where a muscle runs how far to the side.
+fn bend(value: &Value) -> Option<Bend> {
     let Value::List(pair) = value else {
         return None;
     };
-    let (at, radius, aside) = match &pair[..] {
-        [at, radius] => (at, radius, 0.0),
-        [at, radius, aside] => (at, radius, aside.number()? as f32),
+    let [at, aside] = &pair[..] else {
+        return None;
+    };
+    Some(Bend {
+        at: at.number()? as f32,
+        aside: aside.number()? as f32,
+    })
+}
+
+/// Where a muscle is how thick. Older files say here too how far to the side it runs.
+fn bulge(value: &Value, bends: &mut Vec<Bend>) -> Option<Bulge> {
+    let Value::List(pair) = value else {
+        return None;
+    };
+    let (at, radius) = match &pair[..] {
+        [at, radius] => (at, radius),
+        [at, radius, aside] => {
+            bends.push(Bend {
+                at: at.number()? as f32,
+                aside: aside.number()? as f32,
+            });
+            (at, radius)
+        }
         _ => return None,
     };
     Some(Bulge {
         at: at.number()? as f32,
         radius: radius.number()? as f32,
-        aside,
     })
 }
 

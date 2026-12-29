@@ -1378,12 +1378,12 @@ impl Recipe {
                 bulges: vec![Bulge {
                     at: BELLY,
                     radius: thick,
-                    aside: 0.0,
                 }],
                 flat: self.flat,
                 tone: 0.5,
                 soft: SOFT,
                 taut: 0.0,
+                bends: Vec::new(),
                 wide: [1.0; 2],
                 blocks: 1,
                 layer: 1,
