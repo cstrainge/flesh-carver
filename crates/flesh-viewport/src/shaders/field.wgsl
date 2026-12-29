@@ -1590,7 +1590,8 @@ const MOUTH_SWELL = 0.7;
 const MOUTH_TONGUE = 0.03;
 const MOUTH_CHEEK = 0.9;
 const MOUTH_ROUND = 0.09;
-const TOOTH_SIZE = 8u;
+const TOOTH_SIZE = 12u;
+const TOOTH_BLUNT = 0.88;
 const TOOTH_HOOK = 0.1;
 const TOOTH_STEP = 0.7;
 const MOUTH_AHEAD = 0.055;
@@ -1892,8 +1893,23 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
         let long = head_vector(tooth + 4u) - root;
         let square = dot(long, long);
         let t = clamp(dot(here - root, long) / square, 0.0, 1.0);
-        let on = root + long * t - vec3f(0.0, 0.0, TOOTH_HOOK * sqrt(square) * t * t);
-        nearest = min(nearest, distance(here, on) - head_data[tooth + 3u] * (1.0 - 0.94 * t) * min(0.4 + 3.0 * t, 1.0));
+        let blunt = head_data[tooth + 11u];
+        let size = sqrt(square);
+        let on = root + long * t - vec3f(0.0, 0.0, TOOTH_HOOK * (1.0 - blunt) * size * t * t);
+        let narrower = mix(0.94, 1.0 - TOOTH_BLUNT, blunt);
+        let wide = head_data[tooth + 3u] * (1.0 - narrower * t) * min(0.4 + 3.0 * t, 1.0);
+        // As if it were round, and then how much faster that changes the way that it is thin.
+        let thin = head_vector(tooth + 8u);
+        let flatness = length(thin);
+        let front = thin / flatness;
+        let across = dot(here - on, front);
+        let off = here - on + front * (across * (flatness - 1.0));
+        let around = length(off);
+        let steep = length(off + front * (across * flatness * (flatness - 1.0)));
+        let axis = long / size;
+        let corners = vec3f(dot(off, axis), dot(off, front), dot(off, cross(axis, front)));
+        let far = mix(around, sqrt(length(corners * corners)), blunt);
+        nearest = min(nearest, (far - wide) * min(around / max(steep, 1e-9), 1.0));
     }
     return nearest * TOOTH_STEP;
 }

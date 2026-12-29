@@ -584,7 +584,7 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
 pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
     const SIZE: usize = HEAD_NUMBERS;
     let heads = field.heads();
-    const TOOTH: usize = 8;
+    const TOOTH: usize = 12;
     const EYE: usize = EYE_NUMBERS;
     const START: usize = HEADS_START;
     const TUG: usize = TUG_NUMBERS;
@@ -646,6 +646,8 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
         numbers.push(tooth.radius);
         numbers.extend(tooth.tip.to_array());
         numbers.push(f32::from(tooth.is_lower));
+        numbers.extend((tooth.thin * tooth.flat).to_array());
+        numbers.push(tooth.blunt);
     }
     for (i, eye) in field.eyes().iter().enumerate() {
         numbers.extend(eye.center.to_array());

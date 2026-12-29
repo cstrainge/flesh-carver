@@ -24,6 +24,9 @@ const CHEEK: f32 = 0.9;
 const ROUND: f32 = 0.09;
 /// How far under the skin the middle of a tooth is, and how far the first is from the corner.
 const INSET: f32 = 0.022;
+/// How wide a blunt tooth still is at its end, and how much narrower than wide a flat one is.
+const BLUNT: f32 = 0.88;
+const FLATTEST: f32 = 0.6;
 /// How far under the skin of the other jaw the teeth behind its lip stay at least.
 const HIDDEN: f32 = 0.004;
 /// How much narrower than the lower lip the upper one is where the lower teeth stand outside.
@@ -93,6 +96,11 @@ pub struct Mouth {
     pub longer: [[f32; Self::MOST_TEETH]; 2],
     /// How thick they are for their length. 1 is as usual.
     pub thick: f32,
+    /// How blunt they are, from 0 for a point to 1 for a peg with a rounded end.
+    pub blunt: f32,
+    /// How flat they are from front to back, from 0 for round to 1 for a chisel. Toward the
+    /// corners of the mouth they get rounder.
+    pub flat: f32,
     /// How far the upper teeth hang outside the lower lip, from 0 for not at all to 1.
     pub overbite: f32,
     /// How much longer the fangs are than the rest, from 0 for not at all to 1.
@@ -125,6 +133,8 @@ impl Default for Mouth {
             long: 0.035,
             longer: [[1.0; Self::MOST_TEETH]; 2],
             thick: 1.0,
+            blunt: 0.0,
+            flat: 0.0,
             overbite: 0.0,
             fangs: 0.5,
             lean: 0.0,
@@ -167,6 +177,8 @@ impl Mouth {
                 .longer
                 .map(|jaw| jaw.map(|by| by.clamp(LONGER[0], LONGER[1]))),
             thick: self.thick.clamp(0.2, 3.0),
+            blunt: self.blunt.clamp(0.0, 1.0),
+            flat: self.flat.clamp(0.0, 1.0),
             overbite: self.overbite.clamp(0.0, 1.0),
             teeth: self.teeth.min(Self::MOST_TEETH),
             long: self.long.clamp(0.005, 0.15),
@@ -208,6 +220,8 @@ impl Mouth {
             self.hinge.x,
             self.hinge.y,
             self.thick,
+            self.blunt,
+            self.flat,
             self.overbite,
             self.line,
             self.corner,
@@ -612,10 +626,17 @@ impl Mouth {
                         long *= fits.unwrap_or(1.0 / 16.0);
                     }
                 }
+                // The end is as round as it is wide.
+                let end = (BLUNT * self.blunt * wide).min(0.6 * long);
+                let front = ((far - 0.2) / 0.5).clamp(0.0, 1.0);
+                let flat = self.flat * (0.25 + 0.75 * front * front * (3.0 - 2.0 * front));
                 teeth.push(Tooth {
                     root: root - way * 0.35 * long.min(0.05),
-                    tip: root + way * long,
+                    tip: root + way * (long - end),
                     radius: wide,
+                    thin: out.reject_from_normalized(way).normalize_or(Vec3::X),
+                    flat: 1.0 / (1.0 - FLATTEST * flat),
+                    blunt: self.blunt,
                     is_lower,
                     index: i,
                 });
@@ -631,6 +652,11 @@ pub struct Tooth {
     pub root: Vec3,
     pub tip: Vec3,
     pub radius: f32,
+    /// The way from its back to its front, and how many times narrower it is that way.
+    pub thin: Vec3,
+    pub flat: f32,
+    /// See [`Mouth::blunt`].
+    pub blunt: f32,
     pub is_lower: bool,
     /// Which one it is in its jaw, from the corner.
     pub index: usize,
@@ -639,20 +665,57 @@ pub struct Tooth {
 impl Tooth {
     /// Distance to it, and to the same tooth on the other side.
     pub(crate) fn distance(&self, q: Vec3) -> f32 {
-        let q = Vec3::new(q.x.abs(), q.y, q.z);
+        self.away(Vec3::new(q.x.abs(), q.y, q.z)) * TOOTH_STEP
+    }
+
+    /// About how far it is from its surface.
+    fn away(&self, q: Vec3) -> f32 {
         let long = self.tip - self.root;
         let t = ((q - self.root).dot(long) / long.length_squared()).clamp(0.0, 1.0);
         let (on, wide) = self.at(t);
-        (q.distance(on) - wide) * TOOTH_STEP
+        // As if it were round.
+        let off = q - on;
+        let across = off.dot(self.thin);
+        let off = off + self.thin * (across * (self.flat - 1.0));
+        let round = off.length();
+        if round < 1e-9 {
+            return -wide;
+        }
+        // What is blunt has corners too, but soft ones.
+        let axis = long.normalize();
+        let corners = Vec3::new(off.dot(axis), off.dot(self.thin), 0.0);
+        let side = off.dot(axis.cross(self.thin));
+        let corners = corners.with_z(side);
+        let square = (corners * corners).length().sqrt();
+        let far = round + (square - round) * self.blunt;
+        // It changes faster the way that it is thin.
+        let steep = (off + self.thin * (across * self.flat * (self.flat - 1.0))).length();
+        (far - wide) * (round / steep).min(1.0)
+    }
+
+    /// Where its surface is from a place inside of it.
+    pub fn surface(&self, from: Vec3, way: Vec3) -> Vec3 {
+        let [mut low, mut high] = [0.0, 2.0 * self.radius];
+        for _ in 0..20 {
+            let middle = 0.5 * (low + high);
+            if self.away(from + way * middle) < 0.0 {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        from + way * low
     }
 
     /// The middle of it at a part of the way from the root to the tip, and its radius there.
     pub fn at(&self, t: f32) -> (Vec3, f32) {
         let long = self.tip - self.root;
         // It curves back toward the throat.
-        let on = self.root + long * t - Vec3::Z * (HOOK * long.length() * t * t);
+        let hook = HOOK * (1.0 - self.blunt);
+        let on = self.root + long * t - Vec3::Z * (hook * long.length() * t * t);
         // The root is narrower, to stay inside the gum.
-        let wide = (1.0 - 0.94 * t) * (0.4 + 3.0 * t).min(1.0);
+        let wide =
+            (1.0 - (0.94 - (0.94 - (1.0 - BLUNT)) * self.blunt) * t) * (0.4 + 3.0 * t).min(1.0);
         (on, self.radius * wide)
     }
 }

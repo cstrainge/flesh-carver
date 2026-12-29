@@ -791,6 +791,8 @@ fn head(
         ("mouth_smile", |m, x| m.smile = x),
         ("mouth_overbite", |m, x| m.overbite = x),
         ("teeth_thickness", |m, x| m.thick = x),
+        ("teeth_blunt", |m, x| m.blunt = x),
+        ("teeth_flat", |m, x| m.flat = x),
         ("teeth_lean", |m, x| m.lean = x),
         ("teeth_uneven", |m, x| m.uneven = x),
         ("teeth_count", |m, x| m.teeth = x.round() as usize),

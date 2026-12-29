@@ -970,3 +970,48 @@ fn no_tooth_comes_out_through_the_other_jaw() {
         }
     }
 }
+
+#[test]
+fn a_tooth_is_a_fang_or_a_peg_or_a_chisel() {
+    let mut armature = neck();
+    let mut head = armature.heads()[0].clone();
+    // How far the front one goes from its axis halfway and near the tip, each time to the
+    // side and to the front.
+    let mut size = |blunt: f32, flat: f32| {
+        head.mouth = Some(Mouth {
+            blunt,
+            flat,
+            fangs: 0.0,
+            ..Mouth::default()
+        });
+        *armature.head_mut(&head.name).unwrap() = head.clone();
+        let field = armature.compile().unwrap();
+        let head = &field.heads()[0];
+        let teeth = head.teeth.iter().filter(|tooth| tooth.is_lower);
+        let tooth = teeth.max_by_key(|tooth| tooth.index).unwrap();
+        let axis = (tooth.tip - tooth.root).normalize();
+        let sizes = [0.5, 0.97].map(|t| {
+            let middle = tooth.at(t).0;
+            [axis.cross(tooth.thin), tooth.thin]
+                .map(|way| (tooth.surface(middle, way) - middle).length() / tooth.radius)
+        });
+        let end = tooth.surface(tooth.tip, axis).distance(tooth.root);
+        (sizes, end)
+    };
+    let ([fang, tip], long) = size(0.0, 0.0);
+    assert!(
+        (fang[0] - fang[1]).abs() < 0.01 && tip[0] < 0.12,
+        "{fang:?} {tip:?}"
+    );
+    let ([peg, tip], same) = size(1.0, 0.0);
+    assert!(
+        (peg[0] - peg[1]).abs() < 0.01 && tip[0] > 0.8,
+        "{peg:?} {tip:?}"
+    );
+    assert!((same / long - 1.0).abs() < 0.1, "{long} {same}");
+    let ([chisel, tip], _) = size(1.0, 1.0);
+    assert!(
+        chisel[0] > 0.85 && chisel[1] < 0.5 && tip[0] > 0.8,
+        "{chisel:?} {tip:?}"
+    );
+}
