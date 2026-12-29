@@ -10,10 +10,14 @@ New-Item -ItemType Directory -Force target/pictures, target/logs | Out-Null
 $log = "$PWD/target/logs/explorer.txt"
 if ((whoami /groups) -match 'S-1-16-(12288|16384)') {
     Remove-Item $log -ErrorAction Ignore
-    runas /trustlevel:0x20000 "cmd /c pwsh -NoProfile -File $PSCommandPath > $log.part 2>&1 & echo ended %^errorlevel% >> $log.part & move $log.part $log"
+    $again = "$PWD/target/logs/explorer.cmd"
+    Set-Content $again "@cd /d `"$PWD`"", "@pwsh -NoProfile -File `"$PSCommandPath`" > `"$log.part`" 2>&1", "@move `"$log.part`" `"$log`""
+    icacls "$PWD/target" /grant '*S-1-5-32-545:(OI)(CI)M' /q
+    runas /trustlevel:0x20000 "cmd /c $($again.Replace('/', '\'))"
+    "runas ended with $LASTEXITCODE"
     foreach ($try in 1..180) { if (Test-Path $log) { break }; Start-Sleep -Seconds 1 }
     Get-Content $log, "$log.part" -ErrorAction Ignore
-    if (-not (Select-String -Quiet 'It all works' $log)) { exit 1 }
+    if (-not (Select-String -Quiet 'It all works' $log -ErrorAction Ignore)) { exit 1 }
     exit 0
 }
 whoami /groups | Select-String 'Label'

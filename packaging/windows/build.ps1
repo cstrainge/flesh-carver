@@ -24,6 +24,7 @@ cargo build --locked --release --manifest-path packaging/windows/explorer/Cargo.
 Copy-Item "target/explorer/$target/release/explorer.dll" "$staged/flesh-carver-explorer.dll"
 Copy-Item LICENSE-MIT, LICENSE-APACHE, target/staged/LIBRARIES.txt, crates/flesh-kernel/THIRD-PARTY.md $staged
 Copy-Item packaging/windows/creature.ico $staged
+Copy-Item -Recurse extensions $staged
 Copy-Item crates/flesh-carver/fonts/OFL.txt "$staged/FONT-LICENSE.txt"
 
 $version = (cargo pkgid -p flesh-carver) -replace '.*[#@]', ''

@@ -104,6 +104,7 @@ pub use drags::Pull;
 use drawn_limbs::NewLimb;
 pub use drawn_limbs::{Drawn, Growth};
 use fan::Made;
+pub(crate) use feathers::hung_feathers;
 pub use group::Part;
 use hide::{Dressing, Wardrobe};
 pub use hide::{HideLook, HideZone};
@@ -146,13 +147,15 @@ pub struct Handle {
 }
 
 /// Something that was undone.
-enum Edit {
+pub(crate) enum Edit {
     Stroke(Vec<Scar>),
     Change(Box<Change>),
 }
 
+pub(crate) type Undone = Edit;
+
 /// What to put back to undo or redo a pull on a joint.
-enum Change {
+pub(crate) enum Change {
     Shape(Body),
     /// The bones are different ones, so the pose and the scars changed too.
     Bones(Body, Pose, Vec<Vec<Scar>>),
@@ -303,6 +306,9 @@ pub struct Studio {
     /// then.
     changes: Vec<(usize, Change)>,
     undone: Vec<Edit>,
+    /// What plugins did in one go: how many edits there were before and after, and whether
+    /// it is undone.
+    transactions: Vec<([usize; 2], [usize; 2], bool)>,
     /// Strokes that one drag made on linked limbs, and that are undone together.
     bundles: Vec<Range<usize>>,
     /// The limbs that get what is sculpted on any of them, by their names.
@@ -513,6 +519,7 @@ impl Studio {
             clean: None,
             changes: Vec::new(),
             undone: Vec::new(),
+            transactions: Vec::new(),
             bundles: Vec::new(),
             linked: Vec::new(),
             all_segments: false,
@@ -845,7 +852,7 @@ impl Studio {
     }
 
     /// What saving would write, or `None` for the demo arm.
-    pub(crate) fn contents(&self) -> Option<[String; 2]> {
+    pub fn contents(&self) -> Option<[String; 2]> {
         let document = self.document.as_ref()?;
         Some(document.contents(&self.carving()))
     }
@@ -2409,8 +2416,79 @@ impl Studio {
         self.settle();
     }
 
-    /// Takes back the latest scar or pull on a joint since the creature was opened.
+    pub(crate) fn take_undone(&mut self) -> Vec<Edit> {
+        std::mem::take(&mut self.undone)
+    }
+
+    pub(crate) fn put_undone(&mut self, undone: Vec<Edit>) {
+        self.undone = undone;
+    }
+
+    /// Makes one step of all edits since there were this many.
+    pub(crate) fn bundle_edits(&mut self, from: [usize; 2]) {
+        let to = self.edits();
+        let is_before = |end: &[usize; 2]| end[0] <= from[0] && end[1] <= from[1];
+        self.transactions
+            .retain(|(_, end, is_undone)| !is_undone && is_before(end));
+        self.transactions.push((from, to, false));
+    }
+
+    /// Something was done since those were undone, so they cannot come back.
+    fn forget_transactions(&mut self) {
+        if self.undone.is_empty() {
+            self.transactions.retain(|(.., is_undone)| !is_undone);
+        }
+    }
+
+    /// Takes back the latest scar or pull on a joint since the creature was opened, or all
+    /// that a plugin did in one go.
     pub fn undo(&mut self) {
+        self.forget_transactions();
+        let now = self.edits();
+        let mut all = self.transactions.iter_mut();
+        let whole = all.find(|(_, to, is_undone)| *to == now && !is_undone);
+        let Some((from, _, is_undone)) = whole else {
+            return self.undo_one();
+        };
+        *is_undone = true;
+        let from = *from;
+        while self.edits() != from && self.can_undo() {
+            self.undo_one();
+        }
+    }
+
+    /// Repeats what was undone last, like [`undo`](Self::undo).
+    pub fn redo(&mut self) {
+        self.forget_transactions();
+        let now = self.edits();
+        let mut all = self.transactions.iter_mut();
+        let whole = all.find(|(from, _, is_undone)| *from == now && *is_undone);
+        let Some((_, to, is_undone)) = whole else {
+            return self.redo_one();
+        };
+        *is_undone = false;
+        let to = *to;
+        while self.edits() != to && self.can_redo() {
+            self.redo_one();
+        }
+    }
+
+    /// Grows a limb as one step to undo, and returns the name of its tip.
+    pub(crate) fn grow_at(&mut self, shoot: &flesh_creature::Shoot<'_>) -> Option<String> {
+        self.drop_joint();
+        let (body, pose, strokes) = (self.body(), self.pose.clone(), self.strokes.clone());
+        let document = self.document.as_mut()?;
+        let Some(tip) = document.grow(shoot) else {
+            document.cancel();
+            return None;
+        };
+        document.release();
+        self.remember_bones(body, pose, strokes);
+        self.rebuild();
+        Some(tip)
+    }
+
+    fn undo_one(&mut self) {
         // A pull with as many strokes before it as there are now came last.
         let strokes = self.strokes.len();
         let [first, opened] = self.floor();
@@ -2441,14 +2519,13 @@ impl Studio {
             let strokes = self.strokes.len();
             let latest = self.changes.get(first..).and_then(|new| new.last());
             if matches!(latest, Some((then, Change::FirstMask(_))) if *then == strokes) {
-                self.undo();
+                self.undo_one();
             }
         }
         self.find_stroke_again();
     }
 
-    /// Repeats what was undone last, like [`undo`](Self::undo).
-    pub fn redo(&mut self) {
+    fn redo_one(&mut self) {
         match self.undone.pop() {
             Some(Edit::Stroke(stroke)) => {
                 self.pick_mask_of(&stroke);
@@ -2473,7 +2550,7 @@ impl Studio {
                 }
                 let is_first_mask = matches!(self.changes.last(), Some((_, Change::FirstMask(_))));
                 if is_first_mask && matches!(self.undone.last(), Some(Edit::Stroke(_))) {
-                    self.redo();
+                    self.redo_one();
                 }
             }
             None => {}

@@ -10,7 +10,7 @@ version=${version##*[#@]}
 
 root=$PWD/target/staged/linux
 rm -rf "$root"
-# The program and what belongs to it. The tools' `extensions` folder will be in here too.
+# The program and what belongs to it.
 own=$root/opt/flesh-carver
 share=$root/usr/share
 mkdir -p "$own" "$root/usr/bin" "$root/DEBIAN" "$share/applications" "$share/mime/packages" \
@@ -19,6 +19,8 @@ install -m 755 -s target/release/flesh-carver "$own/"
 install -m 644 LICENSE-MIT LICENSE-APACHE target/staged/LIBRARIES.txt \
     crates/flesh-kernel/THIRD-PARTY.md "$own/"
 install -m 644 crates/flesh-carver/fonts/OFL.txt "$own/FONT-LICENSE.txt"
+cp -R extensions "$own/"
+chmod -R u=rwX,go=rX "$own/extensions"
 ln -s /opt/flesh-carver/flesh-carver "$root/usr/bin/flesh-carver"
 install -m 644 packaging/linux/flesh-carver.desktop "$share/applications/"
 install -m 644 packaging/linux/flesh-carver.xml "$share/mime/packages/"

@@ -74,5 +74,5 @@ icon of a `.flesh` file: `creature.ico`, `creature.icns` and `creature-*.png`.
   would probably want them to read the cache in another way, through an app group.
 - **Linux** has everything in `/opt/flesh-carver`. Flesh Carver itself puts the pictures of creatures
   where file managers look for them, also without the `.deb`.
-- The tools' `extensions` folder, once there is one, goes beside the program: into `target/staged`
-  on Windows, `/opt/flesh-carver` on Linux and `Contents/Resources` on a Mac.
+- The tools' `extensions` folder goes beside the program: into `target/staged` on Windows,
+  `/opt/flesh-carver` on Linux and `Contents/Resources` on a Mac.

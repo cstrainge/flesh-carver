@@ -42,7 +42,8 @@ pub struct Entry {
 
 /// All of them, tab by tab.
 pub fn entries(desk: &Desk<'_>) -> Vec<Entry> {
-    let tools = Tab::ALL.into_iter().flat_map(Tab::tools);
+    let tools = Tab::ALL.into_iter();
+    let tools = tools.flat_map(|tab| desk.tools().filter(move |tool| tool.tab() == tab));
     tools
         .flat_map(|tool| match tool {
             Tool::Sculpt => brushes(desk),
