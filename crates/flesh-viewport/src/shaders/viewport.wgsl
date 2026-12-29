@@ -211,6 +211,8 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     var state = SKIMS;
     // Where it got close to the skin, and what the samples said last.
     var close = -1.0;
+    // Where it last was near something thin.
+    var thin = -1.0;
     var before = vec2f(t, 1e30);
     // How far to look at the flesh all along.
     var until = 0.0;
@@ -237,6 +239,10 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
         if goes_on {
             let d = solid_distance(p, cell);
             if state == SKIMS {
+                if cell.at != 0u && (map[cell.at + CELL_NEAR] & CELL_THIN) != 0u {
+                    thin = t;
+                }
+                let is_thin = thin >= 0.0 && thin >= before.x - gap && (close < 0.0 || thin >= close);
                 if d <= 0.0 && before.y < 1e30 && before.y > 0.0 {
                     state = SEEKS;
                     tries = 0;
@@ -245,7 +251,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                     let fall = (before.y - d) / (t - before.x);
                     t = mix(before.x, t, before.y / (before.y - d));
                     let behind = origin + ray * (t + gap);
-                    if solid_distance(behind, cell_at(behind)) > -0.5 * fall * gap {
+                    if is_thin || solid_distance(behind, cell_at(behind)) > -0.5 * fall * gap {
                         state = WALKS;
                         t = max(select(before.x, close, close >= 0.0) - gap, span.x);
                         last = vec2f(t, -1.0);
@@ -257,7 +263,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                     last = vec2f(t, 0.0);
                     continue;
                 }
-                if close >= 0.0 && d > before.y + 0.02 * gap && view.scar_height == 0.0 {
+                if close >= 0.0 && d > before.y + 0.02 * gap && view.scar_height == 0.0 && !is_thin {
                     state = GRAZES;
                     tries = 0;
                     until = t + gap;
@@ -430,7 +436,7 @@ var<private> found: Flesh;
 // What a ray does: follow the samples, look for the exact place, or look at the flesh all along.
 // Where it passes close by, it first looks for how close it gets.
 // How far the samples may be off where a ray relies on them, in gaps between them.
-const AGREE = 0.07;
+const AGREE = 0.15;
 // A ray that only grazes smooth flesh comes and goes no steeper than this. Else it is thin.
 const FLAT = 0.3;
 const SKIMS = 0u;

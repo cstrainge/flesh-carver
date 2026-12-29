@@ -32,6 +32,8 @@ const CELL_CLAY = 1u;
 const CELL_DISTANCE = 2u;
 const CELL_STEEP = 3u;
 const CELL_NEAR = 4u;
+// Set in that word where there are thin parts, which the samples in `solid` can miss.
+const CELL_THIN = 2u;
 const CELL_SLOPE = 5u;
 const CELL_MASKS = 6u;
 // A block has these in place of the third and the fourth: whether anything in it has changed, and whether

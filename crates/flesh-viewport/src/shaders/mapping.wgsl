@@ -468,6 +468,57 @@ fn map_near(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) b
     let is_near = abs(map_number(to + CELL_DISTANCE)) < map_number(MAP_EDGE) * around;
     map[to + CELL_STEEP] = bitcast<u32>(around);
     map[to + CELL_NEAR] = u32(is_near);
+    if is_near && has_thin(to, map_low() + (vec3f(cell) + 0.5) * map_number(MAP_EDGE)) {
+        map[to + CELL_NEAR] |= CELL_THIN;
+    }
+}
+
+// Whether anything around a cell is about as thin as the samples are apart. Muscles do not
+// count, since they lie on something.
+fn has_thin(to: u32, c: vec3f) -> bool {
+    let edge = map_number(MAP_EDGE);
+    let thin = 1.25 * edge / f32(CELL_SAMPLES);
+    // To the corners of the cell, and one sample further.
+    let reach = 1.2 * edge;
+    let p = undrifted(c);
+    let words = sizes.map;
+    for (var word = 0u; word < words && spend(); word++) {
+        var bits = map[to + CELL_MASKS + word];
+        while bits != 0u && spend() {
+            let i = word * 32u + firstTrailingBit(bits);
+            bits &= bits - 1u;
+            let s = &segments[i];
+            let flat = max(max((*s).section0.x, (*s).section1.x), 1.0);
+            let half = min((*s).radii.x, (*s).radii.y) / sqrt(flat);
+            if half < thin && (*s).is_muscle == 0u && (*s).is_contact == 0u {
+                if segment_distance(i, p) < reach * (*s).steep {
+                    return true;
+                }
+            }
+        }
+    }
+    for (var i = 0u; i < sizes.webs && spend(); i++) {
+        let away = distance(p, webs[i].center) - webs[i].radius;
+        if away < reach && min(webs[i].thick0, webs[i].thick1) < thin {
+            if web_distance(i, p) < reach * webs[i].steep {
+                return true;
+            }
+        }
+    }
+    let plate_words = map[MAP_CELL_WORDS] - CELL_MASKS - words;
+    for (var word = 0u; word < plate_words && spend(); word++) {
+        var bits = map[to + CELL_MASKS + words + word];
+        while bits != 0u && spend() {
+            let i = word * 32u + firstTrailingBit(bits);
+            bits &= bits - 1u;
+            if plates[i].thickness < thin {
+                if plate_distance(i, in_plate(i, c)) < reach * max(plates[i].slope, 1.0) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 fn is_near(cell: vec3u) -> bool {
