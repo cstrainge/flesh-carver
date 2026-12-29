@@ -1102,6 +1102,7 @@ fn a_cut_lays_bare_the_muscle_that_is_there() {
         is_muscle: true,
         continues: false,
         is_secondary: false,
+        rooting: flesh_kernel::Rooting::GoesOn,
     });
     let mut body = Field::new(parts);
     let clay = Clay::new(body.clone());
@@ -2042,8 +2043,8 @@ fn joints_bend_the_way_they_are_made_to() {
         Turning::Hinge {
             way,
             range,
-            give: 0.0,
-            twist: 0.0,
+            give: [0.0; 2],
+            twist: [0.0; 2],
             follows: false,
         },
     );

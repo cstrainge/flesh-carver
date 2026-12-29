@@ -347,6 +347,7 @@ impl Shell {
         let shown = Shown {
             frame: timeline.frame,
             frames: timeline.frames,
+            worked_out: timeline.worked_out,
             keys: timeline.keys.clone(),
             hot: self.time.hot,
             held: match self.time.held {
@@ -578,6 +579,8 @@ impl Shell {
 struct Shown {
     frame: f32,
     frames: u32,
+    /// How much is worked out of what is loose, while that is under way.
+    worked_out: Option<f32>,
     keys: Vec<u32>,
     hot: Option<u32>,
     /// Where the key in hand comes from, and where it is.
@@ -624,6 +627,15 @@ impl Shown {
             let x = track.place(frame as f32);
             marks.push(upright(x, 17.0, 1.0, DIM.faded(0.35)));
             marks.push(number(frame, 8.0, DIM));
+        }
+        if let Some(part) = self.worked_out {
+            let ends = [0.0, self.frames as f32 * part];
+            marks.push(Mark::Line {
+                points: ends
+                    .map(|frame| [track.place(frame), height - 1.0].into())
+                    .to_vec(),
+                stroke: (2.0, OXBLOOD),
+            });
         }
         marks.push(upright(track.place(self.frame), 0.0, 2.0, OUT));
         for key in &self.keys {

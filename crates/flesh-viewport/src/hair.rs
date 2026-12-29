@@ -1,13 +1,16 @@
-use std::cell::RefCell;
+use std::{borrow::Cow, cell::RefCell};
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{Drift, Field, Vec3};
+use flesh_kernel::{Drift, Field, HairLook, Vec3};
 
 use crate::Gpu;
 
 /// Points along a [`Lock`], and steps along each strand in it. They match hair.wgsl.
 const POINTS: usize = 16;
 const STEPS: u32 = 12;
+/// How many steps one wave takes, and the most waves along a lock.
+const PER_WAVE: f32 = 12.0;
+const WAVES: f32 = 6.0;
 /// How far away the body is, with 0 for nothing there.
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const HIDING: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -15,6 +18,9 @@ const HIDING: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: [u32; 2] = [4, 1];
 /// The most strands in a lock, and how far apart the numbers of their first strands are.
 const STRIDE: u32 = 1024;
+/// How many triangles all hair is drawn with at most. A graphics card that takes too long over
+/// one image gets reset.
+const TRIANGLES: u64 = 8_000_000;
 /// How many strands there are in the fullest lock.
 const FULL: f32 = 400.0;
 
@@ -24,6 +30,7 @@ pub struct Lock {
     /// From the root to the tip.
     points: [(Vec3, f32); POINTS],
     strands: u32,
+    look: HairLook,
     /// The same number always gives the same strands.
     seed: u32,
 }
@@ -40,7 +47,14 @@ impl Lock {
 
     /// A lock along `run`, from its root to its tip, that lies on the body where it would go
     /// through it. `fill` is how much hair is in it, from 0 for a single one to 1.
-    pub(crate) fn draped(flesh: &Field, run: &[Vec3], width: f32, fill: f32, seed: u32) -> Self {
+    pub(crate) fn draped(
+        flesh: &Field,
+        run: &[Vec3],
+        width: f32,
+        fill: f32,
+        look: HairLook,
+        seed: u32,
+    ) -> Self {
         let run = evenly(run, POINTS);
         let mut points = [(run[0], 0.0); POINTS];
         let mut shift = Vec3::ZERO;
@@ -59,8 +73,13 @@ impl Lock {
         Self {
             points,
             strands: 1 + (fill.clamp(0.0, 1.0).powi(2) * (FULL - 1.0)).round() as u32,
+            look,
             seed,
         }
+    }
+
+    pub(crate) fn set_look(&mut self, look: HairLook) {
+        self.look = look;
     }
 
     /// Places along it that are as far apart, from the root to the tip, and how thick it is
@@ -114,12 +133,57 @@ impl Lock {
         Self {
             points,
             strands: 1,
+            look: HairLook::default(),
             seed: 0,
         }
     }
 
+    /// How many waves there are along it.
+    fn waves(&self) -> f32 {
+        if self.look.wave > 0.0 {
+            1.0 + (WAVES - 1.0) * self.look.tight
+        } else {
+            0.0
+        }
+    }
+
+    /// In how many steps its strands are drawn. Straight ones need few.
+    fn steps(&self) -> u32 {
+        let crooked = if self.look.frizz > 0.0 {
+            2 * STEPS
+        } else {
+            STEPS
+        };
+        crooked.max((PER_WAVE * self.waves()).ceil() as u32)
+    }
+
+    /// What hair.wgsl reads from the points, one number from each.
+    fn told(&self) -> [f32; POINTS] {
+        let look = &self.look;
+        let [root, tip] = [look.root, look.tip];
+        [
+            self.strands as f32,
+            (self.seed % (1 << 20)) as f32,
+            self.steps() as f32,
+            look.wave,
+            self.waves(),
+            look.clump,
+            look.frizz,
+            look.stray,
+            root.x,
+            root.y,
+            root.z,
+            tip.x,
+            tip.y,
+            tip.z,
+            0.0,
+            0.0,
+        ]
+    }
+
     fn packed(&self) -> [LockPoint; POINTS] {
         let mut side = Vec3::ZERO;
+        let told = self.told();
         std::array::from_fn(|i| {
             let (center, radius) = self.points[i];
             let before = self.points[i.saturating_sub(1)].0;
@@ -133,13 +197,27 @@ impl Lock {
                 center: center.into(),
                 radius,
                 side: side.into(),
-                extra: match i {
-                    0 => self.strands as f32,
-                    _ => (self.seed % (1 << 20)) as f32,
-                },
+                extra: told[i],
             }
         })
     }
+}
+
+/// The same locks with fewer strands in each if all of them are too much to draw. The strands
+/// that stay are drawn fatter, so the locks are as full.
+fn thinned(locks: &[Lock]) -> Cow<'_, [Lock]> {
+    let triangles = |lock: &Lock| u64::from(lock.strands.min(STRIDE)) * u64::from(2 * lock.steps());
+    let all: u64 = locks.iter().map(triangles).sum();
+    if all <= TRIANGLES {
+        return locks.into();
+    }
+    let share = TRIANGLES as f64 / all as f64;
+    let mut fewer = locks.to_vec();
+    for lock in &mut fewer {
+        let strands = f64::from(lock.strands.min(STRIDE)) * share;
+        lock.strands = (strands as u32).max(1);
+    }
+    fewer.into()
 }
 
 /// How thick a lock is at a place from 0 at its root to 1 at its tip, relative to the most.
@@ -223,8 +301,8 @@ pub(crate) struct HairLayer {
     pipelines: [[wgpu::RenderPipeline; 2]; 2],
     layout: wgpu::BindGroupLayout,
     locks: wgpu::Buffer,
-    /// How many strands are in each lock.
-    strands: Vec<u32>,
+    /// How many strands are in each lock, and in how many steps each is drawn.
+    strands: Vec<[u32; 2]>,
     format: wgpu::TextureFormat,
     canvas: RefCell<Option<Canvas>>,
 }
@@ -345,6 +423,7 @@ impl HairLayer {
 
     /// Shows these locks and no others.
     pub fn set(&mut self, gpu: &Gpu, locks: &[Lock]) {
+        let locks = thinned(locks);
         let points: Vec<LockPoint> = locks.iter().flat_map(Lock::packed).collect();
         let bytes: &[u8] = bytemuck::cast_slice(&points);
         if bytes.len() as u64 > self.locks.size() {
@@ -354,7 +433,10 @@ impl HairLayer {
         }
         crate::renderer::send(bytes.len());
         gpu.queue.write_buffer(&self.locks, 0, bytes);
-        self.strands = locks.iter().map(|lock| lock.strands.min(STRIDE)).collect();
+        self.strands = locks
+            .iter()
+            .map(|lock| [lock.strands.min(STRIDE), lock.steps()])
+            .collect();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -461,9 +543,9 @@ impl HairLayer {
         pass.set_pipeline(body);
         pass.draw(0..3, 0..1);
         pass.set_pipeline(strands);
-        for (lock, count) in (0..).zip(&self.strands) {
+        for (lock, [count, steps]) in (0..).zip(&self.strands) {
             let first = lock * STRIDE;
-            pass.draw(0..2 * (STEPS + 1), first..first + count);
+            pass.draw(0..2 * (steps + 1), first..first + count);
         }
     }
 
@@ -537,6 +619,7 @@ mod tests {
             (middle + Vec3::Y * (length * t), radius)
         };
         Lock {
+            look: HairLook::default(),
             points: std::array::from_fn(point),
             strands: 1000,
             seed: 0,
@@ -600,6 +683,28 @@ mod tests {
             // Straight through a bend is shorter.
             assert!((gap / gaps[0] - 1.0).abs() < 0.2, "{gaps:?}");
         }
+    }
+
+    #[test]
+    fn there_is_never_more_hair_than_a_card_can_take() {
+        let look = HairLook {
+            wave: 1.0,
+            tight: 1.0,
+            ..HairLook::default()
+        };
+        let mut lock = upright(Vec3::ZERO, 1.0, 0.1);
+        lock.look = look;
+        let triangles = |locks: &[Lock]| -> u64 {
+            let each = locks.iter().map(|l| u64::from(l.strands * 2 * l.steps()));
+            each.sum()
+        };
+        assert_eq!(*thinned(&[lock.clone()]), [lock.clone()]);
+        let many = vec![lock; 3000];
+        assert!(triangles(&many) > 50 * TRIANGLES);
+        let fewer = thinned(&many);
+        let left = triangles(&fewer);
+        assert!(left <= TRIANGLES && left > TRIANGLES / 2, "{left}");
+        assert_eq!(fewer.len(), many.len());
     }
 
     #[test]

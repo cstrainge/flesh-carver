@@ -387,6 +387,7 @@ fn selected_title(desk: &Desk<'_>) -> &'static str {
         Tunes::Mouth => "This mouth",
         Tunes::Lock if desk.hair_way == HairWay::Comb => "The comb",
         Tunes::Lock if desk.hair_way == HairWay::Paint => "The brush",
+        Tunes::Lock if desk.hair_way == HairWay::Style => "The look",
         Tunes::Lock if desk.has_lock => "This lock",
         Tunes::Lock => "The next lock",
         Tunes::Web => "This skin",
@@ -652,6 +653,11 @@ fn hair(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             does(HairWay::Pull, "Pull", "One lock out of the skin."),
             does(HairWay::Paint, "Paint", "Hair grows wherever you go."),
             does(HairWay::Comb, "Comb", more),
+            does(
+                HairWay::Style,
+                "Style",
+                "Waves, clumps and color for what is there.",
+            ),
         ],
     });
     list.push(hint(if desk.hair_way == HairWay::Comb {
@@ -659,11 +665,25 @@ fn hair(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     } else if desk.hair_way == HairWay::Paint {
         "It lies the way you drag, and leaves claws, plates, scales and scars bare unless you \
          start on one. Alt takes hair off, and Shift combs it."
+    } else if desk.hair_way == HairWay::Style {
+        "Set the look below and drag over hair to give it that. New hair gets it too."
     } else if desk.has_lock {
-        "The next lock you pull comes out just as thick and as full."
+        "The next lock you pull comes out just like it."
     } else {
         "No fill at all makes a single hair, for a whisker or a lash."
     }));
+    if desk.hair_way == HairWay::Style || desk.hair_way == HairWay::Pull && desk.has_lock {
+        let [root, tip] = desk.hair_colors.map(|color| color.to_array());
+        list.push(Setting::Colors {
+            colors: vec![("Roots", root), ("Tips", tip)],
+            act: |colors| Action::HairColors([colors[0].into(), colors[1].into()]),
+        });
+    }
+    if desk.hair_way == HairWay::Style && desk.has_hair {
+        let more = "Every hair on this creature gets this look. Undo brings the old ones back.";
+        let all = Press::new("Style all hair", more, Action::StyleAllHair);
+        list.push(Setting::Buttons(vec![all]));
+    }
 }
 
 fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
@@ -700,8 +720,6 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
 fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let brushes = desk.brushes;
     let in_hand = Deed::new(brushes.picked, brushes.strength() < 0.0);
-    // What was pulled has no other brush to be done with.
-    let is_pull = |brush| brush == Brush::Move;
     let press = |deed: Deed| {
         let mut next = brushes;
         next.picked = deed.brush;
@@ -719,14 +737,25 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         }
     };
     let rows = Deed::ROWS.iter().map(|row| &row[..]);
-    let rows = rows.chain([&[Deed::LAST][..]]).map(|row| {
-        let fits = |deed: &&Deed| !desk.has_stroke || is_pull(deed.brush) == is_pull(in_hand.brush);
+    let rows = rows.chain([&Deed::LAST[..]]).map(|row| {
+        // What was pulled or cut has no other brush to be done with.
+        let fits =
+            |deed: &&Deed| !desk.has_stroke || Deed::kind(deed.brush) == Deed::kind(in_hand.brush);
         row.iter().filter(fits).map(|deed| press(*deed)).collect()
     });
     list.push(Setting::Pairs {
         label: "Brush",
         rows: rows.filter(|row: &Vec<_>| !row.is_empty()).collect(),
     });
+    if in_hand.brush == Brush::Trim {
+        if !desk.has_stroke {
+            list.push(hint(
+                "Drag a line across a part, starting beside it. The shaded side comes off. Hold Alt \
+                 to take the other side.",
+            ));
+        }
+        return;
+    }
     if !desk.has_stroke {
         list.push(hint(
             "Hold Shift to smooth with any brush. Hold Alt for the opposite of the one in hand.",

@@ -271,8 +271,8 @@ impl Studio {
 
     fn skin_to_pull(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Vec3> {
         self.shaped()?;
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
-        if self.flesh.eye_at(hit).is_some() || self.flesh.is_hard_at(hit) {
+        let hit = self.flesh().raycast(camera.eye(), ray)?;
+        if self.flesh().eye_at(hit).is_some() || self.flesh().is_hard_at(hit) {
             return None;
         }
         if self.pulls_skin {
@@ -282,12 +282,12 @@ impl Studio {
             return None;
         }
         // Limbs bend, unless one of them carries a face.
-        let head = self.flesh.head_at(hit)?;
+        let head = self.flesh().head_at(hit)?;
         let is_on_jaw = head
             .mouth
             .is_some_and(|mouth| mouth.is_on_jaw(head.inside(hit)));
         let is_on_lip = || {
-            let at = head.shut_at(self.flesh.untugged(hit));
+            let at = head.shut_at(self.flesh().untugged(hit));
             let [behind, above] = head.mouth.unwrap_or_default().from_lips(at);
             behind > -LIP && above.abs() < LIP
         };
@@ -300,7 +300,7 @@ impl Studio {
         let hit = self.skin_to_pull(camera, ray);
         let name = self.shaped().cloned();
         let new = name.zip(hit);
-        let new = new.and_then(|(name, hit)| Some((Tug::on("new", name, &self.flesh, hit)?, hit)));
+        let new = new.and_then(|(name, hit)| Some((Tug::on("new", name, self.flesh(), hit)?, hit)));
         let Some((mut new, hit)) = new else {
             return false;
         };
@@ -309,14 +309,14 @@ impl Studio {
             new.at.x = 0.0;
         }
         let own = self.armature.tugs().iter();
-        let near = own.filter(|tug| tug.of == new.of && tug.meets(&new, &self.flesh));
+        let near = own.filter(|tug| tug.of == new.of && tug.meets(&new, self.flesh()));
         let away = |tug: &&Tug| tug.at.distance(new.at);
         let near = near.min_by(|a, b| away(a).total_cmp(&away(b))).cloned();
         self.tug_in_hand = near.as_ref().map(|tug| tug.name.clone());
         let [_, _, facing] = camera.axes();
         self.take_hold(TugGrab {
             before: self.body(),
-            flesh: self.flesh.clone(),
+            flesh: self.flesh().clone(),
             hit,
             facing,
             is_new: near.is_none(),
@@ -437,7 +437,7 @@ impl Studio {
         let own = tugs.filter(|tug| Some(&tug.of) == name);
         own.filter_map(|tug| {
             let is_picked = self.tug_in_hand.as_ref() == Some(&tug.name);
-            Some((tug.tip(&self.flesh)?, is_picked))
+            Some((tug.tip(self.flesh())?, is_picked))
         })
         .collect()
     }

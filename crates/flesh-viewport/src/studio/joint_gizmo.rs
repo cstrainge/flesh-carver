@@ -33,7 +33,7 @@ pub(super) struct JointGrab {
 impl Studio {
     /// Along the bone that ends at a joint, sideways, and out of its front.
     fn joint_ways(&self, handle: usize) -> [(Grip, Vec3); 3] {
-        let bone = self.flesh.part(self.handle_name(handle));
+        let bone = self.flesh().part(self.handle_name(handle));
         let bone = bone.filter(|bone| bone.posed.length() > 1e-6);
         let [side, along, out] = match bone {
             Some(bone) => bone.posed.frame(),
