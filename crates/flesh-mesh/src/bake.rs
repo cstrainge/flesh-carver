@@ -133,6 +133,8 @@ pub fn bake<'a, E>(
     ];
     for (kind, side) in kinds {
         let pieces = model.pieces.iter().filter(|piece| piece.kind == kind);
+        let pieces: Vec<Piece> = pieces.map(opened).collect();
+        let pieces = pieces.iter();
         let pieces: Vec<Patch> = pieces.map(|piece| Patch::new(&ground, piece)).collect();
         if pieces.is_empty() {
             continue;
@@ -390,14 +392,22 @@ struct Spot {
     real: Option<(Vec3, Vec3)>,
 }
 
+/// A piece as it is with its mouths open, which is how it gets its textures.
+fn opened(piece: &Piece) -> Piece {
+    let mut piece = piece.clone();
+    for shape in &mut piece.versions {
+        if !shape.open.is_empty() {
+            shape.mesh.points = std::mem::take(&mut shape.open);
+            shape.normals = std::mem::take(&mut shape.open_normals);
+        }
+    }
+    piece
+}
+
 impl<'a> Patch<'a> {
     fn new(ground: &Ground<'a>, piece: &'a Piece) -> Self {
         let (kind, name, shape) = (piece.kind, &piece.name, &piece.versions[0]);
-        let points = if shape.open.is_empty() {
-            &shape.mesh.points
-        } else {
-            &shape.open
-        };
+        let points = &shape.mesh.points;
         // Light changes slowly, so that at the points of the next lighter version is enough.
         let lighter = piece.versions.get(1).map(|shape| &shape.mesh);
         let lighter = lighter.filter(|mesh| shape.mesh.quads.len() == 4 * mesh.quads.len());

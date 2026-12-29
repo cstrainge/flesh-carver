@@ -147,7 +147,8 @@ impl App {
             Action::ShowGround(shows) => self.show_ground(shows),
             Action::Floor(floor) => {
                 self.studio.set_floor(floor);
-                self.ground = None;
+                // Its settings are only there while it is.
+                self.ground = Some(Ground::on(self.studio.standing_on(), self.studio.flesh()));
                 self.tuning = Some(Tuning::Floor);
             }
             Action::FloorToFeet => {
@@ -216,6 +217,14 @@ impl App {
                 self.pick(Tool::Select);
                 self.deselect();
                 self.studio.pick_export_group(&name);
+            }
+            Action::HideExportGroup(name, is_hidden) => {
+                if self.studio.hide_group(&name, is_hidden) {
+                    self.deselect();
+                    self.changed = true;
+                } else {
+                    self.say("Then there would be nothing left to see.");
+                }
             }
             Action::Secondary(is_secondary) => {
                 self.stop_playing();

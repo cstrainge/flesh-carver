@@ -1,6 +1,8 @@
 //! Muscles as dense and as curved as on a hand.
 
-use flesh_kernel::{Coords, Field, Strap, Vec3};
+use std::sync::Arc;
+
+use flesh_kernel::{Brush, Clay, Coords, Field, Scar, Strap, Vec3};
 
 fn out_at(field: &Field, p: Vec3) -> Vec3 {
     let rise = |e: Vec3| field.distance(p + 2e-5 * e).value - field.distance(p - 2e-5 * e).value;
@@ -116,4 +118,49 @@ fn a_tendon_stays_in_the_hand_when_a_knuckle_is_pulled_far_out() {
             }
         }
     }
+}
+
+#[test]
+fn a_wide_flatten_beside_the_thumb_leaves_the_palm_alone() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/arm.flesh");
+    let sample = flesh_creature::Document::open(path.as_ref()).unwrap();
+    let mut field = sample.build().armature.unwrap().compile().unwrap();
+    let thumb = field.part("thumb.1").unwrap().posed.clone();
+    let middle = thumb.start().lerp(thumb.end(), 0.3);
+    let (z, x) = 165_f32.to_radians().sin_cos();
+    let out = Vec3::new(z, 0.0, x);
+    let right = Vec3::Y.cross(out).normalize();
+    let eye = |x: f32, y: f32| middle + right * x + Vec3::Y * y + out * 0.15;
+    // A patch of the palm, beside where the strokes go.
+    let palm = |field: &Field| -> Vec<f32> {
+        let places = (0..15).map(|i| [(i % 3) as f32, (i / 3) as f32]);
+        let places = places.map(|[x, y]| eye(0.004 * x - 0.046, 0.003 * y + 0.008));
+        places
+            .map(|from| {
+                let there = field.raycast(from, -out);
+                there.map_or(1.0, |p| from.distance(p))
+            })
+            .collect()
+    };
+    let before = palm(&field);
+    let mut clay = Clay::new(field.clone());
+    for row in (-3..=3).chain(-3..=3) {
+        let mut stroke = Scar::sculpting(Brush::Flat, 0.035, 0.5);
+        for i in -6..=6 {
+            let (along, beside) = (i as f32 * 0.0058, row as f32 * 0.008);
+            let from = eye(0.9 * beside - 0.45 * along, 0.9 * along + 0.45 * beside);
+            let Some(p) = field.raycast(from, -out) else {
+                continue;
+            };
+            let coat = field.coat();
+            let q = coat.and_then(|coat| coat.to_mold(p, field.bare_skin(p)));
+            stroke.extend(clay.bind(q.unwrap_or(p)));
+        }
+        clay.add(&[stroke]);
+        field.set_clay(Some(Arc::new(clay.clone())));
+    }
+    let now = palm(&field);
+    let sunk: Vec<_> = before.iter().zip(&now).map(|(a, b)| b - a).collect();
+    // It used to sink half as much again, and tore open further along.
+    assert!(sunk.iter().all(|sunk| *sunk < 0.0027), "{sunk:.4?}");
 }

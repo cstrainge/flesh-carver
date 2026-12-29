@@ -12,7 +12,7 @@ use flesh_kernel::{Armature, Bulge, Field, Pattern, Root, Side, Strap, Vec3, twi
 use super::{
     Body, Change, Strung, Studio,
     carry::Carry,
-    select::{ARROW, Gizmo, Grip, SHAKE, dot, length, minus, plus, pull_around},
+    select::{ARROW, Gizmo, Grip, SHAKE, dot, length, minus, plus, pull_around, side_seen},
     straps::{COUNT, bulging_at, size, thickest_at},
 };
 use crate::{Dial, OrbitCamera};
@@ -202,6 +202,7 @@ enum How {
     },
     Turn {
         pull: [f32; 2],
+        side: f32,
     },
     Size,
 }
@@ -570,6 +571,7 @@ impl Studio {
             }
             Some(Grip::Turn) => How::Turn {
                 pull: pull_around(camera.locate(middle), at),
+                side: side_seen(&skin, &pattern, camera),
             },
             Some(Grip::Size) => How::Size,
             Some(Grip::End(_)) => How::SlideEnd {
@@ -1278,7 +1280,7 @@ impl Moved {
                 bring_end(&mut self.pattern, skin, to, [*far; 2]);
                 pattern = self.pattern.clone();
             }
-            How::Turn { pull } => pattern.turn(dot(by, *pull)),
+            How::Turn { pull, side } => pattern.turn(*side * dot(by, *pull)),
             How::Size => {
                 let [now, first] = [at, from].map(|at| length(minus(at, middle)));
                 factor = (now / first.max(1e-3)).clamp(SIZES[0], SIZES[1]);
@@ -1451,7 +1453,10 @@ mod tests {
     use flesh_creature::Clay;
 
     use super::*;
-    use crate::MuscleHold;
+    use crate::{
+        MuscleHold,
+        studio::{sculpt::tests::stroke, webbing::tests::leftover_clay},
+    };
 
     const REACH: f32 = 0.013;
 
@@ -1490,6 +1495,26 @@ mod tests {
         studio.set_muscle_kind(kind);
         assert!(studio.lay_press(&camera, a));
         drag(studio, &camera, a, b)
+    }
+
+    #[test]
+    fn sculpting_goes_along_with_a_new_muscle() {
+        let (mut studio, _) = open("clay-on-muscle");
+        studio.set_mirror(false);
+        let camera = front(&studio);
+        let (middle, size) = studio.flesh().bounding_sphere();
+        let at = |x: f32, y: f32| middle + size * Vec3::new(x, y, 0.0);
+        stroke(&mut studio, &camera, at(0.08, -0.05), at(0.08, 0.25), false);
+        studio.finish_clay();
+        lay(&mut studio, MuscleKind::One, at(0.08, -0.1), at(0.08, 0.3));
+        assert!(!studio.armature.straps().is_empty());
+        studio.finish_clay();
+        let most = leftover_clay(
+            &studio,
+            [at(-0.4, -0.4), at(0.4, 0.4)]
+                .map(|p| p + size * Vec3::Z * if p.x < middle.x { -0.3 } else { 0.3 }),
+        );
+        assert!(most < 1e-3, "{most}");
     }
 
     /// Which of the dials has this label.

@@ -316,19 +316,42 @@ fn export_groups(desk: &Desk<'_>) -> Vec<Setting> {
         }
     }
     if !groups.is_empty() {
-        list.push(Setting::Buttons(groups));
+        let label = match desk.export_group {
+            Some(_) => "Put it in",
+            None => "Select all in",
+        };
+        list.push(Setting::Choice {
+            label,
+            options: groups,
+        });
+    }
+    if !desk.export_groups.is_empty() {
+        let eye = |(name, _): &(String, usize)| {
+            let is_hidden = desk.hidden_groups.contains(name);
+            let more = if is_hidden {
+                "Bring it back"
+            } else {
+                "Hide it"
+            };
+            let act = Action::HideExportGroup(name.clone(), !is_hidden);
+            Press::new(label_of(name), more, act).picked(!is_hidden)
+        };
+        list.push(Setting::Choice {
+            label: "Show",
+            options: desk.export_groups.iter().map(eye).collect(),
+        });
     }
     list
 }
 
 /// The way back, with any tool in hand.
 fn hidden(desk: &Desk<'_>) -> Vec<Setting> {
-    let Some(count) = desk.isolated else {
-        return Vec::new();
-    };
-    let what = match count {
-        1 => "Only one part shows.".to_owned(),
-        _ => format!("Only {count} parts show."),
+    let groups: Vec<_> = desk.hidden_groups.iter().map(|g| label_of(g)).collect();
+    let what = match (desk.isolated, groups.is_empty()) {
+        (None, true) => return Vec::new(),
+        (None, false) => format!("Out of sight: {}.", groups.join(", ")),
+        (Some(1), _) => "Only one part shows.".to_owned(),
+        (Some(count), _) => format!("Only {count} parts show."),
     };
     let more = "Brings back the rest of the creature";
     vec![
