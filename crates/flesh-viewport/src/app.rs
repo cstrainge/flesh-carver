@@ -289,12 +289,14 @@ pub fn start_in(
         keymap: choices.keymap,
         prefs,
         before: Vec::new(),
+        has_new_panels: false,
         import: None,
         sight: None,
         has_help_open: false,
         parked: None,
         aim: None,
         bone_strength: choices.bones,
+        clay: choices.clay,
         show_bones,
         lit_bone: None,
         limb_follows: true,
@@ -528,6 +530,8 @@ enum Tuning {
     Expression,
     /// How strongly the bones show.
     Bones,
+    /// The color of clay that nobody has painted.
+    Clay,
     Floor,
 }
 
@@ -646,6 +650,8 @@ pub struct App {
     prefs: Prefs,
     /// What the preferences were before each change, the last one at the end.
     before: Vec<Before>,
+    /// Whether an import or undo changed what is open in the window, which it has to follow.
+    has_new_panels: bool,
     /// A file with preferences that waits for a yes.
     import: Option<Import>,
     /// What the last key wants to show.
@@ -658,6 +664,8 @@ pub struct App {
     show_bones: bool,
     /// How strongly the bones cover what is behind them.
     bone_strength: f32,
+    /// The color of clay that nobody has painted, as on the screen.
+    clay: [u8; 3],
     /// The ends of the bone under the pointer.
     lit_bone: Option<[Vec3; 2]>,
     limb_follows: bool,

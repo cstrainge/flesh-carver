@@ -937,8 +937,8 @@ impl App {
             Some(Tuning::Finish) => self.studio.finish_release(),
             Some(Tuning::Expression) => self.studio.face_release(),
             Some(Tuning::Floor) => self.studio.release_floor(),
-            Some(Tuning::Bones) if self.travel.is_replay => {}
-            Some(Tuning::Bones) => {
+            Some(Tuning::Bones | Tuning::Clay) if self.travel.is_replay => {}
+            Some(Tuning::Bones | Tuning::Clay) => {
                 let choices = self.choices_now();
                 self.prefs.keep(&choices);
             }
