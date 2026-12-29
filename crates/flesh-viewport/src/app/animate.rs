@@ -3,10 +3,7 @@
 //! The creature is on [stage](Studio::stand) for as long as the timeline is open. Whatever works
 //! on the creature itself takes it down from there, and [`App::back_on_stage`] puts it back.
 
-use std::{
-    sync::Arc,
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use flesh_creature::MaskLabel;
 use flesh_kernel::Move;

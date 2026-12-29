@@ -203,6 +203,7 @@ fn copies_of(strokes: &[Vec<Scar>], works: &[Work], body: &Armature) -> Vec<Vec<
         };
         copy.brush() == old.brush()
             && copy.mask() == old.mask()
+            && copy.slider() == old.slider()
             && copy.hair().is_some() == old.hair().is_some()
             && (copy.width() - old.width()).abs() < near
             && {
