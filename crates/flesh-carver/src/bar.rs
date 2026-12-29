@@ -469,15 +469,22 @@ impl Shell {
                 with_tip(button, format!("{}: {}", entry.name, entry.hint))
             })
             .collect();
+        let title = look::title("Always at hand").id("strip title").px(px(4.0));
+        let title = with_tip(
+            title,
+            "These stay here in every tab. The pin next to a tool in the list above puts it here, \
+             and the free place shows what you used last.",
+        );
         div()
             .flex_none()
-            .grid()
-            .grid_cols(3)
-            .gap(px(2.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
             .p(px(6.0))
             .border_t_1()
             .border_color(tint(RAISED))
-            .children(buttons)
+            .child(title)
+            .child(div().grid().grid_cols(3).gap(px(2.0)).children(buttons))
     }
 }
 

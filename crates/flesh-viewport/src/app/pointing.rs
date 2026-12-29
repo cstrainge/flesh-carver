@@ -29,6 +29,7 @@ impl App {
         self.hinted.clear();
         self.bulge_hint = None;
         self.held_knot = None;
+        self.aside = [0.0; 2];
         self.pointer = CursorIcon::Grab;
         // To a brush, Shift and Alt mean something else.
         let is_other = (self.tool == Tool::Scar || self.paints())
@@ -42,6 +43,7 @@ impl App {
         if is_steering || self.playing.is_some() || is_elsewhere {
             return;
         }
+        self.lean();
         // A trim can start anywhere.
         if self.trims() {
             self.pointer = CursorIcon::Crosshair;
