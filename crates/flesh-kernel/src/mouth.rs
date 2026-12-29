@@ -165,8 +165,12 @@ pub struct Mouth {
     /// How long they are.
     pub long: f32,
     /// How much longer each tooth of the upper and the lower jaw is than the rest says, from
-    /// the corner to the front. Only as many as there are teeth count.
+    /// the corner to the front. Only as many as there are teeth count, or as many as were
+    /// `shaped`. See [`lengths`](Self::lengths).
     pub longer: [[f32; Self::MOST_TEETH]; 2],
+    /// How many teeth there were when they got those lengths, or 0 if there are still as many.
+    /// So they come back when there are as many again.
+    pub shaped: usize,
     /// How thick they are for their length. 1 is as usual.
     pub thick: f32,
     /// How blunt they are, from 0 for a point to 1 for a peg with a rounded end.
@@ -235,6 +239,7 @@ impl Default for Mouth {
             teeth: 9,
             long: 0.035,
             longer: [[1.0; Self::MOST_TEETH]; 2],
+            shaped: 0,
             thick: 1.0,
             blunt: 0.0,
             flat: 0.0,
@@ -313,6 +318,10 @@ impl Mouth {
             cross: self.cross.clamp(0.0, 1.0),
             sockets: self.sockets.clamp(0.0, 1.0),
             teeth: self.teeth.min(Self::MOST_TEETH),
+            shaped: match self.shaped.min(Self::MOST_TEETH) {
+                shaped if shaped == self.teeth => 0,
+                shaped => shaped,
+            },
             long: self.long.clamp(0.005, 0.15),
             fangs: self.fangs.clamp(0.0, 1.0),
             lean: self.lean.clamp(-1.0, 1.2),
@@ -653,21 +662,50 @@ impl Mouth {
     }
 
     /// The same with another number of teeth, whose lengths go on the way the old ones did.
+    /// Those that were shaped come back with their number.
     pub fn with_teeth(mut self, count: usize) -> Self {
-        let count = count.min(Self::MOST_TEETH);
-        let old = self.teeth.clamp(1, Self::MOST_TEETH);
-        if count > 0 && self.teeth > 0 {
-            self.longer = self.longer.map(|jaw| {
-                std::array::from_fn(|i| {
-                    let at = i.min(count - 1) as f32 * (old - 1) as f32;
-                    let at = at / (count.max(2) - 1) as f32;
-                    let first = (at as usize).min(old - 1);
-                    let next = (first + 1).min(old - 1);
-                    jaw[first] + (jaw[next] - jaw[first]) * (at - first as f32)
-                })
-            });
+        let shaped = match self.shaped {
+            0 => self.teeth,
+            shaped => shaped,
+        };
+        self.teeth = count.min(Self::MOST_TEETH);
+        let mut lengths = self.longer.iter().flat_map(|jaw| &jaw[..shaped]);
+        // Teeth that are all alike are nothing to remember.
+        let is_plain = lengths.all(|by| *by == self.longer[0][0]);
+        if is_plain && shaped > 0 {
+            self.longer = [[self.longer[0][0]; Self::MOST_TEETH]; 2];
         }
-        self.teeth = count;
+        self.shaped = match is_plain || shaped == self.teeth {
+            true => 0,
+            false => shaped,
+        };
+        self
+    }
+
+    /// How much longer each tooth is than the rest says, for as many as there are now.
+    pub fn lengths(&self) -> [[f32; Self::MOST_TEETH]; 2] {
+        let old = self.shaped.min(Self::MOST_TEETH);
+        let count = self.teeth.min(Self::MOST_TEETH);
+        if old == 0 || count == 0 {
+            return self.longer;
+        }
+        self.longer.map(|jaw| {
+            std::array::from_fn(|i| {
+                let at = i.min(count - 1) as f32 * (old - 1) as f32;
+                let at = at / (count.max(2) - 1) as f32;
+                let first = (at as usize).min(old - 1);
+                let next = (first + 1).min(old - 1);
+                jaw[first] + (jaw[next] - jaw[first]) * (at - first as f32)
+            })
+        })
+    }
+
+    /// The same with this tooth of the upper or the lower jaw longer by so much. From then on
+    /// the teeth that there are now are the ones that were shaped.
+    pub fn with_longer(mut self, jaw: usize, index: usize, by: f32) -> Self {
+        self.longer = self.lengths();
+        self.shaped = 0;
+        self.longer[jaw][index] += by;
         self
     }
 
@@ -991,7 +1029,7 @@ impl Mouth {
         };
         let up = Vec3::new(0.0, line.perp().y, line.perp().x);
         let mut teeth = Vec::new();
-        for (jaw, longer) in self.longer.iter().enumerate() {
+        for (jaw, longer) in self.lengths().iter().enumerate() {
             let is_lower = jaw == 1;
             // A lip of its own width holds the teeth of each jaw.
             let lip = if is_lower {

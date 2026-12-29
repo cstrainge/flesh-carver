@@ -778,8 +778,8 @@ impl Field {
     }
 
     /// Only some bones of the creature, with all that is on them, and the sculpting there.
-    /// The names are those of [`Part`]s and of [plates](PosedPlate). Returns `None` if no
-    /// flesh is left.
+    /// The names are those of [`Part`]s, [plates](PosedPlate) and [heads](PosedHead). Returns
+    /// `None` if no flesh is left.
     ///
     /// What is left looks as it did, except where it ran into what is gone.
     pub fn only(&self, is_kept: impl Fn(&str) -> bool) -> Option<Self> {
@@ -834,16 +834,31 @@ impl Field {
             .filter(|crease| crease.is_on(&is_kept))
             .cloned()
             .collect();
-        let heads = self.heads.iter().filter(|head| is_kept(&head.home));
-        field.heads = heads.cloned().collect();
-        let eyes = self.eyes.iter().filter(|eye| is_kept(&eye.home));
+        let shows = |head: &PosedHead| is_kept(&head.home) && is_kept(&head.name);
+        let heads: Vec<usize> = (0..self.heads.len())
+            .filter(|i| shows(&self.heads[*i]))
+            .collect();
+        field.heads = heads.iter().map(|i| self.heads[*i].clone()).collect();
+        // They are in the skin of a head if there is one.
+        let has_skin = |home: &str| {
+            let mut own = self.heads.iter().filter(|head| *head.home == *home);
+            is_kept(home) && own.all(shows)
+        };
+        let eyes = self.eyes.iter().filter(|eye| has_skin(&eye.home));
         field.eyes = eyes.cloned().collect();
         let plates = self.plates.iter().zip(&self.shells);
         let plates = plates.filter(|(plate, _)| is_kept(&plate.name));
         (field.plates, field.shells) = plates.map(|(p, shell)| (p.clone(), shell.clone())).unzip();
         field.drift = self.drift.clone();
         field.press = self.press.clone();
-        field.tugs = self.tugs.clone();
+        let tugs = self.tugs.iter().filter_map(|tug| {
+            let mut tug = *tug;
+            if let Some(lip) = &mut tug.lip {
+                lip.head = heads.binary_search(&lip.head).ok()?;
+            }
+            Some(tug)
+        });
+        field.tugs = tugs.collect();
         field.stiff = self.stiff.clone();
         field.joint_detail = self.joint_detail.clone();
         field.is_looking_back = self.is_looking_back;

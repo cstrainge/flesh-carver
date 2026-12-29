@@ -342,6 +342,11 @@ impl App {
             is_close: self.is_close(),
             can_step_in: self.spot.is_some(),
             shows_ground: self.shows_ground,
+            shows_help: self.shows_help,
+            has_help_open: self.has_help_open,
+            held: self.modifiers,
+            latched: self.latched,
+            paints: self.paints(),
             floor: self.ground.map(|ground| ground.floor),
             floor_range: {
                 let (center, radius) = self.studio.flesh().bounding_sphere();
@@ -624,6 +629,7 @@ impl App {
                 .filter(|_| self.studio.can_save())
                 .map(|tall| f64::from(tall) * f64::from(self.studio.scale())),
             unit: self.studio.unit(),
+            scale: self.studio.scale(),
             can_make_sliders: self.studio.can_save(),
             shaping: self
                 .studio

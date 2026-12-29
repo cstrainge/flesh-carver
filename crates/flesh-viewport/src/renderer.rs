@@ -1203,6 +1203,12 @@ impl Renderer {
         }
     }
 
+    /// How many versions of its programs the card has got ready so far.
+    pub(crate) fn programs(&self) -> usize {
+        let bodies = [&self.bald, &self.hairy];
+        bodies.into_iter().chain(&self.pressed).flatten().count()
+    }
+
     /// Returns whether it is another one.
     fn pick_pipeline(&mut self) -> bool {
         let is_hairy = self.bald.is_none() || self.hairy.is_some() && !self.hair.is_empty();
