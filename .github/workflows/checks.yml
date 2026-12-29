@@ -89,3 +89,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The editing tests are far too slow without --release.
       - run: cargo test --locked --release ${{ matrix.part.args }}
+
+  installs:
+    name: Installs on ${{ matrix.system }} ${{ matrix.flags }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-latest, macos-latest, windows-latest]
+        flags: ["", "--locked"]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-x11-dev
+      - run: python .ci/try_install.py . ${{ matrix.flags }}
+        env:
+          PYTHONUTF8: "1"
