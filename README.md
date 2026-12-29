@@ -54,7 +54,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   They get one gizmo together: an arrow moves all of them one way, up, sideways or to the
   front. The ring turns, the dot swings and the square sizes each limb and plate on its own
   place, so fingers stay on the hand. Picked joints turn around their middle.
-  A click on bare flesh with `Shift` picks a whole limb.
+  A click on bare flesh with `Shift` picks a whole limb. *Hide the rest*, or `O`, shows only
+  what is picked, close up, so that nothing is in the way. *Show everything* or `O` brings it
+  all back.
   With two plates picked, *Join* makes them one.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
   overlapping armor, ribs, spines, teeth. Go back to make the row shorter. Its dials then
@@ -417,6 +419,7 @@ Everything has a button. These are quicker:
 | `I` | Set a key at this frame |
 | `.` | Next key |
 | `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |
+| `O` | Show only the picked limbs, or everything again |
 | Click beside the creature | Let go of everything that is selected |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
 | Ctrl+S or Cmd+S | Save, or with Shift, save under another name |
