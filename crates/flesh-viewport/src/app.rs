@@ -368,6 +368,8 @@ enum Tuning {
     Joint,
     Stroke,
     Dial,
+    /// What a mask looks like.
+    Finish,
     /// How much of an expression there is.
     Expression,
     /// How strongly the bones show.
@@ -1774,6 +1776,19 @@ impl App {
                     self.studio.export_mask(mask, exports);
                 }
             }
+            Action::MaskFinish(finish) => {
+                self.tuning = Some(Tuning::Finish);
+                self.studio.set_mask_finish(finish);
+            }
+            Action::MaskColor(color) => {
+                self.tuning = Some(Tuning::Finish);
+                let picked = self.studio.picked_mask();
+                let finish = picked.and_then(|mask| self.studio.masks()[mask].finish);
+                if let Some(finish) = finish {
+                    let finish = finish.with_light(color.into());
+                    self.studio.set_mask_finish(Some(finish));
+                }
+            }
             Action::ClearMask(mask) => self.studio.clear_mask(mask),
             Action::RemoveMask(mask) => self.studio.remove_mask(mask),
             Action::ShapeSpot(only) => self.studio.shape_spot(only),
@@ -2081,6 +2096,7 @@ impl App {
         match self.tuning.take() {
             Some(Tuning::Joint) => self.studio.drop_joint(),
             Some(Tuning::Stroke) => self.studio.stroke_release(),
+            Some(Tuning::Finish) => self.studio.finish_release(),
             Some(Tuning::Expression) => self.studio.face_release(),
             Some(Tuning::Floor) => self.studio.release_floor(),
             Some(Tuning::Bones) if self.travel.is_replay => {}
