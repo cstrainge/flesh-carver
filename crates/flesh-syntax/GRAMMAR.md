@@ -226,6 +226,9 @@ sliders {
   Its `value` is how strong it is, and it comes with `range = [0, 1]`. `hidden = true` makes it
   do nothing, in exports too. `locked = true` keeps it from changing. The first one in the file
   is the lowest.
+- `onto = [leg_2, leg_3]` next to `layer = true` names the limbs that Duplicate has made like
+  another one. It fills that layer again whenever the artist does it again, so own changes to those
+  limbs belong on a layer after it.
 - `edit = edits_1` in a part says that it was made on that edit layer. While the layer is hidden,
   the part does not show and is not exported, and neither is anything that sits on it. Its
   strokes, its pose and what sliders do to it stay in the file.

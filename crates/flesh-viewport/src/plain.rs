@@ -15,6 +15,8 @@ use crate::{
 /// All that can be set right now, with as little of [`Own`] left in it as there can be.
 pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     let mut groups = crate::settings::groups(desk);
+    // It has the whole stack over the creature instead.
+    groups.retain(|group| group.title != "Anatomy");
     for group in &mut groups {
         let settings = std::mem::take(&mut group.settings).into_iter();
         group.settings = settings
