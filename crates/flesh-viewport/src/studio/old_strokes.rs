@@ -471,7 +471,12 @@ mod tests {
     fn lift(studio: &Studio, bare: &Studio, x: f32, y: f32) -> f32 {
         let [a, b] = [studio, bare].map(|studio| {
             let hit = studio.flesh().raycast(Vec3::new(x, y, 5.0), -Vec3::Z);
-            hit.expect("it is there").z
+            let mut hit = hit.expect("it is there");
+            // A ray stops a little before the skin, now more and now less.
+            for _ in 0..8 {
+                hit.z -= studio.flesh().distance(hit).value;
+            }
+            hit.z
         });
         a - b
     }
@@ -617,9 +622,7 @@ mod tests {
         again.set_mirror(false);
         assert!(again.pick_stroke(&camera, toward(&camera, at)));
         assert!(again.stroke_delete());
-        // With clay left on the other side a ray gets there in other steps, and stops a little
-        // sooner or later.
-        assert!(lift(&again, &bare, -0.036, -0.03).abs() < 5e-5);
+        assert!(lift(&again, &bare, -0.036, -0.03).abs() < 1e-5);
         assert!(lift(&again, &bare, 0.036, -0.03) < 0.0);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
