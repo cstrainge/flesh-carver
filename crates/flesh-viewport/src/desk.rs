@@ -156,6 +156,8 @@ pub struct Desk<'a> {
     pub fat: f32,
     /// How loose all of its flesh is, from 0 to 1.
     pub jiggle: f32,
+    /// How tight its skin is, from 0 to 1.
+    pub tight: f32,
     /// Whether a drag only fattens one place.
     pub fattens_spot: bool,
     pub shapes_spot: bool,
@@ -466,6 +468,7 @@ pub enum Action {
     TieEnds(bool),
     Fat(f32),
     Jiggle(f32),
+    Tight(f32),
     FattenSpot(bool),
     ShapeSpot(bool),
     LimbFollows(bool),
