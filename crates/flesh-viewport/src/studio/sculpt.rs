@@ -53,7 +53,7 @@ impl Brushes {
         Brush::Trim,
         Brush::Tug,
         Brush::Twist,
-        Brush::Grow,
+        Brush::Swell,
     ];
     /// The narrowest and the widest, relative to the size of the creature.
     pub const WIDTHS: [f32; 2] = [0.0015, 0.2];
@@ -85,7 +85,7 @@ impl Brushes {
         match self.picked {
             Brush::Tug => &mut self.grips[0],
             Brush::Twist => &mut self.grips[1],
-            Brush::Grow => &mut self.grips[2],
+            Brush::Swell => &mut self.grips[2],
             picked => &mut self.widths[Self::slot(picked)],
         }
     }

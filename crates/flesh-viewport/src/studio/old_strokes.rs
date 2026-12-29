@@ -477,8 +477,8 @@ mod tests {
         for (brush, digs) in [
             (Brush::Tug, false),
             (Brush::Twist, false),
-            (Brush::Grow, false),
-            (Brush::Grow, true),
+            (Brush::Swell, false),
+            (Brush::Swell, true),
         ] {
             let (mut studio, camera, path) = beast(&format!("grabs-{brush:?}-{digs}"));
             studio.save().unwrap();
@@ -503,7 +503,7 @@ mod tests {
             let off = apart(&right, &left);
             assert!(off < 0.05 * much, "{brush:?} {digs} {off} {much}");
             let sum = |heights: &[f32]| heights.iter().sum::<f32>();
-            if brush == Brush::Grow {
+            if brush == Brush::Swell {
                 assert_eq!(sum(&right) > sum(&ridge), !digs, "{digs}");
             }
 

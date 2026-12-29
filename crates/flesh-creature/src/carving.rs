@@ -933,7 +933,7 @@ const BRUSHES: [Brush; 16] = [
     Brush::Hair,
     Brush::Tug,
     Brush::Twist,
-    Brush::Grow,
+    Brush::Swell,
 ];
 
 fn word_for(brush: Brush) -> &'static str {
@@ -952,7 +952,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Trim => "trim",
         Brush::Tug => "tug",
         Brush::Twist => "twist",
-        Brush::Grow => "grow",
+        Brush::Swell => "swell",
         Brush::Paint => "paint",
         Brush::Hair => "hair",
     }

@@ -26,7 +26,7 @@ impl Deed {
     pub const ROWS: [[Self; 2]; 10] = [
         [Self::plain(Brush::Smooth), Self::plain(Brush::Move)],
         [Self::plain(Brush::Tug), Self::plain(Brush::Twist)],
-        Self::pair(Brush::Grow),
+        Self::pair(Brush::Swell),
         Self::pair(Brush::Clay),
         Self::pair(Brush::Inflate),
         Self::pair(Brush::Flat),
@@ -55,7 +55,7 @@ impl Deed {
             Brush::Move | Brush::Tug => 1,
             Brush::Trim => 2,
             Brush::Twist => 3,
-            Brush::Grow => 4,
+            Brush::Swell => 4,
             _ => 0,
         }
     }
@@ -152,8 +152,8 @@ impl Deed {
                 let more = "Turns flesh like a knob: drag right or left";
                 [("Twist", more, colors::WRING); 2]
             }
-            Brush::Grow => [
-                ("Grow", "Drag to swell a whole lump", colors::GROW),
+            Brush::Swell => [
+                ("Swell", "Drag to swell a whole lump", colors::SWELL),
                 ("Shrink", "Drag to shrink a whole lump", colors::SHRINK),
             ],
             Brush::Trim => {

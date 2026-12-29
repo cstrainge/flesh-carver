@@ -11,7 +11,12 @@ use super::{Clay, Dab, NODES, PAGE, TaperedCapsule, Vec3, radius};
 use crate::Brush;
 
 /// How much of a bone's thickness does not give way.
-const CORE: f32 = 0.5;
+const CORE: f32 = 0.45;
+/// How far out flesh moves freely, the same way. That is just under the skin of a bony limb.
+const FREE: f32 = 0.9;
+/// Next to a bone the flow changes too fast to work it out in a few places only. That is where
+/// flesh moves less freely than this.
+const HELD: f32 = 0.97;
 /// How many bones can be in the way at once.
 const MOST: usize = 4;
 /// How far a twist turns, in radians, for each width that the second point is away.
@@ -28,7 +33,7 @@ const ROUGH: f32 = 12.0;
 const LEAP: usize = 2;
 const KNOTS: usize = (NODES - 1) / LEAP + 1;
 /// How far flesh goes in one step: in widths, in radians and in powers of e.
-const STEP: f32 = 0.12;
+const STEP: f32 = 0.35;
 /// The furthest that any of this goes in one stroke.
 const FURTHEST: f32 = 8.0;
 
@@ -50,7 +55,7 @@ enum Kind {
     Tug,
     Twist,
     /// How much, all in all.
-    Grow(f32),
+    Swell(f32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -76,15 +81,15 @@ impl Shaft {
         let away = off.length();
         let widens = self.radii[1] - self.radii[0];
         let radius = self.radii[0] + widens * t;
-        let x = (away / radius - CORE) / (1.0 - CORE);
+        let x = (away / radius - CORE) / (FREE - CORE);
         if x <= 0.0 {
             (0.0, Vec3::ZERO)
         } else if x >= 1.0 {
             (1.0, Vec3::ZERO)
         } else {
-            let slope = 6.0 * x * (1.0 - x) / ((1.0 - CORE) * radius);
+            let slope = 30.0 * (x * (1.0 - x)).powi(2) / ((FREE - CORE) * radius);
             let way = off / away - along * (widens * away / radius);
-            (x * x * (3.0 - 2.0 * x), way * slope)
+            (x * x * x * (10.0 - 15.0 * x + 6.0 * x * x), way * slope)
         }
     }
 }
@@ -104,23 +109,34 @@ fn weights(node: usize) -> (usize, [f32; 3]) {
 }
 
 impl Flow {
-    /// Where what ends up at the nodes of a page comes from, as a way from each of them.
-    pub fn sources(&self, corner: Vec3, voxel: f32) -> Box<[Vec3; PAGE]> {
+    /// Where what ends up at the nodes of a page comes from, as a way from each of them. Next to
+    /// bones that is only right to about a voxel, unless it has to be `exact`.
+    pub fn sources(&self, corner: Vec3, voxel: f32, exact: bool) -> Box<[Vec3; PAGE]> {
         let mut ways = Box::new([Vec3::ZERO; PAGE]);
+        let place = |node: [usize; 3]| corner + Vec3::from_array(node.map(|i| i as f32)) * voxel;
         let way = |node: [usize; 3]| {
-            let q = corner + Vec3::from_array(node.map(|i| i as f32)) * voxel;
+            let q = place(node);
             self.source(q) - q
         };
-        if self.width < ROUGH * voxel {
+        let mut knots = [Vec3::ZERO; KNOTS * KNOTS * KNOTS];
+        let mut is_rough = self.width < ROUGH * voxel;
+        for (i, to) in knots.iter_mut().enumerate() {
+            let knot = [i % KNOTS, i / KNOTS % KNOTS, i / KNOTS / KNOTS].map(|i| i * LEAP);
+            if is_rough {
+                break;
+            }
+            *to = way(knot);
+            is_rough = exact
+                && *to != Vec3::ZERO
+                && [0.0, 0.5, 1.0]
+                    .into_iter()
+                    .any(|part| self.is_held(place(knot) + *to * part));
+        }
+        if is_rough {
             for (i, to) in ways.iter_mut().enumerate() {
                 *to = way([i % NODES, i / NODES % NODES, i / NODES / NODES]);
             }
             return ways;
-        }
-        let mut knots = [Vec3::ZERO; KNOTS * KNOTS * KNOTS];
-        for (i, to) in knots.iter_mut().enumerate() {
-            let knot = [i % KNOTS, i / KNOTS % KNOTS, i / KNOTS / KNOTS];
-            *to = way(knot.map(|i| i * LEAP));
         }
         // One axis after the other.
         let along: [_; NODES] = std::array::from_fn(weights);
@@ -147,19 +163,32 @@ impl Flow {
 
     /// Where what ends up at a place comes from.
     pub fn source(&self, q: Vec3) -> Vec3 {
+        // The classic way of Runge and Kutta, which gets by with few steps.
         let step = 1.0 / self.steps as f32;
         (0..self.steps).rev().fold(q, |q, i| {
             let end = (i + 1) as f32 * step;
-            let halfway = q - self.speed(q, end) * (0.5 * step);
-            q - self.speed(halfway, end - 0.5 * step) * step
+            let halfway = end - 0.5 * step;
+            let a = self.speed(q, end);
+            let b = self.speed(q - a * (0.5 * step), halfway);
+            let c = self.speed(q - b * (0.5 * step), halfway);
+            let d = self.speed(q - c * step, end - step);
+            q - (a + (b + c) * 2.0 + d) * (step / 6.0)
         })
+    }
+
+    /// Whether a bone slows flesh down at a place.
+    fn is_held(&self, q: Vec3) -> bool {
+        self.bones
+            .iter()
+            .flatten()
+            .any(|bone| bone.gives(q).0 < HELD)
     }
 
     /// Where the middle of it is at a time from 0 to 1.
     fn middle(&self, time: f32) -> Vec3 {
         match self.kind {
             Kind::Tug => self.at + self.way * time,
-            Kind::Twist | Kind::Grow(_) => self.at,
+            Kind::Twist | Kind::Swell(_) => self.at,
         }
     }
 
@@ -186,7 +215,7 @@ impl Flow {
                 (field, self.way.cross(from) * fades)
             }
             // What grows cannot keep its volume.
-            Kind::Grow(much) => (Vec3::ZERO, from * (much * fades)),
+            Kind::Swell(much) => (Vec3::ZERO, from * (much * fades)),
         };
         let mut gives = 1.0;
         let mut slope = Vec3::ZERO;
@@ -212,12 +241,12 @@ impl Clay {
                 let turn = (way * TURN * strength.signum()).clamp_length_max(FURTHEST);
                 (Kind::Twist, turn, turn.length())
             }
-            Brush::Grow => {
+            Brush::Swell => {
                 let much = (way.length() * GROWTH).min(GROWTH) * strength.signum();
                 // From the middle of the lump, or what is right under the hand would stay there.
                 let out = self.land(from, width.max(self.voxel)).1;
                 middle = from - out * (0.5 * hand).min(self.limb_depth(from));
-                (Kind::Grow(much), Vec3::ZERO, much.abs())
+                (Kind::Swell(much), Vec3::ZERO, much.abs())
             }
             _ => {
                 let way = way.clamp_length_max(FURTHEST);
@@ -291,18 +320,25 @@ mod tests {
     fn a_few_places_tell_where_the_others_come_from() {
         let voxel = 1.0 / 25.0;
         for flow in [
-            flow(Kind::Tug, Vec3::new(0.3, 0.7, 0.2), 7),
-            flow(Kind::Twist, Vec3::new(0.4, 1.6, -0.5), 15),
+            flow(Kind::Tug, Vec3::new(0.3, 0.7, 0.2), 3),
+            flow(Kind::Twist, Vec3::new(0.4, 1.6, -0.5), 5),
         ] {
-            for corner in [Vec3::new(-0.6, -0.2, 0.1), Vec3::new(0.0, 0.1, -0.2)] {
-                let ways = flow.sources(corner, voxel);
+            let mut worst = 0.0f32;
+            for corner in [
+                [-0.6, -0.2, 0.1],
+                [0.0, 0.1, -0.2],
+                [-0.4, 0.3, 0.2],
+                [0.1, 0.5, 0.0],
+            ] {
+                let corner = Vec3::from_array(corner);
+                let ways = flow.sources(corner, voxel, true);
                 for (i, way) in ways.iter().enumerate() {
                     let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
                     let q = corner + Vec3::from_array(node.map(|i| i as f32)) * voxel;
-                    let off = (q + *way).distance(flow.source(q)) / voxel;
-                    assert!(off < 0.1, "{off} voxels at {node:?}");
+                    worst = worst.max((q + *way).distance(flow.source(q)) / voxel);
                 }
             }
+            assert!(worst < 0.1, "{:?}: {worst} voxels", flow.kind);
         }
     }
 
@@ -339,8 +375,8 @@ mod tests {
     #[test]
     fn flesh_keeps_its_volume() {
         for (kind, way, steps, most) in [
-            (Kind::Tug, Vec3::new(0.3, 0.7, 0.2), 7, 0.05),
-            (Kind::Twist, Vec3::new(0.4, 1.2, -0.5), 12, 0.05),
+            (Kind::Tug, Vec3::new(0.3, 0.7, 0.2), 3, 0.05),
+            (Kind::Twist, Vec3::new(0.4, 1.2, -0.5), 4, 0.05),
             (Kind::Tug, Vec3::new(0.3, 0.7, 0.2), 100, 0.005),
         ] {
             let stretch = stretch(flow(kind, way, steps));

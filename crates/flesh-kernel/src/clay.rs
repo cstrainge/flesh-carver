@@ -151,14 +151,14 @@ pub enum Brush {
     Twist,
     /// Swells a lump on all sides, the more the further away its second point is. Below zero it
     /// shrinks it.
-    Grow,
+    Swell,
 }
 
 impl Brush {
     /// Whether it takes hold in one place and drags what is there until it lets go. All that
     /// such a stroke has are those two points.
     pub fn grabs(self) -> bool {
-        matches!(self, Self::Move | Self::Tug | Self::Twist | Self::Grow)
+        matches!(self, Self::Move | Self::Tug | Self::Twist | Self::Swell)
     }
 }
 
@@ -1842,7 +1842,7 @@ impl Clay {
                 }
             }
             Brush::Hair | Brush::Trim => {}
-            Brush::Move | Brush::Tug | Brush::Twist | Brush::Grow | Brush::Pinch => {
+            Brush::Move | Brush::Tug | Brush::Twist | Brush::Swell | Brush::Pinch => {
                 // All have to see the clay as it was before another one moved.
                 for outcome in [2, 1, 0].map(|grid| self.outcome(dab, grid)) {
                     self.commit(outcome);
@@ -2104,7 +2104,7 @@ impl Clay {
             Brush::Smooth if fine && dab.blur() > brick => Some(0.0),
             Brush::Smooth if fine => Some(dab.blur().max(voxel)),
             // Nothing in a ball that turns or swells comes from further off than its size.
-            Brush::Twist | Brush::Grow if fine && !is_own => Some(dab.width),
+            Brush::Twist | Brush::Swell if fine && !is_own => Some(dab.width),
             brush if brush.grabs() && fine && !is_own => Some(dab.pull.length() * dab.steps as f32),
             Brush::Pinch if !is_own => Some(PINCH / OVERLAP * dab.width),
             Brush::Paint if fine && self.is_broad(dab.width) => Some(0.0),
@@ -2455,7 +2455,15 @@ impl Clay {
         let is_smooth = dab.brush == Brush::Smooth;
         let star = is_smooth.then(|| self.star(first, reach, grid));
         let star = star.as_ref().map_or(&[][..], |star| &star[..]);
-        let ways = dab.flow.map(|flow| flow.sources(corner, voxel));
+        let ways = dab.flow.map(|flow| {
+            // Nobody sees what is deep inside.
+            let middle = corner + 0.5 * SIDE as f32 * voxel;
+            let is_near = [middle, flow.source(middle)].into_iter().any(|q| {
+                let away = self.rough_base(q) - self.lookup(q, false);
+                away.abs() < 1.5 * SIDE as f32 * voxel
+            });
+            flow.sources(corner, voxel, is_near)
+        });
         let mut new: Option<Box<Page>> = None;
         for (i, &before) in old.iter().enumerate() {
             let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
@@ -2625,7 +2633,7 @@ impl Clay {
                 }
                 // See `paint`.
                 Brush::Paint | Brush::Hair | Brush::Trim => before,
-                Brush::Move | Brush::Tug | Brush::Twist | Brush::Grow => {
+                Brush::Move | Brush::Tug | Brush::Twist | Brush::Swell => {
                     // Back through all steps at once. Taking the clay from where each step
                     // left it would blur it every time.
                     let source = ways
