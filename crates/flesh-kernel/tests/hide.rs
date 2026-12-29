@@ -640,3 +640,31 @@ fn only_ridges_make_a_hide_steeper_for_rays() {
         "{flat} without and {ridged} with"
     );
 }
+
+/// A scrap of a zone beside a wide one must not be filled with as many pieces as fit around the
+/// whole limb, and nothing lies on a horn.
+#[test]
+fn no_piece_is_a_sliver() {
+    let grain = Grain {
+        size: 0.03,
+        rails: 1.0,
+        ..Grain::default()
+    };
+    let hide = Hide {
+        zones: [grain; 3],
+        ..Hide::default()
+    };
+    let limb = |name: &str, x: f32| {
+        Part::new(
+            name,
+            TaperedCapsule::new(Vec3::new(x, 0.0, 0.0), Vec3::new(x, 0.02, 0.6), 0.12, 0.1),
+        )
+    };
+    let body = Field::new(vec![limb("a", 0.0), limb("b", 0.15)]);
+    let mut worn = body.clone();
+    worn.set_hide(Pelt::lay(&body, &[hide]).as_ref());
+    for tile in worn.hide().unwrap().tiles() {
+        let [wide, long] = tile.look.half;
+        assert!(wide > 0.1 * long, "{:?} at {}", tile.look.half, tile.at);
+    }
+}

@@ -315,6 +315,20 @@ const THINNEST: f32 = 0.2;
 /// the same.
 const BLADE: f32 = 0.6;
 
+/// How narrow the pieces of a row may get where a zone runs out, relative to how long they are.
+const SLIVER: f32 = 0.15;
+
+/// How far from the plane of a piece the skin still counts as in it, in halves of its size,
+/// and how fast it gets out of reach beyond that.
+const LEVEL: f32 = 0.4;
+const ASIDE: f32 = 2.0;
+
+/// How far skin may rise into a piece that lies in a corner, in halves of its size.
+const CORNERED: f32 = 0.22;
+
+/// How small a piece gets to fit into a corner, next to what would fit elsewhere.
+const FITTED: [f32; 5] = [1.0, 0.72, 0.52, 0.38, 0.28];
+
 /// One piece on the resting skin.
 #[derive(Clone, Debug)]
 struct Piece {
@@ -1003,7 +1017,12 @@ impl Pelt {
                     // Thin limbs take smaller ones.
                     let size = [grain.size, grain.size * grain.long]
                         .map(|side| FILLING * side.min(1.2 * radius));
-                    let piece = covering.piece(*at, way, zone, size, *seed, 0.0);
+                    let mut fitted = FITTED.iter().map(|by| {
+                        let size = size.map(|side| side * by);
+                        covering.piece(*at, way, zone, size, *seed, 0.0)
+                    });
+                    let piece =
+                        fitted.find_map(|piece| piece.filter(|piece| covering.lies_free(piece)));
                     if let Some(piece) = piece.filter(|_| size[1] > 5e-4) {
                         near.add(pieces.len(), piece.at);
                         pieces.push(piece);
@@ -1185,13 +1204,26 @@ impl Pelt {
         });
         let mut torn = Vec::new();
         let mut tiles = Vec::with_capacity(grown.len());
-        for (tile, is_torn) in grown.into_iter().flatten() {
+        let mut out: Vec<Tile> = Vec::new();
+        for (piece, grown) in self.pieces.iter().zip(grown) {
+            let Some((mut tile, is_torn)) = grown else {
+                continue;
+            };
+            // What comes out from under a limb has the color of a place far from here.
+            if piece.is_spare && tile.grows {
+                tile.look.run = [0.0; 2];
+                out.push(tile);
+                continue;
+            }
             if is_torn {
                 torn.push(tiles.len());
             }
             tiles.push(tile);
         }
-        mend(whole, open, &mut tiles, torn);
+        let first = tiles.len();
+        torn.extend(first..first + out.len());
+        tiles.extend(out);
+        mend(whole, open, &mut tiles, torn, first);
         PosedPelt::new(tiles, self.skin)
     }
 }
@@ -1341,8 +1373,9 @@ fn spaced(own: &[Piece], pieces: Vec<Option<(Tile, f32)>>) -> Vec<Option<Tile>> 
 }
 
 /// Grows small pieces over skin that came out bare in a pose, from the edge of what is
-/// around it inward. `torn` are the pieces at such an edge.
-fn mend(whole: &Field, open: &Field, tiles: &mut Vec<Tile>, mut torn: Vec<usize>) {
+/// around it inward. `torn` are the pieces at such an edge. Those from `strange` on take the
+/// colors of what is around them, like the new ones.
+fn mend(whole: &Field, open: &Field, tiles: &mut Vec<Tile>, mut torn: Vec<usize>, strange: usize) {
     if torn.is_empty() {
         return;
     }
@@ -1472,7 +1505,7 @@ fn mend(whole: &Field, open: &Field, tiles: &mut Vec<Tile>, mut torn: Vec<usize>
             break;
         }
     }
-    blend_in(tiles, first, |tile| {
+    blend_in(tiles, strange, |tile| {
         let around = BARE * tile.look.half[0].hypot(tile.look.half[1]);
         let [from, to] = [tile.at - around, tile.at + around].map(key);
         let mut near: Vec<u32> = (from.x..=to.x)
@@ -1724,6 +1757,10 @@ impl<'a> Covering<'a> {
                     let shift = if row % 2 == 1 { grain.stagger } else { 0.0 };
                     let (width, middles) = ring.split(stretch, grain.size, shift, count.flatten());
                     let last = middles.len();
+                    // A scrap of a zone does not take as many as the whole limb around.
+                    if width < SLIVER * pitch {
+                        continue;
+                    }
                     let is_round = stretch[1] - stretch[0] == SPOKES;
                     let lines = match is_lined && !is_round {
                         true => lines(last, grain.uneven, zone),
@@ -1752,12 +1789,33 @@ impl<'a> Covering<'a> {
                             + ring.way * (0.8 * bend * grain.uneven * pitch);
                         let size = [wide * width, pitch];
                         let piece = self.piece(at, ring.way, zone, size, seed, stray);
-                        pieces.extend(piece.filter(|piece| self.owns(piece.at)));
+                        pieces.extend(
+                            piece.filter(|piece| self.owns(piece.at) && self.lies_free(piece)),
+                        );
                     }
                 }
             }
         }
         pieces
+    }
+
+    /// Whether the skin does not rise into a piece, as it does where another part grows out
+    /// of the limb. A large one would stand upright there and cut across those beside it, as
+    /// would one that nobody sees on a claw or a horn.
+    fn lies_free(&self, piece: &Piece) -> bool {
+        if self.body.is_hard_at(piece.at) {
+            return false;
+        }
+        let [wide, long] = piece.look.half;
+        let across = piece.along.cross(piece.out);
+        let ways = [
+            (across, wide),
+            (-across, wide),
+            (piece.along, long),
+            (-piece.along, long),
+        ];
+        ways.into_iter()
+            .all(|(way, half)| self.body.bare_skin(piece.at + way * half) > -CORNERED * half)
     }
 
     /// A piece of this size at a place, or up to `stray` of that away. `way` is where the
@@ -1988,10 +2046,11 @@ impl Tile {
         self.away(self.inside(p))
     }
 
-    /// How far a place is from its middle, in halves of its size. Its own thickness does
-    /// not count, but the skin on the far side of a thin limb is not its business.
+    /// How far a place is from its middle, in halves of its size. Its own thickness and the
+    /// bend of a limb do not count, but skin that goes off to the side is not its business.
+    /// Else a piece in a corner would cut into those that lie on the other side of it.
     fn away(&self, [x, y, z]: [f32; 3]) -> f32 {
-        let far = (z.abs() - 1.0).max(0.0);
+        let far = ASIDE * (z.abs() - LEVEL).max(0.0);
         self.look.away([x, y]) + far
     }
 }
@@ -2155,7 +2214,8 @@ impl PosedPelt {
                 ..*tile
             });
         }
-        mend(whole, open, &mut tiles, torn);
+        let first = tiles.len();
+        mend(whole, open, &mut tiles, torn, first);
         Self::new(tiles, self.skin)
     }
 

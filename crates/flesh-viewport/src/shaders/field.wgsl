@@ -2067,6 +2067,8 @@ const HIDE_REACH = 1.6;
 const HIDE_END = 1.3;
 const HIDE_THINNEST = 0.2;
 const HIDE_BLADE = 0.6;
+const HIDE_LEVEL = 0.4;
+const HIDE_ASIDE = 2.0;
 const HIDE_SIDE = 1023.0;
 
 struct Worn {
@@ -2094,7 +2096,7 @@ fn on_tile(tile: u32, p: vec3f) -> vec3f {
     let deep = abs(dot(offset, out)) / min(half_size.x, half_size.y);
     let square = unpack2x16float(hide_data[tile + 12u]).x;
     let away = mix(length(at), max(abs(at.x), abs(at.y)), square);
-    return vec3f(at, away + max(deep - 1.0, 0.0));
+    return vec3f(at, away + HIDE_ASIDE * max(deep - HIDE_LEVEL, 0.0));
 }
 
 // Smooth noise on a piece, from 0 to 1. The same as in hide.rs in the kernel.
