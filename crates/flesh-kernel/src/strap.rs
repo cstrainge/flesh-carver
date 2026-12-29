@@ -557,16 +557,33 @@ impl Strap {
         let lies = (self.wide[end] - 1.0).clamp(0.0, 1.0);
         let up = out.lerp(up, if up.dot(out) > 0.3 { lies } else { 0.0 });
         // The limb may have been made thicker or thinner since.
-        let mut above = gap(on.flesh, at);
-        for _ in 0..6 {
-            let next = at - out * (above + depth);
-            let gap = gap(on.flesh, next);
-            if above + depth > 0.0 && gap > above {
+        let start = at;
+        let above = |inward: f32| gap(on.flesh, start - out * inward) + depth;
+        let mut now = (0.0, above(0.0));
+        // The deepest place known to be too high, and the highest that is too deep. Under uneven
+        // skin distances are longer than they should be, and steps would swing past the place
+        // for good.
+        let mut span: [Option<f32>; 2] = [None; 2];
+        for _ in 0..12 {
+            let (inward, off) = now;
+            if off.abs() < 1e-5 {
+                break;
+            }
+            span[usize::from(off < 0.0)] = Some(inward);
+            let mut next = inward + off;
+            if let [Some(high), Some(low)] = span
+                && !(high.min(low)..=high.max(low)).contains(&next)
+            {
+                next = 0.5 * (high + low);
+            }
+            let there = above(next);
+            if off > 0.0 && there > off && span[1].is_none() {
                 // That would come out on the far side of a thin limb.
                 break;
             }
-            (at, above) = (next, gap);
+            now = (next, there);
         }
+        at = start - out * now.0;
         (at, up.normalize_or(out))
     }
 
