@@ -1630,6 +1630,34 @@ fn short_fat_solid_limbs_do_not_fold() {
             last = body.grow(last, format!("{name}{n}"), joint(*stop), solid);
         }
     }
+    // Like a thin flap on the tail of a crocodile, hardly longer than broad, that bends back.
+    let flap = [
+        (Vec3::new(0.257, 0.089, 0.004), 0.0462),
+        (Vec3::new(0.269, 0.122, -0.013), 0.0284),
+        (Vec3::new(0.271, 0.142, -0.029), 0.0033),
+    ];
+    let mut last = body.sprout(
+        Armature::ROOT,
+        None,
+        "flap",
+        Joint::new(flap[0].0, flap[0].1, 0.0),
+    );
+    let form = Form {
+        sharp: 0.5,
+        width: 0.14,
+        full: 0.12,
+        hook: Vec3::new(0.0, 0.0, -0.12),
+        cover: 0.2,
+        ..Form::default()
+    };
+    body.set_solid(last, 1.0, form);
+    for (n, (p, radius)) in flap.into_iter().enumerate().skip(1) {
+        let solid = Bone {
+            solid: 1.0,
+            ..Bone::default()
+        };
+        last = body.grow(last, format!("flap{n}"), Joint::new(p, radius, 0.0), solid);
+    }
     let field = body.compile().unwrap();
     let model = Model::new("insect", &body, &field).unwrap();
     for (index, piece) in model.pieces[1..].iter().enumerate() {
