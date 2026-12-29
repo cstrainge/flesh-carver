@@ -5,7 +5,7 @@
 //! there is.
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Finish, Floor, Places, Pupil, Sac};
+use flesh_kernel::{Brush, Finish, Floor, Places, Pupil, Sac, Within};
 
 use crate::{
     Brushes, Deed, Dial, Feature, HairWay, HideLook, HideZone, MaskBrush, MuscleKind, Pull, Stop,
@@ -953,23 +953,49 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
 }
 
 /// One of the layers that the creature has inside.
-fn inside(desk: &Desk<'_>, picked: usize, mask: &MaskLabel, thick: f32, list: &mut Vec<Setting>) {
+fn inside(
+    desk: &Desk<'_>,
+    picked: usize,
+    mask: &MaskLabel,
+    within: Within,
+    list: &mut Vec<Setting>,
+) {
     list.push(hint(
         "It shows where you cut with Cut open on in the Sculpt tool. The top one is right under \
          the surface, and the lowest has no end.",
     ));
     if let Some(look) = mask.finish.filter(|_| !mask.is_locked) {
-        let slide = Slide::new(
-            "Thickness",
-            thick / desk.girth,
-            [0.0005, 0.2],
-            Action::InsideThick,
-        );
-        list.push(Setting::Slide(
-            slide
-                .logarithmic()
-                .more("How deep you dig before the next one shows"),
-        ));
+        let even = "As thick everywhere as you say";
+        let bones = "Wherever a plate, a claw or another solid part is";
+        let muscles = "Wherever a muscle is";
+        let is_even = matches!(within, Within::Depth(_));
+        let shapes = [
+            ("Even", even, Within::Depth(0.005), is_even),
+            ("Bones", bones, Within::Bones, within == Within::Bones),
+            (
+                "Muscles",
+                muscles,
+                Within::Muscles,
+                within == Within::Muscles,
+            ),
+        ];
+        let shapes = shapes.map(|(label, more, to, is_now)| {
+            let to = match within {
+                Within::Depth(thick) if is_now => Within::Depth(thick / desk.girth),
+                _ => to,
+            };
+            Press::new(label, more, Action::Inside(to)).picked(is_now)
+        });
+        list.push(Setting::Choice {
+            label: "Shape",
+            options: shapes.into(),
+        });
+        if let Within::Depth(thick) = within {
+            let to = |thick| Action::Inside(Within::Depth(thick));
+            let slide = Slide::new("Thickness", thick / desk.girth, [0.0005, 0.2], to);
+            let more = "How deep you dig before the next one shows";
+            list.push(Setting::Slide(slide.logarithmic().more(more)));
+        }
         surface(look, list);
     }
     layer(picked, mask, desk.masks.len(), list);

@@ -10,12 +10,13 @@ use std::{
 };
 
 use flesh_viewport::{
-    Print, Tool,
+    OrbitCamera, Print, Tool,
     app::{self, App, Errand, Picked},
     colors::{ALARM, BONE, Color, DIM, EDGE, OUT, OXBLOOD, PANEL, RAISED},
     desk::{Action, Saved, WHICH},
     export::{HERO, NORMAL, Parcel, SMALLER, TEXTURES},
     hand::{self, CursorIcon, Key, Point, Sheet},
+    launch,
     marks::marks,
     recovery::Answer,
     shelf::{self, Creature},
@@ -50,47 +51,31 @@ use crate::{
 /// How often to look whether hair can be drawn.
 const HAIR_CHECK: Duration = Duration::from_millis(100);
 
-const USAGE: &str = "\
-Usage: flesh-desk [CREATURE.flesh] [--copy]
-
-FleshCarver's next window. It has no panels yet: pick tools with their keys. Use
-flesh-carver for everything else.
-
---copy shows the creature the way Windows has to, through memory.";
+const MORE_USAGE: &str = "\
+The new window, flesh-desk, also knows:
+  --copy           Show the creature the way Windows has to, through memory";
 
 pub fn main() -> ExitCode {
-    let mut path = None;
+    if let Some(ended) = flesh_cli::run(std::env::args().skip(1)) {
+        return ended;
+    }
     let mut copies = cfg!(not(target_os = "macos"));
     let mut check = None;
+    let mut rest = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "-h" | "--help" => {
-                println!("{USAGE}");
-                return ExitCode::SUCCESS;
-            }
             "--copy" => copies = true,
             "--check" if cfg!(all(feature = "check", target_os = "macos")) => {
                 check = args.next().map(PathBuf::from);
             }
-            _ if arg.starts_with('-') || path.is_some() => {
-                eprintln!("{USAGE}");
-                return ExitCode::from(2);
-            }
-            _ => path = Some(PathBuf::from(arg)),
+            _ => rest.push(arg),
         }
     }
-    let creature = match path {
-        Some(path) => Creature::open(&path, &[]),
-        None => Ok(Creature::demo()),
-    };
-    match creature.and_then(|creature| run(creature, copies, check)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("flesh-desk: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    let more = format!("{}\n\n{MORE_USAGE}", flesh_cli::USAGE);
+    launch::run(rest.into_iter(), &more, |creature, camera, shows_bones| {
+        run(creature, camera, shows_bones, copies, check)
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -107,9 +92,14 @@ fn platform() -> Result<Rc<dyn gpui::Platform>, Box<dyn Error>> {
     Ok(Rc::new(platform))
 }
 
-fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
-    let camera = app::first_view(&creature.studio, creature.is_new && !creature.is_sample);
-    let mut app = app::start(creature, camera, true);
+fn run(
+    creature: Creature,
+    camera: OrbitCamera,
+    shows_bones: bool,
+    copies: bool,
+    check: Option<PathBuf>,
+) -> Result<(), Box<dyn Error>> {
+    let mut app = app::start(creature, camera, shows_bones);
     app.set_build(env!("FLESH_BUILD"));
     let platform = platform()?;
     let application = gpui::Application::with_platform(platform);

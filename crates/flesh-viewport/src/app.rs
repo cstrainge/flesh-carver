@@ -274,6 +274,13 @@ fn between_panels(mut camera: OrbitCamera) -> OrbitCamera {
     camera
 }
 
+/// Takes that back.
+fn without_panels(mut camera: OrbitCamera) -> OrbitCamera {
+    camera.pan(0.12, 0.02);
+    camera.zoom(0.25);
+    camera
+}
+
 fn first_tool(is_new: bool) -> Tool {
     // There is nothing to pose yet.
     if is_new { Tool::Grow } else { Tool::default() }
@@ -817,8 +824,8 @@ impl App {
     /// Tells it that the panels lie beside the creature, so that it goes in the middle.
     pub fn give_own_place(&mut self) {
         self.has_own_place = true;
-        self.home = first_view(&self.studio, self.is_new && !self.has_begun);
-        self.camera = self.home;
+        self.home = without_panels(self.home);
+        self.camera = without_panels(self.camera);
     }
 
     /// Where to look at the creature from, for one that would see it if there were no panels.
@@ -1924,10 +1931,10 @@ impl App {
                 }
             }
             Action::AddInside => self.studio.add_inside(),
-            Action::InsideThick(thick) => {
+            Action::Inside(within) => {
                 self.tuning = Some(Tuning::Finish);
                 if let Some(mask) = self.studio.picked_mask() {
-                    self.studio.set_inside(mask, thick);
+                    self.studio.set_inside(mask, within);
                 }
             }
             Action::Cuts(cuts) => {
@@ -6696,5 +6703,20 @@ pub mod tests {
         app.act(Action::Animate(false));
         assert!(!app.studio.is_posed());
         assert_eq!(app.studio.moves().len(), 1);
+    }
+
+    #[test]
+    fn a_window_with_room_starts_from_where_it_was_told_to() {
+        let creature = Creature::demo();
+        let mut camera = first_view(&creature.studio, false);
+        camera.yaw = 2.0;
+        camera.zoom(0.5);
+        let mut app = start_in(None, creature, camera, true);
+        app.give_own_place();
+        let is = app.camera;
+        assert_eq!((is.yaw, is.pitch), (camera.yaw, camera.pitch));
+        assert!((is.distance / camera.distance - 1.0).abs() < 1e-4);
+        let off = (is.target - camera.target).length();
+        assert!(off < 1e-4 * camera.distance, "{off}");
     }
 }
