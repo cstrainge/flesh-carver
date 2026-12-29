@@ -892,14 +892,19 @@ impl Strap {
             let clear = gap(&flesh, *p);
             let lowest = -LIFT * station.radius - 0.5 * slack;
             let mut height = 0.0;
+            // Beside a limb too thin to land on, it stays where it came closest.
+            let mut closest = (f32::INFINITY, height);
             for _ in 0..32 {
                 let above = gap(&posed, at + out * height) - clear;
+                if above.abs() < closest.0 {
+                    closest = (above.abs(), height);
+                }
                 if above.abs() < 1e-5 {
                     break;
                 }
                 height = (height - above).max(lowest);
             }
-            (at + out * height, out)
+            (at + out * closest.1, out)
         });
         let line: Line = line.collect();
         let long = length(&line);
