@@ -55,7 +55,14 @@ impl Coming {
     pub fn start(&self, gpu: &Gpu, studio: &Studio) -> Result<Option<Renderer>, Box<dyn Error>> {
         let made = landed(&self.rough)?;
         Ok(made.map(|(map, quick)| {
-            Renderer::with(gpu, self.format, studio, map, (Body::Quick, quick))
+            Renderer::with(
+                gpu,
+                self.format,
+                studio,
+                map,
+                (Body::Quick, quick),
+                Abilities::default(),
+            )
         }))
     }
 

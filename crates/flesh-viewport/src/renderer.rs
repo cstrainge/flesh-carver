@@ -41,12 +41,19 @@ pub const FIELD_SHADER: &str = concat!(
 pub(crate) struct Abilities {
     /// Presses flesh flat on the floor.
     pub presses: bool,
+    /// Lets the samples of a pixel share their steps, for pictures in files. A few slow rays in
+    /// one pixel would keep a card busy for too long. The window has few samples, and this would
+    /// slow it down.
+    pub shares_steps: bool,
 }
 
 impl Abilities {
     /// [`FIELD_SHADER`], which can do everything, with only these.
     pub fn shader(self) -> String {
-        let switches = [("PRESSES", self.presses)];
+        let switches = [
+            ("PRESSES", self.presses),
+            ("SHARES_STEPS", self.shares_steps),
+        ];
         switches
             .into_iter()
             .fold(FIELD_SHADER.to_owned(), |shader, (name, is_on)| {
@@ -196,6 +203,9 @@ pub struct Segment {
     part: u32,
     /// How far its flesh is wrung about it at each end.
     wring: [f32; 2],
+    /// How much the distance to it changes at most per unit travelled.
+    steep: f32,
+    pad: [f32; 3],
 }
 
 impl Segment {
@@ -212,6 +222,8 @@ impl Segment {
             if is_shaped { contours } else { 0 }
         });
         let contours: Vec<_> = contours.collect();
+        let apart = field.slopes_apart();
+        let steep = |part: usize| apart.map_or(field.flesh_slope(), |(slopes, _)| slopes[part]);
         let mut segments = Vec::new();
         for (group, members) in (0..).zip(field.groups()) {
             for member in members {
@@ -220,6 +232,7 @@ impl Segment {
                 let mut segment = Self::new(part, folds[member.part].take());
                 segment.group = group;
                 segment.part = member.part as u32;
+                segment.steep = steep(member.part);
                 segment.rise = rises[member.part];
                 segment.span = member.span;
                 segment.strand = field.strands()[member.part];
@@ -317,6 +330,8 @@ impl Segment {
             is_secondary: part.is_secondary.into(),
             seam: part.seam(),
             part: 0,
+            steep: 1.0,
+            pad: [0.0; 3],
             wring: capsule.wring(),
         }
     }
@@ -919,6 +934,8 @@ pub struct Renderer {
     coming: Option<JoinHandle<wgpu::RenderPipeline>>,
     /// Which one the creature is bound to.
     is_hairy: bool,
+    /// What the pipelines above can do.
+    abilities: Abilities,
     /// The same two for flesh that is pressed by the floor. They are only made once some is,
     /// because they are slower.
     pressed: [Option<wgpu::RenderPipeline>; 2],
@@ -948,6 +965,19 @@ impl Renderer {
     /// The first time ever, a card can take long to get ready for this.
     /// [`Coming`](crate::Coming) does not wait for that.
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
+        Self::able(gpu, format, studio, Abilities::default())
+    }
+
+    /// The same for pictures in files, where each pixel has many samples.
+    pub fn for_pictures(gpu: &Gpu, studio: &Studio) -> Self {
+        let abilities = Abilities {
+            shares_steps: true,
+            ..Abilities::default()
+        };
+        Self::able(gpu, crate::SNAPSHOT, studio, abilities)
+    }
+
+    fn able(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio, abilities: Abilities) -> Self {
         let device = &gpu.device;
         let body = if studio.locks_of_hair().is_empty() {
             Body::Bare
@@ -956,10 +986,10 @@ impl Renderer {
         };
         let (map, pipeline) = std::thread::scope(|scope| {
             let map = scope.spawn(|| SpaceMap::new(device));
-            let pipeline = body_pipeline(device, format, body, Abilities::default());
+            let pipeline = body_pipeline(device, format, body, abilities);
             (map.join().expect("the map"), pipeline)
         });
-        let mut renderer = Self::with(gpu, format, studio, map, (body, pipeline));
+        let mut renderer = Self::with(gpu, format, studio, map, (body, pipeline), abilities);
         renderer.is_patient = true;
         if renderer.map.ignores_press {
             renderer.load(gpu, studio);
@@ -973,6 +1003,7 @@ impl Renderer {
         studio: &Studio,
         mut map: SpaceMap,
         (body, pipeline): (Body, wgpu::RenderPipeline),
+        abilities: Abilities,
     ) -> Self {
         let device = &gpu.device;
         let is_hairy = matches!(body, Body::Hairy);
@@ -1019,6 +1050,7 @@ impl Renderer {
             hairy: is_hairy.then_some(pipeline),
             coming: None,
             is_hairy,
+            abilities,
             pressed: [None, None],
             pressing: None,
             is_pressed: false,
@@ -1044,12 +1076,8 @@ impl Renderer {
     /// without hair costs no more to draw than before.
     pub fn set_hair(&mut self, gpu: &Gpu, studio: &Studio, locks: &[Lock]) {
         if !locks.is_empty() && self.hairy.is_none() {
-            self.hairy = Some(body_pipeline(
-                &gpu.device,
-                self.format,
-                Body::Hairy,
-                Abilities::default(),
-            ));
+            let hairy = body_pipeline(&gpu.device, self.format, Body::Hairy, self.abilities);
+            self.hairy = Some(hairy);
         }
         self.load(gpu, studio);
         self.hair.set(gpu, locks);
@@ -1061,9 +1089,9 @@ impl Renderer {
     /// Gets ready for hair on the side, because that takes a while the first time.
     pub fn expect_hair(&mut self, gpu: &Gpu) {
         if self.hairy.is_none() && self.coming.is_none() {
-            let (device, format) = (gpu.device.clone(), self.format);
+            let (device, format, abilities) = (gpu.device.clone(), self.format, self.abilities);
             self.coming = Some(std::thread::spawn(move || {
-                body_pipeline(&device, format, Body::Hairy, Abilities::default())
+                body_pipeline(&device, format, Body::Hairy, abilities)
             }));
         }
     }
@@ -1128,7 +1156,10 @@ impl Renderer {
             let (device, format) = (gpu.device.clone(), self.format);
             let needs_map = !self.map.can_press();
             let body = if is_hairy { Body::Hairy } else { Body::Bare };
-            let abilities = Abilities { presses: true };
+            let abilities = Abilities {
+                presses: true,
+                ..self.abilities
+            };
             let made = std::thread::spawn(move || {
                 std::thread::scope(|scope| {
                     let map =
@@ -1212,8 +1243,10 @@ impl Renderer {
         let all = self.follow_press(gpu, studio).then(Change::all);
         let change = all.as_ref().unwrap_or(change);
         let parts = studio.seen().parts().len();
-        if change.is_all || parts > self.parts + self.parts / 4 {
+        if change.is_other || parts > self.parts + self.parts / 4 {
             self.strips.doubt();
+        } else if change.is_all {
+            self.strips.doubt_a_little();
         }
         self.parts = parts;
         self.bind_group = bind(
