@@ -132,6 +132,7 @@ fn limits_stay_with_their_joints_when_others_come_and_go() {
         toward: None,
         extend: true,
         base: Vec3::ZERO,
+        through: &[],
         tip: Vec3::new(0.9, 0.6, 0.0),
         radii: [0.05, 0.04],
         softness: 0.02,
