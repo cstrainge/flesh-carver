@@ -138,9 +138,9 @@ fn a_wing_folds_the_same_in_a_game() {
         let at = |part: f32| away[((away.len() - 1) as f32 * part) as usize];
         // The wing is 2.3 m long. Its pleats have a shape halfway out and one at the edge, and
         // are only about right in between.
-        let far = [at(0.5), at(0.95), at(0.99)];
+        let far = [at(0.5), at(0.95), at(0.99), at(1.0)];
         assert!(
-            far[0] < 0.002 && far[1] < 0.015 && far[2] < 0.025,
+            far[0] < 0.002 && far[1] < 0.015 && far[2] < 0.025 && far[3] < 0.06,
             "{frame}: {far:?}"
         );
     }

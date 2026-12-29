@@ -18,7 +18,7 @@ use crate::{
     mesh,
     pack::pack,
     unwrap::{Flat, unwrap},
-    weights::{Shares, held, mix, strongest},
+    weights::{LESS, Shares, held, mix, strongest},
 };
 
 /// How long the edges around a limb are in the lightest version, relative to the size of
@@ -1259,7 +1259,7 @@ impl Skeleton {
                 None => all.push((joint, share)),
             }
         }
-        strongest(all)
+        strongest(all, LESS)
     }
 
     /// The joint that moves a bone: the one it starts from, not the one it is named after.
