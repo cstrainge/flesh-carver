@@ -181,7 +181,7 @@ var<private> drift_asked: vec3f = vec3f(1e9);
 var<private> drift_found: vec3f;
 
 fn has_drift() -> bool {
-    return textureDimensions(drift).z > 1u;
+    return HAS_DRIFT && textureDimensions(drift).z > 1u;
 }
 
 // How much steeper distances to the skin can get by it.
@@ -709,10 +709,10 @@ struct Layers {
 // Drapes skin over the plates, or tears it open around them.
 fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
     var layers = Layers(flesh, 1e6, slope, 0.0, 0.0, 1e6, NO_PLATE);
-    if sizes.corners < 2u {
+    if plate_count() == 0u {
         return layers;
     }
-    let count = sizes.plates;
+    let count = plate_count();
     let masks = cell + CELL_MASKS + sizes.map;
     var word = 0u;
     var bits = 0xffffffffu;
@@ -1153,12 +1153,12 @@ fn clay_height(p: vec3f, skin: f32) -> vec3f {
 // `clay_measured`, distances are only good for comparing them with each other. `skin` is what
 // `flesh_near` says at `p`.
 fn clay_measure(p: vec3f, reach: f32, skin: f32) {
-    if sizes.clay == 0u {
+    if clay_state() == 0u {
         return;
     }
     clay_spot = p;
     clay_step = reach;
-    if (sizes.clay & 3u) != 0u {
+    if (clay_state() & 3u) != 0u {
         let source = skin_source(p).at;
         clay_middle = clay_to_mold(source, skin + clay_height(source, skin).x).xyz;
         clay_spread = clay_spread_for(reach);
@@ -1198,7 +1198,7 @@ fn clay_coat(p: vec3f, bare: f32, slope: f32, most: f32) -> Coated {
 
 // Where the clay on a plate starts, or 0 for none.
 fn clay_on_plate(index: u32) -> u32 {
-    let list = sizes.clay >> 2u;
+    let list = clay_state() >> 2u;
     if list == 0u {
         return 0u;
     }
@@ -1429,7 +1429,7 @@ struct Eyed {
 
 fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
     var eyed = Eyed(flesh, 1e6, 0u);
-    let count = u32(head_data[1]);
+    let count = eye_count();
     for (var i = 0u; i < count && spend(); i++) {
         let at = u32(head_data[2]) + i * EYE_SIZE;
         let size = head_data[at + 3u];
@@ -1467,7 +1467,7 @@ fn in_hollow(posed: vec3f) -> f32 {
     let still = undrifted(posed);
     let p = posed + (pulled_back(still).at - still);
     var dark = 0.0;
-    let count = u32(head_data[1]);
+    let count = eye_count();
     for (var i = 0u; i < count && spend(); i++) {
         let at = u32(head_data[2]) + i * EYE_SIZE;
         let size = head_data[at + 3u];
@@ -1490,7 +1490,7 @@ fn in_hollow(posed: vec3f) -> f32 {
 // Cuts empty openings again through what lies on the skin and is `high` there.
 fn reopened(p: vec3f, flesh: f32, high: f32) -> f32 {
     var d = flesh;
-    let count = u32(head_data[1]);
+    let count = eye_count();
     for (var i = 0u; i < count && spend(); i++) {
         let at = u32(head_data[2]) + i * EYE_SIZE;
         let size = head_data[at + 3u];
@@ -1654,7 +1654,7 @@ fn skin_source(posed: vec3f) -> Pulled {
 }
 
 fn pulled_back(p: vec3f) -> Pulled {
-    let count = u32(head_data[4]);
+    let count = tug_count();
     var pulled = Pulled(p, 1.0, 1e6, 0u, p, p);
     if count == 0u {
         return pulled;
@@ -1772,7 +1772,7 @@ fn mouth_of(at: u32) -> Mouth {
 // Where a point near the skin would be if only the jaws were as they are at rest.
 fn jaws_relaxed(posed: vec3f) -> vec3f {
     var p = posed;
-    let count = sizes.heads;
+    let count = head_count();
     for (var i = 0u; i < count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         let mouth = mouth_of(at);
@@ -1848,7 +1848,7 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
 fn ivory_at(p: vec3f) -> vec3f {
     var nearest = 1e6;
     var ivory = vec3f(0.27, 0.21, 0.135);
-    let count = sizes.heads;
+    let count = head_count();
     for (var i = 0u; i < count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         if head_data[at + 19u] <= 0.0 {
@@ -1875,7 +1875,7 @@ fn in_mouth(posed: vec3f) -> vec4f {
     let pulled = skin_source(posed);
     let p = pulled.at;
     var deepest = vec4f(0.0);
-    let count = sizes.heads;
+    let count = head_count();
     for (var i = 0u; i < count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         if head_data[at + 19u] <= 0.0 {
@@ -1918,7 +1918,7 @@ fn with_heads(posed: vec3f, pulled: Pulled, flesh: f32, slope: f32) -> Melted {
     let p = pulled.at;
     let steep = drift_steep();
     var melted = Melted(flesh, slope, 1e6, 1e6);
-    let count = sizes.heads;
+    let count = head_count();
     for (var i = 0u; i < count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         let size = head_data[at + 3u];
@@ -2124,7 +2124,7 @@ fn hide_at(p: vec3f) -> Worn {
 // The same, but there is nothing inside of mouths.
 fn worn_at(p: vec3f) -> Worn {
     var worn = hide_at(p);
-    let count = sizes.heads;
+    let count = head_count();
     for (var i = 0u; i < count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         if head_data[at + 19u] <= 0.0 {
@@ -2195,7 +2195,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
     var contact_slope = 0.0;
     var horizon = 1e6;
     let count = sizes.segments;
-    let web_count = sizes.webs;
+    let web_count = webs_here();
     var word = 0u;
     var bits = 0xffffffffu;
     if cell != 0u {
@@ -2295,7 +2295,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         layers.plate = NO_PLATE;
     }
     horizon_from_here = min(horizon_from_here, min(melted.horizon, layers.clear));
-    if head_data[1] > 0.0 {
+    if eye_count() != 0u {
         // Lids stay on their eyes, except for what pulls at them.
         let eyed = with_eyes(posed + (p - undrifted(posed)), layers.skin);
         layers.skin = eyed.skin;
@@ -2306,7 +2306,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         layers.hard = min(layers.hard, ball);
         layers.slope = max(layers.slope, EYE_SLOPE);
     }
-    if (sizes.clay & 3u) != 0u {
+    if (clay_state() & 3u) != 0u {
         var most = clay_number(CLAY_REACH);
         if cell != 0u {
             most = min(most, map_number(cell + CELL_CLAY));
@@ -2317,7 +2317,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         layers.slope += (coated.slope - layers.slope) * steep;
         horizon_from_here = min(horizon_from_here, coated.clear / steep);
     }
-    if sizes.hide != 0u {
+    if wears_hide() {
         let high = hide_number(8u);
         // Further out it does not matter which piece is near.
         if layers.skin > 2.0 * high {
@@ -2360,7 +2360,7 @@ const CHUNK_LINKS = 8u;
 
 fn scarring(p: vec3f) -> Scarring {
     var most = Scarring(0.0, 0.0, 0.0, 0.0, 0.0);
-    if sizes.scar_points < 2u {
+    if !HAS_SCARS || sizes.scar_points < 2u {
         return most;
     }
     for (var i = 0u; i < sizes.scar_chunks && spend(); i++) {
@@ -2432,10 +2432,69 @@ fn count_all() {
     );
 }
 
+// What there is of each. The drawing code for a creature turns off the switches for what it has
+// none of, see `body_pipeline`.
+const HAS_HEADS = true;
+const HAS_EYES = true;
+const HAS_TUGS = true;
+const HAS_WEBS = true;
+const HAS_PLATES = true;
+const HAS_CLAY = true;
+const HAS_HIDE = true;
+const HAS_SCARS = true;
+const HAS_DRIFT = true;
+
+fn head_count() -> u32 {
+    if !HAS_HEADS {
+        return 0u;
+    }
+    return sizes.heads;
+}
+
+fn eye_count() -> u32 {
+    if !HAS_EYES {
+        return 0u;
+    }
+    return u32(head_data[1]);
+}
+
+fn tug_count() -> u32 {
+    if !HAS_TUGS {
+        return 0u;
+    }
+    return u32(head_data[4]);
+}
+
+fn webs_here() -> u32 {
+    if !HAS_WEBS {
+        return 0u;
+    }
+    return sizes.webs;
+}
+
+// There is always one in the list, so it has no corners if there is none.
+fn plate_count() -> u32 {
+    if !HAS_PLATES || sizes.corners < 2u {
+        return 0u;
+    }
+    return sizes.plates;
+}
+
+fn clay_state() -> u32 {
+    if !HAS_CLAY {
+        return 0u;
+    }
+    return sizes.clay;
+}
+
+fn wears_hide() -> bool {
+    return HAS_HIDE && sizes.hide != 0u;
+}
+
 // The scars at a point of the skin, which go along when that is pulled, and those on plates.
 fn skin_scarring(p: vec3f) -> Scarring {
     var scar = scarring(p);
-    if head_data[4] > 0.0 || has_drift() {
+    if tug_count() != 0u || has_drift() {
         let source = skin_source(p).at;
         if any(source != p) {
             let gouged = scar.gouged;

@@ -1492,7 +1492,11 @@ pub(crate) fn body_pipeline(
 ) -> wgpu::RenderPipeline {
     let shares = for_what == Use::Pictures;
     let switches = format!("const SHARES_STEPS: bool = {shares};\n");
-    let source = format!("{switches}{FIELD_SHADER}{VIEWPORT_SHADER}");
+    let mut source = format!("{switches}{FIELD_SHADER}{VIEWPORT_SHADER}");
+    // For an experiment: FLESH_WITHOUT=HEADS,WEBS leaves those out of the drawing code.
+    for name in std::env::var("FLESH_WITHOUT").unwrap_or_default().split(',') {
+        source = source.replace(&format!("const HAS_{name} = true;"), &format!("const HAS_{name} = false;"));
+    }
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("viewport"),
         source: wgpu::ShaderSource::Wgsl(source.into()),

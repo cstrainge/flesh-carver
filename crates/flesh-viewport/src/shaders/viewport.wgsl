@@ -402,14 +402,14 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let mouth = in_mouth(p);
     let inside = mouth.w;
     var outside = select(OXBLOOD, BARE_BONE, view.is_bone != 0u);
-    if sizes.hide != 0u {
+    if wears_hide() {
         let worn = worn_at(skin_source(p).at);
         outside = mix(outside, worn.color, worn.cover);
     }
     outside = mix(outside, HOLLOW, in_hollow(p));
     let bare_tissue = mix(mix(outside, RAW, layers.raw), mouth.xyz, inside);
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
-    if head_data[1] > 0.0 {
+    if eye_count() != 0u {
         let eyed = with_eyes(p, 1e6);
         if eyed.ball < layers.skin && eyed.ball <= layers.hard {
             return eyeball(eye_at(eyed.index), p, n, ray, shadow, occlusion);
@@ -593,11 +593,11 @@ fn handle_away(point: vec3f, ray: vec3f) -> f32 {
 // How strongly a plate under the skin shows through it, where the ray meets the skin
 // at `skin`: a faint shape with a clear edge.
 fn buried_cover(ray: vec3f, skin: f32) -> f32 {
-    if sizes.corners < 2u {
+    if plate_count() == 0u {
         return 0.0;
     }
     var cover = 0.0;
-    for (var i = 0u; i < sizes.plates && spend(); i++) {
+    for (var i = 0u; i < plate_count() && spend(); i++) {
         let toward = plates[i].center - view.eye;
         let along = clamp(dot(toward, ray), 0.0, skin + 0.2);
         let near = plates[i].radius + 0.01 + 3.0 * view.pixel * along;
