@@ -946,7 +946,7 @@ impl Shell {
             .gap_4()
             .children(rows)
             .child(answers);
-        card(title.into(), more.into(), all)
+        ask(title.into(), more.into(), all)
     }
 
     fn choice(
