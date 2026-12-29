@@ -108,7 +108,8 @@ fn platform() -> Result<Rc<dyn gpui::Platform>, Box<dyn Error>> {
 
 fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     let camera = app::first_view(&creature.studio, creature.is_new && !creature.is_sample);
-    let app = app::start(creature, camera, true);
+    let mut app = app::start(creature, camera, true);
+    app.set_build(env!("FLESH_BUILD"));
     let platform = platform()?;
     let application = gpui::Application::with_platform(platform);
     #[cfg(target_os = "macos")]
@@ -124,7 +125,7 @@ fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), B
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
-            window.set_window_title("FleshCarver");
+            window.set_window_title(&app.title());
             let shell = cx.new(|cx| Shell::new(app, window, cx));
             shell.update(cx, |shell, cx| shell.begin(copies, window, cx));
             shell
@@ -217,6 +218,8 @@ pub struct Shell {
     copies: bool,
     /// When the graphics card gave up lately.
     losses: Vec<Instant>,
+    /// What the title bar says.
+    title: String,
     sharpness: Sharpness,
     path: Path,
     pen: Option<Pen>,
@@ -257,6 +260,7 @@ impl Shell {
             problem: None,
             copies: false,
             losses: Vec::new(),
+            title: String::new(),
             sharpness: Sharpness::default(),
             path: Path::default(),
             pen: None,
@@ -319,7 +323,7 @@ impl Shell {
             });
         } else {
             self.problem = Some(
-                "the graphics card keeps giving up. Save your creature and start FleshCarver again"
+                "the graphics card keeps giving up. Save your creature and start Flesh Carver again"
                     .into(),
             );
             cx.on_next_frame(window, |_, _, cx| cx.notify());
@@ -467,6 +471,11 @@ impl Shell {
             self.app.go_on_to(Instant::now());
         }
         window.set_window_edited(self.app.is_unsaved());
+        let title = self.app.title();
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
         let brush = self.app.desk().ring.map(|ring| ring.at);
         self.app.set_brush(brush);
         self.app.answer(Vec::new(), None, self.side.is_pulling());
@@ -828,7 +837,7 @@ impl Shell {
         }));
         self.shows_about.then(|| {
             ask(
-                "FleshCarver".into(),
+                "Flesh Carver".into(),
                 concat!("Version ", env!("CARGO_PKG_VERSION")).into(),
                 div()
                     .flex()
@@ -958,7 +967,7 @@ impl Shell {
             return Some(ask(
                 format!("Bring back {}?", shelf::name(&leftover.work.path)),
                 format!(
-                    "FleshCarver stopped before you saved. This is your work from {}.",
+                    "Flesh Carver stopped before you saved. This is your work from {}.",
                     leftover.ago()
                 ),
                 div().flex().flex_wrap().gap_2().children(answers),

@@ -651,7 +651,7 @@ pub fn offer(context: &Context, leftover: &Leftover) -> Option<Answer> {
         let title = format!("Bring back {name}?");
         ui.label(RichText::new(title).size(22.0).strong());
         let told = format!(
-            "FleshCarver stopped before you saved. This is your work from {}.",
+            "Flesh Carver stopped before you saved. This is your work from {}.",
             leftover.ago()
         );
         ui.label(RichText::new(told).color(DIM));
@@ -684,7 +684,7 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
             about::picture(ui, 64.0);
             ui.vertical(|ui| {
                 ui.add_space(6.0);
-                ui.label(RichText::new("FleshCarver").size(28.0).strong());
+                ui.label(RichText::new("Flesh Carver").size(28.0).strong());
                 ui.label(RichText::new("What are we making?").color(DIM));
             });
         });

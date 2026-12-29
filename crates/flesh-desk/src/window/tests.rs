@@ -384,7 +384,8 @@ fn a_tab_only_changes_the_list(cx: &mut TestAppContext) {
     assert_eq!(tool(&shell, cx), Tool::Sculpt);
     let picked = shell.read_with(cx, |shell, _| {
         let entries = crate::bar::entries(&shell.app.desk());
-        entries.iter().position(|entry| entry.is_on)
+        let on = entries.iter().find(|entry| entry.is_on);
+        on.and_then(|entry| entry.pair)
     });
     assert_eq!(picked, Some(3));
 }
