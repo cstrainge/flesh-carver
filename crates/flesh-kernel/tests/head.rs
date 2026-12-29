@@ -592,16 +592,25 @@ fn lower_teeth_stand_outside_where_the_upper_lip_is_pinched() {
     };
     let map = deer_map();
     assert!(outside(map.clone(), mouth).iter().all(|(_, by)| *by < 0.0));
-    // With no pinch at all once the two rows are told to interlock.
-    let crossed = outside(
-        map.clone(),
-        Mouth {
-            cross: 1.0,
-            ..mouth
-        },
-    );
-    let out = crossed.iter().filter(|(_, by)| *by > 0.0).count();
-    assert!(2 * out > crossed.len(), "{crossed:?}");
+    // Interlocked, they come out without a pinch, further where the lower jaw is wide.
+    let wide = (0..6).fold(map.clone(), |map, i| {
+        map.pull(0.6 + 0.07 * i as f32, 0.7, 1.2, 0.07)
+    });
+    let crossed = Mouth {
+        cross: 1.0,
+        ..mouth
+    };
+    for map in [&map, &wide] {
+        let teeth = outside(map.clone(), mouth);
+        for (a, b) in teeth.iter().zip(outside(map.clone(), crossed)) {
+            assert!(b.1 > a.1 + 0.003, "{a:?} and {b:?}");
+        }
+    }
+    let out = |mouth: Mouth| {
+        let teeth = outside(wide.clone(), mouth);
+        teeth.iter().filter(|(_, by)| *by > 0.0).count()
+    };
+    assert!(out(mouth) == 0 && out(crossed) >= 2);
     let at = 0.72;
     let snout = map.pull(at, 0.5, 0.45, 0.07).pull(at, 0.7, 1.3, 0.07);
     let teeth = outside(snout, mouth);
