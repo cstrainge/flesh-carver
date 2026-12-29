@@ -30,7 +30,7 @@ pub const TEXTURES: &str = "With its bones, every level of detail and its textur
                             finer sculpting up close, and take longer to make.";
 
 /// What the artist picks before an export.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Parcel {
     pub in_layers: bool,
     /// How many pixels the textures have along each side.
@@ -195,7 +195,7 @@ fn write(
     let mut files = vec![path.to_owned()];
     match ending.as_deref() {
         Some("obj") => {
-            whole(path, |to| write_obj(model, version, to))?;
+            whole(path, |to| write_obj(&model.joined(), version, to))?;
             told += ".";
         }
         Some("fbx") => {
@@ -229,7 +229,7 @@ fn write(
                 }
                 baked.map_err(io::Error::other)
             })?;
-            whole(path, |to| write_fbx(model, Some(&folder), to))?;
+            whole(path, |to| write_fbx(&model.joined(), Some(&folder), to))?;
             told += &format!(". Its textures are in {folder}.");
         }
         _ => return Err("a mesh is an .fbx or an .obj file".into()),

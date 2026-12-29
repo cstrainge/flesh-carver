@@ -1,3 +1,12 @@
+use std::{
+    cell::Cell,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
 use flesh_kernel::{Field, Vec3};
 use wgpu::util::DeviceExt;
 
@@ -21,6 +30,13 @@ const SAMPLES: usize = 4;
 /// there are, `LIST_ROW` to a row.
 const LIST_HEAD: usize = 4;
 const LIST_ROW: u32 = 256;
+/// Where the shader finds which row of the list and which layer of blocks come first.
+const FIRST_ROW: u64 = 8;
+const FIRST_LAYER: u64 = 12;
+/// How long the card may be busy with a part of the map.
+const BUDGET: Duration = Duration::from_millis(25);
+/// If all of the map takes longer than this, the card gets it in parts from then on.
+const SLOW: Duration = Duration::from_millis(200);
 
 /// A map of the space around the creature on the graphics card. It says which parts can
 /// matter where, and where there are none at all, so that rays leap over empty space and
@@ -38,6 +54,10 @@ pub struct SpaceMap {
     /// The cells near the skin.
     list: wgpu::Buffer,
     groups: wgpu::Buffer,
+    /// For reading how many rows the list has.
+    rows: wgpu::Buffer,
+    /// How long it took the last time to draw all of it.
+    whole: Cell<Duration>,
     /// Samples of the distance near the skin, and one for each cell.
     solid: wgpu::TextureView,
     rough: wgpu::TextureView,
@@ -147,6 +167,13 @@ impl SpaceMap {
                 usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
+            rows: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("map rows"),
+                size: 4,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            whole: Cell::new(Duration::ZERO),
             solid: solid(device, format, [1; 3]),
             rough: solid(device, format, [1; 3]),
             format,
@@ -242,7 +269,7 @@ impl SpaceMap {
         let changes = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("changes"),
             contents: bytemuck::cast_slice(&changes),
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
         self.grid = Some(grid);
 
@@ -269,25 +296,55 @@ impl SpaceMap {
         });
         let of_blocks = blocks.map(|n| n.div_ceil(BLOCK) as u32);
         let of_cells = blocks.map(|n| n as u32);
-        let mut encoder = device.create_command_encoder(&Default::default());
-        for (pipeline, [x, y, z]) in [
+        let add = |encoder: &mut wgpu::CommandEncoder, pipeline, [x, y, z]: [u32; 3]| {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_pipeline(pipeline);
+            pass.dispatch_workgroups(x, y, z);
+        };
+        let encoder = || device.create_command_encoder(&Default::default());
+        if is_all || self.whole.get() > SLOW {
+            // All at once could keep the card busy for longer than it stands.
+            let wait = || {
+                // This only fails if the card is lost, which `Gpu::is_lost` tells.
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            };
+            let run = |pipeline, groups| {
+                let mut encoder = encoder();
+                add(&mut encoder, pipeline, groups);
+                queue.submit([encoder.finish()]);
+                wait();
+            };
+            wait();
+            let start = Instant::now();
+            run(&self.blocks, of_blocks);
+            run(&self.touched, of_blocks);
+            let [x, y, layers] = of_cells;
+            in_parts(layers, |first, count| {
+                queue.write_buffer(&changes, FIRST_LAYER, bytemuck::bytes_of(&first));
+                run(&self.cells, [x, y, count]);
+            });
+            run(&self.near, of_cells);
+            run(&self.listing, of_cells);
+            let rows = self.listed_rows(device, queue).unwrap_or(0);
+            in_parts(rows, |first, count| {
+                queue.write_buffer(&changes, FIRST_ROW, bytemuck::bytes_of(&first));
+                run(&self.samples, [LIST_ROW, count, 1]);
+            });
+            if is_all {
+                self.whole.set(start.elapsed());
+            }
+            return;
+        }
+        let mut encoder = encoder();
+        for (pipeline, groups) in [
             (&self.blocks, of_blocks),
             (&self.touched, of_blocks),
             (&self.cells, of_cells),
             (&self.near, of_cells),
             (&self.listing, of_cells),
         ] {
-            {
-                let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_bind_group(0, &group, &[]);
-                pass.set_pipeline(pipeline);
-                pass.dispatch_workgroups(x, y, z);
-            }
-            if is_all {
-                // All at once could keep the card busy for longer than it stands.
-                let next = device.create_command_encoder(&Default::default());
-                queue.submit([std::mem::replace(&mut encoder, next).finish()]);
-            }
+            add(&mut encoder, pipeline, groups);
         }
         encoder.copy_buffer_to_buffer(&self.list, 0, &self.groups, 0, 12);
         {
@@ -297,6 +354,40 @@ impl SpaceMap {
             pass.dispatch_workgroups_indirect(&self.groups, 0);
         }
         queue.submit([encoder.finish()]);
+    }
+
+    /// How many rows of cells are on the list. None if the card is lost.
+    fn listed_rows(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<u32> {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&self.list, 4, &self.rows, 0, 4);
+        queue.submit([encoder.finish()]);
+        let has_come = Arc::new(AtomicBool::new(false));
+        let came = has_come.clone();
+        self.rows.map_async(wgpu::MapMode::Read, .., move |result| {
+            came.store(result.is_ok(), Ordering::Release);
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        if !has_come.load(Ordering::Acquire) {
+            return None;
+        }
+        let rows = bytemuck::pod_read_unaligned(&self.rows.get_mapped_range(..).ok()?);
+        self.rows.unmap();
+        Some(rows)
+    }
+}
+
+/// Runs over all of `count` in parts that take about as long as the budget. `run` gets the first
+/// one and how many, and returns once they are done.
+fn in_parts(count: u32, run: impl Fn(u32, u32)) {
+    let mut first = 0;
+    let mut most = 1;
+    while first < count {
+        let part = most.min(count - first);
+        let start = Instant::now();
+        run(first, part);
+        first += part;
+        let share = BUDGET.as_secs_f32() / start.elapsed().as_secs_f32().max(1e-6);
+        most = ((part as f32 * share.min(2.0)) as u32).max(1);
     }
 }
 
