@@ -12,7 +12,7 @@ use super::Studio;
 /// The skin of the creature, if any of its flesh is loose.
 #[derive(Default)]
 pub(super) struct LooseSkin {
-    skin: Option<Skin>,
+    pub skin: Option<Skin>,
     under_way: Option<mpsc::Receiver<Skin>>,
     /// Whether to slap it once it is there.
     is_slapped: bool,
