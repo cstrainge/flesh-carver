@@ -233,7 +233,8 @@ impl Document {
         for slider in &mut creature.reshapers {
             slider.set = Some(0.0);
         }
-        creature.build().armature
+        let shown = creature.build_shown();
+        shown.or_else(|| creature.build().armature)
     }
 
     /// The same for an earlier version of what is on the table.
@@ -422,7 +423,9 @@ impl Document {
         self.set_tree(file);
         let to = self.creature();
         let values = from.slider_values(&mut Vec::new());
-        let done = match difference(&from.worked_out(&values), &to.worked_out(&values)) {
+        let others = from.changes(&values, &mut Vec::new());
+        let shapes = [from.worked_out(&values), to.worked_out(&values)];
+        let done = match difference(&shapes[0], &shapes[1], &others) {
             Err(Mismatch::Same) if is_sculpted => Difference::default(),
             done => done?,
         };
@@ -499,7 +502,14 @@ impl Document {
         if !self.is_own_slider(name) {
             return false;
         }
-        self.edit_file(|document| document.without_slider(name))
+        let parts = self.parts_on_layer(name);
+        let is_done = self.edit_file(|document| document.without_slider(name));
+        if is_done {
+            for part in parts {
+                self.also(|document| document.drop_part(&part));
+            }
+        }
+        is_done
     }
 
     /// Calls a slider something else, or puts it under a title. `None` leaves that as it is.
@@ -647,7 +657,12 @@ impl Document {
             let is_sculpted = slider
                 .name()
                 .is_some_and(|name| self.sculpted.contains(name));
-            if !does.is_empty() && !is_sculpted && does.iter().all(|(_, is_there)| !is_there) {
+            // An empty layer is still one to work on, and it may have parts.
+            let is_layer = slider
+                .lines()
+                .any(|line| matches!(target(line), Some(Expr::Name("layer"))));
+            let is_kept = is_sculpted || is_layer;
+            if !does.is_empty() && !is_kept && does.iter().all(|(_, is_there)| !is_there) {
                 edits.push(Edit::remove(slider.node()));
             } else {
                 let gone = does.iter().filter(|(_, is_there)| !is_there);

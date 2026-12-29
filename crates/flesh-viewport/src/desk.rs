@@ -334,6 +334,9 @@ pub struct Desk<'a> {
     pub can_join: bool,
     /// Where a plate is about to be cut in two.
     pub cut: Option<[[f32; 2]; 2]>,
+    /// Where something is about to be sliced off: the ends of the line, and the way to what
+    /// goes, which is one pixel long.
+    pub trim: Option<[[f32; 2]; 3]>,
     /// The corners of the box that is being dragged.
     pub frame: Option<[[f32; 2]; 2]>,
     /// Whether the plate tool draws ribs.
@@ -388,6 +391,9 @@ pub struct Timeline {
     pub can_blink: bool,
     /// Where the creature is right now.
     pub frame: f32,
+    /// How much is worked out of how loose things swing in it, from 0 to 1, while that is
+    /// under way.
+    pub worked_out: Option<f32>,
 }
 
 impl Timeline {

@@ -14,7 +14,7 @@ const FRAMES: u32 = 48;
 
 /// Where on which move the creature is.
 pub(super) struct Stage {
-    name: Arc<str>,
+    pub name: Arc<str>,
     frame: u32,
     /// Whether it is on its way to another frame already.
     pub plays: bool,
@@ -57,6 +57,7 @@ impl Studio {
             frame: frame.round() as u32,
             plays,
         });
+        self.take_swing(frame);
         self.repose();
     }
 

@@ -235,7 +235,7 @@ impl Studio {
     /// The side of the body that a plate on a bone in the middle is on.
     pub(super) fn side_of(&self, plate: &Plate) -> Side {
         let middle = self.armature.middle();
-        let off = self.flesh.part(&plate.home).map_or(0.0, |part| {
+        let off = self.flesh().part(&plate.home).map_or(0.0, |part| {
             let sides = plate.outline.iter().map(|corner| corner.x);
             let aside = Vec3::X * sides.sum::<f32>().signum();
             let coords = flesh_kernel::Coords {
@@ -262,8 +262,8 @@ impl Studio {
             let twin = scar.twin(&self.armature)?;
             // Paint on top of the same paint changes nothing.
             let is_needed = match scar.hair() {
-                Some(_) => !is_same_run(&self.flesh, scar, &twin),
-                None => scar.mask().is_some() || !lies_on(&self.flesh, scar, &twin),
+                Some(_) => !is_same_run(self.flesh(), scar, &twin),
+                None => scar.mask().is_some() || !lies_on(self.flesh(), scar, &twin),
             };
             is_needed.then_some(twin)
         });

@@ -8,7 +8,7 @@ use std::{
 use flesh_kernel::{Brush, Clay, Scar, Vec3};
 
 use super::{Change, Studio, sculpt::AT_ONCE, veins::is_vein};
-use crate::OrbitCamera;
+use crate::{Deed, OrbitCamera};
 
 /// How far from the middle of a stroke it can be picked, relative to its width.
 const NEAR: f32 = 0.7;
@@ -108,7 +108,7 @@ impl Studio {
     fn sculpted_at(&self, camera: &OrbitCamera, ray: Vec3) -> Option<(Option<Arc<str>>, Vec3)> {
         let hit = self.seen().raycast(camera.eye(), ray)?;
         let plate = self.sculpted_plate(hit);
-        if plate.is_none() && self.flesh.is_hard_at(hit) {
+        if plate.is_none() && self.flesh().is_hard_at(hit) {
             return None;
         }
         let q = self.on_mold(None, plate.as_deref(), hit)?;
@@ -245,7 +245,7 @@ impl Studio {
             None => self.stroke_in_hand(),
         };
         let lines = scars.into_iter().flatten().map(|scar| {
-            let places = scar.places(&self.flesh);
+            let places = scar.places(self.flesh());
             places.into_iter().flatten().collect()
         });
         lines.filter(|line: &Vec<_>| !line.is_empty()).collect()
@@ -306,9 +306,8 @@ impl Studio {
         let tuned = picked.from.iter().map(|scar| {
             let plate = self.plate_of(scar);
             let width = scar.width() * bigger;
-            let is_pull = |brush: Brush| brush == Brush::Move;
             let own = scar.brush().map_or(brush, |(own, _)| own);
-            let can_be = is_pull(own) == is_pull(brush);
+            let can_be = Deed::kind(own) == Deed::kind(brush);
             // Plates do not wrinkle, and have no bones.
             let is_for_skin = matches!(brush, Brush::Folds | Brush::Bone);
             let can_be = can_be && (!is_for_skin || plate.is_none());

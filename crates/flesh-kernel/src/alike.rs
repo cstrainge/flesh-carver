@@ -239,6 +239,15 @@ impl Echo {
             self.scar = self.pull(clay, body, scar, [start, end]);
             return;
         }
+        if matches!(scar.brush(), Some((Brush::Trim, _))) {
+            let points = scar.points().iter();
+            let spots: Option<Vec<_>> = points.map(|p| self.alike.place(body, p)).collect();
+            self.scar = spots.filter(|spots| !spots.is_empty()).map(|spots| {
+                let same = scar.with_width(scar.width() * spots[0].bigger);
+                same.with_points(spots.iter().map(|spot| clay.bind(spot.at)).collect())
+            });
+            return;
+        }
         for (i, anchors) in scar.points().iter().enumerate().skip(self.heard) {
             let Some(spot) = self.alike.place(body, anchors) else {
                 // It left the limb, and may come back somewhere else.

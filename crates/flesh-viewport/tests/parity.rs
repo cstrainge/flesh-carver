@@ -1075,8 +1075,21 @@ fn compare(gpu: &Gpu, mut field: Field, scars: ScarRelief) {
                 near.fold((kernel, kernel), |(low, high), d| (low.min(d), high.max(d)));
             is_solid && kernel < -0.005 && (low - slack..high + slack).contains(&shader)
         };
+        // Where a limb folds shut, clay belongs to whichever side is nearer on the mold. Right
+        // on the crease rounding picks one of them.
+        let is_on_crease = || {
+            let ways = [Vec3::X, Vec3::Y, Vec3::Z].map(|way| [way, -way]);
+            let near = ways.as_flattened().iter().map(|way| {
+                let p = Vec3::new(point[0], point[1], point[2]) + 1e-4 * way;
+                field.distance(p).value
+            });
+            let (low, high) =
+                near.fold((kernel, kernel), |(low, high), d| (low.min(d), high.max(d)));
+            let jumps = high - low > 1e-3;
+            field.coat().is_some() && jumps && (low - slack..high + slack).contains(&shader)
+        };
         assert!(
-            is_left_out || (kernel - shader).abs() < slack || is_torn(),
+            is_left_out || (kernel - shader).abs() < slack || is_torn() || is_on_crease(),
             "at {point:?} the kernel says {kernel} and the shader says {shader}"
         );
     }

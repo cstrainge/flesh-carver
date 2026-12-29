@@ -3,14 +3,21 @@
 //! While one is in hand, whatever is reshaped goes into it when the drag ends, and the rest of
 //! the file stays as it was. What a slider cannot do, such as a new part, goes on the plain
 //! creature instead, and [`take_astray`](Document::take_astray) tells of that.
+//!
+//! A new part stays among the others, with a line such as `edit = edits_1`. While that layer
+//! is hidden, [`shown`](Document::shown) leaves out the part and all that sits on it. The part
+//! itself is still there, so whatever other layers, strokes and poses do to it comes back
+//! with it.
 
+use flesh_kernel::Vec3;
 use flesh_syntax::ast::Expr;
 use flesh_syntax::{Edit, Tree};
 
 use super::sliders::{Settled, quotable, target};
-use super::{Document, SliderSetting};
+use super::{Document, SliderSetting, last_line};
+use crate::body::{ON_LAYER, is_limb};
 use crate::library::creatures;
-use crate::reshape::{Difference, Mismatch, difference_at};
+use crate::reshape::{Changes, Difference, Mismatch, difference_at};
 use crate::{EditLayer, Library};
 
 /// What shows less than this cannot be worked on, because the slightest change to it would
@@ -21,6 +28,8 @@ const FAINT: f64 = 0.02;
 enum Way {
     /// The layer does this from now on.
     Layer(Vec<String>),
+    /// These parts are new and go on the layer. The rest stays as it is.
+    Parts(Vec<String>),
     /// It has to go on the plain creature, for this reason.
     Plain(String),
     /// Nothing got another shape.
@@ -94,7 +103,11 @@ impl Document {
         let new = self.free_slider_name(&label);
         let is_done = self.edit_file(|document| {
             let mut lines = vec![format!("label = \"{label}\"")];
-            lines.extend(document.lines_of(name, |own| own != "label")?);
+            let own = document.parts_on_layer(name);
+            let mut does = document.lines_of(name, |own| own != "label")?;
+            // The parts themselves are not there twice, so nothing may be done to them twice.
+            does.retain(|line| !own.iter().any(|part| is_about(line, part)));
+            lines.extend(does);
             document.with_slider(&new, &lines)
         });
         is_done.then_some(new)
@@ -141,7 +154,9 @@ impl Document {
             lines.push(format!("value = {}", crate::reshape::short(value)));
             lines.push(range.to_owned());
             lines.extend_from_slice(&rest[at..]);
-            document.with_lines(name, &lines)
+            let tree = document.with_lines(name, &lines)?;
+            // A slider has no parts, so they are the creature's own from now on.
+            document.with_parts_on(tree, name, None)
         })
     }
 
@@ -189,7 +204,8 @@ impl Document {
             let view = creatures(&both).find(|c| c.name() == Some(&document.name))?;
             let own = view.sliders().filter(|own| own.name() == Some(name));
             let edits = own.map(|own| Edit::remove(own.node())).collect();
-            both.apply(edits).ok()
+            let both = both.apply(edits).ok()?;
+            document.with_parts_on(both, name, Some(&under.name))
         });
         match is_done {
             true => Ok(under),
@@ -248,6 +264,22 @@ impl Document {
                 self.set_tree(table);
                 file
             }
+            Way::Parts(parts) => {
+                parts.iter().try_fold(now, |tree, part| {
+                    let view = creatures(&tree).find(|c| c.name() == Some(&self.name))?;
+                    let block = view
+                        .primitives()
+                        .filter(|p| p.name() == Some(part))
+                        .last()?;
+                    if last_line(block, ON_LAYER).is_some() {
+                        // The twin of a part on another layer stays with that one.
+                        return Some(tree);
+                    }
+                    let line = format!("{ON_LAYER} = {}", layer.name);
+                    let edit = Edit::add_line(block.node(), &line)?;
+                    tree.apply(vec![edit]).ok()
+                })
+            }
             Way::Plain(why) => {
                 self.astray = Some(why);
                 None
@@ -256,8 +288,54 @@ impl Document {
         }
     }
 
+    /// Puts a file on the table, where a layer has just taken what the hand did. If anything
+    /// would not be where the hand has left it, everything stays as it is, and the plain creature
+    /// gets that instead.
+    pub(super) fn try_on_table(&mut self, file: Tree) -> bool {
+        let points = |document: &Self| -> Vec<_> {
+            let points = document.body().points.iter();
+            points.map(|p| (p.joint.clone(), p.position)).collect()
+        };
+        let old = points(self);
+        let table = (self.tree().clone(), self.settled.clone());
+        self.put_on_table(file);
+        let new = points(self);
+        let size = old.iter().map(|(_, at)| at.distance(old[0].1));
+        let slack = 2e-3 * size.fold(0.1, f32::max);
+        let is_kept = |((a, there), (b, now)): (&(String, Vec3), &(String, Vec3))| {
+            a == b && there.distance(*now) <= slack
+        };
+        let is_done = old.len() == new.len() && old.iter().zip(&new).all(is_kept);
+        if !is_done {
+            self.set_tree(table.0);
+            self.settled = table.1;
+            let label = self.layer_in_hand().map(|layer| layer.label);
+            let label = label.unwrap_or_else(|| "The edit layer".to_owned());
+            self.astray = Some(format!("{label} can't take something this extreme"));
+        }
+        is_done
+    }
+
     fn way_into(&mut self, layer: &SliderSetting, before: &Tree, now: &Tree) -> Way {
-        let done = self.between(before, now, 1.0);
+        let own = self.parts_on_layer(&layer.name);
+        let [old, new] = [before, now].map(|tree| self.blocks_of(tree));
+        let is_same = |a: &[(String, String)], (name, text): &(String, String)| {
+            a.iter().any(|(other, own)| other == name && own == text)
+        };
+        let mut touched = old.iter().filter(|block| !is_same(&new, block));
+        let mut touched_now = new.iter().filter(|block| !is_same(&old, block));
+        let is_own = |(name, _): &(String, String)| own.contains(name);
+        let is_touched = old != new;
+        if is_touched && touched.all(is_own) && touched_now.all(is_own) {
+            // They hide with the layer, and so does all that is done to them.
+            return Way::Elsewhere;
+        }
+        let is_new = |(name, _): &&(String, String)| !old.iter().any(|(other, _)| other == name);
+        let added: Vec<String> = new.iter().filter(is_new).map(|(n, _)| n.clone()).collect();
+        if !added.is_empty() {
+            return self.way_for_parts(layer, before, now, added);
+        }
+        let done = self.between(before, now, None, 1.0);
         match done {
             Ok(done) if done.lines.is_empty() && done.left_out.is_empty() => return Way::Elsewhere,
             Ok(done) if !done.left_out.is_empty() => {
@@ -267,9 +345,9 @@ impl Document {
             Ok(_) => {}
             Err(why) => {
                 return Way::Plain(match why {
-                    Mismatch::New(_) => "An edit layer can't add parts yet".to_owned(),
                     Mismatch::Gone(_) => "An edit layer can't take parts off yet".to_owned(),
-                    _ => "An edit layer can't add joints or take them out yet".to_owned(),
+                    _ => "An edit layer can't add joints to other parts or take them out yet"
+                        .to_owned(),
                 });
             }
         }
@@ -289,16 +367,114 @@ impl Document {
         self.set_tree(table.0);
         self.settled = table.1;
         let whole = from.zip(to);
-        let whole = whole.map(|(from, to)| self.between(&from, &to, layer.value));
+        let whole = whole.map(|(from, to)| self.between(&from, &to, Some(before), layer.value));
         match whole {
-            Some(Ok(done)) if done.left_out.is_empty() => Way::Layer(done.lines),
+            Some(Ok(done)) if done.left_out.is_empty() && !done.is_extreme => {
+                Way::Layer(done.lines)
+            }
             _ => Way::Plain(format!("{} can't do that", layer.label)),
         }
     }
 
-    /// What it takes to get from one file to the other.
-    fn between(&self, from: &Tree, to: &Tree, at: f64) -> Result<Difference, Mismatch> {
-        let [from, to] = [from, to].map(|tree| {
+    /// The same if there are new parts.
+    fn way_for_parts(
+        &mut self,
+        layer: &SliderSetting,
+        before: &Tree,
+        now: &Tree,
+        added: Vec<String>,
+    ) -> Way {
+        if let Some(why) = Self::why_not_on(layer) {
+            return Way::Plain(why);
+        }
+        let view = creatures(now).find(|c| c.name() == Some(&self.name));
+        let blocks = view.iter().flat_map(|view| view.primitives());
+        let blocks = blocks.filter(|b| b.name().is_some_and(|n| added.iter().any(|a| a == n)));
+        let rest = now.apply(blocks.map(|block| Edit::remove(block.node())).collect());
+        let rest = rest.map(|rest| self.between(before, &rest, None, 1.0));
+        match rest {
+            // Hiding only what is new would leave a hole.
+            Err(_) | Ok(Err(_)) => {
+                Way::Plain("An edit layer can't take parts apart yet".to_owned())
+            }
+            Ok(Ok(rest)) => {
+                if !(rest.lines.is_empty() && rest.left_out.is_empty()) {
+                    let what = "This changed more than the new part";
+                    self.astray = Some(what.to_owned());
+                }
+                Way::Parts(added)
+            }
+        }
+    }
+
+    /// The parts that were made on a layer.
+    pub fn parts_on_layer(&self, layer: &str) -> Vec<String> {
+        let view = creatures(self.tree()).find(|c| c.name() == Some(&self.name));
+        let blocks = view.iter().flat_map(|view| view.primitives());
+        let blocks = blocks.filter(|block| {
+            let on = last_line(*block, ON_LAYER).and_then(|line| line.value());
+            on.is_some_and(|on| on.text() == layer)
+        });
+        blocks.filter_map(|b| Some(b.name()?.to_owned())).collect()
+    }
+
+    /// The names of the parts in a file, and what it says about each.
+    fn blocks_of(&self, tree: &Tree) -> Vec<(String, String)> {
+        let view = creatures(tree).find(|c| c.name() == Some(&self.name));
+        let blocks = view.iter().flat_map(|view| view.primitives());
+        let blocks = blocks.filter_map(|b| Some((b.name()?.to_owned(), b.node().text())));
+        blocks.collect()
+    }
+
+    /// Puts the parts of one layer on another, or on the plain creature.
+    fn with_parts_on(&self, tree: Tree, from: &str, to: Option<&str>) -> Option<Tree> {
+        let view = creatures(&tree).find(|c| c.name() == Some(&self.name))?;
+        let mut edits = Vec::new();
+        for block in view.primitives() {
+            let line = last_line(block, ON_LAYER);
+            let Some(line) = line.filter(|l| l.value().is_some_and(|on| on.text() == from)) else {
+                continue;
+            };
+            edits.push(match to {
+                Some(to) => Edit::replace(line.value()?, to.to_owned())?,
+                None => Edit::remove(line.node()),
+            });
+        }
+        tree.apply(edits).ok()
+    }
+
+    /// Takes a part off with all that sits on it, in a drag.
+    pub(super) fn drop_part(&mut self, part: &str) {
+        let points = &self.body().points;
+        let start = points.iter().find(|point| point.spline == part);
+        let start = start.map(|start| start.joint.clone());
+        let is_limb = {
+            let creature = self.creature();
+            let mut parts = creature.parts.iter();
+            parts.any(|own| own.name == part && is_limb(own.kind))
+        };
+        match start {
+            Some(joint) => {
+                self.delete(&joint);
+            }
+            // One that sat on another is gone by now.
+            None if is_limb => {}
+            None => {
+                self.delete_plate(part);
+            }
+        }
+    }
+
+    /// What it takes to get from one file to the other. If a slider has to do it, that comes on
+    /// top of what the others in `from` do, and `last` is the file with what it did before.
+    fn between(
+        &self,
+        from: &Tree,
+        to: &Tree,
+        last: Option<&Tree>,
+        at: f64,
+    ) -> Result<Difference, Mismatch> {
+        let [from, to, last_one] = [from, to, last.unwrap_or(from)].map(|tree| {
             let mut library = Library::default();
             library.files.clone_from(&self.library.files);
             library.files[0].1 = tree.clone();
@@ -310,7 +486,21 @@ impl Document {
             return Err(Mismatch::Same);
         };
         let values = from.slider_values(&mut Vec::new());
-        difference_at(&from.worked_out(&values), &to.worked_out(&values), at)
+        let changes = |creature: Option<&crate::Creature<'_>>| {
+            let creature = creature.filter(|_| last.is_some());
+            creature.map_or(Changes::default(), |creature| {
+                let values = creature.slider_values(&mut Vec::new());
+                creature.changes(&values, &mut Vec::new())
+            })
+        };
+        let last_one = super::sliders::creature_in(&last_one, &self.name);
+        let changes = [changes(Some(&from)), changes(last_one.as_ref())];
+        difference_at(
+            &from.worked_out(&values),
+            &to.worked_out(&values),
+            [&changes[0], &changes[1]],
+            at,
+        )
     }
 
     fn slider_texts(&self, tree: &Tree) -> Vec<String> {
@@ -322,6 +512,12 @@ impl Document {
         let params = view.params().map(|own| own.node().text().to_owned());
         sliders.chain(params).collect()
     }
+}
+
+/// Whether a line of a slider is about this part.
+fn is_about(line: &str, part: &str) -> bool {
+    let rest = line.trim_start().strip_prefix(part);
+    rest.is_some_and(|rest| rest.starts_with('.'))
 }
 
 /// Whether a line of a slider is about the slider, not about what it does.
