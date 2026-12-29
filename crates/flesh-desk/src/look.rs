@@ -194,6 +194,11 @@ fn relief(name: &str) -> Option<fn(f32, f32) -> f32> {
         "Fill" => |x, y| -0.3 * bell(x.hypot(y) / 0.5).min(0.4),
         "Pinch" => |x, y| 0.34 * bell(y / (0.05 + 0.25 * x.abs())) * bell(x / 0.7),
         "Spread" => |x, y| 0.16 * bell(y / (0.35 - 0.2 * x.abs()).max(0.1)) * bell(x / 0.7),
+        // A slice is off, as flat as a cut apple.
+        "Trim" => |x, y| {
+            let cut = (0.74 - 0.42 * x + 0.5 * y) / 0.76;
+            (cut - (1.0 - x * x - y * y).max(0.0).sqrt()).min(0.0)
+        },
         "Mask" => |_, _| 0.0,
         "Dig" => |x, y| -0.3 * bell((y + 0.25 * (3.0 * x).sin()) / 0.24) * bell(x / 0.75),
         "Deflate" => |x, y| -0.45 * bell(x.hypot(y) / 0.4),

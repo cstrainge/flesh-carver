@@ -82,6 +82,55 @@ impl Sway {
         limbs || plates
     }
 
+    /// The same for limbs alone, with none of them held.
+    pub(crate) fn advance_limbs(&mut self, armature: &Armature, pose: &Pose, seconds: f32) -> bool {
+        self.swing_limbs(armature, pose, None, seconds)
+    }
+
+    /// The same for plates alone.
+    pub(crate) fn advance_plates(
+        &mut self,
+        armature: &Armature,
+        flesh: &Field,
+        seconds: f32,
+    ) -> bool {
+        self.swing_plates(armature, flesh, seconds)
+    }
+
+    /// Whether any limb or plate is loose enough to swing.
+    pub fn has_any(armature: &Armature) -> bool {
+        Self::has_loose_plates(armature) || !loose_joints(armature, None).is_empty()
+    }
+
+    pub(crate) fn has_loose_plates(armature: &Armature) -> bool {
+        armature.plates().iter().any(|plate| plate.loose > STIFF)
+    }
+
+    /// Somewhere on the way to how everything swings a little later, from 0 to 1.
+    pub(crate) fn toward(&self, other: &Self, part: f32) -> Self {
+        let mut all = self.clone();
+        if part <= 0.0 {
+            return all;
+        }
+        for (name, trail) in &mut all.limbs {
+            if let Some(next) = other.limbs.get(name) {
+                trail.turn = trail.turn.slerp(next.turn, part);
+            }
+        }
+        for (name, loose) in &mut all.plates {
+            if let Some(next) = other.plates.get(name) {
+                let [a, b] = [loose.shift, next.shift];
+                loose.shift = Shift {
+                    slide: a.slide.lerp(b.slide, part),
+                    turn: a.turn.lerp(b.turn, part),
+                    rise: a.rise + (b.rise - a.rise) * part,
+                    swell: a.swell + (b.swell - a.swell) * part,
+                };
+            }
+        }
+        all
+    }
+
     fn swing_limbs(
         &mut self,
         armature: &Armature,

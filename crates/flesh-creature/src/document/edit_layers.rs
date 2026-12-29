@@ -11,7 +11,7 @@
 
 use flesh_kernel::Vec3;
 use flesh_syntax::ast::Expr;
-use flesh_syntax::{Edit, Tree};
+use flesh_syntax::{Edit, Tree, parse};
 
 use super::sliders::{Settled, quotable, target};
 use super::{Document, SliderSetting, last_line};
@@ -30,10 +30,32 @@ enum Way {
     Layer(Vec<String>),
     /// These parts are new and go on the layer. The rest stays as it is.
     Parts(Vec<String>),
+    /// The layer does this from now on. The first of these parts are new and go on it, and all
+    /// of them keep what was done to them.
+    Both {
+        lines: Vec<String>,
+        added: Vec<String>,
+        direct: Vec<String>,
+    },
     /// It has to go on the plain creature, for this reason.
     Plain(String),
     /// Nothing got another shape.
     Elsewhere,
+}
+
+/// A layer that is being filled anew, from [`Document::open_layer`].
+#[derive(Debug)]
+pub struct Refill {
+    name: String,
+    /// What the file said.
+    text: String,
+    /// How many steps there were to undo, and what could be repeated.
+    undo: usize,
+    redo: Vec<String>,
+    /// The layers that look different until it is full.
+    states: Vec<(String, EditLayer)>,
+    value: f64,
+    in_hand: Option<String>,
 }
 
 impl Document {
@@ -94,6 +116,75 @@ impl Document {
         lines.extend(["layer = true", "value = 1", "range = [0, 1]"].map(str::to_owned));
         self.edit_file(|document| document.with_slider(&name, &lines))
             .then_some(name)
+    }
+
+    /// Starts filling a layer anew: takes out what it does and takes it in hand, at full
+    /// strength. The layers in `aside` are hidden until [`close_layer`](Self::close_layer), so
+    /// that what they do is not taken into account and comes on top again afterwards.
+    ///
+    /// Parts on the layer stay, because others may sit on them. Those that are not wanted any
+    /// more have to be deleted before it is closed.
+    pub fn open_layer(&mut self, name: &str, aside: &[&str]) -> Option<Refill> {
+        self.cancel();
+        let layer = self.edit_layer(name)?;
+        let state = layer.layer.filter(|state| !state.is_locked)?;
+        let all = self.edit_layers().into_iter();
+        let others = all.filter(|other| aside.contains(&&*other.name) && other.name != name);
+        let others = others.filter_map(|other| Some((other.name, other.layer?)));
+        let mut refill = Refill {
+            name: name.to_owned(),
+            text: self.text(),
+            undo: self.undo.len(),
+            redo: std::mem::take(&mut self.redo),
+            states: others.collect(),
+            value: layer.value,
+            in_hand: self.in_hand.take(),
+        };
+        let mut is_open = self.edit_file(|document| {
+            let mut lines = document.lines_of(name, |_| true)?;
+            lines.retain(|line| is_setting(line));
+            document.with_lines(name, &lines)
+        });
+        self.release();
+        let hidden = |state: EditLayer| EditLayer {
+            is_hidden: true,
+            ..state
+        };
+        for (other, state) in &refill.states {
+            is_open &= self.set_layer(other, hidden(*state));
+            self.release();
+        }
+        refill.states.push((name.to_owned(), state));
+        is_open &= self.set_layer(name, EditLayer::default());
+        self.release();
+        is_open &= self.set_slider(name, 1.0) && self.pick_layer(Some(name));
+        if !is_open {
+            self.close_layer(refill, false);
+            return None;
+        }
+        Some(refill)
+    }
+
+    /// Ends what [`open_layer`](Self::open_layer) started, as one step to undo. If it is not
+    /// done, the creature is as it was before.
+    pub fn close_layer(&mut self, refill: Refill, is_done: bool) {
+        self.cancel();
+        self.in_hand = None;
+        if is_done {
+            self.set_slider(&refill.name, refill.value);
+            for (name, state) in &refill.states {
+                self.set_layer(name, *state);
+                self.release();
+            }
+            self.undo.truncate(refill.undo);
+            self.undo.push(refill.text);
+            self.redo.clear();
+        } else {
+            self.put_on_table(parse(&refill.text).tree);
+            self.undo.truncate(refill.undo);
+            self.redo = refill.redo;
+        }
+        self.in_hand = refill.in_hand;
     }
 
     /// Adds a layer above all others that does the same as this one, and returns its name.
@@ -255,30 +346,16 @@ impl Document {
             return None;
         }
         match self.way_into(&layer, before, &now) {
-            Way::Layer(lines) => {
-                let table = self.set_tree(before.clone());
-                let mut all = self.lines_of(&layer.name, |_| true).unwrap_or_default();
-                all.retain(|line| is_setting(line));
-                all.extend(lines);
-                let file = self.with_lines(&layer.name, &all);
-                self.set_tree(table);
-                file
-            }
-            Way::Parts(parts) => {
-                parts.iter().try_fold(now, |tree, part| {
-                    let view = creatures(&tree).find(|c| c.name() == Some(&self.name))?;
-                    let block = view
-                        .primitives()
-                        .filter(|p| p.name() == Some(part))
-                        .last()?;
-                    if last_line(block, ON_LAYER).is_some() {
-                        // The twin of a part on another layer stays with that one.
-                        return Some(tree);
-                    }
-                    let line = format!("{ON_LAYER} = {}", layer.name);
-                    let edit = Edit::add_line(block.node(), &line)?;
-                    tree.apply(vec![edit]).ok()
-                })
+            Way::Layer(lines) => self.with_work(before.clone(), &layer.name, lines),
+            Way::Parts(parts) => self.with_new_parts(now, &layer.name, &parts),
+            Way::Both {
+                lines,
+                added,
+                direct,
+            } => {
+                let file = self.with_blocks_of(&now, before, |part| !direct.contains(part))?;
+                let file = self.with_work(file, &layer.name, lines)?;
+                self.with_new_parts(file, &layer.name, &added)
             }
             Way::Plain(why) => {
                 self.astray = Some(why);
@@ -286,6 +363,57 @@ impl Document {
             }
             Way::Elsewhere => None,
         }
+    }
+
+    /// A file in which a layer does this and nothing else.
+    fn with_work(&mut self, file: Tree, layer: &str, work: Vec<String>) -> Option<Tree> {
+        let table = self.set_tree(file);
+        let mut all = self.lines_of(layer, |_| true).unwrap_or_default();
+        all.retain(|line| is_setting(line));
+        all.extend(work);
+        let file = self.with_lines(layer, &all);
+        self.set_tree(table);
+        file
+    }
+
+    /// Puts new parts on a layer.
+    fn with_new_parts(&self, file: Tree, layer: &str, parts: &[String]) -> Option<Tree> {
+        parts.iter().try_fold(file, |tree, part| {
+            let view = creatures(&tree).find(|c| c.name() == Some(&self.name))?;
+            let blocks = view.primitives();
+            let block = blocks.filter(|block| block.name() == Some(part)).last()?;
+            if last_line(block, ON_LAYER).is_some() {
+                // The twin of a part on another layer stays with that one.
+                return Some(tree);
+            }
+            let edit = Edit::add_line(block.node(), &format!("{ON_LAYER} = {layer}"))?;
+            tree.apply(vec![edit]).ok()
+        })
+    }
+
+    /// The file with the parts that `which` picks as they are in another one. Those that are
+    /// not in there are taken out.
+    fn with_blocks_of(
+        &self,
+        file: &Tree,
+        other: &Tree,
+        which: impl Fn(&String) -> bool,
+    ) -> Option<Tree> {
+        let others = self.blocks_of(other);
+        let view = creatures(file).find(|c| c.name() == Some(&self.name))?;
+        let edits = view.primitives().filter_map(|block| {
+            let name = block.name()?.to_owned();
+            if !which(&name) {
+                return None;
+            }
+            let text = others.iter().rfind(|(other, _)| *other == name);
+            Some(match text {
+                Some((_, text)) => Edit::rewrite(block.node(), text),
+                None => Edit::remove(block.node()),
+            })
+        });
+        let edits = edits.collect();
+        file.apply(edits).ok()
     }
 
     /// Puts a file on the table, where a layer has just taken what the hand did. If anything
@@ -332,9 +460,56 @@ impl Document {
         }
         let is_new = |(name, _): &&(String, String)| !old.iter().any(|(other, _)| other == name);
         let added: Vec<String> = new.iter().filter(is_new).map(|(n, _)| n.clone()).collect();
-        if !added.is_empty() {
-            return self.way_for_parts(layer, before, now, added);
+        // What the layer made itself is changed for good, and only the rest by what it does.
+        let direct: Vec<String> = added.iter().chain(&own).cloned().collect();
+        let work = match direct.is_empty() {
+            true => self.work_of(layer, before, now, &direct),
+            false => {
+                let rest = self.with_blocks_of(now, before, |part| direct.contains(part));
+                let Some(rest) = rest else {
+                    return Way::Plain("An edit layer can't do that".to_owned());
+                };
+                self.work_of(layer, before, &rest, &direct)
+            }
+        };
+        if direct.is_empty() {
+            return work;
         }
+        match work {
+            Way::Layer(lines) => Way::Both {
+                lines,
+                added,
+                direct,
+            },
+            _ if added.is_empty() => work,
+            Way::Plain(why) => {
+                if let Some(why) = Self::why_not_on(layer) {
+                    return Way::Plain(why);
+                }
+                let rest = self.with_blocks_of(now, before, |part| direct.contains(part));
+                let rest = rest.map(|rest| self.between(before, &rest, None, 1.0));
+                if !matches!(rest, Some(Ok(_))) {
+                    // Hiding only what is new would leave a hole.
+                    return Way::Plain("An edit layer can't take parts apart yet".to_owned());
+                }
+                self.astray = Some(why);
+                Way::Parts(added)
+            }
+            _ => match Self::why_not_on(layer) {
+                Some(why) => Way::Plain(why),
+                None => Way::Parts(added),
+            },
+        }
+    }
+
+    /// The same for all but the parts in `direct`, which are the same in both files.
+    fn work_of(
+        &mut self,
+        layer: &SliderSetting,
+        before: &Tree,
+        now: &Tree,
+        direct: &[String],
+    ) -> Way {
         let done = self.between(before, now, None, 1.0);
         match done {
             Ok(done) if done.lines.is_empty() && done.left_out.is_empty() => return Way::Elsewhere,
@@ -366,44 +541,19 @@ impl Document {
         });
         self.set_tree(table.0);
         self.settled = table.1;
-        let whole = from.zip(to);
+        let whole = from.zip(to).and_then(|(from, to)| {
+            let to = match direct.is_empty() {
+                true => to,
+                false => self.with_blocks_of(&to, &from, |part| direct.contains(part))?,
+            };
+            Some((from, to))
+        });
         let whole = whole.map(|(from, to)| self.between(&from, &to, Some(before), layer.value));
         match whole {
             Some(Ok(done)) if done.left_out.is_empty() && !done.is_extreme => {
                 Way::Layer(done.lines)
             }
             _ => Way::Plain(format!("{} can't do that", layer.label)),
-        }
-    }
-
-    /// The same if there are new parts.
-    fn way_for_parts(
-        &mut self,
-        layer: &SliderSetting,
-        before: &Tree,
-        now: &Tree,
-        added: Vec<String>,
-    ) -> Way {
-        if let Some(why) = Self::why_not_on(layer) {
-            return Way::Plain(why);
-        }
-        let view = creatures(now).find(|c| c.name() == Some(&self.name));
-        let blocks = view.iter().flat_map(|view| view.primitives());
-        let blocks = blocks.filter(|b| b.name().is_some_and(|n| added.iter().any(|a| a == n)));
-        let rest = now.apply(blocks.map(|block| Edit::remove(block.node())).collect());
-        let rest = rest.map(|rest| self.between(before, &rest, None, 1.0));
-        match rest {
-            // Hiding only what is new would leave a hole.
-            Err(_) | Ok(Err(_)) => {
-                Way::Plain("An edit layer can't take parts apart yet".to_owned())
-            }
-            Ok(Ok(rest)) => {
-                if !(rest.lines.is_empty() && rest.left_out.is_empty()) {
-                    let what = "This changed more than the new part";
-                    self.astray = Some(what.to_owned());
-                }
-                Way::Parts(added)
-            }
         }
     }
 
