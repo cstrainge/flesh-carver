@@ -39,6 +39,7 @@ pub use across::lone;
 pub(crate) use across::{NO_PARTS, parts_in};
 pub use cleave::{Cleave, Cleft};
 pub use duplicates::{NewPart, Work};
+pub use edit_layers::Refill;
 pub use grafts::{Given, Graft, Grafted, alike, alike_with};
 pub use points::Renumbered;
 pub use row::{LimbCopy, New, Twin};

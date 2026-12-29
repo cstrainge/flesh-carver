@@ -466,12 +466,31 @@ impl Skin {
     /// How far the skin has come from where the bones have it, for a [`Field`] to wear.
     /// `None` if all of it is in its place.
     pub fn drift(&self) -> Option<Drift> {
-        let shown = self.points.iter().filter_map(|point| {
-            let (home, _) = point.home?;
+        let points = self.points.iter();
+        let away = points.filter_map(|point| Some((point, point.home?.0, point.away)));
+        self.shown(away)
+    }
+
+    /// How far each point is from where the bones have it, to [show](Self::drift_of) that
+    /// again later.
+    pub fn away(&self) -> Arc<[Vec3]> {
+        self.points.iter().map(|point| point.away).collect()
+    }
+
+    /// The same as [`drift`](Self::drift) for a body in some pose, whose skin is so far from
+    /// where the bones have it.
+    pub fn drift_of(&self, body: &Field, away: &[Vec3]) -> Option<Drift> {
+        let homes = self.homes(body).into_iter();
+        let all = self.points.iter().zip(homes).zip(away);
+        self.shown(all.map(|((point, (home, _)), away)| (point, home, *away)))
+    }
+
+    fn shown<'a>(&self, points: impl Iterator<Item = (&'a Point, Vec3, Vec3)>) -> Option<Drift> {
+        let shown = points.map(|(point, home, away)| {
             // It gives less and less the further it is stretched.
             let most = FARTHEST * point.radius;
-            let away = point.away / (1.0 + point.away.length() / most);
-            Some((home + away, away))
+            let away = away / (1.0 + away.length() / most);
+            (home + away, away)
         });
         let shown: Vec<(Vec3, Vec3)> = shown.collect();
         let least = 1e-4 * self.gap;

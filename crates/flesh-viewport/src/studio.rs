@@ -39,6 +39,7 @@ mod fuse;
 mod group;
 mod group_gizmo;
 mod growing_hair;
+mod hair_style;
 mod hide;
 mod in_hand;
 mod isolate;
@@ -76,6 +77,7 @@ mod standing;
 mod straps;
 mod strings;
 mod surveys;
+mod takes;
 mod tight;
 mod trim;
 mod webbing;
@@ -358,6 +360,7 @@ pub struct Studio {
     /// Loose plates in the middle of a swing.
     sway: Sway,
     loose: jiggle::LooseSkin,
+    takes: takes::Takes,
     standing: standing::Standing,
     /// The ground that the flesh has been pressed on since it last changed.
     stood: Option<flesh_kernel::Floor>,
@@ -518,6 +521,7 @@ impl Studio {
             draws_ribs: false,
             sway: Sway::default(),
             loose: jiggle::LooseSkin::default(),
+            takes: Default::default(),
             standing: Default::default(),
             stood: None,
             fans: Vec::new(),
@@ -1949,6 +1953,7 @@ impl Studio {
 
     /// Puts what is loose back where it belongs, to work on it.
     pub fn steady(&mut self) {
+        self.takes.hide();
         self.sway.stop();
         self.repose();
     }
@@ -1956,6 +1961,10 @@ impl Studio {
     /// Goes back to the pose from before [`play`](Self::play) or [`stand`](Self::stand).
     pub fn stop_playing(&mut self) {
         self.stage = None;
+        self.takes.step_down();
+        if self.takes.hide() {
+            self.sway.stop();
+        }
         if let Some(pose) = self.resting.take() {
             self.pose = pose;
             self.repose();
@@ -2022,10 +2031,15 @@ impl Studio {
         self.dose_strokes();
         self.isolate_again();
         self.wear_clay();
-        self.handles = self.find_handles(&pose);
+        // In a move, the hand gets hold of the pose, and not of what swings after it.
+        self.handles = match self.shows_take() {
+            true => self.find_handles(&self.pose),
+            false => self.find_handles(&pose),
+        };
         self.strands = self.strokes.iter().map(|s| self.trace(s)).collect();
         self.settle();
         self.comb();
+        self.take_ripple();
     }
 
     /// Bends the hinge to a point in its range: 0 is open and 1 is closed.
