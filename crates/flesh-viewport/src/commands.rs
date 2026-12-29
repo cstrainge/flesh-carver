@@ -950,6 +950,26 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .under(Menu::Pose, 0)
         .unless(!desk.has_gaze, "Give it an eye first"),
     ];
+    let parts = [
+        (true, "jaw", "Give it a mouth first"),
+        (false, "eyelids", "Give it an eye with lids first"),
+    ];
+    for (jaws, part, why_not) in parts {
+        let is_there = desk.face_dials.iter().any(|dial| dial.is_jaw == jaws);
+        for (open, does) in [(true, "Open"), (false, "Shut")] {
+            let more = match jaws {
+                true => "With Pose you can also drag the lower jaw",
+                false => "With Pose you can also drag a lid",
+            };
+            let mut command = Command::new(
+                format!("{does} the {part}"),
+                more,
+                Action::OpenFaces { jaws, open },
+            );
+            command.run.insert(0, Action::Pick(Tool::Pose));
+            list.push(command.under(Menu::Pose, 0).unless(!is_there, why_not));
+        }
+    }
     if desk.can_animate {
         list.push(animate(desk));
     }

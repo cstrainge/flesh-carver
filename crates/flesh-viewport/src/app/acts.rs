@@ -684,6 +684,16 @@ impl App {
                 self.studio.set_slider(&name, value);
                 self.tuning = Some(Tuning::Joint);
             }
+            Action::OpenFace(index, to) => {
+                self.pause();
+                self.studio.set_face_dial(index, to);
+                self.tuning = Some(Tuning::Expression);
+            }
+            Action::OpenFaces { jaws, open } => {
+                self.pause();
+                self.studio.open_faces(jaws, open);
+                self.changed = true;
+            }
             Action::Express(name, share) => {
                 self.pause();
                 self.studio.express(&name, share);
