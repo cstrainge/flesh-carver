@@ -557,13 +557,13 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .on(desk.show_bones),
         depth(desk, true),
         depth(desk, false),
-        match desk.isolated {
-            Some(_) => Command::new(
+        match desk.isolated.is_some() || !desk.hidden_groups.is_empty() && !desk.can_isolate {
+            true => Command::new(
                 "Show everything",
                 "Brings back the parts that are hidden",
                 Action::ShowAll,
             ),
-            None => Command::new(
+            false => Command::new(
                 "Hide the rest",
                 "Leaves only the limbs that are selected, to work on those",
                 Action::Isolate,

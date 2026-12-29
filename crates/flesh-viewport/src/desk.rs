@@ -341,6 +341,8 @@ pub struct Desk<'a> {
     pub all_segments: Option<bool>,
     /// All of them, with how many parts are in each.
     pub export_groups: Vec<(String, usize)>,
+    /// Those that are out of sight.
+    pub hidden_groups: Vec<String>,
     /// Whether the limits of joints are being set, and not poses.
     pub sets_limits: bool,
     /// Whether it cannot bend forward and back, bend to the side, or twist.
@@ -604,6 +606,8 @@ pub enum Action {
     ExportGroup(String),
     /// Selects all that is in one.
     PickExportGroup(String),
+    /// Hides all that is in one, or shows it again.
+    HideExportGroup(String, bool),
     /// Whether what is sculpted on one segment of a bone goes on all of them.
     AllSegments(bool),
     Turning(Kind),
