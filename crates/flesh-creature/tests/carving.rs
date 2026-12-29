@@ -3,7 +3,7 @@
 
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{
-    Brush, Field, Finish, Move, Places, Pose, Quat, Scar, Stance, Vec2, Vec3, Within,
+    Brush, Field, Finish, Move, Places, Pose, Quat, Scar, Spread, Stance, Vec2, Vec3, Within,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -281,7 +281,13 @@ fn masks_come_back_with_their_paint() {
     let flesh = posed(&document, &[]);
     let grimy = Finish {
         metal: 5,
+        wears: 40,
+        spread: Spread {
+            contrast: 80,
+            ..Spread::default()
+        },
         places: Places {
+            seams: 10,
             folds: 80,
             patchy: 25,
             ..Places::default()
@@ -322,7 +328,7 @@ fn masks_come_back_with_their_paint() {
         text.contains("\nmask Glow_2 kept hidden locked strength 0.35 look #955F57 0.64 0\n"),
         "{text}"
     );
-    let line = "\nmask mist-leak look #955F57 0.64 0 metal 0.05 folds 0.8 patchy 0.25\n";
+    let line = "\nmask mist-leak look #955F57 0.64 0 metal 0.05 wears 0.4 folds 0.8 seams 0.1 patchy 0.25 contrast 0.8\n";
     assert!(text.contains(line), "{text}");
     assert!(text.contains("\nmask empty hidden\n"), "{text}");
 

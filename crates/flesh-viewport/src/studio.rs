@@ -1712,9 +1712,8 @@ impl Studio {
     /// Turns every joint back to rest. Pins hold on to wherever they are then.
     pub fn relax(&mut self) {
         if self.stage.is_some() {
-            let relaxed = self.pose.relaxed();
-            let before = std::mem::replace(&mut self.pose, relaxed);
-            self.note_pose(before);
+            self.pose = self.pose.relaxed();
+            self.set_key();
             return self.repose();
         }
         self.finish_expression();

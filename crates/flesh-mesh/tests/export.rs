@@ -2,8 +2,8 @@ use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Cuts, Expression, Eye, Field, Finish, Follow, Form,
-    Head, HeadMap, Joint, JointId, Mask, Mouth, Part, Places, Plate, Pose, Root, Scar, Stiff,
-    TaperedCapsule, Tug, Turning, Vec2, Vec3, Web, Within,
+    Head, HeadMap, Joint, JointId, Mask, Mouth, Part, Places, Plate, Pose, Root, Scar, Spread,
+    Stiff, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web, Within,
 };
 use flesh_mesh::{
     Coats, Density, Inside, Layer, Model, Role, Surface, Texture, bake, write_fbx, write_obj,
@@ -1152,6 +1152,153 @@ fn a_cut_lays_bare_the_muscle_that_is_there() {
     }
     let [[no_muscle, muscle], [flesh, _]] = shown;
     assert!(no_muscle == 0 && muscle > 10 && flesh > 10, "{shown:?}");
+}
+
+#[test]
+fn wear_lays_bare_a_bone_that_is_close_below() {
+    const SIDE: usize = 512;
+    let mut armature = creature();
+    let flesh = armature.compile().unwrap();
+    let around = (0..24).map(|i| (i as f32 * std::f32::consts::TAU / 24.0).sin_cos());
+    let ring = around.map(|(sin, cos)| Vec3::new(0.08 * cos, 0.25 + 0.11 * sin, 0.2));
+    let ring: Vec<Vec3> = ring.map(|p| Surface::skin(&flesh).settle(p)).collect();
+    let look = |color| Finish {
+        color,
+        ..Finish::SCAR
+    };
+    let mut white = |plate: bool| {
+        if plate {
+            let mut plate = Plate::drawn("shell", &flesh, &ring).unwrap();
+            (plate.stretches, plate.depth) = (true, 1.0);
+            armature.add_plate(plate);
+        }
+        let field = armature.compile().unwrap();
+        let model = Model::new("creature", &armature, &field).unwrap();
+        // How far below the skin it is.
+        let near = field.plates().iter().map(|plate| {
+            let top = field.raycast(plate.center + 2.0 * Vec3::Z, -Vec3::Z);
+            top.map_or(f32::INFINITY, |p| plate.distance(p))
+        });
+        let near = near.fold(f32::INFINITY, f32::min);
+        let coats = Coats {
+            painted: vec![Layer {
+                strength: 1.0,
+                paint: Mask::new("own".into(), &field),
+                wiped: None,
+                finish: Finish {
+                    wears: 100,
+                    places: Places {
+                        top: 100,
+                        bone: 100,
+                        ..Places::default()
+                    },
+                    ..look([0, 220, 0])
+                },
+            }],
+            inside: Inside {
+                layers: vec![
+                    (Within::Bones, look([250, 0, 250])),
+                    (Within::Depth(0.015), look([250, 220, 0])),
+                    (Within::Depth(1.0), look([0, 0, 250])),
+                ],
+                cuts: None,
+            },
+            ..Coats::default()
+        };
+        let all = coated(&model, [], &[], &coats, SIDE);
+        let mut skin = all.iter().filter(|t| t.kind == flesh_mesh::Kind::Skin);
+        let color = skin.find(|texture| texture.shows == "color").unwrap();
+        let pink = color
+            .pixels
+            .chunks(3)
+            .filter(|p| p[0] > 150 && p[2] > 150 && p[1] < 80);
+        (pink.count(), near)
+    };
+    let (none, _) = white(false);
+    let (some, near) = white(true);
+    assert_eq!(none, 0);
+    assert!(some > 20, "{some}, {near}");
+}
+
+#[test]
+fn wear_shows_what_is_inside_and_buildup_fills_the_seams() {
+    const SIDE: usize = 1024;
+    let mut armature = creature();
+    let flesh = armature.compile().unwrap();
+    let around = (0..24).map(|i| (i as f32 * std::f32::consts::TAU / 24.0).sin_cos());
+    let ring = around.map(|(sin, cos)| Vec3::new(0.08 * cos, 0.25 + 0.11 * sin, 0.2));
+    let ring: Vec<Vec3> = ring.map(|p| Surface::skin(&flesh).settle(p)).collect();
+    // It tears through the skin, and the seam shows all the same.
+    armature.add_plate(Plate::drawn("shell", &flesh, &ring).unwrap());
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    let look = |color| Finish {
+        color,
+        ..Finish::SCAR
+    };
+    // How many pixels of the skin are yellow, blue and green.
+    let count = |finish: Finish| {
+        let coats = Coats {
+            painted: vec![Layer {
+                strength: 1.0,
+                paint: Mask::new("own".into(), &field),
+                wiped: None,
+                finish,
+            }],
+            inside: Inside {
+                layers: vec![
+                    (Within::Depth(0.004), look([250, 220, 0])),
+                    (Within::Depth(1.0), look([0, 0, 250])),
+                ],
+                cuts: None,
+            },
+            ..Coats::default()
+        };
+        let all = coated(&model, [], &[], &coats, SIDE);
+        let mut skin = all.iter().filter(|t| t.kind == flesh_mesh::Kind::Skin);
+        let color = skin.find(|texture| texture.shows == "color").unwrap();
+        let mut counts = [0; 3];
+        for pixel in color.pixels.chunks(3) {
+            let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(i32::from);
+            counts[0] += usize::from(r > b + 100 && g > b + 100);
+            counts[1] += usize::from(b > r + 100 && b > g + 100);
+            counts[2] += usize::from(g > r + 60 && g > b + 60);
+        }
+        counts
+    };
+    let green = look([0, 220, 0]);
+    let worn = |wears| Finish {
+        wears,
+        places: Places {
+            edges: 100,
+            ..Places::default()
+        },
+        ..green
+    };
+    let [thin, deep, own] = count(worn(100));
+    assert!(thin > 20 && deep > 20 && own == 0, "{thin}, {deep}, {own}");
+    let [_, deeper, _] = count(worn(30));
+    assert!(deeper < deep, "{deeper} and {deep}");
+    let [thin, deep, own] = count(worn(0));
+    assert!(thin + deep == 0 && own > 20, "{thin}, {deep}, {own}");
+
+    let seams = |size| {
+        count(Finish {
+            places: Places {
+                seams: 100,
+                ..Places::default()
+            },
+            spread: Spread {
+                size,
+                ..Spread::default()
+            },
+            ..green
+        })[2]
+    };
+    let (narrow, usual) = (seams(20), seams(50));
+    assert!(narrow > 20 && usual > narrow, "{narrow} and {usual}");
+    // Only around the plate, which is a small part of the creature.
+    assert!(usual < SIDE * SIDE / 20, "{usual}");
 }
 
 #[test]
