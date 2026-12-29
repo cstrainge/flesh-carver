@@ -177,6 +177,8 @@ const GLIDE: f32 = 1.5;
 
 /// How thick a new limb is, relative to what it grows from.
 const LIMB: f32 = 0.5;
+/// The same on a head, where limbs are ears and horns.
+const EAR: f32 = 0.5;
 /// How thick a new joint is, relative to the one before it.
 const TAPER: f32 = 0.85;
 /// How broadly a new limb melts into the body, relative to its thickness.
@@ -1047,8 +1049,16 @@ impl Studio {
         let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
             return false;
         };
+        // The skin of a head is not that of the bones under it.
+        let head = self.flesh.head_at(hit).and_then(|head| {
+            let mut heads = self.armature.heads().iter();
+            let own = heads.find(|own| own.name == head.name)?;
+            let part = self.flesh.parts().iter().find(|part| part.name == own.home)?;
+            Some((part, head.spot(hit).away))
+        });
         let weights = self.flesh.weights(hit, 0.0);
-        let Some((part, _)) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else {
+        let nearest = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1));
+        let Some(part) = head.map(|(part, _)| part).or(nearest.map(|(part, _)| *part)) else {
             return false;
         };
         let Some(end) = self.armature.find(&part.name) else {
@@ -1061,7 +1071,8 @@ impl Studio {
             from.distance(bone.end()) < (0.6 * bone.radii()[1]).max(0.15 * bone.length());
         let mut bud = match self.armature.parent_of(end) {
             Some(parent)
-                if !(near_end && self.armature.is_tip(end)) && !self.armature.is_sprout(end) =>
+                if head.is_some()
+                    || !(near_end && self.armature.is_tip(end)) && !self.armature.is_sprout(end) =>
             {
                 let [a, b] = [parent, end].map(|j| self.armature.joint_at_rest(j).radius);
                 Bud {
@@ -1069,7 +1080,7 @@ impl Studio {
                     toward: Some((end, t)),
                     base: None,
                     extend: false,
-                    radius: (a + (b - a) * t) * LIMB,
+                    radius: LIMB * head.map_or(a + (b - a) * t, |(_, away)| EAR * away),
                 }
             }
             _ => self.bud_at(end),
