@@ -57,6 +57,10 @@ swiftc -o target/previews target/previews.swift
 cp packaging/clay-ball.png "$cache/$(target/previews name "$folder/with.flesh")"
 target/previews thumbnail "$folder/without.flesh" none
 target/previews thumbnail "$folder/with.flesh" "$pictures/thumbnail.png"
+# Saved just now, and its picture comes a moment later, as it does in the program.
+{ cat "$sample"; echo; echo; } > "$folder/saved.flesh"
+(sleep 2; cp packaging/clay-ball.png "$cache/$(target/previews name "$folder/saved.flesh")") &
+target/previews thumbnail "$folder/saved.flesh" "$pictures/thumbnail-late.png"
 
 for which in without with; do
     qlmanage -p "$folder/$which.flesh" > /dev/null 2>&1 &
@@ -69,4 +73,13 @@ done
 open "$folder"
 sleep 5
 screencapture -x "$pictures/finder.png" || true
+# In columns, Finder has the same preview at the side as the file dialogs.
+defaults write com.apple.finder FXPreferredViewStyle clmv
+killall Finder
+sleep 3
+for which in without with; do
+    open -R "$folder/$which.flesh"
+    sleep 5
+    screencapture -x "$pictures/columns-$which.png" || true
+done
 echo "It is no text to macOS, and shows the creature where there is a picture."

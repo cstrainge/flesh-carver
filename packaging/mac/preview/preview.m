@@ -69,51 +69,60 @@ static void drawOnPaper(NSImage *creature, NSRect page) {
     [NSGraphicsContext restoreGraphicsState];
 }
 
+@interface FleshPage : NSView
+@property NSImage *creature;
+@end
+
+@implementation FleshPage
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    self.needsDisplay = YES;
+}
+
+- (void)drawRect:(NSRect)dirty {
+    NSRect room = NSInsetRect(self.bounds, 12, 12);
+    // In the narrow column of a file dialog there is no room for words.
+    if (!self.creature && room.size.width > 260) {
+        NSMutableParagraphStyle *middle = [NSMutableParagraphStyle new];
+        middle.alignment = NSTextAlignmentCenter;
+        NSRect line = room;
+        line.size.height = 18;
+        [@"Open it in Flesh Carver once to see it here." drawInRect:line withAttributes:@{
+            NSFontAttributeName : [NSFont systemFontOfSize:12],
+            NSForegroundColorAttributeName : NSColor.secondaryLabelColor,
+            NSParagraphStyleAttributeName : middle,
+        }];
+        room.origin.y += 28;
+        room.size.height -= 28;
+    }
+    NSImage *steak = art(@"steak");
+    NSRect page = fit(steak.size, room);
+    if (self.creature) {
+        drawOnPaper(self.creature, page);
+    } else {
+        [steak drawInRect:page];
+    }
+}
+@end
+
 @interface FleshPreview : NSViewController <QLPreviewingController>
 @end
 
 @implementation FleshPreview
 - (void)loadView {
-    self.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 480, 600)];
+    self.view = [[FleshPage alloc] initWithFrame:NSMakeRect(0, 0, 480, 600)];
+    self.preferredContentSize = self.view.frame.size;
 }
 
 - (void)preparePreviewOfFileAtURL:(NSURL *)file completionHandler:(void (^)(NSError *))done {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSImage *creature = creatureIn(file);
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self show:creature];
+            ((FleshPage *)self.view).creature = creature;
+            self.view.needsDisplay = YES;
             done(nil);
         });
     });
-}
-
-- (void)show:(NSImage *)creature {
-    NSImage *steak = art(@"steak");
-    NSImage *shown = !creature ? steak : [NSImage imageWithSize:steak.size flipped:NO drawingHandler:^(NSRect page) {
-        drawOnPaper(creature, page);
-        return YES;
-    }];
-    NSImageView *picture = [NSImageView imageViewWithImage:shown];
-    picture.imageScaling = NSImageScaleProportionallyUpOrDown;
-    // Or it would ask for as much room as the picture has pixels.
-    for (int way = 0; way < 2; way++) {
-        [picture setContentHuggingPriority:1 forOrientation:way];
-        [picture setContentCompressionResistancePriority:1 forOrientation:way];
-    }
-    NSMutableArray *rows = [NSMutableArray arrayWithObject:picture];
-    if (!creature) {
-        NSTextField *hint = [NSTextField wrappingLabelWithString:@"Open it in Flesh Carver once to see it here."];
-        hint.alignment = NSTextAlignmentCenter;
-        hint.textColor = NSColor.secondaryLabelColor;
-        [hint setContentCompressionResistancePriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
-        [rows addObject:hint];
-    }
-    NSStackView *all = [NSStackView stackViewWithViews:rows];
-    all.orientation = NSUserInterfaceLayoutOrientationVertical;
-    all.edgeInsets = NSEdgeInsetsMake(12, 12, 12, 12);
-    all.frame = self.view.bounds;
-    all.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    [self.view addSubview:all];
 }
 @end
 
