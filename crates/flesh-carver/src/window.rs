@@ -10,7 +10,7 @@ use std::{
 };
 
 use flesh_viewport::{
-    OrbitCamera, Print, Tool,
+    Frame, OrbitCamera, Print, Tool,
     app::{self, App, Errand, Picked, Wants},
     colors::{ALARM, BONE, Color, DIM, EDGE, OUT, OXBLOOD, PANEL, RAISED},
     desk::{Action, Opening, Saved, WHICH},
@@ -238,6 +238,10 @@ pub struct Shell {
     /// What the title bar says.
     title: String,
     sharpness: Sharpness,
+    /// What shows, and since when nothing has been different.
+    quiet: Option<(Frame, Instant)>,
+    /// Where the small picture of the creature is taken from, while it is.
+    sitting: Option<OrbitCamera>,
     path: Path,
     pen: Option<Pen>,
     search: Option<Search>,
@@ -288,6 +292,8 @@ impl Shell {
             losses: Vec::new(),
             title: String::new(),
             sharpness: Sharpness::default(),
+            quiet: None,
+            sitting: None,
             path: Path::default(),
             pen: None,
             search: None,
@@ -613,6 +619,32 @@ impl Shell {
         let outline = outline
             .then(|| view.draw_outline(whole, now, window))
             .flatten();
+        let is_settled = is_still && !is_behind && changed.is_none();
+        let is_settled = is_settled && !view.is_rough() && !view.waits_for_more();
+        let since = match self.quiet {
+            Some((last, since)) if last == frame && is_settled => since,
+            _ => {
+                self.quiet = Some((frame, now));
+                self.sitting = None;
+                now
+            }
+        };
+        let portrait = self.app.portrait_after().map(|wait| since + wait);
+        let portrait = match portrait {
+            Some(at) if now >= at && is_settled => {
+                self.sitting = self.sitting.or_else(|| self.app.sit());
+                match self.sitting.map(|camera| view.portray(camera)) {
+                    Some(Some(plate)) => {
+                        self.sitting = None;
+                        self.app.hang(plate);
+                        None
+                    }
+                    Some(None) => Some(now),
+                    None => None,
+                }
+            }
+            portrait => portrait,
+        };
         // The panels were laid out before the creature was measured anew.
         let again = (is_behind || self.is_behind || changed.is_some()).then_some(now);
         let next = again
@@ -621,6 +653,7 @@ impl Shell {
             .chain(more_check)
             .chain(best_check)
             .chain(outline)
+            .chain(portrait)
             .chain(self.app.next_change(now))
             .min();
         self.wake_at(next, window, cx);
