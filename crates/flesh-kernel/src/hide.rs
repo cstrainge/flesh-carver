@@ -51,7 +51,7 @@ const NARROW: f32 = 0.55;
 /// How small the pieces get where the paint ends, relative to their usual size.
 const SMALLEST: f32 = 0.55;
 /// How fast the height may change per unit travelled. Steeper edges are drawn less high.
-const STEEPEST: f32 = 1.7;
+const STEEPEST: f32 = 1.5;
 
 /// What the pieces of one zone look like.
 #[derive(Clone, Copy, Debug, PartialEq)]
