@@ -18,7 +18,9 @@ icon=crates/flesh-carver/icon/mac.icns
 category=public.app-category.graphics-design
 copyright="Copyright © 2026 The FleshCarver contributors. MIT or Apache 2.0."
 # What goes into Contents/Resources.
-resources="pieces LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md crates/flesh-carver/fonts/OFL.txt"
+resources="extensions crates/flesh-creature/pieces LICENSE-MIT LICENSE-APACHE crates/flesh-kernel/THIRD-PARTY.md crates/flesh-carver/fonts/OFL.txt"
+# Tools in TypeScript run on V8, which compiles them on the spot. macOS stops that without this.
+entitlements=crates/flesh-carver/mac.entitlements
 # The files it opens. Leave the ending empty if there are none.
 file_ending=flesh
 file_kind="Flesh Carver Creature"
@@ -150,9 +152,9 @@ plutil -lint -s "$app/Contents/Info.plist"
 xattr -cr "$app"
 # Apple only checks apps with the hardened runtime and a time from its own clock.
 if [ "$sign_as" = - ]; then
-    codesign --force --options runtime --sign - "$app"
+    codesign --force --options runtime --entitlements "$entitlements" --sign - "$app"
 else
-    codesign --force --options runtime --timestamp --sign "$sign_as" "$app"
+    codesign --force --options runtime --entitlements "$entitlements" --timestamp --sign "$sign_as" "$app"
 fi
 codesign --verify --strict --deep "$app"
 

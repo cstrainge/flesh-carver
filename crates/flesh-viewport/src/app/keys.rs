@@ -25,6 +25,15 @@ impl App {
     }
 
     pub fn key(&mut self, key: Key) {
+        if self.is_opening() && self.next.is_none() {
+            let is_command = self.modifiers.control_key() || self.modifiers.super_key();
+            match key {
+                Key::Escape => self.leave_opening(),
+                Key::Character(key) if key == "q" && is_command => self.quit(),
+                _ => {}
+            }
+            return;
+        }
         self.hear(|| Step::Key(key.clone()));
         self.follow_trail();
         // A key that was clicked is for the hand, and makes no shortcuts of the others.
@@ -324,16 +333,20 @@ impl App {
     pub fn pick_up(&mut self, picked: Picked) {
         if let Picked::Drawn(path, picture) = picked {
             for prefab in &mut self.prefabs {
-                if prefab.path.as_ref() == Some(&path) {
+                if prefab.drawn_from.as_ref() == Some(&path) {
                     prefab.picture = picture.clone();
                 }
             }
             self.is_drawing = false;
             return self.redraw();
         }
+        let picked = match picked {
+            Picked::Made(made) => return self.take_made(made),
+            picked => picked,
+        };
         self.hear_picked(&picked);
         match picked {
-            Picked::Drawn(..) => {}
+            Picked::Drawn(..) | Picked::Made(_) => {}
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
             Picked::Export { path, order } => self.export(path, order),
@@ -343,7 +356,7 @@ impl App {
             Picked::NewProject(path) => self.make_project(&path),
             Picked::Piece(path) => self.keep_piece(&path),
             Picked::Body(path) => self.keep_body(&path),
-            Picked::Exported(told) => self.say(told),
+            Picked::Exported(told) => self.say_result(told),
             Picked::Touched => self.check_file(),
             #[cfg(target_os = "macos")]
             Picked::Quit => self.put_away(Next::Quit),

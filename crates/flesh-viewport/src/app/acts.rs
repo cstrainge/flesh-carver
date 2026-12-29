@@ -43,6 +43,7 @@ impl App {
                 self.prefabs = prefabs::all(self.has_begun);
             }
             Action::GoBack => self.close_choices(),
+            Action::StopOpening => self.leave_opening(),
             Action::StartFrom(name) => self.put_away(Next::From(name)),
             Action::KeepBody => self.ask_where_to_keep_body(),
             Action::New(clay) => self.put_away(Next::New(clay)),

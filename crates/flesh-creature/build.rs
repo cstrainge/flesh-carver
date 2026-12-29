@@ -5,13 +5,14 @@ use std::{env, fmt::Write as _, fs, path::Path};
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     let source = env::var("CARGO_MANIFEST_DIR").unwrap();
-    let folder = Path::new(&source).join("../../pieces");
+    let folder = Path::new(&source).join("pieces");
     println!("cargo::rerun-if-changed={}", folder.display());
-    let files = fs::read_dir(&folder).into_iter().flatten().flatten();
-    let files = files.map(|file| file.path());
+    let files = fs::read_dir(&folder).expect("the ready-made pieces belong in this package");
+    let files = files.map(|file| file.unwrap().path());
     let mut files: Vec<_> = files
         .filter(|file| file.extension().is_some_and(|end| end == "flesh"))
         .collect();
+    assert!(!files.is_empty(), "there are no ready-made pieces");
     files.sort();
     let mut list = "&[".to_owned();
     for file in files {

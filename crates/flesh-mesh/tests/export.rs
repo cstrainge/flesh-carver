@@ -11,7 +11,7 @@ use flesh_mesh::{
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
-    let file = include_str!("../../../pieces/deer.flesh");
+    let file = include_str!("../../flesh-creature/pieces/deer.flesh");
     let list = |name: &str| {
         let from = file.find(&format!("{name} = [")).unwrap();
         file[from..].split_once('[').unwrap().1
@@ -2731,4 +2731,39 @@ fn skin_does_not_zigzag_where_limbs_touch() {
     });
     let jumps = jumps.count();
     assert!(jumps * 1000 < quads.len(), "{jumps} of {}", quads.len());
+}
+
+#[test]
+fn skin_that_lies_against_skin_leaves_no_line_in_the_textures() {
+    const SIDE: usize = 512;
+    // Two fingers side by side. The quads go straight over the narrow cleft between them.
+    let joint = |x, y, radius| Joint::new(Vec3::new(x, y, 0.0), radius, 0.001);
+    let mut hand = Armature::new("palm", joint(0.0, 0.0, 0.1));
+    for (side, x) in [("left", 0.046), ("right", -0.046)] {
+        let knuckle = joint(x, 0.1, 0.052);
+        let knuckle = hand.grow(Armature::ROOT, side, knuckle, Bone::default());
+        let tip = joint(1.02 * x, 0.42, 0.045);
+        hand.grow(knuckle, format!("tip_{side}"), tip, Bone::default());
+    }
+    let field = hand.compile().unwrap();
+    let model = Model::new("hand", &hand, &field).unwrap();
+    let steep = |scars: &[Scar]| {
+        let all = baked(&model, scars, &[], SIDE);
+        let normals = all
+            .iter()
+            .find(|texture| texture.shows == "normal")
+            .unwrap();
+        let steep = normals.pixels.chunks(3).filter(|normal| normal[2] < 225);
+        steep.count()
+    };
+    let bare = steep(&[]);
+    assert!(bare < 100, "{bare}");
+    // What is cut into it still shows.
+    let mut scar = Scar::new(0.012);
+    for i in 0..24 {
+        let p = Vec3::new(0.06, 0.15 + 0.008 * i as f32, 0.1);
+        scar.push(&field, Surface::skin(&field).settle(p));
+    }
+    let cut = steep(&[scar]);
+    assert!(cut > bare + 20, "{bare} to {cut}");
 }

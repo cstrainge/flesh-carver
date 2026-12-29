@@ -413,6 +413,7 @@ fn one(job: &Job, run: &Run) -> Result<(Option<String>, Skeleton), Failure> {
         studio.masks(),
         &job.to,
         &settings,
+        &|_| {},
     )
     .map_err(|error| format!("cannot export to {}: {error}", job.to.display()))?;
     if let Some(project) = &run.project {

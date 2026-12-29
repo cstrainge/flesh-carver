@@ -47,6 +47,8 @@ mod timeline;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod view;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod wheel;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod window;
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

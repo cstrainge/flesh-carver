@@ -1,11 +1,12 @@
 [package]
 name = "flesh-plugins"
-description = "An experiment: tools and commands for Flesh Carver in TypeScript"
+description = "Runs Flesh Carver's tools and commands that are written in TypeScript"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+keywords = ["plugins", "typescript", "creature"]
+categories = ["development-tools", "graphics"]
 
 [dependencies]
 deno_ast = { version = "0.54", features = ["transpiling"] }

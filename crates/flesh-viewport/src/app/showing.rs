@@ -647,6 +647,7 @@ impl App {
             notices: &self.notices,
             message: match &self.message {
                 Some((text, _)) => Some(text),
+                None if self.working.is_some() => self.working.as_deref(),
                 None if self.studio.is_unveiling() => Some("Bringing your sculpting back..."),
                 None if self.studio.is_catching_up() => {
                     Some("Redoing what you sculpted on top of that...")
@@ -658,10 +659,14 @@ impl App {
             searches: self.searches,
             print: self.asks_to_print.then_some(self.print),
             order: self.asks_to_export.then_some(self.order),
+            stays_behind: (self.asks_to_export || self.asks_to_print)
+                .then(|| export::left_behind(self.studio.strokes()))
+                .flatten(),
             recent: &self.recent,
             choices: self.choices.as_deref().filter(|_| self.crashed.is_empty()),
             prefabs: &self.prefabs,
             can_go_back: self.has_begun,
+            opening: self.opening_shown(),
         }
     }
 
