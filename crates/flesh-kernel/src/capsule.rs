@@ -533,6 +533,14 @@ impl TaperedCapsule {
         )
     }
 
+    /// The lowest and the highest corner of a box around all of it. Much tighter than the
+    /// [sphere](Self::bounding_sphere) where it is long and thin.
+    pub fn bounding_box(&self) -> (Vec3, Vec3) {
+        let around = self.bounding_sphere().1 - 0.5 * self.length();
+        let end = self.end();
+        (self.start.min(end) - around, self.start.max(end) + around)
+    }
+
     /// No part of the flesh is further from the bone than this.
     fn widest(&self) -> f32 {
         // Between its ends the section never reaches further than the wider of

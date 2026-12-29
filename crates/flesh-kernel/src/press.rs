@@ -104,11 +104,8 @@ impl Press {
         let flat = |p: Vec3| Vec2::from(along.map(|way| (p - middle).dot(way)));
         // The skin can be a bit further out than the limbs.
         let (_, high) = flesh.bounding_box();
-        let limbs = flesh
-            .parts()
-            .iter()
-            .map(|part| part.posed.bounding_sphere());
-        let top = limbs.fold(Vec3::NEG_INFINITY, |top, (at, r)| top.max(at + r));
+        let limbs = flesh.parts().iter().map(|part| part.posed.bounding_box().1);
+        let top = limbs.fold(Vec3::NEG_INFINITY, Vec3::max);
         let swell = (high - top).max_element().max(0.0);
         let (mut low, mut end) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
         let mut thinnest = f32::INFINITY;

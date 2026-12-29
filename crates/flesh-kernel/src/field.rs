@@ -1868,8 +1868,9 @@ impl Field {
         let softest = self.parts.iter().map(|part| part.softness);
         let swell = softest.fold(0.0, f32::max) + self.fold_height();
         let parts = self.parts.iter().map(|part| {
-            let (center, radius) = part.posed.bounding_sphere();
-            (center, radius + swell + part.max_relief())
+            let (low, high) = part.posed.bounding_box();
+            let more = swell + part.max_relief();
+            (low - more, high + more)
         });
         let webs = self.webs.iter().map(|web| {
             let radius = web.panel.radius + 0.25 * web.softness;
@@ -1889,11 +1890,12 @@ impl Field {
         let drift = self.moved_most();
         let more =
             coat + worn + drift + max_relief(self.joint_detail.as_ref()) + self.furthest_tug();
-        let spheres = parts.chain(webs).chain(heads).chain(plates).chain(eyes);
-        let (low, high) = spheres.fold(
+        let spheres = webs.chain(heads).chain(plates).chain(eyes);
+        let (low, high) = parts.chain(spheres.map(|(c, r)| (c - r, c + r))).fold(
             (Vec3::INFINITY, Vec3::NEG_INFINITY),
-            |(low, high), (c, r)| (low.min(c - r - more), high.max(c + r + more)),
+            |(low, high), (a, b)| (low.min(a), high.max(b)),
         );
+        let (low, high) = (low - more, high + more);
         let (center, radius) = self.bounding_sphere();
         (low.max(center - radius), high.min(center + radius))
     }

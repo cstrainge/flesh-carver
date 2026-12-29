@@ -18,6 +18,8 @@ use crate::{
 
 /// About how many cells there are, and the most words that they take.
 const CELLS: f32 = 200_000.0;
+/// How much room there is where a creature outgrew its map, as a part of its longest side.
+const GROWTH: f32 = 0.2;
 const MOST_WORDS: usize = 16 << 20;
 /// Cells along each side of a block.
 const BLOCK: usize = 4;
@@ -295,7 +297,7 @@ impl SpaceMap {
         });
         let grid = kept.cloned().unwrap_or_else(|| {
             let most = device.limits().max_texture_dimension_3d as usize / SAMPLES - BLOCK;
-            Grid::new(field, scar_height, marks, held.is_some(), most)
+            Grid::new(field, scar_height, marks, held.as_ref(), most)
         });
         let mut is_all = change.is_all || held.as_ref() != Some(&grid);
         let Grid {
@@ -481,12 +483,22 @@ fn in_parts(count: u32, run: impl Fn(u32, u32)) {
 }
 
 impl Grid {
-    /// One that fits the creature. If it `grew` out of the last one, it may go on.
-    fn new(field: &Field, scars: f32, marks: [usize; 2], grew: bool, most: usize) -> Self {
+    /// One that fits the creature. Where it grew out of the `last` one, it may go on.
+    fn new(field: &Field, scars: f32, marks: [usize; 2], last: Option<&Self>, most: usize) -> Self {
         let (low, high) = field.bounding_box();
         let size = (high - low).max(Vec3::splat(1e-3));
-        let room = if grew { 0.06 } else { 0.01 } * size.max_element();
-        let (low, size) = (low - room, size + 2.0 * room);
+        // A limb that is pulled out needs a lot of room on one side. Room all around would make
+        // every cell bigger.
+        let ahead = Vec3::splat(GROWTH * size.max_element()).min(0.5 * size);
+        let (mut below, mut above) = (Vec3::ZERO, Vec3::ZERO);
+        if let Some(last) = last {
+            let (last_low, last_high) = last.bounds();
+            // Room that is left stays, or two sides that grow would take turns.
+            below = Vec3::select(low.cmplt(last_low), ahead, (low - last_low).min(ahead));
+            above = Vec3::select(high.cmpgt(last_high), ahead, (last_high - high).min(ahead));
+        }
+        let room = 0.01 * size.max_element();
+        let (low, size) = (low - room - below, size + 2.0 * room + below + above);
         let mut edge = (size.element_product() / CELLS).cbrt();
         // For something long and thin.
         edge = edge.max(size.max_element() / most.min(512) as f32);
@@ -519,11 +531,16 @@ impl Grid {
 
     /// Whether the creature is in it, and not lost in there.
     fn holds(&self, field: &Field) -> bool {
-        let size = Vec3::from(self.blocks.map(|n| (n * BLOCK) as f32)) * self.edge;
+        let (own_low, own_high) = self.bounds();
         let (low, high) = field.bounding_box();
-        low.cmpge(self.low).all()
-            && high.cmple(self.low + size).all()
-            && (high - low).element_product() > 0.4 * size.element_product()
+        low.cmpge(own_low).all()
+            && high.cmple(own_high).all()
+            && (high - low).element_product() > 0.25 * (own_high - own_low).element_product()
+    }
+
+    fn bounds(&self) -> (Vec3, Vec3) {
+        let size = Vec3::from(self.blocks.map(|n| (n * BLOCK) as f32)) * self.edge;
+        (self.low, self.low + size)
     }
 
     fn is_right_for(&self, field: &Field, scars: f32) -> bool {
@@ -566,4 +583,35 @@ fn solid(device: &wgpu::Device, format: wgpu::TextureFormat, sides: [u32; 3]) ->
         view_formats: &[],
     });
     texture.create_view(&Default::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use flesh_kernel::{Armature, Bone, Joint, Pose};
+
+    use super::*;
+
+    #[test]
+    fn a_limb_that_is_pulled_out_seldom_needs_a_new_map() {
+        let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.1, 0.03));
+        let joint = Joint::new(Vec3::new(0.3, 0.0, 0.0), 0.05, 0.03);
+        let arm = body.grow(Armature::ROOT, "arm".to_owned(), joint, Bone::default());
+        let mut last: Option<Grid> = None;
+        let mut count = 0;
+        for step in 0..60 {
+            let mut pose = Pose::default();
+            pose.stretch(arm, 1.0 + step as f32 / 60.0);
+            let field = body.compile_posed(&pose).unwrap();
+            if !last.as_ref().is_some_and(|grid| grid.holds(&field)) {
+                let grid = Grid::new(&field, 0.0, [1; 2], last.as_ref(), 512);
+                assert!(
+                    grid.holds(&field),
+                    "step {step}: it is no good from the start"
+                );
+                last = Some(grid);
+                count += 1;
+            }
+        }
+        assert!(count <= 5, "{count} maps");
+    }
 }
