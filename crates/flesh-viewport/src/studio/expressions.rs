@@ -534,7 +534,8 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("flesh-snarl-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("deer.flesh");
-        std::fs::write(&path, DEER).unwrap();
+        let deer = DEER.replacen("head face {", "head face {\n      export = mask", 1);
+        std::fs::write(&path, deer).unwrap();
         let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
         studio.set_mirror(true);
         let text = |studio: &Studio| studio.document.as_ref().unwrap().text();
@@ -635,6 +636,15 @@ mod tests {
         assert_eq!(studio.expressions(), [("noseSneer".into(), 1.0)]);
         assert!((open(&studio) - jaw).abs() < 1e-3);
         assert_eq!(studio.flesh.tugs().len(), 2);
+        // A head can go out of sight on its own, with its eyes and what pulls at its lips.
+        assert_eq!(studio.export_groups(), [("mask".into(), 1)]);
+        assert!(studio.hide_group("mask", true));
+        let seen = studio.seen();
+        assert!(seen.heads().is_empty() && seen.eyes().is_empty());
+        assert!(!seen.parts().is_empty() && seen.tugs().iter().all(|tug| tug.lip.is_none()));
+        let brow = place.origin + place.turn * Vec3::new(0.0, 0.1, 0.4) * place.length;
+        assert!(seen.distance(brow).value > studio.flesh.distance(brow).value + 0.01);
+        assert!(studio.hide_group("mask", false) && studio.seen().heads().len() == 1);
         // The slider plays it, as one step.
         studio.express("noseSneer", 0.2);
         studio.express("noseSneer", 0.5);
