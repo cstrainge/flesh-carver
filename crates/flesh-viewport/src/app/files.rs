@@ -362,6 +362,7 @@ impl App {
         self.errands.push(Errand::Work(Box::new(move || {
             let settings = Settings {
                 in_layers: order.in_layers,
+                for_unreal: order.for_unreal,
                 side: order.side,
                 size,
                 ..Settings::default()

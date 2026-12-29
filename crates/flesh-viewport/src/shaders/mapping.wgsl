@@ -37,7 +37,7 @@ struct Pages {
     free: atomic<i32>,
     which: array<u32>,
 }
-@group(0) @binding(17) var<storage, read_write> pages: Pages;
+@group(0) @binding(18) var<storage, read_write> pages: Pages;
 // The marked segments with flesh, group by group, and where each group starts.
 const MOST_KEPT = 192u;
 const MOST_GROUPS = 32u;
@@ -94,13 +94,14 @@ fn thin_out(to: u32, count: u32, groups: u32) {
 // `flesh_near`, but each part gets the benefit of the doubt. A block also marks what its
 // clay can come from.
 fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
-    let steepest = map_number(MAP_SLOPE);
+    let beyond = r + MAP_BEYOND * map_number(MAP_EDGE);
+    let steepest = map_number(MAP_SLOPE) * press_steep(here, beyond);
     let doubt = steepest * r;
     // Flesh is measured where its skin was before it moved, which can be further apart there.
     let c = undrifted(here);
-    let wide = r * drift_steep();
-    let beyond = r + MAP_BEYOND * map_number(MAP_EDGE);
-    let wide_beyond = beyond * drift_steep();
+    let moved_steep = drift_steep_near(here, beyond);
+    let wide = r * moved_steep;
+    let wide_beyond = beyond * moved_steep;
     var nearest_group = 1e6;
     var group = 0u;
     var d = 1e6;
@@ -255,9 +256,10 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     map[to + CELL_CLAY] = bitcast<u32>(clay_reach);
 }
 
-// How big a ball has nothing in it around where `flesh` is from.
-fn room_of(flesh: Flesh) -> f32 {
-    return min((flesh.distance - map_number(MAP_SCARS)) / flesh.slope, flesh.horizon);
+// How big a ball has nothing in it around `p`, where `flesh` is from.
+fn room_of(p: vec3f, flesh: Flesh) -> f32 {
+    let room = min((flesh.distance - map_number(MAP_SCARS)) / flesh.slope, flesh.horizon);
+    return room_above_press(p, room);
 }
 
 fn block_words(block: vec3u) -> u32 {
@@ -310,8 +312,8 @@ fn map_blocks(@builtin(global_invocation_id) block: vec3u) {
     let to = block_words(block);
     let fresh = to - MAP_HEAD + map[MAP_FRESH];
     mark(fresh, 0u, c, 0.8661 * edge, true);
-    let flesh = flesh_in(c, map_number(MAP_SLOPE), 0u);
-    map[fresh + CELL_ROOM] = bitcast<u32>(room_of(flesh));
+    let flesh = flesh_in(c, map_number(MAP_SLOPE) * press_steep(c, 0.0), 0u);
+    map[fresh + CELL_ROOM] = bitcast<u32>(room_of(c, flesh));
     map[fresh + CELL_DISTANCE] = bitcast<u32>(flesh.distance);
     map[fresh + BLOCK_CHANGED] = u32(has_changed(to, fresh, c, 0.8661 * edge));
     let end = map[MAP_CELL_WORDS];
@@ -361,7 +363,8 @@ fn map_cells(@builtin(global_invocation_id) id: vec3u, @builtin(workgroup_id) gr
     let words = map[MAP_CELL_WORDS];
     let to = cell_words(cell);
     let middle = map_low() + (vec3f(block) + 0.5) * 4.0 * edge;
-    let steepest = map_number(MAP_SLOPE);
+    let around = distance(c, middle) + (4.0 + MAP_CLOSE) * edge;
+    let steepest = map_number(MAP_SLOPE) * press_steep(c, around);
     var room = map_number(parent + CELL_ROOM) - distance(c, middle);
     // Out in the open, and deep inside.
     let deep = map_number(parent + CELL_DISTANCE) + steepest * (distance(c, middle) + 4.0 * edge);
@@ -369,9 +372,9 @@ fn map_cells(@builtin(global_invocation_id) id: vec3u, @builtin(workgroup_id) gr
     var d = FAR;
     if is_close {
         is_mapping = true;
-        let flesh = flesh_in(c, steepest, parent);
+        let flesh = flesh_in(c, map_number(MAP_SLOPE) * press_steep(c, 0.0), parent);
         d = flesh.distance;
-        room = max(room, room_of(flesh));
+        room = max(room, room_of(c, flesh));
         is_close = room <= MAP_CLOSE * edge && d + steepest * MAP_CLOSE * edge >= 0.0;
         if is_least && d > edge {
             // Next to what is known, it would look like a very steep place.
@@ -558,7 +561,7 @@ fn map_samples(
     if is_used && is_close {
         let p = map_low() + (vec3f(id) + 0.5) * edge / f32(CELL_SAMPLES);
         near_is_enough = true;
-        d = flesh_in(p, map_number(MAP_SLOPE), to).distance;
+        d = flesh_in(p, map_number(MAP_SLOPE) * press_steep(p, 0.0), to).distance;
     } else if is_used {
         let spot = (vec3f(id) + 0.5) / f32(CELL_SAMPLES) - 0.5;
         let first = floor(spot);

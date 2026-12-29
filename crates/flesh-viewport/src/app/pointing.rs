@@ -3,8 +3,23 @@
 use super::*;
 
 impl App {
-    /// Works out what a drag from here would do, to show it.
+    /// Works out what a drag from here would do, to show it. The pointer is an open hand
+    /// wherever a drag turns the view, and nowhere else.
     pub(super) fn point(&mut self) {
+        self.point_at();
+        let is_free = !self.is_steering() && self.playing.is_none();
+        let is_here = !self.is_over_panel() && self.aim.is_none();
+        let is_boxing = self.tool == Tool::Select && self.makes() && self.splits.is_none();
+        if is_boxing && is_free && is_here {
+            self.pointer = CursorIcon::Crosshair;
+        }
+        let is_adding = self.modifiers.shift_key() && self.holds.is_empty();
+        if is_adding && is_here && self.playing.is_none() && self.can_add_part() {
+            self.pointer = CursorIcon::PointingHand;
+        }
+    }
+
+    fn point_at(&mut self) {
         self.hovered = None;
         self.grip = None;
         self.limit = None;
@@ -16,7 +31,10 @@ impl App {
         self.held_knot = None;
         self.pointer = CursorIcon::Grab;
         // To a brush, Shift and Alt mean something else.
-        let has_brush = (self.tool == Tool::Sculpt || self.paints()) && !self.picks_strokes;
+        let is_other = (self.tool == Tool::Scar || self.paints())
+            && self.modifiers.alt_key()
+            && !self.modifiers.shift_key();
+        let has_brush = (self.tool == Tool::Sculpt || is_other) && !self.picks_strokes;
         let has_brush =
             has_brush || self.combs() || self.paints_hair() || self.tool == Tool::Duplicate;
         let is_steering = self.is_steering() && !has_brush;
@@ -25,8 +43,14 @@ impl App {
             return;
         }
         // A trim can start anywhere.
-        if self.trims() || self.tool == Tool::Vein && self.makes() {
+        if self.trims() {
             self.pointer = CursorIcon::Crosshair;
+            return;
+        }
+        if self.tool == Tool::Vein && self.makes() {
+            if self.is_on_skin() {
+                self.pointer = CursorIcon::Crosshair;
+            }
             return;
         }
         if self.picks_strokes {
@@ -35,6 +59,8 @@ impl App {
             self.stroke_under = under.first().copied();
             if self.stroke_under.is_some() {
                 self.pointer = CursorIcon::Move;
+            } else if self.tool == Tool::Vein && self.is_on_skin() {
+                self.pointer = CursorIcon::Default;
             }
             return;
         }
@@ -50,10 +76,15 @@ impl App {
             return;
         }
         if matches!(self.tool, Tool::Plate | Tool::String) && self.makes() {
-            self.pointer = match self.is_on_skin() {
-                true => CursorIcon::Copy,
-                false => CursorIcon::Crosshair,
+            let is_on_beat = || {
+                self.tool == Tool::String
+                    && self
+                        .touch()
+                        .is_some_and(|(at, reach)| self.studio.beat_near(at, reach).is_some())
             };
+            if self.is_on_skin() || is_on_beat() {
+                self.pointer = CursorIcon::Copy;
+            }
             return;
         }
         if self.tool == Tool::String
@@ -105,13 +136,16 @@ impl App {
         if self.tool == Tool::Hair
             && let Some((at, reach)) = self.touch()
         {
-            self.pointer = CursorIcon::Crosshair;
+            let is_on_lock = self.studio.lock_near(&self.camera, at, reach).is_some();
+            if is_on_lock || self.is_on_skin() {
+                self.pointer = CursorIcon::Crosshair;
+            }
             if self.combs() || self.paints_hair() {
                 return;
             }
             if self.studio.lock_dot_near(&self.camera, at, reach).is_some() {
                 self.pointer = CursorIcon::Move;
-            } else if self.studio.lock_near(&self.camera, at, reach).is_some() {
+            } else if is_on_lock {
                 self.pointer = CursorIcon::PointingHand;
             }
             return;
@@ -122,8 +156,10 @@ impl App {
                 CursorIcon::Copy
             } else if !self.makes() && (is_on_line || self.web_under_cursor().is_some()) {
                 CursorIcon::Move
-            } else {
+            } else if self.is_on_skin() {
                 CursorIcon::Default
+            } else {
+                CursorIcon::Grab
             };
             return;
         }
@@ -269,6 +305,7 @@ impl App {
                     match self.studio.mouth_under(eye, ray) {
                         Some(true) if self.studio.is_on_mouth_corner(eye, ray) => CursorIcon::Grab,
                         Some(true) => CursorIcon::Move,
+                        _ if !self.makes() => CursorIcon::Default,
                         Some(false) => CursorIcon::Copy,
                         None => CursorIcon::NotAllowed,
                     }
@@ -279,9 +316,11 @@ impl App {
                             CursorIcon::Grab
                         }
                         Some(_) => CursorIcon::Move,
-                        None => CursorIcon::Copy,
+                        None if self.makes() => CursorIcon::Copy,
+                        None => CursorIcon::Default,
                     }
                 }
+                Tool::Fan if self.makes() => CursorIcon::Copy,
                 Tool::Fan if self.studio.nose_under(self.camera.eye(), ray).is_some() => {
                     CursorIcon::Move
                 }
@@ -289,8 +328,7 @@ impl App {
                 Tool::Skin if !self.paints() => CursorIcon::PointingHand,
                 Tool::Grow if self.makes() => CursorIcon::Copy,
                 Tool::Grow if self.hovered.is_some() => CursorIcon::Move,
-                Tool::Grow | Tool::String | Tool::Plate => CursorIcon::Default,
-                Tool::Fan => CursorIcon::Copy,
+                Tool::Grow | Tool::String | Tool::Plate | Tool::Fan => CursorIcon::Default,
                 Tool::Select
                 | Tool::Web
                 | Tool::Skin

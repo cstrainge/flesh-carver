@@ -96,6 +96,8 @@ struct Point {
     /// makes it, from 0 to 1.
     give: f32,
     loose: f32,
+    /// How much of the flesh here is painted fat, and how loose that is.
+    fat: [f32; 2],
     threads: std::ops::Range<usize>,
     /// Where the bones have it, and how they turned it. `None` before the first frame.
     home: Option<(Vec3, Mat3)>,
@@ -167,13 +169,28 @@ impl Skin {
                     });
             }
             let give = (give + PLUMP * armature.fat()).max(0.0);
+            let normal = body.normal_at_rest(*spot);
+            let mut fat = [0.0; 2];
+            let limb = radius.max(1e-4);
+            for pad in body.pads().iter() {
+                let share = pad.share(*spot, normal);
+                let [known, loose] = fat;
+                let all = share + known * (1.0 - share);
+                if all > 0.0 {
+                    let loose = (share * pad.kind.loose + (all - share) * loose) / all;
+                    fat = [all, loose];
+                }
+                // Thicker flesh swings further.
+                radius += pad.height(*spot, normal, limb);
+            }
             points.push(Point {
                 held,
-                normal: body.normal_at_rest(*spot),
+                normal,
                 radius: radius.max(1e-4),
                 bulk: 1.0,
                 give,
                 loose: 0.0,
+                fat,
                 threads: 0..0,
                 home: None,
                 away: Vec3::ZERO,
@@ -220,7 +237,9 @@ impl Skin {
     /// Makes all of it looser or firmer.
     pub fn set_jiggle(&mut self, jiggle: f32) {
         for point in &mut self.points {
-            point.loose = (jiggle.clamp(0.0, 1.0) * point.give).min(1.0);
+            let all = (jiggle.clamp(0.0, 1.0) * point.give).min(1.0);
+            let [share, loose] = point.fat;
+            point.loose = all + (loose - all) * share;
         }
         let pulls: Vec<f32> = self.points.iter().map(|p| p.thread(self.gap)).collect();
         for (i, point) in self.points.iter().enumerate() {
@@ -466,6 +485,31 @@ impl Skin {
         self.shown(all.map(|((point, (home, _)), away)| (point, home, *away)))
     }
 
+    /// How far a drift of this skin takes the flesh around the middle of some bones, on the
+    /// whole. Each of `lumps` is the bones between two joints, in a row.
+    pub(crate) fn lumps_in(&self, body: &Field, drift: &Drift, lumps: &[Vec<&str>]) -> Vec<Vec3> {
+        let mut sums = vec![(Vec3::ZERO, 0.0); lumps.len()];
+        let homes = self.homes(body);
+        for (point, (home, _)) in self.points.iter().zip(homes) {
+            for (bone, coords, held) in &point.held {
+                let name = &*self.bones[*bone];
+                for (parts, sum) in lumps.iter().zip(&mut sums) {
+                    let Some(i) = parts.iter().position(|part| *part == name) else {
+                        continue;
+                    };
+                    let along = (i as f32 + coords.t.clamp(0.0, 1.0)) / parts.len() as f32;
+                    let weight = held * 4.0 * along * (1.0 - along);
+                    // The skin that belongs here is where the drift has taken it.
+                    let there = home + drift.at(home);
+                    sum.0 += weight * drift.at(there);
+                    sum.1 += weight;
+                }
+            }
+        }
+        let sums = sums.into_iter();
+        sums.map(|(sum, total)| sum / total.max(1e-9)).collect()
+    }
+
     fn shown<'a>(&self, points: impl Iterator<Item = (&'a Point, Vec3, Vec3)>) -> Option<Drift> {
         let shown = points.map(|(point, home, away)| {
             // It gives less and less the further it is stretched.
@@ -506,6 +550,10 @@ fn key(armature: &Armature, body: &Field) -> Key {
             let joint = armature.joint_at_rest(joint);
             digest.numbers([joint.tone, joint.fat]);
         }
+    }
+    for pad in body.pads().iter() {
+        pad.digest(&mut digest);
+        digest.number(pad.kind.loose);
     }
     for head in body.heads() {
         head.digest_at_rest(&mut digest);

@@ -43,7 +43,7 @@ impl Copied {
     /// Takes a while. See [`Engine::warm_up`].
     pub fn engine() -> Result<Engine, Box<dyn Error>> {
         let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
-        Ok(Engine::warm_up(gpu, FORMAT))
+        Engine::warm_up(gpu, FORMAT)
     }
 
     pub fn new(engine: Engine) -> Self {
@@ -59,6 +59,11 @@ impl Copied {
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, studio: &Studio) {
         self.engine.load(studio);
+        self.forget();
+    }
+
+    /// Draws the next one, even if it is the same.
+    pub fn forget(&mut self) {
         self.drawn = None;
     }
 

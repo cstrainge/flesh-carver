@@ -50,6 +50,11 @@ use crate::{
     view::{Sharpness, View},
 };
 
+/// How often to look whether hair can be drawn.
+const MORE_CHECK: Duration = Duration::from_millis(100);
+/// How often to look whether the creature can be drawn better than roughly.
+const BEST_CHECK: Duration = Duration::from_millis(250);
+
 const MORE_USAGE: &str = "\
 The new window, flesh-desk, also knows:
   --copy           Show the creature the way Windows has to, through memory";
@@ -239,6 +244,8 @@ impl Shell {
             let may_close = shell.update(cx, |this, cx| {
                 this.app.quit();
                 this.follow(window, cx);
+                // It may ask what to do with unsaved work, and nothing else would draw that.
+                cx.notify();
                 this.app.is_done()
             });
             may_close.unwrap_or(true)
@@ -467,7 +474,7 @@ impl Shell {
             self.grid.close();
         }
         if self.app.desk().timeline.is_some() {
-            self.rooms.time = Rooms::TIMELINE;
+            self.rooms.time = self.rooms.timeline();
         } else {
             self.time.shows_moves = false;
             self.end_typing(false, window, cx);
@@ -502,16 +509,27 @@ impl Shell {
         };
         let now = Instant::now();
         let (frame, is_still) = self.app.frame();
+        match view.improve() {
+            Ok(true) => self.sharpness.reset(),
+            Ok(false) => {}
+            Err(error) => {
+                self.view = None;
+                self.problem = Some(error.to_string());
+                return cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
+        }
+        let best_check = view.is_rough().then_some(now + BEST_CHECK);
         let changed = self.app.changed().map(|studio| view.load(studio));
         if changed.is_some() {
             self.sharpness.reset();
-        } else if view.is_due() {
+        } else if view.has_more_come() {
             view.load(self.app.studio());
             self.sharpness.reset();
         }
         if frame.tool == Tool::Hair {
             view.expect_hair();
         }
+        let more_check = view.waits_for_more().then_some(now + MORE_CHECK);
         let want = self.sharpness.settle(frame, is_still, view.share(), now);
         let is_behind = match view.draw(want, area, window) {
             Ok(is_behind) => is_behind,
@@ -534,8 +552,9 @@ impl Shell {
         let again = (is_behind || self.is_behind || changed.is_some()).then_some(now);
         let next = again
             .into_iter()
-            .chain(view.next_check(now))
             .chain(self.sharpness.sharpens_at())
+            .chain(more_check)
+            .chain(best_check)
             .chain(outline)
             .chain(self.app.next_change(now))
             .min();
@@ -548,6 +567,11 @@ impl Shell {
         // What sticks out would lie over the panels.
         let mask = Some(ContentMask { bounds: area });
         window.with_content_mask(mask, |window| paint(&marks, area.origin, window, cx));
+        let at = window.mouse_position();
+        let is_making = self.app.desk().cursor == CursorIcon::Copy;
+        if LACKS_PLUS && is_making && window.is_window_hovered() && self.shows_creature_at(at) {
+            plus(at, window);
+        }
         self.app.drawn();
         if self.view.as_ref().is_some_and(View::is_lost) {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
@@ -747,6 +771,18 @@ impl Shell {
         self.view.as_ref().and_then(View::outline)
     }
 
+    pub fn shows_side(&self) -> bool {
+        self.rooms.side > 0.0
+    }
+
+    pub fn is_searching(&self) -> bool {
+        self.search.is_some()
+    }
+
+    pub fn turn_side(&mut self) {
+        self.folds.side = Some(self.shows_side());
+    }
+
     pub fn show_side(&mut self) {
         self.folds.side = Some(false);
     }
@@ -845,7 +881,10 @@ impl Shell {
                 look::button("prefabs", false).child("Prefabs").on_click(
                     cx.listener(|this, _, window, cx| this.act(Action::Choose, window, cx)),
                 ),
-                "Ready bodies and parts, and your own creatures",
+                match desk.choices {
+                    None => "Ready bodies and parts, and your own creatures",
+                    Some(_) => "",
+                },
             ))
             .child(self.find_button(cx))
             .child(
@@ -940,10 +979,7 @@ impl Shell {
                 )
             });
             return Some(self.asking(
-                match order.in_layers {
-                    true => "Export bones and flesh apart",
-                    false => "Export whole creature",
-                },
+                order.title(),
                 TEXTURES,
                 vec![sizes.into()],
                 [
@@ -1079,19 +1115,50 @@ impl Shell {
     }
 
     /// Which tool is in hand and what there is to say, until there are panels.
-    fn status(&self) -> impl IntoElement + use<> {
+    fn status(&self, window: &Window) -> impl IntoElement + use<> {
         let desk = self.app.desk();
         let told = desk.message.map(str::to_owned);
         let hint = match &desk.timeline {
-            _ if let Some(what) = self.stack.hot => what.hint(),
-            Some(_) if desk.is_playing => "Playing. Stop it, or click the line, to work on a frame.",
+            _ if let Some(what) = self.stack.hot => what.hint().into(),
+            Some(_) if desk.is_playing => {
+                "Playing. Stop it, or click the line, to work on a frame.".into()
+            }
             Some(line) if line.keys.is_empty() => {
                 "Pose the creature to make the first key. Then click further along and pose it again."
+                    .into()
             }
-            Some(_) => "Posing makes a key at this frame. Drag a key to move it, with Alt to copy it.",
+            Some(_) => {
+                "Posing makes a key at this frame. Drag a key to move it, with Alt to copy it.".into()
+            }
             None => flesh_viewport::plain::hint(&desk),
+        };
+        // What the tool does comes first, so this only shows where there is room for both.
+        let view =
+            (self.rooms.window[0] >= 1400.0).then(|| flesh_viewport::plain::view_hint(&desk));
+        let color = tint(if told.is_some() { ALARM } else { BONE });
+        let whole = told.unwrap_or_else(|| hint.into_owned());
+        let width = |text: &str| {
+            let run = gpui::TextRun {
+                len: text.len(),
+                font: gpui::font(FONT),
+                color: color.into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let text = gpui::SharedString::from(text.replace('\n', " "));
+            let system = window.text_system();
+            f32::from(system.shape_line(text, px(STATUS_TEXT), &[run], None).width)
+        };
+        let gaps = 40.0;
+        let more = "More…";
+        let room = self.rooms.window[0] - gaps - view.map_or(0.0, |view| width(view) + gaps);
+        let shown = match width(&whole) <= room {
+            true => whole.as_str(),
+            false => sentences(&whole, |text| width(text) <= room - width(more) - gaps),
         }
         .to_owned();
+        let is_cut = shown.len() < whole.len();
         div()
             .absolute()
             .left_0()
@@ -1104,16 +1171,31 @@ impl Shell {
             .gap_4()
             .px_3()
             .bg(tint(DEEP))
-            .text_size(px(13.0))
-            .text_color(tint(if told.is_some() { ALARM } else { BONE }))
-            .child(div().min_w_0().truncate().child(told.unwrap_or(hint)))
-            .child(div().flex_1())
-            // What the tool does comes first, so this only shows where there is room for both.
-            .when(self.rooms.window[0] >= 1400.0, |line| {
-                let view = flesh_viewport::plain::view_hint(&desk);
-                line.child(div().flex_none().text_color(tint(DIM)).child(view))
+            .text_size(px(STATUS_TEXT))
+            .text_color(color)
+            .child(div().min_w_0().truncate().child(shown))
+            .when(is_cut, |line| {
+                let more = div()
+                    .id("more")
+                    .flex_none()
+                    .text_color(tint(DIM))
+                    .child(more);
+                line.child(look::with_tip(more, whole))
             })
+            .child(div().flex_1())
+            .children(view.map(|view| div().flex_none().text_color(tint(DIM)).child(view)))
     }
+}
+
+/// The size of the letters in the line at the bottom.
+const STATUS_TEXT: f32 = 13.0;
+
+/// As many whole sentences from the start as fit, but at least one.
+fn sentences(text: &str, fits: impl Fn(&str) -> bool) -> &str {
+    let ends = text.match_indices(". ").map(|(at, _)| &text[..=at]);
+    let mut ends = ends.collect::<Vec<_>>().into_iter();
+    let first = ends.next().unwrap_or(text);
+    ends.take_while(|text| fits(text)).last().unwrap_or(first)
 }
 
 /// Gets the view ready while the window already shows.
@@ -1276,6 +1358,24 @@ impl Render for Shell {
                 .text_color(tint(color))
                 .child(div().max_w_full().text_center().child(text))
         });
+        let rough = self.view.as_ref().is_some_and(View::is_rough).then(|| {
+            div()
+                .absolute()
+                .bottom_2()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .bg(tint(PANEL))
+                        .text_color(tint(DIM))
+                        .child("Still rough. The details are on their way."),
+                )
+        });
         if !cx.has_active_drag() {
             self.held = None;
         }
@@ -1319,13 +1419,14 @@ impl Render for Shell {
                     .children(self.view.as_ref().and_then(View::element))
                     .child(creature.absolute().size_full())
                     .children(waiting)
+                    .children(rough)
                     .child(hand),
             )
             .children(self.over(&rooms, cx))
             .children((rooms.tools > 0.0).then(|| self.tool_bar(&rooms, cx)))
             .children((rooms.side > 0.0).then(|| self.side(&rooms, window, cx)))
             .children(self.timeline(&rooms, cx))
-            .child(self.status())
+            .child(self.status(window))
             .children(self.moves(&rooms, cx))
             .children(self.behind_menu(cx))
             .child(self.top(&rooms, cx))
@@ -1379,13 +1480,31 @@ fn key(stroke: &Keystroke) -> Option<Key> {
     })
 }
 
+/// Whether the system has no pointer with a plus. GPUI shows a plain arrow on Windows then.
+const LACKS_PLUS: bool = cfg!(windows);
+
+/// The plus beside the pointer that says that a drag makes something new.
+fn plus(at: gpui::Point<Pixels>, window: &mut Window) {
+    let middle = at + gpui::point(px(18.0), px(20.0));
+    for (long, thick, color) in [(13.0, 5.0, DEEP), (11.0, 2.0, BONE)] {
+        for [wide, high] in [[long, thick], [thick, long]] {
+            let corner = middle - gpui::point(px(0.5 * wide), px(0.5 * high));
+            let bar = Bounds::new(corner, gpui::size(px(wide), px(high)));
+            window.paint_quad(gpui::fill(bar, tint(color)));
+        }
+    }
+}
+
+/// GPUI has no pointer for moving things, and Windows has no open hand either. So a hand means
+/// that there is something to take hold of, and an arrow that a drag turns the view.
 fn cursor(icon: CursorIcon) -> CursorStyle {
     match icon {
-        CursorIcon::Default => CursorStyle::Arrow,
+        CursorIcon::Default | CursorIcon::Grab => CursorStyle::Arrow,
         CursorIcon::Copy => CursorStyle::DragCopy,
         CursorIcon::Alias => CursorStyle::DragLink,
         CursorIcon::Crosshair => CursorStyle::Crosshair,
-        CursorIcon::Grab | CursorIcon::Move => CursorStyle::OpenHand,
+        CursorIcon::Move if cfg!(windows) => CursorStyle::PointingHand,
+        CursorIcon::Move => CursorStyle::OpenHand,
         CursorIcon::Grabbing => CursorStyle::ClosedHand,
         CursorIcon::NotAllowed => CursorStyle::OperationNotAllowed,
         CursorIcon::PointingHand => CursorStyle::PointingHand,

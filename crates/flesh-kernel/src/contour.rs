@@ -27,7 +27,7 @@ pub struct Contour {
 impl Contour {
     /// The fewest and the most rows, and the same for the numbers in each.
     pub const ROWS: [usize; 2] = [2, 64];
-    pub const SPOKES: [usize; 2] = [4, 48];
+    pub const SPOKES: [usize; 2] = [4, 128];
     /// The least and the furthest out.
     pub const OUT: [f32; 2] = [0.05, 8.0];
 

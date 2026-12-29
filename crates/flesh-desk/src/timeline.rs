@@ -41,6 +41,9 @@ pub struct Time {
     typing: Option<Typing>,
     /// Whether the list of moves is open.
     pub shows_moves: bool,
+    /// Where the rows of buttons are, and everything on them.
+    #[cfg(test)]
+    pub places: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
 }
 
 /// What the hand is on.
@@ -137,7 +140,7 @@ impl Shell {
             .bg(tint(PANEL))
             .border_t_1()
             .border_color(tint(EDGE))
-            .child(self.time_buttons(&desk, timeline, width < 520.0, cx))
+            .child(self.time_buttons(&desk, timeline, rooms.has_long_timeline(), cx))
             .child(self.line(&desk, timeline, cx));
         Some(all.into_any_element())
     }
@@ -146,7 +149,7 @@ impl Shell {
         &self,
         desk: &Desk<'_>,
         timeline: &Timeline,
-        is_narrow: bool,
+        is_long: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let press = |button: gpui::Stateful<gpui::Div>,
@@ -184,6 +187,14 @@ impl Shell {
                 cx,
             )
         };
+        let weight = button("show the weight", timeline.shows_weight).child("Weight");
+        let more = "Shows where its weight is, and a ghost where that wants the body to go";
+        let weight = press(weight, more, Action::ShowWeight(!timeline.shows_weight), cx);
+        let take = (timeline.shows_weight && timeline.wants_elsewhere).then(|| {
+            let more = "Puts the keys where the ghost is. Undo brings them back";
+            let take = button("take the weight", false).child("Take it");
+            press(take, more, Action::TakeWeight, cx)
+        });
         let done = button("close the timeline", false).child("Done");
         let done = press(done, "Closes the timeline (N)", Action::Animate(false), cx);
 
@@ -201,7 +212,7 @@ impl Shell {
                 );
                 let number = button("how many frames", false)
                     .cursor_ew_resize()
-                    .child(format!("{now} frames"))
+                    .child(format!("{now} {}", if is_long { "frames" } else { "fr" }))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -221,10 +232,10 @@ impl Shell {
                 let shows = self.time.shows_moves;
                 let name = button("which move", shows)
                     .flex_shrink_1()
-                    .min_w_0()
-                    .child(div().min_w_0().truncate().child(match is_narrow {
-                        true => timeline.name.to_string(),
-                        false => format!("Move: {}", timeline.name),
+                    .min_w(px(44.0))
+                    .child(div().min_w_0().truncate().child(match is_long {
+                        true => format!("Move: {}", timeline.name),
+                        false => timeline.name.to_string(),
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.leave_field(window, cx);
@@ -234,18 +245,36 @@ impl Shell {
                 with_tip(name, "Which move this is. Click for the others").into_any_element()
             }
         };
+        // On a short row the name needs all the room there is while it is typed.
+        let is_naming = matches!(&self.time.typing, Some(typing) if typing.what == What::Name);
+        let weight = (is_long || !is_naming).then_some(weight);
+        let take = take.filter(|_| is_long || !is_naming);
+        let row = || self.row();
+        let first = row().child(play).child(loops).child(key);
+        let gap = || div().flex_1();
+        if is_long {
+            let all = first.children(weight).children(take).child(length);
+            return all.child(gap()).child(name).child(done);
+        }
+        let second = row().children(weight).children(take).child(length);
         div()
             .flex()
             .flex_none()
-            .items_center()
+            .flex_col()
             .gap(px(6.0))
-            .child(play)
-            .child(loops)
-            .child(key)
-            .child(length)
-            .child(div().flex_1())
-            .child(name)
-            .child(done)
+            .child(first.child(gap()).child(done))
+            .child(second.child(gap()).child(name))
+    }
+
+    /// A row of buttons.
+    fn row(&self) -> gpui::Div {
+        let row = div().flex().flex_none().items_center().gap(px(6.0));
+        #[cfg(test)]
+        let row = {
+            let places = self.time.places.clone();
+            row.on_children_prepainted(move |all, _, _| places.borrow_mut().extend(all))
+        };
+        row
     }
 
     /// The field, if that is being typed.

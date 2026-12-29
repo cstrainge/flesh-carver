@@ -1,8 +1,8 @@
 //! The syntax tree. Nodes live in one arena and refer to each other by index,
 //! so walking or dropping a very long expression cannot overflow the stack.
 
-use crate::error::LineCol;
-use std::ops::Range;
+use crate::{error::LineCol, lexer::is_number};
+use std::{ops::Range, sync::Arc};
 
 /// What a token or node is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -118,11 +118,64 @@ struct NodeData {
 pub struct Tree {
     source: String,
     tokens: Vec<TokenData>,
-    nodes: Vec<NodeData>,
+    /// Shared with the files that differ from it only by numbers.
+    nodes: Arc<Vec<NodeData>>,
     root: usize,
+    /// Whether there was no error in it.
+    is_sound: bool,
 }
 
 impl Tree {
+    /// The same file with other numbers in place of some. They are given in order, by where the
+    /// text is that they replace, which can have a minus in front. That takes no parsing.
+    ///
+    /// Returns `None` if anything else than numbers would change, so that it has to be parsed.
+    pub(crate) fn with_numbers(&self, numbers: &[(Range<usize>, &str)]) -> Option<Tree> {
+        if !self.is_sound {
+            return None;
+        }
+        let mut changed = Vec::with_capacity(numbers.len());
+        for (span, text) in numbers {
+            let mut at = self
+                .tokens
+                .binary_search_by_key(&span.start, |token| token.span.start)
+                .ok()?;
+            let (mut start, mut text) = (span.start, *text);
+            if self.tokens[at].kind == Kind::Minus {
+                text = text.strip_prefix('-')?;
+                start = self.tokens[at].span.end;
+                at += 1;
+            }
+            let token = self.tokens.get(at)?;
+            if token.kind != Kind::Number || token.span != (start..span.end) || !is_number(text) {
+                return None;
+            }
+            changed.push((at, text));
+        }
+
+        let mut source = String::with_capacity(self.source.len() + 8 * numbers.len());
+        let mut tokens = Vec::with_capacity(self.tokens.len());
+        let mut changed = changed.into_iter().peekable();
+        for (i, token) in self.tokens.iter().enumerate() {
+            let start = source.len();
+            source.push_str(match changed.next_if(|(at, _)| *at == i) {
+                Some((_, text)) => text,
+                None => &self.source[token.span.clone()],
+            });
+            tokens.push(TokenData {
+                kind: token.kind,
+                span: start..source.len(),
+            });
+        }
+        Some(Tree {
+            source,
+            tokens,
+            nodes: self.nodes.clone(),
+            root: self.root,
+            is_sound: true,
+        })
+    }
+
     pub fn root(&self) -> Node<'_> {
         Node {
             tree: self,
@@ -320,14 +373,15 @@ impl Builder {
         self.open.len()
     }
 
-    pub fn build(self, source: String, tokens: Vec<TokenData>) -> Tree {
+    pub fn build(self, source: String, tokens: Vec<TokenData>, is_sound: bool) -> Tree {
         debug_assert!(self.open.is_empty() && self.pending.len() == 1);
         let root = self.nodes.len() - 1;
         Tree {
             source,
             tokens,
-            nodes: self.nodes,
+            nodes: Arc::new(self.nodes),
             root,
+            is_sound,
         }
     }
 }

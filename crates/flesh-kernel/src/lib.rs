@@ -46,19 +46,24 @@ mod force;
 mod glide;
 mod hair_look;
 mod head;
+mod heft;
 mod hide;
 mod lay;
+mod lump;
 mod mask;
 mod memo;
 mod mouth;
 mod moves;
 pub mod noise;
 mod one_skin;
+mod pad;
 mod pattern;
 mod pins;
 mod plate;
+mod press;
 mod reach;
 mod row;
+mod sac;
 mod scar;
 mod section;
 mod side;
@@ -99,7 +104,9 @@ pub use fold::Fold;
 pub use glam::{Mat3, Quat, Vec2, Vec3};
 pub use hair_look::HairLook;
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
+pub use heft::{Heft, Lean, Moment};
 pub use hide::{Grain, Hide, Look, MOST_NEAR, Pelt, PosedPelt, Tile, Worn};
+pub use lump::Lump;
 pub use mask::{
     Cuts, Finish, Mask, PlaceNumber, Places, PosedCuts, PosedMask, Site, Spread, SpreadNumber,
     Within,
@@ -107,9 +114,12 @@ pub use mask::{
 pub use mouth::{Mouth, Tooth};
 pub use moves::{Key, Move, Only, Stance, face_part};
 pub use one_skin::{Hold, OneSkin};
+pub use pad::{FatKind, FatNumber, Pad, Smear};
 pub use pattern::Pattern;
 pub use plate::{Plate, PosedPlate, Seat};
+pub use press::Press;
 pub use row::{Row, Spacing, Spot};
+pub use sac::{PosedSac, Sac};
 pub use scar::{Anchor, Gash, GashNumber, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;
 pub use side::{Side, mirrored, mirrored_turn, twin_name};
