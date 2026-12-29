@@ -16,13 +16,14 @@ use crate::{
     Anatomy, Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HairWay,
     HungString, KnotKind, Light, Looks, Markers, MaskBrush, MuscleHold, OrbitCamera, Part, Pulled,
     Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
-    commands::{self, Hold},
+    commands::{self, Always, Hold, Keys, Sight},
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle, Sun},
     export::{self, Parcel, Settings, export},
     expressions,
     hand::{Bend, CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
+    keymap::Keymap,
     prefabs::{self, Picture, Prefab},
-    prefs,
+    prefs::{Import, Prefs},
     recovery::{self, Answer, Keeper, Leftover, Work},
     shelf::{self, Creature},
     trip::Step,
@@ -40,6 +41,7 @@ mod finding;
 mod keys;
 mod opening;
 mod pointing;
+mod prefer;
 mod pressing;
 mod pulling;
 mod reload;
@@ -51,6 +53,7 @@ mod typed;
 
 use animate::{Animate, keeps_stage};
 pub use opening::{Made, Progress};
+use prefer::Before;
 use reload::Reload;
 use trips::Travel;
 
@@ -132,6 +135,13 @@ pub enum Picked {
     Body(PathBuf),
     /// An export is done, or went wrong.
     Exported(String),
+    /// Where to write the preferences, and whether with the folders on this computer.
+    PrefsTo {
+        path: PathBuf,
+        is_whole: bool,
+    },
+    /// A file with preferences.
+    PrefsFrom(PathBuf),
     /// Something may have written to the creature's file.
     Touched,
     /// The picture of a file is done.
@@ -211,6 +221,11 @@ pub fn start_in(
     show_bones: bool,
 ) -> App {
     let is_asking = creature.is_sample;
+    // Without a folder nothing of the person's own is read or written.
+    let mut prefs = Prefs::in_folder(folder.as_deref().and_then(Path::parent));
+    let choices = prefs.choices();
+    let mut notices = creature.notices;
+    notices.extend(prefs.trouble());
     let camera = between_panels(camera);
     let mut app = App {
         has_own_place: false,
@@ -244,7 +259,7 @@ pub fn start_in(
         studio: creature.studio,
         path: creature.path,
         is_new: creature.is_new,
-        notices: creature.notices,
+        notices,
         home: camera,
         camera,
         looks: Looks::default(),
@@ -253,12 +268,17 @@ pub fn start_in(
         gliding: None,
         ground: None,
         tall: None,
-        shows_ground: prefs::shows_ground(),
-        shows_help: prefs::shows_help(),
+        shows_ground: choices.ground,
+        shows_help: choices.hints,
+        keymap: choices.keymap,
+        prefs,
+        before: Vec::new(),
+        import: None,
+        sight: None,
         has_help_open: false,
         parked: None,
         aim: None,
-        bone_strength: prefs::bone_strength(),
+        bone_strength: choices.bones,
         show_bones,
         lit_bone: None,
         limb_follows: true,
@@ -598,6 +618,15 @@ pub struct App {
     shows_ground: bool,
     shows_help: bool,
     has_help_open: bool,
+    /// What the artist changed about the keys.
+    keymap: Keymap,
+    prefs: Prefs,
+    /// What the preferences were before each change, the last one at the end.
+    before: Vec<Before>,
+    /// A file with preferences that waits for a yes.
+    import: Option<Import>,
+    /// What the last key wants to show.
+    sight: Option<Sight>,
     /// Where the light stays, or `None` while it goes along with the view.
     parked: Option<Light>,
     /// The light being moved.
@@ -1186,10 +1215,6 @@ impl App {
             self.modifiers.control_key()
         }
     }
-}
-
-fn is_for_light(key: &Key) -> bool {
-    matches!(key.as_ref(), Key::Character("l" | "L"))
 }
 
 /// How the pointer looks on a part of a gizmo.

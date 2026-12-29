@@ -144,6 +144,8 @@ pub enum Key<Text = String> {
     PageUp,
     PageDown,
     F1,
+    /// Any other that types nothing, in small letters, such as "f5" or "home".
+    Other(Text),
 }
 
 impl Key {
@@ -158,6 +160,7 @@ impl Key {
             Self::PageUp => Key::PageUp,
             Self::PageDown => Key::PageDown,
             Self::F1 => Key::F1,
+            Self::Other(name) => Key::Other(name),
         }
     }
 }
