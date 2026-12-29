@@ -833,7 +833,7 @@ impl Field {
         field.drift = self.drift.clone();
         field.press = self.press.clone();
         let tugs = self.tugs.iter().filter_map(|tug| {
-            let mut tug = tug.clone();
+            let mut tug = *tug;
             if let Some(lip) = &mut tug.lip {
                 lip.head = heads.binary_search(&lip.head).ok()?;
             }
