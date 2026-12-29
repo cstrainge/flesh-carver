@@ -309,6 +309,11 @@ pub struct Desk<'a> {
     pub turning: Option<Kind>,
     /// Whether the selected limb stays out of the exported skeleton, if it can.
     pub is_secondary: Option<bool>,
+    /// The export group that what is selected is in, if anything is: no name if it is in
+    /// none, or if there are several.
+    pub export_group: Option<Option<String>>,
+    /// All of them, with how many parts are in each.
+    pub export_groups: Vec<(String, usize)>,
     /// Whether the limits of joints are being set, and not poses.
     pub sets_limits: bool,
     /// Whether it cannot bend forward and back, bend to the side, or twist.
@@ -540,6 +545,10 @@ pub enum Action {
     Wring(f32),
     /// Keeps the limb out of the exported skeleton, or puts it back.
     Secondary(bool),
+    /// Puts what is selected in the export group with this name, or in none without a name.
+    ExportGroup(String),
+    /// Selects all that is in one.
+    PickExportGroup(String),
     Turning(Kind),
     /// Shows the limits of joints to change them, or puts them away.
     SetLimits(bool),

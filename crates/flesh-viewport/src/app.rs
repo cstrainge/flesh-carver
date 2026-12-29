@@ -1378,6 +1378,13 @@ impl App {
             thickness: selected
                 .filter(|_| self.sets_thickness() && self.limb_in_hand().is_none())
                 .map(|h| self.studio.thickness(h)),
+            export_group: (self.tool == Tool::Select)
+                .then(|| self.studio.export_group(selected))
+                .flatten(),
+            export_groups: match self.tool {
+                Tool::Select => self.studio.export_groups(),
+                _ => Vec::new(),
+            },
             is_secondary: selected
                 .filter(|_| self.sets_thickness())
                 .and_then(|handle| self.studio.is_secondary(handle)),
@@ -1741,6 +1748,20 @@ impl App {
                     }
                     self.tuning = Some(Tuning::Joint);
                 }
+            }
+            Action::ExportGroup(name) => {
+                self.stop_playing();
+                let selected = self.selected();
+                if let Err(why) = self.studio.put_in_export_group(selected, &name) {
+                    self.say(why);
+                }
+                self.changed = true;
+            }
+            Action::PickExportGroup(name) => {
+                self.stop_playing();
+                self.pick(Tool::Select);
+                self.deselect();
+                self.studio.pick_export_group(&name);
             }
             Action::Secondary(is_secondary) => {
                 self.stop_playing();

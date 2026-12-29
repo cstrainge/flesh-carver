@@ -93,6 +93,15 @@ pub fn all() -> (Vec<Ready>, Vec<String>) {
     (pieces, notices)
 }
 
+/// What the creature in a piece's file is called there. That can say more than the file's name,
+/// which others count on.
+pub fn called(text: &str) -> Option<String> {
+    let mut library = Library::default();
+    library.add("piece.flesh", text).ok()?;
+    let name = creatures(&library.files[0].1).next()?.name()?.to_owned();
+    Some(name)
+}
+
 /// Makes a piece out of the text of a file.
 pub fn read(name: &str, text: &str) -> Result<What, String> {
     let mut library = Library::default();

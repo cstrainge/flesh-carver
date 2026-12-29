@@ -33,6 +33,7 @@ pub use depth::BoneDial;
 mod drags;
 mod duplicates;
 mod edit_layers;
+pub(crate) mod export_groups;
 mod expressions;
 mod eyes;
 mod faces;

@@ -14,6 +14,7 @@ use crate::{
     colors::Color,
     desk::{Action, Desk, command},
     expressions, size, sliders,
+    studio::export_groups::label_of,
 };
 
 /// Settings that belong together, under a title.
@@ -265,10 +266,55 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         .chain(sliders::layers(desk))
         .chain(sliders::groups(desk))
         .chain(expressions::group(desk))
+        .chain([titled((
+            About::Creature,
+            "Export groups",
+            export_groups(desk),
+        ))])
         .chain(size::group(desk))
         .chain(on_creature.into_iter().map(titled))
         .filter(|group| !group.settings.is_empty())
         .collect()
+}
+
+/// Which file the selected parts go in, and what else there is.
+fn export_groups(desk: &Desk<'_>) -> Vec<Setting> {
+    let mut list = Vec::new();
+    let press = |(name, count): &(String, usize)| {
+        let label = label_of(name);
+        let parts = if *count == 1 { "part" } else { "parts" };
+        match &desk.export_group {
+            Some(now) => {
+                let more = format!("Put this with the {count} {parts} there");
+                let is_on = now.as_ref() == Some(name);
+                Press::new(label, more, Action::ExportGroup(name.clone())).picked(is_on)
+            }
+            None => {
+                let more = format!("Select the {count} {parts} in it");
+                Press::new(label, more, Action::PickExportGroup(name.clone()))
+            }
+        }
+    };
+    let mut groups: Vec<_> = desk.export_groups.iter().map(press).collect();
+    if let Some(now) = &desk.export_group {
+        list.push(Setting::Text {
+            label: "Group",
+            more: "Hard parts with the same name here leave in a file of their own with \
+                   *Export bones and flesh apart*. All files have the same skeleton."
+                .to_owned(),
+            value: now.as_deref().map(label_of).unwrap_or_default(),
+            act: Box::new(Action::ExportGroup),
+        });
+        if now.is_some() {
+            let more = "Hard parts without a group go with the bones";
+            let none = Press::new("None", more, Action::ExportGroup(String::new()));
+            groups.push(none);
+        }
+    }
+    if !groups.is_empty() {
+        list.push(Setting::Buttons(groups));
+    }
+    list
 }
 
 /// The way back, with any tool in hand.

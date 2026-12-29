@@ -725,6 +725,9 @@ the same skeleton, for flesh that an engine draws in its own way, like mist or s
 `export = NAME` on a limb, plate or head in the `.flesh` file puts that in a file of its own
 instead, on the same skeleton.
 
+Hard parts can leave in files of their own too, on the same skeleton. Select them, type a name
+under *Export groups* in the panel, and they go together, such as `weapons`.
+
 A **secondary** bone is not in the exported skeleton, in layers or not. Its flesh follows the
 nearest bone further in that is. If it glides, like a shoulder blade, there are shapes such as
 `blade_glide_on` that slide the skin along with it. What it did by itself, such as bending or

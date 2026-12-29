@@ -15,7 +15,7 @@ use flesh_creature::{Clay, pieces};
 use crate::{desk::Action, recovery, shelf};
 
 /// How big the pictures are that the program draws.
-const SIZE: &str = "480x320";
+const SIZE: &str = "660x450";
 /// How much closer than a window starts, since there are no panels around them.
 const CLOSE: &str = "1.2";
 /// The first picture after an update can take a minute, while the graphics card gets ready.
@@ -145,7 +145,8 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
     let parts = pieces::files(pieces::folders(), Some(&own)).into_iter();
     all.extend(parts.map(|(name, path)| {
         let text = fs::read_to_string(&path).map_err(|error| error.to_string());
-        let read = text.and_then(|text| pieces::read(&name, &text));
+        let read = text.clone().and_then(|text| pieces::read(&name, &text));
+        let called = text.ok().and_then(|text| pieces::called(&text));
         // A fan has no shape before it is pulled out.
         let has_shape = matches!(read, Ok(pieces::What::Parts(_)));
         let broken = read.err();
@@ -159,7 +160,7 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
             },
             problem: broken.or(alone),
             action: Action::Piece(name.clone()),
-            name: nice(&name),
+            name: nice(called.as_deref().unwrap_or(&name)),
             path: Some(path),
         }
     }));
@@ -293,6 +294,8 @@ mod tests {
         let claw = with_body.iter().find(|prefab| prefab.name == "Claw");
         assert_eq!(claw.unwrap().problem, None);
         assert!(claw.unwrap().is_like("cL"));
+        // The one in `deer.flesh` says better what it is.
+        assert!(with_body.iter().any(|prefab| prefab.name == "Deer head"));
     }
 
     #[test]
