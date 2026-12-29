@@ -103,12 +103,13 @@ impl Creature {
     pub fn restore(work: Work) -> Result<Self, Box<dyn Error>> {
         let studio = Studio::restore(&work.path, work.draft)?;
         let mut studio = studio.ok_or("it has nothing to draw")?;
+        let notices = studio.document().map_or(Ok(Vec::new()), check)?;
         studio.hurry();
         Ok(Self {
             studio,
             path: Some(work.path),
             is_new: work.is_new,
-            notices: Vec::new(),
+            notices,
             is_sample: false,
         })
     }

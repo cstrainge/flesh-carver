@@ -193,7 +193,7 @@ pub fn start_in(
 ) -> App {
     let is_asking = creature.is_sample;
     let camera = between_panels(camera);
-    App {
+    let mut app = App {
         has_own_place: false,
         errands: Vec::new(),
         wants_drawing: Cell::new(true),
@@ -300,7 +300,11 @@ pub fn start_in(
         sending: Arc::default(),
         recent: Vec::new(),
         changed: false,
+    };
+    if let Some(missing) = files::missing(&app.notices) {
+        app.say(missing);
     }
+    app
 }
 
 /// Where to look at a creature from at first.
