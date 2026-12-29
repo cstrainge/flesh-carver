@@ -206,6 +206,8 @@ pub struct Shell {
     folds: Folds,
     rooms: Rooms,
     view: Option<View>,
+    /// Whether what the hand did has to wait for the next image.
+    is_behind: bool,
     /// Why there is no view, if there never will be.
     problem: Option<String>,
     sharpness: Sharpness,
@@ -244,6 +246,7 @@ impl Shell {
             folds: Folds::default(),
             rooms: Rooms::new([1280.0, 800.0], Folds::default()),
             view: None,
+            is_behind: false,
             problem: None,
             sharpness: Sharpness::default(),
             path: Path::default(),
@@ -419,7 +422,12 @@ impl Shell {
             size: [width, height].map(|side| ((side * scale).round() as u32).max(1)),
             scale: scale.into(),
         });
-        self.app.go_on_to(Instant::now());
+        // Until the last image is done, the hand may do whatever it likes, and only where it is
+        // by then counts.
+        self.is_behind = self.view.as_ref().is_some_and(View::is_busy);
+        if !self.is_behind {
+            self.app.go_on_to(Instant::now());
+        }
         window.set_window_edited(self.app.is_unsaved());
         let brush = self.app.desk().ring.map(|ring| ring.at);
         self.app.set_brush(brush);
@@ -460,7 +468,7 @@ impl Shell {
             .then(|| view.draw_outline(whole, now, window))
             .flatten();
         // The panels were laid out before the creature was measured anew.
-        let again = (is_behind || changed.is_some()).then_some(now);
+        let again = (is_behind || self.is_behind || changed.is_some()).then_some(now);
         let next = again
             .into_iter()
             .chain(self.sharpness.sharpens_at())
@@ -477,6 +485,7 @@ impl Shell {
         // What sticks out would lie over the panels.
         let mask = Some(ContentMask { bounds: area });
         window.with_content_mask(mask, |window| paint(&marks, area.origin, window, cx));
+        self.app.drawn();
     }
 
     fn shows_creature_at(&self, at: gpui::Point<Pixels>) -> bool {
@@ -701,6 +710,22 @@ impl Shell {
             look::with_tip(count.text_color(tint(OUT)), desk.notices.join("\n"))
         });
         let is_open = rooms.side > 0.0;
+        // While it goes on, nobody should forget it, however small the window is.
+        let records = desk.records;
+        let label = match records {
+            None => "Record".to_owned(),
+            Some(_) if !rooms.has_all_menus => "Stop".to_owned(),
+            Some(0) => "Stop recording".to_owned(),
+            Some(1) => "Stop recording, 1 mark".to_owned(),
+            Some(n) => format!("Stop recording, {n} marks"),
+        };
+        let record = (records.is_some() || rooms.has_all_menus).then(|| {
+            look::button("record", records.is_some())
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.act(Action::Record(records.is_none()), window, cx);
+                }))
+        });
         div()
             .absolute()
             .top_0()
@@ -730,6 +755,7 @@ impl Shell {
                     .child(name)
                     .children(missing),
             )
+            .children(record)
             .child(self.find_button(cx))
             .child(
                 look::button("side", false)

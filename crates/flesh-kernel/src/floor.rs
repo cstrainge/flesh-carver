@@ -3,7 +3,7 @@
 use crate::Vec3;
 
 /// A flat floor that stays where it is, whatever the creature does.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Floor {
     /// How high it is where x and z are 0, in meters.
     pub height: f32,
