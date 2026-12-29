@@ -247,6 +247,11 @@ impl View {
         self.engine().gpu.is_busy()
     }
 
+    /// Whether the graphics card has given up. Only a new view helps then.
+    pub fn is_lost(&self) -> bool {
+        self.engine().gpu.is_lost()
+    }
+
     /// How many of the pixels along each side to draw while something moves.
     pub fn share(&self) -> f32 {
         match self {

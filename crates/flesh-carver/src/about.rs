@@ -38,7 +38,7 @@ pub fn show(context: &Context) {
         ui.set_width(320.0);
         ui.vertical_centered(|ui| {
             picture(ui, 160.0);
-            ui.label(RichText::new("FleshCarver").size(28.0).strong());
+            ui.label(RichText::new("Flesh Carver").size(28.0).strong());
             let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
             ui.label(RichText::new(version).color(DIM));
             ui.add_space(4.0);
