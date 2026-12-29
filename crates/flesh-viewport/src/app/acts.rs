@@ -151,6 +151,7 @@ impl App {
             Action::ShowGround(shows) => self.show_ground(shows),
             Action::ShowHelp(shows) => self.show_help(shows),
             Action::OpenHelp(opens) => self.has_help_open = opens,
+            Action::Prefer(what) => self.prefer(what),
             Action::Latch(keys) => {
                 let is_done = keys == self.latched;
                 self.latch(if is_done { Modifiers::default() } else { keys });
@@ -919,7 +920,10 @@ impl App {
             Some(Tuning::Expression) => self.studio.face_release(),
             Some(Tuning::Floor) => self.studio.release_floor(),
             Some(Tuning::Bones) if self.travel.is_replay => {}
-            Some(Tuning::Bones) => prefs::set_bone_strength(self.bone_strength),
+            Some(Tuning::Bones) => {
+                let choices = self.choices_now();
+                self.prefs.keep(&choices);
+            }
             Some(Tuning::Dial) => match self.tunes() {
                 Tunes::Row => self.studio.finish_row_dial(),
                 Tunes::Split => self.studio.finish_split_dial(),

@@ -1,12 +1,15 @@
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
+use glam::Quat;
+
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Cuts, Expression, Eye, Field, Finish, Follow, Form,
     Head, HeadMap, Joint, JointId, Mask, Mouth, PaintBlend, Part, Places, Plate, Pose, Root, Scar,
     Spread, Stiff, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web, Within,
 };
 use flesh_mesh::{
-    Coats, Density, Inside, Layer, Model, Role, Surface, Texture, bake, write_fbx, write_obj,
+    Coats, Density, Hold, Inside, Layer, Model, Role, Shape, StripBone, StripMesh, Strips, Surface,
+    Texture, bake, write_fbx, write_obj,
 };
 
 /// The skin of the deer in `pieces`.
@@ -2147,6 +2150,77 @@ fn fins_have_straight_rows_and_palms_are_flesh() {
             let has_twin = points.iter().any(|q| q.distance(across) < 1e-3);
             assert!(has_twin, "nothing opposite {p}");
         }
+    }
+}
+
+/// Hair stands on a creature that bulges, bends and makes faces, and goes along with all of it.
+#[test]
+fn strips_go_with_the_skin_that_they_grow_from() {
+    let joint = |y, radius| Joint::new(Vec3::new(0.0, y, 0.0), radius, 0.02);
+    let mut body = Armature::new("body", joint(0.0, 0.1));
+    let elbow = body.grow(Armature::ROOT, "upper", joint(0.5, 0.08), Bone::default());
+    body.grow(elbow, "lower", joint(1.0, 0.06), Bone::default());
+    let field = body.compile().unwrap();
+    let mut model = Model::new("furry", &body, &field).unwrap();
+    // Something moves all of the skin.
+    let skin = model.pieces[0].versions.iter();
+    let lift = skin.map(|shape| {
+        let points = 0..shape.mesh.points.len() as u32;
+        points.map(|i| (i, Vec3::X, Vec3::ZERO)).collect()
+    });
+    let lift: Vec<_> = lift.collect();
+    model.faces.push(flesh_mesh::Face {
+        name: "lift".into(),
+        moves: vec![(0, lift)],
+    });
+    let strip = |y: f32, hold: Hold| {
+        let at = |far: f32, high: f32| Vec3::new(0.08 + far, y + high, 0.0);
+        StripMesh {
+            points: vec![at(0.0, 0.0), at(0.0, 0.02), at(0.1, 0.02), at(0.1, 0.0)],
+            normals: vec![Vec3::Z; 4],
+            quads: vec![[0, 1, 2, 3]],
+            uvs: vec![[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)].map(Vec2::from)],
+            holds: vec![hold; 4],
+        }
+    };
+    let root = Vec3::new(0.07, 0.8, 0.0);
+    let hair = Strips {
+        name: "hair".into(),
+        bones: Vec::new(),
+        versions: vec![strip(0.8, Hold::Skin(root)); 3],
+    };
+    let feathers = Strips {
+        name: "feathers".into(),
+        bones: vec![StripBone {
+            name: "leaf".into(),
+            root,
+            turn: Quat::IDENTITY,
+        }],
+        versions: vec![strip(0.8, Hold::Bone(0)); 3],
+    };
+    let before = model.pieces.len();
+    model.add_strips(&[hair, feathers, Strips::default()]);
+    assert_eq!(model.pieces.len(), before + 2);
+    let [hair, feathers] = [0, 1].map(|i| &model.pieces[before + i]);
+    let share = |shape: &Shape, name: &str| -> f32 {
+        let own = shape.weights[2].iter();
+        let own = own.filter(|(joint, _)| model.joints[*joint].name == name);
+        own.map(|(_, share)| share).sum()
+    };
+    for shape in &hair.versions {
+        assert!(share(shape, "upper") > 0.9, "{:?}", shape.weights[2]);
+    }
+    let leaf = model.joints.last().unwrap();
+    assert_eq!(model.joints[leaf.parent.unwrap()].name, "upper");
+    assert_eq!(share(&feathers.versions[0], "leaf"), 1.0);
+    for piece in [before, before + 1] {
+        let face = model.faces.last().unwrap();
+        let (_, moves) = face.moves.iter().find(|(own, _)| *own == piece).unwrap();
+        assert_eq!(moves[0][3], (3, Vec3::X, Vec3::ZERO));
+    }
+    if let Some(path) = std::env::var_os("FLESH_STRIPS") {
+        let file = std::fs::File::create(path).unwrap();
+        flesh_mesh::write_fbx(&model, Some("pictures"), file).unwrap();
     }
 }
 

@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "../../README.md"
+# Only for the page of 0.0.0 on crates.io, see docs/README.md in here.
+exclude = ["/docs/", "/crates/"]
 keywords = ["sculpting", "creature", "sdf", "modeling", "rigging"]
 categories = ["graphics", "game-development"]
 
