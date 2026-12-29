@@ -375,6 +375,7 @@ fn selected_title(desk: &Desk<'_>) -> &'static str {
         Tunes::Fan => "This piece",
         Tunes::Eye => "This eye",
         Tunes::Mouth => "This mouth",
+        Tunes::Lock if desk.combs => "The comb",
         Tunes::Lock if desk.has_lock => "This lock",
         Tunes::Lock => "The next lock",
         Tunes::Web => "This skin",
@@ -415,6 +416,9 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 play(desk),
                 relax.unless(!desk.is_posed, "It is at rest"),
             ]));
+            if desk.can_animate {
+                list.push(Setting::Buttons(vec![animate(desk)]));
+            }
             list.push(Setting::Choice {
                 label: "A drag",
                 options: pulls(desk),
@@ -552,11 +556,7 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
         Tool::Sculpt => sculpt(desk, &mut list),
         Tool::Skin => dress(desk, &mut list),
         Tool::Mask => mask(desk, &mut list),
-        Tool::Hair => list.push(hint(if desk.has_lock {
-            "The next lock you pull comes out just as thick and as full."
-        } else {
-            "No fill at all makes a single hair, for a whisker or a lash."
-        })),
+        Tool::Hair => hair(desk, &mut list),
         Tool::Cut => list.push(hint("Undo brings it back.")),
         Tool::Fuse => {
             if desk.dots.is_empty() && !desk.is_playing {
@@ -596,6 +596,27 @@ fn release(desk: &Desk<'_>) -> Option<Press> {
         let label = format!("Release {} linked", desk.linked);
         Press::new(label, more, Action::ReleaseLink)
     })
+}
+
+fn hair(desk: &Desk<'_>, list: &mut Vec<Setting>) {
+    let does = |combs, label: &str, more: &str| {
+        Press::new(label, more, Action::Comb(combs)).picked(desk.combs == combs)
+    };
+    let more = "Every drag lays the hair along the way of your hand. Shift does it too.";
+    list.push(Setting::Choice {
+        label: "Drag to",
+        options: vec![
+            does(false, "Pull hair", "Out of the skin."),
+            does(true, "Comb", more),
+        ],
+    });
+    list.push(hint(if desk.combs {
+        "Hair keeps its length and stays out of the body."
+    } else if desk.has_lock {
+        "The next lock you pull comes out just as thick and as full."
+    } else {
+        "No fill at all makes a single hair, for a whisker or a lash."
+    }));
 }
 
 fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
@@ -1165,6 +1186,12 @@ fn play(desk: &Desk<'_>) -> Press {
     let more = "Watch it move between rest and this pose (P)";
     Press::new(label, more, Action::Play)
         .unless(!desk.can_play, "Move a limb first, then watch it go")
+}
+
+fn animate(desk: &Desk<'_>) -> Press {
+    let is_open = desk.timeline.is_some();
+    let more = "Make it move from key pose to key pose, on a timeline (N)";
+    Press::new("Animate", more, Action::Animate(!is_open)).picked(is_open)
 }
 
 fn row_press(desk: &Desk<'_>) -> Press {

@@ -95,3 +95,16 @@ pub fn pixels(gpu: &Gpu, renderer: &Renderer, frame: &Frame) -> Result<Vec<u8>, 
         .copied()
         .collect())
 }
+
+/// Writes one of many images to a PNG. The renderer has to be one for [`SNAPSHOT`], and only
+/// has to be made once.
+pub fn save_image(
+    gpu: &Gpu,
+    renderer: &Renderer,
+    frame: &Frame,
+    path: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let pixels = pixels(gpu, renderer, frame)?;
+    fs::write(path, png(frame.size, &pixels)?)?;
+    Ok(())
+}
