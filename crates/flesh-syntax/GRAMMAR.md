@@ -292,8 +292,10 @@ The specification's example leaves these open:
       either side, and turns that far about itself. The bend turns along with that, like a
       wrist whose hand is turned over. A sixth number, 0, keeps it where it was, like an
       elbow.
+    - `give` and `twist` can be two angles each, for how far it goes one way and the other:
+      `hinge(0, -60deg, 70deg, (-20deg, 30deg), (-25deg, 80deg))`. The first is 0 or less.
     - `cone(width)` swings that far from rest. `cone(width, way, lean)` leans the middle of
-      the cone, and a fourth number limits the twist.
+      the cone, and a fourth number, or two, limits the twist.
     - A `way` is an angle around the limb beyond the point, from its front.
     - Rest is always within the limits. On a `spline`, the curve after a point that is
       limited or locked is stiff.

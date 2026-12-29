@@ -745,7 +745,7 @@ impl Strap {
         let mut points = vec![from];
         points.extend(bed.bends.iter().map(|bend| bend.joint[0]));
         points.push(to);
-        (share > 0.0).then(|| Route {
+        (share > 0.0).then_some(Route {
             points,
             share: share * share * (3.0 - 2.0 * share),
         })

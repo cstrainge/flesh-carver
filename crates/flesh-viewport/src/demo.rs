@@ -136,8 +136,8 @@ pub fn clawed_arm() -> Armature {
     let hinge = |toward: Vec3, joint, range: [f32; 2], give: f32, twist: f32| Turning::Hinge {
         way: arm.way_toward(joint, toward),
         range: range.map(f32::to_radians),
-        give: give.to_radians(),
-        twist: twist.to_radians(),
+        give: Turning::even(give.to_radians()),
+        twist: Turning::even(twist.to_radians()),
         follows: true,
     };
     let named = |joint: &str| arm.find(joint).expect("it was just grown");
@@ -148,7 +148,7 @@ pub fn clawed_arm() -> Armature {
                 width: 85.0_f32.to_radians(),
                 way: 0.0,
                 lean: 0.0,
-                twist: 60.0_f32.to_radians(),
+                twist: Turning::even(60.0_f32.to_radians()),
             },
         ),
         (elbow, hinge(upper_arm, elbow, [-82.0, 55.0], 0.0, 0.0)),
