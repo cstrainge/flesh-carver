@@ -3,7 +3,8 @@
 
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{
-    Brush, Field, Finish, Gash, Move, Places, Pose, Quat, Scar, Spread, Stance, Vec2, Vec3, Within,
+    Brush, Field, Finish, Gash, Move, PaintBlend, Places, Pose, Quat, Scar, Spread, Stance, Vec2,
+    Vec3, Within,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -298,6 +299,11 @@ fn masks_come_back_with_their_paint() {
         .map(|(name, exports)| MaskLabel {
             exports,
             strength: if name == "Glow_2" { 35 } else { 100 },
+            blend: if name == "Glow_2" {
+                PaintBlend::SoftLight
+            } else {
+                PaintBlend::Normal
+            },
             is_hidden: name != "mist-leak",
             is_locked: name == "Glow_2",
             finish: match name {
@@ -325,7 +331,9 @@ fn masks_come_back_with_their_paint() {
         .unwrap();
     let text = carve(&path);
     assert!(
-        text.contains("\nmask Glow_2 kept hidden locked strength 0.35 look #955F57 0.64 0\n"),
+        text.contains(
+            "\nmask Glow_2 kept hidden locked strength 0.35 blend softlight look #955F57 0.64 0\n"
+        ),
         "{text}"
     );
     let line = "\nmask mist-leak look #955F57 0.64 0 metal 0.05 wears 0.4 folds 0.8 seams 0.1 patchy 0.25 contrast 0.8\n";

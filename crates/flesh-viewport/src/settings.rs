@@ -5,7 +5,7 @@
 //! there is.
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Finish, Floor, Gash, Places, Pupil, Spread, Within};
+use flesh_kernel::{Brush, Finish, Floor, Gash, PaintBlend, Places, Pupil, Spread, Within};
 
 use crate::{
     Brushes, Deed, Dial, Feature, HairWay, HideLook, HideZone, MaskBrush, MuscleKind, Pull, Stop,
@@ -1039,6 +1039,13 @@ fn layer(picked: usize, mask: &MaskLabel, count: usize, list: &mut Vec<Setting>)
         list.push(Setting::Slide(
             slide.more("How well its look covers what is below"),
         ));
+        let press = |(blend, _, name, more)| {
+            Press::new(name, more, Action::MaskBlend(blend)).picked(mask.blend == blend)
+        };
+        list.push(Setting::Choice {
+            label: "Mixes as",
+            options: PaintBlend::ALL.into_iter().map(press).collect(),
+        });
     }
     let mut moves = Vec::new();
     if picked + 1 < count {

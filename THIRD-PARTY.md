@@ -2,7 +2,8 @@
 
 ## TextureCraft
 
-`crates/flesh-kernel/src/noise.rs` is a shortened copy of `crates/texel/src/noise.rs` from
+`crates/flesh-kernel/src/noise.rs` is a shortened copy of `crates/texel/src/noise.rs`, and the
+formulas in `crates/flesh-kernel/src/blend.rs` are from `crates/core/src/blend.rs`, both from
 <https://github.com/storytold/texturecraft>, which is licensed under MIT or Apache-2.0.
 
 ```

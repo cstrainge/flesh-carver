@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Finish, Mask, Scar, Vec3, Within};
+use flesh_kernel::{Finish, Mask, PaintBlend, Scar, Vec3, Within};
 
 use super::{Change, Studio};
 use crate::OrbitCamera;
@@ -313,6 +313,14 @@ impl Studio {
 
     pub fn finish_release(&mut self) {
         self.masks.tuned = None;
+    }
+
+    /// Changes how the color of the look of a mask mixes with what is below.
+    pub fn set_mask_blend(&mut self, mask: usize, blend: PaintBlend) {
+        let label = self.masks.labels.get(mask);
+        if label.is_some_and(|label| !label.is_locked) {
+            self.relabel(mask, |label| label.blend = blend);
+        }
     }
 
     /// Leaves the look of a mask out, or brings it back.

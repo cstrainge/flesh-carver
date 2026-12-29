@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use bevy_mikktspace::{Geometry, TangentSpace, generate_tangents};
 use flesh_kernel::{
-    Cuts, Detail, Field, Finish, Mask, Mouth, PosedCuts, PosedEye, PosedMask, Pupil, Scar,
-    ScarRelief, Site, Spread, Strand, TaperedCapsule, Vec3, Within,
+    Cuts, Detail, Field, Finish, Mask, Mouth, PaintBlend, PosedCuts, PosedEye, PosedMask, Pupil,
+    Scar, ScarRelief, Site, Spread, Strand, TaperedCapsule, Vec3, Within,
     noise::{cellular, fbm, perlin},
 };
 use glam::Vec2;
@@ -283,6 +283,8 @@ pub struct Layer {
     pub finish: Finish,
     /// How much of it shows, from 0 to 1.
     pub strength: f32,
+    /// How its color mixes with what is below.
+    pub blend: PaintBlend,
 }
 
 /// The same on a creature in some pose.
@@ -291,6 +293,7 @@ struct PosedLayer<'a> {
     wiped: Option<PosedMask<'a>>,
     finish: Finish,
     strength: f32,
+    blend: PaintBlend,
 }
 
 /// How much light gets to a point and how thick the flesh is there, then how much red, green and
@@ -325,6 +328,8 @@ struct Coated {
     pores: f32,
     /// How much of what was there before still shows.
     keep: f32,
+    /// About what color that has, as far as it is not in `color` yet.
+    under: Vec3,
 }
 
 impl Coated {
@@ -335,6 +340,7 @@ impl Coated {
         metal: 0.0,
         pores: 1.0,
         keep: 1.0,
+        under: Vec3::ZERO,
     };
 
     fn stain(self) -> Stain {
@@ -731,6 +737,7 @@ impl<'a> Ground<'a> {
             wiped: layer.wiped.as_ref().map(on),
             finish: layer.finish,
             strength: layer.strength,
+            blend: layer.blend,
         });
         let muscles = field.parts().iter().filter(|part| part.is_muscle);
         let muscles = muscles.map(|part| {
@@ -786,7 +793,13 @@ impl<'a> Ground<'a> {
             None,
             site,
             |size| near_relief(near, size),
-            Coated::NOTHING,
+            Coated {
+                under: self
+                    .field
+                    .worn(p)
+                    .map_or(FLESH, |worn| FLESH.lerp(worn.color, worn.cover)),
+                ..Coated::NOTHING
+            },
         );
         let paint = |mask: &Option<PosedMask>| mask.as_ref().map_or(0.0, |mask| mask.at(p, None));
         let [healed, cut] = self.sculpted.each_ref().map(paint);
@@ -806,8 +819,16 @@ impl<'a> Ground<'a> {
     pub(crate) fn plate_tint(&self, plate: usize, p: Vec3, out: Vec3, near: Near) -> Stain {
         let hard = |size| near_relief(near, size);
         let site = Site::default();
-        self.coated(p, out, Some(plate), site, hard, Coated::NOTHING)
-            .stain()
+        let limb = &self.field.plates()[plate];
+        let bare = Coated {
+            under: if limb.is_limb {
+                limb.light_at(p)
+            } else {
+                PLATE
+            },
+            ..Coated::NOTHING
+        };
+        self.coated(p, out, Some(plate), site, hard, bare).stain()
     }
 
     /// The sizes of folds and edges that looks ask for.
@@ -1095,6 +1116,7 @@ impl<'a> Ground<'a> {
                 metal: look.metal * (1.0 - much),
                 pores: look.pores,
                 keep: look.keep * (1.0 - much),
+                under: look.under,
             }
         };
         // The rim, where the surface ends.
@@ -1115,6 +1137,7 @@ impl<'a> Ground<'a> {
             metal: old.metal + (part(look.metal) - old.metal) * there,
             pores: old.pores + (part(look.pores) - old.pores) * there,
             keep: old.keep * (1.0 - there),
+            under: old.under,
         };
         // Blood fills the pits, so it is dark and even there.
         let soaked = wet * there;
@@ -1166,12 +1189,12 @@ impl<'a> Ground<'a> {
                 there = there.max(settled);
             }
             there *= coat.strength;
-            let mut finish = *finish;
+            let (mut finish, mut blend) = (*finish, coat.blend);
             if finish.wears > 0 && there > 0.0 {
                 let depth = there * 0.01 * f32::from(finish.wears) * self.worn_through();
                 // The surface stays where it is, so what shows is what lies that far in.
                 if let Some(layer) = self.layer_at(p - out * depth, depth) {
-                    finish = layer;
+                    (finish, blend) = (layer, PaintBlend::Normal);
                     // What is worn is gone, and does not fade.
                     there = smoothstep(0.02, 0.1, there);
                 }
@@ -1179,7 +1202,8 @@ impl<'a> Ground<'a> {
             if there > 0.0 {
                 // Nothing alive has the same color all over.
                 let own = finish.light() * (0.85 + 0.3 * self.patches(p));
-                look.color = look.color.lerp(own, there);
+                let below = look.color + look.under * look.keep;
+                look.color = look.color.lerp(blend.mix(below, own), there);
                 look.rough += (1.0 - 0.01 * f32::from(finish.shine) - look.rough) * there;
                 look.metal += (0.01 * f32::from(finish.metal) - look.metal) * there;
                 look.pores *= 1.0 - there * (1.0 - 0.01 * f32::from(finish.pores));
@@ -1228,6 +1252,7 @@ impl<'a> Ground<'a> {
             metal: 0.0,
             pores: 1.0 - raw,
             keep: 1.0,
+            under: Vec3::ZERO,
         };
         let folds =
             |size| self.relief_at(p, normal, Spread::scale(size), |p| self.surface(piece, p));
@@ -1287,6 +1312,7 @@ impl<'a> Ground<'a> {
             metal: 0.0,
             pores: 1.0,
             keep: 1.0,
+            under: Vec3::ZERO,
         };
         let folds = |size| self.relief_at(p, normal, Spread::scale(size), hard);
         let coated = self.coated(p, normal, Some(plate), Site::default(), folds, old);

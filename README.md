@@ -280,7 +280,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Wears off* eats into the surface instead, down to the layers inside that are described below.
   *Scuffed* does that to all edges.
   Masks with a look stack like paint. The one at the top of the list covers those below, and *Move
-  up* and *Move down* change that. *How much shows* makes one fainter, *Hide* leaves its look out,
+  up* and *Move down* change that. *How much shows* makes one fainter, *Mixes as* tints,
+  darkens or lightens what is below instead of covering it, as in other painting programs, *Hide* leaves its look out,
   and *Lock* keeps brushes off it.
   *+ Layer inside* says what the creature is made of below its surface: any number of layers, each
   with a name, a thickness and a look. They show where you dig with *Cut open* on in the Sculpt

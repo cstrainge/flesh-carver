@@ -6,7 +6,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, EditLayer, MaskLabel, Unit};
-use flesh_kernel::{Finish, Floor, Pupil, Vec3, Within};
+use flesh_kernel::{Finish, Floor, PaintBlend, Pupil, Vec3, Within};
 use flesh_mesh::Print;
 
 use crate::{
@@ -581,6 +581,8 @@ pub enum Action {
     MaskColor([f32; 3]),
     /// How much of the look of the mask in hand shows.
     MaskStrength(f32),
+    /// How its color mixes with what is below.
+    MaskBlend(PaintBlend),
     HideMask(bool),
     /// Makes another layer inside the creature.
     AddInside,

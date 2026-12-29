@@ -57,7 +57,8 @@
 //!   much.
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
 //!   the name keeps it out of exports. After that can come `hidden`, which leaves its look
-//!   out, `locked`, and `strength` with how much of its look shows. `inside` and a thickness
+//!   out, `locked`, and `strength` with how much of its look shows. `blend`
+//!   and a word such as `multiply` say how its color mixes with what is below. `inside` and a thickness
 //!   make it a layer inside the creature, or `bones` or `muscles` for one that is where those
 //!   are, which shows where a stroke with `cuts` (and `ragged`, `wet` or `burnt`, each with how
 //!   much, for what the cut looks like) at the end of
@@ -95,8 +96,8 @@
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
 use flesh_kernel::{
-    Anchor, Armature, Brush, Coords, Finish, Floor, Gash, HairLook, Move, Places, Quat, Scar,
-    Spread, Stance, Vec2, Vec3, Within,
+    Anchor, Armature, Brush, Coords, Finish, Floor, Gash, HairLook, Move, PaintBlend, Places, Quat,
+    Scar, Spread, Stance, Vec2, Vec3, Within,
 };
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
@@ -214,6 +215,8 @@ pub struct MaskLabel {
     pub finish: Option<Finish>,
     /// How much of its look shows, from 0 to 100.
     pub strength: u8,
+    /// How the color of its look mixes with what is below.
+    pub blend: PaintBlend,
     /// Whether its look is left out altogether.
     pub is_hidden: bool,
     /// Whether it is safe from brushes and other changes.
@@ -231,6 +234,7 @@ impl MaskLabel {
             exports: true,
             finish: None,
             strength: 100,
+            blend: PaintBlend::Normal,
             is_hidden: false,
             is_locked: false,
             inside: None,
@@ -592,6 +596,9 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
         }
         if mask.strength < 100 {
             let _ = write!(text, " strength {}", f32::from(mask.strength) / 100.0);
+        }
+        if mask.blend != PaintBlend::Normal {
+            let _ = write!(text, " blend {}", mask.blend.word());
         }
         if let Some(within) = mask.inside {
             text += " inside ";
@@ -1279,6 +1286,10 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 Some(_) => read_number(words.next()?)?.clamp(0.0, 1.0),
                 None => 1.0,
             };
+            let blend = match words.next_if_eq(&"blend") {
+                Some(_) => PaintBlend::from_word(words.next()?)?,
+                None => PaintBlend::Normal,
+            };
             let inside = match words.next_if_eq(&"inside") {
                 Some(_) => Some(match words.next()? {
                     BONES => Within::Bones,
@@ -1301,6 +1312,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 exports,
                 finish,
                 strength: (100.0 * strength).round() as u8,
+                blend,
                 is_hidden,
                 is_locked,
                 inside,

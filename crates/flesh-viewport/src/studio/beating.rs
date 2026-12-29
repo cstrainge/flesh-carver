@@ -11,7 +11,7 @@ use std::{
 };
 
 use flesh_creature::Document;
-use flesh_kernel::{Floor, Follow, Vec3, twin_name};
+use flesh_kernel::{Floor, Follow, PaintBlend, Vec3, twin_name};
 
 use super::*;
 
@@ -1044,6 +1044,8 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                         studio.set_mask_finish((shine > 20).then_some(look));
                     }
                     studio.set_mask_strength(mask, dice.between(0.0, 1.0));
+                    let (blend, ..) = PaintBlend::ALL[dice.below(PaintBlend::ALL.len())];
+                    studio.set_mask_blend(mask, blend);
                     studio.finish_release();
                 }
                 6 => studio.move_mask(mask, dice.below(2) == 0),

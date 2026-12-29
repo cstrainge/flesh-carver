@@ -2,8 +2,8 @@ use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Cuts, Expression, Eye, Field, Finish, Follow, Form,
-    Head, HeadMap, Joint, JointId, Mask, Mouth, Part, Places, Plate, Pose, Root, Scar, Spread,
-    Stiff, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web, Within,
+    Head, HeadMap, Joint, JointId, Mask, Mouth, PaintBlend, Part, Places, Plate, Pose, Root, Scar,
+    Spread, Stiff, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web, Within,
 };
 use flesh_mesh::{
     Coats, Density, Inside, Layer, Model, Role, Surface, Texture, bake, write_fbx, write_obj,
@@ -924,6 +924,7 @@ fn materials_go_where_they_belong_by_themselves() {
         paint.follow(&field, strokes);
         let coats = Coats {
             painted: vec![Layer {
+                blend: PaintBlend::Normal,
                 strength,
                 paint,
                 wiped: Mask::of_wiped(&field, &name, strokes),
@@ -1022,6 +1023,7 @@ fn scar_tissue_is_pale_and_shiny() {
     old.follow(&field, &paint);
     let painted = Coats {
         painted: vec![Layer {
+            blend: PaintBlend::Normal,
             strength: 1.0,
             paint: old,
             wiped: None,
@@ -1218,6 +1220,7 @@ fn wear_lays_bare_a_bone_that_is_close_below() {
         let near = near.fold(f32::INFINITY, f32::min);
         let coats = Coats {
             painted: vec![Layer {
+                blend: PaintBlend::Normal,
                 strength: 1.0,
                 paint: Mask::new("own".into(), &field),
                 wiped: None,
@@ -1276,6 +1279,7 @@ fn wear_shows_what_is_inside_and_buildup_fills_the_seams() {
     let count = |finish: Finish| {
         let coats = Coats {
             painted: vec![Layer {
+                blend: PaintBlend::Normal,
                 strength: 1.0,
                 paint: Mask::new("own".into(), &field),
                 wiped: None,
@@ -2497,4 +2501,51 @@ fn nothing_spans_the_air_between_fingers() {
         worst = worst.max(field.distance(center).value);
     }
     assert!(worst < 0.001, "a quad is {worst} away from the skin");
+}
+
+#[test]
+fn a_paint_layer_can_tint_what_is_below_instead_of_covering_it() {
+    const SIDE: usize = 512;
+    let armature = creature();
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    // The average color where the look goes by itself.
+    let average = |blend: PaintBlend, strength: f32| {
+        let coats = Coats {
+            painted: vec![Layer {
+                blend,
+                strength,
+                paint: Mask::new("own".into(), &field),
+                wiped: None,
+                finish: Finish {
+                    color: [120, 120, 120],
+                    places: Places {
+                        top: 100,
+                        ..Places::default()
+                    },
+                    ..Finish::SCAR
+                },
+            }],
+            ..Coats::default()
+        };
+        let all = coated(&model, [], &[], &coats, SIDE);
+        let color = all.iter().find(|texture| texture.shows == "color").unwrap();
+        let mut sums = [0; 3];
+        for pixel in color.pixels.chunks(3) {
+            for (sum, value) in sums.iter_mut().zip(pixel) {
+                *sum += u64::from(*value);
+            }
+        }
+        sums
+    };
+    let bare = average(PaintBlend::Normal, 0.0);
+    let glazed = average(PaintBlend::Multiply, 1.0);
+    let hazy = average(PaintBlend::Screen, 1.0);
+    for i in 0..3 {
+        assert!(glazed[i] < bare[i], "{glazed:?} {bare:?}");
+        assert!(hazy[i] > bare[i], "{hazy:?} {bare:?}");
+    }
+    // The red of the skin still shows, which it does not through a coat of gray.
+    let red = |[r, g, _]: [u64; 3]| r as f32 / g as f32;
+    assert!(red(glazed) > red(average(PaintBlend::Normal, 1.0)));
 }

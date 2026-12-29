@@ -143,6 +143,7 @@ pub(crate) fn coats(
                 wiped: Mask::of_wiped(flesh, &label.name, scars),
                 finish,
                 strength: f32::from(label.strength) / 100.0,
+                blend: label.blend,
             })
             .collect(),
         sculpted: Mask::of_scars(flesh, scars),
