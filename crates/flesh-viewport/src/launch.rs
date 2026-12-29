@@ -39,6 +39,7 @@ exist yet starts out as a bare torso.
   --veins PATTERN  Grows veins by the pattern of this number. Only for an image
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
   --tight AMOUNT   How tight its skin is, from 0 to 1
+  --floor HEIGHT   Puts a level floor there, in meters. Only for --shot and --bench
   --jiggle AMOUNT  How loose its flesh is, from 0 to 1. Only for --bench
   --mask NAME      Show one of its masks. Only for an image
   --trial-hair N   Hang this many strands of hair on it. Only for an image
@@ -70,6 +71,7 @@ struct Options {
     veins: Option<u32>,
     jiggle: Option<f32>,
     tight: Option<f32>,
+    floor: Option<f32>,
     mask: Option<String>,
     trial_hair: u32,
     show_bones: bool,
@@ -107,6 +109,7 @@ impl Options {
             veins: None,
             jiggle: None,
             tight: None,
+            floor: None,
             mask: None,
             trial_hair: 0,
             show_bones: true,
@@ -175,6 +178,7 @@ impl Options {
                 "--veins" => options.veins = Some(number(value()?)? as u32),
                 "--fat" => options.fat = Some(number(value()?)?),
                 "--tight" => options.tight = Some(number(value()?)?),
+                "--floor" => options.floor = Some(number(value()?)?),
                 "--jiggle" => options.jiggle = Some(number(value()?)?),
                 "--mask" => options.mask = Some(value()?),
                 "--trial-hair" => {
@@ -319,6 +323,12 @@ fn start(
     camera.yaw = options.view.yaw.unwrap_or(camera.yaw);
     camera.pitch = options.view.pitch.unwrap_or(camera.pitch);
     camera.zoom(options.view.zoom);
+    if let Some(height) = options.floor {
+        creature
+            .studio
+            .set_floor(flesh_kernel::Floor::level(height));
+        creature.studio.release_floor();
+    }
     if options.ogre {
         // Its belly, from so close that there is nothing else.
         camera.zoom(1.4);
@@ -359,6 +369,7 @@ fn start(
         creature.studio.finish_clay();
     }
     creature.studio.finish_hide();
+    creature.studio.press_flat();
     if let Some(name) = &options.mask {
         let mut masks = creature.studio.masks().iter();
         let mask = masks.position(|mask| *mask.name == **name);
@@ -397,12 +408,14 @@ fn start(
     creature.studio.finish_take();
     if let Some(at) = at {
         creature.studio.stand(name, *at);
+        creature.studio.press_flat();
         return snapshot(&gpu, &creature.studio, &frame, &locks, path);
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let mut renderer = Renderer::for_pictures(&gpu, &creature.studio);
     for at in 0..frames {
         creature.studio.stand(name, at);
+        creature.studio.press_flat();
         renderer.load(&gpu, &creature.studio);
         let path = path.with_file_name(format!("{stem}_{at:04}.png"));
         save_image(&gpu, &renderer, &frame, &path)?;

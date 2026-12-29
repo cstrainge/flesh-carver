@@ -242,10 +242,11 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
             continue;
         }
         let steep = max(map_number(cell.at + CELL_STEEP), 1.0);
+        let is_thin_here = cell.at != 0u && (map[cell.at + CELL_NEAR] & CELL_THIN) != 0u;
         if goes_on {
             let d = solid_distance(p, cell);
             if state == SKIMS {
-                if cell.at != 0u && (map[cell.at + CELL_NEAR] & CELL_THIN) != 0u {
+                if is_thin_here {
                     thin = t;
                 }
                 let is_thin = thin >= 0.0 && thin >= before.x - gap && (close < 0.0 || thin >= close);
@@ -330,7 +331,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
             went = 0.0;
             if clear > 0.002 {
                 free = room;
-                went = select(1.0, BOLD, is_bold) * room;
+                went = select(1.0, BOLD, is_bold && !is_thin_here) * room;
                 is_bold = true;
                 last = vec2f(t, clear);
                 t += went;
@@ -448,7 +449,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
         last = vec2f(t, away);
         // Only without scars is it known what is free further on.
         free = min(max(step, 0.05 * gap), flesh.horizon);
-        went = select(1.0, BOLD, is_bold && view.scar_height == 0.0) * free;
+        went = select(1.0, BOLD, is_bold && !is_thin_here && view.scar_height == 0.0) * free;
         is_bold = true;
         t += went;
     }

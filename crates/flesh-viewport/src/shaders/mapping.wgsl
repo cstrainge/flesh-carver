@@ -122,13 +122,14 @@ fn free_around(c: vec3f, away: f32, extra: f32) -> f32 {
 // `flesh_near`, but each part gets the benefit of the doubt. A block also marks what its
 // clay can come from.
 fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
-    let steepest = map_number(MAP_SLOPE);
+    let beyond = r + MAP_BEYOND * map_number(MAP_EDGE);
+    let steepest = map_number(MAP_SLOPE) * press_steep(here, beyond);
     let doubt = steepest * r;
     // Flesh is measured where its skin was before it moved, which can be further apart there.
     let c = undrifted(here);
-    let wide = r * drift_steep();
-    let beyond = r + MAP_BEYOND * map_number(MAP_EDGE);
-    let wide_beyond = beyond * drift_steep();
+    let moved_steep = drift_steep_near(here, beyond);
+    let wide = r * moved_steep;
+    let wide_beyond = beyond * moved_steep;
     var nearest_group = 1e6;
     var group = 0u;
     var d = 1e6;
@@ -282,9 +283,10 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     map[to + CELL_CLAY] = bitcast<u32>(clay_reach);
 }
 
-// How big a ball has nothing in it around where `flesh` is from.
-fn room_of(flesh: Flesh) -> f32 {
-    return min((flesh.distance - map_number(MAP_SCARS)) / flesh.slope, flesh.horizon);
+// How big a ball has nothing in it around `p`, where `flesh` is from.
+fn room_of(p: vec3f, flesh: Flesh) -> f32 {
+    let room = min((flesh.distance - map_number(MAP_SCARS)) / flesh.slope, flesh.horizon);
+    return room_above_press(p, room);
 }
 
 fn block_words(block: vec3u) -> u32 {
@@ -341,18 +343,22 @@ fn map_blocks(@builtin(global_invocation_id) block: vec3u) {
     let fresh = to - MAP_HEAD + map[MAP_FRESH];
     mark(fresh, 0u, c, 0.8661 * edge, true);
     // For its cells, and as far out as they go by it.
-    map[fresh + CELL_SLOPE] = bitcast<u32>(steep_near(c, (0.8661 + 1.0) * edge));
+    let near = (0.8661 + 1.0) * edge;
+    map[fresh + CELL_SLOPE] = bitcast<u32>(steep_near(c, near * press_steep(c, near)));
     // One time for how far away folds are, and one for what else makes it steeper than its parts.
     // Both in one place, or graphics cards take longer to get this ready.
+    let pressed = press_steep(c, 0.0);
     var flesh: Flesh;
     var horizon = 1e6;
     for (var i = 0; i < 2; i++) {
-        flesh = flesh_in(c, select(map_number(MAP_LEAST_SLOPE), map_number(MAP_SLOPE), i == 0), 0u);
+        let slope = select(map_number(MAP_LEAST_SLOPE), map_number(MAP_SLOPE), i == 0);
+        flesh = flesh_in(c, slope * pressed, 0u);
         horizon = min(horizon, flesh.horizon);
     }
     let away = flesh.distance - map_number(MAP_SCARS);
-    let extra = flesh.slope - map_number(MAP_LEAST_SLOPE);
-    map[fresh + CELL_ROOM] = bitcast<u32>(min(free_around(c, away, extra), horizon));
+    let extra = flesh.slope / pressed - map_number(MAP_LEAST_SLOPE);
+    let free = min(free_around(c, away, extra) / pressed, horizon);
+    map[fresh + CELL_ROOM] = bitcast<u32>(room_above_press(c, free));
     map[fresh + CELL_DISTANCE] = bitcast<u32>(flesh.distance);
     map[fresh + BLOCK_CHANGED] = u32(has_changed(to, fresh, c, 0.8661 * edge));
     let end = map[MAP_CELL_WORDS];
@@ -398,7 +404,9 @@ fn map_cells(@builtin(global_invocation_id) id: vec3u, @builtin(workgroup_id) gr
     let words = map[MAP_CELL_WORDS];
     let to = cell_words(cell);
     let middle = map_low() + (vec3f(block) + 0.5) * 4.0 * edge;
-    let steepest = map_number(parent + CELL_SLOPE);
+    let around = distance(c, middle) + (4.0 + MAP_CLOSE) * edge;
+    let slope = map_number(parent + CELL_SLOPE);
+    let steepest = slope * press_steep(c, around);
     var room = map_number(parent + CELL_ROOM) - distance(c, middle);
     // Out in the open, and deep inside.
     let deep = map_number(parent + CELL_DISTANCE) + steepest * (distance(c, middle) + 4.0 * edge);
@@ -406,10 +414,10 @@ fn map_cells(@builtin(global_invocation_id) id: vec3u, @builtin(workgroup_id) gr
     var d = FAR;
     if is_close {
         is_mapping = true;
-        let flesh = flesh_in(c, steepest, parent);
+        let flesh = flesh_in(c, slope * press_steep(c, 0.0), parent);
         d = flesh.distance;
         // What the block says about how steep it is holds this far out.
-        room = max(room, min(room_of(flesh), 4.0 * edge));
+        room = max(room, min(room_of(c, flesh), 4.0 * edge));
         is_close = room <= MAP_CLOSE * edge && d + steepest * MAP_CLOSE * edge >= 0.0;
     }
     if is_close {
@@ -580,7 +588,7 @@ fn map_samples(
     var d = 0.0;
     if is_used && is_close {
         let p = map_low() + (vec3f(id) + 0.5) * edge / f32(CELL_SAMPLES);
-        d = flesh_in(p, map_number(MAP_SLOPE), to).distance;
+        d = flesh_in(p, map_number(MAP_SLOPE) * press_steep(p, 0.0), to).distance;
     } else if is_used {
         let spot = (vec3f(id) + 0.5) / f32(CELL_SAMPLES) - 0.5;
         let first = floor(spot);

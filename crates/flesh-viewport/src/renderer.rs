@@ -19,9 +19,10 @@ use wgpu::util::DeviceExt;
 use crate::{
     Change, ClayBuffer, Ground, Light, Lock, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool,
     change::Shape,
-    drift::{self, drift_texture},
+    drift::{self, MovedSkin},
     hair::{self, HairLayer},
     hide::hide_words,
+    map::MapPrograms,
     overlay::{self, Overlay},
     strips::{Piece, Strips},
 };
@@ -34,6 +35,35 @@ pub const FIELD_SHADER: &str = concat!(
     include_str!("shaders/map.wgsl"),
     include_str!("shaders/field.wgsl")
 );
+/// What a version of the shader can do. On a card, code costs time even where it finds nothing to
+/// do, so what few creatures need is left out until one does. Each is a `const` in `field.wgsl`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Abilities {
+    /// Presses flesh flat on the floor.
+    pub presses: bool,
+    /// Lets the samples of a pixel share their steps, for pictures in files. A few slow rays in
+    /// one pixel would keep a card busy for too long. The window has few samples, and this would
+    /// slow it down.
+    pub shares_steps: bool,
+}
+
+impl Abilities {
+    /// [`FIELD_SHADER`], which can do everything, with only these.
+    pub fn shader(self) -> String {
+        let switches = [
+            ("PRESSES", self.presses),
+            ("SHARES_STEPS", self.shares_steps),
+        ];
+        switches
+            .into_iter()
+            .fold(FIELD_SHADER.to_owned(), |shader, (name, is_on)| {
+                let all = format!("const {name}: bool = true;");
+                debug_assert!(shader.contains(&all), "{name} is no switch");
+                shader.replace(&all, &format!("const {name}: bool = {is_on};"))
+            })
+    }
+}
+
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
 
 /// A graphics device and its queue.
@@ -880,6 +910,12 @@ pub struct Frame {
     pub light: Light,
 }
 
+/// What draws pressed flesh, on its way.
+struct Pressing {
+    is_hairy: bool,
+    made: JoinHandle<(Option<MapPrograms>, wgpu::RenderPipeline)>,
+}
+
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
 pub struct Renderer {
     format: wgpu::TextureFormat,
@@ -898,7 +934,16 @@ pub struct Renderer {
     coming: Option<JoinHandle<wgpu::RenderPipeline>>,
     /// Which one the creature is bound to.
     is_hairy: bool,
-    for_what: Use,
+    /// What the pipelines above can do.
+    abilities: Abilities,
+    /// The same two for flesh that is pressed by the floor. They are only made once some is,
+    /// because they are slower.
+    pressed: [Option<wgpu::RenderPipeline>; 2],
+    pressing: Option<Pressing>,
+    /// Whether the creature is bound to one of those.
+    is_pressed: bool,
+    /// Whether to wait for what the card needs time to get ready for.
+    is_patient: bool,
     bind_group: wgpu::BindGroup,
     kept: Kept,
     view_buffer: wgpu::Buffer,
@@ -920,15 +965,19 @@ impl Renderer {
     /// The first time ever, a card can take long to get ready for this.
     /// [`Coming`](crate::Coming) does not wait for that.
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
-        Self::for_use(gpu, format, studio, Use::Window)
+        Self::able(gpu, format, studio, Abilities::default())
     }
 
     /// The same for pictures in files, where each pixel has many samples.
     pub fn for_pictures(gpu: &Gpu, studio: &Studio) -> Self {
-        Self::for_use(gpu, crate::SNAPSHOT, studio, Use::Pictures)
+        let abilities = Abilities {
+            shares_steps: true,
+            ..Abilities::default()
+        };
+        Self::able(gpu, crate::SNAPSHOT, studio, abilities)
     }
 
-    fn for_use(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio, for_what: Use) -> Self {
+    fn able(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio, abilities: Abilities) -> Self {
         let device = &gpu.device;
         let body = if studio.locks_of_hair().is_empty() {
             Body::Bare
@@ -937,11 +986,14 @@ impl Renderer {
         };
         let (map, pipeline) = std::thread::scope(|scope| {
             let map = scope.spawn(|| SpaceMap::new(device));
-            let pipeline = body_pipeline(device, format, body, for_what);
+            let pipeline = body_pipeline(device, format, body, abilities);
             (map.join().expect("the map"), pipeline)
         });
-        let mut renderer = Self::with(gpu, format, studio, map, (body, pipeline));
-        renderer.for_what = for_what;
+        let mut renderer = Self::with(gpu, format, studio, map, (body, pipeline), abilities);
+        renderer.is_patient = true;
+        if renderer.map.ignores_press {
+            renderer.load(gpu, studio);
+        }
         renderer
     }
 
@@ -951,6 +1003,7 @@ impl Renderer {
         studio: &Studio,
         mut map: SpaceMap,
         (body, pipeline): (Body, wgpu::RenderPipeline),
+        abilities: Abilities,
     ) -> Self {
         let device = &gpu.device;
         let is_hairy = matches!(body, Body::Hairy);
@@ -972,6 +1025,7 @@ impl Renderer {
         let mut clay = ClayBuffer::new(device);
         clay.update(device, &gpu.queue, studio.seen(), paint(studio));
         let shape = Shape::new(studio.seen());
+        map.ignores_press = studio.seen().press().is_some();
         let mut kept = Kept::default();
         let mut renderer = Self {
             bind_group: bind(
@@ -996,7 +1050,11 @@ impl Renderer {
             hairy: is_hairy.then_some(pipeline),
             coming: None,
             is_hairy,
-            for_what: Use::Window,
+            abilities,
+            pressed: [None, None],
+            pressing: None,
+            is_pressed: false,
+            is_patient: false,
             view_buffer,
             overlay: Overlay::default(),
             tiles,
@@ -1010,6 +1068,7 @@ impl Renderer {
         if renderer.waits_for_hair() {
             renderer.expect_hair(gpu);
         }
+        renderer.follow_press(gpu, studio);
         renderer
     }
 
@@ -1017,7 +1076,7 @@ impl Renderer {
     /// without hair costs no more to draw than before.
     pub fn set_hair(&mut self, gpu: &Gpu, studio: &Studio, locks: &[Lock]) {
         if !locks.is_empty() && self.hairy.is_none() {
-            let hairy = body_pipeline(&gpu.device, self.format, Body::Hairy, self.for_what);
+            let hairy = body_pipeline(&gpu.device, self.format, Body::Hairy, self.abilities);
             self.hairy = Some(hairy);
         }
         self.load(gpu, studio);
@@ -1030,20 +1089,36 @@ impl Renderer {
     /// Gets ready for hair on the side, because that takes a while the first time.
     pub fn expect_hair(&mut self, gpu: &Gpu) {
         if self.hairy.is_none() && self.coming.is_none() {
-            let (device, format, for_what) = (gpu.device.clone(), self.format, self.for_what);
+            let (device, format, abilities) = (gpu.device.clone(), self.format, self.abilities);
             self.coming = Some(std::thread::spawn(move || {
-                body_pipeline(&device, format, Body::Hairy, for_what)
+                body_pipeline(&device, format, Body::Hairy, abilities)
             }));
         }
     }
 
-    /// Whether there is hair that cannot be drawn yet.
-    pub fn waits_for_hair(&self) -> bool {
+    /// From now on nothing waits for the card to get ready. What it cannot draw yet is left out
+    /// until [`has_more_come`](Self::has_more_come).
+    pub fn hurry(&mut self) {
+        self.is_patient = false;
+    }
+
+    /// Whether something is left out because it cannot be drawn yet.
+    pub fn waits_for_more(&self) -> bool {
+        self.waits_for_hair() || self.map.ignores_press
+    }
+
+    /// Whether loading the creature again would bring some of that.
+    pub fn has_more_come(&self) -> bool {
+        let pressing = self.pressing.as_ref();
+        let is_done = pressing.is_some_and(|pressing| pressing.made.is_finished());
+        self.has_hair_come() || self.map.ignores_press && is_done
+    }
+
+    fn waits_for_hair(&self) -> bool {
         !self.is_hairy && !self.hair.is_empty()
     }
 
-    /// Whether loading the creature again would bring its hair.
-    pub fn has_hair_come(&self) -> bool {
+    fn has_hair_come(&self) -> bool {
         let is_done = self.coming.as_ref().is_some_and(JoinHandle::is_finished);
         self.waits_for_hair() && (is_done || self.hairy.is_some())
     }
@@ -1066,6 +1141,56 @@ impl Renderer {
         self.pick_pipeline();
     }
 
+    /// Gets ready for flesh that is pressed by the floor, if there is some. Returns whether it
+    /// was left out so far or is from now on. Then all has to be drawn anew.
+    fn follow_press(&mut self, gpu: &Gpu, studio: &Studio) -> bool {
+        let wants = studio.seen().press().is_some();
+        let is_hairy = self.is_hairy;
+        self.fetch_pressed();
+        if wants && self.pressed[usize::from(is_hairy)].is_none() && self.pressing.is_none() {
+            let (device, format) = (gpu.device.clone(), self.format);
+            let needs_map = !self.map.can_press();
+            let body = if is_hairy { Body::Hairy } else { Body::Bare };
+            let abilities = Abilities {
+                presses: true,
+                ..self.abilities
+            };
+            let made = std::thread::spawn(move || {
+                std::thread::scope(|scope| {
+                    let map =
+                        needs_map.then(|| scope.spawn(|| MapPrograms::new(&device, abilities)));
+                    let pipeline = body_pipeline(&device, format, body, abilities);
+                    let map = map.map(|map| map.join().expect("programs for the map"));
+                    (map, pipeline)
+                })
+            });
+            self.pressing = Some(Pressing { is_hairy, made });
+            self.fetch_pressed();
+        }
+        let can_press = self.map.can_press() && self.pressed[usize::from(is_hairy)].is_some();
+        let was_pressed = std::mem::replace(&mut self.is_pressed, wants && can_press);
+        let ignored = std::mem::replace(&mut self.map.ignores_press, wants && !can_press);
+        if was_pressed != self.is_pressed {
+            // The other one can take far longer or shorter.
+            self.strips.doubt();
+        }
+        wants && ignored != self.map.ignores_press
+    }
+
+    /// Takes what draws pressed flesh if it is there, or waits for it if there is time.
+    fn fetch_pressed(&mut self) {
+        let is_patient = self.is_patient;
+        let is_due = |pressing: &mut Pressing| is_patient || pressing.made.is_finished();
+        if let Some(Pressing { is_hairy, made }) = self.pressing.take_if(is_due)
+            && let Ok((map, pipeline)) = made.join()
+        {
+            self.pressed[usize::from(is_hairy)] = Some(pipeline);
+            if let Some(map) = map {
+                self.map.set_pressing(map);
+            }
+        }
+    }
+
     /// Returns whether it is another one.
     fn pick_pipeline(&mut self) -> bool {
         let is_hairy = self.bald.is_none() || self.hairy.is_some() && !self.hair.is_empty();
@@ -1073,7 +1198,9 @@ impl Renderer {
     }
 
     fn pipeline(&self) -> &wgpu::RenderPipeline {
-        let pipeline = if self.is_hairy {
+        let pipeline = if self.is_pressed {
+            &self.pressed[usize::from(self.is_hairy)]
+        } else if self.is_hairy {
             &self.hairy
         } else {
             &self.bald
@@ -1108,6 +1235,8 @@ impl Renderer {
     }
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
+        let all = self.follow_press(gpu, studio).then(Change::all);
+        let change = all.as_ref().unwrap_or(change);
         let parts = studio.seen().parts().len();
         if change.is_other || parts > self.parts + self.parts / 4 {
             self.strips.doubt();
@@ -1441,15 +1570,6 @@ fn wait(gpu: &Gpu) {
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
 }
 
-/// What a pipeline is for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Use {
-    Window,
-    /// Pictures in files. A few slow rays in one pixel would keep a card busy for too long, so
-    /// its samples share their steps. The window has few samples, and that would slow it down.
-    Pictures,
-}
-
 /// A way to draw the creature without its hair.
 #[derive(Clone, Copy)]
 pub(crate) enum Body {
@@ -1467,14 +1587,14 @@ fn body_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         has_dynamic_offset: false,
         min_binding_size: None,
     };
-    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].map(|binding| {
+    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].map(|binding| {
         let ty = match binding {
             1 => buffer(wgpu::BufferBindingType::Uniform),
-            11 | 12 | 15 => wgpu::BindingType::Texture {
+            11 | 12 | 15 | 17 => wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float {
-                    filterable: binding != 15,
+                    filterable: binding < 15,
                 },
-                view_dimension: wgpu::TextureViewDimension::D3,
+                view_dimension: MovedSkin::dimension(binding),
                 multisampled: false,
             },
             13 => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
@@ -1497,14 +1617,11 @@ pub(crate) fn body_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     body: Body,
-    for_what: Use,
+    abilities: Abilities,
 ) -> wgpu::RenderPipeline {
-    let shares = for_what == Use::Pictures;
-    let switches = format!("const SHARES_STEPS: bool = {shares};\n");
-    let source = format!("{switches}{FIELD_SHADER}{VIEWPORT_SHADER}");
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("viewport"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        source: wgpu::ShaderSource::Wgsl((abilities.shader() + VIEWPORT_SHADER).into()),
     });
     let targets = [Some(format.into()), Some(hair::DEPTH.into())];
     let (entry, targets) = match body {
@@ -1593,9 +1710,9 @@ fn bind(
         (9, &heads),
         (16, &hide),
     ];
-    let drift = match studio.seen().drift() {
-        Some(_) => drift_texture(device, &gpu.queue, studio.seen()),
-        None => map.no_drift().clone(),
+    let moved = match MovedSkin::is_needed(studio.seen()) {
+        true => MovedSkin::new(device, &gpu.queue, studio.seen()),
+        false => map.still().clone(),
     };
     let scar_height = studio.scars().max_relief();
     map.update(
@@ -1603,7 +1720,7 @@ fn bind(
         &gpu.queue,
         studio.seen(),
         scar_height,
-        (&shape, &drift),
+        (&shape, &moved),
         change,
     );
     let rest = [(1, view), (4, &handles), (10, map.buffer()), (14, tiles)];
@@ -1619,16 +1736,12 @@ fn bind(
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
-    for (binding, view) in (11..).zip(map.solid()) {
+    for (binding, view) in (11..).zip(map.solid()).chain(moved.views()) {
         entries.push(wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
         });
     }
-    entries.push(wgpu::BindGroupEntry {
-        binding: 15,
-        resource: wgpu::BindingResource::TextureView(&drift),
-    });
     entries.push(wgpu::BindGroupEntry {
         binding: 13,
         resource: wgpu::BindingResource::Sampler(&sampler),
