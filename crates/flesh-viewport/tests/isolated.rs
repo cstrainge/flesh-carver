@@ -225,7 +225,7 @@ fn rays_only_stop_at_skin() {
     let seen = pixels(&pair.gpu, &pair.old, &pair.frame).unwrap();
     let eye = pair.frame.camera.eye();
     let (mut hits, mut wrong) = (0, 0);
-    for (i, pixel) in seen.chunks_exact(4).enumerate() {
+    for (i, pixel) in seen.as_chunks::<4>().0.iter().enumerate() {
         let x = ((i % width) as f32 + 0.5) / height as f32 - 0.5;
         let y = 0.5 - ((i / width) as f32 + 0.5) / height as f32;
         let is_hit = studio
