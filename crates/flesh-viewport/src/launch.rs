@@ -266,7 +266,7 @@ fn start(
             "{}",
             export::export(
                 &name,
-                creature.studio.armature(),
+                creature.studio.shown_armature(),
                 creature.studio.original().as_ref(),
                 &creature.studio.resting_flesh(),
                 creature.studio.moves(),

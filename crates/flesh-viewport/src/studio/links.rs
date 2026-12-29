@@ -161,7 +161,7 @@ impl Studio {
     /// Where a brush at this place on the skin works too, and how much bigger it is there.
     pub fn linked_places(&self, p: Vec3) -> Vec<(Vec3, f32)> {
         let is_linked = self.linked.len() > 1 || self.sculpts_all_segments();
-        if !is_linked || self.flesh.is_hard_at(p) {
+        if !is_linked || self.flesh().is_hard_at(p) {
             return Vec::new();
         }
         let Some(q) = self.on_mold(None, None, p) else {
@@ -171,7 +171,7 @@ impl Studio {
         let copies = self.copies_from(q).into_iter().filter_map(|copy| {
             let (at, bigger) = copy.alike.counterpart(&self.clay, &anchors)?;
             let there = Scar::from_points(1.0, vec![self.clay.bind(at)]);
-            Some(((*there.places(&self.flesh).first()?)?, bigger))
+            Some(((*there.places(self.flesh()).first()?)?, bigger))
         });
         copies.collect()
     }

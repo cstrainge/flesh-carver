@@ -85,8 +85,8 @@ fn an_elbow_does_not_wring_but_a_wrist_does() {
         let turning = Turning::Hinge {
             way: 0.0,
             range: [-1.0, 1.0],
-            give: 0.0,
-            twist: 1.5,
+            give: [0.0; 2],
+            twist: Turning::even(1.5),
             follows,
         };
         arm.set_turning(joint, turning);

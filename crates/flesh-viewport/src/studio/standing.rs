@@ -19,7 +19,7 @@ pub(super) struct Standing {
 impl Studio {
     /// What the creature stands on.
     pub fn standing_on(&mut self) -> Floor {
-        let flesh = &self.flesh;
+        let flesh = self.shown.as_ref().unwrap_or(&self.flesh);
         let standing = &mut self.standing;
         standing
             .set
@@ -48,7 +48,7 @@ impl Studio {
 
     /// Puts the floor level and right under the creature as it stands there now.
     pub fn floor_to_feet(&mut self) {
-        self.set_floor(floor_under(&self.flesh));
+        self.set_floor(floor_under(self.flesh()));
         self.release_floor();
     }
 

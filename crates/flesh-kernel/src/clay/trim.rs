@@ -75,7 +75,7 @@ struct Hole {
     bricks: Vec<[i32; 3]>,
     /// Whether more comes off around these.
     is_part: bool,
-    bases: Vec<Box<Page>>,
+    bases: Vec<Page>,
     wanted: Vec<[Option<f32>; PAGE]>,
 }
 
@@ -258,10 +258,10 @@ impl Clay {
         let place = |node: [i32; 3]| this.low + Vec3::from_array(node.map(|i| i as f32)) * voxel;
         let bases = spread(bricks, |at| {
             if grid > 0 {
-                return this.even_base(*at, grid);
+                return *this.even_base(*at, grid);
             }
             let cell = this.cell_at(*at).expect("it was reserved");
-            Box::new(*this.pages[cell.base as usize - 1])
+            *this.pages[cell.base as usize - 1]
         });
         let numbers: Vec<_> = (0..bricks.len()).collect();
         let distances = spread(&numbers, |k| {
@@ -418,8 +418,7 @@ impl Clay {
                 return None;
             }
             let old = this.page_at(at, grid);
-            let mut new =
-                Box::new(old.map_or(EMPTY, |page| Page::clone(&this.pages[page as usize - 1])));
+            let mut new = Box::new(old.map_or(EMPTY, |page| *this.pages[page as usize - 1]));
             let mut most = 0.0f32;
             for (i, height) in new.iter_mut().enumerate() {
                 let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];

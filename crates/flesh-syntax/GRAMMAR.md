@@ -226,6 +226,9 @@ sliders {
   Its `value` is how strong it is, and it comes with `range = [0, 1]`. `hidden = true` makes it
   do nothing, in exports too. `locked = true` keeps it from changing. The first one in the file
   is the lowest.
+- `edit = edits_1` in a part says that it was made on that edit layer. While the layer is hidden,
+  the part does not show and is not exported, and neither is anything that sits on it. Its
+  strokes, its pose and what sliders do to it stay in the file.
 - A slider cannot add or remove parts or joints, or change colors and other things without a
   number.
 - A name in `sliders` never gets in the way of one in a formula. For a number that formulas
@@ -291,8 +294,10 @@ The specification's example leaves these open:
       either side, and turns that far about itself. The bend turns along with that, like a
       wrist whose hand is turned over. A sixth number, 0, keeps it where it was, like an
       elbow.
+    - `give` and `twist` can be two angles each, for how far it goes one way and the other:
+      `hinge(0, -60deg, 70deg, (-20deg, 30deg), (-25deg, 80deg))`. The first is 0 or less.
     - `cone(width)` swings that far from rest. `cone(width, way, lean)` leans the middle of
-      the cone, and a fourth number limits the twist.
+      the cone, and a fourth number, or two, limits the twist.
     - A `way` is an angle around the limb beyond the point, from its front.
     - Rest is always within the limits. On a `spline`, the curve after a point that is
       limited or locked is stiff.

@@ -289,7 +289,7 @@ impl Studio {
     /// that is being made, or else what is always there.
     pub(super) fn shape_skin(&mut self, mut work: impl FnMut(&mut Clay, &[Vec<Scar>])) {
         // Nobody else may hold it, or all of it would be copied.
-        self.flesh.set_clay(None);
+        self.put_on_clay(None);
         match self.sheet_in_hand() {
             Some(name) => {
                 let at = self.ready_sheet(&name, false);
@@ -298,16 +298,16 @@ impl Studio {
             None => work(Arc::make_mut(&mut self.clay), &self.strokes),
         }
         let worn = self.worn_clay();
-        self.flesh.set_clay(Some(worn));
+        self.put_on_clay(Some(worn));
         self.seen.take();
     }
 
     /// The same for any sheet, by its place.
     pub(super) fn shape_sheet(&mut self, at: usize, mut work: impl FnMut(&mut Clay)) {
-        self.flesh.set_clay(None);
+        self.put_on_clay(None);
         work(Arc::make_mut(&mut self.sheets.clays[at]));
         let worn = self.worn_clay();
-        self.flesh.set_clay(Some(worn));
+        self.put_on_clay(Some(worn));
         self.seen.take();
     }
 

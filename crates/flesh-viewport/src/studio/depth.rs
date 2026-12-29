@@ -153,12 +153,14 @@ impl Studio {
         is_here && scar.is_shaping()
     }
 
-    /// The clay on the skin of this creature at `rest`, wherever the work is.
-    pub(super) fn clay_on_skin(&self, rest: &Field) -> Arc<Clay> {
+    /// The clay on the skin of this creature, wherever the work is.
+    pub(super) fn clay_on_skin(&self) -> Arc<Clay> {
         let aside = self.aside.as_ref().filter(|_| self.is_in_bones());
         let Some(clay) = aside else {
             return self.clay_on();
         };
+        // All of it, also what is on hidden edit layers.
+        let rest = &self.armature.compile().expect("the armature is valid");
         let mut clay = clay.clone();
         if !clay.fits(rest)
             || !clay.holds(&self.strokes)

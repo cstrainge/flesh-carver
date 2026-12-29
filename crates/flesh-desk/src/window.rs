@@ -1091,6 +1091,11 @@ impl Shell {
             .text_size(px(13.0))
             .text_color(tint(if told.is_some() { ALARM } else { BONE }))
             .child(div().min_w_0().truncate().child(told.unwrap_or(hint)))
+            .child(div().flex_1())
+            .when(self.rooms.window[0] >= 1040.0, |line| {
+                let view = flesh_viewport::plain::view_hint(&desk);
+                line.child(div().flex_none().text_color(tint(DIM)).child(view))
+            })
     }
 }
 
