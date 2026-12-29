@@ -71,7 +71,7 @@ mod solid_gizmo;
 mod solids;
 mod stage;
 mod standing;
-mod straps;
+pub(crate) mod straps;
 mod strings;
 mod surveys;
 mod takes;

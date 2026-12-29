@@ -182,6 +182,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   during a drag to put them on whatever is under the pointer. With the key held, small dots
   show where a drag makes another bulge, and small diamonds where one makes another bend. A
   bulge that is dragged into the next melts into it. *Swell* makes the whole flesh of a limb thicker or thinner instead.
+  The dot on such a limb slides its fat part along the bone, and a drag on its flesh sets how
+  fat it is.
   *Fan*, *Sheet* and *Row* make several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and

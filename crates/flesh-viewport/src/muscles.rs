@@ -2,7 +2,8 @@
 
 use flesh_kernel::{Armature, Field, JointId, Pose, Scar, Vec3};
 
-use crate::{Dial, OrbitCamera, Studio, studio::Body};
+use crate::studio::{Body, straps::Slide};
+use crate::{Dial, OrbitCamera, Studio};
 
 /// What a limb without one starts from, which is about as thick as it was.
 const FLAT: f32 = 0.9;
@@ -28,6 +29,23 @@ pub(crate) struct Flexing {
     from: f32,
     /// How big it is now.
     now: f32,
+    /// How its thickest place goes along the bone, if that is what the hand moves.
+    slides: Option<Sliding>,
+}
+
+struct Sliding {
+    slide: Slide,
+    from: f32,
+    now: f32,
+}
+
+/// The muscle of a limb, by the end of the bone it is on.
+struct Bulge {
+    /// The bone in the pose, and the thickest place of the muscle on it.
+    bone: [Vec3; 2],
+    place: Vec3,
+    /// How far along the bone that is at rest.
+    along: f32,
 }
 
 #[derive(Clone)]
@@ -142,7 +160,114 @@ impl Studio {
             size,
             from: 0.0,
             now: size,
+            slides: None,
         })
+    }
+
+    /// The muscle on the bone that ends at a handle. The demo arm has no file to move it in.
+    fn bulge(&self, handle: usize) -> Option<Bulge> {
+        self.document.as_ref()?;
+        let armature = &self.armature;
+        let end = self.handles().get(handle)?.joint;
+        let belly = armature.parent_of(end).filter(|j| armature.is_belly(*j))?;
+        let start = armature.parent_of(belly)?;
+        let [a, b, c] = [start, belly, end].map(|j| armature.joint_at_rest(j).position);
+        let joints = armature.joints(&self.pose);
+        let place = |joint: JointId| joints.iter().find(|(j, _)| *j == joint).map(|(_, at)| *at);
+        let whole = a.distance(c);
+        (whole > 0.0).then_some(Bulge {
+            bone: [place(start)?, place(end)?],
+            place: place(belly)?,
+            along: a.distance(b) / whole,
+        })
+    }
+
+    /// Where the muscle on the bone that ends at a handle is thickest, if it has one.
+    pub fn bulge_place(&self, handle: usize) -> Option<Vec3> {
+        Some(self.bulge(handle)?.place)
+    }
+
+    /// The end of the bone whose own muscle is under a ray.
+    pub fn limb_muscle_under(&self, origin: Vec3, ray: Vec3) -> Option<usize> {
+        let end = self.bone_under(origin, ray)?;
+        let armature = &self.armature;
+        let ends = |handle: &usize| {
+            let joint = self.handles()[*handle].joint;
+            let belly = armature.parent_of(joint).filter(|j| armature.is_belly(*j));
+            belly.is_some_and(|belly| joint == end || belly == end)
+        };
+        (0..self.handles().len()).find(ends)
+    }
+
+    /// Takes hold of the thickest place of the muscle on the bone that ends at a handle, to
+    /// slide it along that bone. Finish with [`release_muscle`](Self::release_muscle).
+    pub fn bulge_press(&mut self, handle: usize, camera: &OrbitCamera, at: [f32; 2]) -> bool {
+        self.try_bulge_press(handle, camera, at).is_some()
+    }
+
+    fn try_bulge_press(&mut self, handle: usize, camera: &OrbitCamera, at: [f32; 2]) -> Option<()> {
+        let Bulge { bone, along, .. } = self.bulge(handle)?;
+        let line = [(0.0, bone[0]), (1.0, bone[1])];
+        let slide = Slide::new(&line, along, camera, at)?;
+        let mut flexing = self.flexing_of(self.handles()[handle].joint, Vec3::Z)?;
+        flexing.slides = Some(Sliding {
+            slide,
+            from: along,
+            now: along,
+        });
+        self.flexing = Some(flexing);
+        Some(())
+    }
+
+    pub fn is_sliding_bulge(&self) -> bool {
+        let flexing = self.flexing.as_ref();
+        flexing.is_some_and(|flexing| flexing.slides.is_some())
+    }
+
+    /// Goes on with what [`bulge_press`](Self::bulge_press) started.
+    pub fn bulge_drag(&mut self, to: [f32; 2]) {
+        let Some(mut flexing) = self.flexing.take() else {
+            return;
+        };
+        if let (Some(slides), Place::Point(joint)) = (&mut flexing.slides, &flexing.on) {
+            let [low, high] = flesh_creature::BULGE_AT;
+            let at = slides.slide.to(to).clamp(low, high);
+            if at != slides.now
+                && let Some(body) = self.with_bulge_at(joint, at)
+            {
+                slides.now = at;
+                self.wear(&flexing, body, true);
+            }
+        }
+        self.flexing = Some(flexing);
+    }
+
+    fn with_bulge_at(&mut self, joint: &str, at: f32) -> Option<Body> {
+        let twin = self.other(joint);
+        let document = self.document.as_mut()?;
+        if !document.set_bulge_at(joint, at) {
+            return None;
+        }
+        if let Some(twin) = twin {
+            document.also(|document| document.set_bulge_at(&twin, at));
+        }
+        Body::of(document.build())
+    }
+
+    /// Puts on what a muscle in hand makes of the body. With `moves_bones` the bone is not in
+    /// the same pieces as before.
+    fn wear(&mut self, flexing: &Flexing, body: Body, moves_bones: bool) {
+        self.pose = flexing
+            .pose
+            .carried(&flexing.before.armature, &body.armature);
+        self.set_body(body);
+        self.strokes = flexing.strokes.clone();
+        if moves_bones {
+            let flesh = self.armature.compile_posed(&self.pose);
+            let flesh = flesh.expect("a muscle keeps an armature valid");
+            self.move_scars(flexing, &flesh);
+        }
+        self.repose();
     }
 
     /// The handle at the far end of the limb that the muscle in hand is on.
@@ -186,7 +311,8 @@ impl Studio {
         let Some(flexing) = self.flexing.take() else {
             return;
         };
-        if flexing.now == flexing.size {
+        let has_slid = flexing.slides.as_ref().is_some_and(|it| it.now != it.from);
+        if flexing.now == flexing.size && !has_slid {
             if let Some(document) = &mut self.document {
                 document.cancel();
             }
@@ -207,19 +333,9 @@ impl Studio {
             _ => (size.clamp(GONE, LARGEST) * 100.0).round() / 100.0,
         };
         if let Some(body) = self.with_muscle(&flexing, size) {
-            self.pose = flexing
-                .pose
-                .carried(&flexing.before.armature, &body.armature);
-            self.set_body(body);
-            self.strokes = flexing.strokes.clone();
-            if (size > 0.0) != (flexing.size > 0.0) {
-                // The bone is now two, or the two are one again.
-                let flesh = self.armature.compile_posed(&self.pose);
-                let flesh = flesh.expect("a muscle keeps an armature valid");
-                self.move_scars(&flexing, &flesh);
-            }
+            // The bone may be two now, or the two are one again.
+            self.wear(&flexing, body, (size > 0.0) != (flexing.size > 0.0));
             flexing.now = size;
-            self.repose();
         }
         self.flexing = Some(flexing);
     }
@@ -257,7 +373,19 @@ impl Studio {
             Place::Belly(..) => return,
         };
         let twin = self.other(end);
-        let is_end = |bone: &str| bone == end || twin.as_deref() == Some(bone);
+        // A bulge that slides changes both halves of its bone.
+        let belly = |end: &str| {
+            let armature = &flexing.before.armature;
+            let belly = armature.parent_of(armature.find(end)?)?;
+            armature
+                .is_belly(belly)
+                .then(|| armature.name(belly).to_owned())
+        };
+        let ends = [Some(end.as_str()), twin.as_deref()];
+        let bellies = ends.map(|end| belly(end?));
+        let is_end = |bone: &str| {
+            ends.contains(&Some(bone)) || bellies.iter().any(|it| it.as_deref() == Some(bone))
+        };
         // Sculpting is held at rest, however the limb is bent.
         let rest = [&flexing.before.armature, &self.armature].map(|body| body.compile());
         for scar in self.strokes.iter_mut().flatten() {
