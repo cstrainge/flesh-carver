@@ -1282,3 +1282,61 @@ fn a_twist_resists_more_the_further_it_goes() {
     assert!((1.55..=1.6001).contains(&(3.0 * far(5.0))));
     assert_eq!(far(-0.4), -far(0.4));
 }
+
+/// A limb along x that is much thicker at one end, which bulges beside a line along it.
+fn bulging() -> Field {
+    let part = |name: &str, from: f32, to: f32, radii: [f32; 2]| {
+        let [from, to] = [from, to].map(|x| Vec3::new(x, 0.0, 0.0));
+        let section = [CrossSection::default(); 2];
+        let limb = TaperedCapsule::new(from, to, radii[0], radii[1], Vec3::Z, section);
+        Part {
+            name: name.into(),
+            rest: limb.clone(),
+            posed: limb,
+            softness: 0.02,
+            detail: None,
+            is_muscle: false,
+            continues: name == "thick",
+            is_secondary: false,
+            rooting: Rooting::GoesOn,
+        }
+    };
+    Field::new(vec![
+        part("thin", -0.3, 0.05, [0.08, 0.08]),
+        part("thick", 0.05, 0.17, [0.08, 0.15]),
+    ])
+}
+
+#[test]
+fn edge_leaves_what_bulges_beside_it_unless_it_is_from_before() {
+    let body = bulging();
+    let bare = Clay::new(body.clone());
+    let width = 0.08;
+    let mut stroke = Scar::sculpting(Brush::Edge, width, 0.5);
+    for i in 0..=24 {
+        let from = Vec3::new(-0.12 + i as f32 * 0.01, 0.0, 1.0);
+        stroke.extend(bare.bind(body.raycast(from, -Vec3::Z).unwrap()));
+    }
+    assert!(stroke.spares());
+    let heights = |spares: bool| {
+        let mut clay = bare.clone();
+        clay.add(&[stroke.with_spares(spares)]);
+        let worn = wearing(&body, &clay);
+        let change = |x: f32, y: f32| {
+            let front = |body: &Field| body.raycast(Vec3::new(x, y, 1.0), -Vec3::Z).unwrap().z;
+            (front(&worn) - front(&body)) / width
+        };
+        let places = (0..=36).map(|i| -0.18 + i as f32 * 0.01);
+        let lowest = places
+            .flat_map(|x| [-0.7, -0.5, -0.35, 0.35, 0.5, 0.7].map(|y| change(x, y * width)))
+            .fold(f32::INFINITY, f32::min);
+        (change(-0.05, 0.0), lowest)
+    };
+    let [new, before] = [true, false].map(heights);
+    assert!(new.1 > -0.03 && before.1 < -0.04, "{new:?} {before:?}");
+    // The edge itself is just as high.
+    assert!(
+        new.0 > 0.05 && (new.0 - before.0).abs() < 0.005,
+        "{new:?} {before:?}"
+    );
+}

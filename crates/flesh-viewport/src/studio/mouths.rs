@@ -353,7 +353,18 @@ impl Studio {
         }
         match index {
             0 => mouth.open = value,
-            1 => mouth = mouth.with_corner(1.0 - value),
+            // The smile goes along. Lips that made up for it would bend a little more with
+            // each time that both dials go to and fro.
+            1 => {
+                let straight = Mouth {
+                    smile: 0.0,
+                    ..mouth
+                };
+                mouth = Mouth {
+                    smile: mouth.smile,
+                    ..straight.with_corner(1.0 - value)
+                }
+            }
             2 => mouth.line = value,
             3 => mouth.smile = value,
             4 => mouth = mouth.with_teeth(value.round() as usize),

@@ -1,6 +1,8 @@
 # Sculpt
 Shapes the skin with brushes, like clay.
 
+![A stroke with Clay leaves a strip of clay on the skin.](sculpt)
+
 1. Pick a brush on the left. The ring on the skin has the color of the brush.
 2. Set the size and the strength over the creature. The ring is as big as the brush. The more of it is filled, the stronger the brush is.
 3. Drag over the skin. Each stroke adds to the last one.

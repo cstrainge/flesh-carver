@@ -9,10 +9,10 @@ use std::{
 };
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Field, Grain, Hide, Mask, Pelt, Scar, Vec3};
+use flesh_kernel::{Field, Grain, Hide, Mask, Pelt, Scar, Tip, Vec3};
 
 use super::{Body, Change, Studio};
-use crate::{Anatomy, Dial, OrbitCamera};
+use crate::{Anatomy, Dial, MaskBrush, OrbitCamera};
 
 /// The pelt that the creature wears, and the next one. Laying one can take seconds, so
 /// that goes on beside everything else, and until it is done the old one stays on.
@@ -416,7 +416,15 @@ impl Studio {
                 ..MaskLabel::new(name)
             }),
         }
-        self.mask_press(camera, ray, wipes)
+        // Scales go by how much paint there is, and a stamp would tear them up.
+        let brush = self.mask_brush();
+        self.set_mask_brush(MaskBrush {
+            tip: Tip::default(),
+            ..brush
+        });
+        let hits = self.mask_press(camera, ray, wipes);
+        self.set_mask_brush(brush);
+        hits
     }
 
     /// Whether a mask says where scales or the like are.

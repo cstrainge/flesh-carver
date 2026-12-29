@@ -6,15 +6,24 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, EditLayer, MaskLabel, Unit};
-use flesh_kernel::{FatKind, Finish, Floor, Pupil, Sac, Vec3, Veins, Within};
+use flesh_kernel::{FatKind, Finish, Floor, PaintBlend, Pupil, Sac, Vec3, Veins, Within};
 use flesh_mesh::Print;
 
 use crate::{
-    Anatomy, Axis, BoneDial, Brushes, Dial, Drawn, Face, Feature, Grip, Growth, HairWay, HideLook,
-    HideZone, Kind, Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool,
-    TurnGrip, app::Tunes, colors::Color, export::Parcel, hand::CursorIcon, hand::Modifiers,
-    prefabs::Prefab,
+    Anatomy, Axis, BoneDial, Brushes, Dial, Drawn, Face, FaceDial, FacePart, Feature, Grip, Growth,
+    HairWay, HideLook, HideZone, Kind, Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull,
+    Room, Stop, Tool, TurnGrip, app::Tunes, colors::Color, engines, export::Parcel,
+    hand::CursorIcon, hand::Modifiers, keymap::Keymap, prefabs::Prefab, prefs::Preference,
 };
+
+/// A part of the face that a drag would open or turn, in pixels of the window.
+pub struct FaceMark {
+    pub part: FacePart,
+    /// Its edge, which lights up.
+    pub edge: Vec<[f32; 2]>,
+    /// Where the front of a jaw goes as it opens.
+    pub way: Vec<[f32; 2]>,
+}
 
 /// The brush, in pixels of the window.
 pub struct Ring {
@@ -118,6 +127,8 @@ pub struct Desk<'a> {
     /// Whether there is a spot to go back to that the artist stepped back from.
     pub can_step_in: bool,
     pub shows_ground: bool,
+    /// What the artist changed about the keys.
+    pub keymap: &'a Keymap,
     /// Whether the text at the bottom says what the tool does.
     pub shows_help: bool,
     /// Whether the whole help card of the tool shows.
@@ -167,6 +178,10 @@ pub struct Desk<'a> {
     pub is_posed: bool,
     /// Whether there are eyeballs to turn.
     pub has_gaze: bool,
+    /// The sliders for jaws and eyelids.
+    pub face_dials: Vec<FaceDial>,
+    /// What a drag with Pose from here opens or turns, in pixels of the window.
+    pub face: Option<FaceMark>,
     /// Whether the window can show a timeline.
     pub can_animate: bool,
     /// The move that is being made, while there is one.
@@ -209,6 +224,8 @@ pub struct Desk<'a> {
     pub has_pen: bool,
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
+    /// What the limb is called that is picked, or that the picked joint is on.
+    pub picked_name: Option<String>,
     /// Whether the joint is on a limb that could be selected as a whole.
     pub has_whole_limb: bool,
     /// Whether that is solid all along, and goes as one piece until someone wants its points.
@@ -430,7 +447,7 @@ pub enum Saved<'a> {
 }
 
 /// A move of the creature along a line of time, in frames.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Timeline {
     /// All moves of the creature.
     pub names: Vec<Arc<str>>,
@@ -543,12 +560,13 @@ pub enum Action {
     SetExport(Parcel),
     /// Exports it like that, or lets it be.
     Export(bool),
-    /// Sends it into the Unreal project from last time, or asks which one it is.
-    SendToUnreal,
+    /// Sends it into the game from last time, or asks which one it is.
+    #[serde(alias = "SendToUnreal")]
+    SendToGame,
     /// Asks for another project, and sends it there.
     SendElsewhere,
-    /// Asks for a name, makes a project of that name, and opens it with the creature in it.
-    SendToNew,
+    /// Asks for a name, makes a project of that name for this engine, and opens it with the creature in it.
+    SendToNew(engines::EngineKind),
     /// Asks how to print the creature.
     AskToPrint,
     /// Changes the answer to that.
@@ -611,6 +629,7 @@ pub enum Action {
     ShowGround(bool),
     ShowHelp(bool),
     OpenHelp(bool),
+    Prefer(Preference),
     /// Holds these keys for whoever works with one hand, until it is done again or another tool
     /// is taken.
     Latch(Modifiers),
@@ -699,6 +718,10 @@ pub enum Action {
     MaskColor([f32; 3]),
     /// How much of the look of the mask in hand shows.
     MaskStrength(f32),
+    /// How its color mixes with what is below.
+    MaskBlend(PaintBlend),
+    /// Whether it only shows where the one below it is.
+    MaskClings(bool),
     HideMask(bool),
     /// Makes another layer inside the creature.
     AddInside,
@@ -759,6 +782,13 @@ pub enum Action {
     },
     ReleaseLink,
     Slider(String, f32),
+    /// Opens a jaw or the eyelids. See [`Desk::face_dials`].
+    OpenFace(usize, f32),
+    /// Opens or shuts all jaws, or all eyelids if not `jaws`.
+    OpenFaces {
+        jaws: bool,
+        open: bool,
+    },
     Express(Arc<str>, f32),
     /// Starts to make an expression, by what the artist calls it.
     NewExpression(String),

@@ -446,3 +446,31 @@ fn a_creature_goes_straight_into_an_unreal_project() {
     let out = folder.at("out.fbx");
     ends_with(2, &["export", &imp, "--send-to", &project, "--out", &out]);
 }
+
+#[test]
+fn a_creature_goes_straight_into_a_godot_project() {
+    let folder = Folder::new("godot");
+    let imp = folder.write("my imp.flesh", IMP);
+    let project = folder.write("project.godot", "config_version=5\n");
+    let send = [
+        "export",
+        &imp,
+        "--send-to",
+        &project,
+        "--texture-size",
+        "64",
+    ];
+    ends_with(0, &send);
+    for file in [
+        ".flesh_carver/my_imp/ready",
+        "creatures/my_imp/my_imp.glb",
+        "creatures/my_imp/my_imp_textures/skin_color.png",
+        "addons/flesh_carver/plugin.gd",
+    ] {
+        assert!(folder.0.join(file).is_file(), "{file}");
+    }
+    let text = std::fs::read_to_string(&project).unwrap();
+    assert!(text.contains("res://addons/flesh_carver/plugin.cfg"));
+    ends_with(2, &[&send[..], &["--unreal"]].concat());
+    ends_with(2, &[&send[..], &["--unit", "cm"]].concat());
+}

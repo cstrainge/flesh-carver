@@ -182,6 +182,7 @@ mod tests {
         let brush = crate::MaskBrush {
             width: 0.15,
             strength: 1.0,
+            tip: Default::default(),
         };
         studio.set_mask_brush(brush);
         let ray = |y: f32| {

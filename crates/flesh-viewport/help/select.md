@@ -1,6 +1,8 @@
 # Select
 Picks any part of the creature, so that you can move, turn, size or delete it.
 
+![A picked arm is dragged down the body.](select)
+
 1. Click a part, such as a plate, a muscle, a joint or an eye. A click on bare flesh picks the whole limb.
 2. Drag it where it belongs. It slides over the body and stays on the skin.
 3. Use the handles to do one thing at a time. An **arrow** moves the part one way, the **ring** turns it, the **square** sizes it, and the round **dot** swings it.
