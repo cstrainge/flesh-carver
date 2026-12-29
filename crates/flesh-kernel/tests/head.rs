@@ -962,7 +962,10 @@ fn no_tooth_comes_out_through_the_other_jaw() {
                 let lips = head.mouth.unwrap();
                 let deep = out.map(|two| lips.from_lips(two[0])[1].abs());
                 let deep = deep.fold(0.0, f32::max);
-                assert!(deep < 0.032, "{fangs} {long} {full} {tooth:?} {deep}");
+                assert!(
+                    deep < 0.032_f32.max(0.5 * tooth.root.distance(tooth.tip)),
+                    "{fangs} {long} {full} {tooth:?} {deep}"
+                );
             }
         }
     }

@@ -2635,6 +2635,8 @@ impl App {
                 self.is_new = false;
                 self.save_error = None;
                 self.message = None;
+                // A crash before the next image must not offer older work.
+                self.check_unsaved();
                 if let Some(older) = self.studio.take_merged() {
                     let older = older.file_name().unwrap_or_default().to_string_lossy();
                     self.say(format!(

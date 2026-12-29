@@ -588,13 +588,15 @@ impl Mouth {
                     (0..most).map(move |i| (from + to * i as f32 * out).normalize())
                 };
                 // One that stands outside leans out past the other lip.
-                let is_out = |way: &Vec3| {
-                    let mut parts = [0.3, 0.5, 1.0].into_iter();
+                let is_out = |way: &Vec3, from: f32| {
+                    let mut parts = [from, 0.5, 1.0].into_iter();
                     parts.all(|part| skin(root + *way * (part * long)) > 0.4 * wide)
                 };
                 let is_outside = skin(root + LIP * ahead) > OUTSIDE;
-                let mut outside = leans(0.06, 12).filter(|_| is_outside);
-                if let Some(free) = outside.find(is_out) {
+                // As close to the lips as it can.
+                let mut outside = [0.3, 0.5].into_iter().filter(|_| is_outside);
+                let free = |from: f32| leans(0.06, 12).find(|way| is_out(way, from));
+                if let Some(free) = outside.find_map(free) {
                     way = free;
                 } else {
                     // It is behind that lip, and must not come out through the jaw further on.
