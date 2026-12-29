@@ -5,7 +5,7 @@
 //! there is.
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Finish, Floor, Gash, Places, Pupil, Spread, Within};
+use flesh_kernel::{Brush, Finish, Floor, Gash, Places, Pupil, Spread, Veins, Within};
 
 use crate::{
     Anatomy, BoneDial, Brushes, Deed, Dial, Feature, HairWay, HideLook, HideZone, MaskBrush,
@@ -472,6 +472,9 @@ fn ground(desk: &Desk<'_>) -> Vec<Setting> {
 }
 
 fn selected_title(desk: &Desk<'_>) -> &'static str {
+    if desk.has_stroke && desk.brushes.picked == Brush::Vein {
+        return "This vein";
+    }
     if desk.has_stroke {
         return "This stroke";
     }
@@ -679,6 +682,7 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
         Tool::Sculpt => sculpt(desk, &mut list),
         Tool::Skin => dress(desk, &mut list),
         Tool::Mask => mask(desk, &mut list),
+        Tool::Vein => veins(desk, &mut list),
         Tool::Hair => hair(desk, &mut list),
         Tool::Cut => list.push(hint("Undo brings it back.")),
         Tool::Duplicate => match desk.to_match {
@@ -998,6 +1002,112 @@ fn dress(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         more,
         Action::Undress,
     )]));
+}
+
+/// The button that grows them comes first.
+fn veins(desk: &Desk<'_>, list: &mut Vec<Setting>) {
+    let look = desk.veins;
+    let grow = match desk.has_veins {
+        false => Press::new("Grow veins", "A whole network at once", Action::GrowVeins),
+        true => Press::new(
+            "Grow others",
+            "Another pattern in the place of these. Undo brings them back.",
+            Action::OtherVeins,
+        ),
+    };
+    list.push(Setting::Buttons(vec![grow]));
+    list.push(hint(match desk.veined {
+        Some(limb) => format!(
+            "Only on {} and what comes out of it",
+            limb.replace('_', " ")
+        ),
+        None => "On the whole creature. Click bare skin to grow them on one limb.".to_owned(),
+    }));
+    let slide = |label, value, range, more: &str, act: fn(Veins, f32) -> Veins| {
+        let slide = Slide::new(label, value, range, move |to| Action::Veins(act(look, to)));
+        slide.more(more)
+    };
+    let count = slide(
+        "How many",
+        look.count as f32,
+        Studio::VEIN_COUNTS,
+        "Grows them anew when you let go. What you moved by hand is gone then, and undo brings it back.",
+        |look, to| Veins {
+            count: to.round() as usize,
+            ..look
+        },
+    );
+    let width = slide(
+        "Thickness",
+        look.width,
+        Studio::VEIN_WIDTHS,
+        "How thick all of them are. They stay where they are.",
+        |look, width| Veins { width, ..look },
+    );
+    let height = slide(
+        "Height",
+        look.height,
+        [-1.0, 1.0],
+        "How far they stand out",
+        |look, height| Veins { height, ..look },
+    );
+    let seed = slide(
+        "Pattern",
+        look.seed as f32,
+        Studio::VEIN_SEEDS,
+        "The same number grows the same veins on the same body.",
+        |look, to| Veins {
+            seed: to.round() as u32,
+            ..look
+        },
+    );
+    list.push(Setting::Slide(Slide {
+        counts: true,
+        ..count.logarithmic()
+    }));
+    list.push(Setting::Slide(width.logarithmic()));
+    list.push(Setting::Slide(height.between("cracks", "ropes")));
+    list.push(Setting::Slide(Slide {
+        counts: true,
+        ..seed
+    }));
+    let mut buttons = Vec::new();
+    if desk.veined.is_some() {
+        let more = "Grow them on all of it again";
+        buttons.push(Press::new("Whole creature", more, Action::VeinsAllOver));
+    }
+    if desk.has_veins {
+        let more = "Take them all off. Undo brings them back.";
+        buttons.push(Press::new("Remove veins", more, Action::ClearVeins));
+    }
+    if !buttons.is_empty() {
+        list.push(Setting::Buttons(buttons));
+    }
+}
+
+/// How thick the vein in hand is, and how far it stands out.
+fn vein(desk: &Desk<'_>, list: &mut Vec<Setting>) {
+    let brushes = desk.brushes;
+    let width = Slide::new(
+        "Thickness",
+        brushes.width(),
+        Brushes::WIDTHS,
+        move |width| {
+            let mut brushes = brushes;
+            brushes.set_width(width);
+            Action::Sculpt(brushes)
+        },
+    );
+    let height = Slide::new("Height", brushes.strength(), [-1.0, 1.0], move |height| {
+        let mut brushes = brushes;
+        brushes.set_strength(height);
+        Action::Sculpt(brushes)
+    });
+    list.push(Setting::Slide(width.logarithmic()));
+    list.push(Setting::Slide(height.between("cracks", "ropes")));
+    list.push(hint(
+        "Drag it to bend it. Delete takes it off, with all that come out of it.",
+    ));
 }
 
 /// How broad the brush for masks is.
@@ -1473,6 +1583,10 @@ fn rerun() -> Setting {
 /// What belongs to the part that is selected, besides its dials.
 fn selected(desk: &Desk<'_>) -> Vec<Setting> {
     let mut list = Vec::new();
+    if desk.has_stroke && desk.brushes.picked == Brush::Vein {
+        vein(desk, &mut list);
+        return list;
+    }
     if desk.has_stroke {
         brush(desk, &mut list);
         return list;

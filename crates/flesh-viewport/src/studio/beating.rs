@@ -11,7 +11,7 @@ use std::{
 };
 
 use flesh_creature::Document;
-use flesh_kernel::{Floor, Follow, Vec3, twin_name};
+use flesh_kernel::{Floor, Follow, Vec3, Veins, twin_name};
 
 use super::*;
 
@@ -54,6 +54,7 @@ enum Extra {
     Web,
     Strings,
     Bones,
+    Vein,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -104,6 +105,10 @@ enum Edit {
     TuneStroke,
     DeleteStroke,
     Scar,
+    GrowVeins,
+    TuneVeins,
+    MoveVein,
+    DeleteVein,
     PullLock,
     BendLock,
     TuneLock,
@@ -191,6 +196,13 @@ const ALL: [Edit; 50] = [
 
 /// These come on top, now and then, so that every creature gets some.
 const ON_MASKS: [Edit; 3] = [Edit::Paint, Edit::Paint, Edit::Mask];
+
+const ON_VEINS: [Edit; 4] = [
+    Edit::GrowVeins,
+    Edit::TuneVeins,
+    Edit::MoveVein,
+    Edit::DeleteVein,
+];
 const ON_HAIR: [Edit; 9] = [
     Edit::StyleHair,
     Edit::PaintHair,
@@ -999,6 +1011,54 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
             scar(studio, &camera, at, to);
         }
+        Edit::GrowVeins => {
+            studio.vein_everywhere();
+            if dice.below(2) == 0 {
+                studio.vein_limb_press(camera.eye(), camera.ray(at[0], at[1]));
+            }
+            let has_grown = studio.grow_other_veins();
+            return format!("{} {has_grown}", studio.vein_limb().unwrap_or("all"));
+        }
+        Edit::TuneVeins => {
+            let look = studio.vein_look();
+            let look = match dice.below(4) {
+                0 => Veins {
+                    count: 20 + dice.below(200),
+                    ..look
+                },
+                1 => Veins {
+                    width: dice.between(0.002, 0.012),
+                    ..look
+                },
+                2 => Veins {
+                    height: dice.between(-1.0, 1.0),
+                    ..look
+                },
+                _ => {
+                    studio.clear_veins();
+                    look
+                }
+            };
+            studio.tune_veins(look);
+            studio.veins_release();
+        }
+        Edit::MoveVein | Edit::DeleteVein => {
+            studio.show_veins(true);
+            let ray = camera.ray(at[0], at[1]);
+            if studio.pick_stroke(&camera, ray) {
+                if edit == Edit::MoveVein {
+                    studio.stroke_press(&camera, ray);
+                    for i in 1..=4 {
+                        let [x, y] = [0, 1].map(|k| at[k] + 0.03 * by[k] * i as f32);
+                        studio.stroke_drag(&camera, camera.ray(x, y));
+                    }
+                } else {
+                    studio.stroke_delete();
+                }
+            }
+            studio.drop_stroke();
+            studio.show_veins(false);
+        }
         Edit::PullLock => {
             studio.set_lock_dial(0, dice.between(0.0, 1.0));
             studio.set_lock_dial(1, dice.between(0.0, 1.0));
@@ -1395,6 +1455,10 @@ impl Places {
                 | Edit::Sculpt
                 | Edit::Bones
                 | Edit::Scar
+                | Edit::GrowVeins
+                | Edit::TuneVeins
+                | Edit::MoveVein
+                | Edit::DeleteVein
                 | Edit::PullLock
                 | Edit::BendLock
                 | Edit::TuneLock
@@ -1621,6 +1685,7 @@ fn beating(seed: u64) -> Result<(), String> {
     let mut hair_dice = Dice(!seed << 13);
     let mut web_dice = Dice(!seed << 21);
     let mut string_dice = Dice(!seed << 17);
+    let mut vein_dice = Dice(!seed << 37);
     let mut bone_dice = Dice(!seed << 29);
     let mut slider_dice = Dice(!seed << 7);
     let first = all_of(&studio);
@@ -1628,7 +1693,8 @@ fn beating(seed: u64) -> Result<(), String> {
     // These do not keep it from being beaten further.
     let mut troubles = Vec::new();
     let result = (|| {
-        // Hair, webs, strings and bones are more on top, so that the others are the same as without them.
+        // Hair, webs, strings, bones and veins are more on top, so that the others are the same
+        // as without them.
         let turns = (0..2 * EDITS).flat_map(|i| {
             [
                 None,
@@ -1636,6 +1702,7 @@ fn beating(seed: u64) -> Result<(), String> {
                 Some(Extra::Web),
                 Some(Extra::Strings),
                 Some(Extra::Bones),
+                Some(Extra::Vein),
             ]
             .map(|extra| (i, extra))
         });
@@ -1644,6 +1711,7 @@ fn beating(seed: u64) -> Result<(), String> {
             Some(Extra::Web) => i % 8 == 3,
             Some(Extra::Strings) => i % 8 == 7,
             Some(Extra::Bones) => i % 8 == 1,
+            Some(Extra::Vein) => i % 8 == 7,
             None => true,
         };
         for (i, extra) in turns.filter(is_on) {
@@ -1653,6 +1721,7 @@ fn beating(seed: u64) -> Result<(), String> {
                 _ if extra == Some(Extra::Web) => (&mut web_dice, &ON_WEBS[..]),
                 _ if extra == Some(Extra::Strings) => (&mut string_dice, &ON_STRINGS[..]),
                 _ if extra == Some(Extra::Bones) => (&mut bone_dice, &ON_BONES[..]),
+                _ if extra == Some(Extra::Vein) => (&mut vein_dice, &ON_VEINS[..]),
                 1 => (&mut mask_dice, &ON_MASKS[..]),
                 3 => (&mut slider_dice, &ON_SLIDERS[..]),
                 _ => (&mut dice, &ALL[..]),
@@ -1739,7 +1808,9 @@ fn beating(seed: u64) -> Result<(), String> {
             }
             // Clay does not turn into scars.
             for (was, is) in made_with.iter().zip(brushes(&studio)) {
-                if !is.iter().all(|brush| was.contains(brush)) {
+                // New veins take the places of strokes that were taken off.
+                let is_new = was.is_empty() && matches!(edit, Edit::GrowVeins | Edit::TuneVeins);
+                if !is_new && !is.iter().all(|brush| was.contains(brush)) {
                     return Err(format!("a stroke of {was:?} became one of {is:?}"));
                 }
             }
@@ -1790,7 +1861,9 @@ fn beating(seed: u64) -> Result<(), String> {
                 | Edit::Layers
                 | Edit::Reread
                 | Edit::PaintHair
-                | Edit::Duplicate => 1,
+                | Edit::Duplicate
+                | Edit::GrowVeins
+                | Edit::TuneVeins => 1,
                 _ => match steps(&studio).checked_sub(then) {
                     Some(done) => done,
                     None => return Err("an edit took back earlier ones".to_owned()),
