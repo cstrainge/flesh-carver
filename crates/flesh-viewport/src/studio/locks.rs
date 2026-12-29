@@ -442,12 +442,13 @@ impl Studio {
     /// Lets go of a lock, which makes one step to undo of all that was done to it.
     pub fn lock_release(&mut self) -> Pulled {
         match self.hair.grab.take() {
-            Some(Grab::New { path, lock }) => {
+            Some(Grab::New { path, mut lock }) => {
                 self.hair.shown.truncate(self.hair.which.len());
                 let long: f32 = path.windows(2).map(|p| p[0].distance(p[1])).sum();
                 if lock.is_empty() || long < SHORTEST * self.hair.width * self.size {
                     return Pulled::TooShort;
                 }
+                self.onto_layer(&mut lock);
                 self.strands.push(self.trace(&lock));
                 self.strokes.push(lock);
                 self.undone.clear();

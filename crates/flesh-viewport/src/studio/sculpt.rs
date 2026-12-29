@@ -10,7 +10,7 @@ use std::{
 use flesh_kernel::{Brush, Clay, Coat, Field, Scar, Vec3};
 use rayon::prelude::*;
 
-use super::{Studio, links::Follower, surveys::fill_in};
+use super::{Studio, limbs::LimbGrab, links::Follower, surveys::fill_in};
 use crate::{Deed, OrbitCamera, larder::Shelf};
 
 /// The puckered skin around a scar reaches this much further than the scar.
@@ -25,6 +25,8 @@ pub struct Brushes {
     strengths: [f32; 11],
     /// Whether a pen that presses less makes them narrower too.
     pub tapers: bool,
+    /// Whether they cut the skin open, those that [can](Self::can_cut).
+    pub cuts: bool,
 }
 
 impl Brushes {
@@ -42,6 +44,11 @@ impl Brushes {
     ];
     /// The narrowest and the widest, relative to the size of the creature.
     pub const WIDTHS: [f32; 2] = [0.0015, 0.2];
+
+    /// Whether a brush can cut the skin open, so that what is inside shows.
+    pub fn can_cut(brush: Brush) -> bool {
+        matches!(brush, Brush::Clay | Brush::Inflate | Brush::Crease)
+    }
 
     /// The same with this brush in hand.
     pub fn with(mut self, brush: Brush, width: f32, strength: f32) -> Self {
@@ -87,6 +94,7 @@ impl Default for Brushes {
             ],
             strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.7, 1.0, 0.5, 0.6],
             tapers: false,
+            cuts: false,
         }
     }
 }
@@ -215,14 +223,24 @@ impl Studio {
         digs: bool,
     ) -> bool {
         let own = self.brushes.strength();
+        let picked = self.brushes.picked;
+        let cuts = self.brushes.cuts && !smooths && Brushes::can_cut(picked);
+        // A crease goes in by itself.
+        let goes_in = picked != Brush::Crease;
         let deed = if smooths {
             Deed::new(Brush::Smooth, false)
+        } else if cuts {
+            Deed::new(picked, goes_in != digs)
         } else {
-            Deed::new(self.brushes.picked, digs != (own < 0.0))
+            Deed::new(picked, digs != (own < 0.0))
         };
         let strength = self.brushes.strengths[deed.brush as usize];
         let blank = Scar::sculpting(deed.brush, self.sculpt_width(), deed.signed(strength))
-            .with_taper(self.brushes.tapers);
+            .with_taper(self.brushes.tapers)
+            .with_cut(cuts && !digs);
+        if cuts && !digs && self.seen().raycast(camera.eye(), ray).is_some() {
+            self.fill_inside();
+        }
         self.sculpt_with(blank, camera, ray)
     }
 
@@ -794,7 +812,7 @@ impl Studio {
     }
 
     fn tend_skin(&mut self) -> bool {
-        let is_held = self.grab.is_some() || self.limb_grab.is_some();
+        let is_held = self.grab.is_some() || self.in_hand.has::<LimbGrab>();
         if !self.in_background || self.sculpting.is_some() || is_held {
             return false;
         }

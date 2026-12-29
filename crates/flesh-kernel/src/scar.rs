@@ -46,6 +46,8 @@ pub struct Scar {
     presses: Vec<f32>,
     /// Whether the brush is narrower too where the pen pressed less.
     tapers: bool,
+    /// Whether it opens the skin, so that what is inside shows. See [`Cuts`](crate::Cuts).
+    cuts: bool,
 }
 
 /// One bone's say in where a point goes.
@@ -243,6 +245,19 @@ impl Scar {
         self.tapers
     }
 
+    /// The same stroke as a cut that opens the skin, or as one that only dents it.
+    pub fn with_cut(&self, cuts: bool) -> Self {
+        Self {
+            cuts,
+            ..self.clone()
+        }
+    }
+
+    /// Whether what is inside shows where it dug.
+    pub fn cuts(&self) -> bool {
+        self.cuts
+    }
+
     /// How wide the brush is where a pen presses this hard.
     pub fn width_for(&self, press: f32) -> f32 {
         // Something always stays, or a line would have holes.
@@ -308,6 +323,7 @@ impl Scar {
             points,
             presses,
             tapers: self.tapers,
+            cuts: self.cuts,
         }
     }
 
@@ -360,6 +376,7 @@ impl Scar {
             points,
             presses: Vec::new(),
             tapers: false,
+            cuts: false,
         }
     }
 

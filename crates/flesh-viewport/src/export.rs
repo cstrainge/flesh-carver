@@ -11,8 +11,10 @@ use std::{
 };
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Armature, Field, Mask, Scar};
-use flesh_mesh::{Coats, Model, Print, Size, Solid, Texture, bake, write_fbx, write_obj};
+use flesh_kernel::{Armature, Cuts, Field, Mask, Scar};
+use flesh_mesh::{
+    Coats, Inside, Layer, Model, Print, Size, Solid, Texture, bake, write_fbx, write_obj,
+};
 use serde::{Deserialize, Serialize};
 
 /// How many textures are written at the same time.
@@ -126,14 +128,31 @@ pub fn export(
     };
     let looks = masks
         .iter()
+        .filter(|label| !label.is_hidden && label.strength > 0 && label.inside.is_none())
         .filter_map(|label| Some((label, label.finish?)));
     let coats = Coats {
         painted: looks
-            .map(|(label, finish)| (painted(label), finish))
+            .map(|(label, finish)| Layer {
+                paint: painted(label),
+                wiped: Mask::of_wiped(flesh, &label.name, scars),
+                finish,
+                strength: f32::from(label.strength) / 100.0,
+            })
             .collect(),
         sculpted: Mask::of_scars(flesh, scars),
+        inside: Inside {
+            layers: masks
+                .iter()
+                .rev()
+                .filter(|label| !label.is_hidden)
+                .filter_map(|label| Some((label.inside?, label.finish?)))
+                .collect(),
+            cuts: Cuts::new(flesh, scars),
+        },
     };
-    let masks = masks.iter().filter(|mask| mask.exports);
+    let masks = masks
+        .iter()
+        .filter(|mask| mask.exports && mask.inside.is_none());
     let masks: Vec<_> = masks.map(painted).collect();
     if !settings.in_layers {
         let mut model = Model::variant(name, armature, original, flesh)?;

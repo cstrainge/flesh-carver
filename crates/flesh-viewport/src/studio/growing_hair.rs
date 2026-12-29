@@ -248,6 +248,7 @@ impl Studio {
         for lock in grown {
             let mut stroke = vec![lock];
             stroke.extend(self.twin_scars(&stroke));
+            self.onto_layer(&mut stroke);
             let number = self.strokes.len();
             for (side, lock) in stroke.iter().enumerate() {
                 if let Some(lock) = hung(&self.flesh, lock, seed(number, side)) {

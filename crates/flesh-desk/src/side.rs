@@ -381,6 +381,7 @@ impl Shell {
 
     /// Ends the typing in the panel, if there is any, and takes over what was typed.
     pub fn leave_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_typing(true, window, cx);
         let typed_in = self.side.typed_in(window, cx);
         let input = typed_in.map(|field| field.input.clone());
         if self.side.is_typing(window, cx) {

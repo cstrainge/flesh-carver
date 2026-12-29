@@ -137,7 +137,7 @@ impl Studio {
             let from = self.opening(&name);
             (name, pull, from)
         });
-        self.face_grab = Some(FaceGrab {
+        self.take_hold(FaceGrab {
             pulls: pulls.collect(),
             before: self.pose.clone(),
         });
@@ -145,7 +145,11 @@ impl Studio {
 
     /// Opens or shuts what is in hand, to follow the pointer.
     pub fn face_drag(&mut self, origin: Vec3, ray: Vec3) {
-        let pulls = self.face_grab.iter().flat_map(|grab| &grab.pulls);
+        let pulls = self
+            .in_hand
+            .get::<FaceGrab>()
+            .into_iter()
+            .flat_map(|grab| &grab.pulls);
         let to = pulls.filter_map(|(name, pull, from)| {
             let by = pull.by(origin, ray)?;
             Some((name.clone(), from + by))
@@ -159,7 +163,7 @@ impl Studio {
 
     /// Lets go of a jaw or an eyelid, as one step to undo.
     pub fn face_release(&mut self) {
-        let Some(grab) = self.face_grab.take() else {
+        let Some(grab) = self.in_hand.take::<FaceGrab>() else {
             return;
         };
         let before = &grab.before;
@@ -177,7 +181,7 @@ impl Studio {
 
     /// Poses a jaw or an eye with a dial.
     pub(super) fn turn_face(&mut self, name: &Arc<str>, to: f32) {
-        if self.face_grab.is_none() {
+        if !self.in_hand.has::<FaceGrab>() {
             let pull = Pull {
                 hit: Vec3::ZERO,
                 facing: Vec3::Z,
