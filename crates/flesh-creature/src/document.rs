@@ -634,8 +634,8 @@ impl Document {
         self.adjust_to("radius", |h| h.radius, &[(joint, radius)])
     }
 
-    /// Sets how thick the flesh is at one or more points of the same limb, and how wide
-    /// it is for its depth. See [`CrossSection`](flesh_kernel::CrossSection). Works like
+    /// Sets how thick the flesh is at one or more points, and how wide it is for its depth.
+    /// If that cannot be at one of them, all stay as they are. See [`CrossSection`](flesh_kernel::CrossSection). Works like
     /// [`set_tone`](Self::set_tone).
     pub fn set_shape(&mut self, shapes: &[(String, Shape)]) -> bool {
         let joints: Vec<_> = shapes.iter().map(|(joint, _)| &**joint).collect();
@@ -656,31 +656,46 @@ impl Document {
         changed
     }
 
-    /// Makes sure that the limb with these points says how wide it is, if that is about to
+    /// Makes sure that the limbs with these points say how wide they are, if that is about to
     /// change. Returns false if there is no such limb.
     fn has_aspect(&mut self, drag: &Drag, aspects: &[(&str, f32)]) -> bool {
-        let Some((joint, _)) = aspects.first() else {
+        if aspects.is_empty() {
             return false;
-        };
-        let Some(limb) = drag.points.iter().find(|h| h.joint == *joint) else {
-            return false;
-        };
-        let creature = self.creature();
-        let mut parts = creature.parts.iter().filter(|p| p.name == limb.spline);
-        let is_said = parts.any(|part| part.properties.iter().any(|p| p.name == "aspect"));
-        if is_said || aspects.iter().all(|(_, aspect)| *aspect == 1.0) {
-            return true;
         }
-        let points = drag.points.iter().filter(|h| h.spline == limb.spline);
-        let round: Vec<f32> = points.map(|h| h.aspect).collect();
-        let Some(tree) = self.with_list(drag, limb, "aspect", &round) else {
-            return false;
-        };
-        self.set_tree(tree);
+        let mut limbs: Vec<(&Handle, bool)> = Vec::new();
+        for (joint, aspect) in aspects {
+            let Some(limb) = drag.points.iter().find(|h| h.joint == *joint) else {
+                return false;
+            };
+            let is_round = *aspect == 1.0;
+            match limbs.iter_mut().find(|(h, _)| h.spline == limb.spline) {
+                Some((_, all)) => *all &= is_round,
+                None => limbs.push((limb, is_round)),
+            }
+        }
+        limbs.retain(|(_, is_round)| !is_round);
+        let creature = self.creature();
+        limbs.retain(|(limb, _)| {
+            let mut parts = creature.parts.iter().filter(|p| p.name == limb.spline);
+            !parts.any(|part| part.properties.iter().any(|p| p.name == "aspect"))
+        });
+        let mut tree = None;
+        for (limb, _) in limbs {
+            let points = drag.points.iter().filter(|h| h.spline == limb.spline);
+            let round: Vec<f32> = points.map(|h| h.aspect).collect();
+            let before = tree.as_ref().unwrap_or(&drag.before);
+            let Some(more) = self.with_list(before, limb, "aspect", &round) else {
+                return false;
+            };
+            tree = Some(more);
+        }
+        if let Some(tree) = tree {
+            self.set_tree(tree);
+        }
         true
     }
 
-    /// Changes a number at some points of one limb to these. Returns false, and leaves
+    /// Changes a number at some points to these. Returns false, and leaves
     /// everything as it was, if something in the creature keeps them from changing.
     fn adjust_to(
         &mut self,
@@ -700,22 +715,31 @@ impl Document {
         let Some(old) = old.filter(|old| !old.is_empty()) else {
             return false;
         };
-        let limb = &old[0];
-        if old.iter().any(|h| h.spline != limb.spline) {
-            return false;
+        // One point of each limb, and how many it has.
+        let mut limbs: Vec<(&Handle, usize)> = Vec::new();
+        for limb in &old {
+            if limbs.iter().all(|(h, _)| h.spline != limb.spline) {
+                let count = points.iter().filter(|h| h.spline == limb.spline).count();
+                limbs.push((limb, count));
+            }
         }
-        let count = points.iter().filter(|h| h.spline == limb.spline).count();
         // A trait can scale it too. See what comes out, and correct.
         let by = goals.iter().zip(&old);
         let mut by: Vec<f64> = by.map(|((_, to), h)| f64::from(to - read(h))).collect();
         'tries: for _ in 0..6 {
-            let mut along = vec![[0.0]; count];
-            for (handle, by) in old.iter().zip(&by) {
-                along[handle.index] = [*by];
+            let mut tree = before.clone();
+            for (limb, count) in &limbs {
+                let mut along = vec![[0.0]; *count];
+                for (handle, by) in old.iter().zip(&by) {
+                    if handle.spline == limb.spline {
+                        along[handle.index] = [*by];
+                    }
+                }
+                let Some(more) = adjust(&tree, &self.name, limb, property, &along) else {
+                    break 'tries;
+                };
+                tree = more;
             }
-            let Some(tree) = adjust(&before, &self.name, limb, property, &along) else {
-                break;
-            };
             self.set_tree(tree);
             let points = self.body().points.clone();
             let mut is_there = true;
@@ -807,7 +831,7 @@ impl Document {
         while places.len() > 1 && places.last() == Some(&0.5) {
             places.pop();
         }
-        self.with_list(drag, target, "bulge_at", &places)
+        self.with_list(&drag.before, target, "bulge_at", &places)
     }
 
     fn with_muscle(&self, drag: &Drag, joint: &str, size: f32) -> Option<Tree> {
@@ -819,7 +843,7 @@ impl Document {
         while sizes.len() > 1 && sizes.last() == Some(&0.0) {
             sizes.pop();
         }
-        self.with_list(drag, target, "muscle", &sizes)
+        self.with_list(&drag.before, target, "muscle", &sizes)
     }
 
     /// Makes the whole limb that a point is in this loose. See
@@ -830,7 +854,7 @@ impl Document {
         self.set_tree(drag.before.clone());
         let target = drag.points.iter().find(|h| h.joint == joint);
         let number = Num::from((f64::from(loose) * 1e2).round() / 1e2).to_string();
-        let tree = target.and_then(|target| self.with_line(&drag, target, "loose", number));
+        let tree = target.and_then(|target| self.with_line(&drag.before, target, "loose", number));
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
             let points = self.body().points.clone();
@@ -852,7 +876,7 @@ impl Document {
         self.set_tree(drag.before.clone());
         let target = drag.points.iter().find(|h| h.joint == joint);
         let number = Num::from((f64::from(glide) * 1e3).round() / 1e3).to_string();
-        let tree = target.and_then(|target| self.with_line(&drag, target, "glide", number));
+        let tree = target.and_then(|target| self.with_line(&drag.before, target, "glide", number));
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
             let points = self.body().points.clone();
@@ -874,7 +898,8 @@ impl Document {
         self.set_tree(drag.before.clone());
         let target = drag.points.iter().find(|h| h.joint == joint);
         let text = is_secondary.to_string();
-        let tree = target.and_then(|target| self.with_line(&drag, target, "secondary", text));
+        let tree =
+            target.and_then(|target| self.with_line(&drag.before, target, "secondary", text));
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
             let points = self.body().points.clone();
@@ -899,7 +924,7 @@ impl Document {
             let limb = drag.points.iter().filter(|h| h.spline == target.spline);
             let mut turns: Vec<_> = limb.map(|h| h.turning).collect();
             *turns.get_mut(target.index)? = turning;
-            self.with_line(&drag, target, "turns", turns_text(turns))
+            self.with_line(&drag.before, target, "turns", turns_text(turns))
         });
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
@@ -928,7 +953,7 @@ impl Document {
             if is_whole {
                 creases.fill(crease);
             }
-            self.with_list(&drag, target, "crease", &creases)
+            self.with_list(&drag.before, target, "crease", &creases)
         });
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
@@ -954,7 +979,7 @@ impl Document {
             let limb = drag.points.iter().filter(|h| h.spline == target.spline);
             let mut shares: Vec<f32> = limb.map(|h| h.wring).collect();
             *shares.get_mut(target.index)? = wring;
-            self.with_list(&drag, target, "wring", &shares)
+            self.with_list(&drag.before, target, "wring", &shares)
         });
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
@@ -1003,7 +1028,7 @@ impl Document {
             let limb = drag.points.iter().filter(|h| h.spline == target.spline);
             let mut numbers = list(&limb.collect::<Vec<_>>());
             *numbers.get_mut(target.index)? = to;
-            self.with_list(&drag, target, property, &numbers)
+            self.with_list(&drag.before, target, property, &numbers)
         });
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
@@ -1030,8 +1055,8 @@ impl Document {
         let target = drag.points.iter().find(|h| h.joint == joint);
         let is_even = lengths.iter().all(|long| (long - 1.0).abs() < 5e-4);
         let tree = target.and_then(|target| match is_even {
-            true => self.with_line(&drag, target, "segments", lengths.len().to_string()),
-            false => self.with_list(&drag, target, "segments", lengths),
+            true => self.with_line(&drag.before, target, "segments", lengths.len().to_string()),
+            false => self.with_list(&drag.before, target, "segments", lengths),
         });
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
@@ -1067,7 +1092,7 @@ impl Document {
             let limb = drag.points.iter().filter(|h| h.spline == target.spline);
             let mut tones: Vec<f32> = limb.map(|h| h.tone).collect();
             *tones.get_mut(target.index)? = tone;
-            self.with_list(&drag, target, "tone", &tones)
+            self.with_list(&drag.before, target, "tone", &tones)
         });
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
@@ -1218,7 +1243,7 @@ impl Document {
                 let spot = spot.filter(|h| h.spline == target.spline)?;
                 *fats.get_mut(spot.index)? = *fat;
             }
-            self.with_list(&drag, target, "fat", &fats)
+            self.with_list(&drag.before, target, "fat", &fats)
         });
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
@@ -1236,10 +1261,10 @@ impl Document {
         changed
     }
 
-    /// The file from before a drag with a list of numbers written to a limb.
+    /// A file with a list of numbers written to a limb.
     fn with_list(
         &self,
-        drag: &Drag,
+        before: &Tree,
         limb: &Handle,
         property: &str,
         numbers: &[f32],
@@ -1249,13 +1274,19 @@ impl Document {
             Num::from(number).to_string()
         });
         let list = format!("[{}]", numbers.collect::<Vec<_>>().join(", "));
-        self.with_line(drag, limb, property, list)
+        self.with_line(before, limb, property, list)
     }
 
-    /// The file from before a drag with a property of a limb set to something.
-    fn with_line(&self, drag: &Drag, limb: &Handle, property: &str, value: String) -> Option<Tree> {
+    /// A file with a property of a limb set to something.
+    fn with_line(
+        &self,
+        before: &Tree,
+        limb: &Handle,
+        property: &str,
+        value: String,
+    ) -> Option<Tree> {
         let (kind, part) = (&limb.kind, &limb.spline);
-        let edit = match own_block(&drag.before, &self.name, kind, part) {
+        let edit = match own_block(before, &self.name, kind, part) {
             Some(block) => match last_line(block, property) {
                 Some(line) if line.op() == Some(AssignOp::Set) => {
                     Edit::replace(line.value()?, value)?
@@ -1263,11 +1294,11 @@ impl Document {
                 _ => Edit::add_line(block.node(), &format!("{property} = {value}"))?,
             },
             None => {
-                let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
+                let view = creatures(before).find(|c| c.name() == Some(&self.name))?;
                 Edit::add_primitive(view, kind, part, &[(property, &value)])?
             }
         };
-        drag.before.apply(vec![edit]).ok()
+        before.apply(vec![edit]).ok()
     }
 
     /// Pulls a new piece of limb out of the body, and returns the name of its joint.

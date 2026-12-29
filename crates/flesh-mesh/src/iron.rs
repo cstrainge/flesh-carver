@@ -15,6 +15,10 @@ const AWAY: f32 = 0.3;
 const REACH: f32 = 1.0;
 /// Rounds of laying it back on the surface.
 const LAY: usize = 14;
+/// Two quads are folded onto each other if their normals are further apart than this cosine.
+const FOLDED: f32 = -0.3;
+/// Rounds of stretching what is left.
+const STRETCH: usize = 40;
 /// Quads are fine from here on. 0 is folded.
 const FINE: f32 = 0.3;
 
@@ -23,26 +27,7 @@ const FINE: f32 = 0.3;
 /// cloth, and then laid back as far as it goes without folding again. Whatever is left
 /// spans the bottom of the crease.
 pub(crate) fn iron(surface: Surface, mesh: &mut Mesh, pins: &[Vec3]) {
-    let near = mesh.neighbors();
-    let mut faces = vec![Vec::new(); near.len()];
-    for (i, quad) in mesh.quads.iter().enumerate() {
-        quad.iter()
-            .for_each(|corner| faces[*corner as usize].push(i));
-    }
-    let is_pinned = |p: Vec3| pins.iter().any(|pin| pin.distance_squared(p) < 1e-8);
-    let mut free: Vec<bool> = mesh.points.iter().map(|p| !is_pinned(*p)).collect();
-    for i in mesh.held() {
-        free[i as usize] = false;
-    }
-    let points = 0..mesh.points.len();
-    let edges = points.map(|i| Iron::edge(mesh, &near, i)).collect();
-    let iron = Iron {
-        edges,
-        surface,
-        near,
-        faces,
-        free,
-    };
+    let iron = Iron::new(surface, mesh, pins);
     for (rings, rounds) in PATCHES {
         let folded: Vec<usize> = (0..mesh.points.len())
             .into_par_iter()
@@ -61,6 +46,39 @@ pub(crate) fn iron(surface: Surface, mesh: &mut Mesh, pins: &[Vec3]) {
     }
 }
 
+/// Skin that is still folded back on itself after all ironing, which happens in the crack
+/// between two limbs, is stretched flat between the good skin around it.
+pub(crate) fn stretch(surface: Surface, mesh: &mut Mesh, pins: &[Vec3]) {
+    let iron = Iron::new(surface, mesh, pins);
+    let folded: Vec<usize> = (0..mesh.points.len())
+        .into_par_iter()
+        .filter(|i| iron.free[*i] && iron.creases(mesh, *i) > 0)
+        .collect();
+    if folded.is_empty() {
+        return;
+    }
+    let patches = iron.patches(mesh, &folded, 1).into_par_iter();
+    let better = patches.filter_map(|patch| {
+        let mut flat = mesh.clone();
+        let folds = |mesh: &Mesh| -> usize { patch.iter().map(|i| iron.creases(mesh, *i)).sum() };
+        for _ in 0..STRETCH {
+            for i in patch.iter().filter(|i| iron.free[**i]) {
+                let near = iron.near[*i].iter().map(|n| flat.points[*n as usize]);
+                let middle = near.sum::<Vec3>() / iron.near[*i].len() as f32;
+                let way = middle - mesh.points[*i];
+                let most = REACH * iron.edges[*i];
+                put(&mut flat, *i, mesh.points[*i] + way.clamp_length_max(most));
+            }
+        }
+        let is_better = folds(&flat) < folds(mesh);
+        is_better.then(|| -> Vec<_> { patch.iter().map(|i| (*i, flat.points[*i])).collect() })
+    });
+    let better: Vec<_> = better.collect();
+    for (i, p) in better.into_iter().flatten() {
+        mesh.points[i] = p;
+    }
+}
+
 struct Iron<'a> {
     surface: Surface<'a>,
     near: Vec<Vec<u32>>,
@@ -70,7 +88,30 @@ struct Iron<'a> {
     edges: Vec<f32>,
 }
 
-impl Iron<'_> {
+impl<'a> Iron<'a> {
+    fn new(surface: Surface<'a>, mesh: &Mesh, pins: &[Vec3]) -> Self {
+        let near = mesh.neighbors();
+        let mut faces = vec![Vec::new(); near.len()];
+        for (i, quad) in mesh.quads.iter().enumerate() {
+            quad.iter()
+                .for_each(|corner| faces[*corner as usize].push(i));
+        }
+        let is_pinned = |p: Vec3| pins.iter().any(|pin| pin.distance_squared(p) < 1e-8);
+        let mut free: Vec<bool> = mesh.points.iter().map(|p| !is_pinned(*p)).collect();
+        for i in mesh.held() {
+            free[i as usize] = false;
+        }
+        let points = 0..mesh.points.len();
+        let edges = points.map(|i| Iron::edge(mesh, &near, i)).collect();
+        Iron {
+            edges,
+            surface,
+            near,
+            faces,
+            free,
+        }
+    }
+
     /// How good the worst quad around a point is, from 1 to -1. Below 0 it is folded over
     /// or faces away from what is out there.
     fn worst(&self, mesh: &Mesh, point: usize, out: impl Fn(Vec3) -> Vec3) -> f32 {
@@ -99,6 +140,24 @@ impl Iron<'_> {
     fn is_folded(&self, mesh: &Mesh, point: usize) -> bool {
         let out = |p| self.surface.gradient(p).normalize_or_zero();
         self.worst(mesh, point, out) <= 0.0
+    }
+
+    /// How many pairs of quads next to each other around a point are folded onto each other.
+    fn creases(&self, mesh: &Mesh, point: usize) -> usize {
+        let faces = &self.faces[point];
+        let normal = |quad: usize| {
+            let corners = mesh.quads[quad].map(|i| mesh.points[i as usize]);
+            let normal = (corners[2] - corners[0]).cross(corners[3] - corners[1]);
+            normal.normalize_or_zero()
+        };
+        let shared = |a: usize, b: usize| {
+            let b = mesh.quads[b];
+            mesh.quads[a].iter().filter(|i| b.contains(i)).count()
+        };
+        let pairs = (0..faces.len()).flat_map(|i| (0..i).map(move |j| (faces[i], faces[j])));
+        pairs
+            .filter(|(a, b)| shared(*a, *b) == 2 && normal(*a).dot(normal(*b)) < FOLDED)
+            .count()
     }
 
     /// Whether an edge goes from here through the air to another limb.
