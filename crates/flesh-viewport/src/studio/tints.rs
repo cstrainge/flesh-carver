@@ -178,9 +178,9 @@ impl Studio {
 
     /// Takes looks to where the skin was at rest, on a creature without clay that would do that.
     pub(crate) fn bones_for_looks(&self) -> Option<Coat> {
-        let is_needed = self.tints.shown.is_some() && self.flesh.coat().is_none();
+        let is_needed = self.tints.shown.is_some() && self.seen().coat().is_none();
         let mold = self.tints.mold.as_ref().filter(|_| is_needed)?;
-        Some(Coat::new(mold.clone(), &self.flesh))
+        Some(Coat::new(mold.clone(), self.seen()))
     }
 
     /// Whether the looks are still being worked out.

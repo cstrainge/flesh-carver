@@ -177,9 +177,10 @@ impl Studio {
         let eye = camera.eye();
         let away = |p: Vec3| (p - eye).dot(forward);
         // What the body hides does not count.
-        let skin = self.flesh().raycast(eye, camera.ray(at[0], at[1]));
+        let skin = self.seen().raycast(eye, camera.ray(at[0], at[1]));
         let skin = skin.map_or(f32::INFINITY, away);
         let locks = self.hair.which.iter().zip(&self.hair.shown);
+        let locks = locks.filter(|(which, _)| self.shows_lock(**which));
         let hits = locks.filter_map(|(which, lock)| {
             let points = lock.points();
             let links = points.windows(2).enumerate().filter_map(|(i, link)| {
@@ -856,5 +857,25 @@ mod tests {
         }
         studio.comb();
         assert!(studio.locks_of_hair().is_empty());
+    }
+
+    #[test]
+    fn hair_hides_with_the_limb_it_grows_on() {
+        let (mut studio, camera, _) = beast("hidden-hair");
+        studio.set_mirror(false);
+        let part = &studio.flesh.part("limb_left.1").unwrap().posed;
+        let root = part.start().lerp(part.end(), 0.5);
+        pull(&mut studio, &camera, root, root + Vec3::Y * 0.3);
+        let end = studio.locks_of_hair()[0].points().last().unwrap().0;
+        let near = |studio: &Studio| studio.lock_near(&camera, camera.locate(end), REACH);
+        assert!(near(&studio).is_some());
+        let limb = |name: &str| studio.armature.find(name).unwrap();
+        let [arm, other] = ["limb_left.0", "limb_right.0"].map(limb);
+        assert!(studio.isolate(&[other]));
+        assert!(studio.seen_hair().is_empty() && near(&studio).is_none());
+        assert!(studio.isolate(&[arm]));
+        assert!(studio.seen_hair().len() == 1 && near(&studio).is_some());
+        studio.show_all();
+        assert_eq!(studio.seen_hair().len(), 1);
     }
 }

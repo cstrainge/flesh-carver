@@ -3,11 +3,12 @@
 //! The rest of the creature is still there: poses, sculpting and files go by all of it. It is
 //! only not drawn, and the pointer goes through it.
 
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use flesh_kernel::{Field, JointId};
 
-use super::{Part, Studio};
+use super::{Part, Studio, locks::Which};
+use crate::Lock;
 
 /// The limbs that show while the rest is hidden.
 #[derive(Clone, Default)]
@@ -93,6 +94,32 @@ impl Studio {
                 !is_stub && self.leads_to(*start, joint)
             })
         })
+    }
+
+    /// The hair to draw, where it is now.
+    pub fn seen_hair(&self) -> Cow<'_, [Lock]> {
+        if self.isolated.is_none() {
+            return Cow::Borrowed(&self.hair.shown);
+        }
+        let which = self.hair.which.iter().map(Some);
+        // Those that are being pulled out come last, and are always in sight.
+        let which = which.chain(std::iter::repeat(None));
+        let locks = self.hair.shown.iter().zip(which);
+        let seen = locks.filter(|(_, which)| which.is_none_or(|which| self.shows_lock(*which)));
+        Cow::Owned(seen.map(|(lock, _)| lock.clone()).collect())
+    }
+
+    /// Whether the skin that a lock of hair grows from shows.
+    pub(super) fn shows_lock(&self, (stroke, side): Which) -> bool {
+        self.isolated.is_none() || {
+            let root = self.strokes[stroke][side].points().first();
+            let bone = root
+                .into_iter()
+                .flatten()
+                .max_by(|a, b| a.weight.total_cmp(&b.weight));
+            let joint = bone.and_then(|anchor| self.armature.find(&anchor.bone));
+            joint.is_some_and(|joint| self.shows_bone(joint))
+        }
     }
 
     /// Finds the limbs again after the creature has changed.
