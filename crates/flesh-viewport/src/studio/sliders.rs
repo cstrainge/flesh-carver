@@ -42,7 +42,7 @@ pub(super) struct Whole {
     body: Body,
     pose: Pose,
     moves: Arc<[Move]>,
-    strokes: Vec<Vec<Scar>>,
+    pub(super) strokes: Vec<Vec<Scar>>,
     masks: Vec<MaskLabel>,
 }
 

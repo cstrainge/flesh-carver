@@ -274,6 +274,8 @@ pub struct Studio {
     linked: Vec<Arc<str>>,
     /// The limb that others are to be made like, by the joint that it starts at.
     finished: Option<Arc<str>>,
+    /// Whether copies replace what was done to the others on their own.
+    starts_over: bool,
     /// The limbs that were made like it since, which are one step to undo together.
     duplicated: Option<duplicates::Run>,
     /// How everything was before the slider that is being made.
@@ -458,6 +460,7 @@ impl Studio {
             bundles: Vec::new(),
             linked: Vec::new(),
             finished: None,
+            starts_over: false,
             duplicated: None,
             mark: None,
             handles: Vec::new(),

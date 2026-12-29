@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use flesh_kernel::{Alike, Armature, Clay, Echo, JointId, Pose, Scar, Vec3};
 
-use flesh_creature::Work;
+use flesh_creature::{COPIED, TOUCHES, Work};
 
 use crate::OrbitCamera;
 
@@ -27,6 +27,8 @@ impl Studio {
 
     pub fn set_finished(&mut self, limb: Option<JointId>) {
         self.finished = limb.map(|limb| self.armature.name(limb).into());
+        // To throw work away has to be asked for each time.
+        self.starts_over = false;
     }
 
     /// The limb under a place in the view.
@@ -124,7 +126,7 @@ impl Studio {
                 .collect()
         };
         let first = self.armature.find(&from)?;
-        let count = self.duplicate(first, &find(self, &names));
+        let count = self.duplicate_well(first, &find(self, &names));
         if count.is_none() {
             // Those from before stay.
             if run.is_some() {
@@ -143,6 +145,105 @@ impl Studio {
         count
     }
 
+    /// Whether the own touches of limbs go when they are copied to again, or `None` as long
+    /// as nothing was copied.
+    pub fn starts_over(&self) -> Option<bool> {
+        let document = self.document.as_ref()?;
+        (!document.copied_limbs().is_empty()).then_some(self.starts_over)
+    }
+
+    pub fn set_starts_over(&mut self, starts_over: bool) {
+        self.starts_over = starts_over;
+        // The next one is not the same step any more.
+        self.duplicated = None;
+    }
+
+    /// Puts copies under the own touches of each limb, or on the layer that the artist has in
+    /// hand.
+    fn duplicate_well(&mut self, from: JointId, onto: &[JointId]) -> Option<usize> {
+        let layer = self.layer_in_hand().map(|layer| layer.name);
+        let is_ours = layer.is_none_or(|name| name == COPIED || name == TOUCHES);
+        if self.is_shaping() || !is_ours {
+            return self.duplicate(from, onto);
+        }
+        let done = self.duplicate_under(from, onto);
+        done.or_else(|| self.duplicate(from, onto))
+    }
+
+    /// The limb that starts at a joint.
+    fn limb_named(&self, joint: JointId) -> Option<String> {
+        let name = self.armature.name(joint);
+        Some(name.rsplit_once('.')?.0.to_owned())
+    }
+
+    fn duplicate_under(&mut self, from: JointId, onto: &[JointId]) -> Option<usize> {
+        self.drop_joint();
+        let own = self.limb_named(from)?;
+        let others = onto.iter().filter_map(|joint| self.limb_named(*joint));
+        let others: Vec<_> = others.collect();
+        let others: Vec<_> = others.iter().map(|limb| &**limb).collect();
+        let before = self.whole();
+        let [mirror, starts_over] = [self.mirror, self.starts_over];
+        let document = self.document.as_mut()?;
+        let done = document.duplicate_under(&own, &others, mirror, starts_over)?;
+        let armature = document.build().armature?;
+
+        // Their places stay, because undo goes by the number of strokes.
+        let mut free = Vec::new();
+        for (i, stroke) in self.strokes.iter_mut().enumerate() {
+            let count = stroke.len();
+            stroke.retain(|scar| {
+                let holder = scar.points().first().and_then(|point| point.first());
+                let limb = holder.and_then(|holder| holder.bone.split('.').next());
+                let is_there = limb.is_some_and(|limb| done.parts.contains(limb));
+                let goes = match scar.slider() {
+                    Some(name) if **name == *COPIED => true,
+                    Some(name) if **name != *TOUCHES => false,
+                    _ => starts_over,
+                };
+                !(is_there && goes)
+            });
+            if count > 0 && stroke.is_empty() {
+                free.push(i);
+            }
+        }
+        let shown = self.shown_layers();
+        let mut copies = copies_of(&self.strokes, &done.works, &armature, &shown);
+        for scar in copies.iter_mut().flatten() {
+            if scar.slider().is_none() {
+                *scar = scar.on_slider(Some(COPIED.into()));
+            }
+        }
+        let mut copies = copies.into_iter();
+        for (i, copy) in free.into_iter().zip(copies.by_ref()) {
+            self.strokes[i] = copy;
+        }
+        self.strokes.extend(copies);
+
+        let is_same = {
+            let [old, new] = [&before.strokes, &self.strokes];
+            old.iter().flatten().eq(new.iter().flatten())
+        };
+        let change = match done.is_changed {
+            true => Some(Change::Slider(Box::new(before))),
+            false if is_same => None,
+            false => Some(Change::Scars(before.strokes)),
+        };
+        if let Some(change) = change {
+            self.changes.push((self.strokes.len(), change));
+            self.undone.clear();
+        }
+        self.rebuild();
+        Some(done.works.len())
+    }
+
+    /// The edit layers that are not hidden.
+    fn shown_layers(&self) -> Vec<String> {
+        let shown = self.edit_layers().into_iter();
+        let shown = shown.filter(|it| it.layer.is_some_and(|layer| !layer.is_hidden));
+        shown.map(|layer| layer.name).collect()
+    }
+
     /// Makes other limbs like the one that starts at `from`: its claws, plates and muscles,
     /// what its flesh is like, and all that was sculpted. Each keeps its own size, place and
     /// pose. With the mirror on, the limbs across from them get it too. One step to undo.
@@ -150,12 +251,9 @@ impl Studio {
     /// Returns how many limbs got it, or `None` if something in the creature's file keeps
     /// them from having it.
     pub fn duplicate(&mut self, from: JointId, onto: &[JointId]) -> Option<usize> {
-        let limb = |joint: JointId| {
-            let name = self.armature.name(joint);
-            Some(name.rsplit_once('.')?.0.to_owned())
-        };
-        let own = limb(from)?;
-        let others: Vec<_> = onto.iter().filter_map(|joint| limb(*joint)).collect();
+        let own = self.limb_named(from)?;
+        let others = onto.iter().filter_map(|joint| self.limb_named(*joint));
+        let others: Vec<_> = others.collect();
         let others: Vec<_> = others.iter().map(|limb| &**limb).collect();
         self.drop_joint();
         let before = self.body();
@@ -170,9 +268,7 @@ impl Studio {
         };
         document.release();
         let is_reshaped = document.steps() != steps;
-        let shown = self.edit_layers().into_iter();
-        let shown = shown.filter(|it| it.layer.is_some_and(|layer| !layer.is_hidden));
-        let shown: Vec<String> = shown.map(|layer| layer.name).collect();
+        let shown = self.shown_layers();
         let mut copies = copies_of(&self.strokes, &works, &armature, &shown);
         for stroke in &mut copies {
             // What comes and goes with something else already still does.
@@ -385,9 +481,12 @@ mod tests {
         // With nothing left to do there is nothing to undo either.
         studio.set_finished(Some(index));
         assert_eq!(studio.duplicate_more(&[ring]), Some(1));
+        let done = studio.contents();
+        studio.set_finished(Some(index));
+        studio.duplicated = None;
         assert_eq!(studio.duplicate_more(&[ring]), Some(1));
-        assert_eq!(studio.contents(), done);
-        assert_eq!(studio.changes.len(), changes + 1);
+        assert!(studio.contents() == done);
+        assert_eq!(studio.changes.len(), changes + 2);
     }
 
     #[test]
@@ -417,5 +516,80 @@ mod tests {
         studio.finish_clay();
         assert!((front(&studio, "ring.2") - bare).abs() < 1e-3);
         assert!(front(&studio, "index.2") > bare + 0.05);
+    }
+    #[test]
+    fn each_finger_keeps_its_own_touches_when_the_first_gets_better() {
+        let mut studio = Creature::demo().studio;
+        let find = |studio: &Studio, joint: &str| studio.armature.find(joint).unwrap();
+        let tone =
+            |studio: &Studio, joint: &str| studio.armature.joint_at_rest(find(studio, joint)).tone;
+        let set_tone = |studio: &mut Studio, joint: &str, tone: f32| {
+            let handle = studio.handle_named(joint).unwrap();
+            assert!(studio.set_tone(handle, tone));
+            studio.drop_joint();
+        };
+        let copy = |studio: &mut Studio, starts_over: bool| {
+            studio.set_finished(Some(find(studio, "index.0")));
+            if starts_over {
+                studio.set_starts_over(true);
+            }
+            let onto = ["middle.0", "ring.0"].map(|joint| find(studio, joint));
+            assert_eq!(studio.duplicate_more(&onto), Some(2));
+            studio.finish_clay();
+        };
+        assert_eq!(studio.starts_over(), None);
+        set_tone(&mut studio, "index.2", 0.5);
+        line_on(&mut studio, "index.2");
+        copy(&mut studio, false);
+        assert_eq!(studio.starts_over(), Some(false));
+        assert!((tone(&studio, "ring.2") - 0.5).abs() < 2e-3);
+        let copied = front(&studio, "ring.2");
+        // How many lines there are on a finger, copied and its own.
+        let lines = |studio: &Studio, finger: &str| {
+            let scars = studio.strokes.iter().flatten();
+            let scars = scars.filter(|scar| {
+                let is_line = matches!(scar.brush(), Some((Brush::Inflate, _)));
+                is_line && scar.points()[0][0].bone.starts_with(finger)
+            });
+            let (copied, own): (Vec<_>, Vec<_>) = scars.partition(|scar| scar.slider().is_some());
+            [copied.len(), own.len()]
+        };
+        let [copies, had] = lines(&studio, "ring.");
+        assert!(copies > 0);
+
+        // The ring finger gets a little more unique.
+        set_tone(&mut studio, "ring.2", 0.7);
+        line_on(&mut studio, "ring.2");
+        studio.finish_clay();
+        let own = front(&studio, "ring.2");
+        assert!(own > copied + 0.02, "{own} {copied}");
+
+        // The first one loses its line and gets another tone.
+        set_tone(&mut studio, "index.2", 0.6);
+        let index = |scar: &Scar| {
+            let is_ours = matches!(scar.brush(), Some((Brush::Inflate, _)));
+            is_ours && scar.points()[0][0].bone.starts_with("index.")
+        };
+        for stroke in &mut studio.strokes {
+            stroke.retain(|scar| !index(scar));
+        }
+        studio.repose();
+        let changed = studio.contents();
+        copy(&mut studio, false);
+        assert!((tone(&studio, "ring.2") - 0.8).abs() < 3e-3);
+        assert!((tone(&studio, "middle.2") - 0.6).abs() < 3e-3);
+        // Its copies are gone, and the own one is still there.
+        assert_eq!(lines(&studio, "ring."), [0, had + 1]);
+        assert!(front(&studio, "ring.2") < own - 0.01);
+        studio.undo();
+        assert!(studio.contents() == changed);
+        studio.redo();
+
+        copy(&mut studio, true);
+        assert!((tone(&studio, "ring.2") - 0.6).abs() < 3e-3);
+        assert_eq!(lines(&studio, "ring."), [0, 0]);
+        studio.undo();
+        studio.undo();
+        assert!(studio.contents() == changed);
     }
 }
