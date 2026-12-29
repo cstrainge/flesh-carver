@@ -701,14 +701,15 @@ struct View {
     ground_middle: [f32; 2],
     ground_height: f32,
     ground_square: f32,
+    ground_up: [f32; 3],
     ground_reach: f32,
     bone_strength: f32,
     // The shader starts what follows at multiples of 16.
-    gap: [u32; 2],
+    gap: [u32; 3],
     lit_start: [f32; 3],
     pad: u32,
     lit_end: [f32; 3],
-    end: u32,
+    is_outline: u32,
 }
 
 /// The colors of the masks, one after the other, as the screen takes them. None of them looks
@@ -931,6 +932,11 @@ impl Renderer {
         self.bounds = (center, radius + self.scar_height);
     }
 
+    /// What the images that it draws to have to be.
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
     /// Fills as much of the target as the size of the frame, from its top left corner. Returns
     /// once it is done, because it never leaves the card with more than one short strip.
     pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, frame: &Frame) {
@@ -949,7 +955,7 @@ impl Renderer {
         until: Option<Instant>,
     ) -> bool {
         let samples = frame.samples.max(1);
-        self.look(gpu, frame);
+        self.look(gpu, frame, false);
         // What is still under way would count as time for the first strip.
         wait(gpu);
         while *row < frame.size[1] {
@@ -994,7 +1000,7 @@ impl Renderer {
             self.strips.learn(count, took);
             self.strips.finish();
         }
-        self.look(gpu, frame);
+        self.look(gpu, frame, false);
         let is_soft = share >= 1.0;
         let mut row = 0;
         while row < height {
@@ -1016,8 +1022,40 @@ impl Renderer {
         pace.submitted(share, count);
     }
 
+    /// Draws where the creature is and nothing else: the alpha of each pixel is how much of it
+    /// is covered. Meant for small images, so it does not wait for anything.
+    pub fn draw_outline(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        camera: OrbitCamera,
+        side: u32,
+    ) {
+        let frame = Frame {
+            camera,
+            size: [side; 2],
+            samples: 1,
+            show_bones: false,
+            bone_strength: 0.0,
+            lit_bone: None,
+            hot_handle: None,
+            tool: Tool::Scar,
+            ground: None,
+            light: Light::following(&camera),
+        };
+        self.look(gpu, &frame, true);
+        let mut row = 0;
+        while row < side {
+            let rows = self.strips.next(row, frame.size, 1);
+            row = rows.end;
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            self.draw_strip(gpu, &mut encoder, target, &frame, rows, false, [None, None]);
+            gpu.queue.submit([encoder.finish()]);
+        }
+    }
+
     /// Lets the shaders know what to look at.
-    fn look(&self, gpu: &Gpu, frame: &Frame) {
+    fn look(&self, gpu: &Gpu, frame: &Frame, is_outline: bool) {
         let [width, height] = frame.size.map(|side| side as f32);
         let [right, up, forward] = frame.camera.axes();
         let half_height = OrbitCamera::HALF_HEIGHT;
@@ -1055,15 +1093,23 @@ impl Renderer {
             .into(),
             lights_bone: frame.lit_bone.is_some().into(),
             ground_middle: frame.ground.map_or([0.0; 2], |ground| ground.middle),
-            ground_height: frame.ground.map_or(0.0, |ground| ground.height),
+            ground_height: frame.ground.map_or(0.0, |ground| ground.floor.height),
             ground_square: frame.ground.map_or(1.0, |ground| ground.square),
+            ground_up: frame
+                .ground
+                .map_or(Vec3::Y, |ground| ground.floor.up())
+                .into(),
             ground_reach: frame.ground.map_or(0.0, |ground| ground.reach),
             bone_strength: frame.bone_strength,
-            gap: [0; 2],
+            gap: [0; 3],
             lit_start: lit[0].into(),
             pad: 0,
             lit_end: lit[1].into(),
-            end: 0,
+            is_outline: 0,
+        };
+        let view = View {
+            is_outline: is_outline.into(),
+            ..view
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));

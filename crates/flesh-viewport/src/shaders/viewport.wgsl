@@ -32,11 +32,15 @@ struct View {
     ground_middle: vec2f,
     ground_height: f32,
     ground_square: f32,
+    // Straight away from it.
+    ground_up: vec3f,
     ground_reach: f32,
     // How strongly the bones cover what is behind them, from 0 to 1.
     bone_strength: f32,
     lit_start: vec3f,
     lit_end: vec3f,
+    // 1 to only tell how much of each pixel the creature covers.
+    is_outline: u32,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
@@ -317,15 +321,29 @@ fn grid_line(off: vec2f, wide: vec2f, thick: f32) -> f32 {
     return max(line.x * clear.x, line.y * clear.y);
 }
 
-// How strongly the grid on the ground covers what is behind it. There is none from below.
-fn ground_cover(ray: vec3f) -> f32 {
-    let above = view.eye.y - view.ground_height;
-    if view.ground_reach <= 0.0 || above <= 0.0 || ray.y > -1e-5 {
+// How strongly the grid on the ground covers what is behind it, which is `behind` away. There
+// is none from below.
+fn ground_cover(ray: vec3f, behind: f32) -> f32 {
+    let normal = view.ground_up;
+    let eye = view.eye - vec3f(0.0, view.ground_height, 0.0);
+    let above = dot(eye, normal);
+    let down = dot(ray, normal);
+    if view.ground_reach <= 0.0 || above <= 0.0 || down > -1e-5 {
         return 0.0;
     }
-    let t = above / -ray.y;
-    let p = view.eye + ray * t;
-    let away = length(p.xz - view.ground_middle) / view.ground_reach;
+    let t = above / -down;
+    if t >= behind {
+        return 0.0;
+    }
+    // Along the floor. These are x and z where it is level.
+    let x = normalize(vec3f(normal.y, -normal.x, 0.0));
+    let along = mat3x2f(
+        vec2f(x.x, cross(x, normal).x),
+        vec2f(x.y, cross(x, normal).y),
+        vec2f(x.z, cross(x, normal).z),
+    );
+    let p = along * (eye + ray * t);
+    let away = length(p - view.ground_middle) / view.ground_reach;
     if away >= 1.0 {
         return 0.0;
     }
@@ -333,11 +351,11 @@ fn ground_cover(ray: vec3f) -> f32 {
     let step = view.pixel * t * dot(ray, view.forward);
     let right = normalize(view.right) * step;
     let up = normalize(view.up) * step;
-    let over = abs(right.xz - ray.xz * (right.y / ray.y));
-    let up_over = abs(up.xz - ray.xz * (up.y / ray.y));
+    let over = abs(along * (right - ray * (dot(right, normal) / down)));
+    let up_over = abs(along * (up - ray * (dot(up, normal) / down)));
     let pixel = max(sqrt(over * over + up_over * up_over), vec2f(1e-9));
     let scale = max(view.size.y / 900.0, 1.0);
-    let small = p.xz / view.ground_square;
+    let small = p / view.ground_square;
     let big = small / 10.0;
     let square = view.ground_square / pixel;
     let thin = grid_line(abs(small - round(small)) * square, square, scale);
@@ -479,9 +497,9 @@ fn shade(uv: vec2f) -> vec4f {
                 color = mix(color, BONE, buried_cover(ray, t));
             }
         }
-    } else {
-        color = mix(color, BONE, ground_cover(ray));
     }
+    // What is below the floor shows through it.
+    color = mix(color, BONE, ground_cover(ray, select(t, 1e30, t < 0.0)));
     var ahead = max(t, 0.0) * dot(ray, view.forward);
     if view.show_bones != 0u || view.lights_bone != 0u || view.hot_handle < arrayLength(&handles) {
         let cover = bone_cover(ray);
@@ -492,10 +510,20 @@ fn shade(uv: vec2f) -> vec4f {
     return vec4f(min(color, vec3f(1.0)), ahead);
 }
 
+// Whether a ray through the middle of the pixel meets the creature.
+fn covered(position: vec2f) -> f32 {
+    let uv = position / view.size * 2.0 - 1.0;
+    let ray = normalize(view.forward + view.right * uv.x - view.up * uv.y);
+    return f32(march(view.eye, ray) >= 0.0);
+}
+
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     count_all();
     let samples = view.samples;
+    if view.is_outline != 0u {
+        return vec4f(1.0, 1.0, 1.0, covered(position.xy));
+    }
     var color = vec3f(0.0);
     for (var i = 0u; i < samples * samples; i++) {
         let offset = (vec2f(f32(i % samples), f32(i / samples)) + 0.5) / f32(samples) - 0.5;
@@ -526,5 +554,6 @@ fn deep_fragment(@builtin(position) position: vec4f) -> Deep {
             ahead = select(min(ahead, seen.w), seen.w, ahead == 0.0);
         }
     }
-    return Deep(vec4f(color / f32(samples * samples), 1.0), ahead);
+    let cover = select(1.0, f32(ahead > 0.0), view.is_outline != 0u);
+    return Deep(vec4f(color / f32(samples * samples), cover), ahead);
 }

@@ -37,7 +37,15 @@ const SIZES: [&str; 11] = [
 /// Directions. What is left of one must not be nothing.
 const WAYS: [&str; 3] = ["front", "up", "toward"];
 /// Lists of points and pairs.
-const LISTS_OF_TUPLES: [&str; 4] = ["points", "outline", "rim", "shape"];
+const LISTS_OF_TUPLES: [&str; 7] = [
+    "points",
+    "outline",
+    "rim",
+    "shape",
+    "from_offsets",
+    "to_offsets",
+    "edge",
+];
 /// Less than this is no difference.
 const HAIR: f64 = 2e-5;
 

@@ -8,8 +8,8 @@ use std::{
 use flesh_creature::pieces::{FanShape, Ready};
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Field, Follow, Hinge, Joint, JointId, Pose, Quat,
-    Scar, ScarRelief, Side, Strand, Sway, Vec2, Vec3, mirrored,
+    Armature, Bone, Brush, Clay, CrossSection, Field, Floor, Follow, Hinge, Joint, JointId, Pose,
+    Quat, Scar, ScarRelief, Side, Strand, Sway, Vec2, Vec3, mirrored,
 };
 
 use crate::{
@@ -24,6 +24,7 @@ use crate::{
 #[cfg(test)]
 mod beating;
 mod bond;
+mod carry;
 mod cleave;
 mod covers;
 mod drags;
@@ -58,9 +59,11 @@ mod sliders;
 mod solid;
 mod solid_gizmo;
 mod solids;
+mod standing;
 mod straps;
 mod strings;
 mod surveys;
+mod webbing;
 mod webs;
 mod whole_limb;
 
@@ -97,10 +100,11 @@ pub use sliders::OwnSlider;
 use sliders::{Mark, Whole};
 use solid::Solid;
 use straps::StrapGrab;
-pub use straps::{Knot, Strung};
+pub use straps::{Knot, KnotKind, MuscleHold, Strung};
 use strings::StringGrab;
 pub use strings::{HungBeat, HungString, Tied};
 use surveys::Surveys;
+pub use webbing::Webbed;
 use webs::WebGrab;
 pub(crate) use whole_limb::WHOLE;
 use whole_limb::{LimbRoot, Measure};
@@ -132,6 +136,8 @@ enum Change {
     Masks(Vec<MaskLabel>, Vec<Vec<Scar>>),
     /// A slider was made, with all that was done for it.
     Slider(Box<Whole>),
+    /// The floor was moved.
+    Floor(Option<Floor>),
     /// The file was changed by hand and read again.
     Reread(Box<Reread>),
 }
@@ -266,6 +272,8 @@ pub struct Studio {
     shelves: Option<PathBuf>,
     /// New clay that is being made while the old one is still in use.
     remake: Option<Remake>,
+    /// Which strokes were made at once and are still one in the clay.
+    in_one: Vec<Range<usize>>,
     /// Clay for a slider that moves.
     fade: Option<fades::Fade>,
     surveys: Surveys,
@@ -313,6 +321,7 @@ pub struct Studio {
     /// Loose plates in the middle of a swing.
     sway: Sway,
     loose: jiggle::LooseSkin,
+    standing: standing::Standing,
     string_grab: Option<StringGrab>,
     strap_grab: Option<StrapGrab>,
     fan_grab: Option<FanGrab>,
@@ -341,6 +350,7 @@ pub struct Studio {
     web_grab: Option<WebGrab>,
     /// The skin between limbs that was selected last.
     web_in_hand: Option<Arc<str>>,
+    webbing: webbing::Webbing,
     eye_grab: Option<EyeGrab>,
     /// The eye that was in hand last.
     eye_in_hand: Option<Arc<str>>,
@@ -436,6 +446,7 @@ impl Studio {
             wardrobe: Wardrobe::default(),
             dressing: Dressing::default(),
             remake: None,
+            in_one: Vec::new(),
             fade: None,
             surveys: Surveys::default(),
             shelving: None,
@@ -468,6 +479,7 @@ impl Studio {
             draws_ribs: false,
             sway: Sway::default(),
             loose: jiggle::LooseSkin::default(),
+            standing: Default::default(),
             string_grab: None,
             strap_grab: None,
             fan_grab: None,
@@ -485,6 +497,7 @@ impl Studio {
             mouth_in_hand: None,
             web_grab: None,
             web_in_hand: None,
+            webbing: webbing::Webbing::default(),
             eye_grab: None,
             eye_in_hand: None,
             pieces: Vec::new(),
@@ -591,6 +604,7 @@ impl Studio {
         studio.opened = studio.strokes.len();
         studio.masks.labels = carving.masks.clone();
         studio.mirror = carving.mirror;
+        studio.standing.set = carving.floor;
         studio.document = Some(document);
         studio.flexes = false;
         Some(studio)
@@ -657,6 +671,7 @@ impl Studio {
     /// Writes the creature, its scars and its pose to its files. This and
     /// [`save_as`](Self::save_as) are all that ever does.
     pub fn save(&mut self) -> Result<(), SaveError> {
+        self.settle_floor();
         let carving = self.carving();
         if let Some(document) = &mut self.document {
             document.save_carving(&carving)?;
@@ -722,6 +737,7 @@ impl Studio {
             broken: marked(&|joint| pose.is_broken(joint)),
             pins: marked(&|joint| pose.is_pinned(joint)),
             shift: pose.shifted(),
+            floor: self.standing.set,
             openings: openings.collect(),
             expressions: expressions.collect(),
             masks: self.masks.labels.clone(),
@@ -2105,6 +2121,7 @@ impl Studio {
                 self.swap_labels(labels),
                 std::mem::replace(&mut self.strokes, strokes),
             ),
+            Change::Floor(floor) => Change::Floor(std::mem::replace(&mut self.standing.set, floor)),
             Change::Slider(whole) => Change::Slider(Box::new(self.swap_whole(*whole))),
             Change::Reread(other) => Change::Reread(Box::new(self.swap_file(*other))),
         };

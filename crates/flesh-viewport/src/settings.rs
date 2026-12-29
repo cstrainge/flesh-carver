@@ -5,7 +5,7 @@
 //! there is.
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Pupil};
+use flesh_kernel::{Brush, Floor, Pupil};
 
 use crate::{
     Brushes, Deed, Dial, Feature, HideLook, HideZone, MaskBrush, MuscleKind, Pull, Stop, Studio,
@@ -99,6 +99,8 @@ pub struct Slide {
     pub counts: bool,
     /// Whether it is an angle, in degrees.
     pub is_angle: bool,
+    /// Whether it is a length in millimeters, and with how many decimals.
+    pub millimeters: Option<usize>,
     /// What its two ends mean.
     pub ends: Option<[&'static str; 2]>,
     pub act: Box<dyn Fn(f32) -> Action>,
@@ -158,6 +160,7 @@ impl Slide {
             is_logarithmic: false,
             counts: false,
             is_angle: false,
+            millimeters: None,
             ends: None,
             act: Box::new(act),
             menu: Vec::new(),
@@ -226,11 +229,17 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     };
     let after = selected.iter().take_while(is_first).count();
     selected.splice(after..after, dials);
+    let [shape, surface] = solid(desk, &mut selected);
     let of_tools = [
         (About::Tool, desk.tool.card().label, tool(desk, desk.tool)),
         (About::Selected, selected_title(desk), selected),
+        (About::Selected, "Solid shape", shape),
+        (About::Selected, "Solid surface", surface),
     ];
-    let bones = [(About::Creature, "Bones", bones(desk))];
+    let bones = [
+        (About::Creature, "Bones", bones(desk)),
+        (About::Creature, "Ground", ground(desk)),
+    ];
     let titled = |(about, title, settings): (_, &str, _)| Group {
         title: title.to_owned(),
         about,
@@ -249,6 +258,38 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         .collect()
 }
 
+/// Takes out what only solid parts have, because it is too much for one list: what shapes them,
+/// and what they look like.
+fn solid(desk: &Desk<'_>, selected: &mut Vec<Setting>) -> [Vec<Setting>; 2] {
+    const SHAPE: [&str; 7] = [
+        "Skin over it",
+        "Bulge around it",
+        "Sharp",
+        "Full",
+        "Hook",
+        "Turn",
+        "Hollow",
+    ];
+    const SURFACE: [&str; 5] = ["Ridges", "Rings", "Second color", "Mottling", "Shine"];
+    let mut parts = [Vec::new(), Vec::new()];
+    if desk.solid_colors.is_none() {
+        return parts;
+    }
+    for setting in std::mem::take(selected) {
+        let part = match &setting {
+            Setting::Slide(slide) if SHAPE.contains(&&*slide.label) => 0,
+            Setting::Slide(slide) if SURFACE.contains(&&*slide.label) => 1,
+            Setting::Colors { .. } => 1,
+            _ => {
+                selected.push(setting);
+                continue;
+            }
+        };
+        parts[part].push(setting);
+    }
+    parts
+}
+
 /// Only while they show.
 fn bones(desk: &Desk<'_>) -> Vec<Setting> {
     let slide = Slide::new(
@@ -263,6 +304,43 @@ fn bones(desk: &Desk<'_>) -> Vec<Setting> {
         .then_some(Setting::Slide(slide))
         .into_iter()
         .collect()
+}
+
+/// Only while it shows.
+fn ground(desk: &Desk<'_>) -> Vec<Setting> {
+    let Some(floor) = desk.floor.filter(|_| desk.shows_ground) else {
+        return Vec::new();
+    };
+    let [low, high] = desk.floor_range;
+    let range = [low.min(floor.height), high.max(floor.height)];
+    let height = Slide::new("Height", floor.height, range, move |height| {
+        Action::Floor(Floor { height, ..floor })
+    });
+    let more = "The ground stays where you put it while the creature moves. G hides it.";
+    let tilt = |label, which: usize, more| {
+        let act = move |degrees: f32| {
+            let mut floor = floor;
+            floor.tilt[which] = degrees.to_radians();
+            Action::Floor(floor)
+        };
+        let slide = Slide::new(label, floor.tilt[which].to_degrees(), [-45.0, 45.0], act);
+        Setting::Slide(slide.more(more).between("downhill", "uphill"))
+    };
+    let under = "Makes the ground level and puts it right under the creature as it stands now";
+    vec![
+        Setting::Slide(height.more(more)),
+        tilt("To the front", 0, "In degrees, the way the creature faces"),
+        tilt(
+            "To its left",
+            1,
+            "In degrees, toward the left side of the creature",
+        ),
+        Setting::Buttons(vec![Press::new(
+            "Put under the creature",
+            under,
+            Action::FloorToFeet,
+        )]),
+    ]
 }
 
 fn selected_title(desk: &Desk<'_>) -> &'static str {
@@ -374,6 +452,20 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             }));
         }
         Tool::Fan => fan(desk, &mut list),
+        Tool::Web => {
+            if desk.has_line {
+                list.push(hint(
+                    "Now drag the line. The mouse wheel makes the web thicker.",
+                ));
+            } else {
+                list.push(hint(format!(
+                    "Hold {} and draw a line. From one finger down and up the next, it fills in \
+                     between them.",
+                    command()
+                )));
+                list.push(hint("Click a web to tune it, or drag it to pull its edge."));
+            }
+        }
         Tool::Muscle => {
             let kinds = MuscleKind::ALL.map(|kind| {
                 Press::new(kind.label(), kind.hint(), Action::Muscles(kind))
@@ -734,7 +826,7 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                 "Click a finger to change that one alone, or the skin again for just that skin.",
             ));
         }
-        (Tool::Select, Tunes::Web) => {
+        (Tool::Select | Tool::Web, Tunes::Web) if !desk.dials.is_empty() => {
             list.push(hint(
                 "Drag the skin to pull its edge further out, or back in.",
             ));
@@ -811,7 +903,8 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                 list.push(rerun());
                 list.push(hint(
                     "Drag a dot at an end to move where it holds on, or one in the middle to steer \
-                     it around things. Drag its flesh for another bulge or a pinch.",
+                     it around things. Drag its flesh or an arrow to move all of it, and the \
+                     square beside a bulge to make that thicker.",
                 ));
             }
         }

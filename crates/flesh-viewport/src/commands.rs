@@ -333,14 +333,14 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         Command::new(
             "Export whole creature",
             "Quads and bones in one file, for Blender and game engines",
-            Action::Export { in_layers: false },
+            Action::AskToExport { in_layers: false },
         )
         .under(Menu::File, 2)
         .words("fbx mesh unreal unity game rig topology"),
         Command::new(
             "Export bones and flesh apart",
             "Two files on the same skeleton",
-            Action::Export { in_layers: true },
+            Action::AskToExport { in_layers: true },
         )
         .under(Menu::File, 2)
         .words("fbx mesh unreal unity game rig layers"),
@@ -364,6 +364,7 @@ fn pick(tool: Tool, is_in_hand: bool) -> Command {
         Tool::Shape => "wide deep narrow torso head width",
         Tool::Grow => "limb arm leg neck tail extrude bone joint add",
         Tool::Fan => "hand claw horn finger fin wing paw hoof eye mouth teeth add library",
+        Tool::Web => "webbing skin membrane fin wing frill crest fold bat draw line add",
         Tool::Muscle => "abs chest tendon strap flesh add",
         Tool::Fat => "belly plump skinny weight jiggle wobble loose skin",
         Tool::Plate => "armor bone rib shell scale add",
@@ -452,6 +453,18 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .words("center frame reset zoom home fit camera")
         .keys([plain("r")]),
         Command::new(
+            "Step back, or in again",
+            "Out to the whole creature, and back to the same spot",
+            Action::Step,
+        )
+        .under(Menu::View, 0)
+        .words("zoom out whole creature silhouette outline return spot camera")
+        .keys([bare(Key::Space)])
+        .unless(
+            !desk.is_close && !desk.can_step_in,
+            "Come close to a spot first",
+        ),
+        Command::new(
             "Last view",
             "Goes back to where you looked from before",
             Action::LookBack,
@@ -478,6 +491,13 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .words("hide grid floor plane")
         .keys([plain("g")])
         .on(desk.shows_ground),
+        Command::new(
+            "Put the ground under the creature",
+            "Level, and right under it as it stands now",
+            Action::FloorToFeet,
+        )
+        .under(Menu::View, 2)
+        .words("floor plane feet reset level stand"),
         Command::new(
             "Park the light",
             "It stays where it is while you turn the view, or follows you again",

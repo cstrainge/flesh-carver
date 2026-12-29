@@ -426,6 +426,38 @@ fn strokes_stay_with_their_slider() {
     assert_eq!(read[count].len(), 2);
 }
 
+#[test]
+fn strokes_remember_how_thick_their_limb_was() {
+    let path = scarred("girth", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let mut carving = document.carving().clone();
+    let count = carving.strokes.len();
+    let points = carving.strokes[0][0].points().to_vec();
+    let of = |scar: Scar| scar.with_points(points.clone()).with_girth(Some(0.04));
+    carving
+        .strokes
+        .push(vec![of(Scar::sculpting(Brush::Clay, 0.02, 0.5))]);
+    carving.strokes.push(vec![
+        of(Scar::sculpting(Brush::Inflate, 0.02, 0.5)).on_slider(Some("scabs".into())),
+    ]);
+    // One from before limbs were measured.
+    carving.strokes.push(vec![
+        of(Scar::sculpting(Brush::Clay, 0.03, 0.5)).with_girth(None),
+    ]);
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    assert!(text.contains("\nclay 0.02 0.5 0.04\n"), "{text}");
+    assert!(text.contains(" 0.02 0.5 0.04 slider scabs\n"), "{text}");
+    assert!(text.contains("\nclay 0.03 0.5\n"), "{text}");
+
+    let again = Document::open(&path).unwrap();
+    assert!(again.carving_notices().is_empty());
+    let read = &again.carving().strokes[count..];
+    let girths: Vec<_> = read.iter().map(|stroke| stroke[0].girth()).collect();
+    assert_eq!(girths, [Some(0.04), Some(0.04), None]);
+    assert!(read[1][0].slider().is_some_and(|s| &**s == "scabs"));
+}
+
 /// Saves the creature with its scars and its pose as they are.
 fn save_again(path: &Path) {
     let mut document = Document::open(path).unwrap();

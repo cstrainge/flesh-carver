@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flesh_kernel::{Armature, Head, Hook, Side, Vec3, Web};
+use flesh_kernel::{Armature, Head, Root, Side, Vec3, Web};
 use flesh_syntax::Edit;
 
 use super::{Called, Document, heads::head_lines, to_nearest, tuple};
@@ -262,19 +262,55 @@ impl Document {
         self.remove_part(name) && self.web(name).is_none()
     }
 
-    fn web_lines(&self, web: &Web) -> Option<Vec<(&'static str, String)>> {
-        let side = |[from, to]: &[Hook; 2]| {
-            let [from, to] = [self.spot(from)?, self.spot(to)?];
-            Some(format!("[{from}, {to}]"))
-        };
-        let [from, to] = &web.sides;
-        let mut lines = vec![("from", side(from)?), ("to", side(to)?)];
+    pub(super) fn web_lines(&self, web: &Web) -> Option<Vec<(&'static str, String)>> {
+        let mut lines = Vec::new();
+        let names = [("from", "from_offsets"), ("to", "to_offsets")];
+        for ((at, offsets), side) in names.into_iter().zip(&web.sides) {
+            if at == "to" && web.is_free() {
+                lines.push(("edge", self.spot_offsets(side)));
+                continue;
+            }
+            lines.push((at, self.spots(side)?));
+            if !Web::follows(side) {
+                lines.push((offsets, self.spot_offsets(side)));
+            }
+        }
         lines.extend(look(web.thickness, web.hollow));
         Some(lines)
     }
 
+    /// The places of a side of some skin as they are written down.
+    pub(super) fn spots(&self, side: &[Root]) -> Option<String> {
+        let spots = side.iter().map(|spot| self.spot(spot));
+        Some(format!(
+            "[{}]",
+            spots.collect::<Option<Vec<_>>>()?.join(", ")
+        ))
+    }
+
+    fn spot_offsets(&self, side: &[Root]) -> String {
+        let body = self.build().armature;
+        let flesh = body.and_then(|body| body.compile().ok());
+        let offsets = side.iter().map(|spot| {
+            // The bone that joins a limb to the body has a place only at its end.
+            let is_joint = place(&spot.home).is_some_and(|(_, end)| end == 0.0);
+            let bone = flesh.as_ref().and_then(|flesh| flesh.part(&spot.home));
+            let length = bone.map_or(0.0, |bone| bone.rest.length());
+            let spot = spot.clone();
+            tuple(
+                if is_joint {
+                    spot.reseated(1.0, length)
+                } else {
+                    spot
+                }
+                .offset,
+            )
+        });
+        format!("[{}]", offsets.collect::<Vec<_>>().join(", "))
+    }
+
     /// A place on a bone as it is written down.
-    pub(super) fn spot(&self, Hook { home, along }: &Hook) -> Option<String> {
+    pub(super) fn spot(&self, Root { home, along, .. }: &Root) -> Option<String> {
         let (limb, end) = place(home)?;
         // The bone that joins a limb to the body has no number, only its end.
         if end == 0.0 {
