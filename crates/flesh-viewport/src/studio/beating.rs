@@ -1534,7 +1534,17 @@ fn beating(seed: u64) -> Result<(), String> {
             let mut near = near.cloned().unwrap_or_default();
             if edit == Edit::Several {
                 let names = on.split('"').skip(1).step_by(2);
-                near.extend(names.filter_map(|name| around.get(name)).flatten().cloned());
+                // The start of a limb is no joint of its own if it sits on another one.
+                let names = names.map(|name| match around.contains_key(name) {
+                    true => name.to_owned(),
+                    false => name.replace(".0", ".1"),
+                });
+                near.extend(
+                    names
+                        .filter_map(|name| around.get(&name))
+                        .flatten()
+                        .cloned(),
+                );
             }
             if edit == Edit::Tie {
                 near.extend(between_ties(&studio));

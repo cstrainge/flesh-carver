@@ -2589,12 +2589,18 @@ fn stretch_file(
     }
     let mut goal = before.rest_position(pose, joint, to);
     let mut armature = None;
+    let mut last = None;
     // Bent curves change shape along the way, so see where the point lands and
     // correct. At rest the first try is right.
     for _ in 0..4 {
         if !document.drag(name, goal, follow == Follow::Limb) {
+            // The file is back to how it was before, so that goes to the last place again.
+            if let Some(last) = last {
+                document.drag(name, last, follow == Follow::Limb);
+            }
             break;
         }
+        last = Some(goal);
         let built = document.build().armature?;
         let mut joints = built.joints(pose).into_iter();
         let (_, landed) = joints.find(|(other, _)| *other == joint)?;

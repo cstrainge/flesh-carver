@@ -417,20 +417,24 @@ impl Studio {
             }
             return grab.held;
         }
+        let mut is_rounded = false;
         if let Some(document) = &mut self.document {
             let has_changed = grab.text != Some(document.text());
-            document.release();
+            is_rounded = document.release();
             if !has_changed {
                 return None;
             }
         }
         if let Some(held) = grab.grip {
             self.remember_bones(grab.before, held.pose, held.strokes);
-            return None;
+        } else {
+            self.changes
+                .push((self.strokes.len(), Change::Shape(grab.before)));
+            self.undone.clear();
         }
-        self.changes
-            .push((self.strokes.len(), Change::Shape(grab.before)));
-        self.undone.clear();
+        if is_rounded {
+            self.rebuild();
+        }
         None
     }
 
