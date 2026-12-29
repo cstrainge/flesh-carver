@@ -4824,6 +4824,12 @@ impl Coat {
         self.place(p, skin).map(|(q, _)| q)
     }
 
+    /// Whether clay hardly shows at a point on the skin, because something else covers that skin
+    /// on the mold.
+    pub fn is_lost(&self, p: Vec3, skin: f32) -> bool {
+        self.place(p, skin).is_some_and(|(_, share)| share < 0.5)
+    }
+
     /// [`Coat::to_mold`], and how much of the clay there belongs to this place, from 0 to 1.
     /// Skin that something else covers on the mold, such as the flank behind a leg, has no place
     /// there. It would get torn bits of clay from whatever is close.

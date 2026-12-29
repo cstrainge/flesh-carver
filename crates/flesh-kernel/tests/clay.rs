@@ -1386,4 +1386,11 @@ fn skin_that_a_leg_covered_comes_out_smooth_when_the_leg_moves_away() {
         }
     }
     assert!(worst.0 < 0.0002, "{worst:?}");
+    // And a brush can tell where that is.
+    let is_lost = |y: f32| {
+        let from = Vec3::new(0.12, y, 1.0);
+        let p = posed.raycast(from, -Vec3::Z).unwrap();
+        worn.coat().unwrap().is_lost(p, worn.bare_skin(p))
+    };
+    assert!(is_lost(0.0) && !is_lost(-0.08));
 }

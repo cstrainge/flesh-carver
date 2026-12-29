@@ -102,6 +102,15 @@ impl App {
         }
     }
 
+    pub(super) fn warn_of_lost_clay(&mut self) {
+        if self.studio.is_sculpting_in_vain() {
+            self.say(
+                "Another part covers this skin at rest, so clay can't show here. \
+                 Stretch that part away from it first.",
+            );
+        }
+    }
+
     pub(super) fn pull_stroke(&mut self) {
         if self.is_dragged && self.cursor != self.grabbed_at {
             let ray = self.ray(self.cursor);
@@ -377,6 +386,7 @@ impl App {
                 let rays = spots.into_iter().map(|(at, press)| (self.ray(at), press));
                 let rays: Vec<_> = rays.collect();
                 self.studio.sculpt_along(self.camera.eye(), &rays);
+                self.warn_of_lost_clay();
             }
             Drag::String => {
                 for (at, _) in spots {
