@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the program, makes a signed Mac app of it in target/ and shows that in Finder.
-# Run it again after an update. README.md tells how to sign it for other people's Macs:
+# Run it again after an update. docs/manual/mac-app.md tells how to sign it for other people's Macs:
 #
 #   SIGN_AS         the certificate's name, "Developer ID Application: ...". Without it, the
 #                   app is only sealed: fine on your own Mac, not trusted on others.
@@ -18,7 +18,7 @@ icon=crates/flesh-carver/icon/mac.icns
 category=public.app-category.graphics-design
 copyright="Copyright © 2026 The FleshCarver contributors. MIT or Apache 2.0."
 # What goes into Contents/Resources.
-resources="pieces LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md crates/flesh-carver/fonts/OFL.txt"
+resources="crates/flesh-creature/pieces LICENSE-MIT LICENSE-APACHE crates/flesh-kernel/THIRD-PARTY.md crates/flesh-carver/fonts/OFL.txt"
 # The files it opens. Leave the ending empty if there are none.
 file_ending=flesh
 file_kind="Flesh Carver Creature"
@@ -181,7 +181,7 @@ fi
 
 echo "Made $app, version $version ($build). Drag it into Applications to keep it."
 if [ "$sign_as" = - ]; then
-    echo "Nobody signed it, so other Macs will not trust it. README.md tells how to change that."
+    echo "Nobody signed it, so other Macs will not trust it. docs/manual/mac-app.md tells how to change that."
 fi
 # Only for a person: in a build process nobody wants a window to pop up.
 if [ -t 1 ]; then

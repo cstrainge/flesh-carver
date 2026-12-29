@@ -2,7 +2,7 @@ use gpui::{Entity, FileDropEvent, TestAppContext, TouchPhase, VisualTestContext,
 use gpui_component::input::InputState;
 
 use flesh_creature::Clay;
-use flesh_viewport::{Anatomy, Tool, settings::About};
+use flesh_viewport::{Anatomy, HairWay, Tool, settings::About};
 
 use super::*;
 
@@ -59,6 +59,19 @@ fn open_arm(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) 
 fn act(shell: &Entity<Shell>, action: Action, cx: &mut VisualTestContext) {
     shell.update_in(cx, |shell, window, cx| shell.act(action, window, cx));
     cx.run_until_parked();
+    wait_for_card(shell, cx);
+}
+
+/// Waits until nothing is in front of a creature that was opened. The clock of the tests stands
+/// still, but the card goes by the real one.
+fn wait_for_card(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    let start = Instant::now();
+    while shell.read_with(cx, |shell, _| shell.app.is_opening()) {
+        assert!(start.elapsed() < Duration::from_secs(60), "it never opens");
+        std::thread::sleep(Duration::from_millis(20));
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
 }
 
 fn tool(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Tool {
@@ -107,6 +120,7 @@ fn bone(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> [gpui::Point<Pixel
 
 /// Something to lose.
 fn sculpt(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    wait_for_card(shell, cx);
     act(shell, Action::Pick(Tool::Sculpt), cx);
     let [from, to] = bone(shell, cx);
     drag(from + (to - from) * 0.3, from + (to - from) * 0.7, cx);
@@ -386,6 +400,46 @@ fn a_file_that_left_the_window_is_forgotten(cx: &mut TestAppContext) {
     cx.simulate_click(position, Default::default());
     let name = shell.read_with(cx, |shell, _| shell.app.desk().name.to_owned());
     assert_eq!(name, "arm");
+}
+
+/// All ways to open a creature go through this, so none of them may hold up the window.
+#[gpui::test]
+fn the_window_goes_on_while_a_creature_opens(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kept.flesh");
+    let (shell, cx) = open(cx);
+    Creature::demo().studio.save_as(&path).unwrap();
+    let ask = |cx: &mut VisualTestContext| {
+        let start = Instant::now();
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(Action::Open(path.clone()), window, cx);
+        });
+        let took = start.elapsed();
+        // Its sculpting takes seconds, even on a fast computer.
+        assert!(took < Duration::from_millis(500), "{took:?}");
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.app.is_opening());
+            assert!(shell.app.desk().choices.is_none());
+        });
+    };
+    ask(cx);
+    // It can be called off, and leads back to the first card.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.act(Action::StopOpening, window, cx);
+    });
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        assert!(!shell.app.is_opening());
+        assert!(shell.app.desk().choices.is_some());
+        assert_ne!(shell.app.desk().name, "kept");
+    });
+    ask(cx);
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.app.desk().name, "kept");
+        assert!(!shell.app.studio().is_remaking());
+        assert!(!shell.app.desk().show_bones);
+    });
 }
 
 /// The middle of a tab on the left, and of a row beside the tabs.
@@ -837,6 +891,55 @@ fn the_timeline_has_all_its_buttons_in_any_window(cx: &mut TestAppContext) {
             );
         }
     }
+}
+
+#[gpui::test]
+fn hair_and_feathers_grow_and_comb_with_the_mouse(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    let none = gpui::Modifiers::default();
+    let hair = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.app.studio().all_hair().into_owned())
+    };
+    let pull = |held: gpui::Modifiers, cx: &mut VisualTestContext| {
+        let [from, to] = bone(&shell, cx);
+        let along = to - from;
+        let from = from + along * 0.5;
+        // Off to the side of the limb.
+        let to = from + point(-along.y, along.x) * 0.6;
+        cx.simulate_mouse_move(from, None, held);
+        cx.simulate_mouse_down(from, MouseButton::Left, held);
+        for step in 1..=10 {
+            let at = from + (to - from) * (step as f32 / 10.0);
+            cx.simulate_mouse_move(at, MouseButton::Left, held);
+        }
+        cx.simulate_mouse_up(to, MouseButton::Left, held);
+        cx.run_until_parked();
+    };
+    let key = gpui::Modifiers {
+        control: !cfg!(target_os = "macos"),
+        platform: cfg!(target_os = "macos"),
+        ..none
+    };
+    act(&shell, Action::Pick(Tool::Hair), cx);
+    for way in [HairWay::Pull, HairWay::Feathers] {
+        act(&shell, Action::Hair(way), cx);
+        let before = hair(cx).len();
+        pull(none, cx);
+        assert_eq!(hair(cx).len(), before, "{way:?} without the key");
+        pull(key, cx);
+        assert!(hair(cx).len() > before, "{way:?} with the key");
+    }
+    // The brush and the comb need no key.
+    act(&shell, Action::Hair(HairWay::Paint), cx);
+    let before = hair(cx).len();
+    pull(none, cx);
+    let grown = hair(cx);
+    assert!(grown.len() > before + 3, "{} painted", grown.len() - before);
+    act(&shell, Action::Hair(HairWay::Comb), cx);
+    pull(none, cx);
+    let combed = hair(cx);
+    assert_eq!(combed.len(), grown.len());
+    assert!(combed != grown, "the comb moved nothing");
 }
 
 #[gpui::test]

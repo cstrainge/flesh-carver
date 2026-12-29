@@ -7,7 +7,7 @@ use flesh_kernel::{
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
-    let file = include_str!("../../../pieces/deer.flesh");
+    let file = include_str!("../../flesh-creature/pieces/deer.flesh");
     let list = |name: &str| {
         let from = file.find(&format!("{name} = [")).unwrap();
         file[from..].split_once('[').unwrap().1

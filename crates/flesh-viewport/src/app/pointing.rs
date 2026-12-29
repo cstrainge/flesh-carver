@@ -29,6 +29,7 @@ impl App {
         self.hinted.clear();
         self.bulge_hint = None;
         self.held_knot = None;
+        self.aside = [0.0; 2];
         self.pointer = CursorIcon::Grab;
         // To a brush, Shift and Alt mean something else.
         let is_other = (self.tool == Tool::Scar || self.paints())
@@ -42,6 +43,7 @@ impl App {
         if is_steering || self.playing.is_some() || is_elsewhere {
             return;
         }
+        self.lean();
         // A trim can start anywhere.
         if self.trims() {
             self.pointer = CursorIcon::Crosshair;
@@ -140,10 +142,17 @@ impl App {
             && let Some((at, reach)) = self.touch()
         {
             let is_on_lock = self.studio.lock_near(&self.camera, at, reach).is_some();
-            if is_on_lock || self.is_on_skin() {
+            let is_on_skin = self.is_on_skin();
+            let is_brush = self.combs() || self.paints_hair() || self.styles_hair();
+            if is_brush && (is_on_lock || is_on_skin) {
                 self.pointer = CursorIcon::Crosshair;
+            } else if is_on_skin {
+                self.pointer = match self.makes() {
+                    true => CursorIcon::Copy,
+                    false => CursorIcon::Default,
+                };
             }
-            if self.combs() || self.paints_hair() {
+            if is_brush || self.makes() {
                 return;
             }
             if self.studio.lock_dot_near(&self.camera, at, reach).is_some() {

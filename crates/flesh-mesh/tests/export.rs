@@ -11,7 +11,7 @@ use flesh_mesh::{
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
-    let file = include_str!("../../../pieces/deer.flesh");
+    let file = include_str!("../../flesh-creature/pieces/deer.flesh");
     let list = |name: &str| {
         let from = file.find(&format!("{name} = [")).unwrap();
         file[from..].split_once('[').unwrap().1
@@ -2185,6 +2185,76 @@ fn fins_have_straight_rows_and_palms_are_flesh() {
     }
 }
 
+/// Many thin ribs that start at one point, like those of a wing that opens like a fan.
+#[test]
+fn ribs_of_a_fan_stay_apart() {
+    const RIBS: usize = 11;
+    let joint = |p, radius| Joint::new(p, radius, 0.002);
+    let mut body = Armature::new("body", joint(Vec3::ZERO, 0.1));
+    for (side, x) in [("left", 1.0), ("right", -1.0)] {
+        for rib in 0..RIBS {
+            let turn = 0.12 * rib as f32;
+            let way = Vec3::new(x * turn.cos(), turn.sin(), 0.0);
+            let place = |far: f32| Vec3::new(x * 0.05, 0.0, 0.0) + way * far;
+            let name = |i: usize| format!("rib{rib}_{side}.{i}");
+            let mut from = body.sprout(Armature::ROOT, None, name(0), joint(place(0.0), 0.003));
+            for (i, far) in [(1, 0.4), (2, 0.8)] {
+                from = body.grow(from, name(i), joint(place(far), 0.003), Bone::default());
+            }
+        }
+        for first in 0..RIBS - 1 {
+            let hook = |rib: usize, i: usize, along| Root {
+                home: format!("rib{rib}_{side}.{i}").into(),
+                along,
+                offset: Vec3::ZERO,
+            };
+            body.add_web(Web {
+                name: format!("skin{first}_{side}").into(),
+                sides: [first, first + 1].map(|rib| vec![hook(rib, 1, 0.2), hook(rib, 2, 0.9)]),
+                thickness: 0.001,
+                hollow: 0.2,
+            });
+        }
+    }
+    let field = body.compile().unwrap();
+    let model = Model::new("fan", &body, &field).unwrap();
+    assert!(model.notices.is_empty(), "{:?}", model.notices);
+    let skin = &model.pieces[0].versions;
+    for shape in skin {
+        let mut sides = HashMap::new();
+        for quad in &shape.mesh.quads {
+            for k in 0..4 {
+                *sides.entry((quad[k], quad[(k + 1) % 4])).or_insert(0) += 1;
+            }
+        }
+        for ((a, b), count) in &sides {
+            assert_eq!((*count, sides.get(&(*b, *a))), (1, Some(&1)));
+        }
+    }
+    let count = skin[0].mesh.quads.len();
+    assert!(count < 100_000, "{count} quads");
+    // They go with their own bone, however close the next rib is.
+    let shape = &skin[0];
+    let tips = shape.mesh.points.iter().zip(&shape.weights);
+    for rib in 0..RIBS {
+        let name = format!("rib{rib}_left.2");
+        let bone = field.parts().iter().find(|part| *part.name == *name);
+        let end = bone.unwrap().posed.end();
+        let near = tips.clone().filter(|(p, _)| p.distance(end) < 0.0035);
+        let mut found = 0;
+        for (p, shares) in near {
+            let own = shares.iter().filter(|(joint, _)| {
+                let limb = model.joints[*joint].name.rsplit_once('.');
+                limb.is_some_and(|(limb, _)| limb == format!("rib{rib}_left"))
+            });
+            let own: f32 = own.map(|(_, share)| share).sum();
+            assert!(own > 0.99, "{name} has {own} of {p}");
+            found += 1;
+        }
+        assert!(found > 8, "{name} is gone");
+    }
+}
+
 /// A thin crest down a back, out in the open, comes out whole and rides on the bones under it.
 #[test]
 fn a_crest_is_skin_on_the_back() {
@@ -2774,4 +2844,39 @@ fn skin_does_not_zigzag_where_limbs_touch() {
     });
     let jumps = jumps.count();
     assert!(jumps * 1000 < quads.len(), "{jumps} of {}", quads.len());
+}
+
+#[test]
+fn skin_that_lies_against_skin_leaves_no_line_in_the_textures() {
+    const SIDE: usize = 512;
+    // Two fingers side by side. The quads go straight over the narrow cleft between them.
+    let joint = |x, y, radius| Joint::new(Vec3::new(x, y, 0.0), radius, 0.001);
+    let mut hand = Armature::new("palm", joint(0.0, 0.0, 0.1));
+    for (side, x) in [("left", 0.046), ("right", -0.046)] {
+        let knuckle = joint(x, 0.1, 0.052);
+        let knuckle = hand.grow(Armature::ROOT, side, knuckle, Bone::default());
+        let tip = joint(1.02 * x, 0.42, 0.045);
+        hand.grow(knuckle, format!("tip_{side}"), tip, Bone::default());
+    }
+    let field = hand.compile().unwrap();
+    let model = Model::new("hand", &hand, &field).unwrap();
+    let steep = |scars: &[Scar]| {
+        let all = baked(&model, scars, &[], SIDE);
+        let normals = all
+            .iter()
+            .find(|texture| texture.shows == "normal")
+            .unwrap();
+        let steep = normals.pixels.chunks(3).filter(|normal| normal[2] < 225);
+        steep.count()
+    };
+    let bare = steep(&[]);
+    assert!(bare < 100, "{bare}");
+    // What is cut into it still shows.
+    let mut scar = Scar::new(0.012);
+    for i in 0..24 {
+        let p = Vec3::new(0.06, 0.15 + 0.008 * i as f32, 0.1);
+        scar.push(&field, Surface::skin(&field).settle(p));
+    }
+    let cut = steep(&[scar]);
+    assert!(cut > bare + 20, "{bare} to {cut}");
 }

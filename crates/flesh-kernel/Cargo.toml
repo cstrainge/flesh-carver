@@ -5,7 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+keywords = ["sdf", "geometry", "sculpting", "creature"]
+categories = ["graphics", "mathematics"]
 
 [dependencies]
 glam = { version = "0.34", features = ["serde"] }

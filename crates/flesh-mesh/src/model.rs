@@ -12,6 +12,7 @@ use crate::{
     Bend, Clip, Density, Face, Mesh, MeshError, Surface,
     bends::{Bending, Moves, bends, plate_shares, stretches},
     bits::{ball, is_stub, limb, teeth},
+    cage::missing,
     clips::JIGGLE,
     expressions::faces,
     iron::soften,
@@ -321,6 +322,14 @@ impl Model {
             Layer::Bones => Vec::new(),
             _ => versions([&full, &empty].map(Surface::skin), density, weigh)?,
         };
+        let mut notices = Vec::new();
+        if let Some(finest) = skin.first() {
+            let lost = missing(Surface::skin(&full), &finest.mesh);
+            notices.extend(
+                lost.iter()
+                    .map(|bone| format!("the end of {bone} is missing")),
+            );
+        }
         let shut = field.without_openings();
         for shape in &mut skin {
             let closed = shape.mesh.points.iter().map(|p| ajar.closed_lips(*p));
@@ -345,7 +354,6 @@ impl Model {
                 versions: skin,
             });
         }
-        let mut notices = Vec::new();
         let stiff = armature.without_strings();
         let is_hard = layer != Layer::Flesh;
         let plates = field.plates().par_iter().enumerate();

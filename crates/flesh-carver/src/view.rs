@@ -470,6 +470,15 @@ impl Sharpness {
         }
     }
 
+    /// The first picture of a creature, which is sharp at once.
+    pub fn begin_with(&mut self, frame: Frame, pace: f32) -> Want {
+        *self = Self {
+            last: Some((frame, pace)),
+            ..Self::default()
+        };
+        Want::Sharp(frame)
+    }
+
     /// When to settle it again if nothing else happens.
     pub fn sharpens_at(&self) -> Option<Instant> {
         self.sharpens_at

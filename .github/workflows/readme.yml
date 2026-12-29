@@ -1,0 +1,21 @@
+# The other checks skip pushes that only change texts. This one is for those.
+name: README
+
+on:
+  push:
+    branches: [main]
+    paths: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  readme:
+    name: Short, with all its links
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "1.100.1" --profile minimal
+      - run: cargo +1.100.1 test --locked -p flesh-syntax --test readme

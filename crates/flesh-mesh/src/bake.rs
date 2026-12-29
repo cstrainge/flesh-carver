@@ -80,6 +80,9 @@ const BLOOD: Vec3 = Vec3::new(1.0, 0.72, 0.74);
 /// What is left of anything that burnt.
 const CHAR: Vec3 = Vec3::new(0.012, 0.009, 0.008);
 
+/// How near skin lies to other skin in a cleft that the mesh goes straight over, for the size of
+/// the creature. That is about as wide as the finest quads.
+const CLEFT: f32 = 0.012;
 /// How much of a texture the pixels around each island cover that take the color of its edge.
 /// Seen from afar, engines blend many pixels into one, and that must not mix in what is
 /// between the islands.
@@ -688,6 +691,25 @@ impl Ground<'_> {
         }
     }
 
+    /// Which way is out where skin lies against skin. The mesh goes straight over such a cleft, and
+    /// it opens when the creature moves, so the walls down there must not show on it.
+    fn opened_up(&self, spot: &Spot, p: Vec3, normal: Vec3) -> Vec3 {
+        let out = spot.normal.normalize_or(Vec3::Y);
+        let steep = 1.0 - smoothstep(0.8, 0.98, normal.dot(out));
+        if steep <= 0.0 {
+            return normal;
+        }
+        let far = CLEFT * self.size;
+        // Without what is sculpted, or wrinkles would be taken for clefts.
+        let skin = |p| self.field.bare_skin(p);
+        let start = skin(p);
+        let away = uphill(p, (0.75 * spot.pixel).max(5e-5), skin).normalize_or(out);
+        let room = (skin(p + away * far) - start) / far;
+        normal
+            .lerp(out, steep * (1.0 - smoothstep(0.4, 0.95, room)))
+            .normalize_or(out)
+    }
+
     fn light(&self, p: Vec3, out: Vec3, is_skin: bool) -> Light {
         const RAYS: usize = 16;
         const STEPS: usize = 7;
@@ -1004,6 +1026,7 @@ impl Ground<'_> {
     fn skin(&self, piece: &Patch, spot: &Spot) -> Look {
         let field = self.field;
         let (p, normal) = settled(spot, |p| self.surface(piece, p));
+        let normal = self.opened_up(spot, p, normal);
         let worn = field.worn(p);
         let [healed, open] = self.relief.marks(p);
         let healed = smoothstep(0.05, 1.0, healed);
@@ -1145,6 +1168,17 @@ fn settled(spot: &Spot, distance: impl Fn(Vec3) -> f32) -> (Vec3, Vec3) {
     }
     let p = spot.p + out * away;
     let h = (0.75 * spot.pixel).max(5e-5);
+    let slope = uphill(p, h, distance);
+    let normal = slope.normalize_or(out);
+    // In a narrow crease it may have ended up on the other side.
+    if normal.dot(out) < 0.2 {
+        return (spot.p, out);
+    }
+    (p, normal)
+}
+
+/// Which way a distance grows most.
+fn uphill(p: Vec3, h: f32, distance: impl Fn(Vec3) -> f32) -> Vec3 {
     // Four corners of a cube say as much as six points along the axes.
     let corners = [
         Vec3::new(1.0, -1.0, -1.0),
@@ -1152,16 +1186,8 @@ fn settled(spot: &Spot, distance: impl Fn(Vec3) -> f32) -> (Vec3, Vec3) {
         Vec3::new(-1.0, 1.0, -1.0),
         Vec3::ONE,
     ];
-    let slope: Vec3 = corners
-        .iter()
-        .map(|way| *way * distance(p + *way * h))
-        .sum();
-    let normal = slope.normalize_or(out);
-    // In a narrow crease it may have ended up on the other side.
-    if normal.dot(out) < 0.2 {
-        return (spot.p, out);
-    }
-    (p, normal)
+    let slope = corners.iter().map(|way| *way * distance(p + *way * h));
+    slope.sum()
 }
 
 /// A way out as it is seen from the mesh, for a normal map whose green points up.
