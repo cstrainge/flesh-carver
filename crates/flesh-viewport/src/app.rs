@@ -4,7 +4,7 @@ use std::{
     cell::Cell,
     f32::consts::TAU,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -94,6 +94,10 @@ const SETTLING: u32 = 2;
 const RECENT: usize = 6;
 /// How long a message stays.
 const MESSAGE_SECONDS: u64 = 6;
+/// The same for one that tells what became of something that took a while.
+const RESULT_SECONDS: u64 = 30;
+/// How long to wait before looking again at what is done on the side.
+const WORK_CHECK: Duration = Duration::from_millis(500);
 /// How long to wait before looking again whether new clay is done.
 const CLAY_CHECK: Duration = Duration::from_millis(100);
 /// The same for a move that is being worked out.
@@ -297,6 +301,8 @@ pub fn start_in(
             side: export::NORMAL,
         },
         asks_to_export: false,
+        works: Vec::new(),
+        working: None,
         sending: Arc::default(),
         recent: Vec::new(),
         changed: false,
@@ -667,6 +673,9 @@ pub struct App {
     /// The same for exports.
     order: Parcel,
     asks_to_export: bool,
+    /// What is being done on the side, and what to show about it.
+    works: Vec<Weak<files::Work>>,
+    working: Option<String>,
     /// Something else holds this too while a creature is on its way to Unreal.
     sending: Arc<()>,
     /// The names of the commands that were picked there, the last one first.
@@ -684,6 +693,13 @@ impl App {
         let until = self.now() + Duration::from_secs(MESSAGE_SECONDS);
         self.message = Some((message.into(), until));
         self.redraw();
+    }
+
+    /// The same for something that nobody was waiting for in front of the screen.
+    fn say_result(&mut self, message: String) {
+        self.say(message);
+        let until = self.now() + Duration::from_secs(RESULT_SECONDS);
+        self.message = self.message.take().map(|(message, _)| (message, until));
     }
 
     /// Whether the creature is in the middle of a movement.
@@ -724,6 +740,9 @@ impl App {
         {
             self.message = None;
         }
+        self.works.retain(|work| work.strong_count() > 0);
+        let work = self.works.last().and_then(Weak::upgrade);
+        self.working = work.map(|work| work.told(now));
         if let Some(start) = self.playing.filter(|_| self.animate.is_on) {
             self.play_on(now.saturating_duration_since(start).as_secs_f32());
         } else if let Some(start) = self.playing {
@@ -876,6 +895,7 @@ impl App {
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
         let take_comes = self.studio.take_done().map(|_| now + TAKE_CHECK);
         let laid = self.studio.is_laying().then(|| now + LAYING);
+        let work_goes_on = (!self.works.is_empty()).then(|| now + WORK_CHECK);
         let moves = is_moving.then_some(now);
         moves
             .into_iter()
@@ -884,6 +904,7 @@ impl App {
             .chain(survey_comes)
             .chain(laid)
             .chain(take_comes)
+            .chain(work_goes_on)
             .min()
     }
 
@@ -1804,6 +1825,12 @@ pub mod tests {
         app.act(Action::Link { all: false });
         assert_eq!(app.studio.linked().len(), 3);
         assert_eq!(offer(&app), ["Release 3 linked"]);
+        // Nothing selected leaves nothing about a selection in the panel.
+        app.act(Action::Deselect);
+        assert_eq!(offer(&app), ["Release 3 linked"]);
+        let groups = crate::settings::groups(&app.desk());
+        let about = crate::settings::About::Selected;
+        assert!(groups.iter().all(|group| group.about != about));
         app.act(Action::ReleaseLink);
         assert!(app.studio.linked().is_empty());
     }
