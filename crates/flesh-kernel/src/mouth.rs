@@ -108,10 +108,9 @@ const GUM_STEPS: usize = 48;
 const SOCKET: f32 = 1.4;
 const SOCKET_HIGH: f32 = 0.16;
 pub(crate) const SOCKET_ROUND: f32 = 0.012;
-/// How much room flesh leaves around a tooth of the other jaw that runs through it, from how
-/// far along that tooth on, and how round the rim is. Less than [`HIDDEN`], or teeth behind a
-/// lip would make holes in it.
-const ROOM: f32 = 0.0015;
+/// How much room flesh leaves around a tooth of the other jaw that runs through it, also for
+/// scales, from how far along that tooth on, and how round the rim is.
+const ROOM: f32 = 0.0045;
 const ROOM_FROM: f32 = 0.35;
 const ROOM_ROUND: f32 = 0.009;
 
@@ -1198,6 +1197,7 @@ impl Mouth {
                     flat: 1.0 / (1.0 - FLATTEST * flat),
                     blunt: self.blunt,
                     is_lower,
+                    is_outside,
                     index: i,
                 });
             }
@@ -1220,6 +1220,8 @@ pub struct Tooth {
     /// See [`Mouth::blunt`].
     pub blunt: f32,
     pub is_lower: bool,
+    /// Whether it hangs outside of the other lip.
+    pub is_outside: bool,
     /// Which one it is in its jaw, from the corner.
     pub index: usize,
 }
@@ -1240,6 +1242,9 @@ impl Tooth {
 
     /// Distance to its outer part, which other flesh makes way for.
     fn room(&self, q: Vec3) -> f32 {
+        if !self.is_outside {
+            return f32::INFINITY;
+        }
         let long = self.tip - self.root;
         let t = ((q - self.root).dot(long) / long.length_squared()).clamp(0.0, 1.0);
         self.away(q) * TOOTH_STEP + (ROOM_FROM - t).max(0.0) * long.length()

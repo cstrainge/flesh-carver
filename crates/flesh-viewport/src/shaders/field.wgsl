@@ -1719,7 +1719,7 @@ const TOOTH_STEP = 0.7;
 const SOCKET = 1.4;
 const SOCKET_HIGH = 0.16;
 const SOCKET_ROUND = 0.012;
-const ROOM = 0.0015;
+const ROOM = 0.0045;
 const ROOM_FROM = 0.35;
 const ROOM_ROUND = 0.009;
 const MOUTH_AHEAD = 0.055;
@@ -2171,7 +2171,9 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> vec3f {
     var nearest = vec3f(1e6);
     for (var i = 0u; i < count && spend(); i++) {
         let tooth = start + i * TOOTH_SIZE;
-        let here = select(upper, lower, head_data[tooth + 7u] > 0.0);
+        // 1 for one on the lower jaw, and 2 more if it hangs outside of the other lip.
+        let kind = u32(head_data[tooth + 7u]);
+        let here = select(upper, lower, (kind & 1u) == 1u);
         let root = head_vector(tooth);
         let long = head_vector(tooth + 4u) - root;
         let square = dot(long, long);
@@ -2198,7 +2200,9 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> vec3f {
             let low = root + long * clamp(dot(here - root, long) / square, 0.0, SOCKET_HIGH);
             let gum = distance(here, low) - SOCKET * head_data[tooth + 3u] * mouth.sockets;
             nearest.y = min(nearest.y, gum);
-            nearest.z = min(nearest.z, away * TOOTH_STEP + max(ROOM_FROM - t, 0.0) * size);
+            if kind >= 2u {
+                nearest.z = min(nearest.z, away * TOOTH_STEP + max(ROOM_FROM - t, 0.0) * size);
+            }
         }
     }
     return vec3f(nearest.x * TOOTH_STEP, nearest.yz);

@@ -689,7 +689,7 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
         numbers.extend(tooth.root.to_array());
         numbers.push(tooth.radius);
         numbers.extend(tooth.tip.to_array());
-        numbers.push(f32::from(tooth.is_lower));
+        numbers.push(f32::from(tooth.is_lower) + 2.0 * f32::from(tooth.is_outside));
         numbers.extend((tooth.thin * tooth.flat).to_array());
         numbers.push(tooth.blunt);
     }
