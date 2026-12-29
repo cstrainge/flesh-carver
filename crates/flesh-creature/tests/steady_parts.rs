@@ -441,6 +441,10 @@ fn poses_moves_and_paint_stay_as_they_are() {
                         blotches: i,
                         seed: i,
                     },
+                    raised: i as i8,
+                    light: -(i as i8),
+                    keeps_color: i % 2 == 1,
+                    keeps_shine: i % 3 == 1,
                 });
                 carving.masks.push(mask);
             }
@@ -462,6 +466,11 @@ fn poses_moves_and_paint_stay_as_they_are() {
                     finish.spread.seed
                 ),
                 (i as u8, i as u8, 100 - i as u8, i as u8)
+            );
+            assert_eq!((finish.raised, finish.light), (i as i8, -(i as i8)));
+            assert_eq!(
+                (finish.keeps_color, finish.keeps_shine),
+                (i % 2 == 1, i % 3 == 1)
             );
         }
         for (joint, now) in &begun.turns {

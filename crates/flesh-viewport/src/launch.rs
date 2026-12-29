@@ -302,6 +302,9 @@ fn start(
     if options.export.is_some() || options.shot.is_some() {
         creature.studio.finish_clay();
     }
+    if options.shot.is_some() {
+        creature.studio.finish_tint();
+    }
     if let Some(path) = &options.export {
         if let Some(fat) = options.fat {
             creature.studio.set_fat(fat);
@@ -449,10 +452,12 @@ mod tests {
         let file = path.to_str().unwrap().to_owned();
         let mut told = None;
         let window = |creature, camera| {
-            told = app::start(creature, camera)
-                .desk()
-                .message
-                .map(str::to_owned);
+            let mut app = app::start(creature, camera);
+            // The sample gets ready meanwhile, which must not wipe it away.
+            app.wait_for_creature();
+            told = app.desk().message.map(str::to_owned);
+            app.act(crate::desk::Action::Demo);
+            assert_eq!(app.desk().message, None);
             Ok(())
         };
         let _ = run([file.clone()].into_iter(), "", window);

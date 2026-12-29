@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
   workflow_call:
   push:
-    branches: [main, claude/project-thread-qtzsd1]
-    paths: [".github/workflows/downloads.yml"]
+    branches: [main]
+    paths: ["packaging/**", "mac-app.sh", ".github/workflows/downloads.yml"]
 
 permissions:
   contents: read
@@ -52,9 +52,6 @@ jobs:
         with: { cache-on-failure: true }
       - run: packaging/windows/build.ps1
       - run: packaging/windows/try.ps1
-      - if: always()
-        shell: bash
-        run: for f in target/pictures/*.png; do echo "PICTURE $(basename $f)"; base64 < $f | tr -d '\n'; echo; done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -159,9 +156,6 @@ jobs:
       - uses: actions/download-artifact@v8
         with: { name: Flesh-Carver-Mac, path: target/downloads }
       - run: packaging/mac/try.sh
-      - if: always()
-        shell: bash
-        run: for f in target/pictures/*.png; do echo "PICTURE $(basename $f)"; base64 < $f | tr -d '\n'; echo; done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -207,16 +201,9 @@ jobs:
       - run: docker run --rm -v "$PWD:/here" "$SYSTEM" /here/packaging/linux/try.sh "$SYSTEM"
         env:
           SYSTEM: ${{ matrix.system }}
-      - if: always()
-        shell: bash
-        run: for f in target/pictures/*.png; do echo "PICTURE $(basename $f)"; base64 < $f | tr -d '\n'; echo; done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: pictures-${{ strategy.job-index }}-linux
           path: target/pictures
           retention-days: 5
-# run
-# run
-# run
-# run

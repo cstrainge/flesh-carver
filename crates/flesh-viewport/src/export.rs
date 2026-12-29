@@ -11,10 +11,10 @@ use std::{
 };
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Armature, Cuts, Field, Floor, Mask, Move, Scar};
+use flesh_kernel::{Armature, Cuts, Field, Finish, Floor, Mask, Move, Scar};
 use flesh_mesh::{
     Coats, Inside, Layer, Model, Print, Size, Solid, Texture, bake, unreal_file, write_fbx,
-    write_obj, write_unreal_fbx,
+    write_glb, write_obj, write_unreal_fbx,
 };
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +62,7 @@ pub struct Settings {
     pub for_unreal: bool,
     /// Our plugin in Unreal looks after the textures, so the `.fbx` doesn't name them.
     pub is_sent: bool,
-    /// Which level of detail an `.obj` has, from 0, the finest, to 2. An `.fbx` has them all.
+    /// Which level of detail an `.obj` or a `.glb` has, from 0, the finest, to 2. An `.fbx` has them all.
     pub version: usize,
     /// How many times larger the real creature is, and the unit of the file.
     pub size: Size,
@@ -86,9 +86,15 @@ impl Default for Settings {
 /// What a creature has that no file gets yet, in words for the artist. `None` if all of it goes
 /// along.
 pub fn left_behind(scars: &[Vec<Scar>]) -> Option<&'static str> {
-    let mut all = scars.iter().flatten();
-    all.any(|scar| scar.hair().is_some() && scar.is_visible())
-        .then_some("Hair can't go along yet, so it stays here.")
+    let shown = || scars.iter().flatten().filter(|scar| scar.is_visible());
+    let has_hair = shown().any(|scar| scar.hair().is_some());
+    let has_feathers = shown().any(|scar| scar.row().is_some());
+    match (has_hair, has_feathers) {
+        (true, true) => Some("Hair and feathers can't go along yet, so they stay here."),
+        (true, false) => Some("Hair can't go along yet, so it stays here."),
+        (false, true) => Some("Feathers can't go along yet, so they stay here."),
+        (false, false) => None,
+    }
 }
 
 /// Hears what is being done, in words for the artist, while a creature is written.
@@ -140,9 +146,77 @@ impl Skeleton {
     }
 }
 
+fn painted(flesh: &Field, label: &MaskLabel, scars: &[Vec<Scar>], before: Option<Mask>) -> Mask {
+    let mut mask = before.unwrap_or_else(|| Mask::new(label.name.clone(), flesh));
+    mask.follow(flesh, scars);
+    mask
+}
+
+/// What the masks and strokes of a creature at rest make it look like. It is quicker with what
+/// they made of it a moment `before`.
+pub(crate) fn coats(
+    flesh: &Field,
+    masks: &[MaskLabel],
+    scars: &[Vec<Scar>],
+    before: Coats,
+) -> Coats {
+    let known: Vec<Mask> = before
+        .painted
+        .into_iter()
+        .map(|layer| layer.paint)
+        .collect();
+    // Clay of sliders is not in there.
+    let is_all = scars.iter().flatten().all(|scar| scar.slider().is_none());
+    let clay = flesh.coat().filter(|_| is_all).map(|coat| &**coat.clay());
+    let outside: Vec<&MaskLabel> = masks
+        .iter()
+        .filter(|label| label.inside.is_none() && !label.is_solid())
+        .collect();
+    let shows = |label: &MaskLabel| {
+        let is_seen = !label.is_hidden && label.strength > 0;
+        is_seen && label.finish.is_some()
+    };
+    // One that does not show itself still leads the one above it.
+    let is_needed = |i: usize| {
+        let above = outside[i + 1..].iter().take_while(|label| label.follows());
+        let mut above = above.copied();
+        shows(outside[i]) || above.any(shows)
+    };
+    let looks = (0..outside.len()).filter(|i| is_needed(*i)).map(|i| {
+        let label = outside[i];
+        let strength = if shows(label) { label.strength } else { 0 };
+        (label, label.finish.unwrap_or(Finish::SCAR), strength)
+    });
+    Coats {
+        painted: looks
+            .map(|(label, finish, strength)| Layer {
+                paint: {
+                    let known = known.iter().find(|mask| *mask.name() == label.name);
+                    painted(flesh, label, scars, known.cloned())
+                },
+                wiped: Mask::of_wiped(flesh, &label.name, scars),
+                finish,
+                strength: f32::from(strength) / 100.0,
+                blend: label.blend,
+                clings: label.clings,
+            })
+            .collect(),
+        sculpted: Mask::of_scars(flesh, scars),
+        inside: Inside {
+            layers: masks
+                .iter()
+                .rev()
+                .filter(|label| !label.is_hidden)
+                .filter_map(|label| Some((label.inside?, label.finish?)))
+                .collect(),
+            cuts: Cuts::following(flesh, scars, before.inside.cuts, clay),
+        },
+    }
+}
+
 /// Writes a creature for Blender, a game engine or a cloth tool. The ending of the file
 /// picks the format. `original` is what it is a [variant](crate::Studio::original) of. An
-/// `.fbx` gets a folder with textures next to it. A new one in the same place replaces it.
+/// `.fbx` or a `.glb` gets a folder with textures next to it. A new one in the same place replaces it.
 #[expect(clippy::too_many_arguments)]
 pub fn export(
     name: &str,
@@ -158,39 +232,13 @@ pub fn export(
     doing: Hears<'_>,
 ) -> Result<Exported, Box<dyn Error>> {
     doing("Turning flesh into quads".into());
-    let painted = |label: &MaskLabel| {
-        let mut mask = Mask::new(label.name.clone(), flesh);
-        mask.follow(flesh, scars);
-        mask
-    };
-    let looks = masks
-        .iter()
-        .filter(|label| !label.is_hidden && label.strength > 0 && label.inside.is_none())
-        .filter_map(|label| Some((label, label.finish?)));
-    let coats = Coats {
-        painted: looks
-            .map(|(label, finish)| Layer {
-                paint: painted(label),
-                wiped: Mask::of_wiped(flesh, &label.name, scars),
-                finish,
-                strength: f32::from(label.strength) / 100.0,
-            })
-            .collect(),
-        sculpted: Mask::of_scars(flesh, scars),
-        inside: Inside {
-            layers: masks
-                .iter()
-                .rev()
-                .filter(|label| !label.is_hidden)
-                .filter_map(|label| Some((label.inside?, label.finish?)))
-                .collect(),
-            cuts: Cuts::new(flesh, scars),
-        },
-    };
+    let coats = coats(flesh, masks, scars, Coats::default());
     let masks = masks
         .iter()
         .filter(|mask| mask.exports && mask.inside.is_none());
-    let masks: Vec<_> = masks.map(painted).collect();
+    let masks: Vec<_> = masks
+        .map(|label| painted(flesh, label, scars, None))
+        .collect();
     let behind = left_behind(scars).map_or(String::new(), |what| format!(" {what}"));
     if !settings.in_layers {
         let mut model = Model::variant(name, armature, original, flesh)?;
@@ -272,7 +320,7 @@ fn write(
         .and_then(OsStr::to_str)
         .map(str::to_lowercase);
     let version = match ending.as_deref() {
-        Some("obj") => settings.version,
+        Some("obj" | "glb") => settings.version,
         _ => 0,
     };
     let file = path.file_name().unwrap_or_default().to_string_lossy();
@@ -283,7 +331,7 @@ fn write(
             whole(path, |to| write_obj(&model.joined(), version, to))?;
             told += ". An .obj has only quads, without bones, moves or textures.";
         }
-        Some("fbx") => {
+        Some(ending @ ("fbx" | "glb")) => {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             let folder = format!("{stem}_textures");
             let there = path.with_file_name(&folder);
@@ -321,9 +369,13 @@ fn write(
                 baked.map_err(io::Error::other)
             })?;
             doing(format!("Writing {file}"));
+            let ground = floor.map(|floor| floor.height);
             whole(path, |to| {
+                if ending == "glb" {
+                    return write_glb(&model.for_engine(ground), version, Some(&folder), to);
+                }
                 if settings.for_unreal {
-                    let model = model.for_unreal(floor.map(|floor| floor.height));
+                    let model = model.for_unreal(ground);
                     let folder = (!settings.is_sent).then_some(&*folder);
                     return write_unreal_fbx(&model, folder, to);
                 }
@@ -331,7 +383,7 @@ fn write(
             })?;
             told += &format!(". Its textures are in {folder}.");
         }
-        _ => return Err("a mesh is an .fbx or an .obj file".into()),
+        _ => return Err("a mesh is an .fbx, a .glb or an .obj file".into()),
     }
     for notice in &model.notices {
         told += &format!(" {notice}.");

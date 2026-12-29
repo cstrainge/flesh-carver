@@ -23,12 +23,14 @@ impl App {
         self.hovered = None;
         self.grip = None;
         self.limit = None;
+        self.face = None;
         self.splits = None;
         self.stroke_under = None;
         self.doomed.clear();
         self.hinted.clear();
         self.bulge_hint = None;
         self.held_knot = None;
+        self.aside = [0.0; 2];
         self.pointer = CursorIcon::Grab;
         // To a brush, Shift and Alt mean something else.
         let is_other = (self.tool == Tool::Scar || self.paints())
@@ -42,6 +44,7 @@ impl App {
         if is_steering || self.playing.is_some() || is_elsewhere {
             return;
         }
+        self.lean();
         // A trim can start anywhere.
         if self.trims() {
             self.pointer = CursorIcon::Crosshair;
@@ -140,10 +143,17 @@ impl App {
             && let Some((at, reach)) = self.touch()
         {
             let is_on_lock = self.studio.lock_near(&self.camera, at, reach).is_some();
-            if is_on_lock || self.is_on_skin() {
+            let is_on_skin = self.is_on_skin();
+            let is_brush = self.combs() || self.paints_hair() || self.styles_hair();
+            if is_brush && (is_on_lock || is_on_skin) {
                 self.pointer = CursorIcon::Crosshair;
+            } else if is_on_skin {
+                self.pointer = match self.makes() {
+                    true => CursorIcon::Copy,
+                    false => CursorIcon::Default,
+                };
             }
-            if self.combs() || self.paints_hair() {
+            if is_brush || self.makes() {
                 return;
             }
             if self.studio.lock_dot_near(&self.camera, at, reach).is_some() {
@@ -275,6 +285,13 @@ impl App {
             return;
         }
         self.hovered = self.joint_under_cursor();
+        let pulls_skin = self.studio.shaped().is_some() && self.studio.pulls_skin();
+        if self.tool == Tool::Pose && self.hovered.is_none() && !pulls_skin {
+            let ray = self.ray(self.cursor);
+            if !self.studio.is_on_tug(&self.camera, ray) {
+                self.face = self.studio.face_kind(&self.camera, ray);
+            }
+        }
         if let (Tool::Cut, Some(handle)) = (self.tool, self.hovered) {
             self.doomed = self.studio.beyond(handle);
         }

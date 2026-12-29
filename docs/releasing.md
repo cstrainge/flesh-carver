@@ -49,13 +49,7 @@ wants to see a release and some users first. Once they have accepted Flesh Carve
    `APPLE_ID`, `APPLE_TEAM` and `APPLE_PASSWORD`, which is the app-specific one.
 3. Set the variable `SIGN_MAC` to `true`. Apple then checks the app and the disk image each time.
 
-On your own Mac, `mac-app.sh` signs too. Save the password once, which asks for it, and then name
-the certificate:
-
-```sh
-xcrun notarytool store-credentials notary --apple-id YOU@EXAMPLE.COM --team-id TEAMID
-SIGN_AS="Developer ID Application: YOUR NAME (TEAMID)" NOTARY_PROFILE=notary ./mac-app.sh
-```
+On your own Mac, `mac-app.sh` signs too: see [A Mac app to hand out](manual/mac-app.md).
 
 Neither signature has been tried yet, because there is nothing to sign with. When they are on, take the
 warnings out of the release notes.
@@ -63,7 +57,8 @@ warnings out of the release notes.
 ## The installers
 
 They are in [`packaging`](../packaging), with a script each that also works on your own computer.
-`artwork.py` draws their pictures from the clay ball in the icon.
+`artwork.py` draws their pictures from the clay ball in the icon. The steak on butcher paper is the
+icon of a `.flesh` file: `creature.ico`, `creature.icns` and `creature-*.png`.
 
 - **Windows** uses WiX 5. From version 6 on, WiX asks everybody who earns money with a program for
   a fee, and version 7 has an agreement to accept before it runs. Version 5 has neither, but gets no
