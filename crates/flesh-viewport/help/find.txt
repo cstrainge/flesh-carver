@@ -72,7 +72,7 @@ Tool: Sculpt = sculpt the face, make it scarier, scary, mean, wrinkles, push it 
 Tool: Skin = scaly, old skin, rock skin, scales, reptile, lizard, dragon scales, snake skin, fish scales, crocodile, bark, pebbles, texture of the skin, leather, hide, pattern, surface noise, alpha, stencil, bumpy skin, rough skin, warts, armor skin, shingles
 Tool: Veins = blood vessels, varicose, popping veins, arteries, vascular, veiny arms, roots, cracks, capillaries
 Tool: Mask = paint it, paint the skin a color, color the skin, skin color, shiny, wet skin, gloss, glossy, make it glow, painting, red, paint a mask, glow, wet, mark an area, paint texture, polypaint, vertex paint, paint, emissive, fog, mist, texture map, material zones, color, protect
-Tool: Hair = hair on the head, furry, eyebrow, hairstyle, mane, beard, whiskers, fur coat, hairy, eyebrows, eyelashes, tendrils, fibermesh, strands, moustache, wig, fluffy, make it hairy
+Tool: Hair = hair on the head, furry, eyebrow, hairstyle, mane, beard, whiskers, fur coat, hairy, eyebrows, eyelashes, tendrils, fibermesh, strands, moustache, wig, fluffy, make it hairy, feathers, wings of feathers, plumage
 Tool: Cut = delete the arm, take the arm off, chop, remove the hair, cut in half, chop off, amputate, remove a limb, delete an arm, take off, cut off the head, get rid of a leg, saw off, sever, lose the tail, decapitate, scissors, knife, remove a finger, erase a scar, delete hair, dismember
 Tool: Fuse = one piece, merge limbs, melt together, join, glue, blend two parts, boolean union, weld, attach, stick together, conjoined, grow together, metaball
 Tool: Duplicate = copy the arm, copy the leg, two of them, same thing again, more of these, copy a finger, same on the other fingers, make the others like this, repeat, copy a claw, paste, copy paste, apply to all fingers, instance, copy a leg
@@ -176,6 +176,7 @@ Hair: Pull = one strand, single hair, one lock, whisker, tentacle
 Hair: Paint = fur coat, cover with hair, grow hair everywhere, hairy body, hair brush
 Hair: Comb = brush the hair, groom, hair direction, straighten the hair, smooth the hair, messy hair
 Hair: Style = curly hair, wavy, dye, hair color, clumps, dreadlocks, frizz, wet hair, hairdo, haircut
+Hair: Feathers = wing, wings, plumage, plume, quill, down, fluff, bird, angel, angel wings, leaves, make it a bird
 
 Sculpt: Clay = add volume, add material, build up, clay buildup, clay strips, add mass, add clay, draw, standard brush, raise, put more on
 Sculpt: Dig = carve, take away, hollow, hole, dent, remove clay, carve in, scoop, subtract, lower, eat into, pit

@@ -315,8 +315,8 @@ the text off.
   Nothing you sculpt is final: pick *Old strokes* on the right and click any stroke, however
   old, to drag it elsewhere, give it another brush, size or strength, or delete it. What you
   sculpted over it later stays and adapts.
-- **Hair** pulls locks of hair out of the skin: manes, beards, tendrils, whiskers. Drag out
-  of the skin, and the lock goes where you go. It lies on the body where it meets it and
+- **Hair** pulls locks of hair out of the skin: manes, beards, tendrils, whiskers. Hold Ctrl,
+  or Cmd on a Mac, and drag out of the skin, and the lock goes where you go. It lies on the body where it meets it and
   hangs free where it does not. Hold Shift, or pick *Comb* on the right, and drag over hair
   to lay it the way your hand goes. Click a lock to pick it. Then drag its first dot to move it
   over the skin and the others to bend it, and set how thick, full and long it is on the
@@ -326,6 +326,10 @@ the text off.
   take hair off. Pick *Style* for waves, curls, clumps, frizz, flyaways and the colors at the
   roots and the tips: set them and drag over hair to give it that look, or style all of it at
   once. Hair goes along when you pose or reshape the body and stays out of its way. It does not swing yet, and exports leave it out.
+  Pick *Feathers*, hold the same key and drag out of a limb to pull a whole row of feathers along it, as long as you
+  drag. Then drag the dots on the first and the last one: the others fan out between them, and
+  open and shut like a wing when you pose the limb. *Zipped* goes from a closed blade to loose
+  barbs. Exports leave feathers out too.
 - **Mask** marks places for other programs: where mist leaks out, what glows, what is wet.
   What a mask means is up to you. Make as many as you like, name them, and paint each one on
   the creature with a soft brush. Hold Alt to wipe. A mask changes nothing about the shape,

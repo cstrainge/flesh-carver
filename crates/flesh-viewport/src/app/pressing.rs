@@ -494,15 +494,26 @@ impl App {
                     let is_down = self.studio.hair_press(&self.camera, at, takes_off);
                     return is_down.then_some(Drag::Lock);
                 }
-                if self.studio.lock_press(&self.camera, at, reach) {
-                    return Some(Drag::Lock);
+                if !self.makes() {
+                    // One that sticks out past the body can be picked too.
+                    let is_there = self.studio.lock_grab(&self.camera, at, reach)
+                        || match self.studio.pulls_feathers() {
+                            true => self.studio.feather_under(&self.camera, at, reach),
+                            false => self.studio.lock_near(&self.camera, at, reach).is_some(),
+                        };
+                    if is_there {
+                        return Some(Drag::Lock);
+                    }
+                    return self.is_on_skin().then_some(Drag::Bare);
                 }
-                // One that sticks out past the body can be picked too.
-                if self.studio.lock_near(&self.camera, at, reach).is_some() {
+                if self.studio.lock_pull(&self.camera, at, reach) {
                     return Some(Drag::Lock);
                 }
                 self.studio.seen().raycast(eye, ray)?;
-                self.say("Hair does not grow on eyes and teeth.");
+                self.say(match self.studio.pulls_feathers() {
+                    true => "Feathers grow on the soft skin of a limb.",
+                    false => "Hair does not grow on eyes and teeth.",
+                });
                 Some(Drag::Done)
             }
             Tool::Duplicate => {

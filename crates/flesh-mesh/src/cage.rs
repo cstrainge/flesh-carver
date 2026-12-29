@@ -14,6 +14,7 @@ use crate::{
     lids::{self, Lid},
     limbs::{Kind, Limbs, Tube},
     lips::{self, Lip},
+    ribs,
     sheet::sheet,
     twins::{Meets, Place, Sides},
     unwrap::Flat,
@@ -149,7 +150,16 @@ pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> 
         return Ok(meshes);
     }
     if let Some(plain) = surface.without_webs() {
-        let mut meshes = mesh(surface.on(&plain), density)?;
+        // Ribs that only carry a web would tangle up where many of them start.
+        let ribs = ribs::find(surface);
+        let bare = match ribs.is_empty() {
+            true => None,
+            false => ribs::without(&plain, &ribs),
+        };
+        let mut meshes = mesh(surface.on(bare.as_ref().unwrap_or(&plain)), density)?;
+        if bare.is_some() {
+            ribs::add(&plain, &ribs, &mut meshes, density);
+        }
         webs::add(surface, &mut meshes, density);
         return Ok(meshes);
     }
@@ -1326,15 +1336,12 @@ fn around(
             }
         }
     }
-    let cost = |counts: &[i32]| -> f32 {
-        let stray: f32 = used.iter().map(|tube| stray(*tube, counts[*tube])).sum();
-        let apart = alike.iter().map(|pair| {
-            let [a, b] = pair.map(|tube| counts[tube] as f32);
-            2.0 * (a / b).ln().abs()
-        });
-        let misfit: i32 = forks.iter().map(|fork| fork.misfit(counts)).sum();
-        let cramped: i32 = forks.iter().map(|fork| fork.cramped(counts)).sum();
-        stray + apart.sum::<f32>() + 100.0 * misfit as f32 + CRAMPED * cramped as f32
+    let unlike = |pair: &[usize; 2], counts: &[i32]| {
+        let [a, b] = pair.map(|tube| f64::from(counts[tube]));
+        2.0 * (a / b).ln().abs()
+    };
+    let strain = |fork: &Fork, counts: &[i32]| {
+        100.0 * f64::from(fork.misfit(counts)) + f64::from(CRAMPED * fork.cramped(counts) as f32)
     };
     // What fits is found by small changes for the better, from different starts. That can
     // get stuck, and then one of the others goes further.
@@ -1361,30 +1368,59 @@ fn around(
     }
     groups.sort_unstable();
     groups.dedup();
+    // What a change of these limbs has an effect on. With many limbs that is little of it all.
+    let touched: Vec<(Vec<&[usize; 2]>, Vec<&Fork>)> = groups
+        .iter()
+        .map(|group| {
+            let is_in = |tube: &usize| group.contains(tube);
+            let pairs = alike.iter().filter(|pair| pair.iter().any(is_in));
+            let near = forks.iter().filter(|fork| fork.tubes.iter().any(is_in));
+            (pairs.collect(), near.collect())
+        })
+        .collect();
+    let part = |which: usize, counts: &[i32]| -> f64 {
+        let (pairs, forks) = &touched[which];
+        let own = groups[which].iter();
+        let own: f64 = own.map(|tube| f64::from(stray(*tube, counts[*tube]))).sum();
+        let pairs: f64 = pairs.iter().map(|pair| unlike(pair, counts)).sum();
+        let forks: f64 = forks.iter().map(|fork| strain(fork, counts)).sum();
+        own + pairs + forks
+    };
+    let cost = |counts: &[i32]| -> f64 {
+        let own = used.iter();
+        let own: f64 = own.map(|tube| f64::from(stray(*tube, counts[*tube]))).sum();
+        let pairs: f64 = alike.iter().map(|pair| unlike(pair, counts)).sum();
+        let forks: f64 = forks.iter().map(|fork| strain(fork, counts)).sum();
+        own + pairs + forks
+    };
     let improve = |mut counts: Vec<i32>| {
-        let mut now = cost(&counts);
         loop {
-            let tries = groups
-                .par_iter()
-                .flat_map_iter(|group| [(group, -1), (group, 1)]);
-            let best = tries
-                .filter_map(|(group, way)| {
-                    let mut tried = counts.clone();
+            let tries = (0..groups.len()).flat_map(|which| [(which, -1), (which, 1)]);
+            let mut best: Option<(f64, usize, i32)> = None;
+            for (which, way) in tries {
+                let group = &groups[which];
+                let change = |counts: &mut [i32], way: i32| {
                     for tube in group {
-                        tried[*tube] += way * step(*tube);
+                        counts[*tube] += way * step(*tube);
                     }
-                    let fits = |tube: &usize| tried[*tube] >= least(*tube);
-                    group
-                        .iter()
-                        .all(fits)
-                        .then(|| (cost(&tried), group, way, tried))
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
-            match best {
-                Some((better, _, _, tried)) if better < now - 1e-4 => {
-                    (now, counts) = (better, tried)
+                };
+                let before = part(which, &counts);
+                change(&mut counts, way);
+                if group.iter().all(|tube| counts[*tube] >= least(*tube)) {
+                    let better = part(which, &counts) - before;
+                    if best.is_none_or(|(least, ..)| better < least) {
+                        best = Some((better, which, way));
+                    }
                 }
-                _ => return (now, counts),
+                change(&mut counts, -way);
+            }
+            match best {
+                Some((better, which, way)) if better < -1e-4 => {
+                    for tube in &groups[which] {
+                        counts[*tube] += way * step(*tube);
+                    }
+                }
+                _ => return (cost(&counts), counts),
             }
         }
     };
