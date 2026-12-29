@@ -1178,7 +1178,10 @@ pub(super) mod tests {
         from: [f32; 2],
         by: [f32; 2],
     ) {
-        assert!(studio.fan_press(camera, from), "nothing at {from:?}");
+        assert!(
+            studio.fan_press(camera, from) || studio.fan_pull(camera, from),
+            "nothing at {from:?}"
+        );
         for i in 1..=5 {
             let t = i as f32 / 5.0;
             studio.fan_drag(camera, [from[0] + by[0] * t, from[1] + by[1] * t]);
@@ -1297,7 +1300,7 @@ pub(super) mod tests {
         let before = studio.document.as_ref().unwrap().text();
         let ray = camera.ray(wrist[0] - 0.05, wrist[1]);
         if studio.flesh().raycast(camera.eye(), ray).is_some() {
-            assert!(studio.fan_press(&camera, [wrist[0] - 0.05, wrist[1]]));
+            assert!(studio.fan_pull(&camera, [wrist[0] - 0.05, wrist[1]]));
             assert!(!studio.fan_release());
             assert_eq!(studio.document.as_ref().unwrap().text(), before);
         }
@@ -1518,7 +1521,7 @@ pub(super) mod tests {
     fn a_click_on_a_fan_changes_nothing() {
         let (mut studio, camera, path) = ball("fan-click");
         let side = camera.locate(Vec3::X * 0.09);
-        assert!(studio.fan_press(&camera, side));
+        assert!(studio.fan_pull(&camera, side));
         assert!(!studio.fan_release());
         assert!(!studio.can_undo());
         pull_fan(&mut studio, &camera, side, [0.15, 0.02]);

@@ -137,8 +137,11 @@ impl Tight {
             bones.set_clay(Some(Arc::new(clay)));
         }
         let is_shaped = !self.strokes.is_empty() || body.skeleton().is_some_and(|all| all.is_thick);
-        let mut net = Net::new(body, bones.as_ref(), is_shaped);
-        net.solve(self.amount);
+        let is_tight = self.amount > 0.0;
+        let mut net = Net::new(body, bones.as_ref(), is_shaped, is_tight);
+        if is_tight {
+            net.solve(self.amount);
+        }
         Snug {
             bones: bones.filter(|_| is_shaped),
             ..net.finish()
@@ -267,7 +270,7 @@ struct Point {
 }
 
 impl Net {
-    fn new(body: &Field, bones: Option<&Field>, is_shaped: bool) -> Self {
+    fn new(body: &Field, bones: Option<&Field>, is_shaped: bool, is_tight: bool) -> Self {
         let mut gap = FINEST * body.rest_size();
         let mut spots = spread(body, gap);
         while spots.len() > MOST {
@@ -285,6 +288,10 @@ impl Net {
                 let middle = 2.0 * body.body_at_rest(*at);
                 // How much it bends four ways along the skin.
                 let bends = [side, ahead, side + ahead, side - ahead].map(|way| {
+                    if !is_tight {
+                        // It does not go in anywhere, so nobody asks.
+                        return 0.0;
+                    }
                     let way = way.normalize() * step;
                     let ends = body.body_at_rest(*at + way) + body.body_at_rest(*at - way);
                     (ends - middle) / (step * step)
@@ -297,7 +304,10 @@ impl Net {
                     out,
                     radius,
                     bend: bend.clamp(-most, most),
-                    room: inside.room(*at, out, radius),
+                    room: match is_tight {
+                        true => inside.room(*at, out, radius),
+                        false => 0.0,
+                    },
                     lift: match is_shaped {
                         true => inside.lift(*at, radius),
                         false => 0.0,
@@ -350,6 +360,9 @@ impl Net {
             gap,
             spots,
         };
+        if !is_tight {
+            return net;
+        }
         // Where limbs melt together, the bend is a little ragged.
         for _ in 0..RAGGED {
             let bends = net.averaged(|point| point.bend);
