@@ -22,7 +22,7 @@ impl Studio {
     ///
     /// It counts as a change to the shape of the body, like a drag that is not over yet.
     pub(crate) fn cover(&mut self, hit: Vec3, mouth: Option<Mouth>) -> Option<Arc<str>> {
-        let weights = self.flesh.weights(hit, 0.0);
+        let weights = self.flesh().weights(hit, 0.0);
         let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
         let joint = self.armature.find(&part.name)?;
         let is_covered = |home: &str| self.armature.heads().iter().any(|h| *h.home == *home);

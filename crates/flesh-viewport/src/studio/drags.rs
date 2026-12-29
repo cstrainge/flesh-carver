@@ -463,7 +463,7 @@ impl Studio {
             return pose;
         }
         let [rest, end] = [&Pose::default(), goal].map(|pose| self.armature.joints(pose));
-        let (_, size) = self.flesh.bounding_sphere();
+        let (_, size) = self.flesh().bounding_sphere();
         let planted = goal.pins().iter().filter_map(|pin| {
             let [from, to] = [&rest, &end].map(|joints| at(joints, *pin));
             (from.distance(to) < PLANTED * size).then_some((*pin, to))

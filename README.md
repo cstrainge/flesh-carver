@@ -61,7 +61,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   set how close they are and how big the last one is.
   *Split in two* cuts the limb of the picked joint in two along its length, from that joint
   on. A hand shares out its fingers, and muscles, plates and clay go with the half that they
-  are on. Its dials then set how far apart the halves are and turn the cut.
+  are on. Its dials then set how far apart the halves are and turn the cut. With *Mirror* on,
+  a tail in the middle becomes a left and a right one.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Drag the flesh, and that part swings from the
@@ -252,8 +253,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   right. With no fill at all it is a single hair. Pick *Paint* to grow a whole patch, or a whole
   head: drag over the skin and hair grows there, lying the way you drag and thinner toward the
   edge. It leaves claws, plates, scales and scars bare, unless you start on one. Hold Alt to
-  take hair off. Hair goes along when you pose or reshape
-  the body and stays out of its way. It does not swing yet, and exports leave it out.
+  take hair off. Pick *Style* for waves, curls, clumps, frizz, flyaways and the colors at the
+  roots and the tips: set them and drag over hair to give it that look, or style all of it at
+  once. Hair goes along when you pose or reshape the body and stays out of its way. It does not swing yet, and exports leave it out.
 - **Mask** marks places for other programs: where mist leaks out, what glows, what is wet.
   What a mask means is up to you. Make as many as you like, name them, and paint each one on
   the creature with a soft brush. Hold Alt to wipe. A mask changes nothing about the shape,
@@ -448,15 +450,18 @@ The sample arm that the app starts with is a creature like any other. It comes f
 ### Edit layers
 
 Press *+ New edit layer* on the right and do whatever you like, with any tool. All of it goes on
-that edit layer: what you reshape, sculpt, scar and paint. *Hide* takes it all away, *Show* brings it
+that edit layer: what you reshape, sculpt, scar and paint, and new parts such as horns. *Hide* takes it all away, *Show* brings it
 back, and *How much shows* sets its strength. Click another edit layer to work on that, or
 *Plain creature* for what lies under all of them. You can come back to any of them whenever you
 want. *Lock* keeps one from changing. The *...* next to that renames, duplicates or
 deletes it, merges it into the one below, or makes a slider of it.
 
 What is hidden is not exported either. Smooth and Move only work on the clay of the edit layer
-that you are on. New parts, joints and colors can't be on an edit layer yet. They go on
-the plain creature, and the app tells you when that happens. Poses don't belong to any of them.
+that you are on. A new part hides with its edit layer, together with everything that sits on it.
+What you did to that part elsewhere comes back with it. A part is there or not, so *How much
+shows* does nothing to it. More joints in a limb that is already there, new colors and parts that
+you take off can't be on an edit layer yet. They go on the plain creature, and the app tells you
+when that happens. Poses don't belong to any of them.
 
 ### Sliders of its own
 

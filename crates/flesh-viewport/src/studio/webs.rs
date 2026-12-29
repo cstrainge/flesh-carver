@@ -107,7 +107,11 @@ impl Studio {
             name.split('.').next().unwrap_or_default().to_owned()
         };
         let at = |joint: JointId| self.armature.joint_at_rest(joint).position;
-        let whole = |home: &str| self.flesh.part(home).map_or(0.0, |part| part.rest.length());
+        let whole = |home: &str| {
+            self.flesh()
+                .part(home)
+                .map_or(0.0, |part| part.rest.length())
+        };
         let start = side.first()?;
         let mut last = self.armature.find(&start.home)?;
         let mut is_back = false;
@@ -147,7 +151,7 @@ impl Studio {
         let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
-        let Some(posed) = self.flesh.web_at(hit) else {
+        let Some(posed) = self.flesh().web_at(hit) else {
             return false;
         };
         let name = posed.web.clone();
@@ -157,7 +161,7 @@ impl Studio {
             return false;
         };
         let pull = if posed.is_frill {
-            let mut pieces = self.flesh.webs().iter().filter(|piece| piece.web == name);
+            let mut pieces = self.flesh().webs().iter().filter(|piece| piece.web == name);
             let piece = pieces.position(|piece| std::ptr::eq(piece, posed));
             WebPull::Edge {
                 hit,
@@ -224,7 +228,7 @@ impl Studio {
                     let edge = (0..).zip(&from.sides[1]).map(|(i, spot)| {
                         let off = ((i as f32 - at) / SPREAD).clamp(-1.0, 1.0);
                         let share = (1.0 - off * off).powi(2);
-                        let turn = spot.seats(&self.flesh).map(|[_, posed]| posed.turn);
+                        let turn = spot.seats(self.flesh()).map(|[_, posed]| posed.turn);
                         let by = turn.unwrap_or_default().inverse() * by;
                         Root {
                             offset: spot.offset + by * share,
@@ -386,7 +390,7 @@ impl Studio {
         };
         let twin = self.other(&name);
         let around = |name: &str| {
-            let panels = self.flesh.webs().iter().filter(|web| *web.web == *name);
+            let panels = self.flesh().webs().iter().filter(|web| *web.web == *name);
             let panels: Vec<_> = panels.map(|web| &web.panel).collect();
             let steps = |n: usize| (0..=n).map(move |i| i as f32 / n as f32);
             // Along the edge, and back along the foot.
