@@ -1279,7 +1279,7 @@ const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
 const EYE_DARK = 0.7;
 const HEAD_START = 6u;
-const HEAD_SIZE = 60u;
+const HEAD_SIZE = 61u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
 const HEAD_CORE = vec2f(0.2, 0.8);
@@ -1523,6 +1523,8 @@ const MOUTH_FURROW = 0.006;
 const MOUTH_SWELL = 0.7;
 const MOUTH_TONGUE = 0.03;
 const MOUTH_CHEEK = 0.9;
+const MOUTH_INWARD = 3.0;
+const MOUTH_SHALLOW = 0.1;
 const MOUTH_ROUND = 0.09;
 const TOOTH_SIZE = 8u;
 const TOOTH_HOOK = 0.1;
@@ -1545,8 +1547,9 @@ struct Mouth {
     bends: u32,
     lips: u32,
     tongue: f32,
-    // How round the lips are.
+    // How round the lips are, and how far the mouth goes on inside of the cheeks.
     lip: f32,
+    cheeks: f32,
 }
 
 fn turned(v: vec2f, angle: f32) -> vec2f {
@@ -1589,7 +1592,8 @@ fn mouth_shut(mouth: Mouth, q: vec3f) -> vec3f {
     }
     let back = max((below - MOUTH_THROAT) / (3.14159265 - MOUTH_THROAT), 0.0);
     var turn = min(mouth.open * (1.0 - back), max(below, 0.0));
-    let drape = mouth_drapes(mouth, length(on_line));
+    // Down the throat and around the back there are no cheeks.
+    let drape = select(0.0, mouth_drapes(mouth, length(on_line)), below < MOUTH_THROAT);
     turn += drape * (below - draped(below, mouth.open) - turn);
     let shut = turned(hinged, turn) + mouth.hinge;
     return vec3f(q.x, shut.y, shut.x);
@@ -1734,7 +1738,9 @@ fn mouth_hollow(mouth: Mouth, on_upper: vec3f, on_lower: vec3f, skin: f32) -> f3
     let gap = max(above / mouth.steep - rise, below / mouth.steep - floor) - MOUTH_LINE * mouth.lip;
     let between = min(round_max(above, below, MOUTH_ROUND), 0.0);
     let corner = mouth.corner - mouth.hinge.x - max(upper.x, lower.x) + MOUTH_CHEEK * between;
-    let back = (corner - 2.0 * rise) / (1.0 + MOUTH_CHEEK);
+    let inward = MOUTH_INWARD * min(mouth.cheeks / MOUTH_SHALLOW, 1.0);
+    let inside = level(inward * deep, max(mouth.cheeks, 1e-6));
+    let back = (corner - 2.0 * rise - inside) / (1.0 + MOUTH_CHEEK + inward);
     return max(round_max(gap, back, 0.3 * MOUTH_ROUND), skin - MOUTH_AHEAD);
 }
 
@@ -1754,6 +1760,7 @@ fn mouth_of(at: u32) -> Mouth {
         at + 32u,
         head_data[at + 52u],
         head_data[at + 56u],
+        head_data[at + 60u],
     );
 }
 
@@ -1789,7 +1796,7 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
             turn = (mouth.open - rest) * max(below, 0.0) / mouth.open;
         }
         let cheek = draped(below, mouth.open);
-        if drape > 0.0 && cheek < MOUTH_THROAT - rest {
+        if drape > 0.0 && below < MOUTH_THROAT {
             var low = cheek;
             var high = cheek + rest;
             for (var step = 0; step < DRAPE_STEPS; step++) {
@@ -1816,6 +1823,7 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
     let upper = vec3f(abs(q.x), q.yz);
     let shut = turned(q.zy - mouth.hinge, mouth.open) + mouth.hinge;
     let lower = vec3f(upper.x, shut.y, shut.x);
+    let throat = -vec3f(0.0, -sin(mouth.line), cos(mouth.line));
     let start = u32(head_data[at + 24u]);
     let count = u32(head_data[at + 25u]);
     var nearest = 1e6;
@@ -1826,7 +1834,7 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
         let long = head_vector(tooth + 4u) - root;
         let square = dot(long, long);
         let t = clamp(dot(here - root, long) / square, 0.0, 1.0);
-        let on = root + long * t - vec3f(0.0, 0.0, TOOTH_HOOK * sqrt(square) * t * t);
+        let on = root + long * t + throat * (TOOTH_HOOK * sqrt(square) * t * t);
         nearest = min(nearest, distance(here, on) - head_data[tooth + 3u] * (1.0 - 0.94 * t) * min(0.4 + 3.0 * t, 1.0));
     }
     return nearest * TOOTH_STEP;

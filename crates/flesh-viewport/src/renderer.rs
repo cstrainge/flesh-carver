@@ -572,7 +572,7 @@ fn map_size(map: &HeadMap) -> usize {
 
 /// The same as `HEAD_START`, `HEAD_SIZE`, `EYE_SIZE` and `TUG_SIZE` in `field.wgsl`.
 pub(crate) const HEADS_START: usize = 6;
-pub(crate) const HEAD_NUMBERS: usize = 60;
+pub(crate) const HEAD_NUMBERS: usize = 61;
 pub(crate) const EYE_NUMBERS: usize = 115;
 pub(crate) const TUG_NUMBERS: usize = 9;
 
@@ -629,6 +629,7 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
             numbers.extend(mouth.color.to_array());
             numbers.push(head.lip() / place.length);
             numbers.extend(mouth.ivory.to_array());
+            numbers.push(mouth.cheeks);
             teeth += head.teeth.len() * TOOTH;
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);

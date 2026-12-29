@@ -448,6 +448,7 @@ fn headed(snarl: f32) -> Field {
         smile: 0.7,
         teeth: 6,
         fangs: 1.0,
+        cheeks: 0.2,
         ..Mouth::default()
     };
     let roar = Mouth {

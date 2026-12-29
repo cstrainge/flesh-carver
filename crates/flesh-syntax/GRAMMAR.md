@@ -519,7 +519,9 @@ the folder `pieces`. Their `pulls` are 60 numbers that change that skin.
 A head has a mouth as soon as one of these is there. Angles are in radians.
 
 1. `mouth_line` is how far the line of the mouth goes down from the hinge of the jaw to the
-   nose. It is 0.03 unless it says so.
+   nose, from -1.9 to 1.9. It is 0.03 unless it says so. At 1.57 it goes straight down, for
+   a mouth on the underside of the head. A face that is flat like an ape's has its mouth
+   there too, if the line through the head stands upright and `up` leads to its back.
 2. `mouth_corner` is how far along the head its corners are, up to 0.95, which leaves no
    mouth. It is 0.58 unless it says so.
 3. `mouth_open` is how far the jaw is open, from 0 to 1.1.
@@ -539,6 +541,8 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     1. `mouth_full` is how full and round the lips are, from 0 for skin on
     skin to 2, and 1 is as usual. `mouth_color` is the color of all that is behind the
     lips, such as `#5f1a22`, and `teeth_color` that of the tips of the teeth.
+    `mouth_cheeks` is how far the mouth goes on behind its corners, inside of the cheeks, for
+    a face with a small mouth and teeth further back. It is 0 unless it says so.
 12. `teeth_thickness` is how thick the teeth are for their length. 1 is as usual.
 13. `teeth_lean` is how far the teeth lean out of the mouth, in radians. Below zero they
     lean in.

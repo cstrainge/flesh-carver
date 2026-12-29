@@ -82,6 +82,20 @@ fn mouths() -> Vec<(Mouth, Field)> {
         open: 0.3,
         ..usual
     };
+    // On the underside, like a ray's.
+    let under = Mouth {
+        line: 1.6,
+        hinge: Vec2::new(0.45, 0.1),
+        corner: 0.6,
+        open: 0.4,
+        ..usual
+    };
+    let cheeky = Mouth {
+        corner: 0.7,
+        cheeks: 0.25,
+        open: 0.5,
+        ..usual
+    };
     let open = |open: f32| Mouth { open, ..usual };
     let mouths = [
         usual,
@@ -90,6 +104,8 @@ fn mouths() -> Vec<(Mouth, Field)> {
         odd,
         Mouth { smile: -1.0, ..odd },
         snap,
+        cheeky,
+        under,
     ];
     let with = |mouth: Mouth| {
         let mut armature = neck();
@@ -425,6 +441,69 @@ fn a_jaw_opens_on_its_hinge() {
 }
 
 #[test]
+fn a_mouth_opens_on_the_underside() {
+    let (mouth, field) = mouths().pop().unwrap();
+    let head = &field.heads()[0];
+    let with = |open: f32| {
+        let mut armature = neck();
+        armature.head_mut("head").unwrap().mouth = Some(Mouth { open, ..mouth });
+        armature.compile().unwrap()
+    };
+    let [shut, wide] = [with(0.0), with(0.6)];
+    // Straight down from the hinge is the way in. The jaw is behind it, and swings back.
+    let below = |along: f32, up: f32| head.posed.outside(Vec3::new(0.0, up, along));
+    let skin = |field: &Field| {
+        let far = |along: f32| {
+            let steps = (0..400).map(|i| -0.6 + 0.002 * i as f32);
+            let mut steps = steps.filter(|up| field.distance(below(along, *up)).value < 0.0);
+            steps.next().unwrap()
+        };
+        [far(0.5), far(0.36)]
+    };
+    let [snout, jaw] = skin(&shut);
+    let [still, dropped] = skin(&wide);
+    assert!(
+        (snout - still).abs() < 0.01,
+        "the snout moved, {snout} to {still}"
+    );
+    assert!(
+        (jaw - dropped).abs() > 0.02,
+        "the jaw stayed, {jaw} to {dropped}"
+    );
+}
+
+#[test]
+fn teeth_go_on_inside_of_the_cheeks() {
+    let of = |cheeks: f32| {
+        let mut armature = neck();
+        armature.head_mut("head").unwrap().mouth = Some(Mouth {
+            corner: 0.7,
+            cheeks,
+            ..Mouth::default()
+        });
+        armature.compile().unwrap()
+    };
+    let [without, with] = [of(0.0), of(0.25)];
+    let first = |field: &Field| field.heads()[0].teeth[0];
+    assert!(first(&with).root.z < first(&without).root.z - 0.15);
+    let head = &with.heads()[0];
+    for q in [Vec3::new(0.0, -0.07, 0.55), Vec3::new(0.03, -0.07, 0.55)] {
+        let at = head.posed.outside(q);
+        assert!(
+            without.distance(at).value < 0.0 && with.distance(at).value > 0.0,
+            "{q}"
+        );
+    }
+    // The skin of the cheeks stays whole.
+    for along in [0.48, 0.54, 0.6] {
+        let from = head.posed.outside(Vec3::new(1.0, -0.07, along));
+        let way = head.posed.turn * Vec3::NEG_X;
+        let [one, other] = [&without, &with].map(|field| field.raycast(from, way).unwrap());
+        assert!(one.distance(other) < 1e-3, "{along}: {one} and {other}");
+    }
+}
+
+#[test]
 fn a_mouth_goes_where_it_is_put() {
     let (_, field) = &mouths()[0];
     let head = &field.heads()[0];
@@ -433,6 +512,12 @@ fn a_mouth_goes_where_it_is_put() {
     assert!(!mouth.is_on_jaw(spot + Vec3::Y * 0.03));
     assert!(mouth.is_on_jaw(spot - Vec3::Y * 0.03));
     assert!(mouth.turning(spot).y < 0.0);
+    // Also one that points down already.
+    let spot = Vec3::new(0.05, -0.3, 0.3);
+    let under = mouths().pop().unwrap().0;
+    let mouth = under.through(spot);
+    assert!((mouth.line - 2.0).abs() < 0.4, "{}", mouth.line);
+    assert!(mouth.from_lips(spot)[1].abs() < 0.02);
     assert!(head.mouth.is_some());
     // Without room for one there is none.
     let mut armature = neck();

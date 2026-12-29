@@ -241,7 +241,7 @@ impl Studio {
         vec![
             dial("Open", self.opening(&head), [0.0, Mouth::WIDEST]),
             dial("Wide", 1.0 - mouth.corner, [1.0 - Mouth::NONE, 0.9]),
-            dial("Low", mouth.line, [-0.2, 0.4]),
+            dial("Low", mouth.line, [-Mouth::STEEPEST, Mouth::STEEPEST]),
             dial("Smile", mouth.smile, [-1.0, 1.0]),
             dial("Teeth", mouth.teeth as f32, [0.0, Mouth::MOST_TEETH as f32]),
             dial("Long", mouth.long, [0.01, 0.1]),
@@ -252,6 +252,7 @@ impl Studio {
             dial("Tongue", mouth.tongue, [0.0, 1.0]),
             dial("Lean", mouth.lean, [-0.5, 1.0]),
             dial("Crooked", mouth.uneven, [0.0, 1.0]),
+            dial("Cheeks", mouth.cheeks, [0.0, 0.4]),
             dial("Hinge", mouth.hinge.x, [-0.1, 0.5]),
         ]
     }
@@ -295,6 +296,7 @@ impl Studio {
             10 => mouth.tongue = value,
             11 => mouth.lean = value,
             12 => mouth.uneven = value,
+            13 => mouth.cheeks = value,
             _ => mouth.hinge.x = value,
         }
         self.set_mouth(&head, mouth.limited());
@@ -395,7 +397,7 @@ mod tests {
         assert_eq!(text(&studio), wide);
 
         // The dials change both, as one step.
-        assert_eq!(studio.mouth_dials().len(), 14);
+        assert_eq!(studio.mouth_dials().len(), 15);
         for value in [3.0, 7.4, 12.2] {
             studio.set_mouth_dial(4, value);
         }
