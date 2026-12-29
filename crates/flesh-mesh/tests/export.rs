@@ -2,8 +2,8 @@ use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Cuts, Expression, Eye, Field, Finish, Follow, Form,
-    Head, HeadMap, Joint, JointId, Mask, Mouth, Places, Plate, Pose, Root, Scar, Stiff, Tug,
-    Turning, Vec2, Vec3, Web,
+    Head, HeadMap, Joint, JointId, Mask, Mouth, Part, Places, Plate, Pose, Root, Scar, Stiff,
+    TaperedCapsule, Tug, Turning, Vec2, Vec3, Web, Within,
 };
 use flesh_mesh::{
     Coats, Density, Inside, Layer, Model, Role, Surface, Texture, bake, write_fbx, write_obj,
@@ -1036,7 +1036,10 @@ fn a_cut_shows_what_is_inside_and_a_dent_does_not() {
         color,
         ..Finish::SCAR
     };
-    let layers = vec![(0.004, look([250, 220, 0])), (1.0, look([0, 0, 250]))];
+    let layers = vec![
+        (Within::Depth(0.004), look([250, 220, 0])),
+        (Within::Depth(1.0), look([0, 0, 250])),
+    ];
     let mut dig = Scar::sculpting(Brush::Clay, 0.08, -1.0);
     for i in 0..8 {
         let p = Vec3::new(0.0, 0.17 + 0.015 * i as f32, 0.3);
@@ -1070,6 +1073,85 @@ fn a_cut_shows_what_is_inside_and_a_dent_does_not() {
     // The wall has a band of the first, and the bottom is all of the second.
     let [band, bottom] = counts(true);
     assert!(band > 50 && bottom > 2 * band, "{band} and {bottom}");
+}
+
+#[test]
+fn a_cut_lays_bare_the_muscle_that_is_there() {
+    const SIDE: usize = 1024;
+    let joint = |x: f32| Joint::new(Vec3::new(x, 0.0, 0.0), 0.1, 0.02);
+    let mut armature = Armature::new("root", joint(-0.4));
+    armature.grow(Armature::ROOT, "tip", joint(0.8), Bone::default());
+    let bare = armature.compile().unwrap();
+    // It lies in the flesh on one half of the limb only.
+    let shape = |x: f32| Vec3::new(x, 0.05, 0.0);
+    let muscle = TaperedCapsule::new(
+        shape(0.05),
+        shape(0.3),
+        0.03,
+        0.03,
+        Vec3::Z,
+        [CrossSection::default(); 2],
+    );
+    let mut parts = bare.parts().to_vec();
+    parts.push(Part {
+        name: "belly".into(),
+        rest: muscle.clone(),
+        posed: muscle,
+        softness: 0.01,
+        detail: None,
+        is_muscle: true,
+        continues: false,
+        is_secondary: false,
+    });
+    let mut body = Field::new(parts);
+    let clay = Clay::new(body.clone());
+    let mut dig = Scar::sculpting(Brush::Clay, 0.05, -1.0);
+    for i in 0..60 {
+        let from = Vec3::new(-0.25 + 0.5 * i as f32 / 59.0, 1.0, 0.0);
+        dig.extend(clay.bind(body.raycast(from, -Vec3::Y).unwrap()));
+    }
+    let strokes = vec![vec![dig.with_cut(true)]; 5];
+    let clean = body.clone();
+    let mut worn = clay;
+    worn.follow(&clean, &strokes);
+    body.set_clay(Some(Arc::new(worn)));
+    let model = Model::new("limb", &armature, &body).unwrap();
+    let look = |color| Finish {
+        color,
+        ..Finish::SCAR
+    };
+    let coats = Coats {
+        inside: Inside {
+            layers: vec![
+                (Within::Depth(0.004), look([250, 220, 0])),
+                (Within::Muscles, look([0, 250, 0])),
+                (Within::Depth(1.0), look([0, 0, 250])),
+            ],
+            cuts: Cuts::new(&clean, &strokes),
+        },
+        ..Coats::default()
+    };
+    let all = coated(&model, [], &[], &coats, SIDE);
+    let color = all.iter().find(|texture| texture.shows == "color").unwrap();
+    let shape = &model.pieces[0].versions[0];
+    // Which way along the limb each shows, and how often.
+    let mut shown = [[0; 2]; 2];
+    for (quad, uvs) in shape.mesh.quads.iter().zip(&shape.uvs) {
+        let x = 0.25
+            * quad
+                .iter()
+                .map(|i| shape.mesh.points[*i as usize].x)
+                .sum::<f32>();
+        let at = 0.25 * (uvs[0] + uvs[1] + uvs[2] + uvs[3]);
+        let [u, v] = [at.x, at.y].map(|v| ((v * SIDE as f32) as usize).min(SIDE - 1));
+        let pixel = 3 * ((SIDE - 1 - v) * SIDE + u);
+        let [r, g, b] = [0, 1, 2].map(|i| i32::from(color.pixels[pixel + i]));
+        let half = usize::from(x > 0.02);
+        shown[0][half] += usize::from(g > r + 60 && g > b + 60);
+        shown[1][half] += usize::from(b > r + 60 && b > g + 60);
+    }
+    let [[no_muscle, muscle], [flesh, _]] = shown;
+    assert!(no_muscle == 0 && muscle > 10 && flesh > 10, "{shown:?}");
 }
 
 #[test]

@@ -103,8 +103,11 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   loose limbs and all. Drag a key to change when it happens, or hold Alt to leave a copy
   behind. A creature can have many *Moves*, and *Loop* makes one go round and round. What is
   pinned in two keys in a row stays put on the way, so a foot does not slip. The pose that the
-  creature has outside of the timeline stays as it is. The sample arm comes with one, *fist*.
-  Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around. In Play eyes blink, and a creature
+  creature has outside of the timeline stays as it is. Jaws, eyes and expressions have small
+  keys of their own, so the head goes on turning through a wink. *Blink* shuts all eyes at the
+  frame you are on and opens them again right after. The sample arm comes with one, *fist*.
+  Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around.
+  *Look at me* turns all eyes to you. In Play eyes blink, and a creature
   that has no pose bites.
   *New expression* teaches the creature something to do, such as a snarl. Pick a name, drag the
   face to where the snarl takes it, and press *Done*. From then on a slider plays it. Jaws,
@@ -264,7 +267,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   and *Lock* keeps brushes off it.
   *+ Layer inside* says what the creature is made of below its surface: any number of layers, each
   with a name, a thickness and a look. They show where you dig with *Cut open* on in the Sculpt
-  tool, the next one the deeper you go. Any other groove or dent keeps the skin it had. For now cuts
+  tool, the next one the deeper you go. A layer can also have the shape of the creature's bones or
+  muscles, so that a cut lays bare the very ones that are there. Any other groove or dent keeps the skin it had. For now cuts
   show in exported textures only.
   *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
   moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
@@ -284,6 +288,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   on, the limbs across get it too. One undo takes all of it back. Then change each one as you like.
   Do it again later and they get what is new on the first one. What you added to the others stays,
   but their settings for muscles, creases and the like are set to those of the first again.
+  With an edit layer in hand, the sculpting goes on that layer and hides with it.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
   thighs press flat against each other, with a crease between them. With this tool in hand
   there is a mark wherever two parts touch. Click it and they run into one, click again and

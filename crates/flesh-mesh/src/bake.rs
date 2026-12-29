@@ -5,7 +5,7 @@ use std::ops::Range;
 use bevy_mikktspace::{Geometry, TangentSpace, generate_tangents};
 use flesh_kernel::{
     Cuts, Detail, Field, Finish, Mask, Mouth, PosedCuts, PosedEye, PosedMask, Pupil, Scar,
-    ScarRelief, Site, TaperedCapsule, Vec3,
+    ScarRelief, Site, TaperedCapsule, Vec3, Within,
     noise::{cellular, fbm, perlin},
 };
 use glam::Vec2;
@@ -231,9 +231,9 @@ pub struct Coats {
 /// What a creature is made of below its surface.
 #[derive(Clone, Debug, Default)]
 pub struct Inside {
-    /// How thick each layer is and what it looks like, from the surface down. The last one has
-    /// no end.
-    pub layers: Vec<(f32, Finish)>,
+    /// Where each layer is and what it looks like, from the surface down. The last one that goes
+    /// by its thickness has no end. A bone or muscle shows below all that is over it here.
+    pub layers: Vec<(Within, Finish)>,
     pub cuts: Option<Cuts>,
 }
 
@@ -268,7 +268,7 @@ struct Ground<'a> {
     coats: Vec<PosedLayer<'a>>,
     /// Sculpted scars that healed, and open cuts.
     sculpted: [Option<PosedMask<'a>>; 2],
-    inside: &'a [(f32, Finish)],
+    inside: &'a [(Within, Finish)],
     cuts: Option<PosedCuts<'a>>,
     size: f32,
     /// Every muscle, and how far around which point it still shows.
@@ -788,36 +788,72 @@ impl Ground<'_> {
         smoothstep(0.25, 0.75, fbm(q.to_array(), 5, 1, perlin))
     }
 
-    /// What shows at a point if something was cut there: the layer that the cut is in.
-    fn opened(&self, p: Vec3, plate: Option<usize>, old: Coated) -> Coated {
+    /// Whether a point is in a plate or in a solid limb, or on it.
+    fn is_in_bone(&self, p: Vec3) -> bool {
+        let near = 0.0005 * self.size;
+        let mut plates = self.field.plates().iter();
+        plates.any(|plate| {
+            p.distance(plate.center) < plate.radius + plate.thickness + near
+                && plate.distance(p) < near
+        })
+    }
+
+    fn is_in_muscle(&self, p: Vec3) -> bool {
+        let mut muscles = self.muscles.iter();
+        muscles.any(|(center, reach, posed)| {
+            p.distance(*center) < *reach && posed.distance(p).value < 0.0
+        })
+    }
+
+    /// What shows at a point if something was cut there: the layer that the cut is in. Also how
+    /// much of it is open, from 0 to 1.
+    fn opened(&self, p: Vec3, plate: Option<usize>, old: Coated) -> (Coated, f32) {
         let depth = self.cuts.as_ref().map_or(0.0, |cuts| cuts.depth(p, plate));
-        let Some((&(first, _), &(_, last))) = self.inside.first().zip(self.inside.last()) else {
-            return old;
-        };
+        let mut even = self
+            .inside
+            .iter()
+            .filter_map(|(within, finish)| match within {
+                Within::Depth(thick) => Some((*thick, *finish)),
+                _ => None,
+            });
         // The rim, where the surface ends.
+        let first = even
+            .clone()
+            .next()
+            .map_or(f32::INFINITY, |(thick, _)| thick);
         let rim = (0.25 * first).min(0.002 * self.size);
         if depth <= 0.2 * rim {
-            return old;
+            return (old, 0.0);
         }
         // No layer is as thick everywhere.
         let q = p / (0.012 * self.size);
         let depth_here = depth * (0.85 + 0.3 * fbm(q.to_array(), 7, 1, perlin));
         let mut top = 0.0;
         let mut layers = self.inside.iter();
-        let look = layers.find_map(|(thick, finish)| {
-            top += thick;
-            (depth_here < top).then_some(*finish)
+        let look = layers.find_map(|(within, finish)| {
+            let is_here = match within {
+                Within::Depth(thick) => {
+                    top += thick;
+                    depth_here < top
+                }
+                Within::Bones => self.is_in_bone(p),
+                Within::Muscles => self.is_in_muscle(p),
+            };
+            is_here.then_some(*finish)
         });
-        let look = look.unwrap_or(last);
+        let Some(look) = look.or(even.next_back().map(|(_, finish)| finish)) else {
+            return (old, 0.0);
+        };
         let there = smoothstep(0.2 * rim, rim, depth);
         let own = look.light() * (0.8 + 0.4 * self.patches(p));
         let part = |of: u8| 0.01 * f32::from(of);
-        Coated {
+        let look = Coated {
             color: old.color.lerp(own, there),
             rough: old.rough + (1.0 - part(look.shine) - old.rough) * there,
             metal: old.metal + (part(look.metal) - old.metal) * there,
             pores: old.pores + (part(look.pores) - old.pores) * there,
-        }
+        };
+        (look, there)
     }
 
     /// Puts all materials on what is at a point of the skin or of a plate, where `out` is the
@@ -831,7 +867,7 @@ impl Ground<'_> {
         relief: impl Fn(Vec3) -> f32,
         old: Coated,
     ) -> Coated {
-        let mut look = self.opened(p, plate, old);
+        let (mut look, open) = self.opened(p, plate, old);
         if self.needs_relief() {
             [site.folds, site.edges] = self.relief_at(p, out, relief);
         }
@@ -844,7 +880,9 @@ impl Ground<'_> {
             let mut there = coat.paint.at(p, plate);
             if !finish.places.is_nowhere() {
                 let wiped = coat.wiped.as_ref().map_or(0.0, |wiped| wiped.at(p, plate));
-                there = there.max(finish.places.at(&site) * (1.0 - wiped));
+                // A cut is newer than what has settled on the skin.
+                let settled = finish.places.at(&site) * (1.0 - wiped) * (1.0 - open);
+                there = there.max(settled);
             }
             there *= coat.strength;
             if there > 0.0 {
