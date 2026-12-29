@@ -1,6 +1,6 @@
 use flesh_kernel::{
-    Armature, Between, Bone, Brush, Clay, CrossSection, Eye, Field, Joint, Part, Rooting, Scar,
-    TaperedCapsule, Vec3,
+    Armature, Between, Bone, Brush, Clay, CrossSection, Eye, Field, Joint, Part, Pose, Quat,
+    Rooting, Scar, TaperedCapsule, Vec3,
 };
 use std::sync::Arc;
 
@@ -618,6 +618,48 @@ fn clay_does_not_fill_a_nostril() {
         body.raycast(from, -Vec3::Z).unwrap().z
     };
     assert!(beside(&sculpted) > beside(&bare) + 0.005);
+}
+
+#[test]
+fn a_sculpted_point_on_a_joint_keeps_its_shape_when_it_bends() {
+    let joint = |x: f32| Joint::new(Vec3::new(x, 0.0, 0.0), 0.05, 0.03);
+    let mut arm = Armature::new("shoulder", joint(-0.3));
+    let elbow = arm.grow(Armature::ROOT, "elbow", joint(0.0), Bone::default());
+    arm.grow(elbow, "wrist", joint(0.3), Bone::default());
+    let body = arm.compile().unwrap();
+    let mut clay = Clay::new(body.clone());
+    for _ in 0..3 {
+        let stroke = from_front(&clay, &body, Brush::Clay, 0.03, 1.0);
+        clay.add(&[stroke]);
+    }
+    // How far it stands out over the outside of the bend, and how wide it is halfway up.
+    let point = |angle: f32| {
+        let mut pose = Pose::default();
+        pose.bend(elbow, Quat::from_rotation_y(angle));
+        let bent = arm.compile_posed(&pose).unwrap();
+        let sculpted = wearing(&bent, &clay);
+        let half = Quat::from_rotation_y(0.5 * angle);
+        let high = |field: &Field, a: f32| {
+            let way = half * Quat::from_rotation_y(a) * Vec3::Z;
+            field.raycast(way, -way).map_or(0.0, Vec3::length)
+        };
+        let rise = |a: f32| high(&sculpted, a) - high(&bent, a);
+        let turns = (-100..=100).map(|i| i as f32 * 0.01);
+        let top = turns.clone().map(rise).fold(0.0, f32::max);
+        let wide = turns.filter(|a| rise(*a) > 0.5 * top).count();
+        (top, wide)
+    };
+    let still = point(0.0);
+    assert!(still.0 > 0.005, "{still:?}");
+    for angle in [0.6, 1.2, 2.0, 2.4] {
+        let bent = point(angle);
+        assert!(
+            (bent.0 / still.0 - 1.0).abs() < 0.25,
+            "{angle}: {bent:?} {still:?}"
+        );
+        let wider = bent.1 as f32 / still.1 as f32;
+        assert!((0.6..1.7).contains(&wider), "{angle}: {bent:?} {still:?}");
+    }
 }
 
 /// Two round fingers along x, side by side.
