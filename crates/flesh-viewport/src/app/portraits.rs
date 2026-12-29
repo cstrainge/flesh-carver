@@ -1,0 +1,167 @@
+//! Has a small picture taken of the creature while nothing else goes on, and keeps it once the
+//! file holds the same creature.
+
+use super::*;
+use crate::portrait::{self, Plate};
+
+/// How long everything has to be still before one is taken, if it can be kept right away or
+/// somebody is about to leave.
+const SOON: Duration = Duration::from_millis(500);
+/// The same while there is unsaved work, which will most likely go on in a moment.
+const PATIENT: Duration = Duration::from_secs(2);
+
+/// The picture of the creature as it is now.
+#[derive(Default)]
+pub(super) struct Portrait {
+    plate: Option<Arc<Plate>>,
+    /// Whether there is one in the cache already.
+    is_kept: bool,
+    /// Writes the last one.
+    writing: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Portrait {
+    /// The creature looks different now.
+    pub fn forget(&mut self) {
+        (self.plate, self.is_kept) = (None, false);
+    }
+
+    /// Waits for the last one, which takes no longer than writing a small file.
+    pub fn finish(&mut self) {
+        if let Some(writing) = self.writing.take() {
+            let _ = writing.join();
+        }
+    }
+}
+
+impl App {
+    /// How long everything has to be still before a picture should be taken of the creature.
+    /// None if there is no need for one.
+    pub fn portrait_after(&self) -> Option<Duration> {
+        let studio = &self.studio;
+        let is_done = self.portrait.is_kept || self.portrait.plate.is_some();
+        let is_there = studio.can_save()
+            && !self.travel.is_replay
+            && !self.is_bare
+            && !self.is_unseen
+            && !self.is_opening();
+        // Only the creature as it is, and all of it.
+        let is_plain = self.notices.is_empty()
+            && !self.is_busy()
+            && !studio.is_remaking()
+            && !studio.is_laying()
+            && !studio.shows_take()
+            && studio.shown_mask().is_none()
+            && studio.isolated().is_none()
+            && studio.hidden_groups().is_empty();
+        let is_soon = !self.is_unsaved || self.next.is_some();
+        (!is_done && is_there && is_plain).then_some(if is_soon { SOON } else { PATIENT })
+    }
+
+    /// Where to take the picture from. None if there is one of this creature in the cache.
+    pub fn sit(&mut self) -> Option<OrbitCamera> {
+        self.portrait.is_kept = self.portrait_file().is_some_and(|file| file.exists());
+        (!self.portrait.is_kept).then(|| portrait::view(&self.studio))
+    }
+
+    /// Takes over the picture, which may still have to be developed.
+    pub fn hang(&mut self, plate: Arc<Plate>) {
+        self.portrait.plate = Some(plate);
+        self.keep_portrait();
+    }
+
+    /// Gives the picture its place in the cache if the file holds the creature in it.
+    pub(super) fn keep_portrait(&mut self) {
+        // What is on the table may be newer than what was drawn.
+        if self.changed {
+            return;
+        }
+        let Some(file) = self.portrait_file() else {
+            return;
+        };
+        if let Some(plate) = &self.portrait.plate {
+            let writing = plate.keep_in(file);
+            self.portrait.finish();
+            self.portrait.writing = writing;
+        } else {
+            // One of how the file was before is of no use.
+            self.portrait.is_kept = false;
+        }
+    }
+
+    fn portrait_file(&self) -> Option<PathBuf> {
+        if self.is_unsaved || self.is_unchecked || self.is_new {
+            return None;
+        }
+        let [text, older] = self.studio.document()?.saved();
+        // An older creature has the rest of it in another file until it is saved.
+        older.is_empty().then(|| portrait::place(text.as_bytes()))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::app::{first_view, start_in};
+
+    #[test]
+    fn a_picture_is_kept_with_the_file_that_it_is_of() {
+        let folder = std::env::temp_dir().join(format!("flesh-portrait-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("worm.flesh");
+        let worm = "creature sitting_worm {\n  anatomy {\n    bone body {\n      \
+                    points = [(0, 0, 0), (0, 0.4, 0), (0, 0.8, 0)]\n      \
+                    radius = [0.2, 0.18, 0.1]\n    }\n  }\n}\n";
+        fs::write(&path, worm).unwrap();
+        let creature = Creature::open(&path, &[]).unwrap();
+        let camera = first_view(&creature.studio, false);
+        let mut app = start_in(None, creature, camera, true);
+        let taken = |png: &[u8]| {
+            let plate = Arc::new(Plate::default());
+            plate.expose(png.to_vec());
+            plate
+        };
+        let step = |app: &mut App| {
+            app.go_on_to(app.now());
+            app.changed();
+        };
+        let kept = || portrait::of(&path).map(|png| png.to_vec());
+
+        step(&mut app);
+        assert_eq!(app.portrait_after(), Some(SOON));
+        assert!(app.sit().is_some());
+        app.hang(taken(b"first"));
+        app.portrait.finish();
+        assert_eq!(kept().as_deref(), Some(&b"first"[..]));
+        assert_eq!(app.portrait_after(), None, "one is enough");
+
+        // It looks different, and the file does not know that yet.
+        assert!(app.studio.set_fat(0.5));
+        app.changed = true;
+        step(&mut app);
+        assert!(app.is_unsaved);
+        assert_eq!(app.portrait_after(), Some(PATIENT));
+        app.hang(taken(b"second"));
+        app.portrait.finish();
+        assert_eq!(kept().as_deref(), Some(&b"first"[..]));
+        app.save();
+        app.portrait.finish();
+        assert_eq!(kept().as_deref(), Some(&b"second"[..]));
+
+        // Saved before a picture could be taken, so there is none, and never an old one.
+        assert!(app.studio.set_fat(0.0));
+        app.changed = true;
+        app.save();
+        app.portrait.finish();
+        assert_eq!(kept(), None);
+        step(&mut app);
+        assert_eq!(app.portrait_after(), Some(SOON));
+
+        // The file as it was at first, from a backup.
+        fs::write(&path, worm).unwrap();
+        assert_eq!(kept().as_deref(), Some(&b"first"[..]));
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

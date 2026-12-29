@@ -142,6 +142,16 @@ impl Shelf {
 
 /// The folder for all of them. Nobody has to look in there.
 pub fn folder() -> Option<PathBuf> {
+    Some(caches()?.join("Clay"))
+}
+
+/// Where everything goes that is only kept to save time.
+pub(crate) fn caches() -> Option<PathBuf> {
+    if cfg!(test) {
+        // Tests leave the real one alone.
+        let own = format!("flesh-caches-{}", std::process::id());
+        return Some(std::env::temp_dir().join(own));
+    }
     let var = |name| std::env::var_os(name).filter(|value| !value.is_empty());
     let home = || var("HOME").map(PathBuf::from);
     let caches = if cfg!(windows) {
@@ -152,7 +162,7 @@ pub fn folder() -> Option<PathBuf> {
         let caches = var("XDG_CACHE_HOME").map(PathBuf::from);
         caches.or_else(|| Some(home()?.join(".cache")))
     };
-    Some(caches?.join("FleshCarver").join("Clay"))
+    Some(caches?.join("FleshCarver"))
 }
 
 /// Tells apart all that the clay depends on: the body, the strokes, and the program, since

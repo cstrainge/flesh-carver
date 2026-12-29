@@ -328,10 +328,12 @@ impl App {
 
     /// Goes on with what came back from outside the window.
     pub fn pick_up(&mut self, picked: Picked) {
-        if let Picked::Drawn(path, picture) = picked {
-            for prefab in &mut self.prefabs {
-                if prefab.drawn_from.as_ref() == Some(&path) {
-                    prefab.picture = picture.clone();
+        if let Picked::Drawn(pictures) = picked {
+            for (path, picture) in pictures {
+                for prefab in &mut self.prefabs {
+                    if prefab.drawn_from.as_ref() == Some(&path) {
+                        prefab.picture = picture.clone();
+                    }
                 }
             }
             self.is_drawing = false;

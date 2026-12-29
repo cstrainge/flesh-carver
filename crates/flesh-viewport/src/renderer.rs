@@ -923,6 +923,8 @@ pub struct Renderer {
     strips: Strips,
     /// Those of outlines, which are drawn in between.
     outlines: Strips,
+    /// Those of portraits, which must not mix up what is known about the image in the window.
+    portraits: Strips,
     /// How far the camera was from what it looks at.
     distance: Cell<f32>,
     /// How many segments the creature has.
@@ -1042,6 +1044,7 @@ impl Renderer {
             format,
             strips: Strips::new(),
             outlines: Strips::new(),
+            portraits: Strips::new(),
             distance: Cell::new(0.0),
             parts: studio.seen().parts().len(),
             hair,
@@ -1438,6 +1441,65 @@ impl Renderer {
         }
     }
 
+    /// Goes on with a small square image of the creature by itself, or with one of where it is,
+    /// until then or until all rows are `done`. Returns whether they are. Both have the same
+    /// pixels covered, because each looks through the middle of a pixel only.
+    pub(crate) fn portray(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        (camera, light, is_outline): (OrbitCamera, Light, bool),
+        side: u32,
+        done: &mut u32,
+        until: Instant,
+    ) -> bool {
+        if *done >= side * side {
+            return true;
+        }
+        let frame = Frame {
+            camera,
+            size: [side; 2],
+            samples: 1,
+            show_bones: false,
+            bone_strength: 0.0,
+            lit_bone: None,
+            hot_handle: None,
+            tool: Tool::Scar,
+            ground: None,
+            light,
+        };
+        if *done == 0 {
+            // Another creature may take much longer than the last one.
+            self.portraits.doubt();
+        }
+        // The distance does not count, because the window goes on from where it was.
+        let distance = self.distance.get();
+        self.look(gpu, &frame, 1.0, is_outline);
+        self.distance.set(distance);
+        wait(gpu);
+        while let Some(piece) = self.portraits.next(done, frame.size, 1) {
+            let start = Instant::now();
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            // Hair with soft edges would let through what is behind it.
+            let clock = [None, None];
+            self.draw_piece(gpu, &mut encoder, target, &frame, piece, false, clock);
+            gpu.queue.submit([encoder.finish()]);
+            wait(gpu);
+            // Larger ones would be done sooner, but nobody waits for this, and a hand that comes
+            // back should not have to either.
+            if start.elapsed() > BITE {
+                self.portraits.learn(piece.samples(1), start.elapsed());
+            }
+            if gpu.is_lost() {
+                return false;
+            }
+            if Instant::now() >= until {
+                break;
+            }
+        }
+        *done >= side * side
+    }
+
     /// Lets the shaders know what to look at.
     fn look(&self, gpu: &Gpu, frame: &Frame, share: f32, is_outline: bool) {
         // Close up each pixel can take many times as long. A step of the wheel is no jump.
@@ -1679,6 +1741,9 @@ fn paint(studio: &Studio) -> Option<(&Mask, Vec3)> {
     let light = color.map(|v| (f32::from(v) / 255.0).powf(2.2));
     Some((mask, light.into()))
 }
+
+/// A piece of a portrait that takes longer than this may have to be smaller.
+const BITE: Duration = Duration::from_millis(100);
 
 /// Where a joint goes that does not show.
 const NOWHERE: [f32; 4] = [1e6, 1e6, 1e6, 0.0];

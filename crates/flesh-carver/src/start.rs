@@ -59,6 +59,12 @@ impl Grid {
     }
 }
 
+/// For a creature that nobody has worked on since pictures are kept.
+static STEAK: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    let png = include_bytes!("../pictures/steak.png").to_vec();
+    Arc::new(Image::from_bytes(ImageFormat::Png, png))
+});
+
 /// How many creatures the artist can carry on with without another tab.
 const LAST: usize = 3;
 
@@ -231,12 +237,19 @@ impl Shell {
         let start = STARTS.iter().find(|start| start.action == prefab.action);
         let picture = match &prefab.picture {
             Picture::Ready(png) => Some(self.grid.picture(png)),
+            Picture::Missing if prefab.does == Does::Opens => Some(STEAK.clone()),
             _ => start.map(|start| start.picture.clone()),
         };
+        // Those of creatures are cut out, and all of it has to be in sight.
+        let is_whole = prefab.does == Does::Opens;
         let picture = match picture {
             Some(picture) => img(picture)
                 .size_full()
-                .object_fit(ObjectFit::Cover)
+                .when(is_whole, |picture| picture.p(px(6.0)))
+                .object_fit(match is_whole {
+                    true => ObjectFit::Contain,
+                    false => ObjectFit::Cover,
+                })
                 .into_any_element(),
             None if matches!(prefab.picture, Picture::Soon) => {
                 div().text_color(tint(DIM)).child("...").into_any_element()
