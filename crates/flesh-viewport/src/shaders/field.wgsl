@@ -1110,7 +1110,8 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
     q = clay_held(p, q, (owner - clay_at - CLAY_HEAD) / BONE_WORDS);
     // The flesh may be fuller here than it was there. At a crease the way to the skin turns, and
     // the way out from the bones takes over.
-    out /= max(length(out), 1e-9);
+    // Far from every bone, all of them hardly pull.
+    out /= max(length(out), 1e-18);
     for (var step = 0; step < 2; step++) {
         let at = clay_bricks(q);
         let cell = clay_cell(at);
