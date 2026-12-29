@@ -79,6 +79,8 @@ const IRIS_EDGE: Vec3 = Vec3::new(0.333, 0.183, 0.229);
 const PUPIL: Vec3 = Vec3::splat(0.003);
 /// What blood does to a color where it gathers.
 const BLOOD: Vec3 = Vec3::new(1.0, 0.72, 0.74);
+/// What is left of anything that burnt.
+const CHAR: Vec3 = Vec3::new(0.012, 0.009, 0.008);
 
 /// How much of a texture the pixels around each island cover that take the color of its edge.
 /// Seen from afar, engines blend many pixels into one, and that must not mix in what is
@@ -869,15 +871,45 @@ impl Ground<'_> {
     /// What shows at a point if something was cut there: the layer that the cut is in. Also how
     /// much of it is open, from 0 to 1.
     fn opened(&self, p: Vec3, plate: Option<usize>, old: Coated) -> (Coated, f32) {
-        let depth = self.cuts.as_ref().map_or(0.0, |cuts| cuts.depth(p, plate));
+        let Some(cuts) = &self.cuts else {
+            return (old, 0.0);
+        };
+        let deep = cuts.depth(p, plate);
+        let [ragged, wet, burnt] = cuts.gash(p, plate);
+        // Torn skin hangs into the cut in some places and is missing around it in others.
+        let mut depth = deep;
+        if ragged > 0.0 {
+            let shreds = |size: f32, seed| {
+                let q = p / (size * self.size);
+                fbm(q.to_array(), 4, seed, perlin) - 0.5
+            };
+            let torn = 1.6 * shreds(0.012, 11) + 0.8 * shreds(0.003, 12);
+            depth += ragged * torn * (0.8 * self.worn_through()).min(0.008 * self.size);
+        }
+        let singed = |look: Coated, deep: f32| {
+            if burnt <= 0.0 {
+                return look;
+            }
+            // The rim is burnt most, and it gets less further in and further out.
+            let far = 0.012 * self.size;
+            let patchy = 0.6 + 0.8 * self.patches(p);
+            let much = (burnt * patchy * (0.45 + 0.55 * (-deep / far).exp())).min(1.0);
+            let much = smoothstep(0.1, 0.8, much);
+            Coated {
+                color: look.color.lerp(CHAR, much),
+                rough: look.rough + (0.92 - look.rough) * much,
+                metal: look.metal * (1.0 - much),
+                pores: look.pores,
+            }
+        };
         // The rim, where the surface ends.
         let first = self.even().next().map_or(f32::INFINITY, |(thick, _)| thick);
         let rim = (0.25 * first).min(0.002 * self.size);
         if depth <= 0.2 * rim {
-            return (old, 0.0);
+            return (singed(old, 0.0), 0.0);
         }
         let Some(look) = self.layer_at(p, depth) else {
-            return (old, 0.0);
+            return (singed(old, deep), 0.0);
         };
         let there = smoothstep(0.2 * rim, rim, depth);
         let own = look.light() * (0.8 + 0.4 * self.patches(p));
@@ -888,7 +920,15 @@ impl Ground<'_> {
             metal: old.metal + (part(look.metal) - old.metal) * there,
             pores: old.pores + (part(look.pores) - old.pores) * there,
         };
-        (look, there)
+        // Blood fills the pits, so it is dark and even there.
+        let soaked = wet * there;
+        let look = Coated {
+            color: look.color.lerp(look.color * BLOOD * 0.8, soaked),
+            rough: look.rough + (0.06 - look.rough) * soaked,
+            pores: look.pores * (1.0 - soaked),
+            ..look
+        };
+        (singed(look, deep), there)
     }
 
     /// Puts all materials on what is at a point of the skin or of a plate, where `out` is the
