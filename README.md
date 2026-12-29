@@ -350,7 +350,7 @@ Everything has a button. These are quicker:
 | Ctrl or Cmd while stretching | Move only this one point, or the rest of the limb too if you turned that off |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
-| `T` | Open or close the timeline |
+| `N` | Open or close the timeline |
 | `I` | Set a key at this frame |
 | `.` | Next key |
 | `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |

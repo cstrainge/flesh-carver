@@ -575,7 +575,7 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             )
             .under(Menu::Pose, 0)
             .words("animation timeline keyframe key move action clip walk")
-            .keys([plain("t")])
+            .keys([plain("n")])
             .on(desk.timeline.is_some()),
         );
     }

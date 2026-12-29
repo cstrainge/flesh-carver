@@ -71,7 +71,7 @@ fn buttons(ui: &mut Ui, desk: &Desk<'_>, timeline: &Timeline, actions: &mut Vec<
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if ui
             .button("Done")
-            .on_hover_text("Close the timeline (T)")
+            .on_hover_text("Close the timeline (N)")
             .clicked()
         {
             actions.push(Action::Animate(false));

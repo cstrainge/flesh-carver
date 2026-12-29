@@ -1121,7 +1121,7 @@ fn play(desk: &Desk<'_>) -> Press {
 
 fn animate(desk: &Desk<'_>) -> Press {
     let is_open = desk.timeline.is_some();
-    let more = "Make it move from key pose to key pose, on a timeline (T)";
+    let more = "Make it move from key pose to key pose, on a timeline (N)";
     Press::new("Animate", more, Action::Animate(!is_open)).picked(is_open)
 }
 
