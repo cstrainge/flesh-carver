@@ -211,7 +211,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   sculpted over it later stays and adapts.
 - **Hair** pulls locks of hair out of the skin: manes, beards, tendrils, whiskers. Drag out
   of the skin, and the lock goes where you go. It lies on the body where it meets it and
-  hangs free where it does not. Click a lock to pick it. Then drag its first dot to move it
+  hangs free where it does not. Hold Shift, or pick *Comb* on the right, and drag over hair
+  to lay it the way your hand goes. Click a lock to pick it. Then drag its first dot to move it
   over the skin and the others to bend it, and set how thick, full and long it is on the
   right. With no fill at all it is a single hair. Hair goes along when you pose or reshape
   the body and stays out of its way. It does not swing yet, and exports leave it out.

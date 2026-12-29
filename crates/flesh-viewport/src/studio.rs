@@ -25,6 +25,7 @@ use crate::{
 mod beating;
 mod bond;
 mod cleave;
+mod combing;
 mod covers;
 mod drags;
 mod expressions;

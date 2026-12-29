@@ -453,7 +453,8 @@ impl Tool {
             Self::Hair => Card {
                 label: "Hair",
                 hint: "Drag out of the skin to pull a lock of hair from it: a mane, a beard, a \
-                       whisker. Click a lock to pick it, then drag its dots to move or bend it.",
+                       whisker. Click a lock to pick it, then drag its dots to move or bend it. \
+                       Hold Shift and drag over hair to comb it.",
                 icon: Icon {
                     lines: &[
                         &[[2.0, 6.0], [8.0, 4.0], [16.0, 4.0], [22.0, 6.0]],

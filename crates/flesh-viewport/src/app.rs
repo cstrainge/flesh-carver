@@ -914,7 +914,8 @@ impl App {
                 is_hot: hot.as_ref() == Some(&meeting.limbs),
             }));
         }
-        if is_working && self.tool == Tool::Hair && !self.studio.is_pulling_lock() {
+        if is_working && self.tool == Tool::Hair && !self.studio.is_pulling_lock() && !self.combs()
+        {
             let hot = self
                 .touch()
                 .and_then(|(at, reach)| self.studio.lock_dot_near(&self.camera, at, reach));
@@ -1029,6 +1030,22 @@ impl App {
             Tool::Sculpt => !self.picks_strokes,
             tool => tool == Tool::Mask,
         };
+        let comb = || {
+            let at = self
+                .studio
+                .comb_place(&self.camera, self.place(self.cursor))?;
+            let edge = at + self.camera.axes()[0] * self.studio.comb_width();
+            let [middle, edge] = [at, edge].map(|p| pixels(&p));
+            Some(desk::Ring {
+                echoes: Vec::new(),
+                at,
+                middle,
+                radius: (edge[0] - middle[0]).hypot(edge[1] - middle[1]),
+                strength: 1.0,
+                color: Deed::new(Brush::Hair, false).look().color,
+                label: None,
+            })
+        };
         let ring = (is_working && has_ring && self.aim.is_none() && !self.is_over_panel())
             .then(|| {
                 let [x, y] = self.place(self.cursor);
@@ -1061,6 +1078,8 @@ impl App {
                 })
             })
             .flatten();
+        let has_comb = is_working && self.combs() && !self.is_over_panel();
+        let ring = ring.or_else(|| has_comb.then(comb).flatten());
         Desk {
             camera: self.camera,
             turns: self.turn.and_then(|turn| turn.axis),
@@ -1074,6 +1093,7 @@ impl App {
             faint: faint.collect(),
             picks_strokes: self.picks_strokes,
             has_lock: self.studio.has_lock(),
+            combs: self.studio.combs(),
             has_stroke: self.studio.has_stroke(),
             can_join: self.studio.can_join(),
             cut: self
@@ -1552,6 +1572,10 @@ impl App {
                 self.picks_strokes = picks;
                 self.changed = true;
             }
+            Action::Comb(combs) => {
+                self.studio.set_combs(combs);
+                self.changed = true;
+            }
             Action::MaskBrush(brush) => self.studio.set_mask_brush(brush),
             Action::AddMask => self.studio.add_mask(),
             Action::PickSolid => self.studio.pick_solid(),
@@ -1792,7 +1816,7 @@ impl App {
         self.studio.pull_row(false);
         self.studio.set_sets_limits(false);
         self.studio.drop_stroke();
-        self.studio.drop_lock();
+        self.studio.set_combs(false);
         self.picks_strokes = false;
         if tool != Tool::Pose {
             self.studio.finish_expression();
@@ -2611,7 +2635,7 @@ impl App {
         self.pointer = CursorIcon::Grab;
         // To a brush, Shift and Alt mean something else.
         let has_brush = matches!(self.tool, Tool::Sculpt | Tool::Mask) && !self.picks_strokes;
-        let is_steering = self.is_steering() && !has_brush;
+        let is_steering = self.is_steering() && !has_brush && !self.combs();
         let is_elsewhere = self.is_over_panel() || self.aim.is_some();
         if is_steering || self.playing.is_some() || is_elsewhere {
             return;
@@ -2677,6 +2701,9 @@ impl App {
             && let Some((at, reach)) = self.touch()
         {
             self.pointer = CursorIcon::Crosshair;
+            if self.combs() {
+                return;
+            }
             if self.studio.lock_dot_near(&self.camera, at, reach).is_some() {
                 self.pointer = CursorIcon::Move;
             } else if self.studio.lock_near(&self.camera, at, reach).is_some() {
@@ -3259,6 +3286,10 @@ impl App {
             Tool::Hair => {
                 let (at, reach) = self.touch()?;
                 self.grabbed_at = self.cursor;
+                if self.combs() {
+                    let is_down = self.studio.comb_press(&self.camera, at);
+                    return is_down.then_some(Drag::Lock);
+                }
                 if self.studio.lock_press(&self.camera, at, reach) {
                     return Some(Drag::Lock);
                 }
@@ -3986,6 +4017,12 @@ impl App {
                     {
                         self.press().unwrap_or(Drag::Orbit)
                     }
+                    MouseButton::Left if self.combs() && !self.modifiers.alt_key() => {
+                        self.press().unwrap_or(match self.modifiers.shift_key() {
+                            true => Drag::Pan,
+                            false => Drag::Orbit,
+                        })
+                    }
                     _ if self.modifiers.shift_key() => Drag::Pan,
                     MouseButton::Left if self.modifiers.alt_key() => Drag::Orbit,
                     MouseButton::Left => self.press().unwrap_or(Drag::Orbit),
@@ -4012,6 +4049,12 @@ impl App {
         let ray = self.ray(self.cursor);
         let flesh = self.studio.flesh();
         flesh.raycast(self.camera.eye(), ray).is_some()
+    }
+
+    /// Whether a drag combs hair. Shift does that for as long as it is held.
+    fn combs(&self) -> bool {
+        let is_held = self.modifiers.shift_key() && !self.has_command();
+        self.tool == Tool::Hair && (self.studio.combs() || is_held)
     }
 
     /// Finishes the drag that is going on, if any.
@@ -4113,7 +4156,9 @@ impl App {
             }
             Some((_, Drag::Lock)) => {
                 let pulled = self.studio.lock_release();
-                if !self.is_dragged {
+                if self.studio.combs() || self.modifiers.shift_key() {
+                    // A click with the comb does nothing.
+                } else if !self.is_dragged {
                     if let Some((at, reach)) = self.touch() {
                         self.studio.pick_lock(&self.camera, at, reach);
                     }
@@ -5034,6 +5079,24 @@ pub mod tests {
         assert_eq!(app.studio.locks_of_hair().len(), count);
         assert!(places(&app, 15).distance(tip) > 0.01);
         assert!(places(&app, 0).distance(root) < 1e-3);
+
+        // The comb takes all of it along, and so does Shift. Neither makes another.
+        for shift in [false, true] {
+            app.act(Action::Comb(!shift));
+            app.set_modifiers(Modifiers {
+                shift,
+                ..Modifiers::default()
+            });
+            let tip = places(&app, 15);
+            let from = on_window(&app, places(&app, 8));
+            drag(&mut app, from, Point::new(from.x - 60.0, from.y));
+            assert!(places(&app, 15).distance(tip) > 0.01);
+            assert_eq!(app.studio.locks_of_hair().len(), count);
+            assert!(!app.studio.has_lock());
+            app.act(Action::Undo);
+            assert!(places(&app, 15).distance(tip) < 1e-3);
+        }
+        app.set_modifiers(Modifiers::default());
 
         // A click beside it drops it, and one on it picks it again.
         app.act(Action::Pick(Tool::Hair));

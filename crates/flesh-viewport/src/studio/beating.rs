@@ -95,6 +95,7 @@ enum Edit {
     BendLock,
     TuneLock,
     CutLock,
+    Comb,
     Paint,
     Mask,
     MakeSlider,
@@ -156,7 +157,8 @@ const ALL: [Edit; 45] = [
 
 /// These come on top, now and then, so that every creature gets some.
 const ON_MASKS: [Edit; 3] = [Edit::Paint, Edit::Paint, Edit::Mask];
-const ON_HAIR: [Edit; 5] = [
+const ON_HAIR: [Edit; 6] = [
+    Edit::Comb,
     Edit::PullLock,
     Edit::PullLock,
     Edit::BendLock,
@@ -734,6 +736,17 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 studio.lock_release();
             }
         }
+        Edit::Comb => {
+            studio.set_combs(true);
+            studio.set_lock_dial(0, dice.between(0.0, 1.0));
+            studio.set_combs(false);
+            if studio.comb_press(&camera, place) {
+                for at in on_way(place, to, 6) {
+                    studio.lock_drag(&camera, at);
+                }
+                studio.lock_release();
+            }
+        }
         Edit::BendLock | Edit::TuneLock | Edit::CutLock => {
             let locks = studio.locks_of_hair();
             let middles: Vec<Vec3> = locks.iter().map(|lock| lock.points()[8].0).collect();
@@ -944,6 +957,7 @@ impl Places {
                 | Edit::BendLock
                 | Edit::TuneLock
                 | Edit::CutLock
+                | Edit::Comb
                 | Edit::Paint
                 | Edit::Mask
                 | Edit::MovePlate
