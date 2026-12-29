@@ -105,7 +105,7 @@ impl Studio {
     fn sculpted_at(&self, camera: &OrbitCamera, ray: Vec3) -> Option<(Option<Arc<str>>, Vec3)> {
         let hit = self.seen().raycast(camera.eye(), ray)?;
         let plate = self.sculpted_plate(hit);
-        if plate.is_none() && self.flesh.is_hard_at(hit) {
+        if plate.is_none() && self.flesh().is_hard_at(hit) {
             return None;
         }
         let q = self.on_mold(None, plate.as_deref(), hit)?;
@@ -242,7 +242,7 @@ impl Studio {
             None => self.stroke_in_hand(),
         };
         let lines = scars.into_iter().flatten().map(|scar| {
-            let places = scar.places(&self.flesh);
+            let places = scar.places(self.flesh());
             places.into_iter().flatten().collect()
         });
         lines.filter(|line: &Vec<_>| !line.is_empty()).collect()

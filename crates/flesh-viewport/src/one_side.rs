@@ -75,7 +75,7 @@ impl Studio {
     fn limb_of(&self, part: &str) -> Option<Limb<'_>> {
         let (name, _) = part.rsplit_once('.')?;
         let bones: Vec<_> = (1..)
-            .map_while(|i| self.flesh.part(&format!("{name}.{i}")))
+            .map_while(|i| self.flesh().part(&format!("{name}.{i}")))
             .collect();
         let is_soft = |part: &&Part| part.rest.length() > 0.0;
         if bones.is_empty() || !bones.iter().all(is_soft) {
@@ -112,7 +112,7 @@ impl Studio {
             })
         });
         let limb = chosen.or_else(|| {
-            let weights = self.flesh.weights(hit, 0.0);
+            let weights = self.flesh().weights(hit, 0.0);
             let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
             // The end of a limb without a skin gets that of a head, which can have a mouth.
             let limb = self.limb_of(&part.name)?;
