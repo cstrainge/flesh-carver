@@ -465,6 +465,8 @@ pub(crate) struct Inside<'a> {
     hard: Vec<Hard>,
     bones: Option<&'a Field>,
     is_thick: bool,
+    /// The thickest that a limb is anywhere.
+    thickest: f32,
     plates: &'a [PosedPlate],
 }
 
@@ -493,7 +495,9 @@ impl<'a> Inside<'a> {
                 flesh.push(part.rest.clone());
             }
         }
+        let radii = flesh.iter().flat_map(|bone| bone.radii());
         Self {
+            thickest: radii.fold(1e-4, f32::max),
             flesh,
             hard,
             bones,
@@ -504,7 +508,7 @@ impl<'a> Inside<'a> {
 
     /// How thick the limb is that has its skin here. Where limbs meet it goes from one to the
     /// other bit by bit, or the skin would get a step there.
-    fn thickness(&self, at: Vec3) -> f32 {
+    pub fn thickness(&self, at: Vec3) -> f32 {
         let (mut sum, mut total) = (0.0, 0.0);
         for bone in &self.flesh {
             let along = bone.end() - bone.start();
@@ -571,12 +575,21 @@ impl<'a> Inside<'a> {
 
     /// How far the skin stands out at a point that is `base` away from the resting body, when
     /// it lies over the bones as well. Without them it stands out by `height`.
-    pub fn over_bones(&self, at: Vec3, base: f32, height: f32) -> f32 {
+    /// `thick` is what [`thickness`](Self::thickness) says there.
+    pub fn over_bones(&self, at: Vec3, base: f32, height: f32, thick: impl Fn() -> f32) -> f32 {
         let Some(bones) = self.bones else {
             return height;
         };
-        let radius = self.thickness(at);
         let bare = bones.body_at_rest(at);
+        let high = bones.coat().map_or(0.0, |coat| coat.clay().high());
+        // No bone gets that far, whatever was sculpted on it.
+        if bare - high > base - height + (SKIN + BLEND) * self.thickest {
+            return height;
+        }
+        let radius = thick();
+        if bare - high > base - height + (SKIN + BLEND) * radius {
+            return height;
+        }
         let bone = sculpted(bones, at, bare);
         let share = self.shaped(bare, bone, radius);
         let blend = BLEND * radius;
@@ -637,12 +650,12 @@ fn sculpted(bones: &Field, p: Vec3, bare: f32) -> f32 {
     let Some(coat) = bones.coat() else {
         return bare;
     };
-    let high = coat.clay().high();
-    if bare <= high {
+    let reach = 0.999 * coat.reach();
+    if bare <= reach {
         return bones.coated(p, bare);
     }
     let foot = bones.settle_at_rest(p);
-    bare - coat.height(foot + (p - foot) * (high / bare), high)
+    bare - coat.height(foot + (p - foot) * (reach / bare), reach)
 }
 
 /// A line with how thick it is at both ends.
