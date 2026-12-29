@@ -221,7 +221,7 @@ impl Studio {
                 .flesh
                 .raycast(camera.eye(), camera.ray(at[0], at[1]))
                 .filter(|_| !on_joint)?;
-            let (name, _) = self.flesh().strap_at(hit)?;
+            let (name, _) = self.muscle_at(hit)?;
             self.strap_end_near(self.strap_named(name), camera, at, reach)
         })?;
         let joint = self
@@ -532,7 +532,7 @@ impl Studio {
             });
         let near = near.min_by(|a, b| a.1.total_cmp(&b.1));
         near.map(|(strap, _)| strap.name.clone()).or_else(|| {
-            let (name, _) = self.flesh().strap_at(hit?)?;
+            let (name, _) = self.muscle_at(hit?)?;
             is_free(name).then(|| name.into())
         })
     }
@@ -607,7 +607,7 @@ impl Studio {
     pub fn is_on_picked_flesh(&self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
         let hit = self.seen().raycast(camera.eye(), camera.ray(at[0], at[1]));
         hit.is_some_and(|hit| {
-            let on = self.flesh().strap_at(hit);
+            let on = self.muscle_at(hit);
             on.is_some_and(|(name, _)| self.muscles().iter().any(|muscle| **muscle == *name))
                 || self.along_picked(hit).is_some()
         })
@@ -787,7 +787,7 @@ impl Studio {
             let along = self.along_picked(hit)?;
             Some((self.picked_strap.as_deref()?, along))
         };
-        let (name, along) = self.flesh().strap_at(hit).or_else(picked)?;
+        let (name, along) = self.muscle_at(hit).or_else(picked)?;
         // From a joint a new one starts, unless this is what is being worked on.
         if on_joint && self.picked_strap.as_deref() != Some(name) {
             return None;
@@ -1028,10 +1028,39 @@ impl Studio {
         true
     }
 
+    /// The strung muscle at a point on the skin, and how far along it that is. One that is
+    /// sunk counts as if it lay on top, so that it can still be found by a click.
+    fn muscle_at(&self, p: Vec3) -> Option<(&str, f32)> {
+        let flesh = self.flesh();
+        let nearest = |part: &flesh_kernel::Part| part.posed.distance(p).value;
+        if let Some(on_top) = flesh.strap_at(p) {
+            return Some(on_top);
+        }
+        let deep = self.armature.straps().iter();
+        let deep: Vec<_> = deep.filter(|strap| strap.deep > 0.0).collect();
+        if deep.is_empty() {
+            return None;
+        }
+        let bare = flesh.parts().iter().map(nearest);
+        let bare = bare.fold(f32::INFINITY, f32::min);
+        let sunk = flesh.parts().iter().filter_map(|part| {
+            let (name, piece) = part.name.split_once("/strap/")?;
+            let strap = deep.iter().find(|strap| *strap.name == *name)?;
+            let t = part.posed.coords(p).t;
+            let away = nearest(part) - strap.sunk(part.rest.radius(t));
+            (away < bare).then_some((&*strap.name, piece, t, away))
+        });
+        let (name, piece, t, _) = sunk.min_by(|a, b| a.3.total_cmp(&b.3))?;
+        let line = flesh.strap_line(name);
+        let piece: usize = piece.parse().ok()?;
+        let (from, to) = (line.get(piece)?.0, line.get(piece + 1)?.0);
+        Some((name, from + (to - from) * t))
+    }
+
     /// The strung muscle whose flesh a ray hits first.
     pub fn strap_under(&self, origin: Vec3, ray: Vec3) -> Option<Arc<str>> {
         let hit = self.seen().raycast(origin, ray)?;
-        self.flesh().strap_at(hit).map(|(name, _)| name.into())
+        self.muscle_at(hit).map(|(name, _)| name.into())
     }
 
     /// The one that goes along with it on the other side, if the mirror is on.

@@ -6691,8 +6691,8 @@ pub mod tests {
         let name = app.studio.muscles()[0].clone();
         app.studio.set_strap_dial(2, 1.0);
         app.studio.finish_strap_dial();
-        let straps = app.studio.armature().straps();
-        assert!(straps.iter().all(|strap| strap.deep == 1.0));
+        let mut straps = app.studio.armature().straps().iter();
+        assert_eq!(straps.find(|strap| strap.name == name).unwrap().deep, 1.0);
         // A click on the skin over it picks it.
         let belly = app.studio.knots();
         let belly = belly

@@ -746,7 +746,7 @@ impl Strap {
     }
 
     /// How far a deep one is under its place on the skin where it is this thick at rest.
-    fn sunk(&self, radius: f32) -> f32 {
+    pub fn sunk(&self, radius: f32) -> f32 {
         let high = radius / self.section().aspect.sqrt() + self.ride(radius);
         self.deep * (high + FILLED * self.softness())
     }
