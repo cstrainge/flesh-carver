@@ -2,7 +2,7 @@
 //! creature's file in the meantime.
 
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
-use flesh_kernel::{Brush, Field, Move, Pose, Quat, Scar, Stance, Vec2, Vec3};
+use flesh_kernel::{Brush, Field, Finish, Move, Pose, Quat, Scar, Stance, Vec2, Vec3};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -281,6 +281,7 @@ fn masks_come_back_with_their_paint() {
         .map(|(name, exports)| MaskLabel {
             name: name.into(),
             exports,
+            finish: (name != "empty").then_some(Finish::SCAR),
         })
         .into();
     let mut strokes = Vec::new();
@@ -299,7 +300,10 @@ fn masks_come_back_with_their_paint() {
         })
         .unwrap();
     let text = carve(&path);
-    assert!(text.contains("\nmask Glow_2 kept\n"), "{text}");
+    assert!(
+        text.contains("\nmask Glow_2 kept look #955F57 0.64 0\n"),
+        "{text}"
+    );
 
     let mut again = Document::open(&path).unwrap();
     assert_eq!(again.carving().masks, masks);
@@ -400,6 +404,7 @@ fn strokes_stay_with_their_slider() {
     carving.masks.push(MaskLabel {
         name: "slider".into(),
         exports: true,
+        finish: None,
     });
     carving.strokes = strokes;
     document.save_carving(&carving).unwrap();

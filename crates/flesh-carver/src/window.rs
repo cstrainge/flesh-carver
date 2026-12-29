@@ -21,7 +21,7 @@ use winit::{
     window::WindowId,
 };
 
-use crate::{about, screen::Screen, side, ui};
+use crate::{about, pen::Touches, screen::Screen, side, ui};
 
 /// How often the graphics card may give up within a minute.
 const MOST_LOSSES: usize = 2;
@@ -35,6 +35,7 @@ struct Shell {
     returns: EventLoopProxy<Picked>,
     /// Where the pointer is, in pixels.
     cursor: Point,
+    touches: Touches,
     held: Modifiers,
     screen: Option<Screen>,
     /// When the graphics card gave up.
@@ -66,6 +67,7 @@ pub fn run(
         context,
         returns: events.create_proxy(),
         cursor: Point::default(),
+        touches: Touches::default(),
         held: Modifiers::default(),
         screen: None,
         losses: Vec::new(),
@@ -336,8 +338,18 @@ impl ApplicationHandler<Picked> for Shell {
         {
             screen.tell_panels(&event);
         }
-        if let WindowEvent::CursorMoved { position, .. } = event {
-            self.cursor = Point::new(position.x, position.y);
+        let mut touched = None;
+        if let WindowEvent::Touch(touch) = &event {
+            touched = self.touches.follow(touch);
+        }
+        match &event {
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = Point::new(position.x, position.y);
+            }
+            WindowEvent::Touch(touch) if touched.is_some() => {
+                self.cursor = Point::new(touch.location.x, touch.location.y);
+            }
+            _ => {}
         }
         self.update();
         match event {
@@ -393,6 +405,15 @@ impl ApplicationHandler<Picked> for Shell {
                 self.app.set_modifiers(self.held);
             }
             WindowEvent::CursorMoved { .. } => self.app.moved(self.cursor),
+            WindowEvent::Touch(_) => {
+                if let Some(deed) = touched {
+                    self.app.set_pen(deed.pen);
+                    self.app.moved(self.cursor);
+                    if let Some(is_down) = deed.button {
+                        self.app.button(MouseButton::Left, is_down);
+                    }
+                }
+            }
             WindowEvent::MouseInput { state, button, .. } => {
                 let button = match button {
                     winit::event::MouseButton::Left => Some(MouseButton::Left),
