@@ -944,10 +944,7 @@ impl Shell {
                 )
             });
             return Some(self.asking(
-                match order.in_layers {
-                    true => "Export bones and flesh apart",
-                    false => "Export whole creature",
-                },
+                order.title(),
                 TEXTURES,
                 vec![sizes.into()],
                 [

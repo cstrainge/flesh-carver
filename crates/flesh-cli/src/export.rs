@@ -36,6 +36,8 @@ that were exported before are replaced, creatures never are.
   --set NAME=VALUE   Move a slider first. Can be repeated. The creature's file stays as it is
   --fat AMOUNT       From -1, skin and bones, to 1, plump
   --layers           Bones and flesh in a file each
+  --unreal           An .fbx to drop into Unreal with nothing to set: one mesh on a root bone,
+                     and names that start with the creature's
   --lod N            For obj: which level of detail, from 0, the finest (default), to 2
   --unit UNIT        mm, cm, m, in or ft, for a tool that expects something else than
                      centimeters in an .fbx, which says so itself, and meters in an .obj
@@ -93,6 +95,7 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
             "--set" => changes.sliders.push(slider(&flag, &value()?)?),
             "--fat" => changes.fat = Some(fat(&value()?)?),
             "--layers" => settings.in_layers = true,
+            "--unreal" => settings.for_unreal = true,
             "--lod" => lod = Some(number::<usize>(&flag, &value()?)?),
             "--texture-size" => {
                 let asked = value()?.to_lowercase();
@@ -126,6 +129,9 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
     let ending = ending.to_lowercase();
     if ending != "fbx" && ending != "obj" {
         return Err("a mesh is an .fbx or an .obj file".to_owned().into());
+    }
+    if settings.for_unreal && ending != "fbx" {
+        return Err("--unreal makes an .fbx".to_owned().into());
     }
     if let Some(lod) = lod {
         if ending == "fbx" {
