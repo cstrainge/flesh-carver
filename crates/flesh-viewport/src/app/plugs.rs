@@ -32,6 +32,11 @@ struct Work {
     is_last: bool,
     /// Where the pointer was when it heard of it last.
     heard: Point,
+    /// Whether it draws, and the way of the pointer that it has not heard of yet.
+    draws: bool,
+    way: Vec<(Point, f32)>,
+    /// Whether it still has to hear that the drag is over.
+    hears_end: bool,
 }
 
 impl App {
@@ -116,6 +121,7 @@ impl App {
             self.say(format!("{label} did not start: {why}"));
             return false;
         }
+        let at_work = id.clone();
         self.plugins.met.clear();
         self.plugins.found.clear();
         self.plugins.at_work = Some(Work {
@@ -125,19 +131,34 @@ impl App {
             is_free: false,
             is_last,
             heard: self.cursor,
+            draws: self.plugins.list.iter().any(|p| p.id == at_work && p.draws),
+            way: Vec::new(),
+            hears_end: !is_last,
         });
         self.redraw();
         true
     }
 
-    fn pointer_for_plug(&self) -> serde_json::Value {
+    /// Whether the plugin at work gets all of the way that the pointer takes.
+    pub(super) fn plug_draws(&self) -> bool {
+        self.plugins.at_work.as_ref().is_some_and(|work| work.draws)
+    }
+
+    /// Keeps the way of the pointer until the plugin has time for it.
+    pub(super) fn lead_plug(&mut self, way: Vec<(Point, f32)>) {
+        if let Some(work) = &mut self.plugins.at_work {
+            work.way.extend(way);
+        }
+    }
+
+    fn pointer_for_plug(&self, way: &[(Point, f32)]) -> serde_json::Value {
         let [_, _, facing] = self.camera.axes();
-        json!({
-            "eye": self.camera.eye(),
-            "ray": self.ray(self.cursor),
-            "facing": facing,
-            "at": [self.cursor.x, self.cursor.y],
-        })
+        let one = |at: Point, press: f32| json!({ "ray": self.ray(at), "at": [at.x, at.y], "press": press });
+        let mut pointer = one(self.cursor, self.pressed);
+        pointer["eye"] = json!(self.camera.eye());
+        pointer["facing"] = json!(facing);
+        pointer["way"] = way.iter().map(|(at, press)| one(*at, *press)).collect();
+        pointer
     }
 
     /// Whether the tool in hand comes from a plugin.
@@ -177,12 +198,15 @@ impl App {
         if tool.drives == Some(Tool::Fat) {
             inputs["spot"] = json!(self.studio.fattens_spot());
         }
-        let id = tool.id.clone();
+        let (id, draws) = (tool.id.clone(), tool.draws);
+        if draws {
+            self.pressed = self.firmness();
+        }
         let own = id.split_once('.').map_or("", |(_, own)| own);
         let what = json!({
             "is": "press",
             "tool": own,
-            "pointer": self.pointer_for_plug(),
+            "pointer": self.pointer_for_plug(&[]),
             "inputs": inputs,
         });
         self.set_to_work(id, &what, false)
@@ -202,20 +226,36 @@ impl App {
         }
         let until = Instant::now() + SHARE;
         loop {
-            let pointer = self.pointer_for_plug();
+            let way = self
+                .plugins
+                .at_work
+                .as_mut()
+                .map(|work| std::mem::take(&mut work.way));
+            let way = way.unwrap_or_default();
+            let pointer = self.pointer_for_plug(&way);
             let (Some(work), Some(runs)) = (&mut self.plugins.at_work, &mut self.plugins.runs)
             else {
                 return;
             };
-            if work.is_free {
+            if !work.is_free {
+                work.way = way;
+            } else {
                 let is_dragging = matches!(self.drag, Some((_, Drag::Plug)));
-                if is_dragging && !self.is_dragged || work.heard == self.cursor {
-                    if work.is_last {
-                        self.end_plug(Ok(()));
-                    }
+                let is_over = match work.draws {
+                    true => way.is_empty(),
+                    false => is_dragging && !self.is_dragged || work.heard == self.cursor,
+                };
+                if is_over && !work.is_last {
                     return;
                 }
-                let what = json!({ "is": "move", "pointer": pointer });
+                if is_over && !work.hears_end {
+                    return self.end_plug(Ok(()));
+                }
+                let what = match is_over {
+                    true => json!({ "is": "release" }),
+                    false => json!({ "is": "move", "pointer": pointer }),
+                };
+                work.hears_end &= !is_over;
                 if let Err(why) = runs.tell(&work.id, &what) {
                     return self.end_plug(Err(why));
                 }
@@ -236,7 +276,7 @@ impl App {
             match went {
                 Some(Ok(())) => {
                     work.is_free = true;
-                    if work.is_last && work.heard == self.cursor {
+                    if work.is_last && !work.hears_end {
                         return self.end_plug(Ok(()));
                     }
                     if !work.is_last {
@@ -374,6 +414,7 @@ mod tests {
                 tool: None,
                 drives: None,
                 on: On::Skin,
+                draws: false,
                 dials: vec![PlugDial {
                     id: "by".into(),
                     label: "How much".into(),
