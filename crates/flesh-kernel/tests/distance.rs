@@ -231,6 +231,7 @@ fn field_steps_never_cross_the_surface() {
                     continues: false,
                     is_secondary: false,
                     rooting: Rooting::GoesOn,
+                    along: [0.0, 1.0],
                 }
             })
             .collect();
