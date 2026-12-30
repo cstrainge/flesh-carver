@@ -31,9 +31,11 @@ fn change_number(i: u32) -> f32 {
 }
 
 // The marked segments with flesh, group by group, and where each group starts.
-const MOST_KEPT = 192u;
+const MOST_KEPT = 512u;
 const MOST_GROUPS = 32u;
 var<private> kept: array<u32, MOST_KEPT>;
+// How far each of them is at least.
+var<private> kept_least: array<f32, MOST_KEPT>;
 var<private> kept_from: array<u32, MOST_GROUPS + 1u>;
 
 // Whether one group has all that another has, and at least as much of each bone. Then it is
@@ -61,8 +63,7 @@ fn covers(group: u32, other: u32) -> bool {
 
 // Takes back the marks of groups that make no difference here. Limbs that are fused are in
 // many groups, which are only different elsewhere.
-fn thin_out(to: u32, count: u32, groups: u32) {
-    kept_from[groups] = count;
+fn thin_out(to: u32, groups: u32) {
     var gone = 0u;
     for (var other = 0u; other < groups; other++) {
         for (var group = 0u; group < groups && spend(); group++) {
@@ -78,6 +79,19 @@ fn thin_out(to: u32, count: u32, groups: u32) {
                 }
             }
             break;
+        }
+    }
+}
+
+// Takes back the marks of parts that turned out to be too far away to matter, once it is known how
+// near the flesh is at `most`. Those that came before the nearest one got marked as well.
+fn drop_far(to: u32, count: u32, most: f32, softest: f32) {
+    for (var i = 0u; i < count && spend(); i++) {
+        let segment = kept[i];
+        // A part pulls on one that pulls on another, so not just its own softness counts.
+        let is_far = kept_least[i] >= most + segments[segment].softness + 2.0 * softest;
+        if is_far && segments[segment].fold_height == 0.0 {
+            map[to + CELL_MASKS + segment / 32u] &= ~(1u << (segment % 32u));
         }
     }
 }
@@ -146,6 +160,7 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     let count = sizes.segments;
     let words = sizes.map;
     var kept_count = 0u;
+    var softest = 0.0;
     var groups = 0u;
     var kept_group = 0u;
     for (var word = 0u; word < words && spend(); word++) {
@@ -214,6 +229,8 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
                 }
                 if kept_count < MOST_KEPT {
                     kept[kept_count] = i;
+                    kept_least[kept_count] = least;
+                    softest = max(softest, softness);
                 }
                 kept_count++;
             }
@@ -223,8 +240,13 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
         }
         map[to + CELL_MASKS + word] = marked;
     }
-    if groups > 1u && groups <= MOST_GROUPS && kept_count <= MOST_KEPT {
-        thin_out(to, kept_count, groups);
+    if groups > 0u && groups <= MOST_GROUPS && kept_count <= MOST_KEPT {
+        kept_from[groups] = kept_count;
+        thin_out(to, groups);
+        // Not in a block, or its cells would take groups for the same that are not.
+        if !is_block {
+            drop_far(to, kept_count, min(most_here, most_before), softest);
+        }
     }
     d = min(d, nearest_group);
     most = min(d + doubt, min(most_here, most_before));
