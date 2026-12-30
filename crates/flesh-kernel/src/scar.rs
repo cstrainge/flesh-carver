@@ -54,6 +54,8 @@ pub struct Scar {
     /// Whether a [`Brush::Edge`] leaves what bulges beside it alone, see
     /// [`spares`](Self::spares).
     spares: bool,
+    /// Whether it goes over into limbs that it only crosses, see [`eases`](Self::eases).
+    eases: bool,
     /// Whether it opens the skin, so that what is inside shows. See [`Cuts`](crate::Cuts).
     cuts: bool,
     /// Whether it ends at the bones, see [`stops`](Self::stops).
@@ -121,6 +123,7 @@ impl Scar {
         Self {
             brush: Some((brush, strength)),
             spares: brush == Brush::Edge,
+            eases: brush.crosses(),
             ..Self::new(width)
         }
     }
@@ -396,6 +399,7 @@ impl Scar {
             && self.tapers == other.tapers
             && self.tip == other.tip
             && self.spares == other.spares
+            && self.eases == other.eases
             && self.stops == other.stops
             && self.own == other.own
     }
@@ -437,6 +441,23 @@ impl Scar {
     pub fn with_spares(&self, spares: bool) -> Self {
         Self {
             spares: spares && matches!(self.brush, Some((Brush::Edge, _))),
+            ..self.clone()
+        }
+    }
+
+    /// Whether clay slopes down to the thin limbs that the stroke only crosses, and is held back
+    /// less the thicker they are. New ones do that. Those from before end in a cliff around each,
+    /// even around an arm where it grows out of the chest, and have to stay the way they were. The
+    /// same goes for steep edges of a wide stroke, which had ripples.
+    /// Brushes that even out, like Smooth, leave thin limbs alone as a whole either way.
+    pub fn eases(&self) -> bool {
+        self.eases
+    }
+
+    /// The same stroke with that or without.
+    pub fn with_ease(&self, eases: bool) -> Self {
+        Self {
+            eases: eases && self.brush.is_some_and(|(brush, _)| brush.crosses()),
             ..self.clone()
         }
     }
@@ -594,6 +615,7 @@ impl Scar {
             presses,
             tapers: self.tapers,
             spares: self.spares,
+            eases: self.eases,
             cuts: self.cuts,
             stops: self.stops,
             gash: self.gash,
@@ -664,6 +686,7 @@ impl Scar {
             presses: Vec::new(),
             tapers: false,
             spares: false,
+            eases: false,
             cuts: false,
             stops: false,
             gash: Gash::default(),

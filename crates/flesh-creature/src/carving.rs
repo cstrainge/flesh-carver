@@ -47,6 +47,8 @@
 //!   and is left out where it is 1. A stroke with `tapers` at the end of its first line is
 //!   narrower too where the pen pressed less. An `edge` with `spares` there hardly cuts into
 //!   what bulges beside it. Without the word it planes that off, as they all did once.
+//!   With `eases` there, clay slopes down to the thin limbs that the stroke only crosses, and
+//!   ends in a cliff around them without it. Steep edges have no ripples then either.
 //! - `trim` slices off what hangs past a line. Its four points are the ends of the line, how
 //!   deep it goes, and one on the side that comes off.
 //! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony`, `vein`, `flat`, `pinch`
@@ -164,6 +166,9 @@ const FLIPPED: &str = "flipped";
 
 /// Says of an `edge` that it hardly cuts into what bulges beside it.
 const SPARES: &str = "spares";
+
+/// Says of a stroke that clay slopes down to the thin limbs that it only crosses.
+const EASES: &str = "eases";
 
 /// Ends the line of a stroke that opens the skin.
 const CUTS: &str = "cuts";
@@ -906,6 +911,9 @@ fn stroke_text(stroke: &[Scar]) -> String {
         if scar.spares() {
             let _ = write!(text, " {SPARES}");
         }
+        if scar.eases() {
+            let _ = write!(text, " {EASES}");
+        }
         if scar.tapers() {
             let _ = write!(text, " {TAPERS}");
         }
@@ -1487,7 +1495,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         *scar = scar.with_gash(gash);
         return Some(());
     }
-    for word in [CUTS, TAPERS, SPARES] {
+    for word in [CUTS, TAPERS, EASES, SPARES] {
         let plain = line.strip_suffix(word);
         let plain = plain.and_then(|line| line.strip_suffix(' '));
         let plain = plain.filter(|line| (is_stroke || first == "lift") && line.contains(' '));
@@ -1498,6 +1506,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         let (scar, _) = last_of(strokes)?;
         *scar = match word {
             CUTS => scar.with_cut(true),
+            EASES => scar.with_ease(true),
             SPARES => scar.with_spares(true),
             _ => scar.with_taper(true),
         };
@@ -1584,6 +1593,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 };
                 scar.with_girth(girth)
                     .with_spares(false)
+                    .with_ease(false)
                     .on_slider(first.slider().cloned())
                     .put_in_bone(first.is_in_bone())
             };
@@ -1773,7 +1783,8 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             let girth = read_girth(&mut numbers)?;
             let scar = Scar::sculpting(brush, width, strength)
                 .with_girth(girth)
-                .with_spares(false);
+                .with_spares(false)
+                .with_ease(false);
             strokes.push(vec![(scar, Vec::new())]);
         }
     }

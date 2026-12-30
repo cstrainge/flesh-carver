@@ -645,8 +645,13 @@ pub(crate) struct Buckets {
 
 impl Buckets {
     pub fn new(spots: &[Vec3], side: f32) -> Self {
+        Self::some(spots, side, |_| true)
+    }
+
+    /// Only those points that `is_in` says.
+    pub fn some(spots: &[Vec3], side: f32, is_in: impl Fn(usize) -> bool) -> Self {
         let mut cells: HashMap<_, Vec<usize>> = HashMap::new();
-        for (i, p) in spots.iter().enumerate() {
+        for (i, p) in spots.iter().enumerate().filter(|(i, _)| is_in(*i)) {
             cells.entry(Self::cell(*p, side)).or_default().push(i);
         }
         Self { side, cells }

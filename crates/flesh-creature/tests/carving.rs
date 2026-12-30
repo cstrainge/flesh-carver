@@ -480,7 +480,10 @@ fn strokes_stay_with_their_slider() {
     carving.strokes = strokes;
     document.save_carving(&carving).unwrap();
     let text = carve(&path);
-    assert!(text.contains("\nclay 0.02 0.5 slider scabs\n"), "{text}");
+    assert!(
+        text.contains("\nclay 0.02 0.5 eases slider scabs\n"),
+        "{text}"
+    );
     assert!(
         text.contains("\npaint slider 0.02 1 slider scabs\n"),
         "{text}"
@@ -551,15 +554,15 @@ fn cuts_and_what_they_show_are_kept() {
     document.save_carving(&carving).unwrap();
     let text = carve(&path);
     for line in [
-        "clay 0.02 -0.5 tapers cuts",
-        "lift 0.02 -0.5 cuts",
+        "clay 0.02 -0.5 eases tapers cuts",
+        "lift 0.02 -0.5 eases cuts",
         "paint tip 0.02 1 tip splatter hard 0.9 apart 0.75 turned 1 sized 0.6 strewn 0.9 fading 0.2 seed 4711 flipped",
         "lift 0.02 1",
-        "clay 0.02 -0.5 cuts ragged 0.4 burnt 1",
-        "clay 0.02 -0.5 cuts slider scabs",
-        "clay 0.02 -0.5 cuts ragged 0.4 burnt 1 stops",
-        "lift 0.02 -0.5 stops",
-        "clay 0.02 -0.5 cuts ragged 0.4 burnt 1 stops slider scabs",
+        "clay 0.02 -0.5 eases cuts ragged 0.4 burnt 1",
+        "clay 0.02 -0.5 eases cuts slider scabs",
+        "clay 0.02 -0.5 eases cuts ragged 0.4 burnt 1 stops",
+        "lift 0.02 -0.5 eases stops",
+        "clay 0.02 -0.5 eases cuts ragged 0.4 burnt 1 stops slider scabs",
         "mask fat kept inside 0.0125 look #955F57 0.64 0",
         "mask skull inside bones",
     ] {
@@ -600,9 +603,12 @@ fn strokes_remember_how_thick_their_limb_was() {
     ]);
     document.save_carving(&carving).unwrap();
     let text = carve(&path);
-    assert!(text.contains("\nclay 0.02 0.5 0.04\n"), "{text}");
-    assert!(text.contains(" 0.02 0.5 0.04 slider scabs\n"), "{text}");
-    assert!(text.contains("\nclay 0.03 0.5\n"), "{text}");
+    assert!(text.contains("\nclay 0.02 0.5 0.04 eases\n"), "{text}");
+    assert!(
+        text.contains(" 0.02 0.5 0.04 eases slider scabs\n"),
+        "{text}"
+    );
+    assert!(text.contains("\nclay 0.03 0.5 eases\n"), "{text}");
 
     let again = Document::open(&path).unwrap();
     assert!(again.carving_notices().is_empty());
@@ -696,7 +702,7 @@ fn what_someone_wrote_stays_as_they_wrote_it() {
             "\tturn   spine.2 (0,  0, 34.38)   // not too far\n",
             "\tturn spine.2 (0, 0, 28.65) // not too far\n\tpin spine.1\n",
         )
-        .replace("\tclay 0.02  0.5\n", "\tclay 0.02 0.75\n")
+        .replace("\tclay 0.02  0.5\n", "\tclay 0.02 0.75 eases\n")
         .replace(
             "\t\t// the deep end\n\t\tspine.1 0.6 0 0\n",
             "\t\tspine.1 0.6 0 0\n\t\t// the deep end\n",
@@ -1031,14 +1037,41 @@ fn edges_from_before_stay_the_way_they_were() {
     carving.strokes.push(vec![old.clone(), old]);
     document.save_carving(&carving).unwrap();
     let text = carve(&path);
-    for line in ["edge 0.02 0.5 spares", "lift 0.02 0.5 spares"] {
+    for line in ["edge 0.02 0.5 spares eases", "lift 0.02 0.5 spares eases"] {
         assert!(text.contains(&format!("\n{line}\n")), "{line}: {text}");
     }
-    assert!(text.contains("\nedge 0.02 0.5\n"), "{text}");
+    assert!(text.contains("\nedge 0.02 0.5 eases\n"), "{text}");
     let again = Document::open(&path).unwrap();
     assert!(again.carving_notices().is_empty());
     let read = again.carving().strokes[count..].iter().flatten();
     let read: Vec<_> = read.map(Scar::spares).collect();
+    assert_eq!(read, [true, true, false, false]);
+}
+
+#[test]
+fn strokes_from_before_end_at_limbs_the_way_they_did() {
+    let path = scarred("eases", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let mut carving = document.carving().clone();
+    let count = carving.strokes.len();
+    let points = carving.strokes[0][0].points().to_vec();
+    let new = Scar::sculpting(Brush::Clay, 0.02, 0.5).with_points(points);
+    let old = new.with_ease(false);
+    carving.strokes.push(vec![new.clone(), new]);
+    carving.strokes.push(vec![old.clone(), old]);
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    for line in [
+        "clay 0.02 0.5 eases",
+        "lift 0.02 0.5 eases",
+        "clay 0.02 0.5",
+    ] {
+        assert!(text.contains(&format!("\n{line}\n")), "{line}: {text}");
+    }
+    let again = Document::open(&path).unwrap();
+    assert!(again.carving_notices().is_empty());
+    let read = again.carving().strokes[count..].iter().flatten();
+    let read: Vec<_> = read.map(Scar::eases).collect();
     assert_eq!(read, [true, true, false, false]);
 }
 
