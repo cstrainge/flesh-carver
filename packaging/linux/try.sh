@@ -17,6 +17,7 @@ flesh-carver check "$creature"
 flesh-carver plugins
 [ -f /opt/flesh-carver/LIBRARIES.txt ]
 [ -f /opt/flesh-carver/models/mantis.flesh ]
+[ -f /opt/flesh-carver/models/parts/claw.flesh ]
 . /etc/os-release
 newer=
 if [ "$VERSION_CODENAME" = bookworm ]; then
@@ -43,19 +44,21 @@ mkdir -p -m 700 "$HOME" "$XDG_RUNTIME_DIR"
 Xvfb :7 -screen 0 1400x900x24 > /dev/null 2>&1 &
 sleep 2
 gio open "$mine" &
-# A window alone says little, so this waits until there is something in it.
+# A window alone says little, so this waits until the creature is in it. Before that there is only
+# the loading card, and the window does not have the creature's name yet.
 picture=$pictures/linux-$(echo "$1" | tr : -).png
 colors=0
 for try in $(seq 30); do
     sleep 4
     import -window root "$picture"
     colors=$(identify -format %k "$picture")
-    [ "$colors" -lt 5000 ] || break
+    window=$(xdotool search --onlyvisible --class flesh-carver | head -1)
+    title=$([ -z "$window" ] || xdotool getwindowname "$window")
+    case $title in *"my arm é"*) [ "$colors" -lt 5000 ] || break ;; esac
 done
-window=$(xdotool search --onlyvisible --class flesh-carver | head -1)
-echo "Window after $((try * 4)) seconds: $(xdotool getwindowname "$window"), $colors colors"
+echo "Window after $((try * 4)) seconds: $title, $colors colors"
 [ "$colors" -ge 5000 ]
-xdotool getwindowname "$window" | grep -q "my arm é"
+echo "$title" | grep -q "my arm é"
 sleep 15
 import -window root "$picture"
 pkill -x flesh-carver
