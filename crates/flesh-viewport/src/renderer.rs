@@ -81,6 +81,8 @@ pub struct Gpu {
     is_lost: Arc<AtomicBool>,
     /// How many images are under way.
     images: Arc<AtomicUsize>,
+    /// How many microseconds anything waited for the card so far.
+    waited: Arc<AtomicU64>,
     /// Whether the rest of the screen is drawn by the same chip that has little to spare. macOS
     /// drops what takes long there, and before long everything after it.
     is_shared: bool,
@@ -214,6 +216,7 @@ impl Gpu {
             queue,
             is_lost,
             images: Arc::default(),
+            waited: Arc::default(),
             is_shared,
             receipts,
         })
@@ -241,8 +244,34 @@ impl Gpu {
     /// leave the creature as it is: whatever the hand does by then goes into the next one. Any
     /// more images would only queue up, and go on moving long after the hand has stopped.
     pub fn is_busy(&self) -> bool {
+        self.images_ahead() > 0
+    }
+
+    /// How many images the card still has to draw or is at.
+    pub fn images_ahead(&self) -> usize {
         let is_there = self.device.poll(wgpu::PollType::Poll).is_ok();
-        is_there && !self.is_lost() && self.images.load(Ordering::Acquire) > 0
+        match is_there && !self.is_lost() {
+            true => self.images.load(Ordering::Acquire),
+            false => 0,
+        }
+    }
+
+    /// Waits until the card is done with everything.
+    pub(crate) fn wait(&self) {
+        let start = Instant::now();
+        // This only fails if the card is lost, which `is_lost` tells.
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        self.count_wait(start.elapsed());
+    }
+
+    pub(crate) fn count_wait(&self, time: Duration) {
+        let time = u64::try_from(time.as_micros()).unwrap_or(u64::MAX);
+        self.waited.fetch_add(time, Ordering::Relaxed);
+    }
+
+    /// How long this program has waited for the card so far, all in all.
+    pub fn waited(&self) -> Duration {
+        Duration::from_micros(self.waited.load(Ordering::Relaxed))
     }
 
     /// Whether the graphics card has given up. Everything on it is gone then, and only opening
@@ -1816,8 +1845,7 @@ impl Renderer {
 
 /// Until the card has nothing left to do.
 fn wait(gpu: &Gpu) {
-    // This only fails if the card is lost, which `Gpu::is_lost` tells.
-    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    gpu.wait();
 }
 
 /// A way to draw the creature without its hair.
