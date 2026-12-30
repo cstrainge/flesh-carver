@@ -138,9 +138,6 @@ fn smooth_normal(p: vec3f) -> vec3f {
 // How far apart the two may be, for each unit of slope. While something moves faster than the card
 // can follow, a little more is better than fewer pixels.
 const SMOOTH = 0.01;
-// How far around a look its short list still holds, in cells of the map: at least and at most.
-const SHORT_LEAST = 0.1;
-const SHORT_MOST = 0.25;
 const SMOOTH_MOVING = 0.03;
 
 fn surface_normal(p: vec3f, h: f32, skin: f32) -> vec3f {
@@ -167,12 +164,10 @@ fn surface_normal(p: vec3f, h: f32, skin: f32) -> vec3f {
     }
     clay_measure(p, h * sqrt(3.0), skin);
     var slope = vec3f(0.0);
-    goes_short = true;
     for (var i = 0u; i < 4u; i++) {
         let way = cube_corner(i);
         slope += way * field_distance(p + way * h);
     }
-    goes_short = false;
     clay_measured();
     return normalize(slope);
 }
@@ -376,22 +371,10 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
             }
             break;
         }
-        // Looks that close in on the skin are next to each other. How far off a fold is, which a
-        // short list does not know, only matters to one that walks.
-        goes_short = state != WALKS && distance(p, short_at) < 0.5 * short_reach;
-        makes_short = !goes_short;
-        if makes_short {
-            let edge = map_number(MAP_EDGE);
-            short_reach = clamp(4.0 * view.pixel * t, SHORT_LEAST * edge, SHORT_MOST * edge);
-        }
         let flesh = flesh_in(p, view.flesh_slope, cell.at);
-        makes_short = false;
-        goes_short = false;
         found = flesh;
         if steps_left == 0u && !ran_out {
-            // It only got to see some of the flesh, so this says nothing, and neither does the short
-            // list that it left.
-            short_at = vec3f(1e30);
+            // It only got to see some of the flesh, so this says nothing.
             continue;
         }
         let slope = min(flesh.slope, 1.15 * steep);
@@ -596,6 +579,22 @@ fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
             return 0.0;
         }
         t += max(away / max(map_number(cell.at + CELL_STEEP), 1.0), 0.004);
+    }
+    return smoothstep(0.0, 1.0, light);
+}
+
+// How much of the sky is free that way, for the shine at an outline. It fades over a wide angle:
+// with the edge of a shadow, the middle of a bright fold would turn into a dark line.
+fn sky_beyond(origin: vec3f, ray: vec3f) -> f32 {
+    var light = 1.0;
+    var t = 0.012;
+    for (var i = 0; i < 6; i++) {
+        let p = origin + ray * t;
+        let cell = cell_at(p);
+        if cell.room <= t {
+            light = min(light, 0.5 + 1.5 * solid_distance(p, cell) / t);
+        }
+        t *= 1.8;
     }
     return smoothstep(0.0, 1.0, light);
 }
@@ -893,7 +892,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     // a pale line in front of it would look like a crack.
     var sky_seen = 1.0;
     if rim > 0.01 {
-        sky_seen = soft_shadow(p + n * 0.009, mirror);
+        sky_seen = sky_beyond(p + n * 0.009, mirror);
     }
     color += vec3f(0.16, 0.19, 0.25) * rim * sky_seen * occlusion * (0.35 + 0.65 * max(dot(n, view.sky), 0.0));
     return color;
@@ -1104,7 +1103,6 @@ fn eased(light: vec3f) -> vec3f {
 fn shade(uv: vec2f) -> vec4f {
     steps_left = MOST_STEPS;
     ran_out = false;
-    short_at = vec3f(1e30);
     let ray = normalize(view.forward + view.right * uv.x + view.up * uv.y);
     var color = background(uv);
     var t = -1.0;

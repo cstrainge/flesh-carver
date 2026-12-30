@@ -7,7 +7,7 @@
 use std::{
     collections::HashMap,
     fmt::{self, Write},
-    hash::{DefaultHasher, Hash, Hasher},
+    hash::{BuildHasherDefault, Hash, Hasher},
     sync::{LazyLock, Mutex, MutexGuard},
 };
 
@@ -16,21 +16,101 @@ use glam::{Quat, Vec3};
 /// Stands for everything that was put into it. Two that are different never come out the
 /// same in practice: that takes about 2^64 of them.
 #[derive(Clone)]
-pub(crate) struct Digest([DefaultHasher; 2]);
+pub(crate) struct Digest(Mixer);
 
 pub(crate) type Key = [u64; 2];
 
+/// Mixes numbers into two others that depend on every bit of them and on their order. It is
+/// several times as fast as the one of the standard library, which also withstands somebody
+/// who looks for two that come out the same. Nobody does here.
+#[derive(Clone)]
+pub(crate) struct Mixer(Key);
+
+impl Default for Mixer {
+    fn default() -> Self {
+        Self([MIX[2], MIX[3]])
+    }
+}
+
+/// For maps with small keys that are asked often.
+pub(crate) type BuildMixer = BuildHasherDefault<Mixer>;
+
+/// Odd numbers without a pattern, from the digits of pi.
+const MIX: [u64; 4] = [
+    0x243f_6a88_85a3_08d3,
+    0x1319_8a2e_0370_7345,
+    0xa409_3822_299f_31d1,
+    0x082e_fa98_ec4e_6c89,
+];
+
+/// The two halves of a product on top of each other.
+fn folded(a: u64, b: u64) -> u64 {
+    let product = u128::from(a) * u128::from(b);
+    product as u64 ^ (product >> 64) as u64
+}
+
+impl Mixer {
+    fn mix(&mut self, n: u64) {
+        let [a, b] = self.0;
+        // Added again, so that nothing is lost where a product is zero.
+        self.0 = [
+            folded(a ^ n, MIX[0]).wrapping_add(a.rotate_left(23)),
+            folded(b ^ n, MIX[1]).wrapping_add(b.rotate_left(41)),
+        ];
+    }
+
+    fn key(&self) -> Key {
+        let [a, b] = self.0;
+        [
+            folded(a ^ MIX[2], b ^ MIX[3]) ^ a,
+            folded(b ^ MIX[0], a ^ MIX[1]) ^ b,
+        ]
+    }
+}
+
+impl Hasher for Mixer {
+    fn write(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        for word in words {
+            self.mix(u64::from_le_bytes(*word));
+        }
+        if !rest.is_empty() {
+            let mut word = [0; 8];
+            word[..rest.len()].copy_from_slice(rest);
+            self.mix(u64::from_le_bytes(word));
+        }
+        // Or a zero more or less at the end would make no difference.
+        self.mix(bytes.len() as u64);
+    }
+
+    fn write_u8(&mut self, n: u8) {
+        self.mix(n.into());
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.mix(n.into());
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.mix(n);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.mix(n as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.key()[0]
+    }
+}
+
 impl Digest {
     pub fn new() -> Self {
-        let mut both = [DefaultHasher::new(), DefaultHasher::new()];
-        both[1].write_u8(1);
-        Self(both)
+        Self(Mixer::default())
     }
 
     pub fn put(&mut self, what: impl Hash) -> &mut Self {
-        for hasher in &mut self.0 {
-            what.hash(hasher);
-        }
+        what.hash(&mut self.0);
         self
     }
 
@@ -58,7 +138,7 @@ impl Digest {
     }
 
     pub fn key(&self) -> Key {
-        self.0.each_ref().map(DefaultHasher::finish)
+        self.0.key()
     }
 }
 
@@ -139,6 +219,25 @@ mod tests {
         assert_eq!(MEMO.get(key(1.0), || 1), 1);
         assert_eq!(MEMO.get(key(1.0), || panic!("it is known")), 1);
         assert_eq!(MEMO.get(key(1.0 + f32::EPSILON), || 2), 2);
+    }
+
+    #[test]
+    fn tells_close_things_apart() {
+        let mut known = std::collections::HashSet::new();
+        for i in 0..40_000u32 {
+            let n = f32::from_bits(0x3f80_0000 + i);
+            // Alone, in either place of a pair, and with zeros around it.
+            let one = Digest::new().number(n).key();
+            let first = Digest::new().number(n).number(0.0).key();
+            let second = Digest::new().number(0.0).number(n).key();
+            let pair = Digest::new().numbers([n, 0.0]).key();
+            for key in [one, first, second, pair] {
+                // Each half has to do by itself.
+                assert!(key.into_iter().all(|half| known.insert(half)), "{i}");
+            }
+        }
+        let text = |s: &str| Digest::new().put(s).key();
+        assert_ne!(text("arm"), text("arm\0"));
     }
 
     #[test]
