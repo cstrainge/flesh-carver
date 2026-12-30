@@ -1921,15 +1921,15 @@ pub mod tests {
         let mut app = palm();
         let root = |app: &App| app.studio.flesh().part("index.1").unwrap().posed.start();
         let on = pick_index(&mut app);
-        let (before, edits, view) = (root(&app), app.studio.edits(), app.camera.yaw);
+        let (before, edits, view) = (root(&app), app.studio.place(), app.camera.yaw);
         assert!(app.held_limb_under_cursor().is_some());
         // Another click changes nothing.
         drag(&mut app, on, on);
-        assert_eq!(app.studio.edits(), edits);
+        assert_eq!(app.studio.place(), edits);
         assert!(app.limb_in_hand().is_some());
         let to = Point::new(on.x + 25.0, on.y + 15.0);
         drag(&mut app, on, to);
-        assert_ne!(app.studio.edits(), edits);
+        assert_ne!(app.studio.place(), edits);
         assert_eq!(app.camera.yaw, view);
         assert!(root(&app).distance(before) > 1e-3);
         app.act(Action::Undo);
@@ -1944,12 +1944,12 @@ pub mod tests {
         app.key(Key::Escape);
         assert!(app.drag.is_none());
         assert!(root(&app).distance(before) < 1e-5);
-        assert_eq!(app.studio.edits(), edits);
+        assert_eq!(app.studio.place(), edits);
         app.moved(on);
         app.go_on_to(Instant::now());
         app.button(MouseButton::Left, false);
         assert!(root(&app).distance(before) < 1e-5);
-        assert_eq!(app.studio.edits(), edits);
+        assert_eq!(app.studio.place(), edits);
     }
 
     #[test]
@@ -1967,18 +1967,18 @@ pub mod tests {
         assert!(app.joint_under_cursor().is_none(), "beside the joint");
         assert!(app.held_joint_under_cursor().is_some());
         assert_eq!(app.pointer, CursorIcon::Move);
-        let (before, edits, view) = (place(&app), app.studio.edits(), app.camera.yaw);
+        let (before, edits, view) = (place(&app), app.studio.place(), app.camera.yaw);
         let to = Point::new(on.x + 25.0, on.y + 15.0);
         drag(&mut app, on, to);
         assert_eq!(app.camera.yaw, view);
         assert!(place(&app).distance(before) > 1e-3);
         assert_eq!(app.selected.as_deref(), Some("index.1"));
         app.act(Action::Undo);
-        assert_eq!(app.studio.edits(), edits);
+        assert_eq!(app.studio.place(), edits);
         // A click there still picks the whole finger.
         drag(&mut app, on, on);
         assert!(app.is_whole && app.limb_in_hand().is_some());
-        assert_eq!(app.studio.edits(), edits);
+        assert_eq!(app.studio.place(), edits);
     }
 
     #[test]

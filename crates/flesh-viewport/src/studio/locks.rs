@@ -1,6 +1,7 @@
 //! Locks of hair that the artist pulls out of the skin.
 
 use std::{
+    collections::HashMap,
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -178,6 +179,33 @@ impl Studio {
             self.note_laid(&which, &shown);
             shown
         });
+        self.show_hair(which, shown);
+    }
+
+    /// The same if the body has not changed since, and only strokes that `is_new` tells have.
+    pub(super) fn comb_only(&mut self, is_new: impl Fn(usize) -> bool + Sync) {
+        if self.depth < Anatomy::Hair || self.is_hair_behind() {
+            return self.comb();
+        }
+        let which = std::mem::take(&mut self.hair.which).into_iter();
+        let known: HashMap<Which, Lock> = which.zip(self.hair.shown.drain(..)).collect();
+        let strokes = self.strokes.iter().enumerate();
+        let all = strokes.flat_map(|(i, stroke)| (0..stroke.len()).map(move |side| (i, side)));
+        let which: Vec<Which> = all
+            .filter(|(i, side)| self.strokes[*i][*side].hair().is_some())
+            .collect();
+        let (flesh, strokes) = (self.flesh(), &self.strokes);
+        let shown = which.par_iter().map(|(i, side)| {
+            let known = known.get(&(*i, *side)).filter(|_| !is_new(*i));
+            let known = known.cloned();
+            known.or_else(|| hung(flesh, &strokes[*i][*side], seed(*i, *side)))
+        });
+        let shown: Vec<_> = shown.collect();
+        self.note_laid(&which, &shown);
+        self.show_hair(which, shown);
+    }
+
+    fn show_hair(&mut self, which: Vec<Which>, shown: Vec<Option<Lock>>) {
         let there = which.into_iter().zip(shown);
         let there = there.filter_map(|(which, lock)| Some((which, lock?)));
         (self.hair.which, self.hair.shown) = there.unzip();
@@ -658,10 +686,11 @@ impl Studio {
         self.onto_layer(&mut stroke);
         self.strands.push(self.trace(&stroke));
         self.strokes.push(stroke);
-        self.undone.clear();
+        self.undo.did_strokes(self.strokes.len() - 1);
         self.courses.take();
-        self.hair.picked = Some((self.strokes.len() - 1, 0));
-        self.comb();
+        let last = self.strokes.len() - 1;
+        self.hair.picked = Some((last, 0));
+        self.comb_only(|stroke| stroke == last);
     }
 
     /// Puts something else in the place of the picked lock or row.
@@ -679,9 +708,7 @@ impl Studio {
             return;
         };
         if before != self.strokes[stroke] {
-            self.changes
-                .push((self.strokes.len(), Change::Stroke(stroke, before)));
-            self.undone.clear();
+            self.did(Change::Stroke(stroke, before));
         }
     }
 
@@ -739,7 +766,7 @@ impl Studio {
         let Some(picked) = self.hair.picked else {
             return false;
         };
-        // Its place stays, because undo goes by the number of strokes.
+        // Its place stays, because others are known by their number.
         self.change_lock(picked, None);
         self.hair.picked = Some(picked);
         self.keep_lock();

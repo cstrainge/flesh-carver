@@ -19,6 +19,9 @@ New-Item -ItemType Directory -Force $staged, target/downloads | Out-Null
 Copy-Item "target/$target/release/flesh-carver.exe" $staged
 rustc -C opt-level=s -C strip=symbols -C target-feature=+crt-static --edition 2024 `
     -o "$staged/flesh-carver.com" packaging/windows/console.rs
+cargo build --locked --release --manifest-path packaging/windows/explorer/Cargo.toml `
+    --target $target --target-dir target/explorer
+Copy-Item "target/explorer/$target/release/explorer.dll" "$staged/flesh-carver-explorer.dll"
 Copy-Item LICENSE-MIT, LICENSE-APACHE, target/staged/LIBRARIES.txt, crates/flesh-kernel/THIRD-PARTY.md $staged
 Copy-Item packaging/windows/creature.ico $staged
 Copy-Item -Recurse extensions $staged

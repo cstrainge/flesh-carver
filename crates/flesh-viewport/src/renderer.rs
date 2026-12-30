@@ -3,8 +3,8 @@ use std::{
     collections::HashMap,
     error::Error,
     ops::Range,
-    sync::Arc,
     sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -116,6 +116,9 @@ struct Receipts {
     /// The number of the last work that was done.
     last: wgpu::Buffer,
     next: AtomicU32,
+    /// Held from asking for a receipt until it was read. The buffer cannot be written while
+    /// another thread reads it.
+    turn: Mutex<()>,
 }
 
 impl Receipts {
@@ -136,6 +139,7 @@ impl Receipts {
                 mapped_at_creation: false,
             }),
             next: AtomicU32::new(0),
+            turn: Mutex::new(()),
         }
     }
 
@@ -243,9 +247,12 @@ impl Gpu {
     /// Has the card do this, and waits until it is done. If it was dropped, the card counts as
     /// lost: whatever this was to draw is missing, and macOS soon drops everything else too.
     pub(crate) fn run(&self, mut encoder: wgpu::CommandEncoder) {
+        let turn = self.receipts.turn.lock();
+        let turn = turn.unwrap_or_else(PoisonError::into_inner);
         let number = self.receipts.ask(&mut encoder);
         self.queue.submit([encoder.finish()]);
         let done = self.receipts.read(&self.device);
+        drop(turn);
         if done != Some(number) && !self.is_lost.swap(true, Ordering::AcqRel) {
             eprintln!("flesh-carver: the graphics card dropped a piece of work");
         }
@@ -2146,6 +2153,21 @@ mod tests {
 
     fn gpu() -> Gpu {
         Gpu::open(&wgpu::Instance::default(), None).expect("a graphics device")
+    }
+
+    #[test]
+    fn two_at_a_time_do_not_get_in_each_others_way() {
+        let gpu = gpu();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..200 {
+                        gpu.run(gpu.device.create_command_encoder(&Default::default()));
+                    }
+                });
+            }
+        });
+        assert!(!gpu.is_lost());
     }
 
     #[test]

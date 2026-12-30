@@ -149,9 +149,7 @@ impl Studio {
             return;
         }
         let before = std::mem::replace(&mut self.moves, moves.into());
-        self.changes
-            .push((self.strokes.len(), Change::Moves(before)));
-        self.undone.clear();
+        self.did(Change::Moves(before));
     }
 
     /// Lets all moves follow a change to the body. That goes with the last step to undo.
@@ -162,10 +160,8 @@ impl Studio {
             return;
         }
         let before = std::mem::replace(&mut self.moves, moves.into());
-        if let Some((strokes, last)) = self.changes.pop() {
-            let last = Change::WithMoves(Box::new(last), before);
-            self.changes.push((strokes, last));
-        }
+        self.undo
+            .amend(|last| Change::WithMoves(Box::new(last), before));
     }
 }
 
