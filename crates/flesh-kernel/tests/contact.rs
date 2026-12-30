@@ -58,7 +58,7 @@ fn thighs_touch_and_do_not_melt() {
     let (mut body, _) = legs(-0.03);
     let apart = body.compile().unwrap();
     assert!(corner(&apart, -0.4) > 0.4, "{}", corner(&apart, -0.4));
-    assert!(!apart.contacts().is_empty());
+    assert!(!apart.meetings().is_empty());
     // Where they come out of the body they do melt.
     assert!(corner(&apart, -0.1) < 0.2, "{}", corner(&apart, -0.1));
 
@@ -71,18 +71,51 @@ fn thighs_touch_and_do_not_melt() {
     assert!(body.fuses().is_empty());
 }
 
+/// The two legs swung this far toward each other.
+fn swung(gap: f32, angle: f32) -> Field {
+    let (body, [left, right]) = legs(gap);
+    let mut pose = Pose::default();
+    pose.bend(left, Quat::from_rotation_z(angle));
+    pose.bend(right, Quat::from_rotation_z(-angle));
+    body.compile_posed(&pose).unwrap()
+}
+
+/// How far the front of a leg stands out, seen from the middle of that leg.
+fn beside(field: &Field, middle: f32) -> f32 {
+    let from = Vec3::new(middle - 0.055, -0.4, 1.0);
+    field.raycast(from, Vec3::NEG_Z).unwrap().z
+}
+
 #[test]
 fn what_is_squeezed_bulges_beside_the_crease() {
-    let front = |field: &Field, x: f32| {
-        let hit = field.raycast(Vec3::new(x, -0.4, 1.0), Vec3::NEG_Z);
-        hit.unwrap().z
+    let (wide, close) = (swung(0.3, 0.15), swung(0.05, 0.15));
+    let inward = 0.34 * 0.15_f32.sin();
+    let (far, near) = (0.25 - inward, 0.125 - inward);
+    assert!(beside(&close, near) > beside(&wide, far) + 0.004);
+}
+
+/// A body built out of limbs that overlap looks the way it was built. Only what a pose adds
+/// to the overlap is squeezed out.
+#[test]
+fn limbs_that_overlap_at_rest_do_not_push_each_other_out() {
+    for overlap in [0.03, 0.05, 0.09] {
+        let field = swung(-overlap, 0.0);
+        assert!(!field.meetings().is_empty());
+        assert!(field.contacts().is_empty(), "{overlap}");
+        let alone = beside(&swung(0.3, 0.0), 0.25);
+        let built = beside(&field, 0.1 - 0.5 * overlap);
+        assert!((built - alone).abs() < 1e-3, "{built} and {alone}");
+    }
+    // Swung closer it comes on from nothing.
+    let height = |angle: f32| {
+        let field = swung(-0.02, angle);
+        field.contacts().first().map_or(0.0, |fold| fold.height)
     };
-    let (wide, _) = legs(0.2);
-    let (close, _) = legs(-0.05);
-    let (wide, close) = (wide.compile().unwrap(), close.compile().unwrap());
-    // The same place on the leg, seen from its own middle.
-    let beside = |field: &Field, middle: f32| front(field, middle - 0.055);
-    assert!(beside(&close, 0.075) > beside(&wide, 0.2) + 0.004);
+    let heights: Vec<_> = (0..20).map(|i| height(i as f32 * 0.005)).collect();
+    assert_eq!(heights[0], 0.0);
+    assert!(heights[1] < 0.004, "{heights:?}");
+    assert!(heights.is_sorted(), "{heights:?}");
+    assert!(heights[19] > 0.01, "{heights:?}");
 }
 
 #[test]
@@ -143,7 +176,7 @@ fn an_arm_hangs_beside_a_wide_flat_torso() {
     let hand = Joint::new(Vec3::new(half + 0.045, 0.05, 0.0), 0.05, 0.03);
     body.grow(shoulder, "arm.1", hand, Bone::default());
     let field = body.compile().unwrap();
-    assert!(!field.contacts().is_empty());
+    assert!(!field.meetings().is_empty());
     let mut fused = body.clone();
     fused.set_fused("arm", "body", true);
     let fused = fused.compile().unwrap();
