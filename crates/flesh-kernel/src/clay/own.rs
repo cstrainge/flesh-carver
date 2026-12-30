@@ -83,6 +83,13 @@ impl Clay {
             .is_some_and(|own| own.mixed.looks_at(here))
     }
 
+    /// Whether the dab in hand only carries clay along, and how far at most.
+    pub(super) fn own_carries(&self) -> Option<f32> {
+        let own = self.own.as_ref()?;
+        let recipe = &own.recipe;
+        recipe.only_drags().then(|| recipe.furthest(&own.mixed))
+    }
+
     /// Whether a dab does nothing to a page for sure.
     pub(super) fn own_skips(&self, own: &Own, dab: &Dab, corner: Vec3, voxel: f32) -> bool {
         let half = 0.5 * SIDE as f32 * voxel / dab.width;
@@ -145,6 +152,9 @@ impl Clay {
     ) -> Option<Box<Page>> {
         let voxel = self.step(grid);
         let recipe = &own.recipe;
+        let carries = recipe.only_drags();
+        // One of the grids brings the skin of the body itself.
+        let brings_body = !carries || self.is_own(dab, grid);
         let brick = ((corner - self.low) / (SIDE as f32 * voxel)).round();
         let brick = brick.to_array().map(|x| x as i32);
         let is_plain = grid == 1
@@ -152,7 +162,7 @@ impl Clay {
                 .iter()
                 .all(|at| self.page_at(*at, 2).is_none());
         let looks = |here: &[Here]| here.iter().any(|here| own.mixed.looks_at(*here));
-        let others = (looks(&[Here::Depth, Here::Clay]) || recipe.drags()).then(|| {
+        let others = (looks(&[Here::Depth, Here::Clay]) || recipe.drags() && !carries).then(|| {
             if is_plain {
                 return self.coarse_height(brick, false);
             }
@@ -214,9 +224,15 @@ impl Clay {
                 .sum();
             if way != Vec3::ZERO {
                 let source = q + way * dab.width;
-                let drawn = self.rough_base(q) - self.rough_base(source);
-                let others = others.as_ref().map_or(0.0, |others| others[i]);
-                change += self.lookup(source, false) - others + drawn - before;
+                if brings_body {
+                    change += self.rough_base(q) - self.rough_base(source);
+                }
+                change += if carries {
+                    self.sample(source, grid, false) - before
+                } else {
+                    let others = others.as_ref().map_or(0.0, |others| others[i]);
+                    self.lookup(source, false) - others - before
+                };
             }
             if change == 0.0 {
                 continue;
@@ -450,7 +466,7 @@ mod tests {
         ),
         (
             Brush::Pinch,
-            0.2,
+            0.01,
             "detail = 0.5
              thick = 0.6
              from_side = 0.9 * much * side * fade(away) * flat / 7.1111",

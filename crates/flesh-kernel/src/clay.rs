@@ -2467,7 +2467,9 @@ impl Clay {
                 let Some(own) = self.own.clone() else {
                     return;
                 };
-                if own.recipe.shapes() {
+                if own.recipe.only_drags() {
+                    self.carry(dab);
+                } else if own.recipe.shapes() {
                     self.work(dab, grid(BROAD / dab.detail));
                     if self.is_flattening(&dab) {
                         self.polish(&dab);
@@ -2483,13 +2485,7 @@ impl Clay {
             }
             Brush::Hair | Brush::Feathers | Brush::Trim => {}
             Brush::Move | Brush::Tug | Brush::Twist | Brush::Swell | Brush::Pinch => {
-                // All have to see the clay as it was before another one moved.
-                for outcome in [2, 1, 0].map(|grid| self.outcome(dab, grid)) {
-                    if outcome.grid == 0 && !self.is_full() && !self.is_sketch {
-                        self.keep_straight(&outcome);
-                    }
-                    self.commit(outcome);
-                }
+                self.carry(dab);
             }
         }
         self.add_up();
@@ -2760,6 +2756,17 @@ impl Clay {
         }
     }
 
+    /// Takes the clay of all grids along.
+    fn carry(&mut self, dab: Dab) {
+        // All have to see the clay as it was before another one moved.
+        for outcome in [2, 1, 0].map(|grid| self.outcome(dab, grid)) {
+            if outcome.grid == 0 && !self.is_full() && !self.is_sketch {
+                self.keep_straight(&outcome);
+            }
+            self.commit(outcome);
+        }
+    }
+
     /// Remembers what the coarse grid was like where it is about to change, for
     /// [`round_off`](Self::round_off).
     fn keep_straight(&mut self, outcome: &Outcome) {
@@ -2795,6 +2802,9 @@ impl Clay {
     fn is_own(&self, dab: &Dab, grid: usize) -> bool {
         match dab.brush {
             Brush::Pinch => grid == self.grid_for(dab.width, 2.0 * BROAD),
+            Brush::Own => {
+                self.own_carries().is_some() && grid == self.grid_for(dab.width, BROAD / dab.detail)
+            }
             _ => dab.flow.is_some() && grid > 0 && grid == self.grid_for(dab.width, BROAD),
         }
     }
@@ -2804,8 +2814,9 @@ impl Clay {
         let fine = grid > 0;
         // Where the skin of the body itself gets pinched.
         let is_own = self.is_own(&dab, grid);
-        let brings =
-            (dab.brush.grabs() || dab.is_evening() || dab.brush == Brush::Pinch) && !is_own;
+        let carries = self.own_carries();
+        let is_pinching = dab.brush == Brush::Pinch || carries.is_some();
+        let brings = (dab.brush.grabs() || dab.is_evening() || is_pinching) && !is_own;
         let bricks = match grid {
             2 if brings => self.reached_finest(&dab),
             1 if brings && dab.brush.grabs() => {
@@ -2828,6 +2839,7 @@ impl Clay {
             Brush::Twist | Brush::Swell if fine && !is_own => Some(dab.width),
             brush if brush.grabs() && fine && !is_own => Some(dab.pull.length() * dab.steps as f32),
             Brush::Pinch if !is_own => Some(PINCH / OVERLAP * dab.width),
+            Brush::Own if !is_own && carries.is_some() => carries.map(|far| far * dab.width),
             Brush::Paint if fine && self.is_broad(dab.width) && self.print.is_none() => Some(0.0),
             _ => None,
         };
