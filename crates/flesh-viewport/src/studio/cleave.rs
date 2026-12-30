@@ -5,7 +5,7 @@ use std::sync::Arc;
 use flesh_creature::{Cleave, Cleft};
 use flesh_kernel::{Field, Pose, Quat, Scar, Vec3, mirrored};
 
-use super::{Body, Dial, Studio, own_points};
+use super::{Body, Dial, Place, Studio, own_points};
 
 /// How far the halves go apart at first, compared with how long they are.
 const SPREAD: f32 = 0.25;
@@ -30,7 +30,7 @@ pub(super) struct Split {
     /// Each joint that is there twice now, and its copy.
     copies: Vec<(String, String)>,
     /// How many steps there were to undo right after it.
-    steps: usize,
+    place: Option<Place>,
     /// Whether a dial is changing it.
     is_tuned: bool,
 }
@@ -83,7 +83,7 @@ impl Studio {
             spread: SPREAD,
             turn: 0.0,
             copies: Vec::new(),
-            steps: 0,
+            place: None,
             is_tuned: false,
         };
         if !self.lay_split(&mut split) {
@@ -100,9 +100,9 @@ impl Studio {
     /// Whether the dials are for the limb that was split last, if this joint is where that
     /// was.
     pub fn tunes_split(&self, joint: &str) -> bool {
-        let is_last = |split: &Split| split.is_tuned || split.steps == self.changes.len();
+        let is_last = |split: &Split| split.is_tuned || split.place == Some(self.place());
         let mut split = self.split.iter();
-        split.any(|split| *split.shown == *joint && is_last(split) && self.undone.is_empty())
+        split.any(|split| *split.shown == *joint && is_last(split) && !self.can_redo())
     }
 
     /// The joint to go on with after a limb was split.
@@ -131,7 +131,7 @@ impl Studio {
         };
         if !split.is_tuned {
             self.undo();
-            self.undone.clear();
+            self.undo.forget_undone();
             split.is_tuned = true;
         }
         let old = (split.spread, split.turn);
@@ -175,7 +175,7 @@ impl Studio {
             }
         });
         split.is_tuned = false;
-        split.steps = self.changes.len();
+        split.place = Some(self.place());
     }
 
     /// Splits the limb of the body as it was before.
@@ -451,6 +451,6 @@ mod tests {
         let handle = studio.handle_named("tail.1").unwrap();
         assert!(studio.cleave(handle).is_err());
         assert_eq!(names(&studio), before);
-        assert!(studio.changes.is_empty());
+        assert!(studio.undo.steps() == 0);
     }
 }

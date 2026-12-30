@@ -397,6 +397,19 @@ impl Studio {
         self.sculpting.is_some()
     }
 
+    /// Whether what is being sculpted right now can't show, because another part covers this
+    /// skin at rest.
+    pub fn is_sculpting_in_vain(&self) -> bool {
+        let sculpting = self.sculpting.as_ref().filter(|now| now.plate.is_none());
+        let Some([at, ..]) = sculpting.and_then(|sculpting| sculpting.touch) else {
+            return false;
+        };
+        let flesh = self.flesh();
+        let at = flesh.untugged(at);
+        let coat = flesh.coat();
+        coat.is_some_and(|coat| coat.is_lost(at, flesh.bare_skin(at)))
+    }
+
     /// Whether a lump is in hand, which only cares where the pointer is and not how it
     /// got there.
     pub fn is_moving_lump(&self) -> bool {
@@ -557,8 +570,7 @@ impl Studio {
         if is_in_one {
             self.in_one.push(from..self.strokes.len());
         }
-        self.bundle(from);
-        self.undone.clear();
+        self.undo.did_strokes(from);
         // Scars lie on top of it.
         self.repose();
     }
@@ -943,7 +955,7 @@ impl Studio {
             remake.bare.fits(&rest) && remake.strokes.iter().all(|s| strokes.next() == Some(s))
         });
         if !is_under_way {
-            let is_saved = self.changes.is_empty();
+            let is_saved = self.undo.is_all_strokes();
             let strokes = self.strokes.clone();
             let is_known = behind.is_some() && !self.clay.is_bare();
             // Where only a finger changed, the rest of the arm can stay as it is.

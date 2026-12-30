@@ -235,21 +235,6 @@ impl Studio {
         }
         copies
     }
-
-    /// Remembers that all strokes from this one on were made at once.
-    pub(super) fn bundle(&mut self, from: usize) {
-        // What was undone is about to be forgotten.
-        self.bundles.retain(|bundle| bundle.end <= from);
-        if self.strokes.len() > from + 1 {
-            self.bundles.push(from..self.strokes.len());
-        }
-    }
-
-    /// Whether the strokes before and after this many belong together.
-    pub(super) fn is_bundled(&self, count: usize) -> bool {
-        let mut bundles = self.bundles.iter();
-        bundles.any(|bundle| bundle.start < count && count < bundle.end)
-    }
 }
 
 #[cfg(test)]
@@ -510,7 +495,6 @@ mod tests {
         compare(&studio);
         let last = studio.strokes.len() - 2;
         studio.strokes.remove(last);
-        studio.bundles.clear();
         studio.repose();
         settle(&mut studio);
         compare(&studio);
@@ -564,7 +548,7 @@ mod tests {
             // Longer and thicker, or only thicker.
             for (dials, bigger) in [(0..2, 1.8), (0..2, 0.55), (1..2, 1.8), (1..2, 0.55)] {
                 let is_whole = dials.len() == 2;
-                let steps = studio.changes.len();
+                let steps = studio.undo.steps();
                 for dial in dials {
                     let value = studio.whole_limb_dials(first)[dial].value;
                     assert!(studio.set_whole_limb_dial(first, dial, bigger * value));
@@ -581,7 +565,7 @@ mod tests {
                 } else {
                     assert!((0.6..1.6).contains(&ratio), "{brush:?} {bigger}: {ratio}");
                 }
-                while studio.changes.len() > steps {
+                while studio.undo.steps() > steps {
                     studio.undo();
                 }
                 studio.finish_clay();

@@ -1424,3 +1424,57 @@ fn edge_leaves_what_bulges_beside_it_unless_it_is_from_before() {
         "{new:?} {before:?}"
     );
 }
+
+#[test]
+fn skin_that_a_leg_covered_comes_out_smooth_when_the_leg_moves_away() {
+    let joint = |at: [f32; 3], radius: f32| Joint::new(Vec3::from(at), radius, 0.03);
+    let mut body = Armature::new("rump", joint([-0.3, 0.0, 0.0], 0.1));
+    let chest = joint([0.3, 0.0, 0.0], 0.1);
+    let chest = body.grow(Armature::ROOT, "chest", chest, Bone::default());
+    let hip = joint([0.0, 0.0, 0.07], 0.05);
+    let hip = body.sprout(Armature::ROOT, Some((chest, 0.5)), "hip", hip);
+    let foot = joint([0.2, 0.0, 0.1], 0.04);
+    body.grow(hip, "foot", foot, Bone::default());
+    let mold = body.compile().unwrap();
+    let mut clay = Clay::new(mold.clone());
+    // Over the leg and down to the flank on both sides, and a groove beside it.
+    for (brush, x) in [
+        (Brush::Clay, 0.08),
+        (Brush::Crease, 0.12),
+        (Brush::Clay, 0.16),
+    ] {
+        let mut stroke = Scar::sculpting(brush, 0.02, 1.0);
+        for i in -20..=20 {
+            let from = Vec3::new(x, 0.005 * i as f32, 1.0);
+            stroke.extend(clay.bind(mold.raycast(from, -Vec3::Z).unwrap()));
+        }
+        clay.add(&[stroke]);
+    }
+    let mut pose = Pose::default();
+    pose.bend(hip, Quat::from_rotation_z(1.7));
+    let posed = body.compile_posed(&pose).unwrap();
+    let worn = wearing(&posed, &clay);
+    // How much higher or lower the clay is than halfway between its neighbors.
+    let mut worst = (0.0, Vec3::ZERO);
+    for row in -6..=6 {
+        let heights = (0..240).filter_map(|i| {
+            let from = Vec3::new(0.07 + 0.0005 * i as f32, 0.004 * row as f32, 1.0);
+            let p = posed.raycast(from, -Vec3::Z)?;
+            Some((p, worn.bare_skin(p) - worn.distance(p).value))
+        });
+        for three in heights.collect::<Vec<_>>().windows(3) {
+            let kink = (three[1].1 - 0.5 * (three[0].1 + three[2].1)).abs();
+            if kink > worst.0 {
+                worst = (kink, three[1].0);
+            }
+        }
+    }
+    assert!(worst.0 < 0.0002, "{worst:?}");
+    // And a brush can tell where that is.
+    let is_lost = |y: f32| {
+        let from = Vec3::new(0.12, y, 1.0);
+        let p = posed.raycast(from, -Vec3::Z).unwrap();
+        worn.coat().unwrap().is_lost(p, worn.bare_skin(p))
+    };
+    assert!(is_lost(0.0) && !is_lost(-0.08));
+}

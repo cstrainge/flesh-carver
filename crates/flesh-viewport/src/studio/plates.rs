@@ -189,9 +189,7 @@ impl Studio {
             }
             return;
         }
-        self.changes
-            .push((self.strokes.len(), Change::Shape(before)));
-        self.undone.clear();
+        self.did(Change::Shape(before));
         if let Some(document) = &mut self.document {
             document.release();
         }
@@ -220,8 +218,7 @@ impl Studio {
             self.armature.remove_plate(twin);
         }
         let change = Change::Bones(before, self.pose.clone(), self.strokes.clone());
-        self.changes.push((self.strokes.len(), change));
-        self.undone.clear();
+        self.did(change);
         let rest = self.armature.compile_posed(&self.pose);
         let flesh = rest.expect("taking a plate out keeps an armature valid");
         for scar in self.strokes.iter_mut().flatten() {
@@ -616,7 +613,7 @@ mod tests {
     fn a_dab_makes_nothing_and_a_line_makes_a_rod() {
         let (mut studio, at) = demo();
         oval(&mut studio, at, [0.001, 0.001]);
-        assert!(studio.armature.plates().is_empty() && studio.changes.is_empty());
+        assert!(studio.armature.plates().is_empty() && studio.undo.steps() == 0);
         let camera = camera(&studio);
         studio.plate_draw(&camera, [at[0] - 0.04, at[1] + 0.03]);
         for i in 0..40 {

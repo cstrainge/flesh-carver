@@ -650,6 +650,33 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
     Arc::new(clay)
 }
 
+/// A leg that lay on a flank and swung off it, with clay over both.
+fn uncovered() -> Field {
+    let joint = |at: [f32; 3], radius: f32| Joint::new(Vec3::from(at), radius, 0.03);
+    let mut body = Armature::new("rump", joint([-0.3, 0.0, 0.0], 0.1));
+    let chest = joint([0.3, 0.0, 0.0], 0.1);
+    let chest = body.grow(Armature::ROOT, "chest", chest, Bone::default());
+    let hip = joint([0.0, 0.0, 0.07], 0.05);
+    let hip = body.sprout(Armature::ROOT, Some((chest, 0.5)), "hip", hip);
+    let foot = joint([0.2, 0.0, 0.1], 0.04);
+    body.grow(hip, "foot", foot, Bone::default());
+    let mold = body.compile().unwrap();
+    let mut clay = Clay::new(mold.clone());
+    for x in [0.08, 0.16] {
+        let mut stroke = Scar::sculpting(Brush::Clay, 0.03, 1.0);
+        for i in -20..=20 {
+            let from = Vec3::new(x, 0.005 * i as f32, 1.0);
+            stroke.extend(clay.bind(mold.raycast(from, -Vec3::Z).unwrap()));
+        }
+        clay.add(&[stroke]);
+    }
+    let mut pose = Pose::default();
+    pose.bend(hip, Quat::from_rotation_z(1.7));
+    let mut posed = body.compile_posed(&pose).unwrap();
+    posed.set_clay(Some(Arc::new(clay)));
+    posed
+}
+
 /// The same body in another pose with clay, some patches of which keep their shape.
 fn solid_clay(rest: &Field, posed: &Field) -> Field {
     let clay = sculpted(rest);
@@ -987,6 +1014,7 @@ fn shader_and_kernel_agree() {
         (bony, smooth()),
         (plump, smooth()),
         (touching, smooth()),
+        (uncovered(), smooth()),
         (arm, scarred),
     ];
     for (field, scars) in fields {

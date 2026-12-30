@@ -67,6 +67,9 @@ impl App {
     pub fn sit(&mut self) -> Option<OrbitCamera> {
         self.portrait.kept_in = self.portrait_file().filter(|file| file.exists());
         let is_kept = self.portrait.kept_in.is_some();
+        if let Some((picture, creature)) = self.portrait.kept_in.clone().zip(self.path.clone()) {
+            portrait::show_outside(picture, creature);
+        }
         (!is_kept).then(|| portrait::view(&self.studio))
     }
 
@@ -89,7 +92,8 @@ impl App {
             return;
         }
         if let Some(plate) = &self.portrait.plate {
-            let writing = plate.keep_in(file.clone());
+            let creature = self.path.clone().unwrap_or_default();
+            let writing = plate.keep_in(file.clone(), creature);
             self.portrait.kept_in = Some(file);
             self.portrait.finish();
             self.portrait.writing = writing;
