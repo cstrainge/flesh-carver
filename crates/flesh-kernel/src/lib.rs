@@ -27,6 +27,7 @@
 mod alike;
 mod armature;
 mod beat;
+mod bend;
 mod blend;
 mod bond;
 mod bones;
@@ -63,6 +64,7 @@ mod pins;
 mod plate;
 mod press;
 mod reach;
+mod recipe;
 mod row;
 mod sac;
 mod scar;
@@ -90,9 +92,10 @@ mod wrinkle;
 pub use alike::{Alike, Echo};
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use beat::Beat;
+pub use bend::{BentBone, bow_between, bow_middle, bow_through};
 pub use blend::PaintBlend;
 pub use bones::{SegmentBox, resized, segment_name};
-pub use capsule::{Bow, Coords, TaperedCapsule};
+pub use capsule::{BoneLine, Bow, Coords, TaperedCapsule, square_front};
 pub use capture::CAPTURED;
 pub use clay::{
     Between, Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises,
@@ -123,6 +126,7 @@ pub use pad::{FatKind, FatNumber, Pad, Smear};
 pub use pattern::Pattern;
 pub use plate::{Plate, PosedPlate, Seat};
 pub use press::Press;
+pub use recipe::{GIVEN, Here, Manner, OUT, Recipe, RecipeError, SIZE, TURN};
 pub use row::{Row, Spacing, Spot};
 pub use sac::{PosedSac, Sac};
 pub use scar::{Anchor, Gash, GashNumber, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};

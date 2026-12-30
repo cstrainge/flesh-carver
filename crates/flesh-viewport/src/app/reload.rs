@@ -38,7 +38,7 @@ impl App {
 
     /// Goes on with the file if it was changed, as soon as the hand is still.
     pub(super) fn reload(&mut self) {
-        let is_asking = self.next.is_some() || !self.crashed.is_empty();
+        let is_asking = self.next.is_some() || !self.crashed.is_empty() || self.is_bare;
         // A slider or an expression in the making comes first.
         let is_making = self.studio.is_shaping() || self.studio.shaped().is_some();
         let is_busy = self.is_busy() || self.is_typing || is_making;
@@ -101,6 +101,7 @@ impl App {
         self.hovered = None;
         self.lit_bone = None;
         self.splits = None;
+        self.bends = None;
         self.grip = None;
         self.limit = None;
         self.doomed.clear();

@@ -810,7 +810,7 @@ impl<'a> Side<'a> {
             .find(on)
             .unwrap_or(&self.core[self.core.len() - 1]);
         let t = ((here - from) / (to - from).max(1e-12)).clamp(0.0, 1.0);
-        capsule.start().lerp(capsule.end(), t)
+        capsule.middle(t)
     }
 }
 

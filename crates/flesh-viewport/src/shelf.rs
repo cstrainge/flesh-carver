@@ -1,6 +1,7 @@
 //! Finding creatures and putting them on the table.
 
 use std::{
+    collections::BTreeSet,
     error::Error,
     ffi::OsStr,
     fs, io,
@@ -35,6 +36,41 @@ fn moving_arm() -> String {
         Some(arm) => format!("{arm}{ARM_MOVES}}}\n"),
         None => ARM.to_owned(),
     }
+}
+
+/// What the program can start with if its `models` folder is not there, by name.
+pub(crate) fn built_in() -> [(&'static str, String); 3] {
+    let lump = |about: &str, clay| {
+        let file = Path::new("creature.flesh");
+        let lump = Document::create_from(file, clay).expect("clay is a creature");
+        format!("// {about}\n{}", lump.text())
+    };
+    [
+        (
+            "ball-of-clay",
+            lump(
+                "Just a lump. Pull until you find who is in there.",
+                Clay::Ball,
+            ),
+        ),
+        (
+            "bare-torso",
+            lump("Hips, waist and chest, ready for limbs.", Clay::Torso),
+        ),
+        (
+            "sample-arm",
+            format!(
+                "// Finished, from muscle to claw. Pose it, sculpt it, wreck it.\n{}",
+                moving_arm()
+            ),
+        ),
+    ]
+}
+
+/// Whether a file is the sample arm, which gets ready before anybody asks for it.
+pub(crate) fn is_sample(path: &Path) -> bool {
+    let [.., (_, arm)] = built_in();
+    fs::read(path).is_ok_and(|text| text == arm.as_bytes())
 }
 
 impl Creature {
@@ -124,21 +160,32 @@ impl Creature {
     pub fn start_from(path: &Path) -> Result<Self, Box<dyn Error>> {
         let model = Document::open(path)?;
         let notices = check(&model)?;
+        let text = fs::read_to_string(path)?;
+        let is_lump = is_lump(&model, &text);
         let draft = Draft {
-            texts: [fs::read_to_string(path)?, String::new()],
+            texts: [text, String::new()],
             saved: [const { String::new() }; 2],
         };
-        let place = free_place(&name(path));
+        // It is nobody yet, so it has no name either.
+        let place = free_place(&if is_lump {
+            "creature".into()
+        } else {
+            name(path)
+        });
         let studio = Studio::restore_quickly(&place, draft)?;
         let mut studio = studio.ok_or("it has nothing to draw")?;
+        if is_lump {
+            // Most creatures have two sides that match.
+            studio.set_mirror(true);
+        }
         studio.set_clean();
         Ok(Self {
             studio,
             path: Some(place),
             is_new: true,
             notices,
-            // It has a shape already, so the view and the tool are the ones for that.
-            is_sample: true,
+            // With a shape already, the view and the tool are the ones for that.
+            is_sample: !is_lump,
         })
     }
 
@@ -164,6 +211,16 @@ fn check(document: &Document) -> Result<Vec<String>, Box<dyn Error>> {
     }
     let notices = body.notices.iter().chain(document.carving_notices());
     Ok(notices.map(ToString::to_string).collect())
+}
+
+/// Whether there is only one limb, and nothing done to it.
+fn is_lump(model: &Document, text: &str) -> bool {
+    let body = model.build();
+    let joints = body.points.iter().map(|point| &*point.joint);
+    let limbs: BTreeSet<_> = joints
+        .map(|joint| joint.split('.').next().unwrap_or(joint))
+        .collect();
+    limbs.len() == 1 && !text.contains("carving")
 }
 
 /// Why a file cannot be worked on, if it cannot. This does not look at the whole creature.
@@ -253,6 +310,26 @@ mod tests {
             let is_free = armature.turning(joint) == flesh_kernel::Turning::Free;
             assert!(!is_free || armature.is_tip(joint), "{}", point.joint);
         }
+    }
+
+    #[test]
+    fn a_starter_model_is_stationery() {
+        let folder = std::env::temp_dir().join(format!("flesh_starters_{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        for (name, text) in built_in() {
+            let file = folder.join(format!("{name}.flesh"));
+            fs::write(&file, &text).unwrap();
+            let new = Creature::start_from(&file).unwrap();
+            assert!(new.is_new && !new.studio.is_unsaved() && new.studio.can_save());
+            assert_ne!(new.path.as_ref(), Some(&file), "saving cannot reach it");
+            // A lump is nobody yet, and grows the same on both sides.
+            let is_lump = name != "sample-arm";
+            assert_eq!(new.is_sample, !is_lump, "{name}");
+            assert_eq!(new.studio.is_mirrored(), is_lump, "{name}");
+            assert_eq!(is_sample(&file), !is_lump, "{name}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

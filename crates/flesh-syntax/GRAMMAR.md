@@ -323,6 +323,14 @@ The specification's example leaves these open:
     which it is without this. At 1 the flesh turns in proportion from the point before to
     this one, like a forearm when the hand turns over. At 0 all of the twist is right at the
     point. One number goes for all, and a list is spread along the limb like `radius`.
+15. `bow` bends the bones of a `bone` limb, each one between its two joints: how far its
+    middle is off the straight line to the front, for how long that bone is. A list has one
+    number for each point, for the bone that leads there, so the first one does nothing:
+    `bow = [0, 0.1, -0.05]`. `bow_side` is the same to the side, which is the creature's left
+    on a limb that runs upward. 0.25 is the most, and a bone never bends more tightly than its
+    flesh is thick. It is still one bone, and turns and is exported as one.
+16. `curved = true` runs a `bone` limb through its joints as one smooth curve, like a spine or
+    a rib. `bow` comes on top.
 
 ### The bones inside
 
@@ -691,7 +699,8 @@ hide hide1 {
 3. `mark_size` is how large the spots are in meters. `bands` turns them into bands around
    the limb.
 4. `painted = [scales]` lists masks of the `carving` block, and the hide is only there where
-   one of them has paint. Where the paint is thin, pieces are smaller, flatter and fewer.
+   one of them has paint. Where the paint is thin, pieces are smaller, flatter and fewer,
+   and the bare skin shows through them if no other hide is there.
    On top of a hide without it, it takes the place of that. Where two such patches meet,
    the one with more paint gets the place. `on` counts as well.
 5. `edges = (0.6, -0.6)` says how far up the skin has to face to be the upper side, and

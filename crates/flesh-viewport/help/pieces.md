@@ -15,7 +15,7 @@ Adds a ready-made part in one drag, such as a hand, a claw, a head or an eye. Yo
 Pieces pulls out a whole hand, claw, fin or head in one drag. Hold `Ctrl` for that, and for a new
 eye or mouth. Without it, a drag only changes what is there.
 
-Pieces are ordinary .flesh files in the folder pieces.
+Pieces are ordinary .flesh files in the folder models/parts.
 
 ## Pieces of your own
 To add your own, select a limb and click **Keep as piece**: it goes to
@@ -59,6 +59,6 @@ The sliders set how wide the mouth is, where its jaw hangs, how far the upper te
 lip, the tongue, and all the teeth at once. Pose moves the jaw and the eyelids too, and clay on
 the jaw comes along.
 
-Prefabs. **Keep as prefab** in the search (Ctrl+K) keeps a whole creature in
-Documents/FleshCarver/Bodies, to start others from. A folder called bodies next to the program
-works the same way.
+Starter models. **Keep as starter model** in the search (Ctrl+K) keeps a whole creature in
+Documents/FleshCarver/Starter Models. Any creature file in there shows up in the start screen
+under Yours. Picking one starts a new creature like it, and the file stays as it is.

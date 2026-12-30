@@ -336,6 +336,14 @@ fn painted_pieces_thin_out_where_the_paint_ends() {
     let [middle, edge] = [average(0.95, 1.0), average(0.1, 0.6)];
     assert!(edge.x < 0.8 * middle.x, "{edge} and {middle}");
     assert!(edge.y < 0.95 * middle.y, "{edge} and {middle}");
+    // And the bare skin shows through them, so that the last ones don't lie there like coins.
+    let solid = |low: f32, high: f32| {
+        let tiles = dressed.hide().unwrap().tiles().iter();
+        let tiles = tiles.filter(|tile| (low..=high).contains(&on.at(tile.at, None)));
+        tiles.map(|tile| tile.look.solid).fold(1.0, f32::min)
+    };
+    assert!(solid(0.99, 1.0) > 0.99);
+    assert!(solid(0.1, 0.6) < 0.3);
 
     // On top of another hide they take its place and leave the rest of it alone.
     let mut below = hide(0.03);
@@ -345,6 +353,8 @@ fn painted_pieces_thin_out_where_the_paint_ends() {
         .for_each(|grain| grain.color = Vec3::X);
     let both = Pelt::lay(&rest, &[below, painted]).unwrap();
     dressed.set_hide(Some(&both.painted(&[mask])));
+    let tiles = dressed.hide().unwrap().tiles().iter();
+    assert!(tiles.clone().all(|tile| tile.look.solid == 1.0));
     let red = |p: Vec3| dressed.worn(p).unwrap().color.x;
     assert!(red(up(0.0, 0.0)) < 0.3);
     assert!(red(up(0.0, 0.35)) > 0.3);

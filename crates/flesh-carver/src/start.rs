@@ -7,7 +7,6 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use flesh_creature::Clay;
 use flesh_viewport::{
     Tool,
     colors::{ALARM, BONE, DIM, EDGE, PANEL, RAISED},
@@ -68,39 +67,12 @@ static STEAK: LazyLock<Arc<Image>> = LazyLock::new(|| {
 /// How many creatures the artist can carry on with without another tab.
 const LAST: usize = 3;
 
-/// What the app itself can start with.
-struct Start {
-    more: &'static str,
-    picture: Arc<Image>,
-    action: Action,
-}
-
-/// The pictures come from `flesh-carver --shot`.
-static STARTS: LazyLock<[Start; 3]> = LazyLock::new(|| {
-    let png = |bytes: &[u8]| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()));
-    [
-        Start {
-            more: "Finished, from muscle to claw. Pose it, sculpt it, wreck it.",
-            picture: png(include_bytes!("../pictures/arm.png")),
-            action: Action::Demo,
-        },
-        Start {
-            more: "Hips, waist and chest, ready for limbs.",
-            picture: png(include_bytes!("../pictures/torso.png")),
-            action: Action::New(Clay::Torso),
-        },
-        Start {
-            more: "Just a lump. Pull until you find who is in there.",
-            picture: png(include_bytes!("../pictures/ball.png")),
-            action: Action::New(Clay::Ball),
-        },
-    ]
-});
-
 fn nothing_in(tab: Tab) -> &'static str {
     match tab {
         Tab::Bodies | Tab::Parts => "Nothing here.",
-        Tab::Yours => "Nothing yet. Keep as prefab, in the File menu, puts your creature here.",
+        Tab::Yours => {
+            "Nothing yet. Keep as starter model, in the File menu, puts your creature here."
+        }
         Tab::Recent => "Nothing yet. What you save shows up here.",
     }
 }
@@ -160,10 +132,7 @@ impl Shell {
                     .on_click(cx.listener(|this, _, _, cx| this.show_about(cx))),
             )
             .child(div().flex_1())
-            .children(
-                desk.can_go_back
-                    .then(|| press("Never mind", Action::GoBack)),
-            );
+            .child(press("Never mind", Action::GoBack));
         let grid = div()
             .id(("prefabs", open as usize))
             .flex()
@@ -223,6 +192,7 @@ impl Shell {
             .child(card.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
+                    // The first click may only be there to get to the window.
                     if can_go_back {
                         this.act(Action::GoBack, window, cx);
                     }
@@ -241,11 +211,10 @@ impl Shell {
             (false, false) => 112.0,
             (false, true) => 180.0,
         };
-        let start = STARTS.iter().find(|start| start.action == prefab.action);
         let picture = match &prefab.picture {
             Picture::Ready(png) => Some(self.grid.picture(png)),
             Picture::Missing if prefab.does == Does::Opens => Some(STEAK.clone()),
-            _ => start.map(|start| start.picture.clone()),
+            _ => None,
         };
         // Those of creatures are on paper, and all of it has to be in sight.
         let is_whole = prefab.does == Does::Opens;
@@ -269,9 +238,9 @@ impl Shell {
             }
         };
         let works = prefab.problem.is_none();
-        let more = match (&prefab.problem, start) {
+        let more = match (&prefab.problem, &prefab.about) {
             (Some(problem), _) => problem.clone(),
-            (None, Some(start)) => start.more.to_owned(),
+            (None, Some(about)) => about.clone(),
             (None, None) => {
                 let path = prefab.path.as_ref();
                 path.map_or(String::new(), |path| path.display().to_string())

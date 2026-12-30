@@ -73,6 +73,8 @@ $setup.WaitForExit(30000) | Out-Null
 
 Assert 'it is in the Start menu' (Test-Path $menu)
 Assert 'the list of libraries is there' (Test-Path "$folder\LIBRARIES.txt")
+Assert 'the models are there' (Test-Path "$folder\models\mantis.flesh")
+Assert 'the parts are there' (Test-Path "$folder\models\parts\claw.flesh")
 $listed = @(Listed)
 Assert 'Windows lists it once' ($listed.Count -eq 1)
 $listed | Format-List DisplayName, DisplayVersion, Publisher, URLInfoAbout, EstimatedSize

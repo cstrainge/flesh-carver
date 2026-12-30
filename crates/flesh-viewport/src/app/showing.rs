@@ -120,6 +120,18 @@ impl App {
                 is_hot: self.splits == Some(*end),
             }));
         }
+        if is_working && let Some(limb) = self.limb_to_bend() {
+            let bows = self.studio.bow_dots(limb, &self.camera, self.reach());
+            dots.extend(bows.iter().map(|dot| desk::Dot {
+                at: pixels(&dot.at),
+                look: if dot.is_bent {
+                    Look::Bend
+                } else {
+                    Look::BendMore
+                },
+                is_hot: self.bends == Some(dot.end),
+            }));
+        }
         if is_working && self.tool == Tool::Fuse {
             let hot = self.meeting_under_cursor().map(|meeting| meeting.limbs);
             dots.extend(self.studio.meetings().iter().map(|meeting| desk::Dot {
@@ -536,6 +548,12 @@ impl App {
                 Tool::Select => self.studio.export_groups(),
                 _ => Vec::new(),
             },
+            is_curved: selected
+                .filter(|_| self.sets_thickness())
+                .and_then(|handle| self.studio.is_curved(handle)),
+            has_bow: selected
+                .filter(|_| self.sets_thickness())
+                .is_some_and(|handle| self.studio.has_bow(handle)),
             is_secondary: selected
                 .filter(|_| self.sets_thickness())
                 .and_then(|handle| self.studio.is_secondary(handle)),
@@ -710,12 +728,16 @@ impl App {
             recent: &self.recent,
             choices: self.choices.as_deref().filter(|_| self.crashed.is_empty()),
             prefabs: &self.prefabs,
-            can_go_back: self.has_begun,
+            can_go_back: !self.is_bare,
             opening: self.opening_shown(),
         }
     }
 
+    /// Nothing while there is no creature.
     pub(super) fn name(&self) -> &str {
+        if self.is_bare {
+            return "";
+        }
         let stem = self.path.as_ref().and_then(|path| path.file_stem());
         stem.map_or("Demo arm", |stem| stem.to_str().unwrap_or("?"))
     }
@@ -731,6 +753,9 @@ impl App {
 
     /// What stands in the title bar: the program, what it was built from, and the file.
     pub fn title(&self) -> String {
+        if self.is_bare {
+            return format!("Flesh Carver {}", self.version());
+        }
         let file = match &self.path {
             Some(path) if self.studio.can_save() && !self.is_new => path
                 .file_name()

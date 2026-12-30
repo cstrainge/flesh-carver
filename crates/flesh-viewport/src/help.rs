@@ -220,8 +220,8 @@ fn words(desk: &Desk<'_>) -> (String, String, &'static str) {
         Tool::Select => (
             "Click a part, then drag it over the body. The arrows, ring and square do one thing \
              at a time.",
-            "Drag a plate's dots to reshape it. Drop one on the next to remove it, or on one \
-             across to cut the plate.",
+            "Drag the dot in the middle of a bone to bend it, or a plate's dots to reshape it. \
+             Drop one of those on the next to remove it, or on one across to cut the plate.",
         ),
         Tool::Pose if desk.shaped.is_some() => (
             "Drag the face to where this takes it. Press Done when it is there.",
@@ -570,7 +570,7 @@ mod tests {
         let creature = Creature::demo();
         let camera = app::first_view(&creature.studio, false);
         let mut app = app::start_in(None, creature, camera, true);
-        app.act(Action::Demo);
+        app.act(Action::GoBack);
         app
     }
 
