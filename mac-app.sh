@@ -19,7 +19,7 @@ icon=crates/flesh-carver/icon/mac.icns
 category=public.app-category.graphics-design
 copyright="Copyright © 2026 The FleshCarver contributors. MIT or Apache 2.0."
 # What goes into Contents/Resources.
-resources="extensions crates/flesh-creature/pieces LICENSE-MIT LICENSE-APACHE crates/flesh-kernel/THIRD-PARTY.md crates/flesh-carver/fonts/OFL.txt"
+resources="extensions models crates/flesh-creature/pieces LICENSE-MIT LICENSE-APACHE crates/flesh-kernel/THIRD-PARTY.md crates/flesh-carver/fonts/OFL.txt"
 # Tools in TypeScript run on V8, which compiles them on the spot. macOS stops that without this.
 entitlements=crates/flesh-carver/mac.entitlements
 # The files it opens. Leave the ending empty if there are none.
