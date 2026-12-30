@@ -829,9 +829,7 @@ fn the_shader_finds_the_same_paint() {
 /// The skin is then so far out that the mask knows nothing about that place itself.
 #[test]
 fn paint_has_no_holes_over_thick_fat() {
-    let instance = wgpu::Instance::default();
-    let Ok(gpu) = Gpu::open(&instance, None) else {
-        eprintln!("no graphics, so nothing to compare");
+    let Some(card) = Card::open() else {
         return;
     };
     let joint = |y: f32| Joint::new(Vec3::Y * y, 0.12, 0.02);
@@ -870,7 +868,7 @@ fn paint_has_no_holes_over_thick_fat() {
         );
     }
     let scars = ScarRelief::default();
-    let shown = run(&gpu, &fat, &scars, Some(&mask), &points, true, PAINT_SHADER);
+    let shown = run(&card, &fat, &scars, Some(&mask), &points, true, PAINT_SHADER);
     let mut painted = 0;
     let mut off: Vec<(f32, Vec3)> = Vec::new();
     for ([x, y, z, _], shown) in points.iter().zip(&shown) {
@@ -1161,12 +1159,8 @@ fn they_agree_on_skin_that_moved() {
 /// Looks right into the crook of an arm that was sculpted all along.
 #[test]
 fn they_agree_deep_in_a_bent_joint() {
-    let gpu = match Gpu::open(&wgpu::Instance::default(), None) {
-        Ok(gpu) => gpu,
-        Err(error) => {
-            eprintln!("SKIPPED, no graphics device: {error}");
-            return;
-        }
+    let Some(card) = Card::open() else {
+        return;
     };
     let turn = Quat::from_rotation_y(1.0);
     let along = |x: f32| Vec3::new(-0.15, -0.05, 0.0) + turn * Vec3::X * x;
@@ -1189,7 +1183,7 @@ fn they_agree_deep_in_a_bent_joint() {
     pose.bend(elbow, Quat::from_rotation_y(-2.0));
     let mut bent = arm.compile_posed(&pose).unwrap();
     bent.set_clay(Some(Arc::new(clay)));
-    compare(&gpu, bent, ScarRelief::default());
+    compare(&card, bent, ScarRelief::default());
 }
 
 /// On a slanted floor that is a bit too high.
