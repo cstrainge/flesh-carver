@@ -106,6 +106,8 @@ pub enum Sight {
     Setting(String),
     About,
     Preferences,
+    /// What a creature can start from, in the grid of ready parts.
+    Bodies,
 }
 
 impl Command {
@@ -616,11 +618,10 @@ fn everything(desk: &Desk<'_>) -> Vec<Command> {
 fn files(desk: &Desk<'_>) -> Vec<Command> {
     let is_demo = desk.saved == Saved::Never;
     let mut list = vec![
-        Command::new(
-            "New creature",
-            "Starts from a torso",
-            Action::New(Clay::Torso),
-        )
+        Command {
+            shows: Some(Sight::Bodies),
+            ..Command::new("New creature", "Asks what to start from", Action::Choose)
+        }
         .under(Menu::File, 0)
         .keys([with_command("n")]),
         Command::new(
@@ -1529,7 +1530,7 @@ mod tests {
     fn everything() -> Vec<Command> {
         let mut app = table();
         let mut list = all(&app.desk());
-        app.act(Action::Demo);
+        app.act(Action::GoBack);
         for tool in Tool::ALL {
             app.act(Action::Pick(tool));
             for command in all(&app.desk()) {

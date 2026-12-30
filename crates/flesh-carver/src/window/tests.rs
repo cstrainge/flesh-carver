@@ -432,15 +432,15 @@ fn the_window_goes_on_while_a_creature_opens(cx: &mut TestAppContext) {
         });
     };
     ask(cx);
-    // It can be called off, and leads back to the first card.
+    // It can be called off, and leads back to what was there.
     shell.update_in(cx, |shell, window, cx| {
         shell.act(Action::StopOpening, window, cx);
     });
     cx.run_until_parked();
     shell.read_with(cx, |shell, _| {
         assert!(!shell.app.is_opening());
-        assert!(shell.app.desk().choices.is_some());
-        assert_ne!(shell.app.desk().name, "kept");
+        assert!(shell.app.desk().choices.is_none());
+        assert_eq!(shell.app.desk().name, "arm");
     });
     ask(cx);
     cx.run_until_parked();
