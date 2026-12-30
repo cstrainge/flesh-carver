@@ -25,6 +25,15 @@ export const FORMULAS: Record<string, string> = {
     piled = pick(steep - 1.3, depth * (1 - 1 / steep), 0)
     rise = near * (0.35 * much + piled)`,
 
+  /** Takes off what stands above the plane that the skin around is nearest to, or fills up to it. */
+  Flat: `${NEAR}
+    thick = 0.6
+    beside = pick(max(up, 0) * much, (up - 0.2) / 0.3, (abs(up) - 0.45) / 0.4)
+    near = 0.4 * abs(much) * fade(away) * fade(beside)
+    wanted = pick(much, max(depth, level), min(depth, level))
+    far = max(min(depth, wanted), -max(depth, wanted))
+    rise = (depth - wanted) * near * fade((far - 0.05) / 0.15)`,
+
   /** A sharp line, with the skin drawn in to it from both sides. */
   Crease: `${NEAR}
     detail = 0.25

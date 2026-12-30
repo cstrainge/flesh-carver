@@ -451,7 +451,7 @@ mod tests {
         ),
         (
             Brush::Flat,
-            0.2,
+            0.02,
             "thick = 0.6
              beside = pick(max(up, 0) * much, (up - 0.2) / 0.3, (abs(up) - 0.45) / 0.4)
              near = 0.4 * abs(much) * fade(away) * fade(beside)

@@ -228,7 +228,10 @@ fn cut() {
 /// Draws a line down the body and another one over it. Returns the app with both, and how many
 /// milliseconds each move of the second one took.
 fn sculpt(has_plugins: bool, brush: Brush, strength: f32, has_pen: bool) -> (App, f64) {
-    let mut app = open(has_plugins);
+    sculpt_in(open(has_plugins), brush, strength, has_pen)
+}
+
+fn sculpt_in(mut app: App, brush: Brush, strength: f32, has_pen: bool) -> (App, f64) {
     app.act(Action::Pick(Tool::Sculpt));
     let mut each = 0.0;
     for (brush, strength) in [(Brush::Clay, 1.0), (brush, strength)] {
@@ -289,6 +292,8 @@ fn sculpting() {
         (Brush::Clay, 0.6),
         (Brush::Clay, -0.6),
         (Brush::Inflate, 0.8),
+        (Brush::Flat, 0.8),
+        (Brush::Flat, -0.8),
         (Brush::Crease, 0.8),
         (Brush::Smooth, 1.0),
         (Brush::Folds, 0.8),
@@ -368,5 +373,27 @@ fn a_pen_that_presses_less_makes_less() {
         let off = far(&with, &without);
         println!("{brush:?}: {off:.5} off");
         assert!(off < 1e-4, "{brush:?}: {off}");
+    }
+}
+
+#[test]
+fn the_other_side_gets_the_same() {
+    for is_on in [true, false] {
+        let [with, without] = [true, false].map(|has_plugins| {
+            let mut app = open(has_plugins);
+            app.act(Action::Mirror(is_on));
+            skin(&sculpt_in(app, Brush::Inflate, 0.8, false).0)
+        });
+        let both = with.iter().zip(&without);
+        let off = both.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        // Where both sides meet it depends on how many moves came at once, without plugins too.
+        let most = if is_on { 5e-4 } else { 1e-4 };
+        assert!(off < most, "{is_on}: {off}");
+        // Rows of 80 places from left to right.
+        let sides = with
+            .chunks(80)
+            .flat_map(|row| (1..40).map(|i| (row[40 - i], row[40 + i])));
+        let uneven = sides.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert_eq!(uneven < 1e-3, is_on, "{uneven}");
     }
 }

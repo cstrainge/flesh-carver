@@ -9,7 +9,7 @@
       "label": "Sculpt",
       "more": "Draw on the skin with the brush in hand",
       "drives": "Sculpt",
-      "brushes": ["Clay", "Inflate", "Crease", "Smooth", "Folds", "Bone"],
+      "brushes": ["Clay", "Inflate", "Flat", "Crease", "Smooth", "Folds", "Bone"],
       "draws": true
     }
   ]
