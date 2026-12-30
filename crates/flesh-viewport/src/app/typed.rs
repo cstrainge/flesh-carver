@@ -293,6 +293,15 @@ fn the_dials_of_parts_go_to_and_fro_without_a_trace() {
                     act(&mut app, Action::Dial(index, to));
                     let now = dials(&app).into_iter().find(|dial| dial.label == *label);
                     let now = now.map_or(to, |dial| dial.value);
+                    if label == "Wrap around" {
+                        // Its ends stay where they are, so it goes around a whole time more or
+                        // less, whichever is closest, and stays with that.
+                        assert!((now - to).abs() < 0.52, "{name} {label}: {to} is {now}");
+                        act(&mut app, Action::Dial(index, now));
+                        let again = dials(&app).into_iter().find(|dial| dial.label == *label);
+                        assert_eq!(again.map(|dial| dial.value), Some(now), "{name}");
+                        continue;
+                    }
                     assert!(!is_far(now, to, is_length), "{name} {label}: {to} is {now}");
                 }
                 let set = values(&app);
