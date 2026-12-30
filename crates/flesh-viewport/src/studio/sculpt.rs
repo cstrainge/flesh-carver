@@ -13,6 +13,7 @@ use std::{
 use flesh_kernel::{Brush, Clay, Coat, Field, Gash, Scar, Vec3};
 use rayon::prelude::*;
 
+use super::mirror::{do_halves_meet, in_turns};
 use super::{
     Studio, limbs::LimbGrab, links::Follower, muscle_groups::MusclesGrab, straps::StrapGrab,
     surveys::fill_in, webs::WebGrab,
@@ -606,6 +607,10 @@ impl Studio {
             echo.extend(twins);
             are_as_shown &= !self.mirror || echo.len() == 2 * count;
         }
+        // In the file one side comes after the other. Where they meet, that is not quite the same
+        // as a bit of each in turns.
+        let meets = |stroke: &[Scar]| do_halves_meet(&self.flesh, stroke);
+        let do_meet = twins > 0 && (meets(&stroke) || echoes.iter().any(|echo| meets(echo)));
         for scar in stroke.iter_mut().chain(echoes.iter_mut().flatten()) {
             // The other side can be on a plate of its own.
             let plate = self.plate_of(scar);
@@ -622,7 +627,16 @@ impl Studio {
             // Each is a stroke of its own from now on.
             let strokes = [&stroke].into_iter().chain(&echoes);
             let strokes: Vec<_> = strokes.map(Vec::as_slice).collect();
-            if !(is_as_shown && are_as_shown && clay.finish_all(&strokes)) {
+            if do_meet && is_as_shown && in_background && echoes.is_empty() {
+                // It can stay like that until it has been done in order on another thread.
+                let turns = in_turns(&stroke);
+                if turns != stroke {
+                    clay.finish(&turns);
+                    is_in_one = true;
+                    return;
+                }
+            }
+            if do_meet || !(is_as_shown && are_as_shown && clay.finish_all(&strokes)) {
                 if in_background && !echoes.is_empty() {
                     // They share some clay. It can stay as it is until each has been done on its
                     // own on another thread.
@@ -630,7 +644,7 @@ impl Studio {
                     is_in_one = true;
                     return;
                 }
-                if !is_as_shown || !echoes.is_empty() {
+                if do_meet || !is_as_shown || !echoes.is_empty() {
                     clay.redo(&stroke);
                 }
                 clay.finish(&stroke);
@@ -1003,6 +1017,7 @@ impl Studio {
         for (i, stroke) in self.strokes.iter().enumerate() {
             match strokes.last_mut().filter(|_| is_in(i)) {
                 Some(last) => last.extend_from_slice(stroke),
+                None if self.in_one.contains(&(i..i + 1)) => strokes.push(in_turns(stroke)),
                 None => strokes.push(stroke.clone()),
             }
         }
@@ -1498,6 +1513,52 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn strokes_along_the_middle_open_as_they_were_drawn() {
+        for (i, brush) in Brushes::ALL.into_iter().enumerate() {
+            if brush == Brush::Trim {
+                continue;
+            }
+            let (mut studio, camera, path) = beast(&format!("sculpt-middle-{i}"));
+            let mut brushes = studio.brushes();
+            brushes.picked = brush;
+            studio.set_brushes(brushes);
+            studio.in_background = i % 2 == 0;
+            let width = studio.sculpt_width();
+            let (from, to) = (
+                Vec3::new(0.2 * width, 0.05, 0.0),
+                Vec3::new(0.2 * width, -0.05, 0.0),
+            );
+            stroke(&mut studio, &camera, from, to, false);
+            // In the background it takes a moment.
+            let start = Instant::now();
+            while studio.tend_clay() || studio.is_remaking() {
+                assert!(start.elapsed().as_secs() < 60, "it never came");
+                thread::sleep(Duration::from_millis(1));
+            }
+            let drawn = studio.flesh().clone();
+            // Made anew from the strokes alone, as on opening.
+            let mut anew = Clay::new(studio.armature.compile().unwrap());
+            for stroke in &studio.strokes {
+                anew.add(stroke);
+            }
+            let mut again = drawn.clone();
+            again.set_clay(Some(Arc::new(anew)));
+            let bare = studio.armature.compile().unwrap();
+            let (mut off, mut did) = (0.0_f32, 0.0_f32);
+            for (x, y) in (-30..=30).flat_map(|x| (-60..=60).map(move |y| (x, y))) {
+                let at = Vec3::new(x as f32 * 0.05 * width, y as f32 * 0.001, 5.0);
+                if let Some(hit) = drawn.raycast(at, -Vec3::Z) {
+                    let [a, b, c] = [&drawn, &again, &bare].map(|f| f.distance(hit).value);
+                    off = off.max((a - b).abs());
+                    did = did.max((a - c).abs());
+                }
+            }
+            assert!(off < 1e-5, "{brush:?} {off} of {did}");
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
     fn strokes_show_and_come_undone() {
         let (mut studio, camera, path) = beast("sculpt-undo");
         let bare = studio.flesh().clone();
@@ -1553,9 +1614,9 @@ pub(super) mod tests {
             assert!(matches!(stretches, 2 | 4), "{brush:?} {stretches}");
         }
         studio.set_brushes(Brushes::default());
-        // One along the middle is there once.
+        // One along the middle keeps both sides, as they were seen.
         stroke(&mut studio, &camera, Vec3::Y * 0.05, Vec3::Y * -0.05, false);
-        assert_eq!(studio.strokes.last().unwrap().len(), 1);
+        assert_eq!(studio.strokes.last().unwrap().len(), 2);
         let flesh = studio.flesh();
         let front = |x: f32| flesh.raycast(Vec3::new(x, 0.015, 5.0), -Vec3::Z);
         for i in 1..40 {
