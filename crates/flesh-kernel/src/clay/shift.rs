@@ -177,6 +177,7 @@ mod tests {
                 continues: false,
                 is_secondary: false,
                 rooting: crate::Rooting::GoesOn,
+                along: [0.0, 1.0],
             }
         };
         let (from, to) = (-0.3 * Vec3::X, 0.3 * Vec3::X);
