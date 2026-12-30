@@ -115,6 +115,10 @@ fn place(name: &str) -> Result<PathBuf> {
         .join(name))
 }
 
+/// Windows' `WTS_E_DATAFILEUNAVAILABLE`. It remembers every other failure until the file changes,
+/// and would go on showing the steak after Flesh Carver has made the picture.
+const NO_PICTURE_YET: HRESULT = HRESULT(0x8004_B204_u32.cast_signed());
+
 impl IThumbnailProvider_Impl for Thumbnail_Impl {
     fn GetThumbnail(
         &self,
@@ -128,7 +132,8 @@ impl IThumbnailProvider_Impl for Thumbnail_Impl {
         let picture = self.picture.take().ok_or(E_FAIL)?;
         let png = std::fs::read(&picture);
         self.picture.set(Some(picture));
-        let ([wide, high], pixels) = paper::lay(&png?, side).ok_or(E_FAIL)?;
+        let png = png.map_err(|_| NO_PICTURE_YET)?;
+        let ([wide, high], pixels) = paper::lay(&png, side).ok_or(E_FAIL)?;
         let about = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
