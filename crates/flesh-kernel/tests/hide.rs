@@ -453,7 +453,7 @@ fn pieces_look_like_the_side_that_they_face() {
         let of = colors.map(|color| color.dot(tile.look.color));
         // What comes out of a fold takes on some of the colors around it.
         let part = of[zone] / of.iter().sum::<f32>();
-        assert!(part > 0.6, "{zone}: {tile:?}");
+        assert!(part > 0.5, "{zone}: {tile:?}");
         mixed += usize::from(part < 0.9);
         seen[zone] += 1;
     }

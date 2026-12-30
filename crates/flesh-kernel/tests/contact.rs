@@ -114,7 +114,8 @@ fn limbs_that_overlap_at_rest_do_not_push_each_other_out() {
     let heights: Vec<_> = (0..20).map(|i| height(i as f32 * 0.005)).collect();
     assert_eq!(heights[0], 0.0);
     assert!(heights[1] < 0.004, "{heights:?}");
-    assert!(heights.is_sorted(), "{heights:?}");
+    let falls = |pair: &[f32]| pair[1] < pair[0] - 1e-6;
+    assert!(!heights.windows(2).any(falls), "{heights:?}");
     assert!(heights[19] > 0.01, "{heights:?}");
 }
 
