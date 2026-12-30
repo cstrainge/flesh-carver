@@ -170,7 +170,9 @@ fn hairs(lock: &Lock, number: u32) -> Vec<Strand> {
         let first = (told[1] as u32).wrapping_mul(1024);
         let seed = mixed(first.wrapping_add(index));
         let luck = |i: u32| chance(seed.wrapping_add(i));
-        let reach = 1.0 - 0.3 * luck(3) * luck(4) * spread;
+        // On a strip of its own a lock of fur would look like a leaf if they all went to its end.
+        let ragged = mix(1.0, mix(0.55, 1.0, luck(14).sqrt()), fur * spread);
+        let reach = (1.0 - 0.3 * luck(3) * luck(4) * spread) * ragged;
         let front = off(&told, seed, 0.5, spread, radius(0.5)).y;
         let thick = mix(1.0, 1.3, spread) / share.sqrt();
         let thick = thick * mix(1.0, FINE, fur * spread);

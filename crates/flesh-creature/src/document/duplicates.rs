@@ -36,7 +36,9 @@ const ITS_OWN: [&str; 10] = [
     "material",
 ];
 /// Lists with a number for each point of the limb.
-const FOR_POINTS: [&str; 12] = [
+const FOR_POINTS: [&str; 14] = [
+    "bow",
+    "bow_side",
     "core",
     "core_aspect",
     "aspect",
@@ -262,6 +264,11 @@ fn flipped(value: &Value, property: &str) -> Value {
         Value::List(places) if PLACES.contains(&property) => {
             Value::List(places.iter().map(flip).collect())
         }
+        // The same bow leans to the other side there.
+        Value::Number(side) if property == "bow_side" => Value::Number(-*side),
+        Value::List(sides) if property == "bow_side" => {
+            Value::List(sides.iter().map(|side| flipped(side, property)).collect())
+        }
         // Each row starts at the front, and goes around the other way.
         Value::List(rows) if property == "skin" => {
             let rows = rows.iter().map(|row| match row {
@@ -416,7 +423,9 @@ fn as_written(part: &Part<'_>, property: &str, is_flipped: bool) -> Option<Strin
     let [(AssignOp::Set, value)] = line.steps[..] else {
         return None;
     };
-    let is_sided = OFFSETS.contains(&property) || PLACES.contains(&property) || property == "skin";
+    let is_sided = OFFSETS.contains(&property)
+        || PLACES.contains(&property)
+        || ["skin", "bow_side"].contains(&property);
     let is_same = meaning(part.kind, property) == Meaning::Same && !(is_flipped && is_sided);
     let names_none = NO_PARTS.contains(&property) || parts_in(value.node).is_empty();
     (is_same && names_none && property != "turns").then(|| value.node.text())

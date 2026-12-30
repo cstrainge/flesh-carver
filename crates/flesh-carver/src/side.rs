@@ -50,6 +50,8 @@ pub struct Side {
     /// The field that is to be typed in once it is there.
     asks_for: Option<&'static str>,
     pub form: Option<Form>,
+    /// The edit layer that shows what else can be done with it, and where it was clicked.
+    pub open_layer: Option<(String, gpui::Point<Pixels>)>,
     /// Whether the list of new expressions is open.
     pub picks_expression: bool,
     /// The color that is open to be changed.
@@ -86,6 +88,7 @@ impl Default for Side {
             fields: Vec::new(),
             asks_for: None,
             form: None,
+            open_layer: None,
             picks_expression: false,
             picker: None,
             lit: None,
@@ -105,6 +108,21 @@ impl Side {
         let mut titles: Vec<_> = self.folded.iter().cloned().collect();
         titles.sort();
         titles
+    }
+
+    pub fn is_folded(&self, title: &str) -> bool {
+        self.folded.contains(title)
+    }
+
+    pub fn turn_fold(&mut self, title: &str) {
+        if !self.folded.remove(title) {
+            self.folded.insert(title.to_owned());
+        }
+    }
+
+    /// Whether somebody looked for something in the group with this title.
+    pub fn is_lit(&self, title: &str) -> bool {
+        self.lit.as_ref().is_some_and(|lit| lit.starts_with(title))
     }
 
     /// Opens the tab that the artist most likely wants when something else is in hand.
@@ -141,6 +159,12 @@ impl Side {
 
     pub fn is_pulling(&self) -> bool {
         self.pull.is_some() || self.picker.as_ref().is_some_and(Picker::is_held)
+    }
+
+    /// Whether the hand is on the slider with this name in this group.
+    pub fn is_pulled(&self, group: &str, label: &str) -> bool {
+        let pull = self.pull.as_ref();
+        pull.is_some_and(|pull| pull.group == group && pull.label == label)
     }
 
     #[cfg(test)]
@@ -267,6 +291,7 @@ impl Shell {
         });
         let shown = groups.iter().filter(|group| group.about == self.side.tab);
         let shown: Vec<_> = shown.map(|group| self.group(group, &desk, cx)).collect();
+        let layers = self.layers(rooms, &desk, cx);
         div()
             .absolute()
             .right_0()
@@ -301,6 +326,7 @@ impl Shell {
                     .track_scroll(&self.side.list)
                     .children(shown),
             )
+            .children(layers)
     }
 
     /// Has a field for each setting that is typed in, which shows its value unless someone is
@@ -434,10 +460,15 @@ impl Shell {
         let Some(group) = groups.iter().find(is_in) else {
             return;
         };
-        self.side.tab = group.about;
+        // The edit layers are in sight in every tab.
+        if group.about != About::Layers {
+            self.side.tab = group.about;
+        }
         self.side.folded.remove(&group.title);
         let mut shown = groups.iter().filter(|other| other.about == group.about);
-        if let Some(at) = shown.position(|other| other.title == group.title) {
+        if group.about != About::Layers
+            && let Some(at) = shown.position(|other| other.title == group.title)
+        {
             self.side.list.scroll_to_item(at);
         }
         self.side.lit = Some(name.to_owned());
@@ -489,9 +520,7 @@ impl Shell {
                         "\u{2013}"
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.side.folded.remove(&title) {
-                            this.side.folded.insert(title.clone());
-                        }
+                        this.side.turn_fold(&title);
                         cx.notify();
                     })),
             )
@@ -787,6 +816,7 @@ impl Shell {
         let desk = self.app.desk();
         let mut groups = plain::groups(&desk);
         groups.extend(plain::printing(&desk));
+        groups.push(plain::layer_strengths(&desk));
         let group = groups.iter().find(|group| group.title == pull.group);
         let slide = group.and_then(|group| {
             group.settings.iter().find_map(|setting| match setting {

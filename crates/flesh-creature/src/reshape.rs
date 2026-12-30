@@ -16,7 +16,9 @@ use std::collections::BTreeMap;
 type Triple = [f64; 3];
 
 /// Properties of a limb that are spread evenly along it if they are a list.
-const SPREAD: [&str; 12] = [
+const SPREAD: [&str; 14] = [
+    "bow",
+    "bow_side",
     "radius",
     "aspect",
     "pinch",
@@ -455,6 +457,8 @@ fn usual(kind: &str, property: &str) -> Option<(Option<&'static str>, Value)> {
         ("spline" | "bone", "tone") => number("tone", 0.5),
         ("spline" | "bone", "crease") => number("crease", 0.0),
         ("spline" | "bone", "wring") => number("wring", 1.0),
+        ("bone", "bow") => number("bow", 0.0),
+        ("bone", "bow_side") => number("bow_side", 0.0),
         ("spline" | "bone", "core") => number("core", f64::from(flesh_kernel::Armature::CORE)),
         ("spline" | "bone", "core_aspect") => number("core_aspect", 1.0),
         ("spline" | "bone", "loose") => number("loose", 0.0),
@@ -471,6 +475,7 @@ fn usual(kind: &str, property: &str) -> Option<(Option<&'static str>, Value)> {
         ("muscle", "soft") => number("soft", 0.0),
         ("muscle", "taut") => number("taut", 0.0),
         ("muscle", "deep") => number("deep", 0.0),
+        ("muscle", "free") => number("free", 0.0),
         ("muscle", "wide") => (Some("wide"), Value::List(vec![Value::Number(1.0); 2])),
         ("plate" | "rod", "swell") => number("swell", 0.0),
         ("plate" | "rod", "loose") => number("loose", 0.0),

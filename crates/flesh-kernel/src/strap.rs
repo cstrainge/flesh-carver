@@ -11,6 +11,8 @@ use crate::{
 
 /// See [`Strap::shapes`].
 static SHAPES: Memo<Vec<[TaperedCapsule; 2]>, 2048> = Memo::new();
+/// See [`Strap::rested`].
+static RESTS: Memo<Arc<Rested>, 2048> = Memo::new();
 
 /// How far a strap lifts off the bone inside a bend, relative to how thick it is.
 /// Further and there would be a gap.
@@ -65,6 +67,18 @@ const APART: f32 = 0.1;
 const CLOSE: [f32; 2] = [1.2, 1.5];
 /// Closer than this two places are the same.
 const HAIR: f32 = 0.02;
+
+/// At how many places on each piece it is held in the body.
+const LOOKS: usize = 5;
+/// How often it is pulled in at most.
+const PULLS: usize = 24;
+/// How far one from the body to a limb goes around what is in the way at most, relative to how
+/// long it is at rest.
+const ROUND: f32 = 0.25;
+/// How wide a gap is too narrow to see, relative to how thick it is.
+const CLOSED: f32 = 0.12;
+/// How wide a gap under it the blend still fills at rest, relative to how broad that is.
+const BRIDGED: f32 = 0.25;
 
 /// How much of its length a muscle can lose at most by pulling.
 const SHORTEST: f32 = 0.3;
@@ -198,6 +212,9 @@ pub struct Strap {
     /// How far it is sunk into what it lies on, from 0, on top, to 1, where it does not stand
     /// out at all at rest. It still pushes the skin out as it swells.
     pub deep: f32,
+    /// How far it may leave the body on its way, from 0, where it stays in the flesh however
+    /// the body bends, to 1, where it hangs free like the string of a bow.
+    pub free: f32,
     /// Into how many blocks it is cut across, like the muscles of a belly.
     pub blocks: usize,
     /// It lies on top of those with a lower one. The lowest is 1, right on the bones.
@@ -222,14 +239,16 @@ pub(crate) struct StrapBed<'a> {
     /// straps under it.
     pub flesh: [&'a [&'a TaperedCapsule]; 2],
     pub under: [&'a [&'a TaperedCapsule]; 2],
+    /// The hard bones among them, which have no flesh. There is no air over those either.
+    pub hard: [&'a [TaperedCapsule]; 2],
     pub bends: &'a [JointBend<'a>],
     /// Whether it goes from the body to a limb that comes out of the side of it.
     pub is_off_body: bool,
 }
 
 impl<'a> StrapBed<'a> {
-    /// Stands for all of it.
-    fn digest(&self, digest: &mut Digest) {
+    /// Stands for all of it. The first key is only for how it is at rest.
+    fn keys(&self, strap: &Strap) -> [Key; 2] {
         // The same bones come up again and again.
         let mut known: HashMap<*const TaperedCapsule, Key> = HashMap::new();
         let mut put = |digest: &mut Digest, flesh: &[&TaperedCapsule]| {
@@ -247,41 +266,50 @@ impl<'a> StrapBed<'a> {
             ends,
             flesh,
             under,
+            hard,
             bends,
             is_off_body,
         } = self;
-        for RootSeat { seat, flesh } in ends.iter().flatten() {
-            digest.point(seat.at).turn(seat.turn);
-            put(digest, flesh);
-        }
-        for flesh in flesh.iter().chain(under) {
-            put(digest, flesh);
-        }
-        digest.put(bends.len()).put(is_off_body);
+        let mut digest = Digest::new();
+        digest.printed(strap).put(bends.len()).put(is_off_body);
         for bend in *bends {
-            let JointBend {
-                joint,
-                radius,
-                ways,
-                turns,
-                flesh,
-            } = bend;
-            for p in joint.iter().chain(ways) {
-                digest.point(*p);
-            }
-            digest.number(*radius);
-            for turn in turns {
-                digest.turn(*turn);
-            }
-            for flesh in flesh.iter().flatten() {
-                put(digest, flesh);
+            digest.number(bend.radius);
+            for way in bend.ways {
+                digest.point(way);
             }
         }
+        [0, 1].map(|pose| {
+            for RootSeat { seat, flesh } in &ends[pose] {
+                digest.point(seat.at).turn(seat.turn);
+                put(&mut digest, flesh);
+            }
+            put(&mut digest, flesh[pose]);
+            put(&mut digest, under[pose]);
+            put(&mut digest, &hard[pose].iter().collect::<Vec<_>>());
+            for bend in *bends {
+                digest.point(bend.joint[pose]);
+                for flesh in &bend.flesh {
+                    put(&mut digest, flesh[pose]);
+                }
+                // At rest nothing is turned.
+                for turn in bend.turns.iter().filter(|_| pose == 1) {
+                    digest.turn(*turn);
+                }
+            }
+            digest.key()
+        })
     }
 
     fn all(&self, pose: usize) -> Vec<&'a TaperedCapsule> {
         let flesh = self.flesh[pose].iter().chain(self.under[pose]);
         flesh.copied().collect()
+    }
+
+    /// All that it must not hang in the air over.
+    fn body(&self, pose: usize) -> Vec<&'a TaperedCapsule> {
+        let mut body = self.all(pose);
+        body.extend(self.hard[pose]);
+        body
     }
 }
 
@@ -342,6 +370,7 @@ impl Strap {
             soft: 0.0,
             taut: 0.0,
             deep: 0.0,
+            free: 0.0,
             blocks: 1,
             layer: 1,
             group: None,
@@ -508,11 +537,13 @@ impl Strap {
             .all(|wide| (Self::WIDTHS[0]..=Self::WIDTHS[1]).contains(wide))
         {
             Some("ends can be 0.2 to 12 times as wide")
-        } else if [self.flat, self.tone, self.soft, self.taut, self.deep]
-            .iter()
-            .any(|value| !(0.0..=1.0).contains(value))
+        } else if [
+            self.flat, self.tone, self.soft, self.taut, self.deep, self.free,
+        ]
+        .iter()
+        .any(|value| !(0.0..=1.0).contains(value))
         {
-            Some("flat, tone, soft, taut and deep must be within 0 to 1")
+            Some("flat, tone, soft, taut, deep and free must be within 0 to 1")
         } else if !(1..=Self::BLOCKS).contains(&self.blocks) {
             Some("there can be 1 to 8 blocks")
         } else if !(1..=Self::LAYERS).contains(&self.layer) {
@@ -893,7 +924,10 @@ impl Strap {
             // Eases up to the most it can lift.
             let most = LIFT * station.radius;
             let lift = lift.max(0.0);
-            line.push((at + out * (lift * most / (lift + most)), out));
+            let held = at + out * (lift * most / (lift + most));
+            // One that hangs free goes all the way out to the straight line.
+            let free = self.free * (lift / (lift + most));
+            line.push((held.lerp(taut, free), out));
         }
         (line, length(&straight))
     }
@@ -908,6 +942,8 @@ impl Strap {
         let (rest_from, rest_to) = (rest[0].0, rest[rest.len() - 1].0);
         // Pulled taut, it spans a hollow. Slack, it sinks into it.
         let slack = (rest_from.distance(rest_to) - from.distance(to)).max(0.0);
+        // Up can run along the skin, and then what it looks for is far past its own end.
+        let highest = ROUND * rest_from.distance(rest_to);
         let [flesh, posed] = [0, 1].map(|pose| bed.all(pose));
         let line = stations.iter().zip(rest).map(|(station, (p, out))| {
             let end = [0.0, 1.0].iter().position(|end| *end == station.at);
@@ -931,40 +967,143 @@ impl Strap {
                 if above.abs() < 1e-5 {
                     break;
                 }
-                height = (height - above).max(lowest);
+                height = (height - above).clamp(lowest, highest.max(lowest));
             }
-            (at + out * closest.1, out)
+            // One that hangs free does not come down into a hollow.
+            let down = closest.1.min(0.0) * (1.0 - self.free);
+            (at + out * (closest.1.max(0.0) + down), out)
         });
         let line: Line = line.collect();
         let long = length(&line);
         (line, long)
     }
 
-    /// Its pieces at rest and in the pose.
-    pub(crate) fn shapes(&self, bed: &StrapBed<'_>) -> Vec<[TaperedCapsule; 2]> {
-        let mut digest = Digest::new();
-        bed.digest(digest.printed(self));
-        SHAPES.get(digest.key(), || self.shaped(bed))
+    /// Pulls it into the body wherever there would be air under it, as on the inside of a
+    /// bend. It can still go across a hollow as long as it touches the flesh. `high` is how
+    /// thick it is at each point, and `spared` how much air is fine at each place that is looked
+    /// at. Returns how much is left there.
+    ///
+    /// Its ends stay. The points between them go deeper until what is between those is in too,
+    /// so that takes no more pieces.
+    fn hold_in(
+        &self,
+        line: &mut Line,
+        high: &[f32],
+        flesh: &[&TaperedCapsule],
+        spared: impl Fn(usize) -> f32,
+    ) -> Vec<f32> {
+        let start: Vec<Vec3> = line.iter().map(|(at, _)| *at).collect();
+        let last = line.len() - 1;
+        // Only what changed has to be looked at again. The way at a point goes by its neighbors.
+        let mut is_new = vec![true; last];
+        let mut left = vec![0.0; last * LOOKS];
+        for _ in 0..PULLS {
+            let ways = ways(line);
+            let mut pulls = vec![Vec3::ZERO; line.len()];
+            for i in (0..last).filter(|i| is_new[*i]) {
+                let [(a, _), (b, _)] = [line[i], line[i + 1]];
+                let slopes = slopes(a, b, [ways[i], ways[i + 1]]);
+                for look in 0..LOOKS {
+                    let t = (look as f32 + 0.5) / LOOKS as f32;
+                    let on = a.lerp(b, t) + slopes[0] * (t * (1.0 - t) * (1.0 - t))
+                        - slopes[1] * (t * t * (1.0 - t));
+                    let thick = high[i] + (high[i + 1] - high[i]) * t;
+                    let air = height(flesh, on) - thick;
+                    left[i * LOOKS + look] = air.max(0.0);
+                    let air = air - spared(i * LOOKS + look).max(CLOSED * thick);
+                    if air <= 0.0 {
+                        continue;
+                    }
+                    let pull = -smooth_slant(flesh, on, thick) * air;
+                    // The ends cannot move, so what is next to them has to do it alone.
+                    let shares = match (i == 0, i + 1 == last) {
+                        (true, true) => continue,
+                        (true, false) => [0.0, 1.0],
+                        (false, true) => [1.0, 0.0],
+                        _ => [1.0 - t, t],
+                    };
+                    for (pulled, share) in pulls[i..].iter_mut().zip(shares) {
+                        let pull = pull * share;
+                        if pull.length_squared() > pulled.length_squared() {
+                            *pulled = pull;
+                        }
+                    }
+                }
+            }
+            let most = pulls.iter().map(|pull| pull.length()).fold(0.0, f32::max);
+            if most < 1e-4 {
+                break;
+            }
+            for ((at, _), pull) in line.iter_mut().zip(&pulls) {
+                *at += *pull;
+            }
+            let is_moved = |i: usize| pulls.get(i).is_some_and(|pull| *pull != Vec3::ZERO);
+            for (i, is_new) in is_new.iter_mut().enumerate() {
+                *is_new = (i.saturating_sub(1)..i + 3).any(is_moved);
+            }
+        }
+        for ((at, _), start) in line.iter_mut().zip(start) {
+            *at = at.lerp(start, self.free);
+        }
+        left
     }
 
-    fn shaped(&self, bed: &StrapBed<'_>) -> Vec<[TaperedCapsule; 2]> {
+    /// Its pieces at rest and in the pose.
+    pub(crate) fn shapes(&self, bed: &StrapBed<'_>) -> Vec<[TaperedCapsule; 2]> {
+        let [at_rest, all] = bed.keys(self);
+        SHAPES.get(all, || {
+            // No pose changes any of that.
+            let rested = RESTS.get(at_rest, || Arc::new(self.rested(bed)));
+            let posed = self.in_pose(&rested, bed);
+            let rest = rested.pieces.iter().cloned();
+            rest.zip(posed).map(|(a, b)| [a, b]).collect()
+        })
+    }
+
+    fn rested(&self, bed: &StrapBed<'_>) -> Rested {
         let stations = self.stations(bed);
-        let mut rest = self.laid(&stations, bed);
-        let across = rest[0].0.distance(rest[rest.len() - 1].0);
+        let mut line = self.laid(&stations, bed);
+        let across = line[0].0.distance(line[line.len() - 1].0);
         if self.is_eased() {
-            rest = self.eased(&stations, rest, across);
+            line = self.eased(&stations, line, across);
         }
+        let (pieces, air) = self.pieces(
+            &stations,
+            line.clone(),
+            Pulled {
+                swell: 1.0,
+                open: [1.0; 2],
+                springs: self.springs(0.0),
+            },
+            &bed.body(0),
+            None,
+        );
+        Rested {
+            air,
+            stations,
+            line,
+            pieces,
+        }
+    }
+
+    fn in_pose(&self, rested: &Rested, bed: &StrapBed<'_>) -> Vec<TaperedCapsule> {
+        let Rested {
+            stations,
+            line: rest,
+            air,
+            ..
+        } = rested;
+        let across = rest[0].0.distance(rest[rest.len() - 1].0);
         let (mut posed, long) = match bed.is_off_body && self.taut == 0.0 {
-            true => self.wrapped(&stations, &rest, bed),
-            false => self.posed(&stations, &rest, bed),
+            true => self.wrapped(stations, rest, bed),
+            false => self.posed(stations, rest, bed),
         };
         if self.is_eased() {
-            posed = self.eased(&stations, posed, across);
+            posed = self.eased(stations, posed, across);
         }
         let [least, most] = STRETCH;
-        let shorter = length(&rest) - long;
-        let springs = [0.0, shorter].map(|shorter| self.springs(shorter));
-        let stretch = (long / length(&rest).max(1e-6)).clamp(least, most);
+        let springs = self.springs(length(rest) - long);
+        let stretch = (long / length(rest).max(1e-6)).clamp(least, most);
         let swell = fuller(stretch, bunching(self.tone));
         // Strands that swing around where they hold on lie closer together there, like the
         // slats of a blind.
@@ -974,89 +1113,133 @@ impl Strap {
                 _ => (line[line.len() - 2].0 - line[line.len() - 1].0).normalize_or_zero(),
             };
             let [rest_seat, posed_seat] = bed.ends.map(|ends| ends[end].seat.turn);
-            let was = posed_seat * rest_seat.inverse() * first(&rest);
+            let was = posed_seat * rest_seat.inverse() * first(rest);
             was.dot(first(&posed)).clamp(0.0, 1.0)
         });
-        let pieces = [
-            (rest, 1.0, [1.0; 2], springs[0]),
-            (posed, swell, swung, springs[1]),
-        ];
-        let pieces = pieces.map(|(mut line, swell, open, springs)| {
-            // Tendons keep their thickness.
-            let fat = stations.iter().map(|Bulge { radius, .. }| {
-                self.thickness.min(*radius) + (radius - self.thickness).max(0.0) * swell
-            });
-            let mut fat: Vec<f32> = fat.collect();
-            // More of it stands out as it swells.
-            for ((at, out), (now, station)) in line.iter_mut().zip(fat.iter().zip(&stations)) {
-                *at += *out * (self.ride(*now) - self.ride(station.radius));
-            }
-            let inner = 1..line.len() - 1;
-            for ((at, out), now) in line[inner.clone()].iter_mut().zip(&fat[inner]) {
-                *at += *out * (springs * now);
-            }
-            if self.deep > 0.0 {
-                let inner = 1..line.len() - 1;
-                for ((at, out), station) in line[inner.clone()].iter_mut().zip(&stations[inner]) {
-                    *at -= *out * self.sunk(station.radius);
-                }
-            }
-            // One that has swung lies askew, so a corner of its end would come out.
-            let last = line.len() - 1;
-            for (end, i) in [0, last].into_iter().enumerate() {
-                let half = self.thickness * self.section().aspect.sqrt() * self.wide[end];
-                let askew = (1.0 - open[end]) * (self.wide[end] - 1.0).clamp(0.0, 1.0);
-                let (at, out) = &mut line[i];
-                *at -= *out * (ASKEW * askew * half);
-            }
-            // A curve is half as steep again as a straight line between its ends.
-            let step = |i: usize| STEEPEST / 1.5 * line[i].0.distance(line[i + 1].0);
-            for i in 1..fat.len() {
-                fat[i] = fat[i].min(fat[i - 1] + step(i - 1));
-            }
-            for i in (1..fat.len()).rev() {
-                fat[i - 1] = fat[i - 1].min(fat[i] + step(i - 1));
-            }
-            // As a radius means an area, a wider section needs a bigger one to be as thick.
-            let widths = stations.iter().map(|station| self.width(station.at, open));
-            let widths: Vec<f32> = widths.collect();
-            let sections = widths.iter().map(|wide| {
-                let aspect = self.section().aspect * wide;
-                CrossSection::new(aspect, 0.0, 0.0)
-            });
-            let sections: Vec<_> = sections.collect();
-            for (fat, wide) in fat.iter_mut().zip(&widths) {
-                *fat *= wide.sqrt();
-            }
-            let rises = match self.blocks {
-                1 => rises(&line, &fat),
-                _ => vec![0.0; fat.len()],
-            };
-            let ways = ways(&line);
-            let line: Vec<_> = line.into_iter().zip(ways).collect();
-            let pairs = line.windows(2).zip(fat.windows(2));
-            // Between two blocks there is only a groove.
-            let is_flesh = |i: usize| self.blocks == 1 || i % 2 == 1;
-            let pairs = pairs.enumerate().filter(|(i, _)| is_flesh(*i));
-            let pieces = pairs.map(|(i, (line, fat))| {
-                let [a, b] = [line[0], line[1]];
-                let front = a.0.1 + b.0.1;
-                let bow = bow([a, b], front);
-                TaperedCapsule::bowed(
-                    a.0.0,
-                    b.0.0,
-                    [fat[0], fat[1]],
-                    [rises[i], rises[i + 1]],
-                    front,
-                    [sections[i], sections[i + 1]],
-                    bow,
-                )
-            });
-            pieces.collect::<Vec<_>>()
-        });
-        let [rest, posed] = pieces;
-        rest.into_iter().zip(posed).map(|(a, b)| [a, b]).collect()
+        let pulled = Pulled {
+            swell,
+            open: swung,
+            springs,
+        };
+        let flesh = bed.body(1);
+        let (pieces, _) = self.pieces(stations, posed, pulled, &flesh, Some(air));
+        pieces
     }
+
+    /// Its flesh along a line. `rest_air` is how much air was under it at rest. Returns how much
+    /// there is now, too.
+    fn pieces(
+        &self,
+        stations: &[Bulge],
+        mut line: Line,
+        Pulled {
+            swell,
+            open,
+            springs,
+        }: Pulled,
+        flesh: &[&TaperedCapsule],
+        rest_air: Option<&[f32]>,
+    ) -> (Vec<TaperedCapsule>, Vec<f32>) {
+        // Tendons keep their thickness.
+        let fat = stations.iter().map(|Bulge { radius, .. }| {
+            self.thickness.min(*radius) + (radius - self.thickness).max(0.0) * swell
+        });
+        let mut fat: Vec<f32> = fat.collect();
+        // More of it stands out as it swells.
+        for ((at, out), (now, station)) in line.iter_mut().zip(fat.iter().zip(stations)) {
+            *at += *out * (self.ride(*now) - self.ride(station.radius));
+        }
+        let inner = 1..line.len() - 1;
+        for ((at, out), now) in line[inner.clone()].iter_mut().zip(&fat[inner]) {
+            *at += *out * (springs * now);
+        }
+        if self.deep > 0.0 {
+            let inner = 1..line.len() - 1;
+            for ((at, out), station) in line[inner.clone()].iter_mut().zip(&stations[inner]) {
+                *at -= *out * self.sunk(station.radius);
+            }
+        }
+        // One that has swung lies askew, so a corner of its end would come out.
+        let last = line.len() - 1;
+        for (end, i) in [0, last].into_iter().enumerate() {
+            let half = self.thickness * self.section().aspect.sqrt() * self.wide[end];
+            let askew = (1.0 - open[end]) * (self.wide[end] - 1.0).clamp(0.0, 1.0);
+            let (at, out) = &mut line[i];
+            *at -= *out * (ASKEW * askew * half);
+        }
+        // A curve is half as steep again as a straight line between its ends.
+        let step = |i: usize| STEEPEST / 1.5 * line[i].0.distance(line[i + 1].0);
+        for i in 1..fat.len() {
+            fat[i] = fat[i].min(fat[i - 1] + step(i - 1));
+        }
+        for i in (1..fat.len()).rev() {
+            fat[i - 1] = fat[i - 1].min(fat[i] + step(i - 1));
+        }
+        let mut air = Vec::new();
+        if self.free < 1.0 {
+            let high = self.section().aspect.sqrt();
+            let high: Vec<f32> = fat.iter().map(|fat| fat / high).collect();
+            // What the artist sees at rest is fine in a pose too.
+            let bridged = BRIDGED * self.softness();
+            let spared = |place: usize| rest_air.map_or(bridged, |air| air[place]);
+            air = self.hold_in(&mut line, &high, flesh, spared);
+        }
+        // As a radius means an area, a wider section needs a bigger one to be as thick.
+        let widths = stations.iter().map(|station| self.width(station.at, open));
+        let widths: Vec<f32> = widths.collect();
+        let sections = widths.iter().map(|wide| {
+            let aspect = self.section().aspect * wide;
+            CrossSection::new(aspect, 0.0, 0.0)
+        });
+        let sections: Vec<_> = sections.collect();
+        for (fat, wide) in fat.iter_mut().zip(&widths) {
+            *fat *= wide.sqrt();
+        }
+        let rises = match self.blocks {
+            1 => rises(&line, &fat),
+            _ => vec![0.0; fat.len()],
+        };
+        let ways = ways(&line);
+        let line: Vec<_> = line.into_iter().zip(ways).collect();
+        let pairs = line.windows(2).zip(fat.windows(2));
+        // Between two blocks there is only a groove.
+        let is_flesh = |i: usize| self.blocks == 1 || i % 2 == 1;
+        let pairs = pairs.enumerate().filter(|(i, _)| is_flesh(*i));
+        let pieces = pairs.map(|(i, (line, fat))| {
+            let [a, b] = [line[0], line[1]];
+            let front = a.0.1 + b.0.1;
+            let bow = bow([a, b], front);
+            TaperedCapsule::bowed(
+                a.0.0,
+                b.0.0,
+                [fat[0], fat[1]],
+                [rises[i], rises[i + 1]],
+                front,
+                [sections[i], sections[i + 1]],
+                bow,
+            )
+        });
+        (pieces.collect(), air)
+    }
+}
+
+/// What a pose does to the shape of a strap.
+struct Pulled {
+    /// How much thicker it is than at rest.
+    swell: f32,
+    /// How much of the width of each end is left.
+    open: [f32; 2],
+    /// How far a taut one stands out.
+    springs: f32,
+}
+
+/// What about a strap is the same in every pose.
+struct Rested {
+    stations: Vec<Bulge>,
+    line: Line,
+    pieces: Vec<TaperedCapsule>,
+    /// How much air is under it, at the places that [`Strap::hold_in`] looks at.
+    air: Vec<f32>,
 }
 
 /// How steeply the thickness changes at each point of a line, so that it gets thicker and
@@ -1222,6 +1405,43 @@ fn gap(flesh: &[&TaperedCapsule], p: Vec3) -> f32 {
         }
     });
     gaps.fold(f32::INFINITY, f32::min)
+}
+
+/// How far a piece from `a` to `b` sets out and arrives to the side, like [`bow`] has it.
+fn slopes(a: Vec3, b: Vec3, ways: [Vec3; 2]) -> [Vec3; 2] {
+    let axis = (b - a).normalize_or(Vec3::Y);
+    ways.map(|way| {
+        let slope = way.reject_from_normalized(axis) / way.dot(axis).max(0.3);
+        slope.clamp_length_max(BOWS) * a.distance(b)
+    })
+}
+
+/// How far a point is above some flesh, going by its shape. That is closer to how far it looks
+/// than [`gap`], which never says too much.
+fn height(flesh: &[&TaperedCapsule], p: Vec3) -> f32 {
+    flesh.iter().fold(f32::INFINITY, |height, bone| {
+        let (middle, reach) = bone.bounding_sphere();
+        match p.distance(middle) - reach < height {
+            true => height.min(bone.distance(p).value),
+            false => height,
+        }
+    })
+}
+
+/// Which way is up from some flesh, where that goes over from one bone to the next within
+/// `broad`, so that nothing jumps halfway between two.
+fn smooth_slant(flesh: &[&TaperedCapsule], p: Vec3, broad: f32) -> Vec3 {
+    let nearest = height(flesh, p);
+    let up = flesh.iter().map(|bone| {
+        let off = bone.distance(p).value - nearest;
+        let share = (-(off.max(0.0) / broad.max(1e-5))).exp();
+        match share > 1e-3 {
+            true => slant(&[bone], p) * share,
+            false => Vec3::ZERO,
+        }
+    });
+    let up: Vec3 = up.sum();
+    up.try_normalize().unwrap_or_else(|| slant(flesh, p))
 }
 
 /// Which way is up from some flesh.

@@ -4,9 +4,10 @@
 use std::{
     sync::{Arc, mpsc},
     thread,
+    time::{Duration, Instant},
 };
 
-use flesh_kernel::{Clay, Field, Survey, Surveyed, Vec3, mirrored};
+use flesh_kernel::{Clay, Field, Scar, Survey, Surveyed, Vec3, mirrored};
 
 use super::Studio;
 
@@ -19,6 +20,10 @@ pub(super) struct Surveys {
     under_way: Option<mpsc::Receiver<Surveyed>>,
     /// The slider whose clay it is for, or `None` for the clay that is always there.
     sheet: Option<Arc<str>>,
+    /// A point of the stroke in hand that waits for it, and since when.
+    owed: Option<(usize, Instant)>,
+    /// What it waits for, until that is under way.
+    wanted: Option<Survey>,
     /// Where the brush is over the skin.
     brush: Option<Vec3>,
     /// Whether the clay is on the body as it is now, so that a stroke can begin.
@@ -69,15 +74,58 @@ impl Studio {
         true
     }
 
+    /// Whether a point of a stroke, or its `twin`, should wait until its surroundings have been
+    /// measured in the background. That takes long where nobody sculpted yet.
+    pub(super) fn has_to_wait(&mut self, scar: &Scar, twin: Option<&Scar>, point: usize) -> bool {
+        /// Something is wrong if it is not there by then.
+        const LONGEST: Duration = Duration::from_millis(1500);
+        let owed = self.surveys.owed.filter(|(at, _)| *at == point);
+        if owed.is_some() && self.surveys.under_way.is_some() {
+            return true;
+        }
+        self.surveys.owed = None;
+        if scar.mask().is_some() || self.sculpting.as_ref().is_none_or(|on| on.plate.is_some()) {
+            return false;
+        }
+        let clay = self.skin_in_hand();
+        let sides = [Some(scar), twin].into_iter().flatten();
+        let unknown = sides.filter_map(|side| clay.survey_for(side, point));
+        let Some(survey) = unknown.reduce(Survey::and) else {
+            return false;
+        };
+        let since = owed.map_or_else(Instant::now, |(_, since)| since);
+        if since.elapsed() > LONGEST {
+            return false;
+        }
+        self.surveys.owed = Some((point, since));
+        self.surveys.wanted = Some(survey);
+        true
+    }
+
+    /// Whether the stroke in hand waits for something to be measured.
+    pub fn is_stroke_waiting(&self) -> bool {
+        self.surveys.owed.is_some()
+    }
+
     fn next_survey(&mut self) -> Option<Survey> {
+        if self.sculpting.is_none() {
+            (self.surveys.owed, self.surveys.wanted) = (None, None);
+        }
+        if let Some(survey) = self.surveys.wanted.take() {
+            self.surveys.sheet = self.skin_in_hand().sheet_name().cloned();
+            return Some(survey);
+        }
         if let Some(at) = self.surveys.brush
             && self.ready_clay()
             && let Some(q) = self.on_mold(None, None, at)
         {
             let reach = AHEAD * self.sculpt_width();
             let clay = self.skin_in_hand();
-            let ahead = clay.survey_ahead(q, reach);
-            let there = || clay.survey_ahead(mirrored(q), reach);
+            // Shift smooths with any of them, but what that needs can wait until then.
+            let own = self.sculpting.as_ref().and_then(|on| on.blank.recipe());
+            let evens = own.map_or(self.brushes.picked.evens(), |own| own.is_exact());
+            let ahead = clay.survey_ahead(q, reach, evens);
+            let there = || clay.survey_ahead(mirrored(q), reach, evens);
             if let Some(survey) = ahead.or_else(|| self.mirror.then(there).flatten()) {
                 self.surveys.sheet = clay.sheet_name().cloned();
                 return Some(survey);
