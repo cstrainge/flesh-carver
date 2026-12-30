@@ -4,13 +4,14 @@
 //! The surface of the resting body lies in small bricks of a grid, and plates have bricks of their
 //! own that move along with them. [`bake`](crate::bake) works out the same for textures.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
 use flesh_kernel::{Clay, Field, Scar, Vec3};
+use glam::IVec3;
 use rayon::prelude::*;
 
 use crate::{
@@ -159,7 +160,7 @@ impl Tint {
             let side = tint.side();
             let radius = 0.5 * 3f32.sqrt() * side;
             let is_kept = |brick: &&Brick| {
-                let middle = (glam::IVec3::from_array(brick.at).as_vec3() + 0.5) * side;
+                let middle = (IVec3::from_array(brick.at).as_vec3() + 0.5) * side;
                 match &brick.plate {
                     None => !is_touched(middle, radius),
                     Some(name) => {
@@ -273,6 +274,67 @@ struct Sheet<'a> {
     look: &'a LookAt<'a>,
 }
 
+/// Finds out which cubes are near any look, for bricks and for each size above them.
+///
+/// A look that reaches far, over thick clay or with a wide brush, is near millions of bricks.
+/// So each one is only written down at a size of which it takes up a few.
+struct Looks {
+    /// The first and the last brick that each look is near, along each axis.
+    boxes: Vec<[IVec3; 2]>,
+    /// For each size, starting with bricks: which looks are written down in a cube.
+    written: Vec<HashMap<IVec3, Vec<u32>>>,
+    /// For each size, the cubes with a smaller one in them that has looks written down.
+    above: Vec<HashSet<IVec3>>,
+}
+
+impl Looks {
+    /// How many cubes a look is written down in at most, along each axis.
+    const MOST: i32 = 8;
+
+    fn new(boxes: Vec<[IVec3; 2]>, largest: u32) -> Self {
+        let mut written = vec![HashMap::<_, Vec<_>>::new(); largest as usize + 1];
+        for (look, &[first, last]) in (0..).zip(&boxes) {
+            let is_small =
+                |size: &u32| ((last >> *size) - (first >> *size)).max_element() < Self::MOST;
+            let size = (0..largest).find(is_small).unwrap_or(largest);
+            let [a, b] = [first >> size, last >> size];
+            for x in a.x..=b.x {
+                for y in a.y..=b.y {
+                    for z in a.z..=b.z {
+                        let cube = written[size as usize].entry(IVec3::new(x, y, z));
+                        cube.or_default().push(look);
+                    }
+                }
+            }
+        }
+        let mut above = vec![HashSet::new()];
+        for (cubes, inside) in written[..largest as usize].iter().enumerate() {
+            let all = inside.keys().chain(&above[cubes]);
+            let next = all.map(|at| *at >> 1).collect();
+            above.push(next);
+        }
+        Self {
+            boxes,
+            written,
+            above,
+        }
+    }
+
+    /// Whether this cube may be near a look. About bricks it is sure.
+    fn may_be_near(&self, at: IVec3, size: u32) -> bool {
+        let is_in = |look: &u32| {
+            let [first, last] = self.boxes[*look as usize];
+            size > 0 || at.cmpge(first).all() && at.cmple(last).all()
+        };
+        let larger = (0..).zip(&self.written[size as usize..]);
+        self.above[size as usize].contains(&at)
+            || larger.into_iter().any(|(more, cubes)| {
+                let looks = cubes.get(&(at >> more));
+                looks.is_some_and(|looks| looks.iter().any(is_in))
+            })
+    }
+}
+
 impl Sheet<'_> {
     fn bricks(&self, space: [Vec3; 2], step: f32, is_off: &AtomicBool) -> Option<Vec<Brick>> {
         let side = STEPS as f32 * step;
@@ -281,33 +343,24 @@ impl Sheet<'_> {
         let widest = (high - low).max_element().max(0) as u32 + 1;
         let mut wide = widest.next_power_of_two() as i32;
         let mut cubes = vec![low];
-        // The cubes near any look, for bricks and for each size above them.
-        let marks = self.spots.as_ref().map(|(spots, more)| {
-            let near = spots.par_iter().flat_map_iter(|(middle, reach)| {
-                let ends = [-1.0, 1.0].map(|way| {
+        let looks = self.spots.as_ref().map(|(spots, more)| {
+            let boxes = spots.par_iter().map(|(middle, reach)| {
+                [-1.0, 1.0].map(|way| {
                     let p = (*middle + Vec3::splat(way * (reach + more))) / side;
-                    (p.floor().as_ivec3() - low).clamp(glam::IVec3::ZERO, high - low)
-                });
-                let [a, b] = ends;
-                (a.x..=b.x).flat_map(move |x| {
-                    (a.y..=b.y)
-                        .flat_map(move |y| (a.z..=b.z).map(move |z| glam::IVec3::new(x, y, z)))
+                    (p.floor().as_ivec3() - low).clamp(IVec3::ZERO, high - low)
                 })
             });
-            let mut marks = vec![near.collect::<HashSet<_>>()];
-            while marks.len() <= wide.ilog2() as usize {
-                let last = &marks[marks.len() - 1];
-                marks.push(last.iter().map(|at| *at / 2).collect());
-            }
-            marks
+            Looks::new(boxes.collect(), wide.ilog2())
         });
         loop {
             let radius = 0.5 * side * wide as f32 * 3f32.sqrt();
             cubes = cubes
                 .into_par_iter()
                 .filter(|at| {
-                    let marks = marks.as_ref().map(|marks| &marks[wide.ilog2() as usize]);
-                    if marks.is_some_and(|marks| !marks.contains(&((*at - low) / wide))) {
+                    if looks
+                        .as_ref()
+                        .is_some_and(|looks| !looks.may_be_near((*at - low) / wide, wide.ilog2()))
+                    {
                         return false;
                     }
                     let middle = (at.as_vec3() + 0.5 * wide as f32) * side;
@@ -320,7 +373,7 @@ impl Sheet<'_> {
                 break;
             }
             wide /= 2;
-            let parts = (0..8).map(|i| glam::IVec3::new(i & 1, i >> 1 & 1, i >> 2) * wide);
+            let parts = (0..8).map(|i| IVec3::new(i & 1, i >> 1 & 1, i >> 2) * wide);
             let parts: Vec<_> = parts.collect();
             let split = cubes
                 .iter()
@@ -335,7 +388,7 @@ impl Sheet<'_> {
     }
 
     /// `None` if there is nothing to see in it.
-    fn brick(&self, at: glam::IVec3, step: f32, is_off: &AtomicBool) -> Option<Brick> {
+    fn brick(&self, at: IVec3, step: f32, is_off: &AtomicBool) -> Option<Brick> {
         if is_off.load(Ordering::Relaxed) {
             return None;
         }
@@ -429,5 +482,41 @@ impl Sheet<'_> {
             colors,
             surfaces,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_bricks_near_looks_of_any_reach() {
+        let last = IVec3::splat(63);
+        let near = |middle: IVec3, reach: i32| {
+            [middle - reach, middle + reach].map(|at| at.clamp(IVec3::ZERO, last))
+        };
+        let boxes = vec![
+            near(IVec3::new(9, 50, 20), 2),
+            near(IVec3::new(40, 11, 31), 13),
+            near(IVec3::new(60, 60, 60), 7),
+        ];
+        let looks = Looks::new(boxes.clone(), 6);
+        for i in 0..64 * 64 * 64 {
+            let at = IVec3::new(i % 64, i / 64 % 64, i / 64 / 64);
+            let is_near = |[a, b]: &[IVec3; 2]| at.cmpge(*a).all() && at.cmple(*b).all();
+            let is_near = boxes.iter().any(is_near);
+            assert_eq!(looks.may_be_near(at, 0), is_near, "{at}");
+            // None may get lost on the way down to it.
+            assert!(!is_near || (0..=6).all(|size| looks.may_be_near(at >> size, size)));
+        }
+    }
+
+    /// Paint over thick clay took all the memory there is.
+    #[test]
+    fn looks_that_reach_across_the_creature_take_little_room() {
+        let everywhere = [IVec3::ZERO, IVec3::splat(223)];
+        let looks = Looks::new(vec![everywhere; 5000], 8);
+        let written = looks.written.iter().flat_map(HashMap::values);
+        assert!(written.map(Vec::len).sum::<usize>() <= 5000 * 512);
     }
 }
