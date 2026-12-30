@@ -121,6 +121,7 @@ impl Tint {
         let on_skin = Sheet {
             plate: None,
             distance: &to_skin,
+            is_steep: coats.inside.cuts.is_some() && field.coat().is_some(),
             outside: &|p| p,
             is_touched: &is_touched,
             spots: coats.spots(None).map(|spots| {
@@ -145,6 +146,7 @@ impl Tint {
             let on_plate = Sheet {
                 plate: Some(plate.name.clone()),
                 distance: &|q| ground.plate_distance(i, plate.outside(q)),
+                is_steep: coats.inside.cuts.is_some() && shell.is_some(),
                 outside: &|q| plate.outside(q),
                 is_touched: &is_touched,
                 spots: spots.map(|spots| (spots, height(shell))),
@@ -258,6 +260,8 @@ struct Sheet<'a> {
     distance: &'a (dyn Fn(Vec3) -> f32 + Sync),
     /// Where a point is on the creature.
     outside: &'a (dyn Fn(Vec3) -> Vec3 + Sync),
+    /// Whether something was cut into it.
+    is_steep: bool,
     /// Whether anything within this far of a point of the creature may have changed.
     is_touched: &'a (dyn Fn(Vec3, f32) -> bool + Sync),
     /// Balls around all that has a look, if that is not everywhere, and how much further from
@@ -365,8 +369,9 @@ impl Sheet<'_> {
                     }
                     let middle = (at.as_vec3() + 0.5 * wide as f32) * side;
                     // Distances are not exact everywhere, and posed skin can be a bit elsewhere.
+                    let half = 0.5 * wide as f32 * side;
                     (self.is_touched)((self.outside)(middle), radius)
-                        && (self.distance)(middle).abs() < 1.6 * radius + step
+                        && self.has_surface(middle, half, 1.6 * radius + step)
                 })
                 .collect();
             if wide == 1 {
@@ -385,6 +390,27 @@ impl Sheet<'_> {
             .filter_map(|at| self.brick(at, step, is_off))
             .collect();
         (!is_off.load(Ordering::Relaxed)).then_some(bricks)
+    }
+
+    /// Whether the surface may go through a cube that reaches `half` its size to each side. It
+    /// does if it is measured to be within `room` of the middle.
+    fn has_surface(&self, middle: Vec3, half: f32, room: f32) -> bool {
+        let away = (self.distance)(middle);
+        if away.abs() < room {
+            return true;
+        }
+        // Beside the steep walls of a cut everything is measured to be much too far away. But
+        // a wall that goes through has corners on both sides of it.
+        const STEEPEST: f32 = 12.0;
+        // One that only touches a corner has it just inside.
+        const BEYOND: f32 = 1.25;
+        self.is_steep
+            && away.abs() < STEEPEST * room
+            && (0..8).any(|i| {
+                let way =
+                    Vec3::from_array([i & 1, i >> 1 & 1, i >> 2].map(|n| 2.0 * n as f32 - 1.0));
+                (self.distance)(middle + BEYOND * half * way).signum() != away.signum()
+            })
     }
 
     /// `None` if there is nothing to see in it.
@@ -518,5 +544,41 @@ mod tests {
         let looks = Looks::new(vec![everywhere; 5000], 8);
         let written = looks.written.iter().flat_map(HashMap::values);
         assert!(written.map(Vec::len).sum::<usize>() <= 5000 * 512);
+    }
+
+    /// Bricks were missing there, so the walls of a wound had spots in the color of the skin.
+    #[test]
+    fn steep_walls_get_all_their_bricks() {
+        // A wall that leans, with everything measured to be ten times as far away.
+        let wall = |p: Vec3| p.dot(Vec3::new(0.8, 0.6, 0.0)) - 0.31;
+        let steep = |p: Vec3| 10.0 * wall(p);
+        let stain = |_: Vec3, _: Vec3, _: Near| (Vec3::ONE, 0.0, 0.5, 0.0);
+        let bricks = |is_steep: bool| {
+            let sheet = Sheet {
+                plate: None,
+                distance: &steep,
+                is_steep,
+                outside: &|p| p,
+                is_touched: &|_, _| true,
+                spots: None,
+                sizes: &[],
+                corner: None,
+                seams: &|_, _| Seams::default(),
+                look: &stain,
+            };
+            let step = 0.05 / STEPS as f32;
+            let space = [Vec3::ZERO, Vec3::splat(0.5)];
+            let bricks = sheet.bricks(space, step, &AtomicBool::new(false)).unwrap();
+            bricks.iter().map(|brick| brick.at).collect::<HashSet<_>>()
+        };
+        let missing = |bricks: &HashSet<[i32; 3]>| {
+            let across = (0..400).map(|i| 0.0012 * i as f32);
+            let points = across.map(|y| Vec3::new((0.31 - 0.6 * y) / 0.8, y, 0.237));
+            let points = points.filter(|p| p.cmpgt(Vec3::ZERO).all() && p.x < 0.5);
+            let at = points.map(|p| (p / 0.05).floor().as_ivec3().to_array());
+            at.filter(|at| !bricks.contains(at)).count()
+        };
+        assert!(missing(&bricks(false)) > 0);
+        assert_eq!(missing(&bricks(true)), 0);
     }
 }
