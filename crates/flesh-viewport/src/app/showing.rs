@@ -343,6 +343,11 @@ impl App {
         let has_comb = is_working && has_comb && !self.is_over_panel();
         let ring = ring.or_else(|| has_comb.then(comb).flatten());
         Desk {
+            plugged: &self.plugins.list,
+            open_plug: (self.plugins.list.iter())
+                .find(|p| self.plugins.open.as_ref() == Some(&p.id))
+                .filter(|p| p.tool.is_none()),
+            is_plugin_at_work: self.is_plugin_at_work(),
             camera: self.camera,
             turns: self.turn.and_then(|turn| turn.axis),
             spindle: self.spindle(pixels),
@@ -679,7 +684,7 @@ impl App {
             searches: self.searches,
             print: self.asks_to_print.then_some(self.print),
             order: self.asks_to_export.then_some(self.order),
-            stays_behind: (self.asks_to_export || self.asks_to_print)
+            stays_behind: (self.asks_to_export && !self.order.for_unreal)
                 .then(|| export::left_behind(self.studio.strokes()))
                 .flatten(),
             recent: &self.recent,
@@ -695,19 +700,23 @@ impl App {
         stem.map_or("Demo arm", |stem| stem.to_str().unwrap_or("?"))
     }
 
+    /// The version, and what exactly it was built from.
+    pub fn version(&self) -> String {
+        let version = env!("CARGO_PKG_VERSION");
+        match &self.travel.build {
+            build if build.is_empty() => version.into(),
+            build => format!("{version} ({build})"),
+        }
+    }
+
     /// What stands in the title bar: the program, what it was built from, and the file.
     pub fn title(&self) -> String {
-        let build = match &self.travel.build {
-            build if build.is_empty() => String::new(),
-            build => format!(" ({build})"),
-        };
         let file = match &self.path {
             Some(path) if self.studio.can_save() && !self.is_new => path
                 .file_name()
                 .map_or_else(|| "?".into(), |name| name.to_string_lossy()),
             _ => format!("{}, no file yet", self.name()).into(),
         };
-        let version = env!("CARGO_PKG_VERSION");
-        format!("Flesh Carver {version}{build} \u{b7} {file}")
+        format!("Flesh Carver {} \u{b7} {file}", self.version())
     }
 }

@@ -11,7 +11,7 @@ use flesh_creature::MaskLabel;
 use flesh_kernel::{Brush, Clay, Coat, Field, Scar, Spread, Vec3};
 use flesh_mesh::{Coats, Tint, size_of};
 
-use super::Studio;
+use super::{Place, Studio};
 use crate::export::coats;
 
 /// How many steps of the grid a creature is long, at first and then to stay.
@@ -55,7 +55,8 @@ struct Source {
 
 #[derive(PartialEq)]
 struct Glance {
-    counts: [usize; 3],
+    place: Place,
+    strokes: usize,
     clay: Vec<[u64; 2]>,
     labels: Vec<MaskLabel>,
 }
@@ -203,7 +204,8 @@ impl Studio {
 
     fn glance(&self) -> Glance {
         Glance {
-            counts: [self.strokes.len(), self.changes.len(), self.undone.len()],
+            place: self.place(),
+            strokes: self.strokes.len(),
             clay: self.clay_stamps(),
             labels: self.masks.labels.clone(),
         }
@@ -256,7 +258,7 @@ impl Studio {
         let stop = is_off.clone();
         let memory = self.tints.memory.clone();
         // Those of a creature that was just opened may be there from the last time.
-        let shelf = self.shelf().filter(|_| is_first && self.changes.is_empty());
+        let shelf = self.shelf().filter(|_| is_first && self.undo.steps() == 0);
         let shelf = shelf.zip(self.clean_texts().cloned());
         self.tints.is_unkept = true;
         let is_known = Arc::new(AtomicBool::new(false));
@@ -407,6 +409,40 @@ mod tests {
         });
         assert!(coarse > 0.003, "only {coarse} of it is painted");
         assert!((fine / coarse - 1.0).abs() < 0.2, "{fine} and {coarse}");
+    }
+
+    /// `FLESH_FILE` is the creature.
+    #[test]
+    #[ignore = "only tells how long looks take"]
+    fn time_looks() {
+        let path = std::env::var("FLESH_FILE").unwrap();
+        let document = Document::open(path.as_ref()).unwrap();
+        let mut studio = Studio::open(document).unwrap();
+        studio.finish_clay();
+        for one in 0..=studio.masks().len() {
+            // All of them together come last.
+            let labels = match studio.masks().get(one) {
+                Some(label) => vec![label.clone()],
+                None => studio.masks().to_vec(),
+            };
+            let names: Vec<_> = labels.iter().map(|label| label.name.clone()).collect();
+            let source = studio.new_source().unwrap();
+            let coats = coats(&source.field, &labels, &source.strokes, Coats::default());
+            // Tests make do with coarser ones.
+            for along in [224.0, 896.0] {
+                let since = std::time::Instant::now();
+                let is_off = AtomicBool::new(false);
+                let tint = Tint::new(&source.field, &source.strokes, &coats, along, None, &is_off);
+                let bricks = tint.unwrap().bricks;
+                let on_plates = bricks.iter().filter(|brick| brick.plate.is_some());
+                eprintln!(
+                    "{names:?} at {along}: {:.1?}, {} bricks, {} of them on hard parts",
+                    since.elapsed(),
+                    bricks.len(),
+                    on_plates.count(),
+                );
+            }
+        }
     }
 
     #[test]

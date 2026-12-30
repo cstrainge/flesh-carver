@@ -241,6 +241,37 @@ fn hint(text: impl Into<String>) -> Setting {
 }
 
 /// All that can be set right now: the tool first, then what is selected, then the creature.
+/// The panel of a plugin's command or tool, made of what it says about its inputs.
+fn plugged(desk: &Desk<'_>) -> Option<Group> {
+    let one = desk.open_plug?;
+    let mut settings = vec![Setting::Hint(format!("{}. From {}.", one.more, one.from))];
+    settings.extend(plug_dials(one));
+    if desk.is_plugin_at_work {
+        let stop = Press::new("Stop", "Takes back all that it did", Action::StopPlug);
+        settings.push(Setting::Buttons(vec![stop]));
+    } else {
+        let run = Press::new(&*one.label, &*one.more, Action::RunPlug(one.id.clone()));
+        settings.push(Setting::Buttons(vec![run]));
+    }
+    Some(Group {
+        title: format!("Plugin: {}", one.label),
+        about: About::Tool,
+        settings,
+    })
+}
+
+fn plug_dials(one: &crate::plugged::Plugged) -> impl Iterator<Item = Setting> {
+    one.dials.iter().map(|dial| {
+        let (id, name) = (one.id.clone(), dial.id.clone());
+        let act = move |value| Action::TurnPlugDial(id.clone(), name.clone(), value);
+        Setting::Slide(Slide {
+            more: dial.more.clone(),
+            counts: dial.is_switch || dial.range[1] >= 20.0,
+            ..Slide::new(&*dial.label, dial.value, dial.range, act)
+        })
+    })
+}
+
 pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     if desk.sets_limits {
         // Nothing else, so that it is clear what they are about.
@@ -307,6 +338,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     // A slider or an expression that is being made comes first, because everything else goes into it.
     let shaping = sliders::shaping(desk).into_iter();
     shaping
+        .chain(plugged(desk))
         .chain([titled((About::Creature, "Hidden parts", hidden(desk)))])
         .chain(expressions::shaping(desk))
         // All tools work on what this says, so it must never be out of sight.
@@ -895,6 +927,10 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 }
             }
         },
+        Tool::Plug(tool) => {
+            let one = desk.plugged.iter().find(|one| one.tool == Some(tool));
+            list.extend(one.into_iter().flat_map(plug_dials));
+        }
         Tool::Fuse => {
             if desk.dots.is_empty() && !desk.is_playing {
                 let text = "Nothing touches yet. Pose two parts against each other first.";
@@ -1704,9 +1740,11 @@ const PLACES: [Place; 10] = [
         "Along the edge of the layer below it, like a rim",
         |to| &mut to.around,
     ),
-    ("Patchy", "Breaks all of that up into blotches", |to| {
-        &mut to.patchy
-    }),
+    (
+        "Patchy",
+        "Breaks all of that up into blotches. By itself, blotches all over",
+        |to| &mut to.patchy,
+    ),
 ];
 
 /// What the brush makes of a cut.

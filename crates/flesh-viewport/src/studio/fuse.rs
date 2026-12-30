@@ -40,9 +40,7 @@ impl Studio {
         for [a, b] in [Some([a.clone(), b.clone()]), twin].into_iter().flatten() {
             self.armature.set_fused(&a, &b, fuses);
         }
-        self.changes
-            .push((self.strokes.len(), Change::Shape(before)));
-        self.undone.clear();
+        self.did(Change::Shape(before));
         self.repose();
         true
     }

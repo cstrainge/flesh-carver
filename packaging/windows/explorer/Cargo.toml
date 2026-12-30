@@ -1,0 +1,36 @@
+# What Windows Explorer asks for the picture of a .flesh file. The installer brings it, and
+# packaging/windows/build.ps1 builds it. Nothing else needs it, so it is not in the workspace.
+[package]
+name = "flesh-carver-explorer"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[lib]
+name = "explorer"
+crate-type = ["cdylib"]
+
+[dependencies]
+png = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
+windows-core = "0.62.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+# Windows runs this in a process of its own, and simply has no picture if that ends.
+panic = "abort"

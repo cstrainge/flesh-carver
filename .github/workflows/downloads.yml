@@ -45,13 +45,15 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with: { name: libraries, path: target/staged }
       - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
       - uses: Swatinem/rust-cache@v2
         with: { cache-on-failure: true }
+      # After the cache, which empties the target folder when Cargo.lock has changed.
+      - uses: actions/download-artifact@v8
+        with: { name: libraries, path: target/staged }
       - run: packaging/windows/build.ps1
       - run: packaging/windows/try.ps1
+      - run: packaging/windows/try-explorer.ps1
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -98,11 +100,12 @@ jobs:
           # The app's build number is how many commits there are.
           fetch-depth: 0
           filter: blob:none
-      - uses: actions/download-artifact@v8
-        with: { name: libraries, path: target/staged }
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with: { cache-on-failure: true }
+      # After the cache, which empties the target folder when Cargo.lock has changed.
+      - uses: actions/download-artifact@v8
+        with: { name: libraries, path: target/staged }
       # Switched off until there is an Apple Developer account.
       - name: Get the certificate for signing
         if: vars.SIGN_MAC == 'true'
@@ -156,6 +159,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with: { name: Flesh-Carver-Mac, path: target/downloads }
       - run: packaging/mac/try.sh
+      - run: packaging/mac/try-previews.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -171,12 +175,13 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with: { name: libraries, path: target/staged }
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-x11-dev
       - uses: Swatinem/rust-cache@v2
         with: { cache-on-failure: true }
+      # After the cache, which empties the target folder when Cargo.lock has changed.
+      - uses: actions/download-artifact@v8
+        with: { name: libraries, path: target/staged }
       - run: packaging/linux/build.sh
       - uses: actions/upload-artifact@v7
         with:

@@ -31,9 +31,11 @@ fn change_number(i: u32) -> f32 {
 }
 
 // The marked segments with flesh, group by group, and where each group starts.
-const MOST_KEPT = 192u;
+const MOST_KEPT = 512u;
 const MOST_GROUPS = 32u;
 var<private> kept: array<u32, MOST_KEPT>;
+// How far each of them is at least.
+var<private> kept_least: array<f32, MOST_KEPT>;
 var<private> kept_from: array<u32, MOST_GROUPS + 1u>;
 
 // Whether one group has all that another has, and at least as much of each bone. Then it is
@@ -61,8 +63,7 @@ fn covers(group: u32, other: u32) -> bool {
 
 // Takes back the marks of groups that make no difference here. Limbs that are fused are in
 // many groups, which are only different elsewhere.
-fn thin_out(to: u32, count: u32, groups: u32) {
-    kept_from[groups] = count;
+fn thin_out(to: u32, groups: u32) {
     var gone = 0u;
     for (var other = 0u; other < groups; other++) {
         for (var group = 0u; group < groups && spend(); group++) {
@@ -78,6 +79,19 @@ fn thin_out(to: u32, count: u32, groups: u32) {
                 }
             }
             break;
+        }
+    }
+}
+
+// Takes back the marks of parts that turned out to be too far away to matter, once it is known how
+// near the flesh is at `most`. Those that came before the nearest one got marked as well.
+fn drop_far(to: u32, count: u32, most: f32, softest: f32) {
+    for (var i = 0u; i < count && spend(); i++) {
+        let segment = kept[i];
+        // A part pulls on one that pulls on another, so not just its own softness counts.
+        let is_far = kept_least[i] >= most + segments[segment].softness + 2.0 * softest;
+        if is_far && segments[segment].fold_height == 0.0 {
+            map[to + CELL_MASKS + segment / 32u] &= ~(1u << (segment % 32u));
         }
     }
 }
@@ -146,6 +160,7 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     let count = sizes.segments;
     let words = sizes.map;
     var kept_count = 0u;
+    var softest = 0.0;
     var groups = 0u;
     var kept_group = 0u;
     for (var word = 0u; word < words && spend(); word++) {
@@ -214,6 +229,8 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
                 }
                 if kept_count < MOST_KEPT {
                     kept[kept_count] = i;
+                    kept_least[kept_count] = least;
+                    softest = max(softest, softness);
                 }
                 kept_count++;
             }
@@ -223,8 +240,13 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
         }
         map[to + CELL_MASKS + word] = marked;
     }
-    if groups > 1u && groups <= MOST_GROUPS && kept_count <= MOST_KEPT {
-        thin_out(to, kept_count, groups);
+    if groups > 0u && groups <= MOST_GROUPS && kept_count <= MOST_KEPT {
+        kept_from[groups] = kept_count;
+        thin_out(to, groups);
+        // Not in a block, or its cells would take groups for the same that are not.
+        if !is_block {
+            drop_far(to, kept_count, min(most_here, most_before), softest);
+        }
     }
     d = min(d, nearest_group);
     most = min(d + doubt, min(most_here, most_before));
@@ -562,9 +584,25 @@ fn map_list(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) b
 const SAMPLES = CELL_SAMPLES * CELL_SAMPLES * CELL_SAMPLES;
 var<workgroup> samples: array<f32, SAMPLES>;
 var<workgroup> steepest_sample: atomic<u32>;
+var<workgroup> is_fine: atomic<u32>;
+// How far four samples in a row may be off a parabola, for each unit between them. Smooth skin
+// stays below that, and wrinkles that they are too far apart for do not.
+const FINE = 0.02;
 
 fn sample_index(at: vec3u) -> u32 {
     return at.x + CELL_SAMPLES * (at.y + CELL_SAMPLES * at.z);
+}
+
+// How far a row of four samples is off a parabola, or 0 if none starts at `at` along `way`.
+fn bend(at: vec3u, way: vec3u) -> f32 {
+    if dot(at, way) != 0u {
+        return 0.0;
+    }
+    let first = samples[sample_index(at)];
+    let second = samples[sample_index(at + way)];
+    let third = samples[sample_index(at + 2u * way)];
+    let last = samples[sample_index(at + 3u * way)];
+    return last - 3.0 * third + 3.0 * second - first;
 }
 
 // Fills `solid` in the cells on the list: near the skin with what the distance is, and next to
@@ -617,8 +655,16 @@ fn map_samples(
     let steep = length(change) * f32(CELL_SAMPLES) / edge;
     // Positive numbers are in the same order as their bits.
     atomicMax(&steepest_sample, bitcast<u32>(max(steep, around)));
+    // The same for each row of four that starts here.
+    let off = max(abs(bend(local, vec3u(1u, 0u, 0u))), max(abs(bend(local, vec3u(0u, 1u, 0u))), abs(bend(local, vec3u(0u, 0u, 1u)))));
+    if off > FINE * edge / f32(CELL_SAMPLES) {
+        atomicStore(&is_fine, 1u);
+    }
     workgroupBarrier();
     if is_used && is_close && all(local == vec3u(0u)) {
         map[to + CELL_STEEP] = atomicLoad(&steepest_sample);
+        if atomicLoad(&is_fine) != 0u {
+            map[to + CELL_NEAR] |= CELL_FINE;
+        }
     }
 }

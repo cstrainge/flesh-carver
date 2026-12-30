@@ -43,7 +43,7 @@ that were exported before are replaced, creatures never are.
   --layers           Bones and flesh in a file each
   --unreal           An .fbx to drop into Unreal with nothing to set: one mesh on a root bone,
                      and names that start with the creature's
-  --send-to PROJECT  The same, but straight into an Unreal or Godot project on this computer,
+  --send-to PROJECT  The same, but straight into an Unreal, Godot or Unity project on this computer,
                      given as its folder, .uproject or project.godot. The first time adds a
                      plugin to it, which brings creatures into the open editor, with materials
                      and moves
@@ -374,6 +374,27 @@ fn run_all(jobs: &[Job], run: &Run, at_once: usize) -> Vec<Option<Skeleton>> {
 }
 
 /// Returns what to tell, or none if there was nothing to do.
+/// Exports a copy of a creature for a plugin.
+pub fn copy(from: &Path, changes: Changes, name: &str, to: &Path) -> Result<(), String> {
+    let job = Job {
+        from: from.into(),
+        called: name.into(),
+        name: name.into(),
+        to: to.into(),
+        changes,
+    };
+    let run = Run {
+        project: None,
+        settings: Settings::default(),
+        strict: true,
+        notes: false,
+        rebuilds: true,
+    };
+    one(&job, &run)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
 fn one(job: &Job, run: &Run) -> Result<(Option<String>, Skeleton), Failure> {
     // Before anything is changed, so that all variants of a file have the same bones.
     let original = Document::open(&job.from)?;

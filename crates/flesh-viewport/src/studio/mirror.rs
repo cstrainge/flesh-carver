@@ -32,17 +32,19 @@ impl Studio {
 
     /// Turns the mirror on or off. That is saved with the creature.
     pub fn set_mirror(&mut self, on: bool) {
-        self.mirror = on && self.can_mirror();
+        let is_on = on && self.can_mirror();
+        let before = std::mem::replace(&mut self.mirror, is_on);
+        if self.mirror != before {
+            self.undo.lose_mark();
+        }
     }
 
     /// The same as one step to undo, because it is saved like any other.
     pub fn turn_mirror(&mut self, on: bool) {
-        let before = self.mirror;
-        self.set_mirror(on);
+        let is_on = on && self.can_mirror();
+        let before = std::mem::replace(&mut self.mirror, is_on);
         if self.mirror != before {
-            self.changes
-                .push((self.strokes.len(), Change::Mirror(before)));
-            self.undone.clear();
+            self.did(Change::Mirror(before));
         }
     }
 
@@ -107,8 +109,7 @@ impl Studio {
         }
         let pose = std::mem::replace(&mut self.pose, pose);
         let change = Change::Bones(before, pose, self.strokes.clone());
-        self.changes.push((self.strokes.len(), change));
-        self.undone.clear();
+        self.did(change);
         for picked in [&mut self.picked, &mut self.picked_strap] {
             if let Some(name) = picked.as_deref().and_then(new_name) {
                 *picked = Some(name.into());
@@ -175,32 +176,40 @@ impl Studio {
             return;
         }
         let mut pose = self.pose.clone();
-        for (joint, _) in self.armature.joints(before) {
+        // Looking for twins takes long with hundreds of joints, and most have not moved.
+        let joints = self.armature.joints(before);
+        for &(joint, _) in &joints {
+            if self.pose.rotation(joint) == before.rotation(joint) {
+                continue;
+            }
             let turn = self.pose.rotation(joint) * before.rotation(joint).inverse();
             let twin = self.other(self.armature.name(joint));
             if let Some(twin) = twin.and_then(|twin| self.armature.find(&twin))
-                && self.pose.rotation(joint) != before.rotation(joint)
                 && !self.armature.is_locked(twin)
             {
                 let turned = mirrored_turn(turn) * before.rotation(twin);
                 pose.bend(twin, turned.normalize());
             }
         }
-        for (joint, _) in self.armature.joints(before) {
+        for &(joint, _) in &joints {
             let by = self.pose.glided(joint) - before.glided(joint);
+            if by == Vec2::ZERO {
+                continue;
+            }
             let twin = self.other(self.armature.name(joint));
-            if let Some(twin) = twin.and_then(|twin| self.armature.find(&twin))
-                && by != Vec2::ZERO
-            {
+            if let Some(twin) = twin.and_then(|twin| self.armature.find(&twin)) {
                 pose.glide(twin, before.glided(twin) + mirrored_glide(by));
             }
         }
-        for (joint, _) in self.armature.joints(before) {
+        for &(joint, _) in &joints {
+            let [now, then] = [&self.pose, before].map(|pose| pose.stretched(joint));
+            if now == then && self.pose.is_broken(joint) == before.is_broken(joint) {
+                continue;
+            }
             let twin = self.other(self.armature.name(joint));
             let Some(twin) = twin.and_then(|twin| self.armature.find(&twin)) else {
                 continue;
             };
-            let [now, then] = [&self.pose, before].map(|pose| pose.stretched(joint));
             if now != then {
                 pose.stretch(twin, before.stretched(twin) * now / then);
             }

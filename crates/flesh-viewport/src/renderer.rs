@@ -3,8 +3,8 @@ use std::{
     collections::HashMap,
     error::Error,
     ops::Range,
-    sync::Arc,
     sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+    sync::{Arc, Mutex, PoisonError},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -46,6 +46,9 @@ pub(crate) struct Abilities {
     /// one pixel would keep a card busy for too long. The window has few samples, and this would
     /// slow it down.
     pub shares_steps: bool,
+    /// Lights smooth skin by the flesh too, and not by samples of it. That is slow, and shows
+    /// what the quick way gets wrong.
+    pub asks_flesh: bool,
 }
 
 impl Abilities {
@@ -54,6 +57,7 @@ impl Abilities {
         let switches = [
             ("PRESSES", self.presses),
             ("SHARES_STEPS", self.shares_steps),
+            ("ASKS_FLESH", self.asks_flesh),
         ];
         switches
             .into_iter()
@@ -90,6 +94,9 @@ struct Receipts {
     /// The number of the last work that was done.
     last: wgpu::Buffer,
     next: AtomicU32,
+    /// Held from asking for a receipt until it was read. The buffer cannot be written while
+    /// another thread reads it.
+    turn: Mutex<()>,
 }
 
 impl Receipts {
@@ -110,6 +117,7 @@ impl Receipts {
                 mapped_at_creation: false,
             }),
             next: AtomicU32::new(0),
+            turn: Mutex::new(()),
         }
     }
 
@@ -217,9 +225,12 @@ impl Gpu {
     /// Has the card do this, and waits until it is done. If it was dropped, the card counts as
     /// lost: whatever this was to draw is missing, and macOS soon drops everything else too.
     pub(crate) fn run(&self, mut encoder: wgpu::CommandEncoder) {
+        let turn = self.receipts.turn.lock();
+        let turn = turn.unwrap_or_else(PoisonError::into_inner);
         let number = self.receipts.ask(&mut encoder);
         self.queue.submit([encoder.finish()]);
         let done = self.receipts.read(&self.device);
+        drop(turn);
         if done != Some(number) && !self.is_lost.swap(true, Ordering::AcqRel) {
             eprintln!("flesh-carver: the graphics card dropped a piece of work");
         }
@@ -1002,8 +1013,12 @@ struct Pressing {
 pub struct Renderer {
     format: wgpu::TextureFormat,
     strips: Strips,
+    /// Those of images that are drawn bit by bit, while the window waits.
+    bites: Strips,
     /// Those of outlines, which are drawn in between.
     outlines: Strips,
+    /// Those of portraits, which must not mix up what is known about the image in the window.
+    portraits: Strips,
     /// How far the camera was from what it looks at.
     distance: Cell<f32>,
     /// How many segments the creature has.
@@ -1128,7 +1143,9 @@ impl Renderer {
             shape,
             format,
             strips: strips(),
+            bites: Strips::for_bites(),
             outlines: strips(),
+            portraits: strips(),
             distance: Cell::new(0.0),
             parts: studio.seen().parts().len(),
             hair,
@@ -1267,6 +1284,7 @@ impl Renderer {
         if was_pressed != self.is_pressed {
             // The other one can take far longer or shorter.
             self.strips.doubt();
+            self.bites.doubt();
         }
         wants && ignored != self.map.ignores_press
     }
@@ -1313,6 +1331,7 @@ impl Renderer {
         self.bald = Some(pipeline);
         // It may take far longer than the last one did.
         self.strips.doubt();
+        self.bites.doubt();
     }
 
     /// Catches up with a creature that has changed.
@@ -1347,8 +1366,10 @@ impl Renderer {
         let parts = studio.seen().parts().len();
         if change.is_other || parts > self.parts + self.parts / 4 {
             self.strips.doubt();
+            self.bites.doubt();
         } else if change.is_all {
             self.strips.doubt_a_little();
+            self.bites.doubt_a_little();
         }
         self.parts = parts;
         self.bind_group = bind(
@@ -1393,7 +1414,8 @@ impl Renderer {
         while !self.draw_until(gpu, target, frame, &mut done, None) {}
     }
 
-    /// Goes on with an image, and stops soon after `until`. Returns whether it is finished.
+    /// Goes on with an image, and stops soon after `until`. Its pieces are small then, because
+    /// the hand has to wait for the last one. Returns whether it is finished.
     /// `done` keeps track of how far it is, and starts at 0. Nothing else may be drawn with this renderer in between.
     pub fn draw_until(
         &self,
@@ -1417,15 +1439,19 @@ impl Renderer {
         until: Option<Instant>,
     ) -> bool {
         let samples = frame.samples.max(1);
+        let strips = match until {
+            Some(_) => &self.bites,
+            None => &self.strips,
+        };
         self.look(gpu, frame, share, false);
         // What is still under way would count as time for the first piece.
         wait(gpu);
-        while let Some(piece) = self.strips.next(done, frame.size, samples) {
+        while let Some(piece) = strips.next(done, frame.size, samples) {
             let start = Instant::now();
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             self.draw_piece(gpu, &mut encoder, target, frame, piece, true, [None, None]);
             gpu.run(encoder);
-            self.strips.learn(piece.samples(samples), start.elapsed());
+            strips.learn(piece.samples(samples), start.elapsed());
             if gpu.is_lost() {
                 // Nothing that it is told now makes a difference.
                 *done = u32::MAX;
@@ -1436,7 +1462,7 @@ impl Renderer {
         }
         let is_done = *done >= frame.size[0] * frame.size[1];
         if is_done {
-            self.strips.finish();
+            strips.finish();
         }
         is_done
     }
@@ -1541,12 +1567,72 @@ impl Renderer {
         }
     }
 
+    /// Goes on with a small square image of the creature by itself, or with one of where it is,
+    /// until then or until all rows are `done`. Returns whether they are. Both have the same
+    /// pixels covered, because each looks through the middle of a pixel only.
+    pub(crate) fn portray(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        (camera, light, is_outline): (OrbitCamera, Light, bool),
+        side: u32,
+        done: &mut u32,
+        until: Instant,
+    ) -> bool {
+        if *done >= side * side {
+            return true;
+        }
+        let frame = Frame {
+            camera,
+            size: [side; 2],
+            samples: 1,
+            show_bones: false,
+            bone_strength: 0.0,
+            lit_bone: None,
+            hot_handle: None,
+            tool: Tool::Scar,
+            ground: None,
+            light,
+        };
+        if *done == 0 {
+            // Another creature may take much longer than the last one.
+            self.portraits.doubt();
+        }
+        // The distance does not count, because the window goes on from where it was.
+        let distance = self.distance.get();
+        self.look(gpu, &frame, 1.0, is_outline);
+        self.distance.set(distance);
+        wait(gpu);
+        while let Some(piece) = self.portraits.next(done, frame.size, 1) {
+            let start = Instant::now();
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            // Hair with soft edges would let through what is behind it.
+            let clock = [None, None];
+            self.draw_piece(gpu, &mut encoder, target, &frame, piece, false, clock);
+            gpu.queue.submit([encoder.finish()]);
+            wait(gpu);
+            // Larger ones would be done sooner, but nobody waits for this, and a hand that comes
+            // back should not have to either.
+            if start.elapsed() > BITE {
+                self.portraits.learn(piece.samples(1), start.elapsed());
+            }
+            if gpu.is_lost() {
+                return false;
+            }
+            if Instant::now() >= until {
+                break;
+            }
+        }
+        *done >= side * side
+    }
+
     /// Lets the shaders know what to look at.
     fn look(&self, gpu: &Gpu, frame: &Frame, share: f32, is_outline: bool) {
         // Close up each pixel can take many times as long. A step of the wheel is no jump.
         let distance = frame.camera.distance;
         if !is_outline && self.distance.replace(distance) > 1.5 * distance {
             self.strips.doubt();
+            self.bites.doubt();
         }
         let [width, height] = frame.size.map(|side| side as f32);
         let [right, up, forward] = frame.camera.axes();
@@ -1794,6 +1880,9 @@ fn paint(studio: &Studio) -> Option<(&Mask, Vec3)> {
     Some((mask, light.into()))
 }
 
+/// A piece of a portrait that takes longer than this may have to be smaller.
+const BITE: Duration = Duration::from_millis(100);
+
 /// Where a joint goes that does not show.
 const NOWHERE: [f32; 4] = [1e6, 1e6, 1e6, 0.0];
 
@@ -1882,11 +1971,31 @@ fn bind(
 
 #[cfg(test)]
 mod tests {
+    use flesh_kernel::Brush;
+
     use super::*;
-    use crate::{clawed_arm, snapshot::pixels};
+    use crate::{
+        clawed_arm,
+        snapshot::{SNAPSHOT, pixels},
+    };
 
     fn gpu() -> Gpu {
         Gpu::open(&wgpu::Instance::default(), None).expect("a graphics device")
+    }
+
+    #[test]
+    fn two_at_a_time_do_not_get_in_each_others_way() {
+        let gpu = gpu();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..200 {
+                        gpu.run(gpu.device.create_command_encoder(&Default::default()));
+                    }
+                });
+            }
+        });
+        assert!(!gpu.is_lost());
     }
 
     #[test]
@@ -1936,5 +2045,77 @@ mod tests {
         after[1023] = 1;
         after[1999] = 1;
         assert_eq!(changed(&before, &after), [512..1024, 1536..2000]);
+    }
+
+    /// An arm with wrinkles across it in the middle of the image.
+    fn wrinkled(camera: &OrbitCamera) -> Studio {
+        let mut studio = Studio::new(clawed_arm());
+        studio.set_mirror(false);
+        let widest = studio.sculpt_width() / studio.brushes().width();
+        let mut brushes = studio.brushes();
+        brushes.picked = Brush::Crease;
+        brushes.set_width(0.004 / widest);
+        brushes.set_strength(0.5);
+        studio.set_brushes(brushes);
+        for i in -3..=3 {
+            // At a slant, or every sample along a wrinkle would be as far off.
+            let ray = |k: i32| camera.ray(0.2 * i as f32 + 0.004 * (k * i) as f32, 0.04 * k as f32);
+            studio.sculpt_press(camera, ray(-10), false, false);
+            for k in -9..=10 {
+                studio.sculpt_drag(camera.eye(), ray(k));
+            }
+            studio.sculpt_release();
+        }
+        studio
+    }
+
+    /// The samples in the map know nothing of what is finer than they are.
+    #[test]
+    fn fine_wrinkles_are_lit_as_they_are() {
+        let gpu = match Gpu::open(&wgpu::Instance::default(), None) {
+            Ok(gpu) => gpu,
+            Err(error) => {
+                eprintln!("SKIPPED, no graphics device: {error}");
+                return;
+            }
+        };
+        let limb = Studio::new(clawed_arm())
+            .flesh()
+            .part("elbow")
+            .unwrap()
+            .posed
+            .clone();
+        let mut camera = OrbitCamera::framing((limb.start().lerp(limb.end(), 0.5), 0.06));
+        let studio = wrinkled(&camera);
+        let renderers = [false, true].map(|asks_flesh| {
+            let abilities = Abilities {
+                asks_flesh,
+                ..Abilities::default()
+            };
+            Renderer::able(&gpu, SNAPSHOT, &studio, abilities)
+        });
+        for turn in [0.0, 0.3] {
+            camera.yaw += turn;
+            let frame = Frame {
+                camera,
+                size: [300, 300],
+                samples: 1,
+                show_bones: false,
+                bone_strength: 1.0,
+                lit_bone: None,
+                hot_handle: None,
+                tool: Tool::Pose,
+                ground: None,
+                light: Light::default(),
+            };
+            let [quick, exact] = [&renderers[0], &renderers[1]]
+                .map(|renderer| pixels(&gpu, renderer, &frame).unwrap());
+            let is_other = |(a, b): &(&u8, &u8)| a.abs_diff(**b) > 12;
+            let count = quick.iter().zip(&exact).filter(is_other).count();
+            assert!(
+                count < 30,
+                "{count} numbers are different after turning by {turn}"
+            );
+        }
     }
 }

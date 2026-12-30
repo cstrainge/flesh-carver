@@ -1,0 +1,17 @@
+{
+  "id": "fat",
+  "name": "Fat",
+  "version": "1.0.0",
+  "app": "0.1",
+  "tools": [
+    {
+      "id": "fat",
+      "label": "Fat",
+      "more": "Drag the skin outward for a plumper creature, or inward for a bonier one",
+      "drives": "Fat",
+      "inputs": [
+        { "id": "spot", "label": "Just here", "more": "Only the place you take hold of", "kind": "switch", "value": false }
+      ]
+    }
+  ]
+}

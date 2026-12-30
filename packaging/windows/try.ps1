@@ -24,6 +24,8 @@ function Picture($name, $window) {
     $box = New-Object Native+Box
     if ($window) { [Native]::DwmGetWindowAttribute($window, 9, [ref]$box, 16) | Out-Null }
     else { $box.Right = 1024; $box.Bottom = 768 }
+    # A page that shows for a moment only may be gone by now.
+    if ($box.Right -le $box.Left) { Write-Output "No picture of $name"; return }
     $image = New-Object Drawing.Bitmap ($box.Right - $box.Left), ($box.Bottom - $box.Top)
     [Drawing.Graphics]::FromImage($image).CopyFromScreen($box.Left, $box.Top, 0, 0, $image.Size)
     $image.Save("$PWD/target/pictures/$name.png")
@@ -87,6 +89,8 @@ $text = cmd /c "flesh-carver --help" | Out-String
 Assert 'cmd shows its text' ($text -match 'Usage: flesh-carver')
 flesh-carver check $creature
 Assert 'PowerShell learns that a check went well' ($LASTEXITCODE -eq 0)
+flesh-carver plugins
+Assert 'the tools in TypeScript start' ($LASTEXITCODE -eq 0)
 cmd /c "flesh-carver check no-such.flesh 2>&1"
 Assert 'cmd learns that a check failed' ($LASTEXITCODE -eq 1)
 $path = [Environment]::GetEnvironmentVariable('Path', 'User')

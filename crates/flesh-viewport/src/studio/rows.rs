@@ -6,7 +6,7 @@ use flesh_creature::{LimbCopy, New, Slide, Twin};
 use flesh_kernel::{Field, Pattern, Plate, Pose, Scar, Side, Spacing, Vec3};
 
 use super::{
-    Body, Dial, Studio,
+    Body, Dial, Place, Studio,
     group::Part,
     limbs::seat,
     own_points,
@@ -37,7 +37,7 @@ pub(super) struct Row {
     hold: [f32; 2],
     has_moved: bool,
     /// The parts it was made of when it was let go, and how many steps there were to undo.
-    made: Option<(Vec<Part>, usize)>,
+    made: Option<(Vec<Part>, Place)>,
     /// Whether a dial is changing it.
     is_tuned: bool,
 }
@@ -212,7 +212,7 @@ impl Studio {
             } else {
                 if row.made.take().is_some() {
                     self.undo();
-                    self.undone.clear();
+                    self.undo.forget_undone();
                 }
                 row.is_tuned = true;
                 self.lay_row(&row);
@@ -229,9 +229,8 @@ impl Studio {
     }
 
     fn can_tune(&self, row: &Row) -> bool {
-        let is_last = |(parts, changes): &(Vec<Part>, usize)| {
-            *parts == self.group && *changes == self.changes.len()
-        };
+        let is_last =
+            |(parts, place): &(Vec<Part>, Place)| *parts == self.group && *place == self.place();
         row.is_tuned || row.made.as_ref().is_some_and(is_last)
     }
 
@@ -269,7 +268,7 @@ impl Studio {
         self.remember_bones(row.before.clone(), row.pose.clone(), row.strokes.clone());
         self.deselect();
         self.group = parts.clone();
-        row.made = Some((parts, self.changes.len()));
+        row.made = Some((parts, self.place()));
         row.is_tuned = false;
         self.row = Some(row);
     }
@@ -524,7 +523,7 @@ mod tests {
         let fewer = studio.armature.plates().len();
         assert!((2..count + 3).contains(&fewer));
         assert!(studio.tunes_row());
-        assert_eq!(studio.changes.len(), 1);
+        assert_eq!(studio.undo.steps(), 1);
 
         studio.undo();
         assert!(!studio.tunes_row());

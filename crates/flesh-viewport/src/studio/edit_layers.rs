@@ -180,10 +180,10 @@ impl Studio {
         }
         self.drop_joint();
         let before = self.whole();
-        let steps = self.changes.len();
         let refill = self.document.as_mut()?.open_layer(name, aside, |_| true)?;
-        let undone = std::mem::take(&mut self.undone);
-        // Their places stay, because undo goes by the number of strokes.
+        let steps = self.undo.steps();
+        let begun = self.undo.begin();
+        // Their places stay, because others are known by their number.
         for stroke in &mut self.strokes {
             stroke.retain(|scar| !is_on(scar, name));
         }
@@ -193,14 +193,11 @@ impl Studio {
         if let Some(document) = &mut self.document {
             document.close_layer(refill, filled.is_some());
         }
-        self.changes.truncate(steps);
         if filled.is_some() {
-            let change = Change::Slider(Box::new(before));
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
+            self.undo.squash(steps, Change::Slider(Box::new(before)));
         } else {
             self.swap_whole(before);
-            self.undone = undone;
+            self.undo.forget(begun);
         }
         self.rebuild();
         filled
@@ -217,7 +214,7 @@ impl Studio {
         }
         self.drop_joint();
         let before = self.whole();
-        let steps = self.changes.len();
+        let steps = self.undo.steps();
         let mut name = None;
         self.edit_sliders(|document| {
             name = edit(document);
@@ -225,10 +222,8 @@ impl Studio {
         });
         self.drop_joint();
         let name = name?;
-        self.changes.truncate(steps);
         change(&mut self.strokes, &name);
-        let change = Change::Slider(Box::new(before));
-        self.changes.push((self.strokes.len(), change));
+        self.undo.squash(steps, Change::Slider(Box::new(before)));
         self.repose();
         Some(name)
     }
@@ -582,9 +577,7 @@ mod tests {
             assert!(document.set_muscle(joint, size));
             document.release();
             let before = studio.body();
-            studio
-                .changes
-                .push((studio.strokes.len(), Change::Shape(before)));
+            studio.did(Change::Shape(before));
             studio.rebuild();
         };
         let limbs = |studio: &Studio| ["arm.0", "leg.0"].map(|j| studio.armature.find(j).unwrap());
@@ -619,7 +612,7 @@ mod tests {
         studio.pick_layer(None);
         thicken(&mut studio, "arm.1", 0.4);
         let before = studio.contents();
-        let steps = studio.changes.len();
+        let steps = studio.undo.steps();
         assert_eq!(make(&mut studio), Some(1));
         let leg = thick(&studio, "leg.1");
         assert!((leg - 0.9).abs() < 2e-3, "{leg}");
@@ -629,7 +622,7 @@ mod tests {
             1,
             "the copied stroke is not there twice"
         );
-        assert_eq!(studio.changes.len(), steps + 1);
+        assert_eq!(studio.undo.steps(), steps + 1);
         assert!(
             studio
                 .edit_layers()
@@ -645,10 +638,10 @@ mod tests {
         assert_eq!(studio.contents(), after);
 
         // Nothing happens if it can't be filled.
-        let steps = studio.changes.len();
+        let steps = studio.undo.steps();
         assert_eq!(studio.refill_layer(&copy, &[&own], |_| None::<()>), None);
         assert_eq!(studio.contents(), after);
-        assert_eq!(studio.changes.len(), steps);
+        assert_eq!(studio.undo.steps(), steps);
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 }

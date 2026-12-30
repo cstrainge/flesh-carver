@@ -59,6 +59,12 @@ impl Grid {
     }
 }
 
+/// For a creature that nobody has worked on since pictures are kept.
+static STEAK: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    let png = include_bytes!("../pictures/steak.png").to_vec();
+    Arc::new(Image::from_bytes(ImageFormat::Png, png))
+});
+
 /// How many creatures the artist can carry on with without another tab.
 const LAST: usize = 3;
 
@@ -227,16 +233,29 @@ impl Shell {
 
     /// One picture with its name, and what a click on it does.
     fn tile(&self, at: usize, prefab: &Prefab, cx: &mut Context<Self>) -> AnyElement {
-        let height = if self.rooms_now().is_low { 84.0 } else { 112.0 };
+        // A sheet of paper is taller than it is wide, and has to be large enough to see who is
+        // on it.
+        let height = match (self.rooms_now().is_low, prefab.does == Does::Opens) {
+            (true, false) => 84.0,
+            (true, true) => 124.0,
+            (false, false) => 112.0,
+            (false, true) => 180.0,
+        };
         let start = STARTS.iter().find(|start| start.action == prefab.action);
         let picture = match &prefab.picture {
             Picture::Ready(png) => Some(self.grid.picture(png)),
+            Picture::Missing if prefab.does == Does::Opens => Some(STEAK.clone()),
             _ => start.map(|start| start.picture.clone()),
         };
+        // Those of creatures are on paper, and all of it has to be in sight.
+        let is_whole = prefab.does == Does::Opens;
         let picture = match picture {
             Some(picture) => img(picture)
                 .size_full()
-                .object_fit(ObjectFit::Cover)
+                .object_fit(match is_whole {
+                    true => ObjectFit::Contain,
+                    false => ObjectFit::Cover,
+                })
                 .into_any_element(),
             None if matches!(prefab.picture, Picture::Soon) => {
                 div().text_color(tint(DIM)).child("...").into_any_element()
@@ -281,6 +300,7 @@ impl Shell {
                     .justify_center()
                     .w_full()
                     .h(px(height))
+                    .when(is_whole, |place| place.p(px(8.0)))
                     .bg(tint(DEEP))
                     .when(!works, |picture| picture.opacity(0.4))
                     .child(picture),

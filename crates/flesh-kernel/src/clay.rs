@@ -917,15 +917,21 @@ impl Clay {
     /// Whether a stroke is sculpting, not a scar, and some of it is on this clay. If this is
     /// paint, the same for strokes of the same mask.
     pub fn is_under(&self, stroke: &[Scar]) -> bool {
-        self.is_under_on(None, stroke)
+        self.is_under_where(stroke, |name| self.mold.has(name))
     }
 
-    /// The same once this clay is on another body, whose bones can have other names.
-    fn is_under_on(&self, body: Option<&Field>, stroke: &[Scar]) -> bool {
-        let is_there = |name: &str| match body.filter(|_| self.is_skin_mold()) {
-            Some(body) => body.part(name).is_some(),
-            None => self.mold.has(name),
-        };
+    /// The names of what this clay is on, or will be once it is on another body.
+    fn parts_on<'a>(&'a self, body: Option<&'a Field>) -> HashSet<&'a str> {
+        match (&*self.mold, body) {
+            (Mold::Plate(plate), _) => HashSet::from([&*plate.name]),
+            (Mold::Body(own), body) => {
+                let parts = body.unwrap_or(own).parts().iter();
+                parts.map(|part| &*part.name).collect()
+            }
+        }
+    }
+
+    fn is_under_where(&self, stroke: &[Scar], is_there: impl Fn(&str) -> bool) -> bool {
         let is_here = |scar: &Scar| {
             let anchors = scar.points().iter().flatten();
             let is_kind = match &self.mask {
@@ -942,10 +948,6 @@ impl Clay {
         stroke.iter().any(is_here)
     }
 
-    fn is_skin_mold(&self) -> bool {
-        self.mold.body().is_some()
-    }
-
     /// What belongs in this clay: this tight skin and these creases, and those of the strokes
     /// that are on it, or that will be once it is on another body.
     fn tasks<'a>(
@@ -953,14 +955,15 @@ impl Clay {
         body: Option<&Field>,
         tight: Option<&'a Tight>,
         creases: &'a [Crease],
-        strokes: &'a [Vec<Scar>],
+        strokes: impl IntoIterator<Item = &'a Vec<Scar>>,
     ) -> Vec<Task<'a>> {
         // Paint and plates have neither.
         let tight = tight.filter(|_| self.has_creases());
         let creases = creases.iter().filter(|_| self.has_creases());
-        let strokes = strokes
-            .iter()
-            .filter(|stroke| self.is_under_on(body, stroke));
+        let names = self.parts_on(body);
+        let strokes = strokes.into_iter();
+        let strokes =
+            strokes.filter(|stroke| self.is_under_where(stroke, |name| names.contains(name)));
         let creases = creases.map(Task::Crease);
         let tight = tight.into_iter().map(Task::Tight);
         tight
@@ -1141,13 +1144,22 @@ impl Clay {
         self.holds_on(None, strokes)
     }
 
+    /// The same, for a caller who knows already which strokes can be on it.
+    pub fn holds_these<'a>(&self, strokes: impl IntoIterator<Item = &'a Vec<Scar>>) -> bool {
+        self.holds_on(None, strokes)
+    }
+
     /// The same for the strokes that belong on a body, in any pose. Strokes on bones that this
     /// clay has never seen are missing then.
     pub fn holds_all_of(&self, body: &Field, strokes: &[Vec<Scar>]) -> bool {
         self.holds_on(Some(body), strokes)
     }
 
-    fn holds_on(&self, body: Option<&Field>, strokes: &[Vec<Scar>]) -> bool {
+    fn holds_on<'a>(
+        &self,
+        body: Option<&Field>,
+        strokes: impl IntoIterator<Item = &'a Vec<Scar>>,
+    ) -> bool {
         let is_stroke = |deed: &&Deed| matches!(deed, Deed::Stroke(_));
         let own: Vec<_> = self.strokes.iter().map(|(deed, _)| deed).collect();
         let own: Vec<_> = own.into_iter().filter(is_stroke).collect();
@@ -4539,6 +4551,10 @@ pub struct CoatBone {
     pub hold: f32,
 }
 
+/// How badly posed skin has to miss its place on the mold to lose some of its clay, and all of
+/// it. The skin of a closed hand stays below the first nearly everywhere.
+const LOST: (f32, f32) = (0.35, 0.7);
+
 /// How often a point is brought closer to where it was on the mold.
 pub const TRIES: usize = 4;
 /// How much faster places on the mold can go by than here where flesh bends, and at most
@@ -4800,15 +4816,29 @@ impl Coat {
         if skin >= self.clay.reach() {
             return 0.0;
         }
-        self.to_mold(p, skin)
-            .map_or(0.0, |q| self.clay.lookup(q, self.is_before))
+        self.place(p, skin).map_or(0.0, |(q, share)| {
+            self.clay.lookup(q, self.is_before) * share
+        })
     }
 
     /// Where a point near the skin was on the mold. `skin` is how far it is from the skin,
     /// without clay. `None` if the mold does not have that part of the body.
     pub fn to_mold(&self, p: Vec3, skin: f32) -> Option<Vec3> {
+        self.place(p, skin).map(|(q, _)| q)
+    }
+
+    /// Whether clay hardly shows at a point on the skin, because something else covers that skin
+    /// on the mold.
+    pub fn is_lost(&self, p: Vec3, skin: f32) -> bool {
+        self.place(p, skin).is_some_and(|(_, share)| share < 0.5)
+    }
+
+    /// [`Coat::to_mold`], and how much of the clay there belongs to this place, from 0 to 1.
+    /// Skin that something else covers on the mold, such as the flank behind a leg, has no place
+    /// there. It would get torn bits of clay from whatever is close.
+    fn place(&self, p: Vec3, skin: f32) -> Option<(Vec3, f32)> {
         if self.is_still {
-            return Some(p);
+            return Some((p, 1.0));
         }
         let p = self.jaws.iter().fold(p, |p, head| head.relaxed(p));
         let near = |bone: &CoatBone| {
@@ -4820,6 +4850,7 @@ impl Coat {
         let (number, owner) = there.min_by(|a, b| near(a.1).total_cmp(&near(b.1)))?;
         let mut q = carry(&owner.now, &owner.mold, p);
         let mut foot = Vec3::ZERO;
+        let mut unsettled = 0.0;
         for _ in 0..TRIES {
             let (mut at, mut back, mut total) = (Vec3::ZERO, Vec3::ZERO, 0.0);
             foot = Vec3::ZERO;
@@ -4836,6 +4867,7 @@ impl Coat {
             let step = back / total;
             foot /= total;
             q += step;
+            unsettled = step.length() / self.clay.voxel;
             // Where all the bones moved as one, the first guess was right.
             if step.length_squared() < (0.01 * self.clay.voxel).powi(2) {
                 break;
@@ -4860,17 +4892,32 @@ impl Coat {
         // bones hardly does, so that takes over there. Deep in a fold this can go a long way, and
         // then the card's coarser numbers end up somewhere else. So these are the same.
         let out = (q - foot).normalize_or_zero();
+        let mut share = 1.0;
+        let mut last = None;
         for _ in 0..2 {
             let Some((base, slope)) = self.clay.base_as(q, as_drawn) else {
                 break;
             };
             let steep = slope.length();
             let agrees = slope.dot(out) / steep.max(1e-6);
-            let share = ((agrees - TURNS[0]) / (TURNS[1] - TURNS[0])).clamp(0.0, 1.0);
-            let way = out.lerp(slope / (steep * steep).max(0.25), share);
-            q -= way * (base - skin);
+            let own = ((agrees - TURNS[0]) / (TURNS[1] - TURNS[0])).clamp(0.0, 1.0);
+            let step = out.lerp(slope / (steep * steep).max(0.25), own) * (base - skin);
+            // From skin to skin it goes straight along one way, and the first step gets there.
+            let way = out.lerp(slope, own);
+            if let Some((first_way, first_steep, first_step)) = last {
+                let far = Vec3::length(first_step) + self.clay.voxel;
+                let turn = way.distance(first_way);
+                // Between two parts that melt together the flesh is less steep than by the skin.
+                let long = (Vec3::length(first_step) / self.clay.voxel).min(1.0);
+                let flat = f32::max(1.0 - first_steep, 0.0) * long;
+                let miss = turn + unsettled + 2.0 * (flat + (base - skin).abs() / far);
+                let lost = ((miss - LOST.0) / (LOST.1 - LOST.0)).clamp(0.0, 1.0);
+                share = 1.0 - lost * lost * (3.0 - 2.0 * lost);
+            }
+            last = Some((way, steep, step));
+            q -= step;
         }
-        Some(q)
+        Some((q, share))
     }
 }
 

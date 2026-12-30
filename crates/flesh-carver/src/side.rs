@@ -95,6 +95,18 @@ impl Default for Side {
 }
 
 impl Side {
+    /// Folds the groups with these titles, and no others.
+    pub fn fold(&mut self, titles: Vec<String>) {
+        self.folded = titles.into_iter().collect();
+    }
+
+    /// The titles of the groups that are folded.
+    pub fn folded(&self) -> Vec<String> {
+        let mut titles: Vec<_> = self.folded.iter().cloned().collect();
+        titles.sort();
+        titles
+    }
+
     /// Opens the tab that the artist most likely wants when something else is in hand.
     fn follow(&mut self, desk: &Desk<'_>, groups: &[Group]) {
         let has = |tab| groups.iter().any(|group| group.about == tab);
