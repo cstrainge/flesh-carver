@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
   workflow_call:
   push:
-    branches: [claude/project-thread-qtzsd1]
+    branches: [main]
     paths: ["packaging/**", "mac-app.sh", ".github/workflows/downloads.yml"]
 
 permissions:
@@ -54,9 +54,6 @@ jobs:
       - run: packaging/windows/build.ps1
       - run: packaging/windows/try.ps1
       - run: packaging/windows/try-explorer.ps1
-      - if: always()
-        shell: bash
-        run: for f in target/pictures/explorer*.png; do echo "PICTURE $(basename $f)"; base64 < $f | tr -d '\n'; echo; done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -215,4 +212,3 @@ jobs:
           name: pictures-${{ strategy.job-index }}-linux
           path: target/pictures
           retention-days: 5
-# 1798589291
