@@ -1,0 +1,17 @@
+// Thin rays with skin all the way out.
+creature fin {
+  anatomy {
+    fan fin {
+      bones  = 9
+      joints = 2
+      spread = 1.5
+      thick  = 0.032
+      taper  = 0.35
+      round  = 0.12
+      slant  = 0.3
+      root   = 0.4
+      skin   = 0.96
+      hollow = 0.12
+    }
+  }
+}
