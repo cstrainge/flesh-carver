@@ -123,17 +123,20 @@ impl Contour {
         let down = weights(around - first as f32);
         // Nearly 1 for the first part of a cap, so that a cap within the next bone of the
         // limb stays below its skin.
-        let level = n.x * n.x + n.z * n.z;
-        let level = level * (2.0 - level);
-        let mut value = 0.0;
+        let off_axis = n.x * n.x + n.z * n.z;
+        let level = off_axis * (2.0 - off_axis);
+        let (mut value, mut beside) = (0.0, 0.0);
         for (i, share) in weights(across).into_iter().enumerate() {
             let row = (row + i).saturating_sub(1).min(rows - 1);
             let numbers = &self.out[row * self.spokes..][..self.spokes];
             let spoke = |j: usize| numbers[(first + self.spokes + j - 1) % self.spokes];
             let out: f32 = (0..4).map(|j| down[j] * spoke(j)).sum();
             value += share * (self.means[row] + (out - self.means[row]) * level);
+            beside += share * out;
         }
-        value
+        // Where the bone lies close to the skin, the mean is much further out than that. The
+        // cap must not stand out of the skin that goes on straight from here.
+        value.min(beside / off_axis.sqrt().max(1e-6))
     }
 }
 
@@ -351,6 +354,31 @@ mod tests {
             let skin = at + Vec3::X * out;
             assert!(narrow.distance(skin).value.abs() < 1e-4);
             assert!(wide.distance(skin).value > -1e-4, "{at}");
+        }
+    }
+
+    #[test]
+    fn a_bone_close_to_the_skin_stays_inside_the_next_one() {
+        // A back: flat behind the bone, and all of the belly in front of it.
+        let row = [2.4, 2.0, 0.9, 0.3, 0.25, 0.3, 0.9, 2.0];
+        let contour = Contour::new(row.repeat(5), 8).unwrap();
+        let bone = |a: f32, span| {
+            let round = [CrossSection::ROUND; 2];
+            let (a, b) = (Vec3::Y * a, Vec3::Y * (a + 1.0));
+            let contour = contour.clone();
+            TaperedCapsule::curved(a, b, [0.2; 2], [0.0; 2], Vec3::Z, round)
+                .shaped(Some(Shaped { contour, span }))
+        };
+        let [one, next] = [bone(0.0, [0.0, 0.5]), bone(1.0, [0.5, 1.0])];
+        for i in 1..60 {
+            for j in 0..32 {
+                let around = j as f32 / 32.0 * TAU;
+                let n = Vec3::new(around.sin(), 0.0, around.cos());
+                let skin = Vec3::Y * (1.0 + 0.01 * i as f32) + n * 0.2 * contour.at(0.5, n);
+                assert!(next.distance(skin).value.abs() < 1e-4);
+                let above = one.distance(skin).value;
+                assert!(above > -1e-4, "{above} at {skin}");
+            }
         }
     }
 

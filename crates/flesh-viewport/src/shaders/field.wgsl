@@ -479,14 +479,17 @@ fn contour_out(index: u32, t: f32, radius: f32, n: vec3f, away: f32) -> f32 {
     let down = curve_weights(spoke - f32(first_spoke));
     let around = (vec4u(0u, 1u, 2u, 3u) + first_spoke + spokes - 1u) % spokes;
     var out = 0.0;
+    var beside = 0.0;
     for (var i = 0u; i < 4u; i++) {
         let at = clamp(first_row + i, 1u, rows) - 1u;
         let four = numbers + at * spokes + around;
         let mean = head_data[means + at];
         let here = dot(down, vec4f(head_data[four.x], head_data[four.y], head_data[four.z], head_data[four.w]));
         out += across[i] * mix(mean, here, level);
+        beside += across[i] * here;
     }
-    return out;
+    // A cap must not stand out of the skin that goes on straight from here.
+    return min(out, beside / max(sqrt(off_axis), 1e-6));
 }
 
 // How fast the radius of a cap changes along the bone. Only a curved bone's do.
