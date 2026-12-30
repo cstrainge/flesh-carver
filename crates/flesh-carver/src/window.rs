@@ -419,6 +419,7 @@ impl Shell {
     pub fn act_all(&mut self, actions: Vec<Action>, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_field(window, cx);
         self.close_menu(cx);
+        self.side.open_layer = None;
         self.expect(&actions);
         self.app.answer(actions, None, false);
         self.follow(window, cx);
@@ -536,7 +537,7 @@ impl Shell {
         let room = window.viewport_size();
         self.rooms = Rooms::new([room.width, room.height].map(f32::from), self.folds);
         self.rooms.brush = over::brush_width(&self.app.desk());
-        self.rooms.sign = over::sign_width(&self.app.desk());
+        self.rooms.sign = over::sign_width(&self.app.desk(), self.rooms.side > 0.0);
         self.rooms.opens_stack = self.stack.is_open();
         let desk = self.app.desk();
         let has_told = desk.message.is_some() && desk.choices.is_some();
@@ -865,6 +866,9 @@ impl Shell {
                 cx.notify();
             }
             return;
+        }
+        if event.keystroke.key == "escape" && self.side.open_layer.take().is_some() {
+            return cx.notify();
         }
         if self.time.shows_moves && event.keystroke.key == "escape" {
             self.time.shows_moves = false;
@@ -1569,6 +1573,7 @@ impl Render for Shell {
             .children(is_there.then(|| self.status(&rooms, window, cx)))
             .children(is_there.then(|| self.help_card(&rooms, cx)).flatten())
             .children(self.moves(&rooms, cx))
+            .children(self.layer_menu(&rooms, cx))
             .children(self.behind_menu(cx))
             .child(self.top(&rooms, cx))
             .children(self.question(cx))

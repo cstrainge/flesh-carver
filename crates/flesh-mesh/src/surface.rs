@@ -276,15 +276,24 @@ impl<'a> Surface<'a> {
         });
         thin.fold(away, |away, part| {
             let bone = &part.posed;
-            let way = bone.end() - bone.start();
-            let t = (p - bone.start()).dot(way) / way.length_squared().max(1e-12);
-            let t = t.clamp(0.0, 1.0);
             let [a, b] = bone.radii();
-            if a + (b - a) * t < self.least {
-                away.min(p.distance(bone.start() + way * t) - self.least)
+            let line = bone.line();
+            let count = if line.is_straight() {
+                1
             } else {
-                away
-            }
+                line.pieces().count()
+            };
+            let pieces = line.pieces().enumerate();
+            pieces.fold(away, |away, (i, [start, end])| {
+                let way = end - start;
+                let t = (p - start).dot(way) / way.length_squared().max(1e-12);
+                let t = t.clamp(0.0, 1.0);
+                if a + (b - a) * ((i as f32 + t) / count as f32) < self.least {
+                    away.min(p.distance(start + way * t) - self.least)
+                } else {
+                    away
+                }
+            })
         })
     }
 

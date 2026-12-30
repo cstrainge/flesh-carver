@@ -10,7 +10,9 @@ use crate::Handle;
 use crate::library::creatures;
 
 /// Properties with one number for each point, if the list is that long.
-pub(super) const PER_POINT: [&str; 13] = [
+pub(super) const PER_POINT: [&str; 15] = [
+    "bow",
+    "bow_side",
     "points",
     "radius",
     "aspect",
@@ -124,6 +126,20 @@ impl Renumbered {
     }
 }
 
+/// A place on the bone between two points of a limb.
+fn place_between(body: &Armature, from: &Handle, to: &Handle, t: f32) -> Vec3 {
+    // A smooth limb has joints between its points.
+    let is_one = body
+        .find(&format!("{}.{}.1", to.spline, from.index))
+        .is_none();
+    match body.find(&to.joint).filter(|_| is_one) {
+        Some(end) => body
+            .find(&from.joint)
+            .map_or(from.position, |start| body.place_between(start, end, t)),
+        None => from.position.lerp(to.position, t),
+    }
+}
+
 impl Document {
     /// Takes a joint out of the middle of a limb. The joints on either side are joined
     /// by a straight bone, or by a curve that no longer goes through it. All that is on
@@ -153,7 +169,8 @@ impl Document {
         let mut limb = points.iter().filter(|h| h.spline == target.spline);
         let before = limb.find(|h| h.index == before)?;
         let t = t.clamp(0.05, 0.95);
-        let position = before.position.lerp(target.position, t);
+        // Where the bone goes, if it bends.
+        let position = place_between(&self.build().armature?, before, target, t);
         let radius = before.radius + (target.radius - before.radius) * t;
         self.renumber(target, Change::In(target.index), position, radius)
     }
@@ -346,6 +363,13 @@ fn renumber_limb(
                     "radius" => Num::from(rounded(radius)).to_string(),
                     // It is that of the bone, which is in two now.
                     "solid" => items[new].clone(),
+                    // Half of a curve is off its own straight line by half as much for how
+                    // long it is.
+                    "bow" | "bow_side" => {
+                        let half = Num::from(rounded(0.5 * between(new)? as f32)).to_string();
+                        items[new].clone_from(&half);
+                        half
+                    }
                     "turns" => "free".to_owned(),
                     _ => match (between(new - 1), between(new)) {
                         (Some(a), Some(b)) => {

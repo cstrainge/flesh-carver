@@ -2,15 +2,20 @@
 //! is a list for the window to show.
 
 use std::{
+    collections::BTreeMap,
     fs,
     hash::{DefaultHasher, Hash, Hasher},
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
 
-use flesh_creature::{Clay, pieces};
+use flesh_creature::pieces;
 
 use crate::{desk::Action, larder, paper, portrait, recovery, shelf, snapshot};
 
@@ -27,9 +32,10 @@ const MOST: u64 = 100 << 20;
 /// Where in the grid something is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Tab {
+    /// What a new creature can start as.
     Bodies,
     Parts,
-    /// Bodies and parts that the artist kept.
+    /// Models and parts that the artist kept.
     Yours,
     /// Creatures that were worked on before.
     Recent,
@@ -40,7 +46,7 @@ impl Tab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Bodies => "Bodies",
+            Self::Bodies => "Starter models",
             Self::Parts => "Parts",
             Self::Yours => "Yours",
             Self::Recent => "Open recent",
@@ -78,6 +84,8 @@ pub enum Picture {
     Soon,
     /// There is none, and there will not be one.
     Missing,
+    /// The file cannot be worked on, and why.
+    Broken(String),
 }
 
 /// One thing in the grid.
@@ -91,6 +99,8 @@ pub struct Prefab {
     pub problem: Option<String>,
     /// For the click.
     pub action: Action,
+    /// What it is, in a sentence, if its file says so.
+    pub about: Option<String>,
     /// Its file, if it has one that the artist could look for.
     pub path: Option<PathBuf>,
     /// The file that its picture is of.
@@ -105,11 +115,17 @@ pub(crate) struct Sketch {
     path: PathBuf,
     draws: bool,
     is_creature: bool,
+    /// Whether it is a creature and not a part, for which there are other rules.
+    is_whole: bool,
 }
 
 impl Sketch {
     /// The picture that there is, or whether there will be one.
+    /// Reading a big creature takes a while, so this also tells whether it can be read.
     pub fn find(self) -> (PathBuf, Picture) {
+        if let Some(problem) = self.is_whole.then(|| shelf::problem(&self.path)).flatten() {
+            return (self.path, Picture::Broken(problem));
+        }
         let beside = || {
             fs::read(self.path.with_extension("png"))
                 .ok()
@@ -138,6 +154,7 @@ impl Prefab {
             path: self.drawn_from.clone()?,
             draws: self.draws,
             is_creature: self.tab == Tab::Recent,
+            is_whole: self.does != Does::Adds,
         })
     }
 
@@ -149,50 +166,70 @@ impl Prefab {
     }
 }
 
-/// Where the bodies go that the artist keeps, whether or not it is there yet.
-pub fn own_bodies() -> PathBuf {
-    shelf::shelf().join("Bodies")
+/// Where the creatures go that the artist keeps to start others from, whether or not it is
+/// there yet.
+pub fn own_models() -> PathBuf {
+    shelf::shelf().join("Starter Models")
 }
 
-/// The file of the body with this name.
-pub fn body(name: &str) -> Option<PathBuf> {
-    let own = own_bodies();
-    let folders = pieces::folders_of("bodies", Some(own.clone()));
-    pieces::files(folders, Some(&own)).remove(name)
+/// The file of what to start from with this name.
+pub fn model(name: &str) -> Option<PathBuf> {
+    let mut all = models().into_iter();
+    all.find_map(|(other, _, path)| (other == name).then_some(path))
+}
+
+/// All creatures to start from: whatever files are in the `models` folder that comes with the
+/// program, and those of the artist. Both can have one with the same name.
+fn models() -> Vec<(String, Tab, PathBuf)> {
+    let shipped = pieces::files(pieces::folders_of("models", None), None);
+    let shipped = match shipped.is_empty() {
+        true => built_in(),
+        false => shipped,
+    };
+    // What the folder of the artist was called before.
+    let own = vec![own_models(), shelf::shelf().join("Bodies")];
+    let own = pieces::files(own, None).into_iter();
+    let shipped = shipped.into_iter();
+    let all = shipped.map(|(name, path)| (name, Tab::Bodies, path));
+    all.chain(own.map(|(name, path)| (format!("yours/{name}"), Tab::Yours, path)))
+        .collect()
+}
+
+/// For a program that was copied somewhere without the folder.
+fn built_in() -> BTreeMap<String, PathBuf> {
+    let all = shelf::built_in().into_iter();
+    all.filter_map(|(name, text)| Some((name.to_owned(), lay_out("Models", name, &text)?)))
+        .collect()
+}
+
+/// What a file says about itself: the first line, if that is a comment.
+fn about(path: &Path) -> Option<String> {
+    let mut first = String::new();
+    BufReader::new(fs::File::open(path).ok()?.take(1000))
+        .read_line(&mut first)
+        .ok()?;
+    let about = first.strip_prefix("//")?.trim();
+    (!about.is_empty()).then(|| about.to_owned())
 }
 
 /// Everything there is right now. `has_body` is whether there is a creature to add to.
 pub fn all(has_body: bool) -> Vec<Prefab> {
-    let made = |name: &str, action| Prefab {
-        name: name.to_owned(),
-        tab: Tab::Bodies,
-        does: Does::Starts,
-        picture: Picture::Missing,
-        problem: None,
-        action,
-        path: None,
-        drawn_from: None,
-        draws: false,
-    };
-    let mut all = vec![
-        made("Ball of clay", Action::New(Clay::Ball)),
-        made("Bare torso", Action::New(Clay::Torso)),
-        made("Sample arm", Action::Demo),
-    ];
-    let own = own_bodies();
-    let bodies = pieces::folders_of("bodies", Some(own.clone()));
-    let bodies = pieces::files(bodies, Some(&own)).into_iter();
-    all.extend(bodies.map(|(name, path)| Prefab {
-        tab: tab(&path, &own, Tab::Bodies),
-        does: Does::Starts,
-        picture: Picture::Soon,
-        problem: shelf::problem(&path),
-        action: Action::StartFrom(name.clone()),
-        draws: true,
-        name: nice(&name),
-        drawn_from: Some(path.clone()),
-        path: Some(path),
-    }));
+    let models = models().into_iter();
+    let mut all: Vec<Prefab> = models
+        .map(|(name, tab, path)| Prefab {
+            tab,
+            does: Does::Starts,
+            picture: Picture::Soon,
+            // That comes with the picture.
+            problem: None,
+            action: Action::StartFrom(name),
+            draws: true,
+            name: nice(&shelf::name(&path)),
+            about: about(&path),
+            drawn_from: Some(path.clone()),
+            path: Some(path),
+        })
+        .collect();
     let own = pieces::own_folder().unwrap_or_default();
     let files = pieces::files(pieces::folders(), Some(&own));
     let built_in = pieces::without_file(&files);
@@ -206,7 +243,9 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
     all.extend(parts.into_iter().map(|(name, path, text)| {
         let read = text.clone().and_then(|text| pieces::read(&name, &text));
         // Only a file can be drawn.
-        let drawn_from = path.clone().or_else(|| lay_out(&name, text.as_ref().ok()?));
+        let drawn_from = path
+            .clone()
+            .or_else(|| lay_out("Pieces", &name, text.as_ref().ok()?));
         let called = text.ok().and_then(|text| pieces::called(&text));
         // A fan has no shape before it is pulled out.
         let has_shape = matches!(read, Ok(pieces::What::Parts(_)));
@@ -225,6 +264,7 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
             problem: broken.or(alone),
             action: Action::Piece(name.clone()),
             name: nice(called.as_deref().unwrap_or(&name)),
+            about: None,
             path,
             drawn_from,
         }
@@ -234,18 +274,13 @@ pub fn all(has_body: bool) -> Vec<Prefab> {
         tab: Tab::Recent,
         does: Does::Opens,
         picture: Picture::Soon,
-        problem: shelf::problem(&path),
+        problem: None,
         action: Action::Open(path.clone()),
+        about: None,
         draws: false,
         drawn_from: Some(path.clone()),
         path: Some(path),
     }));
-    for prefab in &mut all {
-        // Nothing can be drawn of what cannot be read.
-        if prefab.problem.is_some() && prefab.does != Does::Adds {
-            prefab.picture = Picture::Missing;
-        }
-    }
     all
 }
 
@@ -258,9 +293,9 @@ fn tab(path: &Path, own: &Path, otherwise: Tab) -> Tab {
     }
 }
 
-/// Makes a file out of a piece that is only in the program, so that it can be drawn.
-fn lay_out(name: &str, text: &str) -> Option<PathBuf> {
-    let folder = recovery::data()?.join("Pieces");
+/// Makes a file out of something that is only in the program, so that it can be drawn.
+fn lay_out(folder: &str, name: &str, text: &str) -> Option<PathBuf> {
+    let folder = recovery::data()?.join(folder);
     let file = folder.join(format!("{name}.flesh"));
     if fs::read_to_string(&file).ok().as_deref() != Some(text) {
         fs::create_dir_all(folder).ok()?;
@@ -285,18 +320,30 @@ fn place(path: &Path) -> Option<(String, PathBuf)> {
     let file = format!("{:016x}", number(&[path.as_os_str().as_encoded_bytes()]));
     // A new version may draw it differently.
     let version = env!("CARGO_PKG_VERSION").as_bytes();
-    let now = number(&[&fs::read(path).ok()?, version]);
+    let now = number(&[&fs::read(path).ok()?, version, portrait::LOOK.as_bytes()]);
     let picture = pictures()?.join(format!("{file}-{now:016x}.png"));
     Some((file, picture))
 }
 
 /// Draws a file with another copy of the program, so that the window is never held up and
-/// nothing that goes wrong there can reach it. This takes a while.
-pub(crate) fn draw(path: &Path) -> Picture {
-    draw_with(std::env::current_exe().ok(), path).unwrap_or(Picture::Missing)
+/// nothing that goes wrong there can reach it. This takes a while, and stops halfway when
+/// it is no longer `is_watched`.
+pub(crate) fn draw(path: &Path, does: Does, is_watched: &AtomicBool) -> Picture {
+    let program = std::env::current_exe().ok();
+    match draw_with(program, path, does, is_watched) {
+        Some(picture) => picture,
+        // The next one who looks gets it.
+        None if !is_watched.load(Ordering::Relaxed) => Picture::Soon,
+        None => Picture::Missing,
+    }
 }
 
-fn draw_with(program: Option<PathBuf>, path: &Path) -> Option<Picture> {
+fn draw_with(
+    program: Option<PathBuf>,
+    path: &Path,
+    does: Does,
+    is_watched: &AtomicBool,
+) -> Option<Picture> {
     let (file, picture) = place(path)?;
     let folder = picture.parent()?;
     fs::create_dir_all(folder).ok()?;
@@ -304,6 +351,10 @@ fn draw_with(program: Option<PathBuf>, path: &Path) -> Option<Picture> {
     let mut command = Command::new(program?);
     command.arg(path).arg("--shot").arg(&draft);
     command.args(["--size", SIZE, "--zoom", CLOSE, "--no-bones"]);
+    if does != Does::Adds {
+        // As in Open recent. From the front, long ones are nearly only a head.
+        command.args(["--yaw", "45", "--pitch", "14"]);
+    }
     command.stdin(Stdio::null()).stdout(Stdio::null());
     command.stderr(Stdio::null());
     #[cfg(windows)]
@@ -317,7 +368,9 @@ fn draw_with(program: Option<PathBuf>, path: &Path) -> Option<Picture> {
     let is_drawn = loop {
         match artist.try_wait() {
             Ok(Some(end)) => break end.success(),
-            Ok(None) if start.elapsed() < LONGEST => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) if start.elapsed() < LONGEST && is_watched.load(Ordering::Relaxed) => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             _ => {
                 let _ = artist.kill();
                 let _ = artist.wait();
@@ -348,7 +401,7 @@ fn draw_with(program: Option<PathBuf>, path: &Path) -> Option<Picture> {
 
 /// The name of a file as a person would write it.
 fn nice(name: &str) -> String {
-    let name = name.replace('_', " ");
+    let name = name.replace(['_', '-'], " ");
     let mut letters = name.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
     first.chain(letters).collect()
@@ -361,7 +414,8 @@ mod tests {
     #[test]
     fn a_plain_ball_comes_first_and_parts_need_a_body() {
         let all = super::all(false);
-        assert_eq!(all[0].action, Action::New(Clay::Ball));
+        assert_eq!(all[0].name, "Ball of clay");
+        assert_eq!(all[0].tab, Tab::Bodies);
         let parts = || all.iter().filter(|prefab| prefab.does == Does::Adds);
         let claw = parts().find(|part| part.name == "Claw").unwrap();
         assert_eq!(
@@ -375,6 +429,51 @@ mod tests {
         assert!(claw.unwrap().is_like("cL"));
         // The one in `deer.flesh` says better what it is.
         assert!(with_body.iter().any(|prefab| prefab.name == "Deer head"));
+    }
+
+    #[test]
+    fn everything_in_the_folder_is_there_to_start_from() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models");
+        // A crate by itself has no such folder.
+        let Ok(files) = fs::read_dir(folder) else {
+            return;
+        };
+        let files = files.map(|file| file.unwrap().path());
+        let files: Vec<_> = files
+            .filter(|file| file.extension().is_some_and(|end| end == "flesh"))
+            .collect();
+        assert!(files.len() > 3);
+        let all = super::all(false);
+        for file in files {
+            let name = shelf::name(&file);
+            let is_it = |it: &&Prefab| it.action == Action::StartFrom(name.clone());
+            let found = all.iter().find(is_it).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(found.tab, Tab::Bodies, "{name}");
+            let picture = found.sketch().unwrap().find().1;
+            assert!(
+                !matches!(picture, Picture::Broken(_)),
+                "{name}: {picture:?}"
+            );
+            assert!(model(&name).is_some());
+        }
+    }
+
+    #[test]
+    fn the_program_has_the_first_models_inside_as_they_are_in_the_folder() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models");
+        if !folder.is_dir() {
+            return;
+        }
+        for (name, text) in shelf::built_in() {
+            let file = folder.join(format!("{name}.flesh"));
+            if std::env::var_os("FLESH_WRITE_MODELS").is_some() {
+                fs::write(&file, &text).unwrap();
+            }
+            assert!(
+                fs::read_to_string(&file).is_ok_and(|there| there == text),
+                "{name} differs. Run this test with FLESH_WRITE_MODELS=1 to write it again."
+            );
+        }
     }
 
     #[test]
@@ -394,6 +493,7 @@ mod tests {
                 path,
                 draws,
                 is_creature,
+                is_whole: false,
             };
             sketch.find().1
         };
@@ -403,8 +503,45 @@ mod tests {
         assert!(matches!(look(true, false), Picture::Ready(_)));
         // A creature may have looked like that once, or never.
         assert!(matches!(look(false, true), Picture::Missing));
+        let broken = Sketch {
+            path: file.clone(),
+            draws: true,
+            is_creature: false,
+            is_whole: true,
+        };
+        assert!(matches!(broken.find().1, Picture::Broken(_)));
         // Without a program that can draw there is none, and nobody waits for it.
-        assert!(draw_with(None, &file).is_none());
+        assert!(draw_with(None, &file, Does::Starts, &AtomicBool::new(true)).is_none());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A big creature keeps the graphics card busy for long, and that is needed for the one
+    /// that was picked.
+    #[test]
+    #[cfg(unix)]
+    fn a_picture_that_nobody_waits_for_is_given_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("flesh_given_up_{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let [file, slow] = ["thing.flesh", "slow"].map(|name| folder.join(name));
+        fs::write(&file, "one").unwrap();
+        fs::write(&slow, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+        let is_watched = AtomicBool::new(true);
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                is_watched.store(false, Ordering::Relaxed);
+            });
+            assert!(draw_with(Some(slow), &file, Does::Starts, &is_watched).is_none());
+        });
+        assert!(start.elapsed() < Duration::from_secs(20));
+        // It gets drawn when somebody looks again.
+        assert!(matches!(
+            draw(&file, Does::Starts, &is_watched),
+            Picture::Soon
+        ));
         fs::remove_dir_all(folder).unwrap();
     }
 }

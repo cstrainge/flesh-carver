@@ -7,7 +7,7 @@ use std::f32::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
 use flesh_creature::Shape;
-use flesh_kernel::{Field, JointId, Quat, Vec3};
+use flesh_kernel::{BoneLine, Field, JointId, Quat, Vec3};
 
 use super::{
     Studio,
@@ -195,6 +195,25 @@ impl Studio {
         self.limb_line(first)[0].1
     }
 
+    /// Places on the bone that ends at a joint, if it is curved, without its ends.
+    fn along_bone(&self, end: JointId) -> Vec<Vec3> {
+        let before = self.armature.parent_of(end);
+        let belly = before.filter(|before| self.armature.is_belly(*before));
+        let bones = belly.into_iter().chain([end]);
+        let lines = bones.filter_map(|bone| {
+            let part = self.flesh().part(self.armature.name(bone))?;
+            Some(part.posed.line())
+        });
+        let lines: Vec<_> = lines.collect();
+        if lines.iter().all(BoneLine::is_straight) {
+            return Vec::new();
+        }
+        let pieces = lines.into_iter().flat_map(BoneLine::pieces);
+        let mut places: Vec<_> = pieces.map(|[_, end]| end).collect();
+        places.pop();
+        places
+    }
+
     /// A line around a limb as the camera sees it, by its first joint.
     pub fn limb_outline(&self, first: JointId, camera: &OrbitCamera) -> Vec<Vec3> {
         /// How far it stays off the limb, in window heights.
@@ -204,10 +223,19 @@ impl Studio {
         let far = |joint: JointId, at: Vec3| {
             self.armature.joint_at_rest(joint).radius + GAP * height_at(camera, at)
         };
-        let joints: Vec<_> = line
-            .iter()
-            .map(|(joint, at)| (*at, far(*joint, *at)))
-            .collect();
+        let mut joints: Vec<(Vec3, f32)> = Vec::new();
+        for (joint, at) in &line {
+            let (at, wide) = (*at, far(*joint, *at));
+            if let Some((_, before)) = joints.last().copied() {
+                let bent = self.along_bone(*joint);
+                let count = bent.len() as f32 + 1.0;
+                joints.extend(bent.into_iter().enumerate().map(|(i, at)| {
+                    let share = (i + 1) as f32 / count;
+                    (at, before + (wide - before) * share)
+                }));
+            }
+            joints.push((at, wide));
+        }
         let [right, up, _] = camera.axes();
         // Across the bones on the image, to the left of the way they go.
         let sides: Vec<Vec3> = joints

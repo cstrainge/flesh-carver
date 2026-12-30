@@ -90,8 +90,13 @@ impl App {
         self.check_unsaved_now();
         let had_unsaved = self.is_unsaved;
         self.stop_playing();
+        let layer = self.studio.layer_name();
         if !self.studio.reread(document) {
             return self.set_mistake(Some("There is nothing to draw in it.".to_owned()));
+        }
+        // If it is still there.
+        if layer.is_some() {
+            self.studio.pick_layer(layer.as_deref());
         }
         self.set_mistake(None);
         self.notices = notices;
@@ -101,6 +106,7 @@ impl App {
         self.hovered = None;
         self.lit_bone = None;
         self.splits = None;
+        self.bends = None;
         self.grip = None;
         self.limit = None;
         self.doomed.clear();
@@ -279,6 +285,41 @@ creature worm {
         table.command(Action::Save);
         assert_eq!(table.text().matches("(0, ").count(), 4);
         assert!(table.text().starts_with("// My worm.") && edited.starts_with("// My worm."));
+    }
+
+    #[test]
+    fn the_edit_layer_in_hand_is_the_same_the_next_time() {
+        let mut table = Table::new("layer");
+        let in_hand = |table: &Table| table.app.studio.layer_in_hand().map(|layer| layer.label);
+        table.command(Action::NewLayer);
+        let layer = in_hand(&table);
+        assert!(layer.is_some());
+        table.command(Action::Save);
+        let open = |table: &mut Table| {
+            let creature = Creature::open(&table.path, &[]).unwrap();
+            assert!(creature.studio.layer_in_hand().is_none());
+            table.app.lay_down(creature);
+        };
+        open(&mut table);
+        assert_eq!(in_hand(&table), layer);
+        assert!(!table.app.is_unsaved());
+        table.edit("0.8, 0)", "0.9, 0)");
+        assert_eq!(in_hand(&table), layer);
+
+        table.command(Action::PickLayer(None));
+        open(&mut table);
+        assert_eq!(in_hand(&table), None);
+
+        // It says that it is gone, and how to get it back.
+        let name = table.app.studio.edit_layers()[0].name.clone();
+        assert!(table.app.studio.edit_layers()[0].is_empty);
+        table.command(Action::DeleteSlider(name));
+        let (message, _) = table.app.message.clone().unwrap();
+        assert!(
+            message.starts_with("Deleted") && message.contains("Undo"),
+            "{message}"
+        );
+        assert!(table.app.studio.edit_layers().is_empty());
     }
 
     #[test]
