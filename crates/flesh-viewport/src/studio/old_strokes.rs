@@ -7,7 +7,7 @@ use std::{
 
 use flesh_kernel::{Brush, Clay, Scar, Vec3};
 
-use super::{Change, Studio, sculpt::AT_ONCE, veins::is_vein};
+use super::{Brushes, Change, Studio, sculpt::AT_ONCE, veins::is_vein};
 use crate::{Deed, OrbitCamera};
 
 /// How far from the middle of a stroke it can be picked, relative to its width.
@@ -205,7 +205,8 @@ impl Studio {
     /// The brush, the width and the strength of the stroke that was picked. Below zero it digs.
     pub fn stroke_look(&self) -> Option<(Brush, f32, f32)> {
         let scar = self.stroke_in_hand()?.first()?;
-        let (brush, strength) = scar.brush()?;
+        let (_, strength) = scar.brush()?;
+        let brush = brush_of(scar)?;
         let plate = self.plate_of(scar);
         let width = self.ground(None, plate.as_deref()).fitted(scar).width();
         Some((brush, width / self.size, strength))
@@ -306,7 +307,7 @@ impl Studio {
         let tuned = picked.from.iter().map(|scar| {
             let plate = self.plate_of(scar);
             let width = scar.width() * bigger;
-            let own = scar.brush().map_or(brush, |(own, _)| own);
+            let own = brush_of(scar).unwrap_or(brush);
             let can_be = Deed::kind(own) == Deed::kind(brush);
             // Plates do not wrinkle, and have no bones.
             let is_for_skin = matches!(brush, Brush::Folds | Brush::Bone);
@@ -321,7 +322,16 @@ impl Studio {
                 Some((Brush::Twist, own)) => own,
                 _ => strength,
             };
-            scar.with_brush(if can_be { brush } else { own }, strength)
+            let brush = if can_be { brush } else { own };
+            if scar.recipe().is_none() {
+                return scar.with_brush(brush, strength);
+            }
+            if brush == own {
+                return scar.with_brush(Brush::Own, strength);
+            }
+            // The program has the others too, and they do the same.
+            let tapers = scar.recipe().is_some_and(|own| !own.names().is_empty());
+            scar.with_brush(brush, strength).with_taper(tapers)
         });
         self.change_stroke(tuned.collect());
     }
@@ -452,6 +462,19 @@ impl Studio {
         self.strokes[index] = old;
         behind.is_none_or(|behind| behind > AT_ONCE)
     }
+}
+
+/// The brush of a stroke. One that the Sculpt extension did goes by the name of its brush.
+pub(super) fn brush_of(scar: &Scar) -> Option<Brush> {
+    let (brush, _) = scar.brush()?;
+    let Some(recipe) = scar.recipe() else {
+        return Some(brush);
+    };
+    let name = recipe.name().strip_prefix("sculpt-");
+    let name = name.map(|name| name.split('-').next().unwrap_or(name));
+    let is_it =
+        |brush: &Brush| name.is_some_and(|name| format!("{brush:?}").to_lowercase() == name);
+    Some(Brushes::ALL.into_iter().find(is_it).unwrap_or(brush))
 }
 
 #[cfg(test)]
