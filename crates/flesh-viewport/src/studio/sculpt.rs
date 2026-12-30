@@ -316,7 +316,7 @@ impl Studio {
     }
 
     pub(super) fn sculpt_with(&mut self, blank: Scar, camera: &OrbitCamera, ray: Vec3) -> bool {
-        let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
+        let Some(hit) = self.seen().raycast_evenly(camera.eye(), ray) else {
             return false;
         };
         let [right, _, facing] = camera.axes();
@@ -473,7 +473,7 @@ impl Studio {
         self.look_back(is_clay);
         self.seen.take();
         let hits = rays.iter().map(|ray| {
-            let hit = self.seen().raycast(origin, *ray)?;
+            let hit = self.seen().raycast_evenly(origin, *ray)?;
             let is_there = match &on {
                 Some((None, _)) => !self.flesh().is_hard_at(hit),
                 Some((plate, _)) => self.sculpted_plate(hit) == *plate,
@@ -907,7 +907,7 @@ impl Studio {
             Some(clay) => Coat::new(clay.clone(), self.flesh()),
             None => Coat::new(self.clay_on(), self.flesh()),
         };
-        coat.to_mold(self.flesh().untugged(p), self.flesh().bare_skin(p))
+        coat.bring_to_mold(self.flesh().untugged(p), self.flesh().bare_skin(p))
     }
 
     /// Changes the clay that a stroke made now goes into: on a plate and on the one on the

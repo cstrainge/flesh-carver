@@ -4634,6 +4634,27 @@ impl Clay {
         Some((value, slope / self.voxel))
     }
 
+    /// The same as if it had been measured there exactly, whether or not it was.
+    fn exact_base_as(&self, q: Vec3, read: impl Fn(f32) -> f32) -> Option<(f32, Vec3)> {
+        let from = (q - self.low) / (self.voxel * SIDE as f32);
+        let brick = from.floor().to_array().map(|x| x as i32);
+        if self.is_measured(brick) {
+            return self.base_as(q, read);
+        }
+        self.slot(brick)?;
+        // Only the corners of one voxel count.
+        let within = (from - from.floor()) * SIDE as f32;
+        let low = within.to_array().map(|x| (x as usize).min(SIDE - 1));
+        let mut page = EMPTY;
+        for i in 0..8 {
+            let node = [0, 1, 2].map(|axis| low[axis] + (i >> axis & 1));
+            let at = [0, 1, 2].map(|axis| brick[axis] * SIDE as i32 + node[axis] as i32);
+            page[node[0] + NODES * (node[1] + NODES * node[2])] = self.measured_at(at);
+        }
+        let (value, slope) = interpolate_as(&page, within, read);
+        Some((value, slope / self.voxel))
+    }
+
     fn rough_base(&self, q: Vec3) -> f32 {
         // What a stroke does must not depend on what happens to be known already.
         let at = ((q - self.low) / (self.voxel * SIDE as f32)).floor();
@@ -5070,6 +5091,13 @@ impl Coat {
         self.place(p, skin).map(|(q, _)| q)
     }
 
+    /// The same for a point of a stroke. It takes longer, and does not depend on what has been
+    /// measured so far, so the same hand always makes the same stroke.
+    pub fn bring_to_mold(&self, p: Vec3, skin: f32) -> Option<Vec3> {
+        let base = |q| self.clay.exact_base_as(q, as_drawn);
+        self.place_by(p, skin, base).map(|(q, _)| q)
+    }
+
     /// Whether clay hardly shows at a point on the skin, because something else covers that skin
     /// on the mold.
     pub fn is_lost(&self, p: Vec3, skin: f32) -> bool {
@@ -5080,6 +5108,15 @@ impl Coat {
     /// Skin that something else covers on the mold, such as the flank behind a leg, has no place
     /// there. It would get torn bits of clay from whatever is close.
     fn place(&self, p: Vec3, skin: f32) -> Option<(Vec3, f32)> {
+        self.place_by(p, skin, |q| self.clay.base_as(q, as_drawn))
+    }
+
+    fn place_by(
+        &self,
+        p: Vec3,
+        skin: f32,
+        base: impl Fn(Vec3) -> Option<(f32, Vec3)>,
+    ) -> Option<(Vec3, f32)> {
         if self.is_still {
             return Some((p, 1.0));
         }
@@ -5131,7 +5168,7 @@ impl Coat {
         let mut share = 1.0;
         let mut last = None;
         for _ in 0..2 {
-            let Some((base, slope)) = self.clay.base_as(q, as_drawn) else {
+            let Some((base, slope)) = base(q) else {
                 break;
             };
             let step = slope * ((base - skin) / slope.length_squared().max(0.25));
