@@ -5,7 +5,10 @@ use std::{
     f32::consts::TAU,
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, TryRecvError},
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -267,6 +270,7 @@ pub fn start_in(
         choices: is_asking.then(shelf::creatures),
         is_drawing: false,
         has_looked: false,
+        is_watched: Arc::new(AtomicBool::new(true)),
         portrait: Default::default(),
         opening: None,
         openings: 0,
@@ -628,6 +632,8 @@ pub struct App {
     is_drawing: bool,
     /// Whether those that were kept have been looked for.
     has_looked: bool,
+    /// Whether somebody still waits for the picture that is being drawn.
+    is_watched: Arc<AtomicBool>,
     portrait: portraits::Portrait,
     /// The creature that is on its way to the table.
     opening: Option<opening::Opening>,
