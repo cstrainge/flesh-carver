@@ -82,7 +82,7 @@ impl Brushes {
     /// scar tool, which keeps its own elsewhere. So does the tool for veins. What grabs has no strength.
     fn slot(brush: Brush) -> usize {
         match brush {
-            Brush::Trim | Brush::Vein => Brush::Scar as usize,
+            Brush::Trim | Brush::Vein | Brush::Own => Brush::Scar as usize,
             brush if brush.grabs() => Brush::Move as usize,
             _ => brush as usize,
         }

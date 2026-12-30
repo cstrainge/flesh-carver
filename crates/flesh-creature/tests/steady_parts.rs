@@ -433,6 +433,7 @@ fn poses_moves_and_paint_stay_as_they_are() {
                         folds: i,
                         edges: 100 - i,
                         patchy: i,
+                        everywhere: i,
                         ..Places::default()
                     },
                     spread: Spread {
