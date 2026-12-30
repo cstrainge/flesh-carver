@@ -289,6 +289,7 @@ impl TaperedCapsule {
             return self;
         }
         self.wring = wring;
+        self.miter = self.miter.wrung(wring, self.widest() * self.inv_length);
         let is_round = self.sections == [CrossSection::ROUND; 2] && self.shaped.is_none();
         if self.inv_length > 0.0 && !is_round {
             // How steep it is around the bone, at most, is how steep it gets along it.
@@ -408,9 +409,13 @@ impl TaperedCapsule {
         let mut q = self.in_frame(p);
         let miter = self.miter();
         if !miter.is_straight() {
-            q = miter.frame(0.0).map(|axis| axis.dot(q)).into();
+            q = miter
+                .frame(0.0, self.wring[0])
+                .map(|axis| axis.dot(q))
+                .into();
+        } else {
+            q = self.unwrung(0.0, q, false);
         }
-        q = self.unwrung(0.0, q, false);
         let away = q.length();
         let n = if away > 0.0 { q / away } else { Vec3::Z };
         away - self.surface_near(0.0, n, away)
@@ -668,13 +673,13 @@ impl TaperedCapsule {
             let t = miter.section(q * self.inv_length).clamp(from, to);
             let q = q - miter.middle(t) * self.length();
             let away = q.length();
-            let n = miter.frame(t).map(|axis| axis.dot(q));
+            let n = miter.frame(t, self.wrung_by(t)).map(|axis| axis.dot(q));
             let n = if away > 0.0 {
                 Vec3::from(n) / away
             } else {
                 Vec3::Z
             };
-            return (t, away, self.unwrung(t, n, false));
+            return (t, away, n);
         }
         let Vec3 { x, y, z } = self.unbowed(self.in_frame(p));
         let off_axis = (x * x + z * z).sqrt();
@@ -698,13 +703,13 @@ impl TaperedCapsule {
 
     /// The point offset by `q`, in the bone's frame, from the bone at `t`.
     fn place(&self, t: f32, q: Vec3) -> Vec3 {
-        let q = self.unwrung(t, q, true);
         let miter = self.miter();
         if !miter.is_straight() {
-            let [side, along, front] = miter.frame(t);
+            let [side, along, front] = miter.frame(t, self.wrung_by(t));
             let q = miter.middle(t) * self.length() + side * q.x + along * q.y + front * q.z;
             return self.start + self.side * q.x + self.axis * q.y + self.front * q.z;
         }
+        let q = self.unwrung(t, q, true);
         let goal = Vec3::new(q.x, t * self.length() + q.y, q.z);
         let mut at = goal;
         if self.bow != Bow::default() {

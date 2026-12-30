@@ -205,6 +205,25 @@ impl Miter {
         }
     }
 
+    /// For flesh that is turned about the bone by these angles at its ends. Its sections turn
+    /// along, or the last one of a bone and the first one of the next would no longer lie on
+    /// each other. `width` is as in [`eased`](Self::eased).
+    pub(crate) fn wrung(self, [from, to]: [f32; 2], width: f32) -> Self {
+        let turned = |slope: Vec2, angle: f32| {
+            let (sin, cos) = angle.sin_cos();
+            Vec2::new(slope.x * cos + slope.y * sin, slope.y * cos - slope.x * sin)
+        };
+        let [a, b] = self.slopes;
+        let slopes = [turned(a, from), turned(b, to)];
+        let is_tighter = slopes[0].distance(slopes[1]) > a.distance(b);
+        let wrung = Self { slopes, ..self };
+        if is_tighter {
+            wrung.eased(width)
+        } else {
+            wrung
+        }
+    }
+
     /// See [`paces`](Self::paces).
     pub fn paced(self, paces: [f32; 2]) -> Self {
         Self { paces, ..self }
@@ -257,13 +276,17 @@ impl Miter {
         t
     }
 
-    /// The side, the way along and the front of a section.
-    pub(crate) fn frame(&self, t: f32) -> [Vec3; 3] {
+    /// The side, the way along and the front of a section whose flesh is turned about the
+    /// bone by this angle.
+    pub(crate) fn frame(&self, t: f32, turned: f32) -> [Vec3; 3] {
         let [a, b] = self.slopes;
         let lean = a.lerp(b, t);
         let along = Vec3::new(lean.x, 1.0, lean.y).normalize();
-        let front = Vec3::new(0.0, self.tip, 1.0);
-        let front = front.reject_from_normalized(along).normalize_or(Vec3::Z);
+        let (sin, cos) = turned.sin_cos();
+        let front = Vec3::new(sin, self.tip, cos);
+        let front = front
+            .reject_from_normalized(along)
+            .normalize_or(Vec3::new(sin, 0.0, cos));
         [along.cross(front), along, front]
     }
 

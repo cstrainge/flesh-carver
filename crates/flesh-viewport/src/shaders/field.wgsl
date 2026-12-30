@@ -391,7 +391,12 @@ fn in_section(index: u32, t: f32, q: vec3f) -> vec3f {
     let s = &segments[index];
     let lean = mix((*s).bow0, (*s).bow1, t);
     let along = normalize(vec3f(lean.x, 1.0, lean.y));
-    let tipped = vec3f(0.0, (*s).twist.x, 1.0);
+    // The section turns along with flesh that is wrung.
+    var tipped = vec3f(0.0, (*s).twist.x, 1.0);
+    if any((*s).wring != vec2f(0.0)) {
+        let wrung = mix((*s).wring.x, (*s).wring.y, t);
+        tipped = vec3f(sin(wrung), tipped.y, cos(wrung));
+    }
     let front = normalize(tipped - along * dot(tipped, along));
     return vec3f(dot(q, cross(along, front)), dot(q, along), dot(q, front));
 }
@@ -439,8 +444,9 @@ fn start_ball(index: u32, p: vec3f) -> f32 {
     var q = in_frame(index, p);
     if is_mitred(index) {
         q = in_section(index, 0.0, q);
+    } else {
+        q = unwrung(index, 0.0, q);
     }
-    q = unwrung(index, 0.0, q);
     let away = length(q);
     let n = select(vec3f(0.0, 0.0, 1.0), q / max(away, 1e-20), away > 0.0);
     return away - (*s).radii.x * section_reach((*s).section0, n)
@@ -520,7 +526,7 @@ fn segment_within(index: u32, p: vec3f, span: vec2f) -> f32 {
     }
     let away = length(from_bone);
     let ahead = select(vec3f(0.0, 0.0, 1.0), from_bone / max(away, 1e-20), away > 0.0);
-    let n = unwrung(index, t, ahead);
+    let n = select(unwrung(index, t, ahead), ahead, is_mitred(index));
     let section = mix((*s).section0, (*s).section1, t * t * (3.0 - 2.0 * t));
     let curve = t * (1.0 - t) * ((*s).bend.x * (1.0 - t) - (*s).bend.y * t);
     let hump = 4.0 * t * (1.0 - t);
