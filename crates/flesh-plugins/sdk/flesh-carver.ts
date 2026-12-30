@@ -24,6 +24,10 @@ export interface Pointer {
   facing: Vec3;
   /** Where it is on the picture. */
   at: [number, number];
+  /** How hard the pen presses, from 0 to 1. A mouse always does fully. */
+  press: number;
+  /** For a tool that draws: all of the way since the last move, in small steps, up to here. */
+  way: Pointer[];
 }
 
 /** What can be under the pointer. */
@@ -51,6 +55,82 @@ export interface Touch {
   radii: [number, number];
 }
 
+/** What the skin is like at a place, as far around as was asked. */
+export interface Skin {
+  at: Vec3;
+  /** The way out of it. */
+  out: Vec3;
+  /** Above zero in a hollow, and below on what stands out. */
+  hollow: number;
+  /** The way that it bends the least, such as along a limb, a ridge or a groove. */
+  runs: Vec3;
+  /** The part whose flesh it is, its bone, and how thick the flesh is at both ends of that. */
+  part?: string;
+  bone?: [Vec3, Vec3];
+  radii?: [number, number];
+  /** The nearest muscle, if one is that near, and how deep it is under the skin. */
+  muscle?: string;
+  deep?: number;
+}
+
+/**
+ * What a brush does to the skin around each dab, as a formula for each place. The app runs it over
+ * all of the clay there, and keeps it in the creature's file with the strokes.
+ *
+ * Each line is `name = formula`. All lengths are in widths of the brush. What the lines say:
+ *
+ * - `rise`: how far the skin moves out there. Below zero it moves in.
+ * - `evens`: how much of the way it goes to being as even as the skin around it, from 0 to 1.
+ * - `from_side`, `from_ahead`, `from_up`: where the skin there is brought from.
+ *
+ * What a formula can look at:
+ *
+ * - `side`, `ahead`, `up`: where the place is from the middle of the dab, across the stroke, along
+ *   it and out of the skin. `away` is how far that is in all. Nothing past 1 is changed.
+ * - `depth`: how far it is above the skin. `body` is the same for the body without clay.
+ * - `clay`: how high the clay is there. `before` is how high it was before the stroke.
+ * - `hollow`: above zero in a hollow, and below on what stands out.
+ * - `level`: how far it is above the plane that the skin around the dab is nearest to.
+ * - `muscle`: how far it is above the nearest muscle.
+ * - `bony`: how far the bones below would push the skin out if they showed.
+ * - `folds`: how far the skin would fold there when the limb bends.
+ * - `x`, `y`, `z`: where it is on the creature, for patterns that go on from dab to dab.
+ * - `press`, `strength`, `count`: how hard the pen presses, how strong the brush is, and which dab
+ *   of the stroke it is. `grain` is how fine the clay is, `steep` how steep it is piled up, and
+ *   `gape` how far a wound here would open.
+ * - The `numbers` of the brush, which each dab brings along. `size` makes a dab smaller, as a part
+ *   of the width. `turn` turns it to the left of the stroke's way, in degrees.
+ *
+ * What it can do with that: `+ - * /`, `min`, `max`, `pow`, `abs`, `sqrt`, `exp`, `log`, `sin`,
+ * `cos`, `tanh`, `floor`, `sign`, `clamp(x, low, high)`, `mix(a, b, share)`, `pick(x, a, b)`, which
+ * is `a` where `x` is above zero, `smooth(low, high, x)`, which goes from 0 to 1, `noise(x, y, z)`,
+ * and `fade(x)`, which goes from 1 at 0 to 0 at 1 without a kink.
+ *
+ * And what it can say about all of the brush, each as a plain number: `detail`, how narrow the
+ * narrowest thing is that it makes, `blur`, how far off `evens` looks, `spacing`, how far apart the
+ * dabs are, and `spares = 0` for one that also works on thin limbs that it only crosses.
+ */
+export interface Brush<Name extends string = never> {
+  name: string;
+  formula: string;
+  numbers?: readonly Name[];
+}
+
+/** One touch of a brush. */
+export type Dab<Name extends string = never> = {
+  /** On the skin. */
+  at: Vec3;
+  press?: number;
+} & { [name in Name]: number };
+
+/** A stroke that is being made. It ends with the drag, or when another one starts. */
+export interface Stroke<Name extends string = never> {
+  dab(dabs: Dab<Name>[]): void;
+  /** Takes the brush off the skin. What comes next does not join up with what was. */
+  lift(): void;
+  end(): void;
+}
+
 export interface Point {
   name: string;
   /** The point before it on the body, if there is one. */
@@ -64,6 +144,36 @@ export const creature = {
   /** What the pointer is on, if it is on the skin. */
   touch: (pointer: Pointer): Touch | undefined =>
     ask({ op: "touch", eye: pointer.eye, ray: pointer.ray }) ?? undefined,
+  /** Where each of these meets the skin. The clay of the stroke in hand does not count. */
+  trace: (pointers: Pointer[]): (Vec3 | undefined)[] => {
+    if (!pointers.length) return [];
+    const hits = ask({ op: "trace", eye: pointers[0].eye, rays: pointers.map((p) => p.ray) });
+    return hits.map((hit: Vec3 | null) => hit ?? undefined);
+  },
+  /** What the skin is like at these places, as far around as `reach`. */
+  skin: (at: Vec3[], reach: number): Skin[] => at.length ? ask({ op: "skin", at, reach }) : [],
+  /** Starts a stroke at a place on the skin. Nothing if the brush cannot do anything there. */
+  stroke<Name extends string = never>(
+    { brush, width, strength, at }: { brush: Brush<Name>; width: number; strength: number; at: Vec3 },
+  ): Stroke<Name> | undefined {
+    if (!ask({ op: "stroke", brush, width, strength, at })) return;
+    const names = brush.numbers ?? [];
+    return {
+      dab(dabs) {
+        if (!dabs.length) return;
+        ask({
+          op: "dabs",
+          dabs: dabs.map((dab) => ({
+            at: dab.at,
+            press: dab.press ?? 1,
+            numbers: names.map((name) => dab[name]),
+          })),
+        });
+      },
+      lift: () => ask({ op: "lift" }),
+      end: () => ask({ op: "endStroke" }),
+    };
+  },
   /** The points around a place, how much each goes along with it, and its own fat. */
   around: (touch: Touch): { point: string; share: number; fat: number }[] =>
     ask({ op: "around", part: touch.part, at: touch.at }),
@@ -111,7 +221,68 @@ export interface Tool<Held, Inputs> {
   press(pointer: Pointer, inputs: Inputs): Held | undefined;
   /** A tool that only clicks has none. */
   move?(held: Held, pointer: Pointer, inputs: Inputs): void;
+  /** The drag is over. */
+  release?(held: Held, inputs: Inputs): void;
 }
+
+/** A hand that shakes less: it trails behind the pointer, and goes in even steps. */
+export class Path {
+  #last?: Vec3;
+  #tip?: Vec3;
+  #end?: Vec3;
+  #press = 1;
+
+  /**
+   * `trails` is how much of the way to the pointer it goes for each place that the pointer was, up
+   * to 1. A leap further than `leaps` is a new line, because it went past an edge onto something
+   * behind it.
+   */
+  constructor(readonly options: { trails: number; leaps: number; step: (press: number) => number }) {}
+
+  /** The steps to this place. `lifts` says that they are not joined to those before. */
+  *follow(at: Vec3 | undefined, press: number): Generator<{ at: Vec3; press: number } | "lift"> {
+    const last = this.#last;
+    if (!at || !last || distance(last, at) >= this.options.leaps) {
+      yield* this.lift();
+      if (!at) return;
+      this.#last = this.#tip = this.#end = at;
+      this.#press = press;
+      yield { at, press };
+      return;
+    }
+    yield* this.#walk(mix(this.#tip!, at, this.options.trails), press);
+    this.#last = at;
+  }
+
+  /** Lets it catch up with the pointer, and ends the line. */
+  *lift(): Generator<{ at: Vec3; press: number } | "lift"> {
+    if (!this.#last) return;
+    yield* this.#walk(this.#last, this.#press);
+    this.#last = undefined;
+    yield "lift";
+  }
+
+  *#walk(to: Vec3, press: number): Generator<{ at: Vec3; press: number }> {
+    this.#tip = to;
+    for (;;) {
+      const step = this.options.step(this.#press);
+      const left = distance(this.#end!, to);
+      if (!(step > 0) || left < step) return;
+      // As even as the way, or it would come out in steps.
+      this.#press += (press - this.#press) * (step / left);
+      this.#end = mix(this.#end!, to, step / left);
+      yield { at: this.#end, press: this.#press };
+    }
+  }
+}
+
+export const mix = (a: Vec3, b: Vec3, share: number): Vec3 => [
+  a[0] + (b[0] - a[0]) * share,
+  a[1] + (b[1] - a[1]) * share,
+  a[2] + (b[2] - a[2]) * share,
+];
+export const distance = (a: Vec3, b: Vec3): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+export const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 export interface Plugin {
   commands?: Record<string, (inputs: any) => unknown>;
@@ -123,6 +294,12 @@ export function serve(plugin: Plugin): never {
   const log = (...what: unknown[]) =>
     op_send(JSON.stringify({ is: "log", text: what.map(String).join(" ") }));
   (globalThis as any).console = { log, info: log, warn: log, error: log, debug: log };
+  // What is the same for all of the way is only sent once.
+  const whole = (pointer: any): Pointer => {
+    const { eye, facing } = pointer;
+    const way = pointer.way.map((one: any) => ({ ...one, eye, facing, way: [] }));
+    return { ...pointer, way };
+  };
   let held: { tool: Tool<any, any>; what: any; inputs: any } | undefined;
   op_send(JSON.stringify({ is: "ready" }));
   for (;;) {
@@ -135,13 +312,17 @@ export function serve(plugin: Plugin): never {
           break;
         case "press": {
           const tool = plugin.tools![told.tool];
-          const what = tool.press(told.pointer, told.inputs);
+          const what = tool.press(whole(told.pointer), told.inputs);
           held = what === undefined ? undefined : { tool, what, inputs: told.inputs };
           value = held !== undefined;
           break;
         }
         case "move":
-          held?.tool.move?.(held.what, told.pointer, held.inputs);
+          held?.tool.move?.(held.what, whole(told.pointer), held.inputs);
+          break;
+        case "release":
+          held?.tool.release?.(held.what, held.inputs);
+          held = undefined;
           break;
       }
       op_send(JSON.stringify({ is: "done", value: value ?? null }));

@@ -84,10 +84,11 @@ impl Clay {
             true => scar.press(i),
             false => 1.0,
         };
+        let numbers = |i: usize| scar.numbers(i * scar.points().len() / course.len());
         let (mut end, mut now) = (*first, press(0));
         let mut points = vec![end];
         let mut dense = resized.with_points(Vec::new());
-        dense.extend_pressed(self.bind(end), now);
+        dense.extend_with(self.bind(end), now, numbers(0));
         for (i, next) in course.iter().enumerate().skip(1) {
             loop {
                 let spacing = Self::spacing_for(&resized, now);
@@ -98,7 +99,7 @@ impl Clay {
                 now += (press(i) - now) * (spacing / far);
                 end += (*next - end).normalize() * spacing;
                 points.push(end);
-                dense.extend_pressed(self.bind(end), now);
+                dense.extend_with(self.bind(end), now, numbers(i));
             }
         }
         // What is shorter than the brush is wide stays as strong as it was.
