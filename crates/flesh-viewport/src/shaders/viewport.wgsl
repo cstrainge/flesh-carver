@@ -880,7 +880,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let socket = in_socket(p);
     let inside = max(mouth.w, socket);
     var outside = select(view.flesh.xyz, BARE_BONE, view.is_bone != 0u);
-    if sizes.hide != 0u {
+    if has_hide() {
         let worn = worn_at(skin_source(p).at);
         outside = mix(outside, worn.color, worn.cover);
     }
@@ -888,7 +888,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let lined = mix(mix(outside, view.raw.xyz, layers.raw), mouth.xyz, mouth.w);
     let bare_tissue = mix(lined, view.mouth.xyz, socket);
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
-    if head_data[1] > 0.0 {
+    if count_eyes() != 0u {
         let eyed = with_eyes(p, 1e6);
         let eye = eye_at(eyed.index);
         // Both are the same ball, worked out in two ways that differ a little.
@@ -1101,7 +1101,7 @@ fn handle_away(point: vec3f, ray: vec3f) -> f32 {
 // How strongly a plate under the skin shows through it, where the ray meets the skin
 // at `skin`: a faint shape with a clear edge.
 fn buried_cover(ray: vec3f, skin: f32) -> f32 {
-    if sizes.corners < 2u {
+    if !HAS_PLATES || sizes.corners < 2u {
         return 0.0;
     }
     var cover = 0.0;

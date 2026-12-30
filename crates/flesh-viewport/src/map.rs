@@ -15,6 +15,7 @@ use crate::{
     Change,
     drift::{self, MovedSkin},
     renderer::{Abilities, Segment},
+    slim::Lacks,
 };
 
 /// About how many cells there are, and the most words that they take.
@@ -51,6 +52,8 @@ pub struct SpaceMap {
     programs: MapPrograms,
     /// Those for flesh that is pressed by the floor, once some was.
     pressing: Option<MapPrograms>,
+    /// Those without what some creature does not have.
+    slims: Vec<(Abilities, MapPrograms)>,
     /// Draws the flesh as if there were no floor, because the body cannot be drawn pressed yet.
     pub(crate) ignores_press: bool,
     buffer: wgpu::Buffer,
@@ -87,6 +90,7 @@ struct Grid {
 }
 
 /// What draws a [`SpaceMap`].
+#[derive(Clone)]
 pub(crate) struct MapPrograms {
     layout: wgpu::BindGroupLayout,
     blocks: wgpu::ComputePipeline,
@@ -206,10 +210,16 @@ fn solid_format(device: &wgpu::Device) -> wgpu::TextureFormat {
 impl SpaceMap {
     /// Without anything on it.
     pub fn new(device: &wgpu::Device) -> Self {
+        Self::with(device, MapPrograms::new(device, Abilities::default()))
+    }
+
+    /// The same, drawn with these.
+    pub(crate) fn with(device: &wgpu::Device, programs: MapPrograms) -> Self {
         let format = solid_format(device);
         Self {
-            programs: MapPrograms::new(device, Abilities::default()),
+            programs,
             pressing: None,
+            slims: Vec::new(),
             ignores_press: false,
             buffer: buffer(device, HEAD),
             list: buffer(device, LIST_HEAD),
@@ -247,6 +257,22 @@ impl SpaceMap {
     /// Whether flesh that is pressed by the floor can be drawn.
     pub(crate) fn can_press(&self) -> bool {
         self.pressing.is_some()
+    }
+
+    /// What draws the map with these abilities, if it leaves something out.
+    pub(crate) fn slim(&self, abilities: Abilities) -> Option<&MapPrograms> {
+        let slim = self.slims.iter().find(|(there, _)| *there == abilities);
+        slim.map(|(_, programs)| programs)
+    }
+
+    /// Draws with these from now on where they do, and forgets the oldest of too many.
+    pub(crate) fn add_slim(&mut self, abilities: Abilities, programs: MapPrograms, most: usize) {
+        if self.slim(abilities).is_none() {
+            if self.slims.len() == most {
+                self.slims.remove(0);
+            }
+            self.slims.push((abilities, programs));
+        }
     }
 
     pub(crate) fn set_pressing(&mut self, programs: MapPrograms) {
@@ -383,7 +409,14 @@ impl SpaceMap {
         });
         self.grid = Some(grid);
         let pressing = self.pressing.as_ref().filter(|_| is_pressed);
-        let programs = pressing.unwrap_or(&self.programs);
+        let lacks = Lacks::of(field);
+        let slims = self
+            .slims
+            .iter()
+            .filter(|(there, _)| there.presses == is_pressed && there.lacks.suits(lacks));
+        let slimmest = slims.max_by_key(|(there, _)| there.lacks.count());
+        let slimmest = slimmest.map(|(_, programs)| programs);
+        let programs = slimmest.or(pressing).unwrap_or(&self.programs);
 
         let entries =
             shape

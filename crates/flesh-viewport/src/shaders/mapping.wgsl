@@ -265,6 +265,8 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     // Webs and heads only bring the skin closer, and heads are always looked at.
     let plate_words = mark_words(sizes.plates);
     let web_marks = CELL_MASKS + words + plate_words;
+    let web_count = count_webs();
+    // Those that draw it may have webs even if this version has none, so the marks are always there.
     for (var row = 0u; row < sizes.webs && spend(); row += 32u) {
         var marked = 0u;
         var bits = 0xffffffffu;
@@ -275,7 +277,7 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
             let bit = countTrailingZeros(bits);
             bits &= bits - 1u;
             let i = row + bit;
-            if i >= sizes.webs {
+            if i >= web_count {
                 break;
             }
             // Anywhere in the ball the flesh without this one is no further than that.
@@ -299,7 +301,7 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     // Everything after this only brings the skin closer.
     let soft_doubt = min(melted.slope * r, max(most - skin, 0.0));
     // Without corners it is only there because buffers cannot be empty.
-    let plate_count = select(sizes.plates, 0u, sizes.corners < 2u);
+    let plate_count = select(count_plates(), 0u, sizes.corners < 2u);
     for (var word = 0u; word < plate_words && spend(); word++) {
         var marked = 0u;
         var bits = 0xffffffffu;
@@ -604,7 +606,7 @@ fn has_thin(to: u32, c: vec3f) -> bool {
         }
     }
     let plate_words = mark_words(sizes.plates);
-    for (var row = 0u; row < sizes.webs && spend(); row += 32u) {
+    for (var row = 0u; row < count_webs() && spend(); row += 32u) {
         var bits = map[to + CELL_MASKS + words + plate_words + row / 32u];
         while bits != 0u && spend() {
             let i = row + firstTrailingBit(bits);
@@ -617,7 +619,7 @@ fn has_thin(to: u32, c: vec3f) -> bool {
         }
     }
     // Every tooth ends in a point.
-    for (var i = 0u; i < sizes.heads && spend(); i++) {
+    for (var i = 0u; i < count_heads() && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         let size = head_data[at + 3u];
         if head_data[at + 19u] <= 0.0 || head_data[at + 25u] <= 0.0 {
