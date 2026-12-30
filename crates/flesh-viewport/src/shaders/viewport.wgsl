@@ -580,6 +580,9 @@ const GRAZES = 3u;
 
 // Half as thick as something round that casts a shadow like flesh does, in meters.
 const ROUND_SHADE = 0.015;
+// How straight light comes at thin skin and leaves it again if it went through, from where that
+// starts to count to where it is certain.
+const THROUGH = vec2f(0.5, 0.8);
 
 // Shadows and occlusion ignore scars, which are too shallow to cast any.
 fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
@@ -607,15 +610,19 @@ fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
         let is_measured = cell.at == 0u || map_number(cell.at + CELL_DISTANCE) != CELL_FAR;
         // How straight it comes at the skin that it is close to.
         let falls = (before.y - away) / max(t - before.x, 1e-6);
-        fell = select(max(fell, select(0.0, falls, before.y > 0.0)), 0.0, away > 4.0 * gap);
+        let came = max(falls, fell);
         var deep = away;
         // A cheek in front of a mouth is too thin to be deep in, or even for a sample to be in
-        // it. If it comes straight at skin that close and then gets away from it, it went
-        // through. So how straight it came counts, as deep as that gets in something round.
-        let is_past = falls < 0.0 && before.y < 0.75 * gap && fell > 0.6;
-        if away < 0.0 || is_past {
-            deep = min(away, -ROUND_SHADE * fell * fell);
+        // it. If it comes straight at skin that close and right after that gets straight away
+        // from it, it went through. Past the side of a nose it turns around bit by bit. So how
+        // straight it came counts, as deep as that gets in something round.
+        let through = min(fell, -falls) * smoothstep(1.0, 0.5, before.y / gap);
+        let past = smoothstep(THROUGH.x, THROUGH.y, through);
+        let straight = select(past * fell, came, away < 0.0);
+        if straight > 0.0 {
+            deep = min(away, mix(away, 0.0, past) - ROUND_SHADE * straight * straight);
         }
+        fell = select(0.0, falls, before.y > 0.0 && falls > 0.0);
         before = vec2f(t, away);
         light = min(light, select(1.0, 0.5 + 6.0 * deep / t, is_measured || away < 0.0));
         if light <= 0.0 {
