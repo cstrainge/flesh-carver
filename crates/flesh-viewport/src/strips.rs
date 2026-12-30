@@ -22,6 +22,10 @@ const MOST_FIRST: f32 = 262_144.0;
 const MANY: f32 = 524_288.0;
 /// Larger than any image.
 const MOST: f32 = 1e9;
+/// The most samples for a piece with more than one to a pixel. Next to a piece with nothing in it
+/// there can be one where all rays graze the skin, and those take many times longer. Nobody waits
+/// for such an image, so it does not have to be as fast as it could be.
+const MOST_FINE: f32 = 65536.0;
 /// The fewest pixels along the sides of a piece.
 const LEAST_SIDE: u32 = 8;
 
@@ -83,6 +87,14 @@ impl Strips {
         self.is_new.get()
     }
 
+    /// The most samples for any piece of this kind of image.
+    fn limit(&self) -> f32 {
+        match self.on_side.get() {
+            0 | 1 => self.limits.most,
+            _ => self.limits.most.min(MOST_FINE),
+        }
+    }
+
     /// The next piece of an image with this many `[columns, rows]`, and this many samples along
     /// each side of a pixel. `done` says how far it has got: it starts at 0, and there is no
     /// next piece once the image is finished. Only one image can be under way.
@@ -96,7 +108,7 @@ impl Strips {
             self.doubt();
         }
         let each = (on_side * on_side) as f32;
-        let samples = self.most.get();
+        let samples = self.most.get().min(self.limit());
         let [x, y] = [*done % columns, *done / columns];
         let left = rows - y;
         if x == 0 {
@@ -182,7 +194,9 @@ impl Strips {
             (EMPTY..0.8 * FAST).contains(&slowest)
         };
         if can_grow {
-            self.most.set((2.0 * most).min(self.roof.get()));
+            // Larger ones than there were may take any time.
+            let most = (2.0 * most).min(self.limit().max(most));
+            self.most.set(most.min(self.roof.get()));
         }
     }
 
@@ -313,8 +327,12 @@ mod tests {
             let work = all - took.len() as f32;
             assert!(longest(&took) < 2.0 * FAST, "{} ms", longest(&took));
             // Even the first time, when nothing is known until the creature comes.
+            let least = match on_side {
+                1 => 0.0,
+                _ => (SIZE[0] * SIZE[1] * on_side * on_side) as f32 / MOST_FINE,
+            };
             assert!(
-                (took.len() as f32) < 0.35 * work + 16.0,
+                (took.len() as f32) < 0.35 * work + 16.0 + 1.2 * least,
                 "{} pieces for {work} ms",
                 took.len()
             );
@@ -419,6 +437,20 @@ mod tests {
             };
             let took = longest(&image(&strips, on_side, 0.3, cost));
             assert!(took < 4.0 * FAST, "{on_side}: {took} ms");
+        }
+    }
+
+    #[test]
+    fn an_edge_that_nothing_warns_of_is_no_danger() {
+        // Seen on a real card: 250,000 samples along one edge took 900 ms, next to nothing.
+        let edge = |x: u32, y: u32| {
+            let is_edge = (840..1008).contains(&x) && (560..728).contains(&y);
+            if is_edge { 3.6e-3 } else { 1e-5 }
+        };
+        let strips = Strips::new(false);
+        for _ in 0..3 {
+            let took = image(&strips, 3, 1.0, edge);
+            assert!(longest(&took) < 300.0, "{}", longest(&took));
         }
     }
 
