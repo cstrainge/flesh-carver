@@ -96,6 +96,8 @@ pub struct Gpu {
     is_lost: Arc<AtomicBool>,
     /// How many images are under way.
     images: Arc<AtomicUsize>,
+    /// How many microseconds anything waited for the card so far.
+    waited: Arc<AtomicU64>,
     /// Whether the rest of the screen is drawn by the same chip that has little to spare. macOS
     /// drops what takes long there, and before long everything after it.
     is_shared: bool,
@@ -229,6 +231,7 @@ impl Gpu {
             queue,
             is_lost,
             images: Arc::default(),
+            waited: Arc::default(),
             is_shared,
             receipts,
         })
@@ -256,8 +259,34 @@ impl Gpu {
     /// leave the creature as it is: whatever the hand does by then goes into the next one. Any
     /// more images would only queue up, and go on moving long after the hand has stopped.
     pub fn is_busy(&self) -> bool {
+        self.images_ahead() > 0
+    }
+
+    /// How many images the card still has to draw or is at.
+    pub fn images_ahead(&self) -> usize {
         let is_there = self.device.poll(wgpu::PollType::Poll).is_ok();
-        is_there && !self.is_lost() && self.images.load(Ordering::Acquire) > 0
+        match is_there && !self.is_lost() {
+            true => self.images.load(Ordering::Acquire),
+            false => 0,
+        }
+    }
+
+    /// Waits until the card is done with everything.
+    pub(crate) fn wait(&self) {
+        let start = Instant::now();
+        // This only fails if the card is lost, which `is_lost` tells.
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        self.count_wait(start.elapsed());
+    }
+
+    pub(crate) fn count_wait(&self, time: Duration) {
+        let time = u64::try_from(time.as_micros()).unwrap_or(u64::MAX);
+        self.waited.fetch_add(time, Ordering::Relaxed);
+    }
+
+    /// How long this program has waited for the card so far, all in all.
+    pub fn waited(&self) -> Duration {
+        Duration::from_micros(self.waited.load(Ordering::Relaxed))
     }
 
     /// Whether the graphics card has given up. Everything on it is gone then, and only opening
@@ -1879,8 +1908,7 @@ impl Renderer {
 
 /// Until the card has nothing left to do.
 fn wait(gpu: &Gpu) {
-    // This only fails if the card is lost, which `Gpu::is_lost` tells.
-    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    gpu.wait();
 }
 
 /// A way to draw the creature without its hair.
@@ -2249,53 +2277,69 @@ mod tests {
                 "{joint}"
             );
         }
-        let wrist = studio.flesh().part("wrist").unwrap().posed.end();
-        let renderers = [false, true].map(|runs_out| {
-            let abilities = Abilities {
-                runs_out,
-                ..Abilities::default()
-            };
-            Renderer::able(&gpu, SNAPSHOT, &studio, abilities)
-        });
-        for yaw in [1.6, 2.8] {
-            let mut camera = OrbitCamera::framing((wrist, 0.16));
-            camera.yaw = yaw;
-            let frame = Frame {
-                camera,
-                size: [160, 160],
-                samples: 1,
-                show_bones: false,
-                bone_strength: 1.0,
-                lit_bone: None,
-                hot_handle: None,
-                tool: Tool::Pose,
-                ground: None,
-                light: Light::default(),
-            };
-            // Flesh is far redder than what is behind it.
-            let covers = |renderer| -> Vec<bool> {
-                let image = pixels(&gpu, renderer, &frame).unwrap();
-                image
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|pixel| pixel[0] > pixel[2])
-                    .collect()
-            };
-            let [whole, short] = [covers(&renderers[0]), covers(&renderers[1])];
-            let flesh = whole.iter().filter(|covers| **covers).count();
-            assert!(flesh > 5000, "only {flesh} pixels of flesh at {yaw}");
-            // The outline may be off by a pixel, but nothing further in.
-            let is_inside = |i: usize| {
-                let [x, y] = [i % 160, i / 160];
-                (2..158).contains(&x)
-                    && (2..158).contains(&y)
-                    && (0..25).all(|k| whole[(y + k / 5 - 2) * 160 + x + k % 5 - 2])
-            };
-            let holes = (0..short.len())
-                .filter(|&i| !short[i] && is_inside(i))
-                .count();
-            assert!(holes < 10, "{holes} holes in {flesh} pixels at {yaw}");
+        // Flesh pressed flat on the ground takes more steps everywhere.
+        for on_ground in [false, true] {
+            if on_ground {
+                let mut floor = studio.standing_on();
+                floor.height += 0.02;
+                studio.set_floor(floor);
+                studio.release_floor();
+                assert!(studio.press_flat() && studio.flesh().press().is_some());
+            }
+            let wrist = studio.flesh().part("wrist").unwrap().posed.end();
+            let renderers = [false, true].map(|runs_out| {
+                let abilities = Abilities {
+                    runs_out,
+                    ..Abilities::default()
+                };
+                Renderer::able(&gpu, SNAPSHOT, &studio, abilities)
+            });
+            for yaw in [1.6, 2.8] {
+                let mut camera = OrbitCamera::framing((wrist, 0.16));
+                camera.yaw = yaw;
+                let frame = Frame {
+                    camera,
+                    size: [160, 160],
+                    samples: 1,
+                    show_bones: false,
+                    bone_strength: 1.0,
+                    lit_bone: None,
+                    hot_handle: None,
+                    tool: Tool::Pose,
+                    ground: None,
+                    light: Light::default(),
+                };
+                // Flesh is far redder than what is behind it.
+                let covers = |renderer| -> Vec<bool> {
+                    let image = pixels(&gpu, renderer, &frame).unwrap();
+                    image
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|pixel| pixel[0] > pixel[2])
+                        .collect()
+                };
+                let [whole, short] = [covers(&renderers[0]), covers(&renderers[1])];
+                let flesh = whole.iter().filter(|covers| **covers).count();
+                assert!(
+                    flesh > 5000,
+                    "only {flesh} pixels of flesh at {yaw}, {on_ground}"
+                );
+                // The outline may be off by a pixel, but nothing further in.
+                let is_inside = |i: usize| {
+                    let [x, y] = [i % 160, i / 160];
+                    (2..158).contains(&x)
+                        && (2..158).contains(&y)
+                        && (0..25).all(|k| whole[(y + k / 5 - 2) * 160 + x + k % 5 - 2])
+                };
+                let holes = (0..short.len())
+                    .filter(|&i| !short[i] && is_inside(i))
+                    .count();
+                assert!(
+                    holes < 10,
+                    "{holes} holes in {flesh} pixels at {yaw}, {on_ground}"
+                );
+            }
         }
     }
 }

@@ -295,6 +295,7 @@ fn sculpting() {
         (Brush::Flat, 0.8),
         (Brush::Flat, -0.8),
         (Brush::Crease, 0.8),
+        (Brush::Pinch, 0.8),
         (Brush::Smooth, 1.0),
         (Brush::Folds, 0.8),
         (Brush::Bone, 0.8),
