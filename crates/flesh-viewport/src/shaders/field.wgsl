@@ -2489,7 +2489,7 @@ const HIDE_SIDE = 1023.0;
 
 struct Worn {
     height: f32,
-    // 1 on a piece, and 0 where there is none.
+    // 1 on a piece, 0 where there is none, and between them on one that fades.
     cover: f32,
     color: vec3f,
 }
@@ -2619,8 +2619,9 @@ fn hide_at(p: vec3f) -> Worn {
     let index = (best - hide_data[3]) / TILE_WORDS;
     let paint = mix(shade * shade, mark.rgb * mark.rgb, spotted(mark.a, run, long, spot, index));
     let color = paint * (1.0 - gap_dirt.y * (1.0 - clean)) * (1.0 - 0.35 * rough * pits);
-    let cover = smoothstep(0.0, 0.2, HIDE_END - first);
-    let height = hide_number(best + 11u) * clean * max(top, 0.05);
+    let high_solid = unpack2x16float(hide_data[best + 11u]);
+    let cover = high_solid.y * smoothstep(0.0, 0.2, HIDE_END - first);
+    let height = high_solid.x * clean * max(top, 0.05);
     if is_whole {
         // What is between pieces is as dark as their grooves.
         let near = smoothstep(0.0, HIDE_REACH - HIDE_END, HIDE_REACH - first);
