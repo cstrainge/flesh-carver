@@ -42,6 +42,7 @@ mod expressions;
 mod eyes;
 mod faces;
 pub use faces::{FaceDial, FacePart};
+mod bows;
 mod fan;
 mod feathers;
 mod fuse;

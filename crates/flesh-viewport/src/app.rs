@@ -96,6 +96,7 @@ const FAN_STAYS: &str = "Something else in the creature's file keeps this from c
 
 const NAME_NEEDED: &str = "It needs a name of its own that starts with a letter.";
 
+const BENDING_STAYS: &str = "Something else in the creature's file sets how this bends.";
 const TURNING_STAYS: &str = "Something else in the creature's file sets how this turns.";
 
 /// How many steps a drag may take to get to where the hand is.
@@ -322,6 +323,8 @@ pub fn start_in(
         clicked: None,
         muscles_before: Vec::new(),
         splits: None,
+        bends: None,
+        bent_at: None,
         grip: None,
         limit: None,
         face: None,
@@ -709,6 +712,10 @@ pub struct App {
     muscles_before: Vec<Arc<str>>,
     /// The bone, by the joint it ends at, that a click would put a joint on.
     splits: Option<usize>,
+    /// The bone whose dot for bending it is under the pointer, by the joint it ends at.
+    bends: Option<usize>,
+    /// The bone that was last taken by that dot, and when.
+    bent_at: Option<(usize, Instant)>,
     /// The part of the gizmo in hand, or the one a click would grab.
     grip: Option<Grip>,
     /// The mark on a joint's limits in hand, or the one a click would grab.

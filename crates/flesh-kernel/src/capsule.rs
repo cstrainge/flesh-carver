@@ -50,7 +50,7 @@ pub struct Bow {
 
 impl Bow {
     /// How far off the straight line it is at `t`. It goes on straight past the ends.
-    fn offset(&self, t: f32) -> Vec2 {
+    pub(crate) fn offset(&self, t: f32) -> Vec2 {
         let [a, b] = self.slopes;
         let past = t;
         let t = t.clamp(0.0, 1.0);
@@ -115,7 +115,7 @@ pub struct TaperedCapsule {
 
 /// The part of `front` square to a bone, or an arbitrary side if it runs along
 /// the bone.
-pub(crate) fn square_front(front: Vec3, axis: Vec3) -> Vec3 {
+pub fn square_front(front: Vec3, axis: Vec3) -> Vec3 {
     let square = front.reject_from_normalized(axis);
     // Rounding leaves a little of a front that runs along the bone.
     if square.length() <= 1e-5 * front.length() {
@@ -345,6 +345,24 @@ impl TaperedCapsule {
         }
         capsule.slope_bound = capsule.bowed_slope();
         capsule
+    }
+
+    /// The same capsule along a curve between its ends, whatever else it is like. This goes
+    /// after its shape is known, and does nothing for one with flesh of any shape, which has
+    /// a [`miter`](Self::mitred) for that.
+    pub(crate) fn along(mut self, slopes: [Vec2; 2]) -> Self {
+        if slopes == [Vec2::ZERO; 2] || self.inv_length == 0.0 || self.shaped.is_some() {
+            return self;
+        }
+        let length = self.length();
+        self.bow = Bow {
+            slopes: slopes.map(|slope| slope * length),
+            twist: [0.0; 2],
+        };
+        // It is steeper in the air on the inside of the bend than on the skin.
+        let measured = self.measured_slope() * SLOPE_MARGIN;
+        self.slope_bound = measured.max(self.bowed_slope());
+        self
     }
 
     /// The steepest slope of a bowed capsule, or a bit more. There can be hundreds, all

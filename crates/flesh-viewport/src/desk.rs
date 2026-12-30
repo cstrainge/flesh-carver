@@ -379,6 +379,10 @@ pub struct Desk<'a> {
     pub stop: Option<Stop>,
     /// How the selected joint turns, if it can.
     pub turning: Option<Kind>,
+    /// Whether the selected limb runs through its joints as one smooth curve, if it can.
+    pub is_curved: Option<bool>,
+    /// Whether any of its bones is bent.
+    pub has_bow: bool,
     /// Whether the selected limb stays out of the exported skeleton, if it can.
     pub is_secondary: Option<bool>,
     /// The export group that what is selected is in, if anything is: no name if it is in
@@ -672,6 +676,10 @@ pub enum Action {
     Wring(f32),
     /// Keeps the limb out of the exported skeleton, or puts it back.
     Secondary(bool),
+    /// Lets the selected limb run through its joints as one smooth curve.
+    Curved(bool),
+    /// Makes the bones of the selected limb straight again.
+    Straighten,
     /// Puts what is selected in the export group with this name, or in none without a name.
     ExportGroup(String),
     /// Selects all that is in one.

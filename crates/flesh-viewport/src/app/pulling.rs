@@ -40,6 +40,13 @@ impl App {
             return;
         }
         if let Some((at, _)) = self.touch() {
+            if let Some(bends) = self.studio.bow_drag(at) {
+                self.changed = true;
+                if !bends {
+                    self.say(BENDING_STAYS);
+                }
+                return;
+            }
             if !self.studio.segment_drag(at)
                 && !self.studio.joint_grip_drag(at, self.follow())
                 && !self.studio.limb_drag(&self.camera, at)
@@ -848,6 +855,9 @@ impl App {
             }
             Some((_, Drag::Part)) => {
                 self.pull_part();
+                if self.studio.bow_release() {
+                    return;
+                }
                 if !self.studio.segment_release()
                     && !self.studio.joint_grip_release()
                     && !self.studio.limb_release()

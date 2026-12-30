@@ -25,6 +25,7 @@ impl App {
         self.limit = None;
         self.face = None;
         self.splits = None;
+        self.bends = None;
         self.stroke_under = None;
         self.doomed.clear();
         self.hinted.clear();
@@ -262,6 +263,11 @@ impl App {
             self.pointer = CursorIcon::Copy;
             return;
         }
+        self.bends = self.bend_under_cursor();
+        if self.bends.is_some() {
+            self.pointer = CursorIcon::Move;
+            return;
+        }
         if let Some((at, reach)) = self.touch() {
             self.grip = match self.tool {
                 Tool::Select if !self.studio.group().is_empty() => {
@@ -366,7 +372,7 @@ impl App {
     /// A joint of the limb that shows places for more joints.
     pub(super) fn limb_to_split(&self) -> Option<usize> {
         let shows = match self.tool {
-            Tool::Select => !self.is_whole,
+            Tool::Select => self.makes(),
             tool => tool == Tool::Stretch,
         };
         self.selected().filter(|_| shows)
@@ -375,17 +381,65 @@ impl App {
     pub(super) fn split_under_cursor(&self) -> Option<usize> {
         let limb = self.limb_to_split()?;
         let (at, reach) = self.touch()?;
-        // A joint that is there already comes first, and so do the arrows.
+        if self.is_beside_dots(limb) {
+            return None;
+        }
+        self.studio.joint_place_near(limb, &self.camera, at, reach)
+    }
+
+    /// Whether something comes before the dots along a limb here: a joint that is there
+    /// already, or the arrows.
+    fn is_beside_dots(&self, limb: usize) -> bool {
+        let Some((at, reach)) = self.touch() else {
+            return true;
+        };
         let is_on_gizmo = self.tool == Tool::Select
             && match self.limb_in_hand() {
                 Some(limb) => self.studio.limb_grip_near(limb, &self.camera, at, reach),
                 None => self.studio.joint_grip_near(limb, &self.camera, at, reach),
             }
             .is_some();
-        if is_on_gizmo || self.marker_under_cursor().is_some() {
+        is_on_gizmo || self.marker_under_cursor().is_some()
+    }
+
+    /// A joint of the limb that shows the dots that bend its bones.
+    pub(super) fn limb_to_bend(&self) -> Option<usize> {
+        let shows = self.tool == Tool::Select && !self.makes() && self.studio.group().is_empty();
+        self.selected().filter(|_| shows)
+    }
+
+    pub(super) fn bend_under_cursor(&self) -> Option<usize> {
+        let limb = self.limb_to_bend()?;
+        let (at, reach) = self.touch()?;
+        if self.is_beside_dots(limb) {
             return None;
         }
-        self.studio.joint_place_near(limb, &self.camera, at, reach)
+        self.studio.bow_dot_near(limb, &self.camera, at, reach)
+    }
+
+    /// Takes hold of the middle of a bone. A second click there makes it straight.
+    pub(super) fn press_bend(&mut self) -> Option<Drag> {
+        let end = self.bend_under_cursor()?;
+        let (at, reach) = self.touch()?;
+        let now = self.now();
+        let is_second = self
+            .bent_at
+            .take()
+            .is_some_and(|(last, when)| last == end && now - when < DOUBLE);
+        if is_second {
+            if !self.studio.straighten(end, false) {
+                self.say(BENDING_STAYS);
+            }
+            self.changed = true;
+            return Some(Drag::Done);
+        }
+        if !self.studio.bow_press(end, &self.camera, at, reach) {
+            return None;
+        }
+        self.bent_at = Some((end, now));
+        self.bends = Some(end);
+        self.grabbed_at = self.cursor;
+        Some(Drag::Part)
     }
 
     /// Puts a new joint in the bone under the cursor, and takes hold of it.
