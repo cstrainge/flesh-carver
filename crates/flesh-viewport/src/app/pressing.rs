@@ -26,6 +26,9 @@ impl App {
         if let Some(drag) = self.press_split() {
             return Some(drag);
         }
+        if let Some(drag) = self.press_bend() {
+            return Some(drag);
+        }
         self.was_making = false;
         let picks = self.tool == Tool::Select || self.tool == Tool::Plate && !self.makes();
         if picks && self.double_click() {

@@ -5,7 +5,10 @@ use std::{
     f32::consts::TAU,
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, TryRecvError},
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -96,6 +99,7 @@ const FAN_STAYS: &str = "Something else in the creature's file keeps this from c
 
 const NAME_NEEDED: &str = "It needs a name of its own that starts with a letter.";
 
+const BENDING_STAYS: &str = "Something else in the creature's file sets how this bends.";
 const TURNING_STAYS: &str = "Something else in the creature's file sets how this turns.";
 
 /// How many steps a drag may take to get to where the hand is.
@@ -117,6 +121,8 @@ const CLAY_CHECK: Duration = Duration::from_millis(100);
 const TAKE_CHECK: Duration = Duration::from_millis(50);
 /// The same for what is being measured for the brush.
 const SURVEY_CHECK: Duration = Duration::from_millis(15);
+/// The same while a stroke waits for it.
+const STROKE_CHECK: Duration = Duration::from_millis(4);
 
 /// What was picked outside the window: a file in one of the system's dialogs, or Quit.
 #[derive(Debug)]
@@ -264,6 +270,7 @@ pub fn start_in(
         choices: is_asking.then(shelf::creatures),
         is_drawing: false,
         has_looked: false,
+        is_watched: Arc::new(AtomicBool::new(true)),
         portrait: Default::default(),
         opening: None,
         openings: 0,
@@ -328,6 +335,8 @@ pub fn start_in(
         clicked: None,
         muscles_before: Vec::new(),
         splits: None,
+        bends: None,
+        bent_at: None,
         grip: None,
         limit: None,
         face: None,
@@ -623,6 +632,8 @@ pub struct App {
     is_drawing: bool,
     /// Whether those that were kept have been looked for.
     has_looked: bool,
+    /// Whether somebody still waits for the picture that is being drawn.
+    is_watched: Arc<AtomicBool>,
     portrait: portraits::Portrait,
     /// The creature that is on its way to the table.
     opening: Option<opening::Opening>,
@@ -676,8 +687,8 @@ pub struct App {
     bone_strength: f32,
     /// The color of clay that nobody has painted, as on the screen.
     clay: [u8; 3],
-    /// The ends of the bone under the pointer.
-    lit_bone: Option<[Vec3; 2]>,
+    /// The bone under the pointer.
+    lit_bone: Option<flesh_kernel::BoneLine>,
     limb_follows: bool,
     has_pen: bool,
     /// The joint that was taken hold of last, by name.
@@ -721,6 +732,10 @@ pub struct App {
     muscles_before: Vec<Arc<str>>,
     /// The bone, by the joint it ends at, that a click would put a joint on.
     splits: Option<usize>,
+    /// The bone whose dot for bending it is under the pointer, by the joint it ends at.
+    bends: Option<usize>,
+    /// The bone that was last taken by that dot, and when.
+    bent_at: Option<(usize, Instant)>,
     /// The part of the gizmo in hand, or the one a click would grab.
     grip: Option<Grip>,
     /// The mark on a joint's limits in hand, or the one a click would grab.
@@ -900,6 +915,10 @@ impl App {
         self.changed |= self.studio.change_hide();
         self.changed |= self.studio.tend_hair();
         self.changed |= self.studio.tend_clay();
+        if self.trail.len() < 2 {
+            // The hand is still, so what the brush owes has time to come.
+            self.changed |= self.studio.follow_stroke();
+        }
         self.changed |= self.studio.tend_tint();
         self.check_unsaved();
         self.watch();
@@ -1042,12 +1061,14 @@ impl App {
         let is_moving = self.playing.is_some()
             || self.swung.is_some()
             || self.wobbled.is_some()
-            || self.gliding.is_some();
+            || self.gliding.is_some()
+            || self.studio.is_stroke_behind() && !self.studio.is_stroke_waiting();
         let message_ends = self.message.as_ref().map(|(_, until)| *until);
         let written = self.writing.is_some().then(|| now + WRITE_CHECK);
         let clay_comes =
             (self.studio.is_remaking() || self.studio.is_tinting()).then(|| now + CLAY_CHECK);
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
+        let stroke_goes_on = self.studio.is_stroke_waiting().then(|| now + STROKE_CHECK);
         let take_comes = self.studio.take_done().map(|_| now + TAKE_CHECK);
         let laid = self.studio.is_laying().then(|| now + LAYING);
         let combed = self.studio.is_hair_behind().then(|| now + COMBING);
@@ -1059,6 +1080,7 @@ impl App {
             .chain(clay_comes)
             .chain(written)
             .chain(survey_comes)
+            .chain(stroke_goes_on)
             .chain(laid)
             .chain(combed)
             .chain(take_comes)

@@ -15,7 +15,7 @@ use super::{
     select::{ARROW, Gizmo, Grip, SHAKE, dot, length, minus, plus, pull_around, side_seen},
     straps::{COUNT, bulging_at, size, thickest_at},
 };
-use crate::{Dial, OrbitCamera};
+use crate::{Dial, OrbitCamera, settings::HANG_FREE};
 
 /// The smallest and biggest that the ring gets, in window heights, and how far it stays
 /// off the muscles.
@@ -244,8 +244,9 @@ pub(super) fn tuned(strap: &Strap, index: usize, factor: f32, value: f32) -> Str
         3 => strap.tone = value.clamp(0.0, 1.0),
         4 => strap.soft = value.clamp(0.0, 1.0),
         5 => strap.taut = value.clamp(0.0, 1.0),
-        6 => return bulging_at(&strap, value),
-        7 => strap.blocks = step(Strap::BLOCKS),
+        6 => strap.free = value.clamp(0.0, 1.0),
+        7 => return bulging_at(&strap, value),
+        8 => strap.blocks = step(Strap::BLOCKS),
         _ => strap.layer = step(Strap::LAYERS),
     }
     strap
@@ -800,7 +801,7 @@ impl Studio {
             let home = skin.part(&skin.bone_at_rest(p));
             home.map_or(0.0, |home| {
                 let bone = &home.rest;
-                p.distance(bone.start().lerp(bone.end(), bone.coords(p).t))
+                p.distance(bone.middle(bone.coords(p).t))
             })
         });
         let long = from.distance(to);
@@ -955,6 +956,7 @@ impl Studio {
             dial("Tone", mean(|strap| strap.tone), [0.0, 1.0]),
             dial("Soft", mean(|strap| strap.soft), [0.0, 1.0]),
             dial("Tendon", mean(|strap| strap.taut), [0.0, 1.0]),
+            dial(HANG_FREE, mean(|strap| strap.free), [0.0, 1.0]),
             dial("Bulge at", mean(thickest_at), [0.0, 1.0]),
         ];
         dials.extend(step_dials(first));
@@ -1397,6 +1399,7 @@ impl Recipe {
                 soft: SOFT,
                 taut: 0.0,
                 deep: 0.0,
+                free: 0.0,
                 bends: Vec::new(),
                 wide: [1.0; 2],
                 blocks: 1,

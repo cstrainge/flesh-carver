@@ -760,7 +760,7 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
         },
     );
     (calf.tone, calf.soft, calf.wide) = (0.8, 0.6, [3.0, 0.5]);
-    calf.taut = 0.7;
+    (calf.taut, calf.free) = (0.7, 0.4);
     let bend = calf.add_bend(0.25);
     calf.bends[bend].aside = 0.2;
     assert!(arm.set_strap(&calf));
@@ -784,13 +784,13 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
     assert_eq!((straps(&again)[0].tone, straps(&again)[0].soft), (0.8, 0.6));
     assert_eq!(straps(&again)[0].wide, [3.0, 0.5]);
     // Hard again.
-    assert_eq!(straps(&again)[0].taut, 0.7);
-    (calf.soft, calf.taut) = (0.0, 0.0);
+    assert_eq!((straps(&again)[0].taut, straps(&again)[0].free), (0.7, 0.4));
+    (calf.soft, calf.taut, calf.free) = (0.0, 0.0, 0.0);
     assert!(arm.set_strap(&calf));
     arm.release();
     arm.save().unwrap();
     let last = &straps(&Document::open(&path).unwrap())[0];
-    assert_eq!((last.soft, last.taut), (0.0, 0.0));
+    assert_eq!((last.soft, last.taut, last.free), (0.0, 0.0, 0.0));
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("0.05)"), "{text}");
     assert!(arm.build().notices.is_empty(), "{:?}", arm.build().notices);
