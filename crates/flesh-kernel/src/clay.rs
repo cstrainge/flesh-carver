@@ -5779,7 +5779,7 @@ pub(crate) fn share_out<T: Sync, R: Send>(
         }
     };
     let mut done: Vec<_> = thread::scope(|scope| {
-        let hands: Vec<_> = (0..threads).map(|_| scope.spawn(&some)).collect();
+        let hands: Vec<_> = (0..threads).map(|_| scope.spawn(some)).collect();
         let results = hands.into_iter().map(|hand| hand.join());
         results
             .flat_map(|result| result.expect("no dab panics"))
