@@ -106,6 +106,8 @@ pub enum Sight {
     Setting(String),
     About,
     Preferences,
+    /// The color of clay that nobody has painted.
+    BaseClay,
 }
 
 impl Command {
@@ -680,6 +682,16 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         }
         .under(Menu::Edit, 4)
         .keys([with_command(",")]),
+        Command {
+            run: Vec::new(),
+            shows: Some(Sight::BaseClay),
+            ..Command::new(
+                "Base clay color",
+                "The color of everything you haven't painted yet",
+                Action::Undo,
+            )
+        }
+        .under(Menu::Edit, 4),
     ];
     if let Some(choices) = desk.choices {
         list.extend(choices.iter().map(|path| {

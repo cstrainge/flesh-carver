@@ -17,7 +17,7 @@ use std::{
 
 use glam::{Quat, Vec2, Vec3};
 
-use crate::{Anchor, Field, Mask, Part, TaperedCapsule, field::descend, scar::bind};
+use crate::{Anchor, Field, Mask, Part, Shades, Stuff, TaperedCapsule, field::descend, scar::bind};
 
 /// A piece matters up to here, in halves of its size.
 const REACH: f32 = 1.6;
@@ -105,8 +105,8 @@ impl Default for Grain {
             dome: 0.6,
             ridge: 0.0,
             lean: 0.0,
-            color: Vec3::new(0.14, 0.12, 0.065),
-            mark: Vec3::new(0.02, 0.018, 0.013),
+            color: Stuff::Scale.standard(),
+            mark: Stuff::Mark.standard(),
             marks: 0.0,
             speckle: 0.0,
             dirt: 0.6,
@@ -226,6 +226,18 @@ impl Hide {
             missing: mix(own.missing, next.missing),
             ..*own
         }
+    }
+}
+
+impl Hide {
+    /// The same in some clay, where nobody colored it.
+    pub fn in_clay(&self, clay: &Shades) -> Self {
+        let mut hide = self.clone();
+        for grain in &mut hide.zones {
+            grain.color = clay.worn(Stuff::Scale, grain.color);
+            grain.mark = clay.worn(Stuff::Mark, grain.mark);
+        }
+        hide
     }
 }
 

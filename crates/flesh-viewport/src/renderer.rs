@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cell::Cell,
     collections::HashMap,
     error::Error,
@@ -11,8 +12,8 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{
-    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Mask, Part, Rises, ScarRelief, Vec3,
-    quantized,
+    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Mask, Part, Rises, ScarRelief,
+    Shades, Stuff, Vec3, quantized,
 };
 use wgpu::util::DeviceExt;
 
@@ -544,10 +545,15 @@ impl PlateShape {
         self.first as usize..(self.first + self.count) as usize
     }
 
-    /// The same but for that.
+    /// The same but for that, and for its colors.
     pub fn is_like(&self, other: &Self) -> bool {
-        let first = self.first;
-        bytemuck::bytes_of(self) == bytemuck::bytes_of(&Self { first, ..*other })
+        let own = Self {
+            first: self.first,
+            color: self.color,
+            tip_color: self.tip_color,
+            ..*other
+        };
+        bytemuck::bytes_of(self) == bytemuck::bytes_of(&own)
     }
 }
 
@@ -607,13 +613,13 @@ pub(crate) fn plate_shapes(field: &Field) -> (Vec<PlateShape>, Vec<[f32; 4]>) {
             narrow: plate.narrow,
             hollow: plate.hollow,
             shine: plate.shine,
-            color: plate.light().into(),
+            color: plate.light(field.shades()).into(),
             bulge: plate.bulge,
             collar: plate.collar,
             ridge: plate.ridge,
             rings: plate.rings,
             fade: plate.fade,
-            tip_color: plate.tip_light().into(),
+            tip_color: plate.tip_light(field.shades()).into(),
             mottle: plate.mottle,
         });
         let start = corners.len();
@@ -710,6 +716,17 @@ pub(crate) fn web_shapes(field: &Field, segment: impl Fn(usize) -> Option<usize>
     webs
 }
 
+/// The hair that shows, in the clay where nobody colored it.
+fn hair_in_clay(studio: &Studio) -> Cow<'_, [Lock]> {
+    let mut locks = studio.seen_hair();
+    let clay = studio.shades();
+    if *clay != Shades::STANDARD {
+        let locks = locks.to_mut();
+        locks.iter_mut().for_each(|lock| lock.wear_clay(clay));
+    }
+    locks
+}
+
 /// How many numbers a skin takes in the shader: its rows, its spokes and the grid.
 fn map_size(map: &HeadMap) -> usize {
     map.radii().len() + 2
@@ -719,6 +736,12 @@ fn map_size(map: &HeadMap) -> usize {
 pub(crate) const HEADS_START: usize = 7;
 pub(crate) const HEAD_NUMBERS: usize = 60;
 pub(crate) const EYE_NUMBERS: usize = 167;
+/// Those of a head and of an eye that only say what it looks like: colors, and whether an eye is
+/// clay.
+pub(crate) const HEAD_COLORS: [Range<usize>; 2] = [53..56, 57..60];
+pub(crate) const EYE_COLORS: Range<usize> = 26..33;
+/// Added to the shape of the pupil of an eye that nobody painted. The same as in viewport.wgsl.
+const EYE_OF_CLAY: f32 = 4.0;
 pub(crate) const TUG_NUMBERS: usize = 9;
 
 /// The heads and eyes of a [`Field`], laid out for the shader.
@@ -728,6 +751,7 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
 
 pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
     const SIZE: usize = HEAD_NUMBERS;
+    let clay = field.shades();
     let heads = field.heads();
     const TOOTH: usize = 12;
     const EYE: usize = EYE_NUMBERS;
@@ -773,9 +797,9 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
             numbers.extend([mouth.steepness(), mouth.bends as f32]);
             numbers.extend(mouth.lips);
             numbers.push(mouth.tongue);
-            numbers.extend(mouth.color.to_array());
+            numbers.extend(clay.worn(Stuff::Mouth, mouth.color).to_array());
             numbers.push(head.lip() / place.length);
-            numbers.extend(mouth.ivory.to_array());
+            numbers.extend(clay.worn(Stuff::Tooth, mouth.ivory).to_array());
             teeth += head.teeth.len() * TOOTH;
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
@@ -806,9 +830,10 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
             numbers.extend((eye.gaze * axis).to_array());
         }
-        numbers.extend([eye.cornea(), eye.pupil as u32 as f32]);
-        numbers.extend(eye.iris.to_array());
-        numbers.extend(eye.white.to_array());
+        let (colors, is_clay) = eye.colors(clay);
+        let pupil = eye.pupil as u32 as f32 + if is_clay { EYE_OF_CLAY } else { 0.0 };
+        numbers.extend([eye.cornea(), pupil]);
+        numbers.extend(colors.into_iter().flat_map(|color| color.to_array()));
         numbers.extend(eye.rim);
         for lid in &eye.lids {
             numbers.extend([lid.way.x, lid.way.y, lid.open, lid.shut]);
@@ -969,6 +994,10 @@ struct View {
     line: f32,
     lit_end: [f32; 3],
     is_outline: u32,
+    flesh: [f32; 4],
+    mouth: [f32; 4],
+    raw: [f32; 4],
+    stain: [f32; 4],
 }
 
 /// The colors of the masks, one after the other, as the screen takes them. None of them looks
@@ -1054,6 +1083,8 @@ pub struct Renderer {
     scar_slope: f32,
     scar_height: f32,
     is_bone: bool,
+    /// What it is made of where nobody painted it.
+    shades: Shades,
     bounds: (Vec3, f32),
 }
 
@@ -1107,7 +1138,7 @@ impl Renderer {
         let is_hairy = matches!(body, Body::Hairy);
         let strips = || Strips::new(gpu.is_shared());
         let mut hair = HairLayer::new(gpu, format);
-        hair.set(gpu, &studio.seen_hair());
+        hair.set(gpu, &hair_in_clay(studio));
 
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
@@ -1168,6 +1199,7 @@ impl Renderer {
             scar_slope: 0.0,
             scar_height: 0.0,
             is_bone: false,
+            shades: Shades::STANDARD,
             bounds: (Vec3::ZERO, 0.0),
         };
         renderer.measure(studio);
@@ -1235,7 +1267,7 @@ impl Renderer {
     }
 
     fn follow_hair(&mut self, gpu: &Gpu, studio: &Studio) {
-        let locks = studio.seen_hair();
+        let locks = hair_in_clay(studio);
         match studio.seen().drift() {
             Some(drift) => {
                 let carried = locks.iter().map(|lock| lock.carried(drift));
@@ -1391,6 +1423,7 @@ impl Renderer {
         self.scar_slope = scars.slope() * steep;
         self.scar_height = scars.max_relief();
         self.is_bone = flesh.is_bones();
+        self.shades = *flesh.shades();
         let (center, radius) = flesh.bounding_sphere();
         self.bounds = (center, radius + self.scar_height);
     }
@@ -1643,6 +1676,7 @@ impl Renderer {
         let words = &tiles.words[..tiles.words.len().min(overlay::WORDS)];
         gpu.queue
             .write_buffer(&self.tiles, 0, bytemuck::cast_slice(words));
+        let shade = |stuff| self.shades.of_kind(stuff).extend(0.0).into();
         let view = View {
             eye: frame.camera.eye().into(),
             scar_slope: self.scar_slope,
@@ -1691,6 +1725,10 @@ impl Renderer {
             line: (height / 900.0).max(share).max(0.5),
             lit_end: lit[1].into(),
             is_outline: is_outline.into(),
+            flesh: shade(Stuff::Flesh),
+            mouth: shade(Stuff::Mouth),
+            raw: shade(Stuff::Raw),
+            stain: shade(Stuff::Stain),
         };
         send(size_of::<View>());
         gpu.queue
