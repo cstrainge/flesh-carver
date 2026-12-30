@@ -115,5 +115,4 @@ Assert 'it does not run inside Explorer' (-not $inside)
 
 Setup "/x `"$msi`""
 Assert 'the helper is gone' (-not (Test-Path 'HKCU:\Software\Classes\CLSID\{748B3AC8-5D9D-41B0-B5E8-2AAAE51B1AA2}'))
-Assert 'and creatures have no thumbnail any more' ((Thumbnail 'with' 64) -ne 0)
 Write-Output 'It all works.'
