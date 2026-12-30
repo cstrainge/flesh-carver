@@ -5,7 +5,7 @@
 use flesh_creature::EditLayer;
 use flesh_viewport::{
     Icon, OwnSlider,
-    colors::{ALARM, BONE, DIM, EDGE, OXBLOOD, PANEL, RAISED},
+    colors::{BONE, DIM, EDGE, OXBLOOD, PANEL, RAISED},
     desk::{Action, Desk},
     plain,
     settings::{Press, Setting},
@@ -23,6 +23,9 @@ use crate::{
 
 /// The name of the group in the app's settings, and what folds under it.
 pub const TITLE: &str = "Edit layers";
+
+/// How far apart the rows are.
+const ROW: f32 = 34.0;
 
 const EYE: Icon = Icon {
     lines: &[&[
@@ -141,7 +144,7 @@ impl Shell {
         // At the bottom, so that it stays under the pointer while the list grows.
         let new = with_tip(
             look::button("new edit layer", false),
-            "Whatever you do goes on it until you pick another, and you can hide all of that",
+            "Everything but poses goes on it until you pick another, and you can hide all of that",
         )
         .child("+ New edit layer")
         .on_click(cx.listener(|this, _, window, cx| {
@@ -149,8 +152,8 @@ impl Shell {
         }));
         let is_empty = layers.is_empty();
         let rows: Vec<_> = layers
-            .into_iter()
-            .map(|(layer, state)| self.layer(layer, state, desk, cx))
+            .iter()
+            .map(|(layer, state)| self.layer(layer, *state, desk, cx))
             .collect();
         let bare = in_hand.is_none();
         let plain = self
@@ -162,9 +165,14 @@ impl Shell {
             .child("Plain creature");
         let plain = with_tip(
             plain,
-            "What you do goes on the creature itself, under all edit layers",
+            "What you do goes on the creature itself, and no edit layer hides it",
         );
         let most = ((rooms.window[1] - rooms.top - rooms.bottom) * 0.42 - 122.0).max(66.0);
+        // Half a row at the edge shows that there is more.
+        let most = match layers.len() as f32 * ROW - 2.0 > most {
+            true => ((most / ROW - 0.5).floor().max(1.0) + 0.5) * ROW,
+            false => most,
+        };
         let list = div()
             .id("edit layers")
             .flex()
@@ -177,11 +185,6 @@ impl Shell {
             div()
                 .text_color(tint(DIM))
                 .child("Sculpt on a new layer, and you can hide or fade all of that later.")
-        });
-        let why = desk.why_not_on_layer.as_ref().map(|why| {
-            div()
-                .text_color(tint(ALARM))
-                .child(format!("{why}, so you can't work on it."))
         });
         let is_lit = self.side.is_lit(TITLE);
         let all = div()
@@ -204,7 +207,6 @@ impl Shell {
                         .child(list)
                         .child(plain),
                 )
-                .children(why)
                 .children(hint)
                 .child(new)
             });
@@ -259,10 +261,8 @@ impl Shell {
         let eye = small(format!("eye {name}"), eye, color);
         let eye = with_tip(
             eye.on_click(press(set(!state.is_hidden, state.is_locked))),
-            match state.is_hidden {
-                true => format!("Brings back all that is on {label}"),
-                false => format!("Hides all that is on {label}"),
-            },
+            // It stays in sight after the click, so it has to be true then too.
+            format!("Shows or hides all that is on {label}"),
         );
         let lock = state.is_locked.then(|| {
             let lock = small(format!("lock {name}"), LOCK, BONE);
@@ -282,23 +282,33 @@ impl Shell {
                 track
                     .flex_none()
                     .w(px(58.0))
+                    .when(state.is_hidden, |track| track.opacity(0.35))
                     // What it is filled with is red too.
                     .when(is_in_hand, |track| track.rounded_full().bg(tint(DEEP))),
-                format!("How much of {label} shows: {:.0}%", 100.0 * layer.value),
+                match state.is_hidden {
+                    true => format!("How much of {label} shows once it is not hidden any more"),
+                    false => format!("How much of {label} shows"),
+                },
             )
         });
-        let is_open = self.side.open_layer.as_ref() == Some(&name);
         let more = small(format!("more {name}"), MORE, DIM);
         let opened = name.clone();
         let more = with_tip(
-            more.on_click(cx.listener(move |this, _, _, cx| {
+            more.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                this.side.open_layer = (!is_open).then(|| opened.clone());
+                this.side.open_layer = Some((opened.clone(), event.position()));
                 cx.notify();
             })),
             "Rename, lock, duplicate, merge or delete it",
         );
         let picked = name.clone();
+        let said = if self.side.is_pulled(&strengths.title, &name) {
+            format!("{:.0}%", 100.0 * layer.value)
+        } else if layer.is_empty {
+            format!("{label} (empty)")
+        } else {
+            label.clone()
+        };
         let row = self
             .layer_row(SharedString::from(format!("edit layer {name}")), is_in_hand)
             .pr(px(2.0))
@@ -323,32 +333,81 @@ impl Shell {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(label.clone()),
+                    .child(said),
             )
             .children(lock)
             .children(share)
             .child(more);
         let form = (desk.naming == Some(&layer.name)).then(|| self.slider_form(desk, cx));
-        let menu = is_open.then(|| {
-            let mut menu = plain::layer_menu(layer);
-            let (word, why) = match state.is_locked {
-                true => ("Unlock", format!("Lets you work on {label} again")),
-                false => ("Lock", format!("Keeps {label} from changing")),
-            };
-            let lock = set(state.is_hidden, !state.is_locked);
-            menu.insert(1, Press::new(word, why, lock));
-            div()
-                .p(px(6.0))
-                .child(self.presses(&format!("menu {name}"), &menu, cx))
-        });
         div()
             .flex()
             .flex_none()
             .flex_col()
             .gap(px(4.0))
             .child(row)
-            .children(menu)
             .children(form)
             .into_any_element()
+    }
+
+    /// What else can be done with the layer whose dots were clicked. It lies over everything,
+    /// so that no row moves away from the pointer.
+    pub fn layer_menu(&self, rooms: &Rooms, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (name, at) = self.side.open_layer.as_ref()?;
+        let desk = self.app.desk();
+        let layer = desk.sliders.iter().find(|layer| layer.name == *name)?;
+        let state = layer.layer?;
+        let label = &layer.label;
+        let mut menu = plain::layer_menu(layer);
+        let (word, why) = match state.is_locked {
+            true => ("Unlock", format!("Lets you work on {label} again")),
+            false => ("Lock", format!("Keeps {label} from changing")),
+        };
+        let state = EditLayer {
+            is_locked: !state.is_locked,
+            ..state
+        };
+        menu.insert(
+            1,
+            Press::new(word, why, Action::SetLayer(name.clone(), state)),
+        );
+        let [x, y] = [at.x, at.y].map(f32::from);
+        let [width, height] = rooms.window;
+        let menu = div()
+            .occlude()
+            .absolute()
+            .right(px((width - x - 14.0).max(8.0)))
+            .map(|menu| match y > height * 0.5 {
+                true => menu.bottom(px(height - y + 18.0)),
+                false => menu.top(px(y + 18.0)),
+            })
+            .w(px(270.0))
+            .p(px(8.0))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded(px(9.0))
+            .border_1()
+            .border_color(tint(EDGE))
+            .bg(tint(PANEL))
+            .shadow_lg()
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .truncate()
+                    .child(label.clone()),
+            )
+            .child(self.presses(&format!("menu {name}"), &menu, cx));
+        let behind = div()
+            .id("behind the layer's menu")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.side.open_layer = None;
+                cx.notify();
+            }))
+            .child(menu);
+        Some(behind.into_any_element())
     }
 }

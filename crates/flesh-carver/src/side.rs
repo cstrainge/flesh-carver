@@ -50,8 +50,8 @@ pub struct Side {
     /// The field that is to be typed in once it is there.
     asks_for: Option<&'static str>,
     pub form: Option<Form>,
-    /// The edit layer that shows what else can be done with it.
-    pub open_layer: Option<String>,
+    /// The edit layer that shows what else can be done with it, and where it was clicked.
+    pub open_layer: Option<(String, gpui::Point<Pixels>)>,
     /// Whether the list of new expressions is open.
     pub picks_expression: bool,
     /// The color that is open to be changed.
@@ -159,6 +159,12 @@ impl Side {
 
     pub fn is_pulling(&self) -> bool {
         self.pull.is_some() || self.picker.as_ref().is_some_and(Picker::is_held)
+    }
+
+    /// Whether the hand is on the slider with this name in this group.
+    pub fn is_pulled(&self, group: &str, label: &str) -> bool {
+        let pull = self.pull.as_ref();
+        pull.is_some_and(|pull| pull.group == group && pull.label == label)
     }
 
     #[cfg(test)]

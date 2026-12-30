@@ -797,7 +797,10 @@ fn a_sign_says_which_edit_layer_is_in_hand(cx: &mut TestAppContext) {
     assert_eq!(sign(cx), None);
     act(&shell, Action::NewLayer, cx);
     assert!(sign(cx).is_some());
+    // The plain creature is said as well, once there is something else.
     act(&shell, Action::PickLayer(None), cx);
+    assert!(sign(cx).is_some());
+    act(&shell, Action::Undo, cx);
     assert_eq!(sign(cx), None);
 
     // Where the settings are away, there is a way to the list before there is a layer.
@@ -866,6 +869,22 @@ fn one_click_adds_hides_or_fades_an_edit_layer(cx: &mut TestAppContext) {
     assert!(!shell.read_with(cx, |shell, _| shell.side.is_pulling()));
     // The upper row is the one that was made last.
     click(left + 80.0, first + 34.0, cx);
+    assert_eq!(layers(cx).1, Some(last.clone()));
+    // Nothing moves when the one in hand is hidden, so the same spot brings it back.
+    for is_hidden in [true, false] {
+        click(left + 28.0, first + 34.0, cx);
+        let (states, in_hand) = layers(cx);
+        assert_eq!(states.last(), Some(&is_hidden));
+        assert_eq!(in_hand.as_ref(), Some(&last));
+    }
+    // The menu goes away with a click beside it, and that click does nothing else.
+    let is_open = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.side.open_layer.is_some())
+    };
+    click(right - 28.0, first + 34.0, cx);
+    assert!(is_open(cx));
+    click(left + 100.0, plain, cx);
+    assert!(!is_open(cx));
     assert_eq!(layers(cx).1, Some(last));
 }
 

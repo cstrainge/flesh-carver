@@ -236,6 +236,11 @@ const MIN_CORE: f64 = 0.02;
 /// The property that says which edit layer a part is on.
 pub(crate) const ON_LAYER: &str = "edit";
 
+fn layer_of(part: &Part<'_>) -> Option<String> {
+    let layer = part.properties.iter().find(|p| p.name == ON_LAYER)?;
+    Some(layer.steps.last()?.1.node.text())
+}
+
 /// A limb with every formula worked out.
 struct Spline<'a> {
     name: &'a str,
@@ -296,13 +301,16 @@ impl Creature<'_> {
         if hidden.is_empty() {
             return Vec::new();
         }
-        let is_hidden = |part: &&Part<'_>| {
-            let layer = part.properties.iter().find(|p| p.name == ON_LAYER);
-            let layer = layer.and_then(|layer| Some(layer.steps.last()?.1.node.text()));
-            layer.is_some_and(|layer| hidden.contains(&&*layer))
-        };
+        let is_hidden =
+            |part: &&Part<'_>| layer_of(part).is_some_and(|layer| hidden.contains(&&*layer));
         let parts = self.parts.iter().filter(is_hidden);
         parts.map(|part| part.name).collect()
+    }
+
+    /// Whether any part was made on this edit layer.
+    pub(crate) fn has_part_on(&self, layer: &str) -> bool {
+        let mut layers = self.parts.iter().filter_map(layer_of);
+        layers.any(|on| *on == *layer)
     }
 
     /// What there is to see of the creature if not all of it shows: its armature without the

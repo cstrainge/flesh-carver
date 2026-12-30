@@ -13,8 +13,12 @@ impl App {
             // It all works on the creature in its own pose.
             self.stop_playing();
         }
+        let had = self.studio.layer_name();
         self.do_action(action);
         self.back_on_stage();
+        if self.studio.layer_name() != had {
+            self.keep_layer();
+        }
     }
 
     pub(super) fn do_action(&mut self, action: Action) {
@@ -798,12 +802,18 @@ impl App {
             }
             Action::DeleteSlider(name) => {
                 self.stop_playing();
-                self.studio.delete_slider(&name);
+                let mut all = self.studio.sliders().into_iter();
+                let gone = all.find(|slider| slider.name == name);
+                if self.studio.delete_slider(&name)
+                    && let Some(gone) = gone
+                {
+                    self.say(format!("Deleted {}. Undo brings it back.", gone.label));
+                }
             }
             Action::NewLayer => {
                 self.stop_playing();
                 if self.studio.add_layer() {
-                    self.say("Everything you do now goes on this edit layer.");
+                    self.say("Everything but poses goes on this edit layer now.");
                 }
             }
             Action::PickLayer(name) => {

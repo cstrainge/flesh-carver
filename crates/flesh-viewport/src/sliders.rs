@@ -113,7 +113,7 @@ pub fn layers(desk: &Desk<'_>) -> Option<Group> {
         };
         let pick = Press::new(
             label,
-            "Everything you do goes on this edit layer",
+            "Everything but poses goes on this edit layer",
             Action::PickLayer(Some(name.clone())),
         );
         settings.push(Setting::Buttons(vec![
@@ -132,14 +132,14 @@ pub fn layers(desk: &Desk<'_>) -> Option<Group> {
     if has_layers {
         let plain = Press::new(
             "Plain creature",
-            "What you do goes on the creature itself, under all edit layers",
+            "What you do goes on the creature itself, and no edit layer hides it",
             Action::PickLayer(None),
         );
         buttons.push(plain.picked(in_hand.is_none()));
     }
     buttons.push(Press::new(
         "+ New edit layer",
-        "Whatever you do goes on it until you pick another, and you can hide all of that",
+        "Everything but poses goes on it until you pick another, and you can hide all of that",
         Action::NewLayer,
     ));
     settings.push(Setting::Buttons(buttons));
