@@ -11,8 +11,8 @@ pub const STANDARD: [u8; 3] = [0x4A, 0x15, 0x1B];
 /// Those to start from, each with what it is called.
 pub const READY: [(&str, [u8; 3]); 4] = [
     ("Red", STANDARD),
-    ("Gray", [0x7C, 0x7A, 0x77]),
-    ("Green", [0x56, 0x6B, 0x4C]),
+    ("Gray", [0x46, 0x44, 0x41]),
+    ("Green", [0x34, 0x45, 0x2E]),
     ("Near black", [0x26, 0x24, 0x27]),
 ];
 
