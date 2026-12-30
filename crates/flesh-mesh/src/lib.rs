@@ -79,7 +79,7 @@ mod weights;
 pub use bake::{Coats, Inside, Layer, Texture, bake, size_of};
 pub use bends::{Bend, Moves};
 pub use cage::{Density, Mesh, MeshError, mesh};
-pub use clips::{Clip, JIGGLE, Track};
+pub use clips::{Clip, JIGGLE, StripBones, Track};
 pub use expressions::Face;
 pub use fbx::{plain, unreal_file, write_fbx, write_unity_fbx, write_unreal_fbx};
 pub use gltf::write_glb;

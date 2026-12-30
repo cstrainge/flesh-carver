@@ -496,15 +496,19 @@ fn material(kind: Kind, textures: Option<&str>, images: &mut Vec<Value>) -> Valu
         images.push(json!({ "uri": address(&path) }));
         json!({ "index": images.len() - 1 })
     };
-    let surface = image("orm");
+    // Hair has no picture for this.
+    let surface = (kind != Kind::Hair).then(|| image("orm"));
     let mut material = json!({
         "name": name,
-        "pbrMetallicRoughness": {
-            "baseColorTexture": image("color"),
-            "metallicRoughnessTexture": surface,
-        },
-        "occlusionTexture": surface,
+        "pbrMetallicRoughness": { "baseColorTexture": image("color") },
     });
+    if let Some(surface) = surface {
+        material["pbrMetallicRoughness"]["metallicRoughnessTexture"] = surface.clone();
+        material["occlusionTexture"] = surface;
+    } else {
+        material["pbrMetallicRoughness"]["metallicFactor"] = 0.0.into();
+        material["pbrMetallicRoughness"]["roughnessFactor"] = rough.into();
+    }
     if matches!(kind, Kind::Skin | Kind::Plate | Kind::Hair) {
         material["normalTexture"] = image("normal");
     }

@@ -704,7 +704,8 @@ impl App {
             searches: self.searches,
             print: self.asks_to_print.then_some(self.print),
             order: self.asks_to_export.then_some(self.order),
-            stays_behind: (self.asks_to_export || self.asks_to_print)
+            stays_behind: self
+                .asks_to_print
                 .then(|| export::left_behind(self.studio.strokes()))
                 .flatten(),
             recent: &self.recent,
