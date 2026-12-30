@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Field, Follow, Joint, JointId, Plate, Pose, Quat,
-    Scar, TaperedCapsule, Turning, Vec3,
+    Armature, Bone, Brush, Clay, Contour, CrossSection, Field, Follow, Joint, JointId, Plate, Pose,
+    Quat, Scar, Shaped, TaperedCapsule, Turning, Vec3,
 };
 
 /// Shoulder, elbow, wrist and hand in a row along x, all of them flat.
@@ -96,6 +96,82 @@ fn an_elbow_does_not_wring_but_a_wrist_does() {
         let turned = turned(&field, &name, 1.0);
         assert!((turned - f32::from(u8::from(follows))).abs() < 1e-3);
     }
+}
+
+/// An elbow that bends one way and twists all that is beyond it.
+fn elbow_hinge() -> Turning {
+    Turning::Hinge {
+        way: 0.0,
+        range: [-1.5, 1.5],
+        give: [0.0; 2],
+        twist: Turning::even(1.5),
+        follows: false,
+    }
+}
+
+#[test]
+fn an_elbow_wrings_the_limb_beyond_it() {
+    let (mut arm, [elbow, wrist, _]) = arm();
+    arm.set_turning(elbow, elbow_hinge());
+    assert!(arm.wrings_beyond(elbow) && !arm.wrings_beyond(wrist));
+    let field = arm.compile_posed(&twisted(elbow, 1.2)).unwrap();
+    for t in [0.0, 0.25, 0.5, 1.0] {
+        let turned = turned(&field, "wrist", t);
+        assert!((turned - 1.2 * t).abs() < 1e-3, "{turned} at {t}");
+    }
+    assert!((turned(&field, "hand", 0.5) - 1.2).abs() < 1e-3);
+
+    // With the twist of the wrist on top.
+    let mut pose = twisted(elbow, 0.8);
+    pose.bend(wrist, Quat::from_rotation_x(0.6));
+    let both = arm.compile_posed(&pose).unwrap();
+    assert!((turned(&both, "wrist", 0.5) - 0.7).abs() < 1e-3);
+    assert!((turned(&both, "hand", 0.5) - 1.4).abs() < 1e-3);
+
+    // Bent as well, the two sides still agree on how the flesh is turned at the joint.
+    let bend = Quat::from_rotation_y(-1.0);
+    let mut pose = Pose::default();
+    pose.bend(elbow, bend * Quat::from_rotation_x(1.2));
+    let bent = arm.compile_posed(&pose).unwrap();
+    let part = bent.part("wrist").unwrap();
+    let start = part.rest.start();
+    let out = part.to_posed(start + Vec3::Y * 0.05) - part.to_posed(start);
+    assert!((out.normalize() - Vec3::Y).length() < 1e-2, "{out}");
+
+    arm.set_wring(elbow, 0.0);
+    let field = arm.compile_posed(&twisted(elbow, 1.2)).unwrap();
+    assert!((turned(&field, "wrist", 0.0) - 1.2).abs() < 1e-3);
+}
+
+#[test]
+fn a_twisted_elbow_leaves_no_step() {
+    let (mut arm, [elbow, ..]) = arm();
+    arm.set_turning(elbow, elbow_hinge());
+    // How much the skin jumps between places a millimeter apart, all around the joint.
+    let steepest = |arm: &Armature| {
+        let field = arm.compile_posed(&twisted(elbow, 1.2)).unwrap();
+        let mut worst = 0.0_f32;
+        for around in 0..24 {
+            let angle = around as f32 * std::f32::consts::TAU / 24.0;
+            let out = Vec3::new(0.0, angle.sin(), angle.cos());
+            let height = |x: f32| {
+                let mut far = 0.15;
+                for _ in 0..200 {
+                    far -= field.distance(Vec3::X * x + out * far).value;
+                }
+                far
+            };
+            for i in 0..100 {
+                let x = 0.35 + 0.001 * i as f32;
+                worst = worst.max((height(x + 0.001) - height(x)).abs() / 0.001);
+            }
+        }
+        worst
+    };
+    let wound = steepest(&arm);
+    arm.set_wring(elbow, 0.0);
+    let stepped = steepest(&arm);
+    assert!(wound < 0.4 * stepped, "{wound} against {stepped}");
 }
 
 #[test]
@@ -217,4 +293,74 @@ fn the_distance_is_never_too_steep() {
         }
         assert!(steepest <= bone.slope_bound(), "{steepest} for {wring:?}");
     }
+}
+
+#[test]
+fn flesh_of_any_shape_goes_on_across_a_twisted_elbow() {
+    let spokes = 8;
+    let numbers = (0..9 * spokes).map(|i| 1.0 + 0.3 * ((i % spokes) as f32 * 1.7).sin());
+    let contour = Contour::new(numbers.collect(), spokes).unwrap();
+    let joint = |at| Joint::new(at, 0.05, 0.02);
+    let bone = |span| Bone {
+        shaped: Some(Shaped {
+            contour: contour.clone(),
+            span,
+        }),
+        ..Bone::default()
+    };
+    // The limb already has a bend in it at rest.
+    let knee = Vec3::new(0.4, 0.0, 0.0);
+    let end = Vec3::new(0.7, 0.25, 0.0);
+    let mut arm = Armature::new("shoulder", joint(Vec3::ZERO));
+    let elbow = arm.grow(Armature::ROOT, "elbow", joint(knee), bone([0.0, 0.5]));
+    arm.grow(elbow, "wrist", joint(end), bone([0.5, 1.0]));
+    arm.set_turning(elbow, elbow_hinge());
+    let along = (end - knee).normalize();
+    // How far the skin at the end of one bone is from that at the start of the next.
+    let gap = |arm: &Armature, angle: f32| {
+        let mut pose = Pose::default();
+        pose.bend(elbow, Quat::from_axis_angle(along, angle));
+        let field = arm.compile_posed(&pose).unwrap();
+        let ends = ["elbow", "wrist"].map(|name| field.part(name).unwrap().posed.clone());
+        let around = (0..24).map(|i| i as f32 * std::f32::consts::TAU / 24.0);
+        let gaps = around.map(|a| {
+            let (here, _) = ends[0].skin_at(1.0, a);
+            here.distance(ends[1].skin_at(0.0, a).0)
+        });
+        gaps.fold(0.0, f32::max)
+    };
+    for angle in [0.0, 0.6, 1.2, -1.2] {
+        let gap = gap(&arm, angle);
+        assert!(gap < 1e-4, "{gap} at {angle}");
+    }
+    arm.set_wring(elbow, 0.0);
+    assert!(gap(&arm, 1.2) > 0.01);
+}
+
+#[test]
+fn a_curved_limb_stays_smooth_across_a_twisted_elbow() {
+    let joint = |at| Joint::new(at, 0.05, 0.02);
+    let bone = || Bone {
+        is_curved: true,
+        ..Bone::default()
+    };
+    let knee = Vec3::new(0.4, 0.0, 0.0);
+    let end = Vec3::new(0.7, 0.25, 0.0);
+    let mut arm = Armature::new("arm.0", joint(Vec3::ZERO));
+    let elbow = arm.grow(Armature::ROOT, "arm.1", joint(knee), bone());
+    arm.grow(elbow, "arm.2", joint(end), bone());
+    arm.set_turning(elbow, elbow_hinge());
+    // How far the line in the middle turns right at the elbow.
+    let kink = |arm: &Armature| {
+        let mut pose = Pose::default();
+        pose.bend(elbow, Quat::from_axis_angle((end - knee).normalize(), 1.2));
+        let field = arm.compile_posed(&pose).unwrap();
+        let [before, after] = ["arm.1", "arm.2"].map(|name| &field.part(name).unwrap().posed);
+        let into = before.middle(1.0) - before.middle(0.99);
+        into.angle_between(after.middle(0.01) - after.middle(0.0))
+    };
+    let wound = kink(&arm);
+    assert!(wound < 0.03, "{wound}");
+    arm.set_wring(elbow, 0.0);
+    assert!(kink(&arm) > 0.2);
 }

@@ -118,6 +118,8 @@ enum Ask {
         width: f32,
         strength: f32,
         at: Vec3,
+        /// The mask to paint instead of changing the shape.
+        mask: Option<String>,
     },
     Dabs {
         dabs: Vec<Dab>,
@@ -236,14 +238,30 @@ impl Studio {
                 width,
                 strength,
                 at,
+                mask,
             } => {
                 self.sculpt_release();
                 let recipe = self.recipe(&brush)?;
+                if recipe.paints() != mask.is_some() {
+                    return Err("A brush with `cover` needs a mask, and only that one.".into());
+                }
                 let blank = Scar::own(
                     recipe,
                     width.clamp(1e-4, self.flesh().bounding_sphere().1),
                     strength,
                 );
+                // No paint sticks to eyes and teeth, so no mask gets made for them either.
+                let is_bare = self.flesh().is_hard_at(at) && self.flesh().plate_at(at).is_none();
+                if mask.is_some() && is_bare {
+                    return Ok(json!(false));
+                }
+                let blank = match mask {
+                    Some(mask) => match self.mask_for_plugin(&mask)? {
+                        Some(mask) => blank.on_mask(mask),
+                        None => return Ok(json!(false)),
+                    },
+                    None => blank,
+                };
                 json!(self.open_stroke(blank, at, [Vec3::Z, Vec3::X]))
             }
             Ask::Dabs { dabs } => {
@@ -353,6 +371,8 @@ impl Studio {
             (way, distance(at + way * reach))
         });
         let mean = around.iter().map(|(_, away)| away).sum::<f32>() / AROUND as f32;
+        // The place itself may be a bit off the skin.
+        let mean = mean - distance(at);
         let bend = |i: usize| around[i].1 + around[i + AROUND / 2].1;
         let runs = (0..AROUND / 2).min_by(|a, b| bend(*a).abs().total_cmp(&bend(*b).abs()));
         let weights = flesh.weights(at, 0.0);
