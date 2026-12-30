@@ -192,6 +192,7 @@ impl Document {
             "width",
             "hollow",
             "bulge",
+            "seat",
             "ridges",
             "rings",
             "cover",

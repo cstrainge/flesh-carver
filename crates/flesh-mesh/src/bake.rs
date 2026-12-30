@@ -1651,8 +1651,8 @@ fn eye_cut(place: Vec2, pupil: Pupil) -> f32 {
         0.05 * (1.0 - smoothstep(0.62, IRIS_CUT, from_middle)) * smoothstep(0.1, 0.6, from_middle);
     let mut hole = 1.0 - smoothstep(0.9, 1.05, from_pupil(pupil, at.extend(0.0)));
     if pupil == Pupil::Round {
-        let side = 1.0 - smoothstep(0.03, 0.05, (at.x + 0.07).abs());
-        hole *= 1.0 - side * smoothstep(0.12, 0.15, at.y);
+        let hangs = Vec2::new(at.x + 0.05, (at.y - 0.18).min(0.0)).length();
+        hole *= smoothstep(0.065, 0.095, hangs);
     }
     dish.max(PUPIL_CUT * hole)
 }
@@ -1667,7 +1667,7 @@ fn carved([iris, white]: [Vec3; 2], eye: &PosedEye, p: Vec3) -> Vec3 {
     let edge = IRIS_CUT * CARVED_IRIS;
     let share = 1.0 - smoothstep(0.9 * edge, edge, q.truncate().length());
     let deep = eye_cut(q.truncate(), eye.pupil);
-    white.lerp(iris, share) * (1.0 - 0.8 * smoothstep(0.05, PUPIL_CUT, deep))
+    white.lerp(iris, share) * (1.0 - 0.9 * smoothstep(0.02, 0.5 * PUPIL_CUT, deep))
 }
 
 fn painted_eye([iris, white]: [Vec3; 2], eye: &PosedEye, p: Vec3) -> Vec3 {

@@ -22,6 +22,9 @@ use crate::{
     weights::{Shares, held, mix, strongest},
 };
 
+/// How long the edges of a hard limb are where another one comes out of it, in radii of that.
+const HOLED: f32 = 1.6;
+
 /// How long the edges around a limb are in the lightest version, relative to the size of
 /// the creature.
 const EDGE: f32 = 0.055;
@@ -365,6 +368,19 @@ impl Model {
                     () if plate.thickness > STOUT * size || is_stub(plate) => CUTS + 1,
                     () => CUTS,
                 };
+                // Its rows and columns cannot run around a hole.
+                if let Some(thin) = plate.windows.iter().map(|w| w.thick).reduce(f32::min) {
+                    let density = Density {
+                        edge: density.edge.min(HOLED * thin),
+                        ..density
+                    };
+                    let shares = |p: &Vec3| skeleton.on_solid(armature, &plate.name, *p);
+                    let weigh = |mesh: &Mesh| mesh.points.iter().map(shares).collect();
+                    let versions = versions([Surface::plate(field, i); 2], density, weigh);
+                    if versions.is_ok() {
+                        return (plate, versions);
+                    }
+                }
                 let versions = (0..=CUTS).map(|cut| {
                     let cuts = most.saturating_sub(cut);
                     let distance = |p: Vec3| field.plate_distance(i, p);

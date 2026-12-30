@@ -1920,6 +1920,7 @@ fn form(properties: &Properties<'_>) -> Result<Form, &'static str> {
         fade: number("fade", plain.fade, part)?,
         mottle: number("mottle", plain.mottle, part)?,
         bulge: number("bulge", plain.bulge, part)?,
+        seat: number("seat", plain.seat, part)?,
         ridges: number("ridges", plain.ridges, part)?,
         rings: number("rings", plain.rings, Form::RINGS)?,
         shine: number("shine", plain.shine, part)?,

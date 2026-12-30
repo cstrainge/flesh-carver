@@ -28,6 +28,9 @@ pub struct Form {
     pub cover: f32,
     /// How far the flesh swells up in a ring around its root, from 0 to 1.
     pub bulge: f32,
+    /// How open a window it gets in whatever hard thing it comes out of, from 0 for none to
+    /// 1. Soft skin closes it further in, so that the limb can swing.
+    pub seat: f32,
     /// How deep the rings around it are cut, from 0 to 1, and how many there are.
     pub ridges: f32,
     pub rings: f32,
@@ -53,6 +56,7 @@ impl Default for Form {
             hook: Vec3::ZERO,
             cover: 0.35,
             bulge: 0.0,
+            seat: 0.0,
             ridges: 0.0,
             rings: 12.0,
             color: Stuff::Claw.shown(),
@@ -80,6 +84,7 @@ impl Form {
             self.cover,
             self.shine,
             self.bulge,
+            self.seat,
             self.ridges,
             self.fade,
             self.mottle,
@@ -88,7 +93,7 @@ impl Form {
         let [narrowest, widest] = Self::WIDTHS;
         if !parts.iter().all(|part| (0.0..=1.0).contains(part)) {
             Some(
-                "sharp, full, hollow, cover, bulge, ridges, fade, mottle and shine must be within 0 to 1",
+                "sharp, full, hollow, cover, bulge, seat, ridges, fade, mottle and shine must be within 0 to 1",
             )
         } else if !(fewest..=most).contains(&self.rings) {
             Some("rings must be within 1 to 60")

@@ -1356,6 +1356,9 @@ impl Field {
         let covered = self.plates.iter().filter(|plate| plate.peel <= 0.0);
         let pulled = self.pulled(p);
         let mut skin = self.draped(p, pulled, covered);
+        for plate in self.plates.iter().filter(|plate| plate.peel > 0.0) {
+            skin = plate.closed(p, skin);
+        }
         // The flesh swells up around those that came through all the same.
         for plate in self.plates.iter().filter(|plate| plate.peel > 0.0) {
             if plate.bulge > 0.0 && plate.at_least(p) < plate.collar {

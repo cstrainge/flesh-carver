@@ -560,7 +560,6 @@ fn carved_eye(eye: Eye, pupil: f32, p: vec3f, n: vec3f, ray: vec3f, shadow: f32,
     let round = length(q);
     var deep = 0.0;
     var bent = n;
-    var lit = shadow;
     if q.z > 0.0 {
         let way = ray * eye.gaze;
         for (var i = 0; i < 32 && round - length(q) < eye_cut(q.xy, pupil); i++) {
@@ -579,17 +578,15 @@ fn carved_eye(eye: Eye, pupil: f32, p: vec3f, n: vec3f, ray: vec3f, shadow: f32,
         ) / 0.024;
         // Steeper than this is a wall, and a pixel sees no more of it than that.
         let steep = slope * min(1.0, 2.5 / max(length(slope), 1e-6));
-        bent = normalize(n + eye.gaze * vec3f(steep, 0.0));
-        let lamp = view.lamp * eye.gaze;
-        for (var i = 1; i <= 10 && deep > 0.01; i++) {
-            let there = q + lamp * (0.04 * f32(i));
-            let under = eye_cut(there.xy, pupil) - (round - length(there));
-            lit = min(lit, clamp(1.0 + 25.0 * under, 0.0, 1.0));
-        }
+        // Deep in the hole it is only dark, without walls that could be told apart.
+        let shown = 1.0 - smoothstep(0.03, 0.4 * PUPIL_CUT, deep);
+        bent = normalize(n + eye.gaze * vec3f(steep * shown, 0.0));
     }
     let share = 1.0 - smoothstep(0.9 * IRIS_CUT * CARVED_IRIS, IRIS_CUT * CARVED_IRIS, length(q.xy));
     let color = mix(eye.white, eye.iris, share * step(0.0, q.z));
-    let open = occlusion * (1.0 - 0.8 * smoothstep(0.05, PUPIL_CUT, deep));
+    // Light hardly gets into so small a hole, wherever it comes from.
+    let open = occlusion * (1.0 - 0.9 * smoothstep(0.02, 0.5 * PUPIL_CUT, deep));
+    let lit = shadow * (1.0 - smoothstep(0.01, 0.3 * PUPIL_CUT, deep));
     let key = view.lamp;
     let direct = max((dot(bent, key) + 0.35) / 1.35, 0.0) * mix(0.12, 1.0, lit) * 2.4;
     let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(bent, view.sky)) * mix(0.15, 1.0, open);
@@ -611,8 +608,8 @@ fn eye_cut(place: vec2f, pupil: f32) -> f32 {
     var hole = 1.0 - smoothstep(0.9, 1.05, from_pupil(at, pupil));
     if pupil == 0.0 {
         // Sculptors leave a tab at the upper edge, which catches the light like a glint.
-        let side = 1.0 - smoothstep(0.03, 0.05, abs(at.x + 0.07));
-        hole *= 1.0 - side * smoothstep(0.12, 0.15, at.y);
+        let hangs = length(vec2f(at.x + 0.05, min(at.y - 0.18, 0.0)));
+        hole *= smoothstep(0.065, 0.095, hangs);
     }
     return max(dish, PUPIL_CUT * hole);
 }

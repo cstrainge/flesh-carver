@@ -1184,6 +1184,7 @@ impl Document {
         say("hollow", form.hollow, old.hollow, plain.hollow);
         say("cover", form.cover, old.cover, plain.cover);
         say("bulge", form.bulge, old.bulge, plain.bulge);
+        say("seat", form.seat, old.seat, plain.seat);
         say("ridges", form.ridges, old.ridges, plain.ridges);
         say("rings", form.rings, old.rings, plain.rings);
         say("fade", form.fade, old.fade, plain.fade);

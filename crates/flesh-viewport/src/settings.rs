@@ -475,9 +475,10 @@ fn isolate(desk: &Desk<'_>) -> Option<Setting> {
 /// Takes out what only solid parts have, because it is too much for one list: what shapes them,
 /// and what they look like.
 fn solid(desk: &Desk<'_>, selected: &mut Vec<Setting>) -> [Vec<Setting>; 2] {
-    const SHAPE: [&str; 7] = [
+    const SHAPE: [&str; 8] = [
         "Skin over it",
         "Bulge around it",
+        "Gap around it",
         "Sharp",
         "Full",
         "Hook",

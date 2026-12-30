@@ -537,12 +537,16 @@ pub(crate) struct PlateShape {
     fade: f32,
     tip_color: [f32; 3],
     mottle: f32,
+    windows: u32,
+    rim: f32,
+    sunk: f32,
+    pad: u32,
 }
 
 impl PlateShape {
-    /// Where its corners are.
+    /// Where its corners and its openings are.
     pub fn corners(&self) -> Range<usize> {
-        self.first as usize..(self.first + self.count) as usize
+        self.first as usize..(self.first + self.count + 3 * self.windows) as usize
     }
 
     /// The same but for that, and for its colors.
@@ -621,6 +625,10 @@ pub(crate) fn plate_shapes(field: &Field) -> (Vec<PlateShape>, Vec<[f32; 4]>) {
             fade: plate.fade,
             tip_color: plate.tip_light(field.shades()).into(),
             mottle: plate.mottle,
+            windows: plate.windows.len() as u32,
+            rim: plate.rim_height(),
+            sunk: plate.window_depth(),
+            pad: 0,
         });
         let start = corners.len();
         let points = plate.path.iter();
@@ -633,6 +641,11 @@ pub(crate) fn plate_shapes(field: &Field) -> (Vec<PlateShape>, Vec<[f32; 4]>) {
             for (i, next) in plate.links() {
                 corners[start + i][3] = next as f32;
             }
+        }
+        for window in &plate.windows {
+            corners.push(window.root.extend(window.thick).into());
+            corners.push(window.axis.extend(window.long).into());
+            corners.push(window.lean.extend(window.open).into());
         }
     }
     (plates, corners)
