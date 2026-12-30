@@ -304,7 +304,8 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("flesh-bows-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join(format!("{name}.flesh"));
-        let body = BODY.replace("MORE", more);
+        let (more, parts) = more.split_once("PLATE").unwrap_or((more, ""));
+        let body = BODY.replace("MORE", more) + parts;
         std::fs::write(
             &path,
             format!("creature beast {{\n  anatomy {{{body}\n  }}\n}}\n"),
@@ -452,5 +453,71 @@ mod tests {
         assert_eq!(studio.is_curved(twin), Some(true));
         studio.undo();
         assert_eq!(studio.contents(), before);
+    }
+
+    /// How far the skin is from where the bare limb would have it, in rings around a bone.
+    fn heights(studio: &Studio, bone: &str) -> Vec<f32> {
+        let bone = &studio.flesh().part(bone).unwrap().posed;
+        let spots = (7..=15).flat_map(|i| (0..16).map(move |k| (i as f32 / 20.0, k)));
+        let spots = spots.map(|(t, k)| {
+            let around = std::f32::consts::TAU * k as f32 / 16.0;
+            // Straight through the skin to where it is.
+            let (skin, _) = bone.skin_at(t, around);
+            let out = (skin - bone.middle(t)).normalize();
+            let from = skin + 0.2 * out;
+            let hit = studio.flesh().raycast(from, -out).unwrap();
+            hit.distance(from) - 0.2
+        });
+        spots.collect()
+    }
+
+    #[test]
+    fn what_is_sculpted_on_a_bone_and_what_sits_there_go_with_it() {
+        let plate = "
+    plate shield {
+      parent = arm_right.points[1.5]
+      outline = [(-0.03, -0.05, 0.05), (0.03, -0.05, 0.05), (0.03, 0.05, 0.05), (-0.03, 0.05, 0.05)]
+      thickness = 0.01
+    }";
+        let (mut studio, camera) = studio("riding", &format!("PLATE{plate}"));
+        let from = camera.locate(Vec3::new(0.72, 0.98, 0.0));
+        let to = camera.locate(Vec3::new(1.0, 0.92, 0.0));
+        assert!(studio.sculpt_press(&camera, camera.ray(from[0], from[1]), false, false));
+        for i in 1..=8 {
+            let share = i as f32 / 8.0;
+            let at = [0, 1].map(|k| from[k] + (to[k] - from[k]) * share);
+            studio.sculpt_drag(camera.eye(), camera.ray(at[0], at[1]));
+        }
+        studio.sculpt_release();
+        studio.finish_clay();
+        let before = heights(&studio, "arm_right.2");
+        let highest = before.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(highest < -0.003, "there is clay: {highest}");
+        let away = |studio: &Studio| {
+            let shield = &studio.flesh().plates()[0];
+            studio.flesh().distance(shield.center).value
+        };
+        let sat = away(&studio);
+        let was = studio.flesh().plates()[0].center;
+        pull(&mut studio, &camera, "arm_right.2", [0.0, 0.03]);
+        studio.finish_clay();
+        let now = studio.flesh().plates()[0].center;
+        assert!((now.y - was.y) > 0.05, "{was} to {now}");
+        assert!(
+            (away(&studio) - sat).abs() < 0.005,
+            "{sat} {}",
+            away(&studio)
+        );
+        let after = heights(&studio, "arm_right.2");
+        // Along its middle. The steep edges move a little.
+        for (a, b) in before.iter().zip(&after).step_by(16) {
+            assert!((a - b).abs() < 0.007, "{before:.3?}\n{after:.3?}");
+        }
+        let end = studio.handle_named("arm_right.2").unwrap();
+        assert!(studio.straighten(end, true));
+        studio.finish_clay();
+        for (a, b) in before.iter().zip(heights(&studio, "arm_right.2")) {
+            assert!((a - b).abs() < 5e-4, "{a} {b}");
+        }
     }
 }

@@ -684,7 +684,7 @@ mod tests {
     fn a_mark_goes_away_without_a_coarse_image() {
         let plain = frame(1.0);
         let marked = Frame {
-            lit_bone: Some([Default::default(); 2]),
+            lit_bone: Some(Default::default()),
             hot_handle: Some(3),
             ..plain
         };

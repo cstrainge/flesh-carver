@@ -667,8 +667,8 @@ pub struct App {
     show_bones: bool,
     /// How strongly the bones cover what is behind them.
     bone_strength: f32,
-    /// The ends of the bone under the pointer.
-    lit_bone: Option<[Vec3; 2]>,
+    /// The bone under the pointer.
+    lit_bone: Option<flesh_kernel::BoneLine>,
     limb_follows: bool,
     has_pen: bool,
     /// The joint that was taken hold of last, by name.

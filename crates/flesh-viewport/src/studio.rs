@@ -10,8 +10,8 @@ use std::{
 use flesh_creature::pieces::{FanShape, Ready};
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Field, Floor, Follow, Hinge, Joint, JointId, Move,
-    Pose, Quat, Scar, ScarRelief, Side, Stance, Strand, Sway, Vec2, Vec3, mirrored,
+    Armature, Bone, BoneLine, Brush, Clay, CrossSection, Field, Floor, Follow, Hinge, Joint,
+    JointId, Move, Pose, Quat, Scar, ScarRelief, Side, Stance, Strand, Sway, Vec2, Vec3, mirrored,
 };
 
 use crate::{
@@ -947,40 +947,43 @@ impl Studio {
         near.into_iter().map(|(i, _)| i)
     }
 
-    /// The ends of the bone that leads to a joint.
-    pub fn bone_to(&self, handle: usize) -> Option<[Vec3; 2]> {
+    /// The bone that leads to a joint.
+    pub fn bone_to(&self, handle: usize) -> Option<BoneLine> {
         let bone = &self.flesh().part(self.handle_name(handle))?.posed;
-        Some([bone.start(), bone.end()])
+        Some(bone.line())
     }
 
-    /// The ends of the bone that shows up closest to a point of the image, if any is within
+    /// The bone that shows up closest to a point of the image, if any is within
     /// `reach`. All in window heights.
-    pub fn bone_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<[Vec3; 2]> {
+    pub fn bone_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<BoneLine> {
         let [_, _, forward] = camera.axes();
         let is_ahead = |p: Vec3| (p - camera.eye()).dot(forward) > 0.0;
         let at = Vec2::from(at);
         let bones = self.seen().parts().iter().filter(|part| !part.is_muscle);
         bones
-            .map(|part| [part.posed.start(), part.posed.end()])
-            .filter(|ends| ends.iter().copied().all(is_ahead))
-            .map(|ends| {
-                let [start, end] = ends.map(|p| Vec2::from(camera.locate(p)));
-                let way = end - start;
-                let t = (at - start).dot(way) / way.length_squared().max(1e-12);
-                (ends, (start + way * t.clamp(0.0, 1.0)).distance(at))
+            .map(|part| part.posed.line())
+            .filter(|line| line.ends.iter().copied().all(is_ahead))
+            .map(|line| {
+                let away = line.pieces().map(|ends| {
+                    let [start, end] = ends.map(|p| Vec2::from(camera.locate(p)));
+                    let way = end - start;
+                    let t = (at - start).dot(way) / way.length_squared().max(1e-12);
+                    (start + way * t.clamp(0.0, 1.0)).distance(at)
+                });
+                (line, away.fold(f32::INFINITY, f32::min))
             })
             .filter(|(_, away)| *away <= reach)
             .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(ends, _)| ends)
+            .map(|(line, _)| line)
     }
 
-    /// The ends of the bone in the flesh under a ray.
-    pub fn bone_ends_under(&self, origin: Vec3, ray: Vec3) -> Option<[Vec3; 2]> {
+    /// The bone in the flesh under a ray.
+    pub fn bone_ends_under(&self, origin: Vec3, ray: Vec3) -> Option<BoneLine> {
         let hit = self.seen().raycast(origin, ray)?;
         let weights = self.seen().weights(hit, 0.0);
         let bones = weights.iter().filter(|(part, _)| !part.is_muscle);
         let (part, _) = bones.max_by(|a, b| a.1.total_cmp(&b.1))?;
-        Some([part.posed.start(), part.posed.end()])
+        Some(part.posed.line())
     }
 
     /// The handle that a hand on the flesh under a ray would take hold of: the nearest

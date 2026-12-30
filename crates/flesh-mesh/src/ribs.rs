@@ -22,9 +22,10 @@ const LOPSIDED: f32 = 0.1;
 
 /// A thin limb, with its bones in order.
 struct Rib {
-    /// Where its bones meet, and how thick it is there.
+    /// Where its bones meet, with a few places between if they are curved, and how thick it
+    /// is there.
     line: Vec<(Vec3, f32)>,
-    /// Where the rows of the coarsest mesh are along it. Every bone adds 1.
+    /// Where the rows of the coarsest mesh are along it. Every piece of the line adds 1.
     rows: Vec<f32>,
     /// One way across it at every place where bones meet, and which way it runs there.
     ways: Vec<[Vec3; 2]>,
@@ -182,10 +183,18 @@ impl Rib {
         let own: Vec<&Part> = field.parts().iter().filter(is_own).collect();
         let first = own.first()?;
         let mut line = vec![(first.posed.start(), first.posed.radii()[0])];
-        line.extend(
-            own.iter()
-                .map(|part| (part.posed.end(), part.posed.radii()[1])),
-        );
+        for part in &own {
+            let pieces: Vec<_> = part.posed.line().pieces().collect();
+            let [from, to] = part.posed.radii();
+            // A few are enough for a mesh.
+            let step = pieces.len().div_ceil(3);
+            let count = pieces.len() / step;
+            let ends = pieces.into_iter().skip(step - 1).step_by(step);
+            line.extend(ends.enumerate().map(|(i, [_, end])| {
+                let share = (i + 1) as f32 / count as f32;
+                (end, from * (1.0 - share) + to * share)
+            }));
+        }
         let run = |i: usize| (line[i + 1].0 - line[i].0).normalize_or_zero();
         let last = line.len() - 1;
         let mut across = run(0).any_orthonormal_vector();

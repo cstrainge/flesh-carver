@@ -754,7 +754,7 @@ impl Field {
             return p;
         };
         let bone = &bone.posed;
-        let radius = p.distance(bone.start().lerp(bone.end(), bone.coords(p).t));
+        let radius = p.distance(bone.middle(bone.coords(p).t));
         // Over a joint it goes smoothly from bone to bone.
         let weights = self.weights(p, radius);
         let sum = weights
