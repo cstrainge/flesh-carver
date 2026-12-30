@@ -2370,6 +2370,11 @@ impl Clay {
         (at, out.normalize_or(spot.out))
     }
 
+    /// Whether a dab brings the skin to a [`level`](Self::level). That shows every little mistake.
+    fn is_flattening(&self, dab: &Dab) -> bool {
+        dab.brush == Brush::Flat || !dab.evens && self.own_looks_at(Here::Level)
+    }
+
     /// Marks that the stroke in hand looks at the clay between two places and as far from
     /// there as `reach`.
     fn look(&mut self, from: Vec3, to: Vec3, reach: f32) {
@@ -2453,6 +2458,9 @@ impl Clay {
                 };
                 if own.recipe.shapes() {
                     self.work(dab, grid(BROAD / dab.detail));
+                    if self.is_flattening(&dab) {
+                        self.polish(&dab);
+                    }
                 }
                 if own.recipe.evens() {
                     let dab = Dab { evens: true, ..dab };
@@ -2736,7 +2744,7 @@ impl Clay {
         self.keep_straight(&outcome);
         self.commit(outcome);
         // These go on from what is there, and the others can wait until the end of the stroke.
-        if dab.is_evening() || dab.brush == Brush::Flat {
+        if dab.is_evening() || self.is_flattening(&dab) {
             self.round_off();
         }
     }
@@ -2907,7 +2915,7 @@ impl Clay {
         });
         let results = spread(&bricks, |at| {
             let (evened, exact);
-            let base = if grid == 1 && dab.brush == Brush::Flat {
+            let base = if grid == 1 && this.is_flattening(&dab) {
                 exact = this.true_base(*at);
                 Some(&*exact)
             } else if fine {
@@ -3640,8 +3648,8 @@ impl Clay {
     /// How much of the way a dab goes to being even, at each node of a page.
     fn evens(&self, dab: &Dab, corner: Vec3, voxel: f32) -> Box<Page> {
         match &self.own {
-            Some(own) => self.own_evens(own, dab, corner, voxel),
-            None => dab.evens(corner, voxel),
+            Some(own) if dab.evens => self.own_evens(own, dab, corner, voxel),
+            _ => dab.evens(corner, voxel),
         }
     }
 
@@ -4216,7 +4224,8 @@ impl Clay {
         let at = self.mold.place(scar.points().get(point)?)?;
         // Evening out looks at what is next to it too.
         let reach = scar.width_for(scar.press(point)) + 1.8 * self.step(1) * SIDE as f32;
-        self.survey_near(at, reach, brush.evens())
+        let evens = scar.recipe().map_or(brush.evens(), |own| own.is_exact());
+        self.survey_near(at, reach, evens)
     }
 
     fn survey_near(&self, at: Vec3, reach: f32, evens: bool) -> Option<Survey> {

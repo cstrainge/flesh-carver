@@ -10,13 +10,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flesh_kernel::{Brush, Clay, Coat, Field, Gash, Scar, Vec3};
+use flesh_kernel::{Brush, Clay, Coat, Field, Gash, Here, Scar, Vec3};
 use rayon::prelude::*;
 
 use super::mirror::{do_halves_meet, in_turns};
 use super::{
-    Studio, limbs::LimbGrab, links::Follower, muscle_groups::MusclesGrab, straps::StrapGrab,
-    surveys::fill_in, webs::WebGrab,
+    Studio, limbs::LimbGrab, links::Follower, muscle_groups::MusclesGrab, old_strokes::brush_of,
+    straps::StrapGrab, surveys::fill_in, webs::WebGrab,
 };
 use crate::{Deed, OrbitCamera, larder::Shelf};
 
@@ -79,7 +79,7 @@ impl Brushes {
     }
 
     /// Where its width and strength are kept. A cut has neither, and shares the place of the
-    /// scar tool, which keeps its own elsewhere. So does the tool for veins. What grabs has no strength.
+    /// scar tool, which keeps its own elsewhere. So do the tool for veins and brushes of plugins. What grabs has no strength.
     fn slot(brush: Brush) -> usize {
         match brush {
             Brush::Trim | Brush::Vein | Brush::Own => Brush::Scar as usize,
@@ -227,7 +227,7 @@ pub(super) struct Sculpting {
     /// The same on the other side.
     twin: Option<Arc<str>>,
     /// What it is doing, to start another stretch with.
-    blank: Scar,
+    pub(super) blank: Scar,
     /// Where the pointer last touched the flesh, the smoothed tip behind it, and the last
     /// point of the stroke.
     touch: Option<[Vec3; 3]>,
@@ -261,6 +261,29 @@ impl Studio {
         self.brushes.width() * self.size
     }
 
+    /// What a press does, and whether it cuts the skin open. See
+    /// [`sculpt_press`](Self::sculpt_press).
+    pub(crate) fn sculpts_with(&self, smooths: bool, digs: bool) -> (Deed, bool) {
+        let own = self.brushes.strength();
+        let picked = self.brushes.picked;
+        let cuts = self.brushes.cuts && !smooths && Brushes::can_cut(picked);
+        // A crease goes in by itself.
+        let goes_in = picked != Brush::Crease;
+        let deed = if smooths {
+            Deed::new(Brush::Smooth, false)
+        } else if cuts {
+            Deed::new(picked, goes_in != digs)
+        } else {
+            Deed::new(picked, digs != (own < 0.0))
+        };
+        (deed, cuts)
+    }
+
+    /// How strong the brush for this is. Below zero it digs.
+    pub(crate) fn strength_of(&self, deed: Deed) -> f32 {
+        deed.signed(self.brushes.strengths[Brushes::slot(deed.brush)])
+    }
+
     /// Puts the brush on the skin. `smooths` takes the smooth brush for this one stroke,
     /// and `digs` does the opposite of the one in hand. Returns false if the ray misses, or if it
     /// hits something that the brush does nothing to.
@@ -275,20 +298,8 @@ impl Studio {
         if self.brushes.picked == Brush::Trim && !smooths {
             return false;
         }
-        let own = self.brushes.strength();
-        let picked = self.brushes.picked;
-        let cuts = self.brushes.cuts && !smooths && Brushes::can_cut(picked);
-        // A crease goes in by itself.
-        let goes_in = picked != Brush::Crease;
-        let deed = if smooths {
-            Deed::new(Brush::Smooth, false)
-        } else if cuts {
-            Deed::new(picked, goes_in != digs)
-        } else {
-            Deed::new(picked, digs != (own < 0.0))
-        };
-        let strength = self.brushes.strengths[Brushes::slot(deed.brush)];
-        let blank = Scar::sculpting(deed.brush, self.sculpt_width(), deed.signed(strength))
+        let (deed, cuts) = self.sculpts_with(smooths, digs);
+        let blank = Scar::sculpting(deed.brush, self.sculpt_width(), self.strength_of(deed))
             .with_taper(self.brushes.tapers)
             .with_cut(cuts && !digs)
             .with_gash(if cuts && !digs {
@@ -341,7 +352,10 @@ impl Studio {
         let brush = blank.brush().map(|(brush, _)| brush);
         let in_bone = self.is_in_bones() && plate.is_none();
         // These need skin.
-        let needs_skin = matches!(brush, Some(Brush::Folds | Brush::Bone | Brush::Scar));
+        let needs_skin = matches!(brush, Some(Brush::Folds | Brush::Bone | Brush::Scar))
+            || blank
+                .recipe()
+                .is_some_and(|own| own.looks_at(Here::Folds) || own.looks_at(Here::Bony));
         if in_bone && (needs_skin || blank.mask().is_some()) {
             return false;
         }
@@ -413,8 +427,9 @@ impl Studio {
 
     /// What the stroke in hand does.
     pub fn deed(&self) -> Option<Deed> {
-        let (brush, strength) = self.sculpting.as_ref()?.blank.brush()?;
-        Some(Deed::new(brush, strength < 0.0))
+        let blank = &self.sculpting.as_ref()?.blank;
+        let (_, strength) = blank.brush()?;
+        Some(Deed::new(brush_of(blank)?, strength < 0.0))
     }
 
     /// Whether something is being sculpted.
@@ -1367,6 +1382,8 @@ pub(super) mod tests {
     use flesh_creature::Document;
     use flesh_kernel::{Follow, mirrored};
 
+    use flesh_kernel::Recipe;
+
     use super::*;
     use crate::{Tool, clawed_arm};
 
@@ -1489,6 +1506,42 @@ pub(super) mod tests {
         );
         let gap = gap(at_once.flesh(), bit_by_bit.flesh());
         assert!(gap < 0.01 * at_once.sculpt_width(), "{gap}");
+    }
+
+    #[test]
+    fn a_brush_of_a_plugin_waits_for_the_body_too() {
+        for text in [
+            "evens = 0.5 * fade(away)",
+            "rise = 0.2 * (depth - max(depth, level))",
+        ] {
+            let recipe = Arc::new(Recipe::new("own", text, &[]).unwrap());
+            let strokes = [false, true].map(|waits| {
+                let (mut studio, camera, path) = beast(&format!("sculpt-own-{waits}"));
+                studio.in_background = waits;
+                let rays = (0..=10).map(|i| camera.ray(0.02 + 0.004 * i as f32, 0.0));
+                let hits: Vec<_> = rays
+                    .map(|ray| studio.seen().raycast(camera.eye(), ray).unwrap())
+                    .collect();
+                let blank = Scar::own(recipe.clone(), studio.sculpt_width(), 0.6);
+                assert!(studio.open_stroke(blank, hits[0], [Vec3::Z, Vec3::X]));
+                let dabs: Vec<_> = hits.iter().map(|at| (*at, 1.0, Vec::new())).collect();
+                studio.own_dabs(&dabs);
+                assert_eq!(studio.is_stroke_waiting(), waits, "{text}");
+                let start = Instant::now();
+                while studio.is_stroke_behind() {
+                    assert!(start.elapsed().as_secs() < 60, "it never came");
+                    studio.tend_surveys();
+                    studio.follow_stroke();
+                    thread::sleep(Duration::from_millis(1));
+                }
+                studio.sculpt_release();
+                studio.finish_clay();
+                std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+                studio
+            });
+            let gap = gap(strokes[0].flesh(), strokes[1].flesh());
+            assert!(gap < 0.01 * strokes[0].sculpt_width(), "{text}: {gap}");
+        }
     }
 
     #[test]
@@ -1690,7 +1743,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_crooked_plate_across_the_middle_is_sculpted_evenly() {
-        let (mut studio, camera, path) = beast("sculpt-middle");
+        let (mut studio, camera, path) = beast("sculpt-down-the-middle");
         let place = |i: usize| {
             let (sin, cos) = (i as f32 * 0.105).sin_cos();
             let (x, y) = (0.06 * cos, 0.035 * sin);
