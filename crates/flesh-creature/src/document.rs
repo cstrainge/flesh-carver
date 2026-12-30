@@ -1825,7 +1825,7 @@ impl Document {
         if plate.lift != Vec3::ZERO {
             lines.push(("lift", &*lift));
         }
-        if plate.color != Form::BONE {
+        if plate.color != flesh_kernel::Stuff::Plate.shown() {
             lines.push(("color", &*color));
         }
         if plate.shine != 0.0 {

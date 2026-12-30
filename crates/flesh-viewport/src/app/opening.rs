@@ -130,28 +130,24 @@ impl App {
     /// Has a creature made on the side. Whatever was on its way before is given up.
     pub(super) fn bring(&mut self, source: Source, leftover: Option<Leftover>) {
         self.message = None;
-        // The sample is there already, or nearly.
-        if matches!(source, Source::Demo) && !self.has_begun {
+        self.close_choices();
+        let now = Instant::now();
+        // Whatever else is picked, the sample is not needed anymore.
+        let spare = self.spare.take();
+        if matches!(source, Source::Demo) {
+            // It is there already, or nearly.
+            if let Some(creature) = spare {
+                let mut opening = self.opening_of(&source, None, Some(now));
+                opening.made = Some(Ok(creature));
+                self.opening = Some(opening);
+                return self.tend_opening(now);
+            }
             if let Some(opening) = self.opening.as_mut().filter(|it| it.asked.is_none()) {
-                opening.asked = Some(Instant::now());
-                self.close_choices();
+                opening.asked = Some(now);
                 return self.redraw();
             }
-            if self.is_sample && !self.studio.is_unsaved() {
-                self.close_choices();
-                self.has_begun = true;
-                if self.is_unseen {
-                    let now = Some(Instant::now());
-                    let mut opening = self.opening_of(&source, None, now);
-                    opening.is_on_table = true;
-                    self.opening = Some(opening);
-                }
-                self.redraw();
-                return self.hear_shown();
-            }
         }
-        self.close_choices();
-        self.start_making(source, leftover, Some(Instant::now()));
+        self.start_making(source, leftover, Some(now));
     }
 
     fn start_making(&mut self, source: Source, leftover: Option<Leftover>, asked: Option<Instant>) {
@@ -224,10 +220,10 @@ impl App {
                     self.bring_back(leftover);
                 }
             }
-            // Nobody asked for the sample yet, so the first card stays.
+            // Nobody asked for the sample yet, and maybe nobody will. So it waits out of sight.
             Some(Ok(creature)) => {
                 self.opening = None;
-                self.lay_down(*creature);
+                self.spare = Some(creature);
             }
             Some(Err(why)) => {
                 let name = opening.name.clone();
@@ -271,7 +267,7 @@ impl App {
             // The question about it comes up again.
             self.crashed.insert(0, leftover);
         }
-        if !self.has_begun {
+        if self.is_bare {
             self.act(Action::Choose);
         }
         self.redraw();
@@ -340,7 +336,10 @@ impl std::fmt::Debug for Made {
 
 /// Something that takes the place of a creature that is not whole yet. It never shows.
 pub(super) fn stand_in() -> Studio {
-    Studio::new(clawed_arm())
+    let mut studio = Studio::new(clawed_arm());
+    // There is nothing to lose.
+    studio.set_clean();
+    studio
 }
 
 #[cfg(test)]
@@ -434,23 +433,78 @@ mod tests {
 
     #[test]
     fn the_sample_gets_ready_before_anybody_asks() {
-        let arm = Creature::demo_quickly();
-        let camera = first_view(&arm.studio, false);
-        let stand_in = Creature {
-            studio: stand_in(),
-            path: arm.path.clone(),
-            is_new: true,
-            notices: Vec::new(),
-            is_sample: true,
-        };
-        let mut app = start_in(None, stand_in, camera, false);
-        app.is_bare = true;
-        app.finish_first(arm);
+        let mut app = opened(Creature::demo_quickly());
         assert!(!app.is_opening() && app.hides_creature() && app.choices.is_some());
         app.wait_for_creature();
-        assert!(!app.hides_creature() && app.choices.is_some());
+        assert!(app.is_bare() && app.choices.is_some(), "nobody picked it");
+        assert_eq!(app.name(), "");
+        assert!(app.title().ends_with(&app.version()), "{}", app.title());
+        assert!(!app.is_unsaved(), "nobody is asked to save nothing");
         app.act(Action::Demo);
-        assert!(!app.is_opening() && app.choices.is_none(), "it is there");
+        assert!(!app.is_bare() && app.choices.is_none(), "it is there");
+        assert!(app.errands().is_empty(), "nothing is made twice");
         assert_eq!(app.name(), "arm");
+    }
+
+    /// The window as it opens, with this creature on its way.
+    fn opened(creature: Creature) -> App {
+        let camera = first_view(&creature.studio, false);
+        super::super::start_with(None, creature, camera)
+    }
+
+    #[test]
+    fn leaving_the_first_card_gives_an_empty_creature() {
+        let mut app = opened(Creature::demo_quickly());
+        app.wait_for_creature();
+        assert!(!app.desk().can_go_back, "there is nothing to go back to");
+        app.key(Key::Escape);
+        app.wait_for_creature();
+        assert!(!app.is_bare() && app.choices.is_none());
+        assert_eq!(app.name(), "creature");
+        assert!(!app.studio.is_unsaved() && app.studio.can_save());
+    }
+
+    #[test]
+    fn a_start_with_a_file_opens_only_that() {
+        let folder = std::env::temp_dir().join(format!("flesh_first_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("hound.flesh");
+        table().keep_body(&file);
+        let open = || opened(Creature::open(&file, &[]).unwrap());
+        let mut app = open();
+        assert!(app.is_bare() && app.is_opening() && app.choices.is_none());
+        app.wait_for_creature();
+        assert!(!app.is_bare() && app.choices.is_none());
+        assert_eq!(app.name(), "hound");
+
+        // Who gives up on it can pick something else.
+        let mut app = open();
+        app.key(Key::Escape);
+        assert!(app.is_bare() && app.choices.is_some());
+        app.act(Action::New(Clay::Ball));
+        app.wait_for_creature();
+        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(app.name(), "creature");
+    }
+
+    #[test]
+    fn new_asks_what_to_make_and_touches_nothing_before() {
+        let mut app = table();
+        app.act(Action::GoBack);
+        let before = app.path.clone();
+        app.studio.set_tight(0.3);
+        app.studio.release_fat();
+        assert!(app.studio.is_unsaved());
+        crate::app::tests::command(&mut app, "n");
+        assert!(app.choices.is_some() && app.desk().can_go_back && !app.asks_to_save());
+        app.key(Key::Escape);
+        assert!(app.choices.is_none() && !app.is_opening());
+        assert_eq!(app.path, before);
+        // The question about the work comes with the pick, and not before.
+        app.act(Action::Choose);
+        app.act(Action::New(Clay::Ball));
+        assert!(app.asks_to_save() && !app.is_opening());
+        app.act(Action::KeepWorking);
+        assert!(app.choices.is_none() && app.studio.is_unsaved());
     }
 }

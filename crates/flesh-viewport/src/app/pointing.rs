@@ -328,7 +328,9 @@ impl App {
                 | Tool::Fat
                 | Tool::Plug(_) => CursorIcon::Move,
                 Tool::Fan if self.studio.feature() == Some(Feature::Mouth) => {
-                    match self.studio.mouth_under(self.camera.eye(), ray) {
+                    let eye = self.camera.eye();
+                    match self.studio.mouth_under(eye, ray) {
+                        Some(true) if self.studio.is_on_mouth_corner(eye, ray) => CursorIcon::Grab,
                         Some(true) => CursorIcon::Move,
                         _ if !self.makes() => CursorIcon::Default,
                         Some(false) => CursorIcon::Copy,

@@ -7,11 +7,12 @@ use std::{
 use glam::{IVec3, Mat3, Quat, Vec2, Vec3, Vec4};
 
 use crate::{
-    Coords, Drift, Field, Form, Part, Shift, TaperedCapsule,
+    Coords, Drift, Field, Part, Shades, Shift, Stuff, TaperedCapsule,
     capsule::square_front,
     fat::Fat,
     field::descend,
     memo::{Digest, Key, Memo},
+    shades::light,
 };
 
 /// The steepest that the grooves around a solid limb are cut.
@@ -250,7 +251,7 @@ impl Plate {
             loose: 0.0,
             ride: None,
             sink: 0.0,
-            color: Form::BONE,
+            color: Stuff::Plate.shown(),
             shine: 0.0,
         })
     }
@@ -506,7 +507,7 @@ impl Plate {
             ridden: Vec3::ZERO,
             is_limb: false,
             color: self.color,
-            tip_color: Form::DARK,
+            tip_color: Stuff::ClawTip.shown(),
             fade: 0.0,
             mottle: 0.0,
             shine: self.shine,
@@ -895,8 +896,8 @@ impl PosedPlate {
             },
             ridden: Vec3::ZERO,
             is_limb: true,
-            color: Form::BONE,
-            tip_color: Form::DARK,
+            color: Stuff::Plate.shown(),
+            tip_color: Stuff::ClawTip.shown(),
             fade: 0.0,
             mottle: 0.0,
             shine: 0.0,
@@ -960,26 +961,34 @@ impl PosedPlate {
     }
 
     /// The light that its color stands for, rather than the numbers that a screen shows.
-    pub fn light(&self) -> Vec3 {
-        light(self.color)
+    /// It is that of the clay where nobody painted it.
+    pub fn light(&self, clay: &Shades) -> Vec3 {
+        let stuff = if self.is_limb {
+            Stuff::Claw
+        } else {
+            Stuff::Plate
+        };
+        clay.worn(stuff, light(self.color))
     }
 
     /// The same for the color at its tip.
-    pub fn tip_light(&self) -> Vec3 {
-        light(self.tip_color)
+    pub fn tip_light(&self, clay: &Shades) -> Vec3 {
+        clay.worn(Stuff::ClawTip, light(self.tip_color))
     }
 
     /// The light of a place on it, which can run into another color toward the tip and have
     /// blotches. Keep it the same as `plate_light` in `field.wgsl`.
-    pub fn light_at(&self, p: Vec3) -> Vec3 {
+    pub fn light_at(&self, p: Vec3, clay: &Shades) -> Vec3 {
         let q = self.turn.inverse() * (p - self.origin);
         let [first, .., last] = self.path[..] else {
-            return self.light();
+            return self.light(clay);
         };
         let way = last - first;
         let along = ((q - first).dot(way) / way.length_squared().max(1e-12)).clamp(0.0, 1.0);
         let along = along * along * (3.0 - 2.0 * along);
-        let plain = self.light().lerp(self.tip_light(), self.fade * along);
+        let plain = self
+            .light(clay)
+            .lerp(self.tip_light(clay), self.fade * along);
         // Blotches of two sizes, as wide as the limb is thick and a third of it.
         let q = q / self.thickness.max(1e-6);
         let spots = 0.65 * blotch(1.7 * q) + 0.35 * blotch(5.3 * q);
@@ -1358,14 +1367,6 @@ impl PosedPlate {
 fn tatter(q: Vec3) -> f32 {
     0.6 * (0.5 * q.x + 1.7 * (0.34 * q.y + 1.1).sin() + 0.2 * q.z).sin()
         + 0.4 * (1.05 * q.y + 1.9 * (0.55 * q.x + 0.25 * q.z).sin()).sin()
-}
-
-/// The light that a color on a screen gives off.
-fn light(shown: Vec3) -> Vec3 {
-    shown.map(|shown| match shown {
-        dark if dark <= 0.04045 => dark / 12.92,
-        light => ((light + 0.055) / 1.055).powf(2.4),
-    })
 }
 
 /// Smooth random numbers from 0 to 1, one for each unit cube and mixed in between.

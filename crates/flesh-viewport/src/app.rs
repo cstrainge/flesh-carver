@@ -33,7 +33,7 @@ use crate::{
 };
 use flesh_creature::pieces;
 use flesh_creature::{Clay, Draft, SaveError, Unit};
-use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Sac, Vec3};
+use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Sac, Stuff, Vec3, light, shown};
 
 mod acts;
 mod animate;
@@ -208,7 +208,11 @@ pub enum Errand {
 /// shows its [`Desk`], and draws its [`Frame`].
 ///
 /// Without a file for the creature, it first asks which one to work on.
-pub fn start(mut creature: Creature, camera: OrbitCamera) -> App {
+pub fn start(creature: Creature, camera: OrbitCamera) -> App {
+    start_with(recovery::folder(), creature, camera)
+}
+
+fn start_with(folder: Option<PathBuf>, mut creature: Creature, camera: OrbitCamera) -> App {
     // There is nothing wrong with the sample itself. It is there in place of another file.
     let problem = creature.notices.pop_if(|_| creature.is_sample);
     // It shows once it is whole. The window opens without waiting for that.
@@ -219,7 +223,7 @@ pub fn start(mut creature: Creature, camera: OrbitCamera) -> App {
         notices: Vec::new(),
         is_sample: creature.is_sample,
     };
-    let mut app = start_in(recovery::folder(), stand_in, camera, false);
+    let mut app = start_in(folder, stand_in, camera, false);
     app.is_bare = true;
     app.finish_first(creature);
     if let Some(problem) = problem {
@@ -266,6 +270,7 @@ pub fn start_in(
         openings: 0,
         waits_for_picture: false,
         is_bare: false,
+        spare: None,
         is_unseen: false,
         is_sample: is_asking,
         prefabs: if is_asking {
@@ -273,7 +278,6 @@ pub fn start_in(
         } else {
             Vec::new()
         },
-        has_begun: !is_asking,
         tool: first_tool(creature.is_new && !creature.is_sample),
         studio: creature.studio,
         path: creature.path,
@@ -292,12 +296,14 @@ pub fn start_in(
         keymap: choices.keymap,
         prefs,
         before: Vec::new(),
+        has_new_panels: false,
         import: None,
         sight: None,
         has_help_open: false,
         parked: None,
         aim: None,
         bone_strength: choices.bones,
+        clay: choices.clay,
         show_bones,
         lit_bone: None,
         limb_follows: true,
@@ -536,6 +542,8 @@ enum Tuning {
     Expression,
     /// How strongly the bones show.
     Bones,
+    /// The color of clay that nobody has painted.
+    Clay,
     Floor,
 }
 
@@ -627,12 +635,12 @@ pub struct App {
     waits_for_picture: bool,
     /// Whether what is on the table only stands in for a creature, and must not show.
     is_bare: bool,
+    /// The sample arm, ready before anybody picks it. It is only on the table once somebody does.
+    spare: Option<Box<Creature>>,
     /// Whether the window has not shown it yet.
     is_unseen: bool,
     /// Whether it is the sample arm, or another ready body.
     is_sample: bool,
-    /// Whether one has been chosen before.
-    has_begun: bool,
     home: OrbitCamera,
     camera: OrbitCamera,
     /// The views to go back to.
@@ -655,6 +663,8 @@ pub struct App {
     prefs: Prefs,
     /// What the preferences were before each change, the last one at the end.
     before: Vec<Before>,
+    /// Whether an import or undo changed what is open in the window, which it has to follow.
+    has_new_panels: bool,
     /// A file with preferences that waits for a yes.
     import: Option<Import>,
     /// What the last key wants to show.
@@ -667,6 +677,8 @@ pub struct App {
     show_bones: bool,
     /// How strongly the bones cover what is behind them.
     bone_strength: f32,
+    /// The color of clay that nobody has painted, as on the screen.
+    clay: [u8; 3],
     /// The bone under the pointer.
     lit_bone: Option<flesh_kernel::BoneLine>,
     limb_follows: bool,
@@ -977,6 +989,9 @@ impl App {
             self.say(format!("{why}, so this went on the plain creature."));
         }
         let selected = self.selected();
+        if self.studio.set_clay(crate::base_clay::linear(self.clay)) {
+            self.changed = true;
+        }
         let is_still = self.drag.is_none()
             && self.playing.is_none()
             && self.swung.is_none()
@@ -1352,7 +1367,7 @@ pub mod tests {
         app.button(MouseButton::Left, false);
     }
 
-    fn command(app: &mut App, key: &str) {
+    pub fn command(app: &mut App, key: &str) {
         app.set_modifiers(Modifiers {
             control: true,
             ..Modifiers::default()
@@ -2680,8 +2695,12 @@ pub mod tests {
         app.key(Key::Character("s".into()));
         assert_eq!(app.tool, tool);
         assert!(app.choices.is_some());
-        command(&mut app, "n");
+        app.key(Key::Escape);
         assert!(app.choices.is_none());
+        // New asks what it should be.
+        command(&mut app, "n");
+        assert!(app.choices.is_some());
+        assert_eq!(app.take_sight(), Some(Sight::Bodies));
     }
 
     #[test]

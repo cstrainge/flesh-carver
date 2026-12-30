@@ -15,6 +15,8 @@ const MOST_STRANDS: f32 = 160.0;
 const NEIGHBORS: u32 = 12;
 /// The point of a lock where it is as thick as it gets.
 pub(crate) const THICKEST: usize = 5;
+/// How thick the hairs of fur are, relative to others. The same as in hair.wgsl.
+const FINE: f32 = 0.12;
 /// Empty pixels around each picture, so that they don't run into each other from afar.
 const MARGIN: f32 = 6.0;
 
@@ -102,11 +104,13 @@ fn spot(seed: u32) -> Vec2 {
 }
 
 /// How far a strand is from the middle of its lock, in radii. The same as `strand_at` there.
-fn off(told: &[f32; 16], seed: u32, t: f32, spread: f32) -> Vec2 {
+/// `radius` is how thick the lock is at that place, relative to where it is thickest.
+fn off(told: &[f32; 16], seed: u32, t: f32, spread: f32, radius: f32) -> Vec2 {
     use std::f32::consts::TAU;
     let [_, number, _, wave, waves, clump, frizz, stray, ..] = *told;
+    let fur = told[15];
     let luck = |i: u32| chance(seed.wrapping_add(i));
-    let turn = 0.8 * (5.0 * t + TAU * luck(1)).sin();
+    let turn = 0.8 * (1.0 - 0.75 * fur) * (5.0 * t + TAU * luck(1)).sin();
     let own = spot(seed);
     let mut off = Vec2::from_angle(turn).rotate(own);
     let whole = (number as u32).wrapping_mul(1024).wrapping_add(1023);
@@ -116,7 +120,7 @@ fn off(told: &[f32; 16], seed: u32, t: f32, spread: f32) -> Vec2 {
         clump * smoothstep(0.0, 0.7, t),
     );
     if luck(7) < 0.3 * stray {
-        off += own * (t * (1.0 + 3.0 * luck(8)));
+        off += own * (mix(1.0, 1.0 / radius.max(1e-9), fur) * t * (1.0 + 3.0 * luck(8)));
     }
     off *= spread;
     let kink = |n: f32, i: u32| (n * t + TAU * luck(i)).sin();
@@ -167,12 +171,12 @@ fn hairs(lock: &Lock, number: u32) -> Vec<Strand> {
         let seed = mixed(first.wrapping_add(index));
         let luck = |i: u32| chance(seed.wrapping_add(i));
         let reach = 1.0 - 0.3 * luck(3) * luck(4) * spread;
-        let front = off(&told, seed, 0.5, spread).y;
+        let front = off(&told, seed, 0.5, spread, radius(0.5)).y;
         let thick = mix(1.0, 1.3, spread) / share.sqrt();
-        let thick = thick * mix(1.0, 0.3, fur * spread);
+        let thick = thick * mix(1.0, FINE, fur * spread);
         let dots = (0..=STEPS).map(|i| {
             let t = i as f32 / STEPS as f32;
-            let away = off(&told, seed, t * reach, spread);
+            let away = off(&told, seed, t * reach, spread, radius(t * reach));
             let shade = mix(0.5, 1.0, smoothstep(-1.0, 0.8, away.y))
                 * mix(0.6, 1.0, smoothstep(0.0, 0.25, t))
                 * mix(0.7, 1.3, luck(5));
