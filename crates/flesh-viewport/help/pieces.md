@@ -15,7 +15,7 @@ Adds a ready-made part in one drag, such as a hand, a claw, a head or an eye. Yo
 Pieces pulls out a whole hand, claw, fin or head in one drag. Hold `Ctrl` for that, and for a new
 eye or mouth. Without it, a drag only changes what is there.
 
-Pieces are ordinary .flesh files in the folder pieces.
+Pieces are ordinary .flesh files in the folder models/parts.
 
 ## Pieces of your own
 To add your own, select a limb and click **Keep as piece**: it goes to

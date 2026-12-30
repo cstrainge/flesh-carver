@@ -256,6 +256,24 @@ impl App {
                     self.say("Then there would be nothing left to see.");
                 }
             }
+            Action::Curved(is_curved) => {
+                self.stop_playing();
+                if let Some(joint) = self.selected()
+                    && !self.studio.set_curved(joint, is_curved)
+                {
+                    self.say(BENDING_STAYS);
+                }
+                self.changed = true;
+            }
+            Action::Straighten => {
+                self.stop_playing();
+                if let Some(joint) = self.selected()
+                    && !self.studio.straighten(joint, true)
+                {
+                    self.say(BENDING_STAYS);
+                }
+                self.changed = true;
+            }
             Action::Secondary(is_secondary) => {
                 self.stop_playing();
                 if let Some(joint) = self.selected()
