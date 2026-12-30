@@ -19,7 +19,6 @@ creature claw {
       hook   = (0, -0.5, 0)
       cover  = 0.15
       bulge  = 0.4
-      color  = #33261C
       shine  = 0.6
     }
   }

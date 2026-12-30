@@ -1,4 +1,4 @@
-use flesh_kernel::{Armature, Bone, Field, Form, Joint, JointId, Pose, Quat, Vec3};
+use flesh_kernel::{Armature, Bone, Field, Form, Joint, JointId, Pose, Quat, Shades, Vec3};
 
 const R: f32 = 0.05;
 
@@ -312,7 +312,7 @@ fn the_color_runs_into_a_second_one_and_can_have_blotches() {
         let field = body.compile().unwrap();
         let horn = field.plates().iter().find(|plate| plate.is_limb).unwrap();
         (1..=11)
-            .map(|i| horn.light_at(0.1 * i as f32 * Vec3::Y).x)
+            .map(|i| horn.light_at(0.1 * i as f32 * Vec3::Y, &Shades::STANDARD).x)
             .collect::<Vec<_>>()
     };
     let flat = light(0.0, 0.0);
