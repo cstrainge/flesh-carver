@@ -3,6 +3,10 @@
 //! A hand turns over because the whole forearm does. So the twist of a joint is spread along
 //! the bone before it: the flesh at the near end stays, that at the joint goes all the way
 //! along, and in between it turns in proportion.
+//!
+//! An elbow is the other way around. What turns there is the limb beyond it, but where that
+//! starts it cannot turn over against the upper arm. So the flesh at its near end stays
+//! behind, and catches up along the limb.
 
 use std::f32::consts::PI;
 
@@ -50,6 +54,78 @@ impl Armature {
             Turning::Free | Turning::Locked => false,
         };
         joint.0 > 0 && !stays && !self.is_belly(joint) && self.is_soft(joint.0)
+    }
+
+    /// Whether a joint's twist wrings the limb beyond it and not the one before, like that of
+    /// an elbow.
+    pub fn wrings_beyond(&self, joint: JointId) -> bool {
+        let turns_beyond = matches!(
+            self.turning(joint),
+            Turning::Hinge { twist, follows: false, .. } if twist != [0.0; 2]
+        );
+        turns_beyond && self.is_soft(joint.0) && self.soft_after(joint.0).next().is_some()
+    }
+
+    /// The bones of flesh that go on from a joint.
+    fn soft_after(&self, joint: usize) -> impl Iterator<Item = usize> + '_ {
+        let after =
+            (joint + 1..self.joints_count()).filter(move |b| self.parent(*b) == Some(joint));
+        after.filter(|bone| self.is_soft(*bone))
+    }
+
+    /// The pieces that wring as one bone from the start of one to its far end.
+    fn bones_after(&self, first: usize) -> Vec<usize> {
+        let mut bones = vec![first];
+        while let Some(&bone) = bones.last()
+            && let Some(next) = self.soft_after(bone).next()
+            && self.go_as_one(bone, next)
+        {
+            bones.push(next);
+        }
+        bones
+    }
+
+    /// Whether a bone and one that goes on from it wring as one.
+    fn go_as_one(&self, before: usize, bone: usize) -> bool {
+        // The belly of a muscle divides a bone only in the list.
+        self.is_belly(JointId(before))
+            || self.turning(JointId(before)) == Turning::Locked
+                && self.is_soft(before)
+                && self.children(before) == 1
+                && self.way_of(before).dot(self.way_of(bone)) > STRAIGHT
+    }
+
+    /// Leaves the flesh behind where a limb starts whose joint twists all of it, and lets it
+    /// catch up along the limb.
+    fn wring_beyond(&self, pose: &Pose, joint: usize, wrings: &mut [[f32; 2]]) {
+        let bend = pose.rotation(JointId(joint));
+        let share = self.joint_at_rest(JointId(joint)).wring;
+        if bend == Quat::IDENTITY || share == 0.0 || !self.wrings_beyond(JointId(joint)) {
+            return;
+        }
+        let Some(([along, _], _)) = self.hinge_plane(JointId(joint)) else {
+            return;
+        };
+        let bend = self.held_in(pose, joint, bend);
+        let turn = Quat::from_axis_angle(along, self.twist(JointId(joint), bend));
+        for first in self.soft_after(joint) {
+            let all = share * twist_about(turn, self.way_of(first));
+            let bones = self.bones_after(first);
+            let whole: f32 = bones.iter().map(|bone| self.length_of(*bone)).sum();
+            let mut done = 0.0;
+            for bone in bones {
+                let behind = |at: f32| all * (at / whole.max(1e-6) - 1.0).clamp(-1.0, 0.0);
+                wrings[bone][0] += behind(done);
+                done += self.length_of(bone);
+                wrings[bone][1] += behind(done);
+            }
+        }
+    }
+
+    /// How long a bone is at rest.
+    fn length_of(&self, bone: usize) -> f32 {
+        let end = self.joint_at_rest(JointId(bone)).position;
+        end.distance(self.anchor(bone))
     }
 
     /// The bones that a twist of this joint wrings, from the joint back, and where they
@@ -103,13 +179,7 @@ impl Armature {
         while let Some(&bone) = bones.last()
             && let Some(before) = self.parent(bone).filter(|before| *before > 0)
         {
-            // The belly of a muscle divides a bone only in the list.
-            let goes_on = self.is_belly(JointId(before))
-                || self.turning(JointId(before)) == Turning::Locked
-                    && self.is_soft(before)
-                    && self.children(before) == 1
-                    && self.way_of(before).dot(self.way_of(bone)) > STRAIGHT;
-            if !goes_on {
+            if !self.go_as_one(before, bone) {
                 break;
             }
             bones.push(before);
@@ -122,20 +192,17 @@ impl Armature {
     pub(crate) fn wrings(&self, pose: &Pose) -> Vec<[f32; 2]> {
         let mut wrings = vec![[0.0; 2]; self.joints_count()];
         for joint in 1..self.joints_count() {
+            self.wring_beyond(pose, joint, &mut wrings);
             let all = self.wrung_by(pose, joint);
             if all == 0.0 {
                 continue;
             }
             let bones = self.bones_before(joint);
-            let length = |bone: usize| {
-                let end = self.joint_at_rest(JointId(bone)).position;
-                end.distance(self.anchor(bone))
-            };
-            let whole: f32 = bones.iter().map(|bone| length(*bone)).sum();
+            let whole: f32 = bones.iter().map(|bone| self.length_of(*bone)).sum();
             let mut left = whole;
             for bone in bones {
                 let end = left;
-                left -= length(bone);
+                left -= self.length_of(bone);
                 let there = |at: f32| all * (at / whole.max(1e-6)).clamp(0.0, 1.0);
                 let [from, to] = &mut wrings[bone];
                 *from += there(left);

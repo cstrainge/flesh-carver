@@ -663,6 +663,68 @@ fn a_sculpted_point_on_a_joint_keeps_its_shape_when_it_bends() {
 }
 
 #[test]
+fn clay_on_the_bone_that_makes_the_point_does_not_split_off() {
+    let joint = |x: f32, z: f32, radius: f32| Joint::new(Vec3::new(x, 0.0, z), radius, 0.03);
+    let mut arm = Armature::new("shoulder", joint(-0.3, 0.0, 0.05));
+    let elbow = arm.grow(
+        Armature::ROOT,
+        "elbow",
+        joint(0.0, 0.0, 0.05),
+        Bone::default(),
+    );
+    let wrist = arm.grow(elbow, "wrist", joint(0.3, 0.0, 0.05), Bone::default());
+    // A small bone that starts a little way down the forearm.
+    let root = arm.sprout(
+        elbow,
+        Some((wrist, 0.06)),
+        "point.0",
+        joint(0.03, 0.02, 0.017),
+    );
+    arm.grow(root, "point.1", joint(-0.01, 0.07, 0.017), Bone::default());
+    let body = arm.compile().unwrap();
+    let mut clay = Clay::new(body.clone());
+    for _ in 0..2 {
+        let stroke = from_front(&clay, &body, Brush::Inflate, 0.05, 0.6);
+        clay.add(&[stroke]);
+    }
+    clay.fill_in(&|| false);
+    // How steeply it rises from one place to the next.
+    let step = 0.002;
+    let steps = |angle: f32| -> Vec<f32> {
+        let mut pose = Pose::default();
+        pose.bend(elbow, Quat::from_rotation_y(angle));
+        let bent = arm.compile_posed(&pose).unwrap();
+        let sculpted = wearing(&bent, &clay);
+        let height = |p: Vec3| bent.distance(p).value - sculpted.distance(p).value;
+        let half = Quat::from_rotation_y(0.5 * angle);
+        let places = (-60..=60).flat_map(|a| (-40..=40).map(move |b| [a, b]));
+        let steps = places.filter_map(|[a, b]| {
+            let turn =
+                Quat::from_rotation_y(a as f32 * 0.03) * Quat::from_rotation_x(b as f32 * 0.03);
+            let way = half * turn * Vec3::Z;
+            let p = bent.raycast(way, -way)?;
+            let there = height(p);
+            let beside = [Vec3::X, Vec3::Y, Vec3::Z].map(|to| height(p + to * step));
+            Some(
+                beside
+                    .map(|h| (h - there).abs() / step)
+                    .into_iter()
+                    .fold(0.0, f32::max),
+            )
+        });
+        steps.collect()
+    };
+    let still = steps(0.0).into_iter().fold(0.0, f32::max);
+    assert!(still > 0.05, "{still}");
+    // A few spots at the rim of the clay do get steeper. Torn off, it was over 70.
+    let torn = [0.4, 0.9, 1.5, 2.0, 2.4].map(|angle| {
+        let steps = steps(angle).into_iter();
+        steps.filter(|step| *step > 2.0 * still).count()
+    });
+    assert!(torn.iter().sum::<usize>() < 15, "{torn:?}");
+}
+
+#[test]
 fn clay_over_a_thin_bone_beside_a_thick_one_stays_in_one_piece_when_the_finger_curls() {
     let joint = |x: f32, y: f32, radius: f32| Joint::new(Vec3::new(x, y, 0.0), radius, 0.02);
     let mut arm = Armature::new("elbow", joint(-0.3, 0.0, 0.04));
@@ -1014,6 +1076,47 @@ fn trim_slices_off_what_hangs_past_the_line() {
         back.set_clay(Some(Arc::new(clay)));
         assert!(is_there(&back, 0.25, 0.0));
     }
+}
+
+#[test]
+fn a_scar_lies_on_top_of_clay_that_was_pulled_far() {
+    // A thin blade next to it makes the slope bound of all of it steep.
+    let thin = CrossSection {
+        aspect: 12.0,
+        flatten: 0.75,
+        ..CrossSection::default()
+    };
+    let blade = |from, to| TaperedCapsule::new(from, to, 0.02, 0.02, Vec3::Z, [thin; 2]);
+    let blade = blade(Vec3::new(0.0, -0.6, 0.0), Vec3::new(0.0, -1.0, 0.0));
+    let mut parts = elbow().parts().to_vec();
+    parts.push(Part {
+        name: "c".into(),
+        rest: blade.clone(),
+        posed: blade,
+        ..parts[0].clone()
+    });
+    let body = Field::new(parts);
+    let mut clay = Clay::new(body.clone());
+    for _ in 0..24 {
+        let stroke = from_front(&clay, &body, Brush::Inflate, 0.03, 1.0);
+        clay.add(&[stroke]);
+    }
+    for _ in 0..12 {
+        let stroke = from_front(&clay, &body, Brush::Inflate, 0.006, 1.0);
+        clay.add(&[stroke]);
+    }
+    let sculpted = wearing(&body, &clay);
+    assert!(sculpted.slope_bound() > 3.0);
+    let mut scar = Scar::new(0.01);
+    for i in 0..20 {
+        let from = Vec3::new(-0.05 + 0.005 * i as f32, 0.0, 1.0);
+        scar.extend(clay.bind(body.raycast(from, Vec3::NEG_Z).unwrap()));
+    }
+    let strand = scar.strand(&sculpted);
+    let away = strand.points().iter();
+    let away = away.map(|at| sculpted.distance(at.position).value.abs());
+    let most = away.fold(0.0, f32::max);
+    assert!(!strand.points().is_empty() && most < 1e-4, "{most}");
 }
 
 #[test]
