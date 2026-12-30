@@ -101,6 +101,7 @@ impl App {
         self.hovered = None;
         self.lit_bone = None;
         self.splits = None;
+        self.bends = None;
         self.grip = None;
         self.limit = None;
         self.doomed.clear();

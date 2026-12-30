@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use flesh_kernel::{Armature, JointId, Side, Vec3, mirrored, twin_name};
 use flesh_syntax::ast::{Expr, Primitive};
-use flesh_syntax::{Edit, Kind, Node, Token, Tree};
+use flesh_syntax::{Edit, Kind, Node, Num, Token, Tree};
 
 use super::{Called, Document, names, own_block, turns_text};
 use crate::Body;
@@ -395,6 +395,23 @@ pub(crate) fn parts_in(value: Node<'_>) -> Vec<Token<'_>> {
     names.collect()
 }
 
+/// A number or a list of them with the sign the other way around.
+pub(super) fn negated(value: Node<'_>) -> Option<String> {
+    if let Some(Expr::List(items)) = value.expr() {
+        let items = items.iter().map(|item| negated(*item));
+        return Some(format!(
+            "[{}]",
+            items.collect::<Option<Vec<_>>>()?.join(", ")
+        ));
+    }
+    let text = value.text();
+    Some(match text.parse::<f64>() {
+        // There is no zero below zero.
+        Ok(number) => Num::from(0.0 - number).to_string(),
+        Err(_) => format!("-({text})"),
+    })
+}
+
 /// Puts the places in a block on the other side.
 fn flips(block: Primitive<'_>, body: &Body) -> Option<Vec<Edit>> {
     let mut edits = Vec::new();
@@ -405,6 +422,12 @@ fn flips(block: Primitive<'_>, body: &Body) -> Option<Vec<Edit>> {
             let own = own.filter(|point| Some(&*point.spline) == block.name());
             let turns = own.map(|point| point.turning.mirrored());
             edits.push(Edit::replace(line.value()?, turns_text(turns))?);
+            continue;
+        }
+        // The side of a bone points the other way there.
+        if property == "bow_side" {
+            let value = line.value()?;
+            edits.push(Edit::replace(value, negated(value)?)?);
             continue;
         }
         // The skin of a head is the same on both sides.

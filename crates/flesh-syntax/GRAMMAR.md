@@ -323,6 +323,14 @@ The specification's example leaves these open:
     which it is without this. At 1 the flesh turns in proportion from the point before to
     this one, like a forearm when the hand turns over. At 0 all of the twist is right at the
     point. One number goes for all, and a list is spread along the limb like `radius`.
+15. `bow` bends the bones of a `bone` limb, each one between its two joints: how far its
+    middle is off the straight line to the front, for how long that bone is. A list has one
+    number for each point, for the bone that leads there, so the first one does nothing:
+    `bow = [0, 0.1, -0.05]`. `bow_side` is the same to the side, which is the creature's left
+    on a limb that runs upward. 0.25 is the most, and a bone never bends more tightly than its
+    flesh is thick. It is still one bone, and turns and is exported as one.
+16. `curved = true` runs a `bone` limb through its joints as one smooth curve, like a spine or
+    a rib. `bow` comes on top.
 
 ### The bones inside
 
