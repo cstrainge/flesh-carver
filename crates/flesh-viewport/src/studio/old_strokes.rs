@@ -342,8 +342,7 @@ impl Studio {
         let before = self.picked_stroke.as_mut().and_then(|p| p.before.take());
         if let Some(before) = before.filter(|before| *before != self.strokes[index]) {
             let change = Change::Stroke(index, before);
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
+            self.did(change);
         }
         self.find_stroke_again();
     }
@@ -368,11 +367,10 @@ impl Studio {
         } else {
             left.drain(side);
         }
-        // Its place stays, because undo goes by the number of strokes.
+        // Its place stays, because others are known by their number.
         let before = std::mem::replace(&mut self.strokes[index], left);
         let change = Change::Stroke(index, before);
-        self.changes.push((self.strokes.len(), change));
-        self.undone.clear();
+        self.did(change);
         self.picked_stroke = None;
         self.repose();
         true

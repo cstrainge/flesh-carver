@@ -1,7 +1,7 @@
 # Into Unity
 
-Pick **File > Send to game engine**. The first time it asks which game: pick your project's folder, or
-anything inside it. After that it is one click. **Send to another game** changes which one it is.
+Pick **File > Send to game engine**. The first time it asks which game: pick any scene of your
+project. After that it is one click. **Send to another game** changes which one it is.
 It needs Unity 6 or newer. Make new projects in Unity Hub.
 
 Without the window:

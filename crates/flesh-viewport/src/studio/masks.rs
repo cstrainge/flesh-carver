@@ -5,7 +5,7 @@ use std::sync::Arc;
 use flesh_creature::MaskLabel;
 use flesh_kernel::{Finish, Mask, PaintBlend, Scar, Stamp, Tip, Vec3, Within};
 
-use super::{Change, Studio};
+use super::{Change, Place, Studio};
 use crate::OrbitCamera;
 
 /// The masks of a creature, and the one in hand.
@@ -16,7 +16,7 @@ pub(super) struct Masks {
     /// Whether the one in hand shows.
     is_open: bool,
     /// How many changes there were when its look began to change, until that is one change.
-    tuned: Option<usize>,
+    tuned: Option<Place>,
     /// Its paint. It is only worked out while it shows.
     pub shown: Option<Mask>,
 }
@@ -201,9 +201,7 @@ impl Studio {
         self.masks.is_open = true;
         if self.masks.labels.is_empty() {
             let old = self.swap_labels(vec![MaskLabel::new(self.free_name("mask", None))]);
-            self.changes
-                .push((self.strokes.len(), Change::FirstMask(old)));
-            self.undone.clear();
+            self.did(Change::FirstMask(old));
         }
         self.follow_mask();
         let Some(picked) = self.picked_mask() else {
@@ -326,11 +324,10 @@ impl Studio {
         if self.masks.labels == old {
             return;
         }
-        if self.masks.tuned != Some(self.changes.len()) {
+        if self.masks.tuned != Some(self.place()) {
             let change = Change::Masks(old, self.strokes.clone());
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
-            self.masks.tuned = Some(self.changes.len());
+            self.did(change);
+            self.masks.tuned = Some(self.place());
         }
     }
 
@@ -422,15 +419,14 @@ impl Studio {
 
     /// Makes one step to undo of new masks and of what `keep` leaves of every scar.
     fn change_masks(&mut self, labels: Vec<MaskLabel>, keep: impl Fn(&Scar) -> Option<Scar>) {
-        // The place of a stroke stays, because undo goes by the number of strokes.
+        // The place of a stroke stays, because others are known by their number.
         let strokes = self.strokes.iter();
         let strokes = strokes
             .map(|stroke| stroke.iter().filter_map(&keep).collect())
             .collect();
         let labels = self.swap_labels(labels);
         let change = Change::Masks(labels, std::mem::replace(&mut self.strokes, strokes));
-        self.changes.push((self.strokes.len(), change));
-        self.undone.clear();
+        self.did(change);
         self.repose();
     }
 
