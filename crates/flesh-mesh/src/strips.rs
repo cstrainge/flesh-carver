@@ -177,9 +177,9 @@ impl Model {
             found.1.first().cloned()
         };
         let bends = self.bends.iter().map(|bend| {
-            along(&|piece| match self.pieces[piece].kind {
-                Kind::Skin => bend.moves.first().cloned(),
-                _ => first_of(&bend.plates, piece),
+            along(&|piece| match self.pieces[piece].is_body() {
+                true => bend.moves.first().cloned(),
+                false => first_of(&bend.plates, piece),
             })
         });
         let bends: Vec<_> = bends.collect();

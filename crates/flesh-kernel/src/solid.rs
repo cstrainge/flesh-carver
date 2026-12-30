@@ -28,6 +28,9 @@ pub struct Form {
     pub cover: f32,
     /// How far the flesh swells up in a ring around its root, from 0 to 1.
     pub bulge: f32,
+    /// How open a window it gets in whatever hard thing it comes out of, from 0 for none to
+    /// 1. Soft skin closes it further in, so that the limb can swing.
+    pub seat: f32,
     /// How deep the rings around it are cut, from 0 to 1, and how many there are.
     pub ridges: f32,
     pub rings: f32,
@@ -37,6 +40,8 @@ pub struct Form {
     /// from 0 to 1.
     pub tip_color: Vec3,
     pub fade: f32,
+    /// The color of the soft skin in the gap that `seat` opens.
+    pub seat_color: Vec3,
     /// How uneven the color is, from 0 for flat to 1 for dark and light blotches.
     pub mottle: f32,
     /// How glossy it is there, from 0 to 1.
@@ -53,10 +58,12 @@ impl Default for Form {
             hook: Vec3::ZERO,
             cover: 0.35,
             bulge: 0.0,
+            seat: 0.0,
             ridges: 0.0,
             rings: 12.0,
             color: Stuff::Claw.shown(),
             tip_color: Stuff::ClawTip.shown(),
+            seat_color: Stuff::Flesh.shown(),
             fade: 0.0,
             mottle: 0.0,
             shine: 0.3,
@@ -80,6 +87,7 @@ impl Form {
             self.cover,
             self.shine,
             self.bulge,
+            self.seat,
             self.ridges,
             self.fade,
             self.mottle,
@@ -88,14 +96,18 @@ impl Form {
         let [narrowest, widest] = Self::WIDTHS;
         if !parts.iter().all(|part| (0.0..=1.0).contains(part)) {
             Some(
-                "sharp, full, hollow, cover, bulge, ridges, fade, mottle and shine must be within 0 to 1",
+                "sharp, full, hollow, cover, bulge, seat, ridges, fade, mottle and shine must be within 0 to 1",
             )
         } else if !(fewest..=most).contains(&self.rings) {
             Some("rings must be within 1 to 60")
         } else if !(narrowest..=widest).contains(&self.width) {
             Some("width must be within 0.05 to 14")
-        } else if !(self.hook.is_finite() && self.color.is_finite() && self.tip_color.is_finite()) {
-            Some("hook, color and tip_color must be finite")
+        } else if !(self.hook.is_finite()
+            && self.color.is_finite()
+            && self.tip_color.is_finite()
+            && self.seat_color.is_finite())
+        {
+            Some("hook, color, tip_color and seat_color must be finite")
         } else {
             None
         }

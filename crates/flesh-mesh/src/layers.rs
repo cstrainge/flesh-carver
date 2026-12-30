@@ -68,7 +68,7 @@ impl Model {
         let (mut bones, mut soft) = (bones?, soft?);
         let tight = Tight::new(armature, flesh, &soft.open);
         let mut moves = Vec::new();
-        for piece in soft.pieces.iter_mut().filter(|p| p.kind == Kind::Skin) {
+        for piece in soft.pieces.iter_mut().filter(|p| p.is_body()) {
             moves.extend(piece.versions.iter_mut().map(|shape| tight.wrap(shape)));
         }
         let shape = |moves| Bend {

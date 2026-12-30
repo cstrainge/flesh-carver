@@ -14,8 +14,11 @@ const LEAST_HOOK: f32 = 0.01;
 /// How much the flesh bulges around what has just been made solid.
 const FIRST_BULGE: f32 = 0.4;
 
+/// How open the gap around it is then, if it comes out of something hard.
+const FIRST_SEAT: f32 = 0.7;
+
 /// What a dial of a solid limb changes, in the order that they are shown.
-const DIALS: [(&str, [f32; 2]); 14] = [
+const DIALS: [(&str, [f32; 2]); 15] = [
     ("Solid", [0.0, 1.0]),
     ("Skin over it", [0.0, 1.0]),
     ("Bulge around it", [0.0, 1.0]),
@@ -30,6 +33,7 @@ const DIALS: [(&str, [f32; 2]); 14] = [
     ("Second color", [0.0, 1.0]),
     ("Mottling", [0.0, 1.0]),
     ("Shine", [0.0, 1.0]),
+    ("Gap around it", [0.0, 1.0]),
 ];
 
 impl Studio {
@@ -109,6 +113,7 @@ impl Studio {
             form.fade,
             form.mottle,
             form.shine,
+            form.seat,
         ];
         let shown = if solid > 0.0 { DIALS.len() } else { 1 };
         let dials = DIALS.into_iter().zip(values).take(shown);
@@ -135,7 +140,10 @@ impl Studio {
             0 => {
                 // What was flesh starts out with some flesh around its root.
                 if solid == 0.0 && form == Form::default() {
-                    form.bulge = FIRST_BULGE;
+                    match self.comes_out_of_hard(handle) {
+                        true => form.seat = FIRST_SEAT,
+                        false => form.bulge = FIRST_BULGE,
+                    }
                 }
                 solid = value;
             }
@@ -155,9 +163,33 @@ impl Studio {
             10 => form.rings = value.round(),
             11 => form.fade = value,
             12 => form.mottle = value,
-            _ => form.shine = value,
+            13 => form.shine = value,
+            _ => form.seat = value,
         }
         self.set_solid(handle, solid, form)
+    }
+
+    /// Whether a limb starts inside of something hard that is not the limb itself.
+    fn comes_out_of_hard(&self, handle: usize) -> bool {
+        let joint = self.handles[handle].joint;
+        let before = std::iter::successors(Some(joint), |joint| self.armature.parent_of(*joint));
+        let Some(root) = before
+            .into_iter()
+            .find(|joint| self.armature.is_sprout(*joint))
+        else {
+            return false;
+        };
+        let mut joints = self.armature.joints(&self.pose).into_iter();
+        let Some((_, at)) = joints.find(|(joint, _)| *joint == root) else {
+            return false;
+        };
+        let is_own = |name: &str| {
+            let first = self.armature.find(name);
+            let mut before = std::iter::successors(first, |joint| self.armature.parent_of(*joint));
+            before.any(|joint| joint == root)
+        };
+        let mut plates = self.flesh().plates().iter();
+        plates.any(|plate| plate.distance(at) < 0.0 && !is_own(&plate.name))
     }
 
     /// Makes a limb solid from the bone that ends at a handle, or turns the solid piece
@@ -299,6 +331,65 @@ mod tests {
             (now - value).abs() < 0.02 * value.abs().max(1.0),
             "{label} is {now}"
         );
+    }
+
+    #[test]
+    fn a_hard_limb_opens_a_gap_in_what_it_comes_out_of() {
+        let folder = std::env::temp_dir().join(format!("flesh-seats-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("crab.flesh");
+        let crab = "creature crab { anatomy {
+            bone body { points = [(0, 0, -0.3), (0, 0, 0), (0, 0, 0.3)]
+             
+              radius = 0.15
+              solid = [0, 1, 1] }
+            bone leg_left { parent = body.points[1]
+              points = [(0.12, 0, 0), (0.4, 0.05, 0)]
+              radius = [0.05, 0.03] }
+            bone leg_right { parent = body.points[1]
+              points = [(-0.12, 0, 0), (-0.4, 0.05, 0)]
+              radius = [0.05, 0.03] }
+        } }";
+        std::fs::write(&path, crab).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        studio.set_mirror(true);
+        let leg = studio.handle_named("leg_left.1").unwrap();
+        let count = |studio: &Studio| {
+            let body = studio
+                .flesh()
+                .plates()
+                .iter()
+                .find(|p| p.name.starts_with("body"));
+            body.unwrap().windows.len()
+        };
+        assert_eq!(count(&studio), 0);
+        dial(&mut studio, leg, "Solid", 1.0);
+        assert_eq!(count(&studio), 2, "one for each leg");
+        // Its soft skin is clay until somebody paints it, and then on both sides.
+        let paints = |studio: &Studio| {
+            let plates = studio.flesh().plates().iter();
+            let windows = plates.flat_map(|plate| &plate.windows);
+            windows.filter_map(|window| window.paint()).count()
+        };
+        assert_eq!(paints(&studio), 0);
+        let (solid, form) = studio.solid(leg).unwrap();
+        let green = Form {
+            seat_color: Vec3::new(0.4, 0.6, 0.2),
+            ..form
+        };
+        studio.set_solid(leg, solid, green);
+        assert_eq!(paints(&studio), 2);
+        assert!(
+            studio
+                .flesh()
+                .plate("leg_left.0")
+                .is_some_and(|leg| leg.windows.is_empty())
+        );
+        // It stays off once it is turned off, and does not come back by itself.
+        dial(&mut studio, leg, "Gap around it", 0.0);
+        assert_eq!(count(&studio), 0);
+        dial(&mut studio, leg, "Solid", 0.8);
+        assert_eq!(count(&studio), 0);
     }
 
     #[test]

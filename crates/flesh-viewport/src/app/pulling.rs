@@ -604,7 +604,10 @@ impl App {
             [Vec3::X, Vec3::Y, Vec3::Z]
                 .map(|way| away(near + way * step) - away(near - way * step)),
         );
-        let edge = near - out.normalize_or_zero() * far;
+        // In a bend the distance can grow faster than the way there, and the edge would seem to
+        // be too far off.
+        let steep = (out.length() / (2.0 * step)).max(1.0);
+        let edge = near - out.normalize_or_zero() * (far / steep);
         let [from, to] = [near, edge].map(|p| self.camera.locate(p));
         let [x, y] = [to[0] - from[0], from[1] - to[1]].map(|by| f64::from(by) * height);
         let long = x.hypot(y);

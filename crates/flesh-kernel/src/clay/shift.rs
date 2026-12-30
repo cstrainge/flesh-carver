@@ -139,6 +139,7 @@ impl Clay {
         self.bones = shift.mold.body().map_or(Vec::new(), bones);
         self.mold = shift.mold;
         self.known = Arc::default();
+        self.bony = Arc::default();
         self.folds = None;
         let cell = |at: &[i32; 3]| Some((*at, self.index[self.slot(*at)?].checked_sub(1)?));
         let stale: Vec<_> = shift.bricks.keys().filter_map(cell).collect();

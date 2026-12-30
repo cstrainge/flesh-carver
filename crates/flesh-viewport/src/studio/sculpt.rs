@@ -36,6 +36,9 @@ pub struct Brushes {
     pub cuts: bool,
     #[serde(default)]
     pub gash: Gash,
+    /// Whether those cuts go through bones too, instead of ending there.
+    #[serde(default)]
+    pub breaks_bones: bool,
     /// The widths of those that came later, or older recordings could not be read.
     #[serde(default = "grips")]
     grips: [f32; 3],
@@ -136,6 +139,7 @@ impl Default for Brushes {
             strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.7, 1.0, 0.5, 0.6],
             tapers: false,
             cuts: false,
+            breaks_bones: false,
             gash: Gash::default(),
             grips: grips(),
         }
@@ -362,6 +366,11 @@ impl Studio {
             return false;
         }
         let blank = blank.put_in_bone(in_bone);
+        // What lies bare stays whole when more is done to the wound.
+        let is_bare = || self.strokes.iter().flatten().any(Scar::stops);
+        let breaks = self.brushes.cuts && self.brushes.breaks_bones;
+        let can_stop = plate.is_none() && blank.mask().is_none() && blank.is_clay();
+        let blank = blank.with_stop(can_stop && !breaks && (blank.cuts() || is_bare()));
         let is_hard = self.flesh().is_hard_at(hit);
         // An eye or a tooth, or a plate that is too hard to fold and gets gouges for scars.
         if is_hard && (plate.is_none() || needs_skin) {
@@ -410,7 +419,13 @@ impl Studio {
         let is_move = brush.is_some_and(Brush::grabs);
         self.strokes.push(Vec::new());
         self.strands.push(Vec::new());
-        self.shape_stroke(mask.as_ref(), &plate, &twin, |clay, _| clay.begin());
+        let bones = blank.stops().then(|| self.resting_shape());
+        self.shape_stroke(mask.as_ref(), &plate, &twin, |clay, strokes| {
+            if let Some(rest) = &bones {
+                clay.know_bones(rest, strokes);
+            }
+            clay.begin();
+        });
         self.sculpting = Some(Sculpting {
             plate,
             twin,

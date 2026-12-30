@@ -9,6 +9,7 @@
 //! The strokes are what gets saved. The grid can always be made from them again.
 
 use std::{
+    cell::LazyCell,
     collections::{BTreeSet, HashMap, HashSet},
     num::NonZero,
     ops::Range,
@@ -36,11 +37,13 @@ use crate::{
     wrinkle::Wrinkles,
 };
 
+pub(crate) use floor::Floor;
 use flow::Flow;
 use shift::Shift;
 use trim::Cut;
 
 mod between;
+mod floor;
 mod flow;
 mod own;
 mod pack;
@@ -456,9 +459,16 @@ pub struct Clay {
     /// [`fill_in`](Self::fill_in).
     owed: Vec<([i32; 3], i32)>,
     known: Arc<Known>,
+    bony: Arc<floor::Bony>,
     /// What was on the coarse grid where a stroke changed it, before that was [rounded
     /// off](Self::round_off).
     straight: HashMap<[i32; 3], Option<Arc<Page>>>,
+    /// The bones under it, once a stroke [ends](Scar::stops) at them.
+    floor: Option<Arc<Floor>>,
+    /// Whether the stroke in hand does, and the bricks of which grids it dug in since it was
+    /// [last](Self::lay_bare) brought back to them.
+    is_stopping: bool,
+    dug: BTreeSet<(usize, [i32; 3])>,
     /// Whether the hand is still moving, and it only has to be quick.
     is_sketch: bool,
 }
@@ -626,6 +636,11 @@ impl Deed {
             (Self::Stroke(own), Task::Stroke(other)) => do_same(own, other),
             _ => false,
         }
+    }
+
+    /// Whether it is a stroke that [ends](Scar::stops) at the bones.
+    fn stops(&self) -> bool {
+        matches!(self, Self::Stroke(stroke) if stroke.iter().any(Scar::stops))
     }
 
     fn task(&self) -> Task<'_> {
@@ -1028,7 +1043,11 @@ impl Clay {
             folds: None,
             owed: Vec::new(),
             known: Arc::default(),
+            bony: Arc::default(),
             straight: HashMap::new(),
+            floor: None,
+            is_stopping: false,
+            dug: BTreeSet::new(),
             is_sketch: false,
         }
     }
@@ -1296,12 +1315,18 @@ impl Clay {
 
     /// Which strokes in the clay these do not have, and which of these take their place. All
     /// before and after them are the same.
-    fn compare(&self, strokes: &[Task<'_>]) -> [Range<usize>; 2] {
+    fn compare(&self, strokes: &[Task<'_>], floor: Option<&Floor>) -> [Range<usize>; 2] {
         let old = &self.strokes;
+        // On other bones a stroke that ends there is not the same anymore.
+        let is_on = LazyCell::new(|| self.stands_on(floor));
+        let is = |old: &Deed, new: &Task<'_>| {
+            let stops = matches!(new, Task::Stroke(stroke) if stroke.iter().any(Scar::stops));
+            old.is(*new) && (!stops || *is_on)
+        };
         let both = old.iter().zip(strokes);
-        let first = both.take_while(|((old, _), new)| old.is(**new)).count();
+        let first = both.take_while(|((old, _), new)| is(old, new)).count();
         let both = old[first..].iter().rev().zip(strokes[first..].iter().rev());
-        let last = both.take_while(|((old, _), new)| old.is(**new)).count();
+        let last = both.take_while(|((old, _), new)| is(old, new)).count();
         [old.len(), strokes.len()].map(|count| first..count - last)
     }
 
@@ -1345,7 +1370,9 @@ impl Clay {
             None => self.own_tight(strokes),
         };
         let all = self.tasks(rest, tight.as_ref(), &creases, strokes);
-        let [old, new] = self.compare(&all);
+        let floor = self.floor_for(rest, strokes);
+        let [old, new] = self.compare(&all, floor.as_deref());
+        self.stand_on(floor.clone());
         let fits = rest.is_none_or(|rest| self.goes_on(rest, strokes));
         if let Some(rest) = rest.filter(|rest| !fits && self.can_move_to(rest)) {
             let shift = self.shift_to(rest);
@@ -1373,6 +1400,7 @@ impl Clay {
             }
         } else {
             self.renew(rest);
+            self.floor = floor;
             if let Some(by) = self.too_fine_for(own.into_iter()) {
                 self.coarsen(by);
             }
@@ -1409,7 +1437,8 @@ impl Clay {
     pub fn is_behind_here(&self, strokes: &[Vec<Scar>]) -> Option<usize> {
         let (tight, creases) = (self.own_tight(strokes), self.own_creases());
         let all = self.tasks(None, tight.as_ref(), &creases, strokes);
-        let [old, new] = self.compare(&all);
+        let floor = self.floor_for(None, strokes);
+        let [old, new] = self.compare(&all, floor.as_deref());
         if !self.remembers(old.start) {
             return None;
         }
@@ -1534,7 +1563,8 @@ impl Clay {
     pub fn is_behind(&self, rest: &Field, strokes: &[Vec<Scar>]) -> Option<usize> {
         let tight = rest.tight(strokes);
         let all = self.tasks(Some(rest), tight.as_ref(), rest.creases(), strokes);
-        let [old, new] = self.compare(&all);
+        let floor = self.floor_for(Some(rest), strokes);
+        let [old, new] = self.compare(&all, floor.as_deref());
         if !self.remembers(old.start) || !self.goes_on(rest, strokes) {
             return None;
         }
@@ -1924,24 +1954,42 @@ impl Clay {
     /// is known, which tells where the brush was heading.
     pub fn sculpt(&mut self, scar: &Scar, which: Range<usize>) {
         let is_end = which.end == scar.points().len();
-        self.sculpt_roughly(scar, which);
-        if is_end {
-            self.even_out(scar);
-        }
+        self.down_to_bone(scar, |clay| {
+            clay.sculpt_freely(scar, which);
+            if is_end {
+                clay.even_out_freely(scar);
+            }
+        });
     }
 
     /// Does what is left to do at the end of a stroke that was sculpted
     /// [roughly](Self::sculpt_roughly).
     pub fn even_out(&mut self, scar: &Scar) {
+        self.down_to_bone(scar, |clay| clay.even_out_freely(scar));
+    }
+
+    /// Like [`sculpt`](Self::sculpt), but leaves out what evens out the end of a stroke. That can
+    /// take as long as a few dabs.
+    pub fn sculpt_roughly(&mut self, scar: &Scar, which: Range<usize>) {
+        self.down_to_bone(scar, |clay| clay.sculpt_freely(scar, which));
+    }
+
+    /// Does something for a stroke, which can't cut into the bones if it stops at them.
+    fn down_to_bone(&mut self, scar: &Scar, work: impl FnOnce(&mut Self)) {
+        self.is_stopping = scar.stops() && self.floor.is_some();
+        work(self);
+        self.lay_bare();
+        self.is_stopping = false;
+    }
+
+    fn even_out_freely(&mut self, scar: &Scar) {
         let is_one = |(brush, _): (Brush, f32)| brush.grabs() || brush == Brush::Trim;
         if !scar.brush().is_none_or(is_one) {
             self.round_off(scar.eases());
         }
     }
 
-    /// Like [`sculpt`](Self::sculpt), but leaves out what evens out the end of a stroke. That can
-    /// take as long as a few dabs.
-    pub fn sculpt_roughly(&mut self, scar: &Scar, which: Range<usize>) {
+    fn sculpt_freely(&mut self, scar: &Scar, which: Range<usize>) {
         let Some((brush, strength)) = scar.brush() else {
             return;
         };
@@ -2119,6 +2167,7 @@ impl Clay {
             };
             self.own = self.own_dab(scar, i, &dab).map(Arc::new);
             self.dab(dab);
+            self.lay_bare();
         }
         self.own = None;
         self.spared.clear();
@@ -4058,6 +4107,9 @@ impl Clay {
     fn commit(&mut self, outcome: Outcome) {
         let bounds = spread(&outcome.pages, |(_, page)| Bounds::of(page));
         for ((at, new), bounds) in outcome.pages.into_iter().zip(bounds) {
+            if self.is_stopping {
+                self.dug.insert((outcome.grid, at));
+            }
             let cell = Self::cell_of(at, outcome.grid);
             self.patch.marks.changed.insert(cell);
             self.patch.marks.seen.insert(cell);
