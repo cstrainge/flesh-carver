@@ -34,11 +34,10 @@ jobs:
           $adv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
           "icons only: $((Get-ItemProperty $adv).IconsOnly)"
           Set-ItemProperty $adv IconsOnly 0 -Type DWord
-          [byte[]]$c = 1,2,3,4,5; [IO.File]::WriteAllBytes("$folder\another never opened.flesh", $c)
           Stop-Process -Name explorer -Force; Start-Sleep 6
           (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
           explorer.exe $folder; Start-Sleep 8
-          foreach ($w in (New-Object -ComObject Shell.Application).Windows()) { $w.Document.CurrentViewMode = 1; $w.Document.IconSize = 256; $w.Left = 60; $w.Top = 40; $w.Width = 900; $w.Height = 660 }
+          foreach ($w in (New-Object -ComObject Shell.Application).Windows()) { $w.Document.CurrentViewMode = 1; $w.Document.IconSize = 256; $w.Left = 60; $w.Top = 40; $w.Width = 900; $w.Height = 540 }
           Start-Sleep 25
           Add-Type -AssemblyName System.Drawing, System.Windows.Forms
           $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $s.Width, $s.Height
@@ -46,4 +45,4 @@ jobs:
       - if: always()
         shell: bash
         run: for f in target/pictures/*.png; do echo "PICTURE $(basename $f)"; base64 < $f | tr -d '\n'; echo; done
-# 1798589451
+# 1798589566
