@@ -839,7 +839,8 @@ mod tests {
             .unwrap();
         // One inside the body, where none of it may show, and one off in the top left corner.
         let corner = eye + camera.ray(-0.55, 0.4) * eye.distance(hit);
-        let locks = [hit + ray * 0.02, corner].map(|middle| upright(middle, 0.02, 0.003));
+        let hidden = upright(hit + ray * 0.02, 0.02, 0.003);
+        let locks = [hidden, upright(corner, 0.08, 0.01)];
         let mut renderer = Renderer::new(&gpu, SNAPSHOT, &studio);
         let bare = pixels(&gpu, &renderer, &frame).unwrap();
         renderer.set_hair(&gpu, &studio, &locks);
