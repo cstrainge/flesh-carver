@@ -18,6 +18,7 @@ mod copied;
 mod forms;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod help;
+mod layers;
 #[cfg(target_os = "macos")]
 mod live;
 mod look;
