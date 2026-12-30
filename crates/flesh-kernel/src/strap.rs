@@ -239,6 +239,8 @@ pub(crate) struct StrapBed<'a> {
     /// straps under it.
     pub flesh: [&'a [&'a TaperedCapsule]; 2],
     pub under: [&'a [&'a TaperedCapsule]; 2],
+    /// The hard bones among them, which have no flesh. There is no air over those either.
+    pub hard: [&'a [TaperedCapsule]; 2],
     pub bends: &'a [JointBend<'a>],
     /// Whether it goes from the body to a limb that comes out of the side of it.
     pub is_off_body: bool,
@@ -264,6 +266,7 @@ impl<'a> StrapBed<'a> {
             ends,
             flesh,
             under,
+            hard,
             bends,
             is_off_body,
         } = self;
@@ -282,6 +285,7 @@ impl<'a> StrapBed<'a> {
             }
             put(&mut digest, flesh[pose]);
             put(&mut digest, under[pose]);
+            put(&mut digest, &hard[pose].iter().collect::<Vec<_>>());
             for bend in *bends {
                 digest.point(bend.joint[pose]);
                 for flesh in &bend.flesh {
@@ -299,6 +303,13 @@ impl<'a> StrapBed<'a> {
     fn all(&self, pose: usize) -> Vec<&'a TaperedCapsule> {
         let flesh = self.flesh[pose].iter().chain(self.under[pose]);
         flesh.copied().collect()
+    }
+
+    /// All that it must not hang in the air over.
+    fn body(&self, pose: usize) -> Vec<&'a TaperedCapsule> {
+        let mut body = self.all(pose);
+        body.extend(self.hard[pose]);
+        body
     }
 }
 
@@ -1064,7 +1075,7 @@ impl Strap {
                 open: [1.0; 2],
                 springs: self.springs(0.0),
             },
-            &bed.all(0),
+            &bed.body(0),
             None,
         );
         Rested {
@@ -1110,7 +1121,7 @@ impl Strap {
             open: swung,
             springs,
         };
-        let flesh = bed.all(1);
+        let flesh = bed.body(1);
         let (pieces, _) = self.pieces(stations, posed, pulled, &flesh, Some(air));
         pieces
     }
