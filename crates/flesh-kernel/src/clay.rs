@@ -1990,6 +1990,12 @@ impl Clay {
         let body = self.mold.body();
         let body = body.filter(|_| brush == Brush::Bone || looks_at(Here::Bony));
         let bones = body.map(Bones::new);
+        // From here on it is paint like any other, which only looks different.
+        let paints = recipe.as_ref().is_some_and(|own| own.paints());
+        let brush = match paints && self.mask.is_some() {
+            true => Brush::Paint,
+            false => brush,
+        };
         let tip = scar.tip();
         let is_stamped = brush == Brush::Paint && !tip.is_plain();
         self.hardness = (f32::from(tip.hardness) / 100.0).min(0.99);
@@ -2448,7 +2454,7 @@ impl Clay {
             Brush::Paint => {
                 // A broad brush covers the fine paint too. Paint never needs the finest grid.
                 self.work(dab, 1);
-                if self.is_broad(width) && self.print.is_none() {
+                if self.is_broad(width * dab.detail) && self.print.is_none() {
                     self.work(dab, 0);
                 }
             }
@@ -2829,7 +2835,11 @@ impl Clay {
             brush if brush.grabs() && fine && !is_own => Some(dab.pull.length() * dab.steps as f32),
             Brush::Pinch if !is_own => Some(PINCH / OVERLAP * dab.width),
             Brush::Own if !is_own && carries.is_some() => carries.map(|far| far * dab.width),
-            Brush::Paint if fine && self.is_broad(dab.width) && self.print.is_none() => Some(0.0),
+            Brush::Paint
+                if fine && self.is_broad(dab.width * dab.detail) && self.print.is_none() =>
+            {
+                Some(0.0)
+            }
             _ => None,
         };
         let mut bricks = bricks;
@@ -2856,7 +2866,10 @@ impl Clay {
             let middle = corner(*at) + 0.5 * brick;
             if dab.brush == Brush::Paint {
                 // It is only ever looked up right on the surface.
-                return self.rough_base(middle).abs() < 1.2 * (0.87 * brick + self.voxel);
+                let is_near = self.rough_base(middle).abs() < 1.2 * (0.87 * brick + self.voxel);
+                let own = self.own.as_deref().filter(|_| is_near);
+                return is_near
+                    && own.is_none_or(|own| !self.own_skips(own, &dab, corner(*at), voxel));
             }
             if let Some(own) = &self.own {
                 return !self.own_skips(own, &dab, corner(*at), voxel);
@@ -3436,7 +3449,11 @@ impl Clay {
         let goal = if dab.strength > 0.0 { 1.0 } else { 0.0 };
         // The coarse grid is too coarse for a stamp.
         let print = self.print.as_deref();
-        let is_broad = self.is_broad(dab.width) && print.is_none();
+        let is_broad = self.is_broad(dab.width * dab.detail) && print.is_none();
+        let cover = self
+            .own
+            .as_deref()
+            .map(|own| self.own_cover(own, dab, corner, voxel));
         let [across, ahead] = [dab.spot.across(), dab.spot.ahead()];
         let mut new: Option<Box<Page>> = None;
         for (i, &now) in old.iter().enumerate() {
@@ -3465,14 +3482,18 @@ impl Clay {
                     after.min(now)
                 }
             };
-            let shape = match print {
-                Some(print) => {
+            let shape = match (print, &cover) {
+                (_, Some(cover)) => cover[i].max(0.0),
+                (Some(print), _) => {
                     let off = (q - at) / dab.width;
                     print.at(off.dot(across), off.dot(ahead))
                 }
-                None => fade(((away - self.hardness) / (1.0 - self.hardness)).max(0.0)),
+                _ => fade(((away - self.hardness) / (1.0 - self.hardness)).max(0.0)),
             };
-            let weight = shape * dab.strength.abs().min(1.0);
+            let weight = match cover {
+                Some(_) => shape,
+                None => shape * dab.strength.abs().min(1.0),
+            };
             // Most of it is done already by the dab before.
             if after(weight) == now {
                 continue;
