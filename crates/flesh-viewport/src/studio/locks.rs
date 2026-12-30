@@ -1097,15 +1097,23 @@ mod tests {
         pull_limb(&mut studio, &camera);
         let flesh = studio.flesh();
         let away = |p: Vec3| flesh.distance(p).value;
+        let mut covered = 0;
         for (i, stroke) in studio.strokes.iter().enumerate() {
             let lock = &stroke[0];
             let (run, width) = (lock.run(flesh), lock.width());
-            let whole = Lock::draped(&away, &run, width, 0.3, lock.look(), seed(i, 0));
             let near = hung(flesh, lock, seed(i, 0)).unwrap();
+            let (seat, _) = lock.seat(flesh).unwrap();
+            if away(seat) < -width && near.points()[0].0.distance(seat) < width {
+                // Bent into another part, where it stays.
+                covered += 1;
+                continue;
+            }
+            let whole = Lock::draped(&away, &run, width, 0.3, lock.look(), seed(i, 0));
             for ((a, _), (b, _)) in near.points().iter().zip(whole.points()) {
                 assert!(a.distance(*b) < 1e-5, "lock {i}: {a} and {b}");
             }
         }
+        assert!(4 * covered < studio.strokes.len(), "{covered} are covered");
     }
 
     #[test]
