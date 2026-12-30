@@ -146,10 +146,12 @@ fn surface_normal(p: vec3f, h: f32, skin: f32) -> vec3f {
     let gap = map_number(MAP_EDGE) / f32(CELL_SAMPLES);
     // The normal takes samples from around here, which may be in the cells next to this one.
     var is_fine = false;
-    for (var i = 0u; i < 8u && !is_fine; i++) {
+    // No way out halfway: in software drawing, the looks at the flesh below then all told the same in
+    // a few pixels, and those came out black.
+    for (var i = 0u; i < 8u; i++) {
         let corner = 1.0 - 2.0 * vec3f(vec3u(i, i >> 1u, i >> 2u) & vec3u(1u));
         let cell = cell_at(p + 1.5 * gap * corner).at;
-        is_fine = cell == 0u || (map[cell + CELL_NEAR] & CELL_FINE) != 0u;
+        is_fine = is_fine || cell == 0u || (map[cell + CELL_NEAR] & CELL_FINE) != 0u;
     }
     if !ASKS_FLESH && view.scar_height == 0.0 && h < 0.5 * gap && !is_fine {
         let smoothed = smooth_normal(p);
