@@ -2691,6 +2691,11 @@ var<private> short_reach: f32 = 0.0;
 // Whether the next look makes that list, and whether it goes by it.
 var<private> makes_short: bool = false;
 var<private> goes_short: bool = false;
+// What `flesh_in` made of those two for `walk`.
+const LOOKS_AT_ALL = 0u;
+const MAKES_SHORT = 1u;
+const GOES_SHORT = 2u;
+var<private> short_look: u32 = 0u;
 
 fn add_short(i: u32, away: f32) {
     if short_count < MOST_SHORT {
@@ -2728,6 +2733,7 @@ const WALKS_BONES = 2u;
 // `WALKS_MUSCLES` it lays those on flesh that is `start` away, and leaves out the rest.
 fn walk(p: vec3f, start: f32, cell: u32, count: u32, list: u32, kind: u32) -> Walked {
     let only_muscles = kind == WALKS_MUSCLES;
+    let look = select(LOOKS_AT_ALL, short_look, kind == WALKS_ALL && list == 0u);
     // The nearest of the groups before, and the one that is being melted together.
     var nearest_group = 1e6;
     var group = 0u;
@@ -2754,7 +2760,7 @@ fn walk(p: vec3f, start: f32, cell: u32, count: u32, list: u32, kind: u32) -> Wa
     var softest = 0.0;
     loop {
         var i = 0u;
-        if short == GOES_SHORT {
+        if look == GOES_SHORT {
             if next_short >= short_count || !spend() {
                 break;
             }
@@ -2792,7 +2798,7 @@ fn walk(p: vec3f, start: f32, cell: u32, count: u32, list: u32, kind: u32) -> Wa
             let from_fold = from_center - line * on_line;
             let radius = segments[i].fold_radius;
             let away = length(from_fold);
-            if short == MAKES_SHORT && away < radius + short_reach {
+            if look == MAKES_SHORT && away < radius + short_reach {
                 is_listed = true;
                 add_short(i, -1e30);
             }
@@ -2837,7 +2843,7 @@ fn walk(p: vec3f, start: f32, cell: u32, count: u32, list: u32, kind: u32) -> Wa
         let softness = segments[i].softness;
         // Too far beyond the flesh so far to change the blend.
         let beyond = min(d + softness, nearest_group + 2.0 * softness);
-        let slack = select(0.0, 2.0 * short_reach, short == MAKES_SHORT);
+        let slack = select(0.0, 2.0 * short_reach, look == MAKES_SHORT);
         if length(p - segments[i].center) - segments[i].reach >= beyond + slack {
             continue;
         }
@@ -2846,13 +2852,13 @@ fn walk(p: vec3f, start: f32, cell: u32, count: u32, list: u32, kind: u32) -> Wa
             ball = start_ball(i, p);
         }
         let away = segment_distance(i, p);
-        if short == MAKES_SHORT && !is_listed {
+        if look == MAKES_SHORT && !is_listed {
             add_short(i, away);
             softest = max(softest, softness);
         }
         d = min(d, smooth_min(under, away, softness, ball, segments[i].seam));
     }
-    if short == MAKES_SHORT {
+    if look == MAKES_SHORT {
         end_short(min(d, nearest_group), softest);
     }
     return Walked(
@@ -3576,6 +3582,16 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         cell = select(cell_elsewhere(p), 0u, has_drift());
     }
     let web_count = sizes.webs;
+    short_look = LOOKS_AT_ALL;
+    if goes_short && distance(posed, short_at) <= short_reach {
+        short_look = GOES_SHORT;
+    }
+    if makes_short {
+        let is_fit = pulled.stretch == 1.0 && !has_drift() && !is_one_skin();
+        short_look = select(LOOKS_AT_ALL, MAKES_SHORT, is_fit);
+        short_count = 0u;
+        short_at = select(vec3f(1e30), posed, is_fit);
+    }
     var start = 1e6;
     var crease = 0.0;
     var kind = WALKS_ALL;
