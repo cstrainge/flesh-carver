@@ -577,8 +577,10 @@ fn segment_within(index: u32, p: vec3f, span: vec2f) -> f32 {
 fn smooth_min(a: f32, b: f32, softness: f32, ball: f32, seam: f32) -> f32 {
     let past_a = max(ball - a, 0.0);
     let past_b = max(ball - b, 0.0);
-    let crook = 2.0 * past_a * past_b / max(past_a + past_b, 1e-20);
-    let reach = softness * sqrt((crook + seam * softness) / max(crook + 0.5 * softness, 1e-20));
+    // As wide as fits into the bend, see distance.rs.
+    let fit = past_a + past_b + 2.0 * sqrt(past_a * past_b);
+    let full = fit * fit / max(fit * fit + softness * softness, 1e-20);
+    let reach = softness * sqrt(mix(full, 1.0, 2.0 * seam));
     let overlap = max(reach - abs(a - b), 0.0);
     return min(a, b) - overlap * overlap / (4.0 * max(reach, 1e-20));
 }
