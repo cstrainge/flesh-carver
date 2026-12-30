@@ -294,8 +294,9 @@ fn sculpting() {
         (Brush::Folds, 0.8),
         (Brush::Bone, 0.8),
     ] {
-        let only = std::env::var("FLESH_TIMES").unwrap_or_default();
-        if !format!("{brush:?}").contains(&only) {
+        // The name of one brush, or "all".
+        let only = std::env::var("FLESH_TIMES").unwrap_or("all".into());
+        if only != "all" && only != format!("{brush:?}") {
             continue;
         }
         let mut times = [f64::INFINITY; 2];
