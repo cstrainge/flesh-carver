@@ -201,7 +201,13 @@ impl Studio {
             document.cancel();
             return false;
         }
+        let steps = document.steps();
         document.release();
+        // The file rounds, so it can say the same as before. A step to undo for that would take
+        // back one step too many of the file, and leave the creature behind it.
+        if document.steps() == steps {
+            return false;
+        }
         let Some(armature) = document.build().armature else {
             return false;
         };
@@ -521,6 +527,32 @@ mod tests {
     use super::*;
 
     const DEER: &str = include_str!("../../../flesh-creature/pieces/deer.flesh");
+
+    /// The file rounds bends, so a hair's breadth of a drag leaves it as it was.
+    #[test]
+    fn what_the_file_does_not_show_is_no_step_to_undo() {
+        let mut studio = crate::shelf::Creature::demo().studio;
+        let start = studio.contents();
+        let thumb = studio.handles[studio.handle_named("thumb.1").unwrap()].joint;
+        let bend = |studio: &mut Studio, angle: f32| {
+            let before = studio.pose.clone();
+            studio.pose.bend(thumb, Quat::from_rotation_x(angle));
+            studio.note_pose(before);
+        };
+        assert!(studio.new_expression("fist"));
+        bend(&mut studio, 0.5);
+        let bent = studio.contents();
+        let steps = studio.undo.steps();
+        bend(&mut studio, 0.50001);
+        assert!(studio.contents() == bent);
+        assert_eq!(studio.undo.steps(), steps);
+
+        studio.cancel_expression();
+        assert!(studio.contents() == start);
+        assert!(!studio.can_undo() && !studio.can_redo());
+        studio.redo();
+        assert!(studio.contents() == start);
+    }
 
     #[test]
     fn a_snarl_is_made_by_dragging_a_face() {
