@@ -320,7 +320,7 @@ fn hair(in: Strand) -> @location(0) vec4f {
     let half_way = normalize(key + toward);
     let glint = pow(max(1.0 - pow(dot(along, half_way), 2.0), 0.0), 60.0);
     // Lit from the front it is as bright as the color says.
-    let color = mix(in.root, in.tip, in.place.x) / 3.0 * mix(0.7, 1.4, in.place.z);
+    let color = mix(in.root, in.tip, in.place.x) / 3.0 * mix(mix(0.7, 0.9, in.fur), mix(1.4, 1.15, in.fur), in.place.z);
     let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(in.out, view.sky));
     let lit = color * (across * facing * facing * 3.4 + sky) + vec3f(0.16, 0.14, 0.12) * (glint * facing * mix(1.0, 0.25, in.fur));
     // The lamp behind it glows through hair that has little of the lock in its way.
