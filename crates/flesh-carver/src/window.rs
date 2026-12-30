@@ -18,6 +18,7 @@ use flesh_viewport::{
     hand::{self, CursorIcon, Key, Point, Sheet},
     keymap, launch,
     marks::marks,
+    portrait::Sitting,
     recovery::Answer,
     shelf::{self, Creature},
     watch::Watch,
@@ -253,7 +254,7 @@ pub struct Shell {
     /// What shows, and since when nothing has been different.
     quiet: Option<(Frame, Instant)>,
     /// Where the small picture of the creature is taken from, while it is.
-    sitting: Option<OrbitCamera>,
+    sitting: Option<Sitting>,
     path: Path,
     pen: Option<Pen>,
     search: Option<Search>,
@@ -654,7 +655,7 @@ impl Shell {
         let portrait = match portrait {
             Some(at) if now >= at && is_settled => {
                 self.sitting = self.sitting.or_else(|| self.app.sit());
-                match self.sitting.map(|camera| view.portray(camera)) {
+                match self.sitting.map(|sitting| view.portray(sitting)) {
                     Some(Some(plate)) => {
                         self.sitting = None;
                         self.app.hang(plate);
