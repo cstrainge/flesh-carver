@@ -1280,6 +1280,7 @@ impl Mouth {
                 // Across a flat face, a bit further out is much further to the side.
                 let past = skin(place(along, lower) + LIP * up);
                 // Unless none are to hang out.
+                let past = past.min(lower - upper);
                 let mut pinch = self.overbite * (past / PINCH).clamp(0.0, 1.0);
                 if is_lower {
                     pinch = pinch.max(cross);
@@ -1390,7 +1391,8 @@ impl Mouth {
                     let mut parts = [from, 0.5, 1.0].into_iter();
                     parts.all(|part| skin(root + *way * (part * long)) > 0.4 * wide)
                 };
-                let is_outside = self.overbite > 0.0 && skin(root + LIP * ahead) > OUTSIDE;
+                let may_hang = self.overbite > 0.0 || (is_lower && self.cross > 0.0);
+                let is_outside = may_hang && skin(root + LIP * ahead) > OUTSIDE;
                 let front = ((far - 0.2) / 0.5).clamp(0.0, 1.0);
                 let flat = self.flat * (0.25 + 0.75 * front * front * (3.0 - 2.0 * front));
                 // What is blunt is as thick at its end, so it needs more room behind the lip.

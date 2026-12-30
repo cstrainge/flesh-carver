@@ -1274,16 +1274,6 @@ impl PosedHead {
         digest.printed(&(&self.name, &self.home, self.rest, mouth));
     }
 
-    /// Whether a place at rest is under the skin of the head, in flesh or in its mouth.
-    pub(crate) fn covers_at_rest(&self, p: Vec3) -> bool {
-        let open = self.rest_open;
-        let q = self.rest.inside(p);
-        let q = self
-            .mouth
-            .map_or(q, |mouth| Mouth { open, ..mouth }.shut(q));
-        (0.0..=1.0).contains(&q.z) && self.map.height(q) < -1e-3
-    }
-
     pub(crate) fn melt_at_rest(&self, flesh: f32, p: Vec3) -> f32 {
         let open = self.rest_open;
         let mouth = self.mouth.map(|mouth| Mouth { open, ..mouth });

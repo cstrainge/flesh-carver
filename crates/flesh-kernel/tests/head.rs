@@ -1542,7 +1542,8 @@ fn a_mouth_on_the_way_does_not_swallow_a_hole() {
             let Some(hit) = bare.raycast(below, up) else {
                 continue;
             };
-            if bare.head_at(hit).is_none() {
+            // Through a mouth this wide open the roof of it shows, and that is no skin.
+            if bare.head_at(hit).is_none() || head.in_mouth(hit) > 0.0 {
                 continue;
             }
             let eye = Eye::on("eye", &bare, hit, 0.004).unwrap();

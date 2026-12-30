@@ -477,39 +477,32 @@ fn evened(beyond: f32, grows: f32, least: f32) -> f32 {
     near / grows + (beyond - near) * least
 }
 
-/// Where the resting skin is on the way out of the body. A mouth on the way is not outside.
+/// Where the resting skin is on the way out of the body.
 fn leave(flesh: &Field, from: Vec3, way: Vec3) -> Vec3 {
     let far = flesh.rest_size();
     let mut t = 0.0;
-    loop {
-        // It may start in the hollow of a mouth.
-        let start = t;
-        for _ in 0..400 {
-            let off = flesh.body_at_rest(from + way * t);
-            if off < 0.0 {
-                // Off the edge of it, or it would seem to be the skin.
-                t += if t > 0.0 { 2e-4 * far } else { 0.0 };
-                break;
-            }
-            t += (0.4 * off).max(1e-4);
-            if t > far {
-                return from + way * start;
-            }
+    // It may start in the hollow of a mouth.
+    for _ in 0..400 {
+        let off = flesh.body_at_rest(from + way * t);
+        if off < 0.0 {
+            // Off the edge of it, or it would seem to be the skin.
+            t += if t > 0.0 { 2e-4 * far } else { 0.0 };
+            break;
         }
-        for _ in 0..400 {
-            let deep = -flesh.body_at_rest(from + way * t);
-            if deep < 2e-5 || t > far {
-                break;
-            }
-            t += (0.4 * deep).max(1e-5);
+        t += (0.4 * off).max(1e-4);
+        if t > far {
+            t = 0.0;
+            break;
         }
-        let at = from + way * t;
-        let mut heads = flesh.heads().iter();
-        if t > far || !heads.any(|head| head.covers_at_rest(at)) {
-            return at;
-        }
-        t += 1e-4;
     }
+    for _ in 0..400 {
+        let deep = -flesh.body_at_rest(from + way * t);
+        if deep < 2e-5 || t > far {
+            break;
+        }
+        t += (0.4 * deep).max(1e-5);
+    }
+    from + way * t
 }
 
 /// One lid of a [`PosedEye`].
