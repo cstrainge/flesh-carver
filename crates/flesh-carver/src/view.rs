@@ -8,7 +8,7 @@ use std::{
 
 use flesh_viewport::{
     Coming, Frame, Gpu, Light, OrbitCamera, Pace, Renderer, Small, Studio, clawed_arm,
-    portrait::{Easel, Plate},
+    portrait::{Easel, Plate, Sitting},
     trip::Shutter,
 };
 use gpui::{Bounds, NativeView, Pixels, RenderImage, Window};
@@ -235,11 +235,11 @@ impl Engine {
         Some(now)
     }
 
-    /// Goes on for a moment with a small picture of the creature from there. Returns it once
+    /// Goes on for a moment with a small picture of the creature like that. Returns it once
     /// all of it is drawn. Anything else that is drawn meanwhile makes it start over.
-    fn portray(&mut self, camera: OrbitCamera) -> Option<Arc<Plate>> {
-        let easel = self.easel.take().filter(|easel| easel.camera() == camera);
-        let mut easel = easel.unwrap_or_else(|| Easel::new(&self.gpu, &self.creature, camera));
+    fn portray(&mut self, sitting: Sitting) -> Option<Arc<Plate>> {
+        let easel = self.easel.take().filter(|easel| easel.sitting() == sitting);
+        let mut easel = easel.unwrap_or_else(|| Easel::new(&self.gpu, &self.creature, sitting));
         if !easel.go_on(&self.gpu, &self.creature, Instant::now() + SPELL) {
             self.easel = Some(easel);
             return None;
@@ -350,8 +350,8 @@ impl View {
     }
 
     /// See [`Engine::portray`].
-    pub fn portray(&mut self, camera: OrbitCamera) -> Option<Arc<Plate>> {
-        self.engine_mut().portray(camera)
+    pub fn portray(&mut self, sitting: Sitting) -> Option<Arc<Plate>> {
+        self.engine_mut().portray(sitting)
     }
 
     pub fn outline(&self) -> Option<Arc<RenderImage>> {

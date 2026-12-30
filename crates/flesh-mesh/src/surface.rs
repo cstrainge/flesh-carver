@@ -115,7 +115,9 @@ impl<'a> Surface<'a> {
         }
     }
 
-    /// The thin skin between limbs. A fleshy palm is a part of the body like any other.
+    /// The thin skin between limbs. A fleshy palm is a part of the body like any other, and
+    /// so is a web that lies in the flesh and only lifts the skin a little. A sheet of its own
+    /// would show through the skin in shreds.
     pub(crate) fn webs(self) -> Vec<&'a WebPanel> {
         let Some(field) = self.field() else {
             return Vec::new();
@@ -128,10 +130,28 @@ impl<'a> Surface<'a> {
             let limb = limbs.fold(0.0, f32::max);
             web.panel.thick[0].max(web.panel.thick[1]) > FLESHY * limb
         };
+        if field.webs().is_empty() {
+            return Vec::new();
+        }
+        let plain = field.without_webs(|_| true);
+        let plain = Surface::skin(&plain);
+        let stands_out = |web: &WebPanel| {
+            const STEPS: usize = 8;
+            let mut spots = (0..=STEPS * STEPS + 2 * STEPS).map(|i| {
+                let [u, v] = [i % (STEPS + 1), i / (STEPS + 1)].map(|k| k as f32 / STEPS as f32);
+                let [near, far] = web.panel.thick;
+                (web.panel.point(u, v), near + (far - near) * v)
+            });
+            spots.any(|(p, thick)| plain.distance(p) > thick)
+        };
         // All panels of a web go together.
-        let fleshy: Vec<_> = field.webs().iter().filter(|web| is_fleshy(web)).collect();
+        let of = |fits: &dyn Fn(&WebPanel) -> bool| -> Vec<_> {
+            let webs = field.webs().iter().filter(|web| fits(web));
+            webs.map(|web| &web.web).collect()
+        };
+        let [fleshy, standing] = [of(&is_fleshy), of(&stands_out)];
         let webs = field.webs().iter();
-        webs.filter(|web| fleshy.iter().all(|other| other.web != web.web))
+        webs.filter(|web| !fleshy.contains(&&web.web) && standing.contains(&&web.web))
             .collect()
     }
 

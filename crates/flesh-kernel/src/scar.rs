@@ -4,7 +4,7 @@ use glam::{Quat, Vec3};
 use rayon::prelude::*;
 
 use crate::{
-    Around, Brush, Coords, Detail, FeatherRow, Field, HairLook, Part, PosedPlate, Seat,
+    Around, Brush, Coords, Detail, FeatherRow, Field, HairLook, Part, PosedPlate, Recipe, Seat,
     TaperedCapsule, Tip, mirrored,
 };
 
@@ -59,6 +59,18 @@ pub struct Scar {
     gash: Gash,
     /// How paint touches down. The rest of the brushes do not have one.
     tip: Tip,
+    /// What a [`Brush::Own`] does.
+    own: Option<Own>,
+}
+
+/// What a stroke with a brush of a plugin knows besides its points.
+#[derive(Clone, Debug, PartialEq)]
+struct Own {
+    recipe: Arc<Recipe>,
+    /// The numbers of each point after each other, as many as the recipe has names.
+    numbers: Vec<f32>,
+    /// Whether it is on the other side, where left is right.
+    is_flipped: bool,
 }
 
 /// What the brush makes of a [cut](Scar::cuts), whatever it goes through. Each is from 0 to 100.
@@ -108,6 +120,63 @@ impl Scar {
             brush: Some((brush, strength)),
             spares: brush == Brush::Edge,
             ..Self::new(width)
+        }
+    }
+
+    /// A stroke with a brush that does what a recipe says.
+    pub fn own(recipe: Arc<Recipe>, width: f32, strength: f32) -> Self {
+        Self {
+            own: Some(Own {
+                recipe,
+                numbers: Vec::new(),
+                is_flipped: false,
+            }),
+            ..Self::sculpting(Brush::Own, width, strength)
+        }
+    }
+
+    /// What it does, if it has a [brush of its own](Self::own).
+    pub fn recipe(&self) -> Option<&Arc<Recipe>> {
+        self.own.as_ref().map(|own| &own.recipe)
+    }
+
+    /// The numbers that a point brings to the [recipe](Self::recipe).
+    pub fn numbers(&self, i: usize) -> &[f32] {
+        let Some(own) = &self.own else {
+            return &[];
+        };
+        let count = own.recipe.names().len();
+        own.numbers.get(i * count..(i + 1) * count).unwrap_or(&[])
+    }
+
+    /// Whether a brush of its own has left and right swapped, as on the other side of the body.
+    pub fn is_flipped(&self) -> bool {
+        self.own.as_ref().is_some_and(|own| own.is_flipped)
+    }
+
+    /// The same stroke with that or without.
+    pub fn with_flip(mut self, is_flipped: bool) -> Self {
+        if let Some(own) = &mut self.own {
+            own.is_flipped = is_flipped;
+        }
+        self
+    }
+
+    /// Continues a stroke with a [brush of its own](Self::own) to a point, with its numbers.
+    /// Those that are missing are 0.
+    pub fn extend_with(&mut self, anchors: Vec<Anchor>, press: f32, numbers: &[f32]) {
+        self.extend_pressed(anchors, press);
+        if let Some(own) = &mut self.own {
+            let count = own.recipe.names().len();
+            let from = own.numbers.len() - count;
+            for (own, number) in own.numbers[from..].iter_mut().zip(numbers) {
+                // As a file has it, like how hard the pen presses.
+                *own = if number.is_finite() {
+                    (number * 1e3).round() / 1e3
+                } else {
+                    0.0
+                };
+            }
         }
     }
 
@@ -324,6 +393,7 @@ impl Scar {
             && self.tapers == other.tapers
             && self.tip == other.tip
             && self.spares == other.spares
+            && self.own == other.own
     }
 
     /// The mask that all [veins](Brush::Vein) are on by themselves, for programs that color them
@@ -446,6 +516,9 @@ impl Scar {
         if let Some((Brush::Twist, strength)) = &mut self.brush {
             *strength = -*strength;
         }
+        if let Some(own) = &mut self.own {
+            own.is_flipped = !own.is_flipped;
+        }
         if !self.tip.is_plain() {
             self.tip.is_flipped = !self.tip.is_flipped;
         }
@@ -461,6 +534,7 @@ impl Scar {
     pub fn with_brush(&self, brush: Brush, strength: f32) -> Self {
         Self {
             brush: Some((brush, strength)),
+            own: self.own.clone().filter(|_| brush == Brush::Own),
             ..self.clone()
         }
     }
@@ -480,6 +554,13 @@ impl Scar {
             count if count == points.len() => self.presses.clone(),
             _ => (0..points.len()).map(press).collect(),
         };
+        let own = self.own.as_ref().map(|own| Own {
+            numbers: (0..points.len())
+                .flat_map(|i| self.numbers((i as f32 * step).round() as usize))
+                .copied()
+                .collect(),
+            ..own.clone()
+        });
         Self {
             width: self.width,
             brush: self.brush,
@@ -498,6 +579,7 @@ impl Scar {
             cuts: self.cuts,
             gash: self.gash,
             tip: self.tip,
+            own,
         }
     }
 
@@ -507,7 +589,7 @@ impl Scar {
         let mut quills = Vec::new();
         for (i, anchors) in points.into_iter().enumerate() {
             if let Some(anchors) = anchors {
-                scar.extend_pressed(anchors, self.press(i));
+                scar.extend_with(anchors, self.press(i), self.numbers(i));
                 let quill = self.row.as_ref().and_then(|row| row.quills.get(i));
                 quills.extend(quill);
             }
@@ -533,6 +615,10 @@ impl Scar {
         }
         if press != 1.0 || !self.presses.is_empty() {
             self.presses.push(press);
+        }
+        if let Some(own) = &mut self.own {
+            let count = own.numbers.len() + own.recipe.names().len();
+            own.numbers.resize(count, 0.0);
         }
         self.points.push(anchors);
     }
@@ -562,6 +648,7 @@ impl Scar {
             cuts: false,
             gash: Gash::default(),
             tip: Tip::default(),
+            own: None,
         }
     }
 
