@@ -136,7 +136,9 @@ mod tests {
             .release("imp", &[played("look up", true), played("paw", false)])
             .unwrap();
         let told = fs::read_to_string(&ready).unwrap();
-        assert_eq!(told, r#"{"loops":["look up"],"moves":["look up","paw"]}"#);
+        let told: serde_json::Value = serde_json::from_str(&told).unwrap();
+        let right = serde_json::json!({ "loops": ["look up"], "moves": ["look up", "paw"] });
+        assert_eq!(told, right);
         project.hold("imp").unwrap();
         assert!(!ready.exists());
 
