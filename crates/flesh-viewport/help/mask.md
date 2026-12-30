@@ -37,7 +37,8 @@ not in the view yet.
 
 Such a look can also go places by itself. Pick a **Material** such as **Grime** or **Gilded**, and
 it settles in the folds or on the edges, over bone, on thin skin, over muscle or on top, as much
-as its sliders say. **Seams** are where plates and claws meet the skin.
+as its sliders say. **Everywhere** covers the whole creature, claws and shells too: a base coat to
+put other layers on. **Seams** are where plates and claws meet the skin.
 **Patchy** breaks all of that up. With nothing else set, it puts blotches all over, on hard
 shell too.
 **On the one below** and **Around the one below** follow the layer below in the list, even a hidden

@@ -69,7 +69,7 @@
 //!   lies on top of those of earlier ones. `look #955F57 0.64 0` at the end is what the creature
 //!   looks like there: a color, how much it shines from 0 to 1, and how much is left of the
 //!   pores. `metal` and a number from 0 to 1 can follow, and then where it goes by itself:
-//!   `folds`, `seams`, `edges`, `bone`, `thin`, `muscle`, `top`, `below` (where the mask before it is) and
+//!   `everywhere`, `folds`, `seams`, `edges`, `bone`, `thin`, `muscle`, `top`, `below` (where the mask before it is) and
 //!   `around` (along the edge of that), each with how much, and `patchy`, which
 //!   breaks that up into blotches, or makes some all over if there is nothing else.
 //!   What is not there is 0. `size`, `contrast`, `blotches` and `seed` say how it spreads there,
