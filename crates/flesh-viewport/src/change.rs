@@ -41,6 +41,16 @@ impl Change {
         }
     }
 
+    /// Whether nothing is different at all.
+    pub fn is_none(&self) -> bool {
+        let is_unmarked = |bits: &[u32]| bits.iter().all(|&bits| bits == 0);
+        !self.is_all
+            && !self.is_other
+            && self.spheres.is_empty()
+            && is_unmarked(&self.segments)
+            && is_unmarked(&self.plates)
+    }
+
     fn sphere(&mut self, center: Vec3, radius: f32) {
         self.spheres.push(center.extend(radius).into());
     }
@@ -674,6 +684,14 @@ mod tests {
         assert_eq!(here.parts, [None, Some(1), Some(2), Some(4), Some(5), None]);
         assert!(here.fit([2, 5, 7].into_iter()));
         assert_eq!(here.parts, [None, None, Some(2), None, Some(5), Some(7)]);
+    }
+
+    #[test]
+    fn a_creature_that_stays_has_no_change() {
+        let studio = crate::Studio::new(crate::clawed_arm());
+        let mut shape = Shape::new(studio.seen());
+        assert!(shape.update(studio.seen()).is_none());
+        assert!(!Change::all().is_none());
     }
 
     #[test]
