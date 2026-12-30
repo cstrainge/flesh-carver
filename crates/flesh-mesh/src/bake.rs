@@ -1452,7 +1452,7 @@ impl<'a> Ground<'a> {
             let color = head
                 .mouth
                 .map_or(gums, |mouth| clay.worn(Stuff::Mouth, mouth.color));
-            (head.in_mouth(p), color)
+            (head.in_mouth(p), color * head.mouth_light(p))
         });
         let deepest = mouths.max_by(|a, b| a.0.total_cmp(&b.0));
         let (inside, gum) = deepest.unwrap_or((0.0, gums));
