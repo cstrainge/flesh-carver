@@ -1,0 +1,17 @@
+// Four thick toes.
+creature paw {
+  anatomy {
+    fan paw {
+      bones  = 4
+      joints = 2
+      spread = 0.7
+      thick  = 0.22
+      taper  = 0.95
+      round  = 0.2
+      slant  = 0
+      root   = 0.7
+      skin   = 0.42
+      hollow = 0.15
+    }
+  }
+}
