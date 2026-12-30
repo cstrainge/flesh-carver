@@ -104,6 +104,12 @@ const PILED: f32 = 1.3;
 const THIN: f32 = 0.6;
 /// How far around those the brush fades out, in widths.
 const SPARED: f32 = 0.15;
+/// A stroke that [eases](Scar::eases) spares limbs up to the first of these all the way, and those
+/// from the second on not at all. That goes by how thick they are at most, flesh and all.
+const SLIM: (f32, f32) = (0.25, 0.5);
+/// How far around a limb it fades out at least, in thicknesses. Without it, clay ends in a cliff
+/// where the limb grows out of the body.
+const EASED: f32 = 1.5;
 /// How high a [`Brush::Vein`] stands out at most, in widths.
 const CORD: f32 = 0.7;
 /// Over how many points a [`Brush::Vein`] comes up where it begins.
@@ -194,6 +200,15 @@ impl Brush {
     /// such a stroke has are those two points.
     pub fn grabs(self) -> bool {
         matches!(self, Self::Move | Self::Tug | Self::Twist | Self::Swell)
+    }
+
+    /// Whether it leaves thin limbs alone that a stroke only crosses. Paint does not pull them out
+    /// of shape, and knuckles are in a row of them.
+    pub fn crosses(self) -> bool {
+        !matches!(
+            self,
+            Self::Paint | Self::Bone | Self::Hair | Self::Feathers | Self::Vein | Self::Trim
+        )
     }
 
     /// Whether it evens out the fine grid, for which it has to know the body more precisely.
@@ -426,7 +441,7 @@ pub struct Clay {
     /// own, see [`along`](Self::along).
     others: Vec<Marks>,
     /// Thin limbs that the dab in hand leaves alone.
-    spared: Vec<TaperedCapsule>,
+    spared: Vec<Spared>,
     /// The bones that show under the dab in hand.
     shown: Option<bony::Shown>,
     /// What the paint of the dab in hand looks like, if it is not an even round one.
@@ -499,11 +514,34 @@ impl Bounds {
     }
 }
 
+/// A limb that a dab has to spare.
+#[derive(Clone, Debug)]
+struct Spared {
+    limb: TaperedCapsule,
+    /// How much, up to 1.
+    much: f32,
+    /// How far around it that fades out at least.
+    reach: f32,
+}
+
+impl Spared {
+    /// What somewhere this far from it is like for a limb that is spared all the way, from 0 on
+    /// it to 1 where that has faded out, `reach` away or further.
+    fn off(&self, away: f32, reach: f32) -> f32 {
+        let off = away / self.reach.max(reach);
+        if self.much >= 1.0 || off >= 1.0 {
+            return off;
+        }
+        let off = off.max(0.0);
+        (1.0 - self.much.sqrt() * (1.0 - off * off)).sqrt()
+    }
+}
+
 /// The limbs that a dab has to spare on one page.
 struct Sparing<'a> {
     /// Each with a place and how far that is from it.
-    limbs: Vec<(&'a TaperedCapsule, Vec3, f32)>,
-    /// How far around them it fades out.
+    limbs: Vec<(&'a Spared, Vec3, f32)>,
+    /// How far around them it fades out at least.
     reach: f32,
 }
 
@@ -515,14 +553,16 @@ impl Sparing<'_> {
     /// How little a place belongs to any of them. It takes long to find out how far a limb is,
     /// so it only asks those that can be close, going by the last place that it asked about.
     fn share(&mut self, q: Vec3) -> f32 {
-        let mut nearest = self.reach;
+        let mut nearest = 1.0;
         let mut closest = 0;
-        for (i, (limb, at, away)) in self.limbs.iter_mut().enumerate() {
+        for (i, (spared, at, away)) in self.limbs.iter_mut().enumerate() {
+            let limb = &spared.limb;
             let least = *away - 1.001 * limb.slope_bound() * q.distance(*at);
-            if least < nearest {
+            if spared.off(least, self.reach) < nearest {
                 (*at, *away) = (q, limb.distance(q).value);
-                if *away < nearest {
-                    (nearest, closest) = (*away, i);
+                let off = spared.off(*away, self.reach);
+                if off < nearest {
+                    (nearest, closest) = (off, i);
                 }
                 if nearest <= 0.0 {
                     break;
@@ -532,7 +572,7 @@ impl Sparing<'_> {
         // Most likely that is the closest at the next place too, and then few others have to
         // be asked.
         self.limbs.swap(0, closest);
-        1.0 - fade((nearest / self.reach).max(0.0))
+        1.0 - fade(nearest.max(0.0))
     }
 }
 
@@ -1940,11 +1980,8 @@ impl Clay {
             }
             return;
         }
-        // Paint does not pull thin limbs out of shape, and knuckles are in a row of them.
         let spared = match brush {
-            Brush::Paint | Brush::Bone | Brush::Hair | Brush::Feathers | Brush::Vein => {
-                vec![(Vec::new(), false); points.len()]
-            }
+            _ if !brush.crosses() => vec![(Vec::new(), false); points.len()],
             Brush::Own if scar.recipe().is_none_or(|own| !own.manner().spares) => {
                 vec![(Vec::new(), false); points.len()]
             }
@@ -2032,7 +2069,7 @@ impl Clay {
             }
             // Smoothing evens out with what is around it.
             self.look(p, spot.at, 1.3 * width);
-            self.spare(&spared[i].0);
+            self.spare(&spared[i].0, scar);
             let steep = if brush == Brush::Inflate || asks_for("steep") {
                 self.steep(spot)
             } else {
@@ -2097,7 +2134,11 @@ impl Clay {
             // The bones of a fin are part of its skin.
             let mut webs = body.webs().iter();
             let has_web = webs.any(|web| web.bones.contains(&i));
-            !parts[i].is_muscle && a.max(b) < THIN * scar.width() && !has_web
+            let is_thin = match scar.eases() {
+                true => slimness(&parts[i].rest, scar.width()) > 0.0,
+                false => a.max(b) < THIN * scar.width(),
+            };
+            !parts[i].is_muscle && is_thin && !has_web
         };
         let mut thin: Vec<usize> = (0..parts.len()).filter(|i| is_thin(*i)).collect();
         let runs_along = |i: usize, along: Vec3, least: f32| {
@@ -2131,17 +2172,28 @@ impl Clay {
                     *other != holder && !carries_on
                 });
             }
-            (thin.clone(), thin.contains(&holder))
+            let is_slim = || !scar.eases() || slimness(&parts[holder].rest, scar.width()) > 0.5;
+            (thin.clone(), thin.contains(&holder) && is_slim())
         });
         spared.collect()
     }
 
     /// Leaves these parts alone from now on.
-    fn spare(&mut self, parts: &[usize]) {
+    fn spare(&mut self, parts: &[usize], scar: &Scar) {
         let body = self.mold.body();
-        let parts = parts
-            .iter()
-            .filter_map(|i| Some(body?.parts()[*i].rest.clone()));
+        let width = scar.width();
+        let parts = parts.iter().filter_map(|i| {
+            let limb = body?.parts()[*i].rest.clone();
+            let [much, least] = match scar.eases() {
+                true => [slimness(&limb, width), EASED * limb.thickest()],
+                false => [1.0, 0.0],
+            };
+            Some(Spared {
+                limb,
+                much,
+                reach: least,
+            })
+        });
         self.spared = parts.collect();
     }
 
@@ -2203,7 +2255,7 @@ impl Clay {
             if flanks[0].1.dot(across) >= 0.0 || flanks[1].1.dot(across) <= 0.0 {
                 continue;
             }
-            self.spare(&spared[i].0);
+            self.spare(&spared[i].0, scar);
             self.dab(Dab {
                 spares: scar.spares(),
                 spot,
@@ -3576,18 +3628,20 @@ impl Clay {
         let middle = corner + 0.5 * side;
         // Half the diagonal, and a little more.
         let around = 0.88 * side;
-        let reach = SPARED * dab.width;
-        let near = self.spared.iter().filter_map(|limb| {
+        let least = SPARED * dab.width;
+        let near = self.spared.iter().filter_map(|spared| {
+            let limb = &spared.limb;
+            let reach = spared.reach.max(least);
             let (center, radius) = limb.bounding_sphere();
             if center.distance(dab.spot.at) >= radius + dab.width + reach {
                 return None;
             }
             let away = limb.distance(middle).value;
-            (away - limb.slope_bound() * around < reach).then_some((limb, middle, away))
+            (away - limb.slope_bound() * around < reach).then_some((spared, middle, away))
         });
         Sparing {
             limbs: near.collect(),
-            reach,
+            reach: least,
         }
     }
 
@@ -5813,6 +5867,13 @@ impl Survey {
 /// The mold's distance at a node of the coarse grid.
 fn node_distance(mold: &Mold, low: Vec3, voxel: f32, at: [i32; 3]) -> f32 {
     mold.distance(low + Vec3::from_array(at.map(|i| i as f32)) * voxel)
+}
+
+/// How much a brush this wide spares a limb that it only crosses, for a stroke that eases.
+fn slimness(limb: &TaperedCapsule, width: f32) -> f32 {
+    let off = (limb.thickest() / width - SLIM.0) / (SLIM.1 - SLIM.0);
+    let off = off.clamp(0.0, 1.0);
+    1.0 - off * off * (3.0 - 2.0 * off)
 }
 
 /// Does something with each of many small things, on all cores if that is worth it.
