@@ -122,7 +122,8 @@ impl Studio {
             let reach = AHEAD * self.sculpt_width();
             let clay = self.skin_in_hand();
             // Shift smooths with any of them, but what that needs can wait until then.
-            let evens = self.brushes.picked.evens();
+            let own = self.sculpting.as_ref().and_then(|on| on.blank.recipe());
+            let evens = own.map_or(self.brushes.picked.evens(), |own| own.is_exact());
             let ahead = clay.survey_ahead(q, reach, evens);
             let there = || clay.survey_ahead(mirrored(q), reach, evens);
             if let Some(survey) = ahead.or_else(|| self.mirror.then(there).flatten()) {

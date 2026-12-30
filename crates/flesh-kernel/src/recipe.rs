@@ -317,6 +317,12 @@ impl Recipe {
         Ok(recipe)
     }
 
+    /// Whether the body has to be known more precisely for it, like for
+    /// [our own that even out](crate::Brush::evens).
+    pub fn is_exact(&self) -> bool {
+        self.evens() || self.looks_at(Here::Level)
+    }
+
     /// The name of the brush.
     pub fn name(&self) -> &Arc<str> {
         &self.name

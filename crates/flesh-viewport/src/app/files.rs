@@ -110,6 +110,7 @@ impl App {
         self.tall = None;
         // Even the same file may have changed.
         self.reload = Reload::default();
+        self.take_up_layer();
         if let Some(missing) = self.missing() {
             self.say(missing);
         }
@@ -236,6 +237,7 @@ impl App {
         let saved = self.studio.save_as(&path);
         if saved.is_ok() {
             self.path = Some(path);
+            self.keep_layer();
         }
         self.finish_saving(saved);
     }
@@ -306,8 +308,9 @@ impl App {
             wanted.find_map(|prefab| Some((prefab.drawn_from.clone()?, prefab.does)))
         {
             self.is_drawing = true;
+            let is_watched = self.is_watched.clone();
             self.errands.push(Errand::Work(Box::new(move || {
-                let picture = prefabs::draw(&path, does);
+                let picture = prefabs::draw(&path, does, &is_watched);
                 Picked::Drawn(vec![(path, picture)])
             })));
         }
@@ -317,6 +320,9 @@ impl App {
         self.choices = None;
         self.prefabs = Vec::new();
         self.has_looked = false;
+        // The graphics card is needed for something else now.
+        let before = std::mem::replace(&mut self.is_watched, Arc::new(AtomicBool::new(true)));
+        before.store(false, Ordering::Relaxed);
     }
 
     pub(super) fn ask_where_to_keep_body(&mut self) {
