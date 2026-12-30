@@ -55,12 +55,34 @@ impl Armature {
         Some(cone.tidy())
     }
 
-    /// Gives every joint that turns freely the limits of [`roomy`](Self::roomy). Those that
-    /// have some already keep them. Returns the joints that changed.
+    /// What a joint needs so that nothing about it is without a limit: those of
+    /// [`roomy`](Self::roomy) where it turns freely, and a limited twist where it has a cone
+    /// that says nothing about that. `None` where nothing is missing.
+    pub fn missing_limits(&self, joint: JointId) -> Option<Turning> {
+        match self.turning(joint) {
+            Turning::Free => self.roomy(joint),
+            Turning::Cone {
+                width,
+                way,
+                lean,
+                twist: [least, most],
+            } if most - least >= 2.0 * Turning::FARTHEST - 1e-3 && self.turns(joint) => {
+                Some(Turning::Cone {
+                    width,
+                    way,
+                    lean,
+                    twist: Turning::even(TWIST),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Gives every joint its [`missing_limits`](Self::missing_limits). Those that are there
+    /// already stay. Returns the joints that changed.
     pub fn limit_free_joints(&mut self) -> Vec<JointId> {
         let joints = (1..=self.count_limbs()).map(JointId);
-        let free = joints.filter(|joint| self.turning(*joint) == Turning::Free);
-        let limits = free.filter_map(|joint| Some((joint, self.roomy(joint)?)));
+        let limits = joints.filter_map(|joint| Some((joint, self.missing_limits(joint)?)));
         let limits: Vec<_> = limits.collect();
         for (joint, turning) in &limits {
             self.set_turning(*joint, *turning);

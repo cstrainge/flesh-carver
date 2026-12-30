@@ -66,7 +66,7 @@ tails.
 A limb that you grow gets its limits from its shape. A short thick piece bends less than a long
 thin one, and a limb stops before it goes down into the body. Set other limits any time, or pick
 **No limits**. In an older creature, **Limit all free joints** does the same for every joint that
-has no limits yet.
+has no limits yet, or that may still spin around itself.
 
 ## Joints that move together
 To make a solid hip or shoulder, pick its joints with Select (`Shift`-click) and press **Lock

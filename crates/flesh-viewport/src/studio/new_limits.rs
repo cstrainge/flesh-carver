@@ -6,8 +6,8 @@ use flesh_kernel::{Armature, JointId, Turning};
 
 use super::Studio;
 
-/// Joints that turn freely, with what suits their shape. With `before`, only those that
-/// had nothing to turn there.
+/// Joints that something about is without a limit, with what suits their shape. With
+/// `before`, only those that had nothing to turn there.
 fn suggested(now: &Armature, before: Option<&Armature>) -> Vec<(JointId, Turning)> {
     let is_new = |joint: JointId| {
         before.is_none_or(|before| {
@@ -16,10 +16,11 @@ fn suggested(now: &Armature, before: Option<&Armature>) -> Vec<(JointId, Turning
         })
     };
     let joints = now.joints(&Default::default()).into_iter();
-    let free = joints
+    let joints = joints
         .map(|(joint, _)| joint)
-        .filter(|joint| now.turning(*joint) == Turning::Free && is_new(*joint));
-    free.filter_map(|joint| Some((joint, now.roomy(joint)?)))
+        .filter(|joint| is_new(*joint));
+    joints
+        .filter_map(|joint| Some((joint, now.missing_limits(joint)?)))
         .collect()
 }
 
@@ -44,17 +45,15 @@ pub(super) fn limit_new(document: &mut Document, before: &Armature) -> bool {
 }
 
 impl Studio {
-    /// Whether any joint still turns as far as it likes.
+    /// Whether any joint still bends or twists as far as it likes.
     pub fn has_free_joints(&self) -> bool {
         let body = &self.armature;
         let mut joints = body.joints(&self.pose).into_iter();
-        joints.any(|(joint, _)| {
-            body.turning(joint) == Turning::Free && body.roomy(joint).is_some()
-        })
+        joints.any(|(joint, _)| body.missing_limits(joint).is_some())
     }
 
-    /// Gives every joint that turns freely limits that suit its shape. The others keep
-    /// theirs. Returns false if there are none, or the creature's file keeps them from
+    /// Gives every joint that bends or twists freely limits that suit its shape. The others
+    /// keep theirs. Returns false if there are none, or the creature's file keeps them from
     /// changing.
     pub fn limit_free_joints(&mut self) -> bool {
         self.drop_joint();
@@ -117,6 +116,36 @@ mod tests {
             studio.armature.joints(&Pose::default()).len(),
             before.joints(&Pose::default()).len()
         );
+    }
+
+    #[test]
+    fn a_cone_that_says_nothing_of_the_twist_gets_one() {
+        let (mut studio, camera, _) = mirror::tests::ball("limits_of_the_twist");
+        mirror::tests::grow_arm(&mut studio, &camera);
+        let body = studio.armature.clone();
+        let joints = body.joints(&Pose::default()).into_iter().map(|j| j.0);
+        let joint = joints.filter(|j| body.turns(*j)).last().unwrap();
+        let cone = |twist| Turning::Cone {
+            width: 0.3,
+            way: 0.0,
+            lean: 0.0,
+            twist: Turning::even(twist),
+        };
+        assert!(studio.set_turnings(&[(joint, cone(Turning::FARTHEST))]));
+        studio.drop_joint();
+        assert!(studio.limit_free_joints());
+        let Turning::Cone { width, twist, .. } = studio.armature.turning(joint) else {
+            panic!("it stays a cone");
+        };
+        assert!((width - 0.3).abs() < 1e-3 && twist[1] < 1.0);
+        // One that was set stays.
+        assert!(studio.set_turnings(&[(joint, cone(1.5))]));
+        studio.drop_joint();
+        studio.limit_free_joints();
+        let Turning::Cone { twist, .. } = studio.armature.turning(joint) else {
+            panic!("it stays a cone");
+        };
+        assert!((twist[1] - 1.5).abs() < 1e-2);
     }
 
     #[test]
