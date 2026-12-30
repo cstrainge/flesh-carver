@@ -535,6 +535,17 @@ fn has_thin(to: u32, c: vec3f) -> bool {
             }
         }
     }
+    // Every tooth ends in a point.
+    for (var i = 0u; i < sizes.heads && spend(); i++) {
+        let at = HEAD_START + i * HEAD_SIZE;
+        let size = head_data[at + 3u];
+        if head_data[at + 19u] <= 0.0 || head_data[at + 25u] <= 0.0 {
+            continue;
+        }
+        if head_teeth(at, mouth_of(at), in_head(at, c)).x * size < reach {
+            return true;
+        }
+    }
     let plate_words = map[MAP_CELL_WORDS] - CELL_MASKS - words;
     for (var word = 0u; word < plate_words && spend(); word++) {
         var bits = map[to + CELL_MASKS + words + word];

@@ -46,6 +46,8 @@ const VANE = 14u;
 // The same place as for how a feather is zipped, which hair is not.
 const FUR = 15u;
 const ZIPPED = 15u;
+// How thick the hairs of fur are, relative to others.
+const FINE = 0.12;
 // How many points hair in a lock gathers in, and how many of all hairs can stand out.
 const CLUMPS = 7u;
 const STRAYS = 0.3;
@@ -117,8 +119,10 @@ fn strand_at(lock: u32, seed: u32, t: f32, spread: f32) -> vec3f {
     let ahead = normalize(b.center - a.center);
     let side = normalize(mix(a.side, b.side, f));
     let other = cross(ahead, side);
-    // It wanders a little around the middle.
-    let turn = 0.8 * sin(5.0 * t + 6.28 * chance(seed + 1u));
+    let radius = mix(a.radius, b.radius, f);
+    // It wanders a little around the middle. Short hairs would look like hooks.
+    let fur = told(lock, FUR);
+    let turn = 0.8 * (1.0 - 0.75 * fur) * sin(5.0 * t + 6.28 * chance(seed + 1u));
     let own = spot(seed);
     var off = vec2f(own.x * cos(turn) - own.y * sin(turn), own.x * sin(turn) + own.y * cos(turn));
 
@@ -126,9 +130,10 @@ fn strand_at(lock: u32, seed: u32, t: f32, spread: f32) -> vec3f {
     let group = mixed(whole) + 16u * (mixed(seed + 6u) % CLUMPS);
     let gathers = told(lock, CLUMP) * smoothstep(0.0, 0.7, t);
     off = mix(off, 0.85 * spot(group) + 0.12 * own, gathers);
-    // Some stand out, more toward the tip.
+    // Some stand out, more toward the tip. Those in fur are straight, though the lock narrows.
+    let narrow = mix(1.0, locks[lock * LOCK_POINTS + 5u].radius / max(radius, 1e-9), fur);
     if chance(seed + 7u) < STRAYS * told(lock, STRAY) {
-        off += own * (t * (1.0 + 3.0 * chance(seed + 8u)));
+        off += own * (narrow * t * (1.0 + 3.0 * chance(seed + 8u)));
     }
     off *= spread;
 
@@ -145,7 +150,7 @@ fn strand_at(lock: u32, seed: u32, t: f32, spread: f32) -> vec3f {
         + 0.5 * chance(seed + 13u);
     let swing = 1.5 * wave * smoothstep(0.0, 0.3, t);
     off += swing * vec2f(sin(phase), wave * cos(phase));
-    return mix(a.center, b.center, f) + (side * off.x + other * off.y) * mix(a.radius, b.radius, f);
+    return mix(a.center, b.center, f) + (side * off.x + other * off.y) * radius;
 }
 
 struct Shaft {
@@ -267,7 +272,7 @@ fn strand(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u3
     // Fewer strands are fatter, so that they fill the lock just as well. None is so thin that
     // it slips between the samples.
     let thick = mix(1.0, 1.3, spread) * locks[lock * LOCK_POINTS + 5u].radius / sqrt(share) * (1.0 - 0.7 * t * t)
-        * mix(1.0, 0.3, fur * spread);
+        * mix(1.0, FINE, fur * spread);
     let half_width = max(thick, 0.55 * view.pixel * ahead);
     let sideways = normalize(cross(from_eye, along));
     let q = from_eye + sideways * (half_width * (f32(corner & 1u) * 2.0 - 1.0));

@@ -734,7 +734,7 @@ fn map_size(map: &HeadMap) -> usize {
 
 /// The same as `HEAD_START`, `HEAD_SIZE`, `EYE_SIZE` and `TUG_SIZE` in `field.wgsl`.
 pub(crate) const HEADS_START: usize = 7;
-pub(crate) const HEAD_NUMBERS: usize = 60;
+pub(crate) const HEAD_NUMBERS: usize = 76;
 pub(crate) const EYE_NUMBERS: usize = 167;
 /// Those of a head and of an eye that only say what it looks like: colors, and whether an eye is
 /// clay.
@@ -800,6 +800,13 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
             numbers.extend(clay.worn(Stuff::Mouth, mouth.color).to_array());
             numbers.push(head.lip() / place.length);
             numbers.extend(clay.worn(Stuff::Tooth, mouth.ivory).to_array());
+            numbers.extend([mouth.cheeks, mouth.throat, mouth.round_corners]);
+            numbers.push(mouth.gums);
+            numbers.extend(mouth.arch);
+            numbers.push(mouth.ridges);
+            numbers.push(mouth.gullet_wide);
+            numbers.extend(mouth.gullet_ends().map(|end| end.to_array()).concat());
+            numbers.extend([mouth.folds, mouth.fold_edge(), mouth.sockets]);
             teeth += head.teeth.len() * TOOTH;
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
@@ -814,7 +821,7 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
         numbers.extend(tooth.root.to_array());
         numbers.push(tooth.radius);
         numbers.extend(tooth.tip.to_array());
-        numbers.push(f32::from(tooth.is_lower));
+        numbers.push(f32::from(tooth.is_lower) + 2.0 * f32::from(tooth.is_outside));
         numbers.extend((tooth.thin * tooth.flat).to_array());
         numbers.push(tooth.blunt);
     }
