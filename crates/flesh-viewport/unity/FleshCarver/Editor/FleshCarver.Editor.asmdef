@@ -1,0 +1,4 @@
+{
+    "name": "FleshCarver.Editor",
+    "includePlatforms": ["Editor"]
+}

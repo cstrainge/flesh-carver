@@ -11,7 +11,7 @@ use flesh_creature::MaskLabel;
 use flesh_kernel::{Brush, Clay, Coat, Field, Scar, Shades, Spread, Vec3};
 use flesh_mesh::{Coats, Tint, size_of};
 
-use super::Studio;
+use super::{Place, Studio};
 use crate::export::coats;
 
 /// How many steps of the grid a creature is long, at first and then to stay.
@@ -55,7 +55,8 @@ struct Source {
 
 #[derive(PartialEq)]
 struct Glance {
-    counts: [usize; 3],
+    place: Place,
+    strokes: usize,
     clay: Vec<[u64; 2]>,
     labels: Vec<MaskLabel>,
     shades: Shades,
@@ -205,7 +206,8 @@ impl Studio {
 
     fn glance(&self) -> Glance {
         Glance {
-            counts: [self.strokes.len(), self.changes.len(), self.undone.len()],
+            place: self.place(),
+            strokes: self.strokes.len(),
             clay: self.clay_stamps(),
             labels: self.masks.labels.clone(),
             shades: self.shades,
@@ -259,7 +261,7 @@ impl Studio {
         let stop = is_off.clone();
         let memory = self.tints.memory.clone();
         // Those of a creature that was just opened may be there from the last time.
-        let shelf = self.shelf().filter(|_| is_first && self.changes.is_empty());
+        let shelf = self.shelf().filter(|_| is_first && self.undo.steps() == 0);
         let shelf = shelf.zip(self.clean_texts().cloned());
         self.tints.is_unkept = true;
         let is_known = Arc::new(AtomicBool::new(false));

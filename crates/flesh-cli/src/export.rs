@@ -43,7 +43,7 @@ that were exported before are replaced, creatures never are.
   --layers           Bones and flesh in a file each
   --unreal           An .fbx to drop into Unreal with nothing to set: one mesh on a root bone,
                      and names that start with the creature's
-  --send-to PROJECT  The same, but straight into an Unreal or Godot project on this computer,
+  --send-to PROJECT  The same, but straight into an Unreal, Godot or Unity project on this computer,
                      given as its folder, .uproject or project.godot. The first time adds a
                      plugin to it, which brings creatures into the open editor, with materials
                      and moves

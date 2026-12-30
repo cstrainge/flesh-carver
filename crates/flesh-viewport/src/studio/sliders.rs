@@ -29,8 +29,9 @@ pub struct OwnSlider {
 
 /// Everything as it was before the creature was reshaped to make a slider.
 pub(super) struct Mark {
-    /// How many changes and strokes there were. Undo stops there.
-    changes: usize,
+    /// How many steps there were to undo. Undo stops there.
+    steps: usize,
+    /// How many strokes there were.
     strokes: usize,
     before: Whole,
     /// The slider that strokes belong to until then.
@@ -150,11 +151,11 @@ impl Studio {
         let document = self.document.as_ref();
         let has_parts = document.is_some_and(|d| !d.parts_on_layer(name).is_empty());
         let before = (has_parts || self.is_sculpted_on(name)).then(|| self.whole());
+        let steps = self.undo.steps();
         let is_done = self.edit_sliders(|document| document.delete_slider(name));
         self.drop_joint();
         if let Some(before) = before.filter(|_| is_done) {
-            self.changes.pop();
-            // Their places stay, because undo goes by the number of strokes.
+            // Their places stay, because others are known by their number.
             for stroke in &mut self.strokes {
                 stroke.retain(|scar| scar.slider().is_none_or(|slider| **slider != *name));
                 for scar in stroke {
@@ -162,7 +163,7 @@ impl Studio {
                 }
             }
             let change = Change::Slider(Box::new(before));
-            self.changes.push((self.strokes.len(), change));
+            self.undo.squash(steps, change);
             self.repose();
         }
         is_done
@@ -196,7 +197,7 @@ impl Studio {
         self.stop_playing();
         self.drop_joint();
         let mark = Mark {
-            changes: self.changes.len(),
+            steps: self.undo.steps(),
             strokes: self.strokes.len(),
             before: self.whole(),
             sheet: slider.unwrap_or(UNNAMED).into(),
@@ -208,7 +209,7 @@ impl Studio {
             return false;
         }
         self.mark = Some(mark);
-        self.undone.clear();
+        self.undo.forget_undone();
         self.forget_steps();
         self.rebuild();
         true
@@ -238,11 +239,10 @@ impl Studio {
             for scar in self.strokes.iter_mut().skip(mark.strokes).flatten() {
                 *scar = scar.on_slider(Some(name.clone()));
             }
-            self.changes.truncate(mark.changes);
             let change = Change::Slider(Box::new(mark.before));
-            self.changes.push((self.strokes.len(), change));
+            self.undo.squash(mark.steps, change);
         }
-        self.undone.clear();
+        self.undo.forget_undone();
         self.forget_steps();
         self.rebuild();
         Ok(shaped.left_out)
@@ -258,8 +258,7 @@ impl Studio {
         if let Some(document) = &mut self.document {
             document.cancel_shaping();
         }
-        self.changes.truncate(mark.changes);
-        self.undone.clear();
+        self.undo.forget_after(mark.steps);
         self.forget_steps();
         self.swap_whole(mark.before);
         self.repose();
@@ -272,12 +271,9 @@ impl Studio {
         self.fan_found.take();
     }
 
-    /// How many changes and strokes cannot be undone.
-    pub(super) fn floor(&self) -> [usize; 2] {
-        match &self.mark {
-            Some(mark) => [mark.changes, mark.strokes],
-            None => [0, self.opened],
-        }
+    /// How many steps cannot be undone for now.
+    pub(super) fn floor(&self) -> usize {
+        self.mark.as_ref().map_or(0, |mark| mark.steps)
     }
 
     pub(super) fn whole(&self) -> Whole {

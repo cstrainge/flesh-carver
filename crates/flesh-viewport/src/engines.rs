@@ -11,7 +11,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{export::Settings, godot, unreal};
+use crate::{
+    export::{Played, Settings},
+    godot, unity, unreal,
+};
 
 /// What tells a plugin that a creature is whole.
 pub(crate) const READY: &str = "ready";
@@ -21,23 +24,27 @@ pub(crate) const READY: &str = "ready";
 pub enum EngineKind {
     Unreal,
     Godot,
+    Unity,
 }
 
 impl EngineKind {
-    pub const ALL: [Self; 2] = [Self::Unreal, Self::Godot];
+    pub const ALL: [Self; 3] = [Self::Unreal, Self::Godot, Self::Unity];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Unreal => "Unreal",
             Self::Godot => "Godot",
+            Self::Unity => "Unity",
         }
     }
 
-    /// The ending of the file that stands for a project.
+    /// The ending of the file that stands for a project. In Unity none does, so there it is
+    /// that of a scene.
     pub fn ending(self) -> &'static str {
         match self {
             Self::Unreal => "uproject",
             Self::Godot => "godot",
+            Self::Unity => "unity",
         }
     }
 }
@@ -47,6 +54,7 @@ impl EngineKind {
 pub enum Project {
     Unreal(unreal::Project),
     Godot(godot::Project),
+    Unity(unity::Project),
 }
 
 impl Project {
@@ -56,8 +64,11 @@ impl Project {
         if is_godot {
             return Ok(Self::Godot(godot::Project::open(path)?));
         }
+        if unity::Project::around(path).is_some() {
+            return Ok(Self::Unity(unity::Project::open(path)?));
+        }
         let unreal = unreal::Project::open(path);
-        let nothing = |_| format!("{} is no Unreal or Godot project", path.display());
+        let nothing = |_| format!("{} is no Unreal, Unity or Godot project", path.display());
         Ok(Self::Unreal(unreal.map_err(nothing)?))
     }
 
@@ -65,6 +76,7 @@ impl Project {
         match self {
             Self::Unreal(_) => EngineKind::Unreal,
             Self::Godot(_) => EngineKind::Godot,
+            Self::Unity(_) => EngineKind::Unity,
         }
     }
 
@@ -72,6 +84,7 @@ impl Project {
         match self {
             Self::Unreal(project) => project.folder(),
             Self::Godot(project) => project.folder(),
+            Self::Unity(project) => project.folder(),
         }
     }
 
@@ -86,6 +99,7 @@ impl Project {
     pub fn settings(&self, settings: Settings) -> Settings {
         Settings {
             for_unreal: self.kind() == EngineKind::Unreal,
+            for_unity: self.kind() == EngineKind::Unity,
             is_sent: true,
             ..settings
         }
@@ -96,6 +110,7 @@ impl Project {
         match self {
             Self::Unreal(project) => project.file(name),
             Self::Godot(project) => project.file(name),
+            Self::Unity(project) => project.file(name),
         }
     }
 
@@ -104,28 +119,32 @@ impl Project {
         match self {
             Self::Unreal(project) => project.hold(name),
             Self::Godot(project) => project.hold(name),
+            Self::Unity(project) => project.hold(name),
         }
     }
 
     /// Lets the engine have a creature whose files are all there.
-    pub fn release(&self, name: &str, moves: &[String]) -> io::Result<()> {
+    pub fn release(&self, name: &str, moves: &[Played]) -> io::Result<()> {
         match self {
             Self::Unreal(project) => project.release(name, moves),
             Self::Godot(project) => project.release(name, moves),
+            Self::Unity(project) => project.release(name, moves),
         }
     }
 
-    /// Puts our plugin into the project, or brings it up to date. Returns whether that changed
-    /// anything, because an open editor only sees it after a restart.
+    /// Puts our plugin into the project, or brings it up to date. Returns whether an editor that
+    /// is open has to be restarted to see that.
     pub fn prepare(&self) -> Result<bool, Box<dyn Error>> {
         match self {
             Self::Unreal(project) => project.prepare(),
             Self::Godot(project) => project.prepare(),
+            Self::Unity(project) => project.prepare().map(|()| false),
         }
     }
 }
 
-/// The program that makes games.
+/// The program that makes games. Unity is not among them, because its Hub makes and opens its
+/// projects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Engine {
     Unreal(unreal::Engine),
@@ -138,6 +157,7 @@ impl Engine {
         match kind {
             EngineKind::Unreal => unreal::Engine::newest(known).map(Self::Unreal),
             EngineKind::Godot => godot::Engine::find(known).map(Self::Godot),
+            EngineKind::Unity => None,
         }
     }
 
@@ -146,6 +166,7 @@ impl Engine {
         match kind {
             EngineKind::Unreal => unreal::Engine::around(path).map(Self::Unreal),
             EngineKind::Godot => godot::Engine::at(path).map(Self::Godot),
+            EngineKind::Unity => None,
         }
     }
 
@@ -250,6 +271,12 @@ mod tests {
         };
         assert_eq!(at("a", "Game.uproject"), EngineKind::Unreal);
         assert_eq!(at("b", "project.godot"), EngineKind::Godot);
+        fs::create_dir_all(folder.join("c/Assets")).unwrap();
+        fs::create_dir_all(folder.join("c/ProjectSettings")).unwrap();
+        assert_eq!(
+            at("c", "ProjectSettings/ProjectVersion.txt"),
+            EngineKind::Unity
+        );
         assert!(Project::open(&folder).is_err());
         fs::remove_dir_all(folder).unwrap();
     }

@@ -716,9 +716,7 @@ impl Studio {
             return Strung::Fine;
         }
         self.repose();
-        self.changes
-            .push((self.strokes.len(), Change::Shape(grab.before)));
-        self.undone.clear();
+        self.did(Change::Shape(grab.before));
         if let Some(document) = &mut self.document {
             document.release();
         }
@@ -1131,9 +1129,7 @@ impl Studio {
         }
         self.picked_strap = None;
         self.picked_muscles.clear();
-        self.changes
-            .push((self.strokes.len(), Change::Shape(before)));
-        self.undone.clear();
+        self.did(Change::Shape(before));
         self.repose();
         true
     }
@@ -1704,7 +1700,7 @@ mod tests {
         let name = studio.muscles()[1].clone();
         let line = studio.strap_line(&name);
         let at = camera.locate(line[1]);
-        let count = studio.changes.len();
+        let count = studio.undo.steps();
         studio.deselect();
         assert!(studio.muscles().is_empty() && studio.muscle_gizmo(&camera).is_none());
         // The first click takes all, the second one, and a third all again.
@@ -1715,7 +1711,7 @@ mod tests {
         }
         assert!(studio.lay_press(&camera, at));
         assert_eq!(studio.muscles_release(), Strung::TooShort);
-        assert_eq!(studio.changes.len(), count);
+        assert_eq!(studio.undo.steps(), count);
         studio.toggle_muscles(&name);
         assert!(studio.muscles().is_empty());
         studio.toggle_muscles(&name);
