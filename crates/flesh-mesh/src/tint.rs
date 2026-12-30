@@ -88,6 +88,9 @@ impl Tint {
         // It is measured a lot.
         let field = &field.clone().with_shortcuts();
         let ground = Ground::new(field, &strands, coats, Vec::new());
+        // Around solid limbs the skin swells up.
+        let swelling = field.plates().iter().map(|plate| plate.bulge);
+        let swelling = swelling.fold(0.0, f32::max);
         // Paint is on the body without clay.
         let height = |clay: Option<&Clay>| clay.map_or(0.0, |clay| clay.high().max(clay.depth()));
         let sizes = ground.relief_sizes();
@@ -101,14 +104,29 @@ impl Tint {
                 [0.0; 2]
             },
         };
+        // Skin is drawn up to what came through it. Once that moves, the skin under it shows too.
+        let is_pierced = field.plates().iter().any(|plate| plate.peel > 0.0);
+        let to_skin = |p: Vec3| {
+            let whole = ground.skin_distance(p);
+            if !is_pierced {
+                return whole;
+            }
+            let shown = field.shown_skin(p);
+            if shown.abs() < whole.abs() {
+                shown
+            } else {
+                whole
+            }
+        };
         let on_skin = Sheet {
             plate: None,
-            distance: &|p| ground.skin_distance(p),
+            distance: &to_skin,
             outside: &|p| p,
             is_touched: &is_touched,
-            spots: coats
-                .spots(None)
-                .map(|spots| (spots, height(field.coat().map(|coat| &**coat.clay())))),
+            spots: coats.spots(None).map(|spots| {
+                let clay = height(field.coat().map(|coat| &**coat.clay()));
+                (spots, clay + swelling)
+            }),
             sizes: &sizes,
             corner: (has_relief || asks_depth).then_some(&skin_corner),
             seams: &|p, radius| ground.seams_near(p, radius, None),

@@ -767,6 +767,12 @@ impl Field {
         field
     }
 
+    /// Distance to the skin as it shows, drawn up to the plates that came through it. Those
+    /// stick out of [`whole_skin`](Self::whole_skin) without that.
+    pub fn shown_skin(&self, p: Vec3) -> f32 {
+        self.skin(p, self.undrifted(p))
+    }
+
     /// Whether the surface at a point is a plate, an eye or a tooth, and not skin.
     pub fn is_hard_at(&self, p: Vec3) -> bool {
         self.hard(p) < self.skin(p, self.undrifted(p))
