@@ -252,7 +252,7 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     most = min(d + doubt, min(most_here, most_before));
 
     // Webs and heads only bring the skin closer, and are always looked at.
-    let web_count = sizes.webs;
+    let web_count = count_webs();
     for (var i = 0u; i < web_count && spend(); i++) {
         let away = (distance(c, webs[i].center) - webs[i].radius) / webs[i].steep;
         if away < d + webs[i].softness {
@@ -263,7 +263,7 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     var skin = melted.distance;
     // Everything after this only brings the skin closer.
     let soft_doubt = min(melted.slope * r, max(most - skin, 0.0));
-    let plate_count = sizes.plates;
+    let plate_count = count_plates();
     let plate_words = map[MAP_CELL_WORDS] - CELL_MASKS - words;
     for (var word = 0u; word < plate_words && spend(); word++) {
         var marked = 0u;
@@ -532,7 +532,7 @@ fn has_thin(to: u32, c: vec3f) -> bool {
             }
         }
     }
-    for (var i = 0u; i < sizes.webs && spend(); i++) {
+    for (var i = 0u; i < count_webs() && spend(); i++) {
         let away = distance(p, webs[i].center) - webs[i].radius;
         if away < reach && min(webs[i].thick0, webs[i].thick1) < thin {
             if web_distance(i, p) < reach * webs[i].steep {
@@ -541,7 +541,7 @@ fn has_thin(to: u32, c: vec3f) -> bool {
         }
     }
     // Every tooth ends in a point.
-    for (var i = 0u; i < sizes.heads && spend(); i++) {
+    for (var i = 0u; i < count_heads() && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         let size = head_data[at + 3u];
         if head_data[at + 19u] <= 0.0 || head_data[at + 25u] <= 0.0 {

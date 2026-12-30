@@ -1478,3 +1478,21 @@ fn skin_that_a_leg_covered_comes_out_smooth_when_the_leg_moves_away() {
     };
     assert!(is_lost(0.0) && !is_lost(-0.08));
 }
+
+#[test]
+fn two_looks_are_enough_for_a_point_of_smooth() {
+    let mut clay = Clay::new(lumpy());
+    let mut stroke = Scar::sculpting(Brush::Smooth, 0.04, 0.6);
+    for i in 0..4 {
+        let from = Vec3::new(0.005 * i as f32, 0.0, 1.0);
+        let p = lumpy().raycast(from, -Vec3::Z).expect("it is below");
+        stroke.extend(clay.bind(p));
+    }
+    // First the coarse grid, and then the fine one, which goes by that.
+    for look in 0..2 {
+        let survey = clay.survey_for(&stroke, 0);
+        let survey = survey.unwrap_or_else(|| panic!("nothing to do in look {look}"));
+        assert!(clay.learn(&survey.run()));
+    }
+    assert!(clay.survey_for(&stroke, 0).is_none());
+}
