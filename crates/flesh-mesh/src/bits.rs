@@ -190,6 +190,8 @@ pub(crate) fn teeth(head: &PosedHead, count: usize, joints: [usize; 2]) -> Shape
 /// How many rows of quads soft skin in a gap has at least, and how much of it goes along with
 /// the limb that comes out of there.
 const SEAT_ROWS: usize = 5;
+/// The same for the edge of the gap with its rim.
+const RIM_ROWS: usize = 3;
 const GOES_ALONG: f32 = 0.6;
 /// How often folded places of a solid limb are evened out at most.
 const ROUNDS: usize = 24;
@@ -491,6 +493,83 @@ pub(crate) fn limb(
         normals: mesh.normals(),
         weights: mesh.points.iter().map(|p| shares(*p)).collect(),
         mesh,
+    }
+}
+
+/// How much finer the mesh of a solid limb has to be for its windows: `most` or more cuts.
+pub(crate) fn fine_enough(plate: &PosedPlate, most: usize, limit: usize) -> usize {
+    let Some(thin) = plate.windows.iter().map(|w| w.thick).reduce(f32::min) else {
+        return most;
+    };
+    let around = TAU * plate.thickness * (1.0 / plate.narrow).max(1.0);
+    let quad = |cuts: usize| around / (8 << cuts) as f32;
+    (most..limit)
+        .find(|cuts| quad(*cuts) < 0.6 * thin)
+        .unwrap_or(limit)
+}
+
+/// Adds the edges of all windows to the mesh of a plate that has none in it, and moves what
+/// lies in them out of the way.
+pub(crate) fn open_up(
+    shape: &mut Shape,
+    plate: &PosedPlate,
+    cuts: usize,
+    distance: impl Fn(Vec3) -> f32,
+    shares: impl Fn(Vec3) -> Vec<(usize, f32)>,
+) {
+    for p in &mut shape.mesh.points {
+        *p = plate.under_windows(*p);
+    }
+    for (which, window) in plate.windows.iter().enumerate() {
+        let [around, rings] = [8 << cuts, RIM_ROWS << cuts];
+        let turn = |k: usize| k as f32 * TAU / around as f32;
+        let far = |row: usize| row as f32 / rings as f32;
+        let step = 0.02 * window.thick;
+        let slope = |p: Vec3| {
+            let off = |way: Vec3| distance(p + way * step) - distance(p - way * step);
+            Vec3::new(off(Vec3::X), off(Vec3::Y), off(Vec3::Z)) / (2.0 * step)
+        };
+        let spot = |(row, k): (usize, usize)| {
+            let mut p = plate.rim_spot(which, turn(k), far(row));
+            // What is deep down is out of sight, and has no surface to find but the bottom.
+            let rounds = if far(row) < 0.2 { 0 } else { 4 };
+            for _ in 0..rounds {
+                let slope = slope(p);
+                let most = 0.15 * window.thick;
+                let away = distance(p) / slope.length_squared().max(0.25);
+                p -= slope * away.clamp(-most, most);
+            }
+            if row == rings {
+                p -= slope(p).normalize_or_zero() * (0.04 * window.thick);
+            }
+            p
+        };
+        let all = (0..=rings).flat_map(|row| (0..around).map(move |k| (row, k)));
+        let points: Vec<Vec3> = all.map(spot).collect();
+        let first = shape.mesh.points.len();
+        let cells = (0..rings).flat_map(|row| (0..around).map(move |k| (row, k)));
+        let corners =
+            |(row, k): (usize, usize)| [(row, k), (row + 1, k), (row + 1, k + 1), (row, k + 1)];
+        let index = |(row, k): (usize, usize)| (row * around + k % around) as u32;
+        let quads: Vec<[u32; 4]> = cells.clone().map(|cell| corners(cell).map(index)).collect();
+        // Flat, it is a ring as well.
+        let flats = cells.map(|cell| Flat {
+            island: 1 + which as u32,
+            corners: corners(cell).map(|(row, k)| {
+                Vec2::from_angle(turn(k)) * (window.thick * (1.0 + 1.2 * far(row)))
+            }),
+        });
+        shape.mesh.flats.extend(flats);
+        let ring = Mesh {
+            points,
+            quads,
+            ..Mesh::default()
+        };
+        shape.normals.extend(ring.normals());
+        shape.weights.extend(ring.points.iter().map(|p| shares(*p)));
+        let quads = ring.quads.iter().map(|quad| quad.map(|i| i + first as u32));
+        shape.mesh.quads.extend(quads);
+        shape.mesh.points.extend(ring.points);
     }
 }
 

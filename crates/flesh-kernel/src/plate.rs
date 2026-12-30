@@ -1358,6 +1358,20 @@ impl PosedPlate {
         self.outside(window.spot(turn, out, |q| self.whole(q)))
     }
 
+    /// About where a point of the rim around a window is: `out` goes from 0, deep down in the
+    /// opening, to 1, where the rim ends.
+    pub fn rim_spot(&self, window: usize, turn: f32, out: f32) -> Vec3 {
+        let window = &self.windows[window];
+        self.outside(window.rim(turn, out, |q| self.whole(q)))
+    }
+
+    /// Moves a point of its surface out of sight if there is a window.
+    pub fn under_windows(&self, p: Vec3) -> Vec3 {
+        let q = self.inside(p);
+        let moved = self.windows.iter().fold(q, |q, window| window.under(q));
+        if moved == q { p } else { self.outside(moved) }
+    }
+
     /// How high the highest rim around an opening stands out.
     pub fn rim_height(&self) -> f32 {
         self.windows.iter().map(Window::rise).fold(0.0, f32::max)

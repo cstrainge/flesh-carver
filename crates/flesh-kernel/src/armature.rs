@@ -1169,6 +1169,7 @@ impl Armature {
     /// Cuts a window for each solid limb with a seat into the hard things that it comes out
     /// of. It stays where it is on them when the limb swings.
     fn open_seats(&self, plates: &mut [PosedPlate], frames: &[(Vec3, Quat)]) {
+        let after = std::cell::OnceCell::new();
         let limbs = plates.iter().filter(|plate| plate.is_limb);
         let seated: Vec<_> = limbs
             .filter_map(|plate| {
@@ -1197,7 +1198,20 @@ impl Armature {
                     lean: now.reject_from_normalized(axis),
                     color: crate::light(limb.bone.form.seat_color),
                 };
-                (way != Vec3::ZERO).then_some((first, window))
+                // How thick it is how far along, since it can be a lot thicker further out.
+                let after = after.get_or_init(|| self.all_solid_after());
+                let after = |joint: &usize| after[*joint];
+                let joints = std::iter::successors(Some(pivot), after).take(64);
+                let mut far = 0.0;
+                let mut last = from.position;
+                let thick = joints.map(|joint| {
+                    let joint = self.joint(joint).1;
+                    far += joint.position.distance(last);
+                    last = joint.position;
+                    (far, joint.radius * (1.0 / plate.narrow).max(1.0))
+                });
+                let thick: Vec<_> = thick.collect();
+                (way != Vec3::ZERO).then_some((first, window, thick))
             })
             .collect();
         if seated.is_empty() {
@@ -1211,12 +1225,21 @@ impl Armature {
                     drawn.and_then(|drawn| self.find(&drawn.home))
                 }
             };
-            let windows = seated.iter().filter_map(|(limb, window)| {
+            let windows = seated.iter().filter_map(|(limb, window, thick)| {
                 // A limb never cuts itself, or what it carries.
                 if own.is_some_and(|own| self.comes_after(own, *limb)) {
                     return None;
                 }
-                window.through(plate)
+                // It opens what it grows from, and nothing that it only brushes past. If that is
+                // soft, it opens the armor on it.
+                let host = JointId(self.limbs[limb.0 - 1].parent);
+                if self.is_solid(host) {
+                    let own = own.filter(|_| plate.is_limb)?;
+                    if self.solid_root(own) != self.solid_root(host) {
+                        return None;
+                    }
+                }
+                window.through(plate, thick)
             });
             let windows: Vec<_> = windows.collect();
             plate.opened(windows.into_iter());

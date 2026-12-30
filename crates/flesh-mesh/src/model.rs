@@ -1,5 +1,6 @@
 use crate::maps::HashMap;
 use std::{
+    borrow::Cow,
     f32::consts::FRAC_PI_2,
     hash::{Hash, Hasher},
 };
@@ -11,7 +12,7 @@ use rayon::prelude::*;
 use crate::{
     Bend, Clip, Density, Face, Mesh, MeshError, Surface,
     bends::{Bending, Moves, bends, plate_shares, stretches},
-    bits::{ball, is_stub, limb, seat, teeth},
+    bits::{ball, fine_enough, is_stub, limb, open_up, seat, teeth},
     cage::missing,
     clips::JIGGLE,
     expressions::faces,
@@ -21,9 +22,6 @@ use crate::{
     unwrap::{Flat, unwrap},
     weights::{Shares, held, mix, strongest},
 };
-
-/// How long the edges of a hard limb are where another one comes out of it, in radii of that.
-const HOLED: f32 = 1.6;
 
 /// How long the edges around a limb are in the lightest version, relative to the size of
 /// the creature.
@@ -372,6 +370,12 @@ impl Model {
         }
         let stiff = armature.without_strings();
         let is_hard = layer != Layer::Flesh;
+        // The edges of its openings are made on their own.
+        let has_windows = field.plates().iter().any(|plate| !plate.windows.is_empty());
+        let shut = match has_windows {
+            true => Cow::Owned(field.clone().without_windows()),
+            false => Cow::Borrowed(field),
+        };
         let plates = field.plates().par_iter().enumerate();
         let plates = plates.filter(|_| is_hard).map(|(i, plate)| {
             if plate.is_limb {
@@ -384,24 +388,15 @@ impl Model {
                     () if plate.thickness > STOUT * size || is_stub(plate) => CUTS + 1,
                     () => CUTS,
                 };
-                // Its rows and columns cannot run around a hole.
-                if let Some(thin) = plate.windows.iter().map(|w| w.thick).reduce(f32::min) {
-                    let density = Density {
-                        edge: density.edge.min(HOLED * thin),
-                        ..density
-                    };
-                    let shares = |p: &Vec3| skeleton.on_solid(armature, &plate.name, *p);
-                    let weigh = |mesh: &Mesh| mesh.points.iter().map(shares).collect();
-                    let versions = versions([Surface::plate(field, i); 2], density, weigh);
-                    if versions.is_ok() {
-                        return (plate, versions);
-                    }
-                }
+                let most = fine_enough(plate, most, CUTS + 2);
                 let versions = (0..=CUTS).map(|cut| {
                     let cuts = most.saturating_sub(cut);
-                    let distance = |p: Vec3| field.plate_distance(i, p);
+                    let distance = |p: Vec3| shut.plate_distance(i, p);
                     let shares = |p: Vec3| skeleton.on_solid(armature, &plate.name, p);
-                    limb(plate, [cuts, most], distance, shares)
+                    let mut shape = limb(plate, [cuts, most], distance, shares);
+                    let distance = |p: Vec3| field.plate_distance(i, p);
+                    open_up(&mut shape, plate, CUTS - cut, distance, shares);
+                    shape
                 });
                 return (plate, Ok(versions.collect()));
             }
@@ -412,8 +407,19 @@ impl Model {
             let shares = skeleton.wrung(shares, plate.center);
             (
                 plate,
-                versions([Surface::plate(field, i); 2], density, |mesh| {
+                versions([Surface::plate(&shut, i); 2], density, |mesh| {
                     vec![shares.clone(); mesh.points.len()]
+                })
+                .map(|mut versions| {
+                    for (cut, shape) in versions.iter_mut().enumerate() {
+                        // Without this its texture has no place for the edges of openings.
+                        if !shape.mesh.flats.is_empty() {
+                            let distance = |p: Vec3| field.plate_distance(i, p);
+                            let shares = |_: Vec3| shares.clone();
+                            open_up(shape, plate, CUTS - cut, distance, shares);
+                        }
+                    }
+                    versions
                 }),
             )
         });

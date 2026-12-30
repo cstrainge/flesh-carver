@@ -874,13 +874,15 @@ const WINDOW_GAP = 0.55;
 const WINDOW_RIM = 0.2;
 const WINDOW_BAND = 0.5;
 const WINDOW_SUNK = 0.3;
-const WINDOW_FOLD = 0.07;
-const WINDOW_PRESSED = 1.6;
-const WINDOW_FOLDS = 3.2;
+const WINDOW_FOLD = 0.1;
+const WINDOW_PRESSED = 1.2;
+const WINDOW_FOLDS = 1.7;
+const WINDOW_UNEVEN = 1.3;
+const WINDOW_DEEPER = 0.5;
 const WINDOW_SPREAD = 0.18;
 const WINDOW_EDGE = 0.16;
-
-const WINDOW_UNDER = 0.4;
+// With the bit further that its color goes.
+const WINDOW_UNDER = 0.6;
 
 // The color of bare skin at `p`, which is `clay` unless it is painted soft skin in an opening.
 // Keep it the same as `bare_light` in the kernel's field.rs.
@@ -944,10 +946,18 @@ fn plate_opened(index: u32, q: vec3f, whole: f32) -> Opened {
         let edge = WINDOW_EDGE * unit * open;
         let round = max(edge - abs(high + away), 0.0);
         raised = min(raised, high);
-        opened = max(opened, max(high, -away) + round * round / (4.0 * max(edge, 1e-9)));
-        let leans = clamp(dot(lean.xyz, across) / max(out, 1e-6), -0.5, 1.0);
-        let fold = WINDOW_FOLD * unit * open * (1.0 + WINDOW_PRESSED * leans);
-        let sunk = whole + WINDOW_SUNK * open * unit - fold * sin(6.2831853 * WINDOW_FOLDS * out / unit);
+        let depth = (WINDOW_SUNK + WINDOW_FOLD * (1.0 + WINDOW_PRESSED + WINDOW_DEEPER) + WINDOW_EDGE)
+            * open * unit;
+        let cut = max(high, -away) + round * round / (4.0 * max(edge, 1e-9));
+        opened = max(opened, min(cut, whole + depth));
+        let way = across / max(out, 1e-6);
+        let leans = clamp(dot(lean.xyz, way), -0.5, 1.0);
+        let grown = min(out / unit, 1.0);
+        let uneven = WINDOW_UNEVEN * (way.y + way.z * (0.6 + way.y)) * grown;
+        let deeper = WINDOW_DEEPER * (0.8 * way.z - 0.6 * way.y) * grown;
+        let fold = WINDOW_FOLD * unit * open * (1.0 + WINDOW_PRESSED * leans + deeper);
+        let sunk = whole + WINDOW_SUNK * open * unit
+            - fold * sin(6.2831853 * WINDOW_FOLDS * out / unit + uneven);
         soft = min(soft, max(sunk, away - 0.5 * unit));
     }
     return Opened(max(raised, opened), soft);
