@@ -595,9 +595,7 @@ impl Studio {
         if let Some(held) = grab.grip {
             self.remember_bones(grab.before, held.pose, held.strokes);
         } else {
-            self.changes
-                .push((self.strokes.len(), Change::Shape(grab.before)));
-            self.undone.clear();
+            self.did(Change::Shape(grab.before));
         }
         if is_rounded {
             self.rebuild();
@@ -610,7 +608,7 @@ impl Studio {
     pub fn delete_group(&mut self) -> bool {
         self.drop_joint();
         let before = self.whole();
-        let changes = self.changes.len();
+        let done = self.undo.steps();
         let steps = self.document.as_ref().map_or(0, Document::steps);
         let mut leaders = self.leaders(None);
         // From the ends of the limbs back, or the names of the others would change.
@@ -638,10 +636,9 @@ impl Studio {
                 },
             };
         }
-        if self.changes.len() > changes + 1 {
-            self.changes.truncate(changes);
+        if self.undo.steps() > done + 1 {
             let change = Change::Slider(Box::new(before));
-            self.changes.push((self.strokes.len(), change));
+            self.undo.squash(done, change);
             if let Some(document) = &mut self.document {
                 document.as_one_step(steps);
             }

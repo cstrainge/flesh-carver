@@ -41,6 +41,7 @@ mod map;
 pub mod marks;
 mod muscles;
 mod one_side;
+mod outside;
 mod overlay;
 mod pace;
 pub mod page;
@@ -65,6 +66,7 @@ mod studio;
 mod tint;
 mod tools;
 pub mod trip;
+pub mod unity;
 pub mod unreal;
 pub mod watch;
 

@@ -478,9 +478,7 @@ impl Studio {
     }
 
     fn keep(&mut self, before: Body) {
-        self.changes
-            .push((self.strokes.len(), Change::Shape(before)));
-        self.undone.clear();
+        self.did(Change::Shape(before));
     }
 
     /// Ends a change of the hide in hand, as one step to undo.
