@@ -628,6 +628,7 @@ impl Shell {
                 return cx.on_next_frame(window, |_, _, cx| cx.notify());
             }
         };
+        self.sharpness.held_up(now.elapsed(), now);
         if !is_behind && self.app.picture_is_there(now) {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }

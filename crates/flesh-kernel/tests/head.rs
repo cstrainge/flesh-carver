@@ -1268,6 +1268,34 @@ fn no_tooth_comes_out_through_the_other_jaw() {
     }
 }
 
+/// Exports open mouths while they make the skin, and a jaw that ends up inside of the chest
+/// for that leaves torn skin behind.
+#[test]
+fn a_mouth_goes_ajar_only_as_far_as_the_chest_lets_it() {
+    // How far the shape of the creature is from the one with its mouth fully ajar.
+    let held_back = |thick: f32| {
+        let joint = |y, z, radius| Joint::new(Vec3::new(0.0, y, z), radius, 0.02);
+        let mut armature = Armature::new("chest", joint(0.0, 0.0, thick));
+        let skull = joint(0.215, -0.02, thick.min(0.05));
+        let skull = armature.grow(Armature::ROOT, "skull", skull, Bone::default());
+        armature.grow(skull, "nose", joint(0.215, 0.23, 0.03), Bone::default());
+        let mut head = neck().heads()[0].clone();
+        head.mouth = Some(Mouth::default());
+        armature.add_head(head);
+        let field = armature.compile().unwrap();
+        let [ajar, wide] = [
+            field.with_mouths_ajar(0.1, 0.5),
+            field.with_mouths_open(0.5),
+        ];
+        let below = (0..40).map(|i| Vec3::new(0.0, 0.215 - 0.005 * i as f32, 0.2));
+        let apart = below.map(|p| (ajar.distance(p).value - wide.distance(p).value).abs());
+        apart.fold(0.0, f32::max)
+    };
+    let [near, far] = [0.17, 0.02].map(held_back);
+    assert!(near > 0.01, "{near}");
+    assert!(far < 1e-6, "{far}");
+}
+
 #[test]
 fn a_tooth_is_a_fang_or_a_peg_or_a_chisel() {
     let mut armature = neck();
