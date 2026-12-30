@@ -5,7 +5,7 @@
 //! root's. A part without a side in its
 //! name is its own twin if it is in the middle, and has none anywhere else.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use glam::{Quat, Vec3};
 
@@ -334,10 +334,13 @@ impl Scar {
             let from = flesh.plate(&anchor.bone)?.turn;
             Some([from, flesh.plate(&body.twin(&anchor.bone)?)?.turn])
         });
+        // All are on a few bones, and to look for one takes a while.
+        let mut bones: HashMap<&Arc<str>, Option<Arc<str>>> = HashMap::new();
         let points = self.points().iter().map(|anchors| {
             let twins = anchors.iter().filter_map(|anchor| {
+                let bone = bones.entry(&anchor.bone);
                 let mut twin = Anchor {
-                    bone: body.twin(&anchor.bone)?,
+                    bone: bone.or_insert_with(|| body.twin(&anchor.bone)).clone()?,
                     ..anchor.clone()
                 };
                 twin.coords.direction = mirrored(twin.coords.direction);

@@ -236,6 +236,8 @@ pub(super) struct Sculpting {
     /// The first stretch that is not all in the clay, and how many of its points are.
     behind: usize,
     done: usize,
+    /// The stretch that is all in there but for [`Clay::even_out`].
+    unfinished: Option<usize>,
     /// Whether the last stretch gets no more points.
     is_over: bool,
     /// Whether all of it was done on the other side too.
@@ -417,6 +419,7 @@ impl Studio {
             press: self.press,
             behind: 0,
             done: 0,
+            unfinished: None,
             is_over: false,
             is_mirrored: self.mirror,
             hold: is_move.then_some([hit, q, facing, right]),
@@ -798,7 +801,16 @@ impl Studio {
     fn lay_dabs(&mut self, all: bool) {
         let start = Instant::now();
         let mut laid = 0;
-        while let Some((i, mut new)) = self.next_dabs() {
+        loop {
+            if self.finish_stretch() {
+                laid += 1;
+                if !all && start.elapsed() * (laid + 1) / laid > BITE {
+                    return;
+                }
+            }
+            let Some((i, mut new)) = self.next_dabs() else {
+                return;
+            };
             let scar = self.strokes.last().map(|stroke| stroke[i].clone());
             let (Some(sculpting), Some(scar)) = (&mut self.sculpting, scar) else {
                 return;
@@ -822,9 +834,11 @@ impl Studio {
                 new.end = new.start + 1;
             }
             self.shape_stroke(scar.mask(), &on[0], &on[1], |clay, _| {
-                clay.sculpt(&scar, new.clone());
-                if let Some(twin) = &twin {
-                    clay.sculpt(twin, new.clone());
+                for scar in [Some(&scar), twin.as_ref()].into_iter().flatten() {
+                    match in_bites {
+                        true => clay.sculpt_roughly(scar, new.clone()),
+                        false => clay.sculpt(scar, new.clone()),
+                    }
                 }
                 for (i, echo) in echoes.iter().enumerate() {
                     for (scar, new) in echo {
@@ -834,6 +848,8 @@ impl Studio {
             });
             if let Some(sculpting) = &mut self.sculpting {
                 (sculpting.behind, sculpting.done) = (i, new.end);
+                let is_end = new.end == scar.points().len();
+                sculpting.unfinished = (in_bites && is_end).then_some(i);
             }
             // The next one will take about as long as these did.
             laid += 1;
@@ -843,20 +859,43 @@ impl Studio {
         }
     }
 
+    /// Does what is left to do for a stretch that is all in the clay. Returns whether there was
+    /// anything.
+    fn finish_stretch(&mut self) -> bool {
+        let Some(sculpting) = &mut self.sculpting else {
+            return false;
+        };
+        let Some(i) = sculpting.unfinished.take() else {
+            return false;
+        };
+        let on = [sculpting.plate.clone(), sculpting.twin.clone()];
+        let scar = self.strokes.last().map(|stroke| stroke[i].clone());
+        if let Some(scar) = scar {
+            // The other side goes along with it.
+            self.shape_stroke(scar.mask(), &on[0], &on[1], |clay, _| clay.even_out(&scar));
+        }
+        true
+    }
+
     /// Whether the stroke in hand has points that are not in the clay yet, because that would
     /// have held up the picture.
     pub fn is_stroke_behind(&self) -> bool {
-        self.next_dabs().is_some()
+        self.next_dabs().is_some() || self.is_unfinished()
+    }
+
+    fn is_unfinished(&self) -> bool {
+        let sculpting = self.sculpting.as_ref();
+        sculpting.is_some_and(|sculpting| sculpting.unfinished.is_some())
     }
 
     /// Puts some more of them in the clay. Returns whether it did.
     pub fn follow_stroke(&mut self) -> bool {
-        let next = self.next_dabs();
-        if next.is_none() {
+        let next = (self.next_dabs(), self.is_unfinished());
+        if !self.is_stroke_behind() {
             return false;
         }
         self.lay_dabs(false);
-        self.next_dabs() != next
+        (self.next_dabs(), self.is_unfinished()) != next
     }
 
     /// Pulls what is in hand this far from where it was.
