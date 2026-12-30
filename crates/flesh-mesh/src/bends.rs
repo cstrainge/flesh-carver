@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use flesh_kernel::{Armature, Field, JointId, Pose, PosedHead, Quat, Vec2, Vec3};
 use rayon::prelude::*;
 
@@ -34,6 +36,8 @@ const FAR: f32 = 0.9;
 const BROAD: f32 = 0.15;
 /// Rounds of evening out normals for that at most.
 const ROUNDS: f32 = 60.0;
+/// Neighbors are taken apart by this many times their distance at most.
+const STEEP: f32 = 3.0;
 /// Rounds of filling in what is hidden in the crease from the skin around it.
 const FILL: usize = 40;
 /// Rounds of evening out the shape, or it would show the borders of the crease.
@@ -373,8 +377,7 @@ impl Bent<'_> {
         let reach = DRAG * self.shift.length().max(1e-6);
         // How far each point is from the limb along the skin.
         let mut far: Vec<f32> = whole.iter().map(|share| (1.0 - share) * reach).collect();
-        let mut open: std::collections::VecDeque<usize> =
-            (0..points.len()).filter(|i| whole[*i] > 0.0).collect();
+        let mut open: VecDeque<usize> = (0..points.len()).filter(|i| whole[*i] > 0.0).collect();
         while let Some(i) = open.pop_front() {
             for n in near[i].iter().map(|n| *n as usize) {
                 let there = far[i] + points[i].distance(points[n]);
@@ -651,6 +654,7 @@ impl Bent<'_> {
                 heights[i] = height;
             }
         }
+        calm(&mut heights, &outward, points, near);
         let coat = self.fields[1].coat();
         let held = |i: usize| coat.and_then(|coat| coat.held(points[i]));
         let held: Vec<_> = (0..points.len()).into_par_iter().map(held).collect();
@@ -708,6 +712,35 @@ fn broad_normals(shape: &Shape, near: &[Vec<u32>], size: f32) -> Vec<Vec3> {
     }
     let broad = broad.into_iter().zip(&shape.normals);
     broad.map(|(broad, own)| broad.normalize_or(*own)).collect()
+}
+
+/// Brings heights down until no side of a quad gets much longer than [`STEEP`] times what it is.
+/// Skin that ends up inside of other flesh, or in a deep crease, would tear otherwise.
+fn calm(heights: &mut [f32], outward: &[Vec3], points: &[Vec3], near: &[Vec<u32>]) {
+    let most = near.par_iter().enumerate().map(|(i, near)| {
+        let sides = near.iter().map(|n| {
+            // Ways that spread carry neighbors apart the further they go.
+            let spread = outward[i].distance(outward[*n as usize]).max(1e-6);
+            STEEP * points[i].distance(points[*n as usize]) / spread
+        });
+        sides.fold(f32::INFINITY, f32::min)
+    });
+    let most: Vec<f32> = most.collect();
+    for (height, most) in heights.iter_mut().zip(most) {
+        *height = height.clamp(-most, most);
+    }
+    let mut open: VecDeque<usize> = (0..points.len()).collect();
+    while let Some(i) = open.pop_front() {
+        for n in near[i].iter().map(|n| *n as usize) {
+            let step = STEEP * points[i].distance(points[n]);
+            let [low, high] = [heights[i].min(0.0) - step, heights[i].max(0.0) + step];
+            let there = heights[n].clamp(low, high);
+            if (there - heights[n]).abs() > 1e-2 * step {
+                heights[n] = there;
+                open.push_back(n);
+            }
+        }
+    }
 }
 
 /// Which quads have a point that changed, or are next to one that has.
