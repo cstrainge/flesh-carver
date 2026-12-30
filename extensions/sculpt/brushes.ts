@@ -44,6 +44,12 @@ export const FORMULAS: Record<string, string> = {
     from_side = 0.4 * abs(much) * side * near
     rise = -0.35 * much * exp(-4.5 * edge) * near`,
 
+  /** Draws the clay together under the middle of the stroke, or pushes it apart. */
+  Pinch: `${NEAR}
+    detail = 0.5
+    thick = 0.6
+    from_side = 0.9 * much * side * fade(away) * flat / 7.1111`,
+
   Smooth: `${NEAR}
     evens = 0.7 * abs(much) * fade(away) * flat`,
 

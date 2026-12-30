@@ -81,7 +81,8 @@ export interface Skin {
  *
  * - `rise`: how far the skin moves out there. Below zero it moves in.
  * - `evens`: how much of the way it goes to being as even as the skin around it, from 0 to 1.
- * - `from_side`, `from_ahead`, `from_up`: where the skin there is brought from.
+ * - `from_side`, `from_ahead`, `from_up`: where the skin there is brought from. A formula with none
+ *   of the two above carries fine detail along whole. With `rise`, it ends up as fine as the brush.
  *
  * What a formula can look at:
  *
