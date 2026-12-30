@@ -5,6 +5,7 @@ use glam::{Quat, Vec2, Vec3};
 use crate::{
     Contour, CrossSection, Distance, Miter, Shaped,
     clay::share_out,
+    contour::turned_ends,
     memo::{Digest, Memo},
 };
 
@@ -330,6 +331,14 @@ impl TaperedCapsule {
         }
         self.wring = wring;
         self.miter = self.miter.wrung(wring, self.widest() * self.inv_length);
+        // The line of a curved limb goes on into the next bone, so its ends turn as well.
+        if self.curve != [Vec2::ZERO; 2] {
+            self.curve = turned_ends(self.curve, wring);
+            if self.shaped.is_none() {
+                self.bow.slopes = self.curve;
+                self.slope_bound = self.slope_bound.max(self.bowed_slope());
+            }
+        }
         let is_round = self.sections == [CrossSection::ROUND; 2] && self.shaped.is_none();
         if self.inv_length > 0.0 && !is_round {
             // How steep it is around the bone, at most, is how steep it gets along it.

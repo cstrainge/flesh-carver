@@ -1248,6 +1248,8 @@ fn clay_to_mold(posed: vec3f, skin: f32, skips: bool) -> vec4f {
     // The flesh may be fuller here than it was there. At a crease the way to the skin turns, and
     // the way out from the bones takes over.
     let out = (q - foot) / max(length(q - foot), 1e-9);
+    // Only at the point of a joint, where the way to the skin cannot be trusted.
+    let pointed = min(4.0 * firm, 1.0);
     var share = 1.0;
     var first_way = vec3f(0.0);
     var first_steep = 0.0;
@@ -1261,7 +1263,8 @@ fn clay_to_mold(posed: vec3f, skin: f32, skips: bool) -> vec4f {
         let base = clay_page(clay_data[cell], fract(at) * 8.0);
         let slope = base.yzw / voxel;
         let steep = length(slope);
-        let own = clamp((dot(slope, out) / max(steep, 1e-6) - 0.5) / 0.3, 0.0, 1.0);
+        let agrees = clamp((dot(slope, out) / max(steep, 1e-6) - 0.5) / 0.3, 0.0, 1.0);
+        let own = 1.0 - (1.0 - agrees) * pointed;
         let way = mix(out, slope, own);
         let off = mix(out, slope / max(steep * steep, 0.25), own) * (base.x - skin);
         if step == 0 {

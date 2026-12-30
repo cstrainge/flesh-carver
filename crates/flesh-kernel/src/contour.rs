@@ -208,13 +208,9 @@ impl Miter {
     /// For flesh that is turned about the bone by these angles at its ends. Its sections turn
     /// along, or the last one of a bone and the first one of the next would no longer lie on
     /// each other. `width` is as in [`eased`](Self::eased).
-    pub(crate) fn wrung(self, [from, to]: [f32; 2], width: f32) -> Self {
-        let turned = |slope: Vec2, angle: f32| {
-            let (sin, cos) = angle.sin_cos();
-            Vec2::new(slope.x * cos + slope.y * sin, slope.y * cos - slope.x * sin)
-        };
+    pub(crate) fn wrung(self, wring: [f32; 2], width: f32) -> Self {
         let [a, b] = self.slopes;
-        let slopes = [turned(a, from), turned(b, to)];
+        let slopes = turned_ends(self.slopes, wring);
         let is_tighter = slopes[0].distance(slopes[1]) > a.distance(b);
         let wrung = Self { slopes, ..self };
         if is_tighter {
@@ -295,6 +291,16 @@ impl Miter {
         let off = self.offset(t);
         Vec3::new(off.x, t, off.y)
     }
+}
+
+/// How a line leaves a bone at its two ends, once the flesh there is turned about the bone by
+/// these angles.
+pub(crate) fn turned_ends([a, b]: [Vec2; 2], [from, to]: [f32; 2]) -> [Vec2; 2] {
+    let turned = |slope: Vec2, angle: f32| {
+        let (sin, cos) = angle.sin_cos();
+        Vec2::new(slope.x * cos + slope.y * sin, slope.y * cos - slope.x * sin)
+    };
+    [turned(a, from), turned(b, to)]
 }
 
 /// The piece of a [`Contour`] that a bone has, from where to where along the limb.

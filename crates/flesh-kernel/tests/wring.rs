@@ -336,3 +336,31 @@ fn flesh_of_any_shape_goes_on_across_a_twisted_elbow() {
     arm.set_wring(elbow, 0.0);
     assert!(gap(&arm, 1.2) > 0.01);
 }
+
+#[test]
+fn a_curved_limb_stays_smooth_across_a_twisted_elbow() {
+    let joint = |at| Joint::new(at, 0.05, 0.02);
+    let bone = || Bone {
+        is_curved: true,
+        ..Bone::default()
+    };
+    let knee = Vec3::new(0.4, 0.0, 0.0);
+    let end = Vec3::new(0.7, 0.25, 0.0);
+    let mut arm = Armature::new("arm.0", joint(Vec3::ZERO));
+    let elbow = arm.grow(Armature::ROOT, "arm.1", joint(knee), bone());
+    arm.grow(elbow, "arm.2", joint(end), bone());
+    arm.set_turning(elbow, elbow_hinge());
+    // How far the line in the middle turns right at the elbow.
+    let kink = |arm: &Armature| {
+        let mut pose = Pose::default();
+        pose.bend(elbow, Quat::from_axis_angle((end - knee).normalize(), 1.2));
+        let field = arm.compile_posed(&pose).unwrap();
+        let [before, after] = ["arm.1", "arm.2"].map(|name| &field.part(name).unwrap().posed);
+        let into = before.middle(1.0) - before.middle(0.99);
+        into.angle_between(after.middle(0.01) - after.middle(0.0))
+    };
+    let wound = kink(&arm);
+    assert!(wound < 0.03, "{wound}");
+    arm.set_wring(elbow, 0.0);
+    assert!(kink(&arm) > 0.2);
+}

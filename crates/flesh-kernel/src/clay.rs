@@ -5133,6 +5133,8 @@ impl Coat {
         // bones hardly does, so that takes over there. Deep in a fold this can go a long way, and
         // then the card's coarser numbers end up somewhere else. So these are the same.
         let out = (q - foot).normalize_or_zero();
+        // Only at the point of a joint, where the way to the skin cannot be trusted.
+        let pointed = (4.0 * firm).min(1.0);
         let mut share = 1.0;
         let mut last = None;
         for _ in 0..2 {
@@ -5142,6 +5144,7 @@ impl Coat {
             let steep = slope.length();
             let agrees = slope.dot(out) / steep.max(1e-6);
             let own = ((agrees - TURNS[0]) / (TURNS[1] - TURNS[0])).clamp(0.0, 1.0);
+            let own = 1.0 - (1.0 - own) * pointed;
             let step = out.lerp(slope / (steep * steep).max(0.25), own) * (base - skin);
             // From skin to skin it goes straight along one way, and the first step gets there.
             let way = out.lerp(slope, own);
