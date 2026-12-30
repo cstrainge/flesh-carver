@@ -108,6 +108,7 @@ impl App {
         self.notices = creature.notices;
         self.ground = None;
         self.tall = None;
+        self.measuring = None;
         // Even the same file may have changed.
         self.reload = Reload::default();
         self.take_up_layer();

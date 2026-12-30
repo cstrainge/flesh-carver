@@ -44,6 +44,10 @@ brush changes, and opens without the plugin.
 two rows of cups along a limb, sized by how thick the limb is. Melt lets drips run down the skin.
 Everything that they do is in one file, and it uses nothing that other plugins can't use.
 
+A formula with `cover` paints a mask instead of moving the clay, if the stroke names one.
+[`examples/extensions/grime`](../examples/extensions/grime) looks at how hollow the skin is, and
+lets dirt settle into folds and creases.
+
 The names that a formula knows are listed at `Brush` in
 [`flesh-carver.ts`](../crates/flesh-plugins/sdk/flesh-carver.ts).
 

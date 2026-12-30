@@ -445,6 +445,7 @@ impl App {
     }
 
     pub fn button(&mut self, button: MouseButton, is_down: bool) {
+        self.under_pointer.set(None);
         self.hear(|| Step::Button(button, is_down));
         self.rested = None;
         self.follow_trail();
