@@ -176,7 +176,7 @@ pub struct Desk<'a> {
     pub print: Option<Print>,
     /// The same for an export.
     pub order: Option<Parcel>,
-    /// What of the creature neither of them can take along.
+    /// What of the creature an `.obj` can't take along.
     pub stays_behind: Option<&'static str>,
     pub can_undo: bool,
     pub can_redo: bool,

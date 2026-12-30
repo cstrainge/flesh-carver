@@ -18,6 +18,7 @@ use rayon::prelude::*;
 use crate::{
     MeshError,
     pieces::{Cell, Cuts},
+    strands::{Strand, Strands},
 };
 
 /// How to print a creature. All lengths are in millimeters.
@@ -115,14 +116,32 @@ impl Solid {
     /// The same in as many pieces as it takes, from the ground up. The first one has the
     /// notices for all.
     pub fn pieces(flesh: &Field, print: &Print) -> Result<Vec<Self>, MeshError> {
-        let shape = Shape::new(flesh);
+        Self::with_strands(flesh, &[], print)
+    }
+
+    /// The same with hair and feathers on it.
+    pub fn with_strands(
+        flesh: &Field,
+        strands: &[Strand],
+        print: &Print,
+    ) -> Result<Vec<Self>, MeshError> {
+        let shape = Shape {
+            strands: Strands::new(strands, 0.0),
+            ..Shape::new(flesh)
+        };
         // First roughly, for the size and for the walls.
         let radius = flesh.bounding_sphere().1;
         let rough = Skin::new(&shape, radius / 120.0);
-        let bounds = rough.bounds()?;
+        let mut bounds = rough.bounds()?;
+        // Hair is finer than this look.
+        if let Some([low, high]) = shape.strands.bounds() {
+            bounds = [bounds[0].min(low), bounds[1].max(high)];
+        }
         let scale = print.size / (bounds[1] - bounds[0]).max_element();
+        let least = 0.5 * print.least / scale;
         let shape = Shape {
-            least: 0.5 * print.least / scale,
+            least,
+            strands: Strands::new(strands, least),
             ..shape
         };
         let cell = print.detail() / scale;
@@ -229,6 +248,7 @@ impl Solid {
 /// What gets printed.
 struct Shape<'a> {
     flesh: &'a Field,
+    strands: Strands,
     /// Bones are at least this thick, in radius.
     least: f32,
     hollow: Option<Hollow>,
@@ -240,6 +260,7 @@ impl<'a> Shape<'a> {
     fn new(flesh: &'a Field) -> Self {
         Self {
             flesh,
+            strands: Strands::default(),
             least: 0.0,
             hollow: None,
             cuts: None,
@@ -249,6 +270,7 @@ impl<'a> Shape<'a> {
     /// How far a point is from the outside, below zero if it is in there.
     fn outside(&self, p: Vec3) -> f32 {
         let away = self.flesh.distance(p).value;
+        let away = self.strands.distance(p, away);
         if self.least == 0.0 {
             return away;
         }
@@ -292,7 +314,10 @@ impl<'a> Shape<'a> {
     fn room(&self) -> [Vec3; 2] {
         let (center, radius) = self.flesh.bounding_sphere();
         let radius = radius + self.least;
-        let all = [center - radius, center + radius];
+        let mut all = [center - radius, center + radius];
+        if let Some([low, high]) = self.strands.bounds() {
+            all = [all[0].min(low), all[1].max(high)];
+        }
         let Some((cuts, own)) = &self.cuts else {
             return all;
         };
