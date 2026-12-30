@@ -3454,6 +3454,22 @@ impl Clay {
         }
     }
 
+    /// The heads near a stroke whose mouths it does not fill, since it did not start in there. Without that, what swells a lip goes on over the gums, up to a torn edge where
+    /// the clay ends.
+    fn mouths_near(&self, dab: &Dab) -> Vec<&PosedHead> {
+        let Some(body) = self.mold.body().filter(|_| !dab.brush.grabs()) else {
+            return Vec::new();
+        };
+        let at = dab.spot.at;
+        let is_near = |head: &&PosedHead| {
+            let (center, radius) = head.bounding_sphere();
+            head.mouth.is_some()
+                && center.distance(at) < radius + dab.width
+                && head.in_mouth(at) < 0.5
+        };
+        body.heads().iter().filter(is_near).collect()
+    }
+
     /// What [`Brush::Smooth`] makes of a page. On the coarse grid it evens out how far the nodes
     /// are inside the surface, which is what `stands` has.
     /// How far a dab of [`Brush::Smooth`] would sink the body around what is under it. All that
@@ -3571,6 +3587,7 @@ impl Clay {
         let fine = grid > 0;
         let voxel = self.step(grid);
         let mut spared = self.spared_near(dab, corner, voxel);
+        let mouths = self.mouths_near(dab);
         let ways = dab.flow.map(|flow| {
             // Nobody sees what is deep inside, or was. Twisted flesh can be steep.
             let far = if self.is_sketch { 1.5 } else { 2.5 };
@@ -3800,6 +3817,12 @@ impl Clay {
                 after
             } else {
                 before + (after - before) * spared.share(q)
+            };
+            let after = if mouths.is_empty() || after <= before {
+                after
+            } else {
+                let inside = mouths.iter().map(|head| head.within_lips(q));
+                before + (after - before) * (1.0 - inside.fold(0.0, f32::max))
             };
             if after != before {
                 new.get_or_insert_with(|| Box::new(*old))[i] = after;

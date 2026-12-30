@@ -1,4 +1,4 @@
-use flesh_kernel::{Armature, Field, JointId, Pose, Quat, Vec2, Vec3};
+use flesh_kernel::{Armature, Field, JointId, Pose, PosedHead, Quat, Vec2, Vec3};
 use rayon::prelude::*;
 
 use crate::{
@@ -206,6 +206,58 @@ pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
     });
     bends.extend(glides.collect::<Vec<_>>());
     bends
+}
+
+/// How far a jaw is open for its shape, in radians.
+const GAPING: f32 = 0.8;
+/// What the name of that shape ends in.
+pub(crate) const STRETCH: &str = "_stretch";
+
+/// The shapes of skin that jaws stretch. `jaws` are their joints, for each head.
+pub(crate) fn stretches(rest: &Field, jaws: &[Option<usize>], pieces: &[Piece]) -> Vec<Bend> {
+    let heads = rest.heads().iter().zip(jaws);
+    let bends = heads.filter_map(|(head, jaw)| {
+        let (jaw, mouth) = ((*jaw)?, head.mouth?);
+        let open = GAPING.min(mouth.widest());
+        if mouth.folds <= 0.0 || open - mouth.open < LEAST {
+            return None;
+        }
+        let from = |p: Vec3| head.sinking(p, open) - head.sinking(p, mouth.open);
+        let skin = pieces.iter().filter(|piece| piece.kind == Kind::Skin);
+        let skin = skin.flat_map(|piece| &piece.versions).map(|shape| {
+            let points = shape.mesh.points.par_iter().zip(&shape.normals).enumerate();
+            let moves = points.filter_map(|(i, (p, normal))| {
+                let by = from(*p);
+                if by.length() < SAME * head.posed.length {
+                    return None;
+                }
+                let step = 2e-3 * head.posed.length;
+                // A slope of the shape along the skin tilts the normal.
+                let slope = [Vec3::X, Vec3::Y, Vec3::Z]
+                    .map(|way| (from(*p + way * step) - from(*p - way * step)).dot(*normal));
+                let tilted = *normal - Vec3::from(slope) / (2.0 * step);
+                let along = *normal * (tilted - *normal).dot(*normal);
+                Some((i as u32, by, (tilted - along).normalize() - *normal))
+            });
+            moves.collect()
+        });
+        Some(Bend {
+            name: format!("{}{STRETCH}", head.name),
+            joints: vec![jaw],
+            turn: head.jaw_turn(open),
+            shifts: vec![Vec3::ZERO],
+            moves: skin.collect(),
+            plates: Vec::new(),
+        })
+    });
+    bends.collect()
+}
+
+/// How much of the shape that [stretches] makes shows with a jaw open this far.
+pub(crate) fn stretched(head: &PosedHead, open: f32) -> f32 {
+    let widest = head.mouth.map_or(GAPING, |mouth| mouth.widest());
+    let rest = head.mouth.map_or(0.0, |mouth| mouth.open);
+    ((open - rest) / (GAPING.min(widest) - rest).max(1e-3)).clamp(0.0, 1.0)
 }
 
 /// How thick the body is under a limb that glides over it.
