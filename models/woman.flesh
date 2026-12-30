@@ -2715,6 +2715,7 @@ creature woman {
       mouth_lips = [-0.0186, -0.0118, -0.0076, -0.0016, -0.0005, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0]
       mouth_cheeks = 0.21
       mouth_gums = 0.02
+      mouth_stop = 0.55
       mouth_ridges = 0.4
       mouth_throat = 1.0
       mouth_round = 0.045
