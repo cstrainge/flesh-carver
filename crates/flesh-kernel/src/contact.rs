@@ -1043,6 +1043,29 @@ fn halfway(height: impl Fn(f32) -> f32) -> f32 {
     0.5 * (low.0 + high.0)
 }
 
+/// Whether there is air somewhere on the way from inside of one body to inside of another,
+/// given how high a place on it is above each of the two. It can miss a narrow gap.
+fn has_gap(heights: impl Fn(f32) -> [f32; 2]) -> bool {
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..6 {
+        let t = 0.5 * (low + high);
+        let [a, b] = heights(t);
+        if a > 0.0 && b > 0.0 {
+            return true;
+        }
+        if a <= 0.0 && b <= 0.0 {
+            return false;
+        }
+        // Inside the first the gap is further on, and inside the second further back.
+        if a <= 0.0 {
+            low = t;
+        } else {
+            high = t;
+        }
+    }
+    false
+}
+
 /// How far flesh may melt along each side is in `rooms`.
 fn contact_along([a, b]: [&Side<'_>; 2], rooms: [Option<f32>; 2], give: f32) -> Option<Squeeze> {
     #[derive(Clone, Copy)]
@@ -1085,6 +1108,18 @@ fn contact_along([a, b]: [&Side<'_>; 2], rooms: [Option<f32>; 2], give: f32) -> 
             thick,
         })
     };
+    // Most limbs that are close to each other do not touch, and that is quick to tell.
+    let places = (0..=SAMPLES).map(|i| b.at(i as f32 / SAMPLES as f32));
+    if places.into_iter().all(|on_b| {
+        let (on_a, _) = a.nearest(on_b);
+        let (on_b, _) = b.nearest(on_a);
+        has_gap(|t| {
+            let p = on_a.lerp(on_b, t);
+            [a.height(p), b.height(p)]
+        })
+    }) {
+        return None;
+    }
     let presses: Vec<_> = (0..=SAMPLES)
         .map(|i| press(i as f32 / SAMPLES as f32))
         .collect();
