@@ -2718,10 +2718,16 @@ fn end_short(d: f32, softest: f32) {
     }
 }
 
+// What `walk` looks at.
+const WALKS_ALL = 0u;
+const WALKS_MUSCLES = 1u;
+const WALKS_BONES = 2u;
+
 // Goes through the first `count` segments, or through that many in the list that starts at
 // `list` in `head_data`, if that is not 0. `cell` is as for `flesh_in`. With
-// `only_muscles` it lays those on flesh that is `start` away, and leaves out the rest.
-fn walk(p: vec3f, start: f32, cell: u32, count: u32, list: u32, only_muscles: bool) -> Walked {
+// `WALKS_MUSCLES` it lays those on flesh that is `start` away, and leaves out the rest.
+fn walk(p: vec3f, start: f32, cell: u32, count: u32, list: u32, kind: u32) -> Walked {
+    let only_muscles = kind == WALKS_MUSCLES;
     // The nearest of the groups before, and the one that is being melted together.
     var nearest_group = 1e6;
     var group = 0u;
@@ -2775,7 +2781,7 @@ fn walk(p: vec3f, start: f32, cell: u32, count: u32, list: u32, only_muscles: bo
             }
             bits &= bits - 1u;
         }
-        if only_muscles && segments[i].strand == 0u {
+        if kind != WALKS_ALL && (segments[i].strand == 0u) == only_muscles {
             continue;
         }
         var is_listed = false;
@@ -2888,7 +2894,7 @@ fn head_four(at: u32) -> vec4f {
 }
 
 fn hold_at(hold: u32) -> u32 {
-    return u32(head_data[7]) + 3u + hold * HOLD_SIZE;
+    return u32(head_data[7]) + 4u + hold * HOLD_SIZE;
 }
 
 fn hold_thick(hold: u32) -> f32 {
@@ -2995,7 +3001,7 @@ fn is_around(hold: u32, other: u32) -> bool {
 // The flesh of the bones at a place of the resting body that a bone holds.
 fn resting_flesh(hold: u32, q: vec3f) -> f32 {
     let own = hold_at(hold);
-    let walked = walk(q, 1e6, 0u, u32(head_data[own + 28u]), u32(head_data[own + 27u]), false);
+    let walked = walk(q, 1e6, 0u, u32(head_data[own + 28u]), u32(head_data[own + 27u]), WALKS_ALL);
     let heads = u32(head_data[u32(head_data[7]) + 1u]);
     let melted = with_heads(q, Pulled(q, 1.0, 1e6, 0u, q, q), walked.distance, 1.0, u32(head_data[0]), heads);
     return melted.distance - walked.relief - walked.pressed;
@@ -3445,6 +3451,50 @@ fn warp_at(page: u32, id: vec3u) -> Warp {
     );
 }
 
+// The same as `INSIDE` and `CREASE_REACH`, and how many numbers a crook takes.
+const CREASE_INSIDE = vec2f(-0.2, 0.5);
+const CREASE_REACH = 12.0;
+const CROOK_SIZE = 8u;
+
+// How much each bone keeps its own flesh, from 0 to 1, because a point is on the inside of a bent
+// joint. See `Crook` in the kernel. The most of that up to `around` away, or somewhat more.
+fn skin_crease(p: vec3f, around: f32) -> f32 {
+    let at = u32(head_data[7]);
+    let first = hold_at(u32(head_data[at]));
+    let count = min(u32(head_data[at + 3u]), 2u * MOST_HOLDS);
+    var most = 0.0;
+    for (var i = 0u; i < count && spend(); i++) {
+        let crook = head_four(first + i * CROOK_SIZE);
+        let way = head_four(first + i * CROOK_SIZE + 4u);
+        let off = (p - crook.xyz) / crook.w;
+        let more = around / crook.w;
+        let far = max(length(off) - more, 0.0) / CREASE_REACH;
+        let fade = max(1.0 - far * far, 0.0);
+        let inside = smoothstep(CREASE_INSIDE.x, CREASE_INSIDE.y, dot(off, way.xyz) + more);
+        most = max(most, way.w * inside * fade * (2.0 - fade));
+    }
+    return most;
+}
+
+// There, clay stays more and more with the nearest bone.
+fn crease_place(p: vec3f, crease: f32) {
+    let count = min(u32(head_data[u32(head_data[7])]), MOST_HOLDS);
+    var nearest = 1e12;
+    var hold = 0u;
+    for (var i = 0u; i < count && spend(); i++) {
+        let away = hold_away_now(i, p) / hold_thick(i);
+        if away < nearest {
+            nearest = away;
+            hold = i;
+        }
+    }
+    if skin_place.w > 0.0 || crease >= 1.0 {
+        let at = hold_at(hold);
+        let stiff = unspun(head_four(at + 16u), p - head_vector(at + 8u)) + head_vector(at);
+        skin_place = vec4f(mix(skin_place.xyz, stiff, crease), 1.0);
+    }
+}
+
 // Distance to the flesh of the bones that bend as one piece, at the skin that comes from `p`.
 // `cell` is that of where it is now, as for `flesh_in`.
 fn one_skin(posed: vec3f, p: vec3f, cell: u32) -> f32 {
@@ -3527,10 +3577,28 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
     }
     let web_count = sizes.webs;
     var start = 1e6;
+    var crease = 0.0;
+    var kind = WALKS_ALL;
     if is_one_skin() {
+        kind = WALKS_MUSCLES;
         start = one_skin(posed, p, posed_cell);
+        crease = skin_crease(p, 0.0);
+        if crease > 0.0 {
+            kind = WALKS_BONES;
+            crease_place(p, crease);
+        }
     }
-    let walked = walk(p, start, cell, sizes.segments, 0u, is_one_skin());
+    var walked: Walked;
+    // On the inside of a bend first the bones, and then the muscles on them. In one place, as
+    // graphics cards copy a function to wherever it is called from.
+    for (var i = 0; i < 2; i++) {
+        walked = walk(p, select(start, 1e6, kind == WALKS_BONES), cell, sizes.segments, 0u, kind);
+        if kind != WALKS_BONES {
+            break;
+        }
+        start = mix(start, walked.distance, crease);
+        kind = WALKS_MUSCLES;
+    }
     var d = walked.distance;
     var steepest = slope + walked.slope * steep;
     for (var i = 0u; i < web_count && spend(); i++) {

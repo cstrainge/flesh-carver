@@ -8,8 +8,9 @@ use flesh_kernel::{Clay, Coat, Field, TaperedCapsule, Vec3};
 use crate::{
     drift::Drawn,
     renderer::{
-        EYE_COLORS, EYE_NUMBERS, HEAD_COLORS, HEAD_NUMBERS, HEADS_START, HOLD_NUMBERS, PlateShape,
-        Segment, TUG_NUMBERS, WebShape, head_numbers, plate_shapes, web_shapes,
+        CROOK, CROOKS, EYE_COLORS, EYE_NUMBERS, HEAD_COLORS, HEAD_NUMBERS, HEADS_START,
+        HOLD_NUMBERS, PlateShape, Segment, TUG_NUMBERS, WebShape, head_numbers, plate_shapes,
+        web_shapes,
     },
 };
 
@@ -290,17 +291,20 @@ impl Shape {
 /// Adds where skin that bends as one piece has moved. Its bones come first, and then lists
 /// about them, which stay the same in all poses.
 fn compare_skins(a: &[f32], b: &[f32], change: &mut Change) -> Option<()> {
-    /// The holds, the heads and how far out it matters.
-    const FIRST: usize = 3;
+    /// The holds, the heads, how far out it matters and the crooks.
+    const FIRST: usize = 4;
+    /// How far around a crook its bones can melt, in their thickness.
+    const MELTS: f32 = 4.0;
     let Some(count) = b.first().map(|count| *count as usize) else {
         return Some(());
     };
-    let lists = FIRST + count * HOLD_NUMBERS;
-    if a[..FIRST] != b[..FIRST] || a[lists..] != b[lists..] {
+    let bent = FIRST + count * HOLD_NUMBERS;
+    let lists = bent + count * CROOKS * CROOK;
+    if a[..FIRST - 1] != b[..FIRST - 1] || a[lists..] != b[lists..] {
         return None;
     }
     let holds = |numbers: &'_ [f32]| -> Vec<[f32; HOLD_NUMBERS]> {
-        numbers[FIRST..lists].as_chunks().0.to_vec()
+        numbers[FIRST..bent].as_chunks().0.to_vec()
     };
     let (old, new) = (holds(a), holds(b));
     let has_moved: Vec<bool> = old.iter().zip(&new).map(|(a, b)| a != b).collect();
@@ -317,6 +321,16 @@ fn compare_skins(a: &[f32], b: &[f32], change: &mut Change) -> Option<()> {
             let middle = Vec3::from_slice(&hold[8..]) + 0.5 * long * Vec3::from_slice(&hold[12..]);
             let wide = reach.max(2.2 * thick) + b[2];
             change.sphere(middle, 0.5 * long.max(length) + wide);
+        }
+    }
+    let crooks =
+        |numbers: &'_ [f32]| -> Vec<[f32; CROOK]> { numbers[bent..lists].as_chunks().0.to_vec() };
+    for (old, new) in crooks(a).iter().zip(&crooks(b)) {
+        for crook in [old, new]
+            .into_iter()
+            .filter(|crook| old != new && crook[7] > 0.0)
+        {
+            change.sphere(Vec3::from_slice(crook), MELTS * crook[3]);
         }
     }
     Some(())

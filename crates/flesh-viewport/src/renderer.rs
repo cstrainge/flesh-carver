@@ -767,6 +767,9 @@ pub(crate) fn web_shapes(field: &Field, segment: impl Fn(usize) -> Option<usize>
 
 /// The same as `HOLD_SIZE`.
 pub(crate) const HOLD_NUMBERS: usize = 29;
+/// The same as `CROOK_SIZE`, and how many of those there is room for with each hold.
+pub(crate) const CROOK: usize = 8;
+pub(crate) const CROOKS: usize = 2;
 /// The hair that shows, in the clay where nobody colored it.
 fn hair_in_clay(studio: &Studio) -> Cow<'_, [Lock]> {
     let mut locks = studio.seen_hair();
@@ -958,6 +961,10 @@ pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
         let holds = skin.holds();
         numbers.extend([holds.len(), skin.rest().heads().len()].map(|n| n as f32));
         numbers.push(skin.far());
+        // As many places in every pose, or everything would have to be drawn anew.
+        let places = CROOKS * holds.len();
+        let crooks = skin.crooks();
+        numbers.push(crooks.len().min(places) as f32);
         // Which of the resting segments can matter to the flesh around each bone.
         let resting = Segment::of(skin.rest(), 0);
         let near = |hold: &Hold| {
@@ -1017,7 +1024,7 @@ pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
                 .collect::<Vec<_>>()
         };
         let near: Vec<_> = holds.iter().map(near).collect();
-        let mut around = start + 3 + holds.len() * HOLD;
+        let mut around = start + 4 + holds.len() * HOLD + places * CROOK;
         for (hold, near) in holds.iter().zip(&near) {
             for (place, more) in [
                 (hold.start, hold.length),
@@ -1034,6 +1041,12 @@ pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
             numbers.extend([listed, near.len()].map(|n| n as f32));
             around = listed + near.len();
         }
+        let lists = numbers.len() + places * CROOK;
+        for crook in crooks.iter().take(places) {
+            numbers.extend(crook.at.extend(crook.thick).to_array());
+            numbers.extend(crook.way.extend(crook.sharp).to_array());
+        }
+        numbers.resize(lists, 0.0);
         for (hold, near) in holds.iter().zip(&near) {
             numbers.extend(hold.around.iter().map(|i| *i as f32));
             numbers.extend(near);

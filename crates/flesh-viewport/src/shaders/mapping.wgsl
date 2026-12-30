@@ -167,6 +167,12 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     var rise = 0.0;
     let count = sizes.segments;
     let is_whole = is_one_skin();
+    // Whether it is on the inside of a bent joint, and how far the flesh of the bones is at most.
+    var has_crease = false;
+    var bones = 1e6;
+    if is_whole {
+        has_crease = skin_crease(c, wide_beyond) > 0.0;
+    }
     let words = sizes.map;
     var kept_count = 0u;
     var softest = 0.0;
@@ -186,6 +192,17 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
             if is_whole {
                 if segments[i].strand != 0u {
                     marked |= 1u << bit;
+                } else if has_crease && segments[i].is_contact == 0u {
+                    // There each bone has its own flesh as well.
+                    let slack = 2.0 * segments[i].softness;
+                    if length(c - segments[i].center) - segments[i].reach - wide < bones + slack {
+                        let away = segment_distance(i, c);
+                        let doubt = segments[i].steep * wide;
+                        if away - doubt < bones + slack {
+                            marked |= 1u << bit;
+                        }
+                        bones = min(bones, away + doubt);
+                    }
                 }
                 rise = max(rise, segments[i].rise);
                 continue;
