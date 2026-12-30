@@ -333,7 +333,8 @@ pub struct Studio {
     remake: Option<Remake>,
     /// The same for plates that have another shape now.
     plates_remake: Option<mpsc::Receiver<Vec<Arc<Clay>>>>,
-    /// Which strokes were made at once and are still one in the clay.
+    /// Which strokes were made at once and are still one in the clay. One alone was done in
+    /// turns with its other side.
     in_one: Vec<Range<usize>>,
     /// The clay of the sliders that have sculpting.
     sheets: sheets::Sheets,
