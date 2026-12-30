@@ -1,0 +1,10 @@
+// Just a lump. Pull until you find who is in there.
+creature creature {
+  anatomy {
+    bone body {
+      points   = [(0, 0, 0)]
+      radius   = 0.15
+      softness = 0.08
+    }
+  }
+}

@@ -1,16 +1,19 @@
 use std::{
     collections::HashMap,
+    ops::Range,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use flesh_kernel::{Brush, Clay, Coat, Field, Gash, Scar, Vec3};
 use rayon::prelude::*;
 
+use super::mirror::{do_halves_meet, in_turns};
 use super::{
     Studio, limbs::LimbGrab, links::Follower, muscle_groups::MusclesGrab, straps::StrapGrab,
     surveys::fill_in, webs::WebGrab,
@@ -79,7 +82,7 @@ impl Brushes {
     /// scar tool, which keeps its own elsewhere. So does the tool for veins. What grabs has no strength.
     fn slot(brush: Brush) -> usize {
         match brush {
-            Brush::Trim | Brush::Vein => Brush::Scar as usize,
+            Brush::Trim | Brush::Vein | Brush::Own => Brush::Scar as usize,
             brush if brush.grabs() => Brush::Move as usize,
             _ => brush as usize,
         }
@@ -138,6 +141,9 @@ impl Default for Brushes {
         }
     }
 }
+
+/// The clay of a stroke may hold up a picture this long. What takes longer comes with the next.
+const BITE: Duration = Duration::from_millis(30);
 
 /// How many strokes are worth waiting for.
 pub(super) const AT_ONCE: usize = 3;
@@ -217,7 +223,7 @@ impl Drop for Remake {
 /// A brush on the skin or on a plate.
 pub(super) struct Sculpting {
     /// The plate that it is on, and never leaves, or `None` for the skin.
-    plate: Option<Arc<str>>,
+    pub(super) plate: Option<Arc<str>>,
     /// The same on the other side.
     twin: Option<Arc<str>>,
     /// What it is doing, to start another stretch with.
@@ -227,8 +233,11 @@ pub(super) struct Sculpting {
     touch: Option<[Vec3; 3]>,
     /// How hard the pen pressed at the last point of the stroke.
     press: f32,
-    /// How many points of the stretch in hand are in the clay.
+    /// The first stretch that is not all in the clay, and how many of its points are.
+    behind: usize,
     done: usize,
+    /// Whether the last stretch gets no more points.
+    is_over: bool,
     /// Whether all of it was done on the other side too.
     is_mirrored: bool,
     /// For brushes that [grab](Brush::grabs): where it took hold, there and on the mold, and the way the
@@ -392,7 +401,9 @@ impl Studio {
             blank,
             touch: None,
             press: self.press,
+            behind: 0,
             done: 0,
+            is_over: false,
             is_mirrored: self.mirror,
             hold: is_move.then_some([hit, q, facing, right]),
             echoes,
@@ -484,7 +495,7 @@ impl Studio {
                 return;
             };
             if sculpting.touch.is_none() {
-                sculpting.done = 0;
+                sculpting.is_over = false;
                 let blank = sculpting.blank.clone();
                 if let Some(stroke) = self.strokes.last_mut() {
                     stroke.push(blank);
@@ -563,6 +574,7 @@ impl Studio {
             self.own_lift();
         }
         self.sculpt_lift();
+        self.lay_dabs(true);
         let Some(sculpting) = self.sculpting.take() else {
             return;
         };
@@ -581,9 +593,8 @@ impl Studio {
             return;
         }
         let count = stroke.len();
-        let twins = self.twin_scars(&stroke);
+        let twins = self.laid_twins(&stroke);
         stroke.extend(twins);
-        // Along the middle only one of the two counts.
         let twins = if sculpting.is_mirrored { count } else { 0 };
         // Flesh that was dragged is only a sketch so far.
         let is_sketch = stroke.iter().any(Scar::grabs);
@@ -592,10 +603,14 @@ impl Studio {
         let mut are_as_shown = are_whole && echoes.len() == all && sculpting.hold.is_none();
         for echo in &mut echoes {
             let count = echo.len();
-            let twins = self.twin_scars(echo);
+            let twins = self.laid_twins(echo);
             echo.extend(twins);
             are_as_shown &= !self.mirror || echo.len() == 2 * count;
         }
+        // In the file one side comes after the other. Where they meet, that is not quite the same
+        // as a bit of each in turns.
+        let meets = |stroke: &[Scar]| do_halves_meet(&self.flesh, stroke);
+        let do_meet = twins > 0 && (meets(&stroke) || echoes.iter().any(|echo| meets(echo)));
         for scar in stroke.iter_mut().chain(echoes.iter_mut().flatten()) {
             // The other side can be on a plate of its own.
             let plate = self.plate_of(scar);
@@ -612,7 +627,16 @@ impl Studio {
             // Each is a stroke of its own from now on.
             let strokes = [&stroke].into_iter().chain(&echoes);
             let strokes: Vec<_> = strokes.map(Vec::as_slice).collect();
-            if !(is_as_shown && are_as_shown && clay.finish_all(&strokes)) {
+            if do_meet && is_as_shown && in_background && echoes.is_empty() {
+                // It can stay like that until it has been done in order on another thread.
+                let turns = in_turns(&stroke);
+                if turns != stroke {
+                    clay.finish(&turns);
+                    is_in_one = true;
+                    return;
+                }
+            }
+            if do_meet || !(is_as_shown && are_as_shown && clay.finish_all(&strokes)) {
                 if in_background && !echoes.is_empty() {
                     // They share some clay. It can stay as it is until each has been done on its
                     // own on another thread.
@@ -620,7 +644,7 @@ impl Studio {
                     is_in_one = true;
                     return;
                 }
-                if !is_as_shown || !echoes.is_empty() {
+                if do_meet || !is_as_shown || !echoes.is_empty() {
                     clay.redo(&stroke);
                 }
                 clay.finish(&stroke);
@@ -645,12 +669,22 @@ impl Studio {
         self.repose();
     }
 
+    /// What a stroke did on the other side. Along the middle that lies on top of it, but it was
+    /// there while the hand drew it, so it stays: what comes out is what was seen, and it is even.
+    fn laid_twins(&self, stroke: &[Scar]) -> Vec<Scar> {
+        if !self.mirror || stroke.iter().any(Scar::grabs) {
+            return self.twin_scars(stroke);
+        }
+        let twins = stroke.iter().filter_map(|scar| scar.twin(&self.armature));
+        twins.collect()
+    }
+
     /// Starts another stretch of the stroke.
     fn sculpt_land(&mut self, hit: Vec3) {
         let Some(sculpting) = &mut self.sculpting else {
             return;
         };
-        sculpting.done = 0;
+        sculpting.is_over = false;
         sculpting.touch = Some([hit; 3]);
         sculpting.press = self.press;
         let blank = sculpting.blank.clone();
@@ -718,42 +752,96 @@ impl Studio {
     }
 
     /// Puts the points that are new in the clay. The last one waits until it is known
-    /// where the brush goes from there.
-    fn spread_clay(&mut self, is_end: bool) {
-        let scar = self
-            .strokes
-            .last()
-            .and_then(|stroke| stroke.last())
-            .cloned();
-        let (Some(sculpting), Some(scar)) = (&mut self.sculpting, scar) else {
-            return;
-        };
-        let count = scar.points().len();
-        let new = sculpting.done..if is_end { count } else { count.max(1) - 1 };
-        if new.is_empty() {
-            return;
+    /// where the brush goes from there, or that the stretch is over.
+    fn spread_clay(&mut self, is_over: bool) {
+        if let Some(sculpting) = &mut self.sculpting {
+            sculpting.is_over = is_over;
         }
-        sculpting.done = new.end;
-        let twin = scar.twin(&self.armature).filter(|_| self.mirror);
-        // Without all of its points, the other side has to wait for the end.
-        let twin = twin.filter(|twin| twin.points().len() == count);
-        sculpting.is_mirrored &= twin.is_some();
-        let on = [sculpting.plate.clone(), sculpting.twin.clone()];
-        let mirror = self.mirror.then_some(&self.armature);
-        let echoes = sculpting.echoes.iter_mut();
-        let echoes = echoes.map(|copy| copy.follow(&self.clay, &scar, is_end, mirror));
-        let echoes: Vec<_> = echoes.collect();
-        self.shape_stroke(scar.mask(), &on[0], &on[1], |clay, _| {
-            clay.sculpt(&scar, new.clone());
-            if let Some(twin) = &twin {
-                clay.sculpt(twin, new.clone());
+        self.lay_dabs(false);
+    }
+
+    /// The next stretch with points to put in the clay, and which those are.
+    fn next_dabs(&self) -> Option<(usize, Range<usize>)> {
+        // What is dragged is always as far as the hand.
+        let sculpting = self.sculpting.as_ref().filter(|now| now.hold.is_none())?;
+        let stroke = self.strokes.last()?;
+        let mut done = sculpting.done;
+        for i in sculpting.behind..stroke.len() {
+            let count = stroke[i].points().len();
+            let is_over = sculpting.is_over || i + 1 < stroke.len();
+            let ready = done..if is_over { count } else { count.max(1) - 1 };
+            if !ready.is_empty() {
+                return Some((i, ready));
             }
-            for (i, echo) in echoes.iter().enumerate() {
-                for (scar, new) in echo {
-                    clay.along(i, scar, new.clone());
+            done = 0;
+        }
+        None
+    }
+
+    /// Puts points in the clay that are not in there yet, until there are none left or, unless
+    /// it has to be `all` of them, it holds up the picture.
+    fn lay_dabs(&mut self, all: bool) {
+        let start = Instant::now();
+        let mut laid = 0;
+        while let Some((i, mut new)) = self.next_dabs() {
+            let scar = self.strokes.last().map(|stroke| stroke[i].clone());
+            let (Some(sculpting), Some(scar)) = (&mut self.sculpting, scar) else {
+                return;
+            };
+            let is_end = new.end == scar.points().len();
+            // Copies on other limbs keep count on their own.
+            let in_bites = !all && self.in_background && sculpting.echoes.is_empty();
+            let twin = scar.twin(&self.armature).filter(|_| self.mirror);
+            // Without all of its points, the other side has to wait for the end.
+            let twin = twin.filter(|twin| twin.points().len() == scar.points().len());
+            sculpting.is_mirrored &= twin.is_some();
+            let on = [sculpting.plate.clone(), sculpting.twin.clone()];
+            let mirror = self.mirror.then_some(&self.armature);
+            let echoes = sculpting.echoes.iter_mut();
+            let echoes = echoes.map(|copy| copy.follow(&self.clay, &scar, is_end, mirror));
+            let echoes: Vec<_> = echoes.collect();
+            if in_bites {
+                if self.has_to_wait(&scar, twin.as_ref(), new.start) {
+                    return;
                 }
+                new.end = new.start + 1;
             }
-        });
+            self.shape_stroke(scar.mask(), &on[0], &on[1], |clay, _| {
+                clay.sculpt(&scar, new.clone());
+                if let Some(twin) = &twin {
+                    clay.sculpt(twin, new.clone());
+                }
+                for (i, echo) in echoes.iter().enumerate() {
+                    for (scar, new) in echo {
+                        clay.along(i, scar, new.clone());
+                    }
+                }
+            });
+            if let Some(sculpting) = &mut self.sculpting {
+                (sculpting.behind, sculpting.done) = (i, new.end);
+            }
+            // The next one will take about as long as these did.
+            laid += 1;
+            if in_bites && start.elapsed() * (laid + 1) / laid > BITE {
+                return;
+            }
+        }
+    }
+
+    /// Whether the stroke in hand has points that are not in the clay yet, because that would
+    /// have held up the picture.
+    pub fn is_stroke_behind(&self) -> bool {
+        self.next_dabs().is_some()
+    }
+
+    /// Puts some more of them in the clay. Returns whether it did.
+    pub fn follow_stroke(&mut self) -> bool {
+        let next = self.next_dabs();
+        if next.is_none() {
+            return false;
+        }
+        self.lay_dabs(false);
+        self.next_dabs() != next
     }
 
     /// Pulls what is in hand this far from where it was.
@@ -929,6 +1017,7 @@ impl Studio {
         for (i, stroke) in self.strokes.iter().enumerate() {
             match strokes.last_mut().filter(|_| is_in(i)) {
                 Some(last) => last.extend_from_slice(stroke),
+                None if self.in_one.contains(&(i..i + 1)) => strokes.push(in_turns(stroke)),
                 None => strokes.push(stroke.clone()),
             }
         }
@@ -1367,6 +1456,109 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_stroke_that_waits_for_the_body_is_the_same() {
+        let strokes = [false, true].map(|waits| {
+            let (mut studio, camera, path) = beast(&format!("sculpt-waits-{waits}"));
+            let mut brushes = studio.brushes();
+            brushes.picked = Brush::Smooth;
+            studio.set_brushes(brushes);
+            studio.in_background = waits;
+            let ray = |i: usize| camera.ray(0.02 + 0.004 * i as f32, 0.0);
+            assert!(studio.sculpt_press(&camera, ray(0), false, false));
+            for i in 1..=20 {
+                studio.sculpt_drag(camera.eye(), ray(i));
+            }
+            // Nobody measured anything there yet.
+            assert_eq!(studio.is_stroke_waiting(), waits);
+            let start = Instant::now();
+            while studio.is_stroke_behind() {
+                assert!(start.elapsed().as_secs() < 60, "it never came");
+                studio.tend_surveys();
+                studio.follow_stroke();
+                thread::sleep(Duration::from_millis(1));
+            }
+            studio.sculpt_release();
+            studio.finish_clay();
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+            studio
+        });
+        let [at_once, bit_by_bit] = &strokes;
+        assert_eq!(
+            at_once.strokes[0][0].points().len(),
+            bit_by_bit.strokes[0][0].points().len()
+        );
+        let gap = gap(at_once.flesh(), bit_by_bit.flesh());
+        assert!(gap < 0.01 * at_once.sculpt_width(), "{gap}");
+    }
+
+    #[test]
+    fn a_stroke_along_the_middle_stays_as_it_was_drawn() {
+        let (mut studio, camera, path) = beast("sculpt-middle");
+        assert!(studio.is_mirrored());
+        let mut camera = camera;
+        camera.target.x = 0.0;
+        camera.yaw = 0.0;
+        let ray = |i: usize| camera.ray(0.004, 0.004 * i as f32);
+        assert!(studio.sculpt_press(&camera, ray(0), false, false));
+        for i in 1..=20 {
+            studio.sculpt_drag(camera.eye(), ray(i));
+        }
+        let drawn = studio.flesh().clone();
+        studio.sculpt_release();
+        assert_eq!(studio.strokes[0].len(), 2);
+        let gap = gap(&drawn, studio.flesh());
+        // The very end of the stroke comes with letting go.
+        assert!(gap < 0.25 * studio.sculpt_width(), "{gap}");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn strokes_along_the_middle_open_as_they_were_drawn() {
+        for (i, brush) in Brushes::ALL.into_iter().enumerate() {
+            if brush == Brush::Trim {
+                continue;
+            }
+            let (mut studio, camera, path) = beast(&format!("sculpt-middle-{i}"));
+            let mut brushes = studio.brushes();
+            brushes.picked = brush;
+            studio.set_brushes(brushes);
+            studio.in_background = i % 2 == 0;
+            let width = studio.sculpt_width();
+            let (from, to) = (
+                Vec3::new(0.2 * width, 0.05, 0.0),
+                Vec3::new(0.2 * width, -0.05, 0.0),
+            );
+            stroke(&mut studio, &camera, from, to, false);
+            // In the background it takes a moment.
+            let start = Instant::now();
+            while studio.tend_clay() || studio.is_remaking() {
+                assert!(start.elapsed().as_secs() < 60, "it never came");
+                thread::sleep(Duration::from_millis(1));
+            }
+            let drawn = studio.flesh().clone();
+            // Made anew from the strokes alone, as on opening.
+            let mut anew = Clay::new(studio.armature.compile().unwrap());
+            for stroke in &studio.strokes {
+                anew.add(stroke);
+            }
+            let mut again = drawn.clone();
+            again.set_clay(Some(Arc::new(anew)));
+            let bare = studio.armature.compile().unwrap();
+            let (mut off, mut did) = (0.0_f32, 0.0_f32);
+            for (x, y) in (-30..=30).flat_map(|x| (-60..=60).map(move |y| (x, y))) {
+                let at = Vec3::new(x as f32 * 0.05 * width, y as f32 * 0.001, 5.0);
+                if let Some(hit) = drawn.raycast(at, -Vec3::Z) {
+                    let [a, b, c] = [&drawn, &again, &bare].map(|f| f.distance(hit).value);
+                    off = off.max((a - b).abs());
+                    did = did.max((a - c).abs());
+                }
+            }
+            assert!(off < 1e-5, "{brush:?} {off} of {did}");
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
     fn strokes_show_and_come_undone() {
         let (mut studio, camera, path) = beast("sculpt-undo");
         let bare = studio.flesh().clone();
@@ -1422,9 +1614,9 @@ pub(super) mod tests {
             assert!(matches!(stretches, 2 | 4), "{brush:?} {stretches}");
         }
         studio.set_brushes(Brushes::default());
-        // One along the middle is there once.
+        // One along the middle keeps both sides, as they were seen.
         stroke(&mut studio, &camera, Vec3::Y * 0.05, Vec3::Y * -0.05, false);
-        assert_eq!(studio.strokes.last().unwrap().len(), 1);
+        assert_eq!(studio.strokes.last().unwrap().len(), 2);
         let flesh = studio.flesh();
         let front = |x: f32| flesh.raycast(Vec3::new(x, 0.015, 5.0), -Vec3::Z);
         for i in 1..40 {

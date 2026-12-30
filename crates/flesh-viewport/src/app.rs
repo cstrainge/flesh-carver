@@ -118,6 +118,8 @@ const CLAY_CHECK: Duration = Duration::from_millis(100);
 const TAKE_CHECK: Duration = Duration::from_millis(50);
 /// The same for what is being measured for the brush.
 const SURVEY_CHECK: Duration = Duration::from_millis(15);
+/// The same while a stroke waits for it.
+const STROKE_CHECK: Duration = Duration::from_millis(4);
 
 /// What was picked outside the window: a file in one of the system's dialogs, or Quit.
 #[derive(Debug)]
@@ -907,6 +909,10 @@ impl App {
         self.changed |= self.studio.change_hide();
         self.changed |= self.studio.tend_hair();
         self.changed |= self.studio.tend_clay();
+        if self.trail.len() < 2 {
+            // The hand is still, so what the brush owes has time to come.
+            self.changed |= self.studio.follow_stroke();
+        }
         self.changed |= self.studio.tend_tint();
         self.check_unsaved();
         self.watch();
@@ -1049,12 +1055,14 @@ impl App {
         let is_moving = self.playing.is_some()
             || self.swung.is_some()
             || self.wobbled.is_some()
-            || self.gliding.is_some();
+            || self.gliding.is_some()
+            || self.studio.is_stroke_behind() && !self.studio.is_stroke_waiting();
         let message_ends = self.message.as_ref().map(|(_, until)| *until);
         let written = self.writing.is_some().then(|| now + WRITE_CHECK);
         let clay_comes =
             (self.studio.is_remaking() || self.studio.is_tinting()).then(|| now + CLAY_CHECK);
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
+        let stroke_goes_on = self.studio.is_stroke_waiting().then(|| now + STROKE_CHECK);
         let take_comes = self.studio.take_done().map(|_| now + TAKE_CHECK);
         let laid = self.studio.is_laying().then(|| now + LAYING);
         let combed = self.studio.is_hair_behind().then(|| now + COMBING);
@@ -1066,6 +1074,7 @@ impl App {
             .chain(clay_comes)
             .chain(written)
             .chain(survey_comes)
+            .chain(stroke_goes_on)
             .chain(laid)
             .chain(combed)
             .chain(take_comes)
