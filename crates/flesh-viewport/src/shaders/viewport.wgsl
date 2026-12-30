@@ -600,6 +600,22 @@ fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
     return smoothstep(0.0, 1.0, light);
 }
 
+// How much of the sky is free that way, for the shine at an outline. It fades over a wide angle:
+// with the edge of a shadow, the middle of a bright fold would turn into a dark line.
+fn sky_beyond(origin: vec3f, ray: vec3f) -> f32 {
+    var light = 1.0;
+    var t = 0.012;
+    for (var i = 0; i < 6; i++) {
+        let p = origin + ray * t;
+        let cell = cell_at(p);
+        if cell.room <= t {
+            light = min(light, 0.5 + 1.5 * solid_distance(p, cell) / t);
+        }
+        t *= 1.8;
+    }
+    return smoothstep(0.0, 1.0, light);
+}
+
 fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
     var hidden = 0.0;
     var weight = 1.0;
@@ -828,7 +844,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let socket = in_socket(p);
     let inside = max(mouth.w, socket);
     var outside = select(view.flesh.xyz, BARE_BONE, view.is_bone != 0u);
-    if sizes.hide != 0u {
+    if has_hide() {
         let worn = worn_at(skin_source(p).at);
         outside = mix(outside, worn.color, worn.cover);
     }
@@ -836,7 +852,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let lined = mix(mix(outside, view.raw.xyz, layers.raw), mouth.xyz, mouth.w);
     let bare_tissue = mix(lined, view.mouth.xyz, socket);
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
-    if head_data[1] > 0.0 {
+    if count_eyes() != 0u {
         let eyed = with_eyes(p, 1e6);
         let eye = eye_at(eyed.index);
         // Both are the same ball, worked out in two ways that differ a little.
@@ -893,7 +909,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     // a pale line in front of it would look like a crack.
     var sky_seen = 1.0;
     if rim > 0.01 {
-        sky_seen = soft_shadow(p + n * 0.009, mirror);
+        sky_seen = sky_beyond(p + n * 0.009, mirror);
     }
     color += vec3f(0.16, 0.19, 0.25) * rim * sky_seen * occlusion * (0.35 + 0.65 * max(dot(n, view.sky), 0.0));
     return color;
@@ -1049,7 +1065,7 @@ fn handle_away(point: vec3f, ray: vec3f) -> f32 {
 // How strongly a plate under the skin shows through it, where the ray meets the skin
 // at `skin`: a faint shape with a clear edge.
 fn buried_cover(ray: vec3f, skin: f32) -> f32 {
-    if sizes.corners < 2u {
+    if !HAS_PLATES || sizes.corners < 2u {
         return 0.0;
     }
     var cover = 0.0;

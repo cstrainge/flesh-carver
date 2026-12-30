@@ -39,7 +39,8 @@ impl Coming {
         let gpu = gpu.clone();
         thread::spawn(move || {
             let best = body_pipeline(&gpu.device, format, Body::Bare, Abilities::default());
-            draw_once(&gpu, format, best.clone());
+            let (map, program) = (SpaceMap::new(&gpu.device), (Body::Bare, best.clone()));
+            draw_once(&gpu, format, map, program, Abilities::default());
             let _ = send_best.send(best);
             wake();
         });
@@ -78,16 +79,15 @@ impl Coming {
 
 /// Some drivers only get a pipeline ready when it draws for the first time. This is that time,
 /// so that no window has to wait for it.
-fn draw_once(gpu: &Gpu, format: wgpu::TextureFormat, best: wgpu::RenderPipeline) {
+pub(crate) fn draw_once(
+    gpu: &Gpu,
+    format: wgpu::TextureFormat,
+    map: SpaceMap,
+    program: (Body, wgpu::RenderPipeline),
+    abilities: Abilities,
+) {
     let studio = Studio::new(clawed_arm());
-    let renderer = Renderer::with(
-        gpu,
-        format,
-        &studio,
-        SpaceMap::new(&gpu.device),
-        (Body::Bare, best),
-        Abilities::default(),
-    );
+    let renderer = Renderer::with(gpu, format, &studio, map, program, abilities);
     let side = 8;
     let small = Small::new(gpu, [side; 2], format);
     let frame = Frame {
