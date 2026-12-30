@@ -13,7 +13,7 @@ What doesn't work yet, or hasn't been tried. Take a line out once it's no longer
 ## Exports
 
 - Hair and feathers come along as flat strips with a picture on them in `.fbx` and `.glb` files.
-  `.obj` files and prints leave them out. The strips have been looked at in Blender, not yet in an
+  `.obj` files leave them out. The strips have been looked at in Blender, not yet in an
   engine.
 - Sending to Unreal has worked in Unreal 5.9 on Windows, started from the command line. The entries
   in the File menu and new Unreal projects haven't been tried there yet.

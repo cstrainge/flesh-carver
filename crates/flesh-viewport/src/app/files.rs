@@ -753,7 +753,14 @@ mod tests {
             &folder.join("worm.stl"),
         );
         let told = told.unwrap();
-        assert!(told.contains("Hair"), "{told}");
+        assert!(!told.contains("hair"), "{told}");
+        // It reaches from the side of the worm to the tip of the hair, 0.6 of 0.98 m.
+        let bytes = fs::read(folder.join("worm.stl")).unwrap();
+        let wide = bytes[84..]
+            .chunks(50)
+            .map(|face| f32::from_le_bytes(face[12..16].try_into().unwrap()));
+        let [low, high] = wide.fold([0.0_f32; 2], |[low, high], x| [low.min(x), high.max(x)]);
+        assert!(high - low > 50.0, "no hair from {low} to {high}");
 
         app.errands();
         let order = Parcel {
@@ -799,7 +806,7 @@ mod tests {
                 &|_| (),
             );
             let told = told.unwrap().told;
-            assert_eq!(told.contains("Hair"), !has_hair, "{told}");
+            assert_eq!(told.contains("hair"), !has_hair, "{told}");
             let bytes = fs::read(&path).unwrap();
             let is_in = bytes.windows(4).any(|part| part == b"hair");
             assert_eq!(is_in, has_hair, "{file}");

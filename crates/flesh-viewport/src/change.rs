@@ -1,15 +1,15 @@
 //! Finds out what a pull at the creature changed, so that the rest of its
 //! [`SpaceMap`](crate::SpaceMap) can stay as it is.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use flesh_kernel::{Clay, Coat, Field, TaperedCapsule, Vec3};
 
 use crate::{
     drift::Drawn,
     renderer::{
-        EYE_NUMBERS, HEAD_NUMBERS, HEADS_START, PlateShape, Segment, TUG_NUMBERS, WebShape,
-        head_numbers, plate_shapes, web_shapes,
+        EYE_COLORS, EYE_NUMBERS, HEAD_COLORS, HEAD_NUMBERS, HEADS_START, PlateShape, Segment,
+        TUG_NUMBERS, WebShape, head_numbers, plate_shapes, web_shapes,
     },
 };
 
@@ -217,7 +217,7 @@ impl Shape {
         for head in 0..heads {
             let at = HEADS_START + head * HEAD_NUMBERS;
             let [a, b] = [a, b].map(|numbers| &numbers[at..at + HEAD_NUMBERS]);
-            if a != b {
+            if !has_shape_of(a, b, &HEAD_COLORS) {
                 for head in [a, b] {
                     // Its size, how far it melts, and how far its skin is from its core.
                     change.sphere(Vec3::from_slice(head), head[3] + 2.0 * head[13] + head[15]);
@@ -227,7 +227,7 @@ impl Shape {
         for eye in 0..eyes {
             let at = first_eye + eye * EYE_NUMBERS;
             let [a, b] = [a, b].map(|numbers| &numbers[at..at + EYE_NUMBERS]);
-            if a != b {
+            if !has_shape_of(a, b, &[EYE_COLORS]) {
                 for eye in [a, b] {
                     change.sphere(Vec3::from_slice(eye), 3.0 * eye[3]);
                 }
@@ -267,6 +267,14 @@ impl Shape {
         }
         Some(())
     }
+}
+
+/// Whether two heads or eyes are the same but for these numbers, which are colors. Colors change
+/// nothing that has to be measured again, so an artist can drag them.
+fn has_shape_of(a: &[f32], b: &[f32], colors: &[Range<usize>]) -> bool {
+    let is_color = |i: usize| colors.iter().any(|range| range.contains(&i));
+    let mut both = a.iter().zip(b).enumerate();
+    both.all(|(i, (a, b))| a == b || is_color(i))
 }
 
 /// Stamps of the clay on each plate.

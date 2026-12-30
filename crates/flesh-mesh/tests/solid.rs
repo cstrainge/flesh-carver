@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use flesh_kernel::{Armature, Bone, Field, Joint, Plate, Vec3};
-use flesh_mesh::{Print, Solid, Surface};
+use flesh_mesh::{Print, Solid, Strand, Surface};
 
 fn joint(p: [f32; 3], radius: f32) -> Joint {
     Joint::new(Vec3::from(p), radius, 0.03)
@@ -174,4 +174,39 @@ fn a_long_print_comes_in_pieces_that_peg_together() {
         volume(&hollow),
         whole.volume
     );
+}
+
+#[test]
+fn hair_and_feathers_grow_out_of_the_print() {
+    let (_, flesh) = beetle();
+    let root = Surface::skin(&flesh).settle(Vec3::new(0.0, 0.25, -0.3));
+    // Far too fine for a printer, and one that is wide and flat.
+    let spike = |k: usize| (root - Vec3::Z * (0.02 * k as f32), 1e-4);
+    let blade = |k: usize| (root - Vec3::new(0.02, 0.0, 0.02) * k as f32, 0.01);
+    let strands = [
+        Strand {
+            points: (0..8).map(spike).collect(),
+            side: None,
+        },
+        Strand {
+            points: (0..8).map(blade).collect(),
+            side: Some(Vec3::Y),
+        },
+    ];
+    let print = Print {
+        size: 60.0,
+        ..Print::default()
+    };
+    let [solid] = &Solid::with_strands(&flesh, &strands, &print).unwrap()[..] else {
+        panic!("it is one piece");
+    };
+    assert_closed(solid);
+    // Nothing comes off.
+    assert_eq!(solid.notices, [""; 0]);
+    let deep = |solid: &Solid| {
+        let [low, high] = bounds(solid);
+        (high.y - low.y) / (high.z - low.z)
+    };
+    let bald = Solid::new(&flesh, &print).unwrap();
+    assert!(deep(solid) > 1.1 * deep(&bald));
 }

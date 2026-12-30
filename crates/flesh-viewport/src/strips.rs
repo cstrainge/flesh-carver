@@ -110,6 +110,13 @@ impl Piece {
     }
 }
 
+/// Software that draws in place of a card limits how long the loops of a few pixels next to each
+/// other can take together, so cuts always go between the same pixels. Otherwise some of them would
+/// come out differently from one image to the next.
+fn whole(side: u32) -> u32 {
+    side / LEAST_SIDE * LEAST_SIDE
+}
+
 impl Strips {
     /// For a card of its own, or one that the rest of the screen is drawn with too.
     pub fn new(is_shared: bool) -> Self {
@@ -165,13 +172,13 @@ impl Strips {
             } else {
                 (samples / each).sqrt()
             };
-            let high = (high as u32).clamp(LEAST_SIDE.min(left), left);
+            let high = whole(high as u32).clamp(LEAST_SIDE.min(left), left);
             // No sliver at the end.
             let high = if left - high < LEAST_SIDE { left } else { high };
             self.band.set(high);
         }
         let high = self.band.get().min(left);
-        let wide = (samples / (each * high as f32)) as u32;
+        let wide = whole((samples / (each * high as f32)) as u32);
         let wide = wide.clamp(LEAST_SIDE.min(columns - x), columns - x);
         let wide = if columns - x - wide < LEAST_SIDE {
             columns - x
@@ -295,6 +302,7 @@ mod tests {
             let [x, y] = piece.corner;
             let [across, down] = [x + piece.size[0], y + piece.size[1]];
             assert!(across <= SIZE[0] && down <= SIZE[1]);
+            assert_eq!([x % LEAST_SIDE, y % LEAST_SIDE], [0; 2]);
             // Every eighth pixel will do.
             let spots = (y..down)
                 .step_by(8)
