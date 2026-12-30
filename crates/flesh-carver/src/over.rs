@@ -3,6 +3,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use flesh_creature::EditLayer;
 use flesh_viewport::{
     Tool,
     ball::{self, BallPart},
@@ -19,6 +20,7 @@ use gpui::{
 };
 
 use crate::{
+    layers::TITLE,
     look::{self, with_tip},
     paint::{color as tint, paint},
     rooms::Rooms,
@@ -72,15 +74,54 @@ pub fn brush_width(desk: &Desk<'_>) -> f32 {
 }
 
 /// What the sign for the edit layer in hand says.
-fn sign_text(desk: &Desk<'_>) -> Option<String> {
-    let layer = desk.layer.as_ref()?;
+fn sign_text(desk: &Desk<'_>, shows_list: bool) -> Option<String> {
+    let Some(layer) = &desk.layer else {
+        if !desk.can_make_sliders {
+            return None;
+        }
+        if desk.sliders.iter().any(|slider| slider.layer.is_some()) {
+            return Some("Working on the plain creature".to_owned());
+        }
+        // Without the list in sight, this is the way to it.
+        return (!shows_list).then(|| TITLE.to_owned());
+    };
     let why = desk.why_not_on_layer.clone();
     Some(why.unwrap_or_else(|| format!("Working on {}", layer.label)))
 }
 
 /// About how wide it is. It covers no more of the creature than it has to.
-pub fn sign_width(desk: &Desk<'_>) -> f32 {
-    sign_text(desk).map_or(0.0, |text| 26.0 + 8.0 * text.chars().count() as f32)
+pub fn sign_width(desk: &Desk<'_>, shows_list: bool) -> f32 {
+    let wide = |text: &str| 26.0 + 8.0 * text.chars().count() as f32;
+    let mend = mend(desk).map_or(0.0, |(word, _)| 6.0 + wide(word));
+    sign_text(desk, shows_list).map_or(0.0, |text| wide(&text) + mend)
+}
+
+/// What makes it possible to work on the layer in hand, if it is not.
+fn mend(desk: &Desk<'_>) -> Option<(&'static str, Action)> {
+    let layer = desk.layer.as_ref()?;
+    let state = layer.layer?;
+    let (word, state) = match state {
+        EditLayer {
+            is_locked: true, ..
+        } => (
+            "Unlock it",
+            EditLayer {
+                is_locked: false,
+                ..state
+            },
+        ),
+        EditLayer {
+            is_hidden: true, ..
+        } => (
+            "Show it",
+            EditLayer {
+                is_hidden: false,
+                ..state
+            },
+        ),
+        _ => return None,
+    };
+    Some((word, Action::SetLayer(layer.name.clone(), state)))
 }
 
 fn from_corner(at: Point<Pixels>, area: Bounds<Pixels>) -> [f32; 2] {
@@ -173,11 +214,11 @@ impl Shell {
 
     /// Which edit layer everything goes on, or why nothing can.
     fn sign(&self, desk: &Desk<'_>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let text = sign_text(desk)?;
+        let text = sign_text(desk, self.rooms_now().side > 0.0)?;
         let is_stuck = desk.why_not_on_layer.is_some();
         let color = if is_stuck { ALARM } else { BONE };
         let sign = look::button("edit layer in hand", false)
-            .max_w_full()
+            .min_w_0()
             .justify_start()
             .text_color(tint(color))
             .child(div().min_w_0().truncate().child(text))
@@ -186,8 +227,24 @@ impl Shell {
                 this.point_at("Edit layers: ");
                 cx.notify();
             }));
-        let more = "The edit layer that everything you do goes on. Click for all of them";
-        Some(with_tip(sign, more).into_any_element())
+        let more = match desk.layer {
+            Some(_) => "Everything but poses goes on this edit layer. Click for all of them",
+            None if desk.sliders.iter().any(|slider| slider.layer.is_some()) => {
+                "What you do goes on the creature itself. Click for the edit layers"
+            }
+            None => "Keeps what you do apart, so that you can hide or fade it later",
+        };
+        let mend = mend(desk).map(|(word, action)| {
+            look::button("mend edit layer", false)
+                .flex_none()
+                .child(word)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.act(action.clone(), window, cx);
+                }))
+        });
+        let both = div().flex().max_w_full().gap(px(6.0));
+        let both = both.child(with_tip(sign, more)).children(mend);
+        Some(both.into_any_element())
     }
 
     fn ball(&self, desk: &Desk<'_>, cx: &mut Context<Self>) -> AnyElement {
