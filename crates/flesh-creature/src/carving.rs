@@ -48,7 +48,7 @@
 //!   narrower too where the pen pressed less. An `edge` with `spares` there hardly cuts into
 //!   what bulges beside it. Without the word it planes that off, as they all did once.
 //!   With `eases` there, clay slopes down to the thin limbs that the stroke only crosses, and
-//!   ends in a cliff around them without it.
+//!   ends in a cliff around them without it. Steep edges have no ripples then either.
 //! - `trim` slices off what hangs past a line. Its four points are the ends of the line, how
 //!   deep it goes, and one on the side that comes off.
 //! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony`, `vein`, `flat`, `pinch`

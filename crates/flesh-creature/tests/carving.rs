@@ -480,7 +480,10 @@ fn strokes_stay_with_their_slider() {
     carving.strokes = strokes;
     document.save_carving(&carving).unwrap();
     let text = carve(&path);
-    assert!(text.contains("\nclay 0.02 0.5 eases slider scabs\n"), "{text}");
+    assert!(
+        text.contains("\nclay 0.02 0.5 eases slider scabs\n"),
+        "{text}"
+    );
     assert!(
         text.contains("\npaint slider 0.02 1 slider scabs\n"),
         "{text}"
@@ -592,7 +595,10 @@ fn strokes_remember_how_thick_their_limb_was() {
     document.save_carving(&carving).unwrap();
     let text = carve(&path);
     assert!(text.contains("\nclay 0.02 0.5 0.04 eases\n"), "{text}");
-    assert!(text.contains(" 0.02 0.5 0.04 eases slider scabs\n"), "{text}");
+    assert!(
+        text.contains(" 0.02 0.5 0.04 eases slider scabs\n"),
+        "{text}"
+    );
     assert!(text.contains("\nclay 0.03 0.5 eases\n"), "{text}");
 
     let again = Document::open(&path).unwrap();

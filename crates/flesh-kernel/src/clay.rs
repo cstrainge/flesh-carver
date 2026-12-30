@@ -1935,7 +1935,7 @@ impl Clay {
     pub fn even_out(&mut self, scar: &Scar) {
         let is_one = |(brush, _): (Brush, f32)| brush.grabs() || brush == Brush::Trim;
         if !scar.brush().is_none_or(is_one) {
-            self.round_off();
+            self.round_off(scar.eases());
         }
     }
 
@@ -1967,7 +1967,7 @@ impl Clay {
                 } else {
                     self.drag(brush, width, strength, [from, to]);
                 }
-                self.round_off();
+                self.round_off(false);
             }
             return;
         }
@@ -2804,7 +2804,7 @@ impl Clay {
         self.commit(outcome);
         // These go on from what is there, and the others can wait until the end of the stroke.
         if dab.is_evening() || self.is_flattening(&dab) {
-            self.round_off();
+            self.round_off(false);
         }
     }
 
@@ -2833,7 +2833,7 @@ impl Clay {
 
     /// Makes up for the straight lines between the nodes of the coarse grid, wherever that has
     /// changed since the last time.
-    fn round_off(&mut self) {
+    fn round_off(&mut self, is_soft: bool) {
         let straight: Vec<_> = std::mem::take(&mut self.straight).into_iter().collect();
         let changes = spread(&straight, |(at, old)| {
             let new = self.page_at(*at, 0);
@@ -2844,7 +2844,7 @@ impl Clay {
             }
             (*at, change)
         });
-        let rounded = self.rounded(&changes.into_iter().collect());
+        let rounded = self.rounded(&changes.into_iter().collect(), is_soft);
         self.commit(rounded);
     }
 
@@ -3258,7 +3258,10 @@ impl Clay {
     /// What the fine grid has to add to a change of the coarse one. That goes in straight lines
     /// from node to node, and where it takes away much of the shape of the body, those show as
     /// facets. This makes the change a smooth one.
-    fn rounded(&self, changes: &HashMap<[i32; 3], Box<Page>>) -> Outcome {
+    ///
+    /// One curve goes through all nodes, and ripples along edges that are steep for the grid. A
+    /// soft one passes them by and does not.
+    fn rounded(&self, changes: &HashMap<[i32; 3], Box<Page>>, is_soft: bool) -> Outcome {
         // It spans two coarse voxels. This is one more on each side.
         const NEAR: usize = SIDE / FINER + 3;
         let side = SIDE as i32;
@@ -3276,14 +3279,9 @@ impl Clay {
             let first = (i / FINER).min(1);
             let x = i as f32 / FINER as f32 - first as f32;
             let mut shares = [0.0; NEAR];
-            let of = [
-                x * (x * (2.0 - x) - 1.0),
-                x * x * (3.0 * x - 5.0) + 2.0,
-                x * (x * (4.0 - 3.0 * x) + 1.0),
-                x * x * (x - 1.0),
-            ];
+            let of = curve(x, is_soft);
             for (k, share) in of.into_iter().enumerate() {
-                shares[first + k] = 0.5 * share;
+                shares[first + k] = share;
             }
             shares
         });
@@ -5869,6 +5867,22 @@ fn node_distance(mold: &Mold, low: Vec3, voxel: f32, at: [i32; 3]) -> f32 {
     mold.distance(low + Vec3::from_array(at.map(|i| i as f32)) * voxel)
 }
 
+/// How much each of the four nodes around counts at a place between the middle two. A curve
+/// goes through them all, unless it is a soft one.
+fn curve(x: f32, is_soft: bool) -> [f32; 4] {
+    let y = 1.0 - x;
+    let middle = |x: f32| (x * x * (3.0 * x - 6.0) + 4.0) / 6.0;
+    if is_soft {
+        return [y * y * y / 6.0, middle(x), middle(y), x * x * x / 6.0];
+    }
+    [
+        0.5 * (x * (x * (2.0 - x) - 1.0)),
+        0.5 * (x * x * (3.0 * x - 5.0) + 2.0),
+        0.5 * (x * (x * (4.0 - 3.0 * x) + 1.0)),
+        0.5 * (x * x * (x - 1.0)),
+    ]
+}
+
 /// How much a brush this wide spares a limb that it only crosses, for a stroke that eases.
 fn slimness(limb: &TaperedCapsule, width: f32) -> f32 {
     let off = (limb.thickest() / width - SLIM.0) / (SLIM.1 - SLIM.0);
@@ -5921,6 +5935,29 @@ pub(crate) fn share_out<T: Sync, R: Send>(
 mod tests {
     use super::*;
     use crate::{CrossSection, Rooting};
+
+    /// A wide stroke had ripples along its steep side.
+    #[test]
+    fn a_soft_curve_goes_over_a_step_without_ripples() {
+        let step = |i: i32| if i < 0 { 0.0 } else { 1.0 };
+        let along = |is_soft: bool| -> Vec<f32> {
+            let places = (-12..12).map(|i| (i as f32 / 4.0).floor() as i32);
+            let places = places.zip((0..4).cycle().map(|i| i as f32 / 4.0));
+            let height = |(node, x): (i32, f32)| {
+                let shares = curve(x, is_soft).into_iter().zip(node - 1..);
+                shares.map(|(share, node)| share * step(node)).sum()
+            };
+            places.map(height).collect()
+        };
+        let [soft, before] = [true, false].map(along);
+        assert!(soft.windows(2).all(|two| two[1] >= two[0]), "{soft:?}");
+        assert!(soft.iter().all(|z| (0.0..=1.000_001).contains(z)));
+        assert!(before.iter().any(|z| *z > 1.05), "{before:?}");
+        for x in [0.0, 0.3, 1.0] {
+            let sum: f32 = curve(x, true).into_iter().sum();
+            assert!((sum - 1.0).abs() < 1e-6);
+        }
+    }
 
     /// Two limbs across each other, with a sharp crease between them.
     fn cross() -> Field {

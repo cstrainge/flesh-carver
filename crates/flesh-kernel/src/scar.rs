@@ -443,7 +443,8 @@ impl Scar {
 
     /// Whether clay slopes down to the thin limbs that the stroke only crosses, and is held back
     /// less the thicker they are. New ones do that. Those from before end in a cliff around each,
-    /// even around an arm where it grows out of the chest, and have to stay the way they were.
+    /// even around an arm where it grows out of the chest, and have to stay the way they were. The
+    /// same goes for steep edges of a wide stroke, which had ripples.
     pub fn eases(&self) -> bool {
         self.eases
     }
