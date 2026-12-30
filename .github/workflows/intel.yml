@@ -11,7 +11,6 @@ jobs:
       matrix:
         include:
           - { build: good, run: "52647707567" }
-          - { build: bad, run: "52672629946" }
           - { build: newest, run: "52694849758" }
     runs-on: macos-15-intel
     timeout-minutes: 14
@@ -27,10 +26,14 @@ jobs:
           cp -R "/Volumes/Flesh Carver/Flesh Carver.app" /Applications/
           p="/Applications/Flesh Carver.app/Contents/MacOS/flesh-carver"
           cp .github/arm-old.flesh arm.flesh
-          t() { start=$(date +%s); perl -e 'alarm shift; exec @ARGV' "$@" > /tmp/o.txt 2>&1; c=$?; say "$(( $(date +%s) - start ))s code $c: ${*:3}" ; }
-          t 150 "$p" arm.flesh --shot a.png --size 320x207 --no-bones; tail -3 /tmp/o.txt
-          t 150 "$p" arm.flesh --shot b.png --size 1280x828 --no-bones; tail -3 /tmp/o.txt
-          t 150 "$p" arm.flesh --shot b.png --size 1280x828 --no-bones; tail -3 /tmp/o.txt
-          t 260 "$p" arm.flesh --bench --size 640x414
-          cat /tmp/o.txt; tail -22 /tmp/o.txt | while read -r l; do say "$l"; done
-# 1798613514
+          set +e
+          "$p" arm.flesh --shot a.png --size 320x207 --no-bones > /tmp/o.txt 2>&1 &
+          pid=$!; start=$(date +%s)
+          for i in $(seq 52); do
+            sleep 12; kill -0 $pid 2> /dev/null || break
+            sample $pid 1 -file /tmp/s$i.txt > /dev/null 2>&1
+            say "$(( $(date +%s) - start ))s app $(ps -o %cpu=,time= -p $pid) metal $(ps -Ao %cpu,comm | grep MTLComp | awk '{a+=$1} END {print a}') | $(grep -o '_RN[^ ]*\(portray\|pipeline\|shot\|draw\|render\|poll\|submit\|wait\|map\)[^ ]*' /tmp/s$i.txt | tail -1 | tail -c 60)"
+          done
+          kill -9 $pid; wait $pid; say "ended $? after $(( $(date +%s) - start ))s"; cat /tmp/o.txt; ls -la a.png
+          for f in /tmp/s3.txt /tmp/s12.txt /tmp/s25.txt; do echo "== $f"; grep -v "^ *$" $f 2> /dev/null | sed 's/^[ +|!:]*//' | head -60 | cut -c1-150; done
+# 1798613765
