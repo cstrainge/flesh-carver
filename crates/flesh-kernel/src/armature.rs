@@ -106,6 +106,13 @@ pub struct Bone {
     /// How much the flesh thins when the bone is stretched and thickens when it
     /// is squashed. 0 is rigid, 1 keeps its volume, more exaggerates.
     pub elasticity: f32,
+    /// Which way it leaves the straight line between its joints at its start and at its end:
+    /// to the side and to the front, per unit along. It stays one bone, and what hangs on it
+    /// comes along.
+    pub bow: [Vec2; 2],
+    /// Whether it goes over into the bones of its limb before and after it as one smooth
+    /// curve.
+    pub is_curved: bool,
     /// The shape of the flesh, if it has one beyond its sections.
     pub shaped: Option<Shaped>,
     /// How solid it is. At 0 it is flesh. Above that it is a hard piece of its own that lies
@@ -126,6 +133,8 @@ impl Default for Bone {
             sections: [CrossSection::ROUND; 2],
             is_level: false,
             elasticity: 0.0,
+            bow: [Vec2::ZERO; 2],
+            is_curved: false,
             shaped: None,
             solid: 0.0,
             form: Form::default(),
@@ -689,7 +698,7 @@ impl Armature {
             Some(Sprout {
                 next: Some(next),
                 t,
-            }) => parent.lerp(self.joint(next).1.position, t),
+            }) => self.place_on(JointId(next), t),
             _ => parent,
         }
     }
@@ -1392,6 +1401,15 @@ impl Armature {
         Some(self.limbs.get(joint.0.checked_sub(1)?)?.bone.clone())
     }
 
+    pub(crate) fn limb_bone_mut(&mut self, joint: JointId) -> &mut Bone {
+        &mut self.limbs[joint.0 - 1].bone
+    }
+
+    /// The bone that leads to a joint that is not the root.
+    pub(crate) fn bone_at(&self, index: usize) -> &Bone {
+        &self.limbs[index - 1].bone
+    }
+
     /// The joint that a joint grows from. The root has none.
     pub fn parent_of(&self, joint: JointId) -> Option<JointId> {
         self.parent(joint.0).map(JointId)
@@ -1689,15 +1707,12 @@ impl Armature {
 
     /// How a shaped bone goes over into the bones before and after it that share its
     /// contour. Straight at the ends of the limb.
-    fn miter(&self, index: usize) -> Miter {
+    pub(crate) fn miter(&self, index: usize) -> Miter {
         let own = &self.limbs[index - 1];
         let Some(shaped) = &own.bone.shaped else {
             return Miter::default();
         };
-        let way = |index: usize| {
-            let from = self.anchor(index);
-            (self.joint(index).1.position - from).normalize_or_zero()
-        };
+        let way = |index: usize| self.bone_way(index);
         let axis = way(index);
         let shares = |other: usize| {
             let other = self.limbs[other - 1].bone.shaped.as_ref();
@@ -1713,8 +1728,8 @@ impl Armature {
             is_joint && shares(*after).is_some_and(|other| other.span[0] == shaped.span[1])
         });
         // Halfway between the two bones, wherever they point.
-        let ways = [before, after]
-            .map(|next| next.map_or(axis, |next| (axis + way(next)).normalize_or(axis)));
+        let next = [before, after];
+        let ways = [0, 1].map(|end| self.leaving(index, end, next[end]));
         let length = |index: usize| self.joint(index).1.position.distance(self.anchor(index));
         let pace = |next: usize| length(index) / length(next).max(1e-6);
         let paces = [before, after].map(|next| next.map_or(1.0, pace));
@@ -2073,7 +2088,7 @@ impl Armature {
         [a, b, c, d]
     }
 
-    fn joint(&self, index: usize) -> (&Arc<str>, &Joint) {
+    pub(crate) fn joint(&self, index: usize) -> (&Arc<str>, &Joint) {
         match index {
             0 => (&self.root_name, &self.root),
             i => (&self.limbs[i - 1].name, &self.limbs[i - 1].joint),
@@ -2631,6 +2646,7 @@ impl Armature {
             let start_joint = if limb.sprout.is_some() { end } else { parent };
 
             let thickness = stretch.powf(-0.5 * limb.bone.elasticity);
+            let curve = self.curve(index);
             let sections = limb.bone.sections;
             let ends = [self.joint(limb.parent).1.radius, limb.joint.radius];
             let fat = self.fat_between(limb.parent, index);
@@ -2651,7 +2667,8 @@ impl Armature {
                     sections,
                 )
                 .mitred(miter)
-                .shaped(limb.bone.shaped.clone()),
+                .shaped(limb.bone.shaped.clone())
+                .along(curve),
                 None => {
                     let stub = self.stub(index);
                     let radii = [start_joint.radius, end.radius].map(|r| r * thickness * stub);
@@ -2668,7 +2685,7 @@ impl Armature {
                         TaperedCapsule::new(from, to, radii[0], radii[1], front, sections)
                     };
                     let bone = bone.swollen(swell * thickness).mitred(miter);
-                    bone.shaped(limb.bone.shaped.clone())
+                    bone.shaped(limb.bone.shaped.clone()).along(curve)
                 }
             };
             // Settled at rest: a front that runs along the bone picks an arbitrary
