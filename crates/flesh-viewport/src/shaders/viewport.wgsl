@@ -746,7 +746,8 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, 1e6);
-        if eyed.ball < layers.skin && eyed.ball <= layers.hard {
+        // Both are the same ball, worked out in two ways that differ in the last digits.
+        if eyed.ball < layers.skin && eyed.ball <= layers.hard + 1e-4 {
             return eyeball(eye_at(eyed.index), p, n, ray, shadow, occlusion);
         }
     }
