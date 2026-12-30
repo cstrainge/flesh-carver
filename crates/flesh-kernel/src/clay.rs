@@ -4224,7 +4224,8 @@ impl Clay {
         let at = self.mold.place(scar.points().get(point)?)?;
         // Evening out looks at what is next to it too.
         let reach = scar.width_for(scar.press(point)) + 1.8 * self.step(1) * SIDE as f32;
-        self.survey_near(at, reach, brush.evens())
+        let evens = scar.recipe().map_or(brush.evens(), |own| own.is_exact());
+        self.survey_near(at, reach, evens)
     }
 
     fn survey_near(&self, at: Vec3, reach: f32, evens: bool) -> Option<Survey> {

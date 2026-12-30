@@ -227,7 +227,7 @@ pub(super) struct Sculpting {
     /// The same on the other side.
     twin: Option<Arc<str>>,
     /// What it is doing, to start another stretch with.
-    blank: Scar,
+    pub(super) blank: Scar,
     /// Where the pointer last touched the flesh, the smoothed tip behind it, and the last
     /// point of the stroke.
     touch: Option<[Vec3; 3]>,

@@ -386,9 +386,7 @@ fn the_other_side_gets_the_same() {
         });
         let both = with.iter().zip(&without);
         let off = both.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        // Where both sides meet it depends on how many moves came at once, without plugins too.
-        let most = if is_on { 5e-4 } else { 1e-4 };
-        assert!(off < most, "{is_on}: {off}");
+        assert!(off < 1e-4, "{is_on}: {off}");
         // Rows of 80 places from left to right.
         let sides = with
             .chunks(80)
