@@ -589,4 +589,76 @@ mod tests {
             assert!((0..2).all(|i| a[i].distance(b[i]) < 3e-3));
         }
     }
+    #[test]
+    fn feathers_fold_with_the_wing_in_exported_moves() {
+        let (mut studio, ..) = winged("feathers-move");
+        let flesh = studio.resting_flesh();
+        let growth = strips(&flesh, &studio.strokes, [300, 90, 30], 64);
+        let armature = studio.armature().clone();
+        let mut pose = flesh_kernel::Pose::default();
+        let limb = armature.find("limb_right.1").unwrap();
+        let shoulder = armature.parent_of(limb).unwrap_or(limb);
+        for joint in [shoulder, limb] {
+            pose.bend(joint, flesh_kernel::Quat::from_rotation_z(0.7));
+        }
+        let mut fold = flesh_kernel::Move::new("fold", 4, false);
+        let stance = |pose: &_| flesh_kernel::Stance::of(&armature, pose);
+        fold.set_key(0, stance(&flesh_kernel::Pose::default()));
+        fold.set_key(4, stance(&pose));
+
+        let mut model = flesh_mesh::Model::new("wing", &armature, &flesh).unwrap();
+        model.add_strips(&growth.strips);
+        let strokes = studio.strokes.clone();
+        let find = |posed: &Field| feather_bones(posed, &strokes);
+        model.add_moves_with(&armature, None, &flesh, &[fold], None, Some(&find));
+        // As a game puts the bones together at the last frame.
+        let mut placed: Vec<(flesh_kernel::Quat, Vec3)> = Vec::new();
+        for (i, joint) in model.joints.iter().enumerate() {
+            let on = joint.parent.map(|parent| (parent, placed[parent]));
+            let rest = |i: usize| (model.joints[i].turn, model.joints[i].position);
+            let (mut turn, mut place) = match on {
+                Some((parent, _)) => {
+                    let (on, from) = rest(parent);
+                    let back = on.inverse();
+                    (back * joint.turn, back * (joint.position - from))
+                }
+                None => rest(i),
+            };
+            if let Some(track) = model.clips[0].tracks.iter().find(|track| track.joint == i) {
+                turn = track.turns[4];
+                place = track.places.get(4).copied().unwrap_or(place);
+            }
+            placed.push(match on {
+                Some((_, (on, from))) => (on * turn, from + on * place),
+                None => (turn, place),
+            });
+        }
+        studio.pose = pose;
+        studio.repose();
+        let bones = find(&studio.flesh);
+        assert!(bones.len() > 2);
+        for bone in bones {
+            let joint = model.joints.iter().position(|j| j.name == bone.name);
+            let (turn, place) = placed[joint.unwrap()];
+            let far = place.distance(bone.root);
+            assert!(far < 2e-3, "{} is {far} off", bone.name);
+            assert!(turn.angle_between(bone.turn) < 0.02, "{}", bone.name);
+        }
+
+        // A creature whose slider hides them has the same bones.
+        for row in &mut studio.strokes[0] {
+            row.set_dose(0.0);
+        }
+        let hidden = strips(&flesh, &studio.strokes, [300, 90, 30], 64);
+        let mut bald = flesh_mesh::Model::new("wing", &armature, &flesh).unwrap();
+        bald.add_strips(&hidden.strips);
+        let names = |model: &flesh_mesh::Model| -> Vec<String> {
+            model
+                .joints
+                .iter()
+                .map(|joint| joint.name.clone())
+                .collect()
+        };
+        assert_eq!(names(&bald), names(&model));
+    }
 }
