@@ -550,10 +550,8 @@ impl App {
         }
         let (name, to) = (engines::name(self.name()), project.name());
         let side = self.order.side / 1024;
-        let behind = export::left_behind(self.studio.strokes());
-        let behind = behind.map_or(String::new(), |what| format!(" {what}"));
         self.say(format!(
-            "Sending {name} to {to} with {side}K textures. That takes a minute or two.{behind}"
+            "Sending {name} to {to} with {side}K textures. That takes a minute or two."
         ));
         let settings = project.settings(Settings {
             side: self.order.side,
@@ -587,7 +585,7 @@ impl App {
                 Err(error) => format!("Nothing was sent: {error}"),
             };
             drop(sending);
-            Picked::Exported(told + &behind)
+            Picked::Exported(told)
         })));
     }
 
@@ -742,7 +740,7 @@ mod tests {
         let lock = flesh_kernel::Scar::lock(0.02, 0.5, &flesh, &run).unwrap();
         assert!(export::left_behind(&[vec![lock.clone()]]).is_some());
         assert!(export::left_behind(app.studio.strokes()).is_none());
-        let row = lock.with_row(flesh_kernel::FeatherRow {
+        let row = lock.clone().with_row(flesh_kernel::FeatherRow {
             count: 3,
             quills: std::sync::Arc::default(),
         });
@@ -750,7 +748,7 @@ mod tests {
         assert!(told.contains("eathers"), "{told}");
         let told = export::print(
             &flesh,
-            &[vec![lock]],
+            &[vec![lock.clone()]],
             &Print::default(),
             &folder.join("worm.stl"),
         );
@@ -776,6 +774,45 @@ mod tests {
         app.go_on_to(app.now());
         let shown = app.desk().message.unwrap();
         assert!(shown.starts_with("Exported worm.fbx"), "{shown}");
+
+        // Its hair comes along in what can show it, and a plain mesh says that it doesn't.
+        for (file, has_hair) in [
+            ("furry.fbx", true),
+            ("furry.glb", true),
+            ("furry.obj", false),
+        ] {
+            let path = folder.join(file);
+            let told = export::export(
+                "worm",
+                app.studio.armature(),
+                None,
+                &flesh,
+                &[],
+                None,
+                &[vec![lock.clone()]],
+                &[],
+                &path,
+                &export::Settings {
+                    side: 64,
+                    ..export::Settings::default()
+                },
+                &|_| (),
+            );
+            let told = told.unwrap().told;
+            assert_eq!(told.contains("Hair"), !has_hair, "{told}");
+            let bytes = fs::read(&path).unwrap();
+            let is_in = bytes.windows(4).any(|part| part == b"hair");
+            assert_eq!(is_in, has_hair, "{file}");
+            if file.ends_with(".glb") {
+                let text = String::from_utf8_lossy(&bytes);
+                let pictures = text.split("\"uri\":\"").skip(1);
+                let pictures: Vec<_> = pictures.filter_map(|rest| rest.split('"').next()).collect();
+                assert!(pictures.len() > 3);
+                for picture in pictures {
+                    assert!(folder.join(picture).exists(), "{picture} is missing");
+                }
+            }
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 

@@ -328,8 +328,8 @@ impl App {
         let Some(work) = self.plugins.at_work.take() else {
             return;
         };
-        let before = self.studio.edits();
-        let has_done = before != work.transaction.edits();
+        let before = self.studio.place();
+        let has_done = before != work.transaction.place();
         self.studio.end_transaction(work.transaction, went.is_ok());
         self.changed = true;
         self.message = None;

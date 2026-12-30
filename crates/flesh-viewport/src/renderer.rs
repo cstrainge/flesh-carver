@@ -3,8 +3,8 @@ use std::{
     collections::HashMap,
     error::Error,
     ops::Range,
-    sync::Arc,
     sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+    sync::{Arc, Mutex, PoisonError},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -94,6 +94,9 @@ struct Receipts {
     /// The number of the last work that was done.
     last: wgpu::Buffer,
     next: AtomicU32,
+    /// Held from asking for a receipt until it was read. The buffer cannot be written while
+    /// another thread reads it.
+    turn: Mutex<()>,
 }
 
 impl Receipts {
@@ -114,6 +117,7 @@ impl Receipts {
                 mapped_at_creation: false,
             }),
             next: AtomicU32::new(0),
+            turn: Mutex::new(()),
         }
     }
 
@@ -221,9 +225,12 @@ impl Gpu {
     /// Has the card do this, and waits until it is done. If it was dropped, the card counts as
     /// lost: whatever this was to draw is missing, and macOS soon drops everything else too.
     pub(crate) fn run(&self, mut encoder: wgpu::CommandEncoder) {
+        let turn = self.receipts.turn.lock();
+        let turn = turn.unwrap_or_else(PoisonError::into_inner);
         let number = self.receipts.ask(&mut encoder);
         self.queue.submit([encoder.finish()]);
         let done = self.receipts.read(&self.device);
+        drop(turn);
         if done != Some(number) && !self.is_lost.swap(true, Ordering::AcqRel) {
             eprintln!("flesh-carver: the graphics card dropped a piece of work");
         }
@@ -1006,6 +1013,8 @@ struct Pressing {
 pub struct Renderer {
     format: wgpu::TextureFormat,
     strips: Strips,
+    /// Those of images that are drawn bit by bit, while the window waits.
+    bites: Strips,
     /// Those of outlines, which are drawn in between.
     outlines: Strips,
     /// Those of portraits, which must not mix up what is known about the image in the window.
@@ -1134,6 +1143,7 @@ impl Renderer {
             shape,
             format,
             strips: strips(),
+            bites: Strips::for_bites(),
             outlines: strips(),
             portraits: strips(),
             distance: Cell::new(0.0),
@@ -1274,6 +1284,7 @@ impl Renderer {
         if was_pressed != self.is_pressed {
             // The other one can take far longer or shorter.
             self.strips.doubt();
+            self.bites.doubt();
         }
         wants && ignored != self.map.ignores_press
     }
@@ -1320,6 +1331,7 @@ impl Renderer {
         self.bald = Some(pipeline);
         // It may take far longer than the last one did.
         self.strips.doubt();
+        self.bites.doubt();
     }
 
     /// Catches up with a creature that has changed.
@@ -1354,8 +1366,10 @@ impl Renderer {
         let parts = studio.seen().parts().len();
         if change.is_other || parts > self.parts + self.parts / 4 {
             self.strips.doubt();
+            self.bites.doubt();
         } else if change.is_all {
             self.strips.doubt_a_little();
+            self.bites.doubt_a_little();
         }
         self.parts = parts;
         self.bind_group = bind(
@@ -1400,7 +1414,8 @@ impl Renderer {
         while !self.draw_until(gpu, target, frame, &mut done, None) {}
     }
 
-    /// Goes on with an image, and stops soon after `until`. Returns whether it is finished.
+    /// Goes on with an image, and stops soon after `until`. Its pieces are small then, because
+    /// the hand has to wait for the last one. Returns whether it is finished.
     /// `done` keeps track of how far it is, and starts at 0. Nothing else may be drawn with this renderer in between.
     pub fn draw_until(
         &self,
@@ -1424,15 +1439,19 @@ impl Renderer {
         until: Option<Instant>,
     ) -> bool {
         let samples = frame.samples.max(1);
+        let strips = match until {
+            Some(_) => &self.bites,
+            None => &self.strips,
+        };
         self.look(gpu, frame, share, false);
         // What is still under way would count as time for the first piece.
         wait(gpu);
-        while let Some(piece) = self.strips.next(done, frame.size, samples) {
+        while let Some(piece) = strips.next(done, frame.size, samples) {
             let start = Instant::now();
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             self.draw_piece(gpu, &mut encoder, target, frame, piece, true, [None, None]);
             gpu.run(encoder);
-            self.strips.learn(piece.samples(samples), start.elapsed());
+            strips.learn(piece.samples(samples), start.elapsed());
             if gpu.is_lost() {
                 // Nothing that it is told now makes a difference.
                 *done = u32::MAX;
@@ -1443,7 +1462,7 @@ impl Renderer {
         }
         let is_done = *done >= frame.size[0] * frame.size[1];
         if is_done {
-            self.strips.finish();
+            strips.finish();
         }
         is_done
     }
@@ -1613,6 +1632,7 @@ impl Renderer {
         let distance = frame.camera.distance;
         if !is_outline && self.distance.replace(distance) > 1.5 * distance {
             self.strips.doubt();
+            self.bites.doubt();
         }
         let [width, height] = frame.size.map(|side| side as f32);
         let [right, up, forward] = frame.camera.axes();
@@ -1961,6 +1981,21 @@ mod tests {
 
     fn gpu() -> Gpu {
         Gpu::open(&wgpu::Instance::default(), None).expect("a graphics device")
+    }
+
+    #[test]
+    fn two_at_a_time_do_not_get_in_each_others_way() {
+        let gpu = gpu();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..200 {
+                        gpu.run(gpu.device.create_command_encoder(&Default::default()));
+                    }
+                });
+            }
+        });
+        assert!(!gpu.is_lost());
     }
 
     #[test]

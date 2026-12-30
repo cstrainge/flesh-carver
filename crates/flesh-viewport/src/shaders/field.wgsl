@@ -922,6 +922,8 @@ const PAGE_WORDS = 365u;
 // The same as in clay.rs of the kernel.
 const CLAY_TRIES = 4;
 const CLAY_PULL = 2.0;
+// How badly posed skin has to miss its place on the mold to lose some of its clay, and all.
+const CLAY_LOST = vec2f(0.35, 0.7);
 
 // Where the clay at hand starts: 0 for that on the skin, or that of a plate.
 var<private> clay_at: u32 = 0u;
@@ -1168,8 +1170,9 @@ fn clay_held(p: vec3f, q: vec3f, bone: u32) -> vec3f {
     return q + off / max(total, 1.0);
 }
 
-// Where a point near the skin was on the mold, and 1, or 0 if the mold does not have that
-// part of the body. `skips` also gives 0 where no clay is near, which is quicker.
+// Where a point near the skin was on the mold, and how much of the clay there belongs to it,
+// or 0 if the mold does not have that part of the body. `skips` also gives 0 where no clay is
+// near, which is quicker.
 fn clay_to_mold(posed: vec3f, skin: f32, skips: bool) -> vec4f {
     if (clay_data[clay_at + CLAY_STATE] & 3u) == 1u {
         return vec4f(posed, 1.0);
@@ -1196,6 +1199,8 @@ fn clay_to_mold(posed: vec3f, skin: f32, skips: bool) -> vec4f {
     var q = clay_carry(clay_bone_now(owner), clay_bone(owner + 16u), p);
     let first = clay_at + (clay_data[owner + 31u] & 0x7fffffffu);
     let count = clay_data[owner + 15u];
+    let voxel = clay_number(clay_at + CLAY_VOXEL);
+    var unsettled = 0.0;
     for (var step = 0; step < CLAY_TRIES; step++) {
         var back = vec4f(0.0);
         for (var i = 0u; i < count && spend(); i++) {
@@ -1217,13 +1222,17 @@ fn clay_to_mold(posed: vec3f, skin: f32, skips: bool) -> vec4f {
         }
         let back_step = back.xyz / back.w;
         q += back_step;
+        unsettled = length(back_step) / voxel;
         // Where all the bones moved as one, the first guess was right.
-        if length(back_step) < 0.01 * clay_number(clay_at + CLAY_VOXEL) {
+        if unsettled < 0.01 {
             break;
         }
     }
     q = clay_held(p, q, (owner - clay_at - CLAY_HEAD) / BONE_WORDS);
     // The flesh may be fuller here than it was there.
+    var share = 1.0;
+    var first_slope = vec3f(0.0);
+    var first_step = 0.0;
     for (var step = 0; step < 2; step++) {
         let at = clay_bricks(q);
         let cell = clay_cell(at);
@@ -1231,10 +1240,22 @@ fn clay_to_mold(posed: vec3f, skin: f32, skips: bool) -> vec4f {
             break;
         }
         let base = clay_page(clay_data[cell], fract(at) * 8.0);
-        let slope = base.yzw / clay_number(clay_at + CLAY_VOXEL);
-        q -= slope * ((base.x - skin) / max(dot(slope, slope), 0.25));
+        let slope = base.yzw / voxel;
+        let off = slope * ((base.x - skin) / max(dot(slope, slope), 0.25));
+        if step == 0 {
+            first_slope = slope;
+            first_step = length(off);
+        } else {
+            // Skin that something else covers on the mold has no place there, see `Coat::place`.
+            let flat = max(1.0 - length(first_slope), 0.0) * min(first_step / voxel, 1.0);
+            let left = abs(base.x - skin) / (first_step + voxel);
+            let miss = distance(slope, first_slope) + unsettled + 2.0 * (flat + left);
+            share = 1.0 - smoothstep(CLAY_LOST.x, CLAY_LOST.y, miss);
+        }
+        q -= off;
     }
-    return vec4f(q, 1.0);
+    // Zero would say that there is no clay near.
+    return vec4f(q, max(share, 1e-6));
 }
 
 // How much the clay stands out at a point that is `skin` away from the skin, how steep it
@@ -1256,12 +1277,12 @@ fn clay_height(p: vec3f, skin: f32) -> vec3f {
     let offset = place.xyz - clay_middle;
     if all(clay_spread == vec3f(1.0)) {
         let fine = clay_fine(place.xyz) + clay_finest(place.xyz);
-        return vec3f(clay_coarse(place.xyz) + fine, slope, 1.0);
+        return vec3f((clay_coarse(place.xyz) + fine) * place.w, slope, 1.0);
     }
     let height = clay_coarse(clay_middle + offset * clay_spread.x) / clay_spread.x
         + clay_fine(clay_middle + offset * clay_spread.y) / clay_spread.y
         + clay_finest(clay_middle + offset * clay_spread.z) / clay_spread.z;
-    return vec3f(height + clay_missed, slope, 1.0);
+    return vec3f((height + clay_missed) * place.w, slope, 1.0);
 }
 
 // Gets ready to measure a normal at `p` from points this far from it. Until

@@ -384,8 +384,7 @@ impl Studio {
             return;
         }
         let change = Change::Shape(grab.before);
-        self.changes.push((self.strokes.len(), change));
-        self.undone.clear();
+        self.did(change);
         if let Some(document) = &mut self.document {
             document.release();
         }
@@ -596,9 +595,7 @@ impl Studio {
         if let Some(twin) = &twin {
             self.armature.remove_eye(twin);
         }
-        self.changes
-            .push((self.strokes.len(), Change::Shape(before)));
-        self.undone.clear();
+        self.did(Change::Shape(before));
         self.repose();
         true
     }

@@ -901,7 +901,9 @@ fn what_a_folded_limb_squeezes_out_stays_in_the_crook() {
             }
         }
         let bare = straight.raycast(Vec3::Z, Vec3::NEG_Z).unwrap().z;
-        assert!(most < 1.2 * bare, "a cuff at {angle}: {most}, was {bare}");
+        assert!(most < 1.1 * bare, "a cuff at {angle}: {most}, was {bare}");
+        // As high as the limb is thick, it is a ring around the limb, however narrow.
+        assert!(fold.height < 0.5 * bare, "{} high at {angle}", fold.height);
     }
 }
 
