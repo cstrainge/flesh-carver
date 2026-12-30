@@ -1743,7 +1743,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_crooked_plate_across_the_middle_is_sculpted_evenly() {
-        let (mut studio, camera, path) = beast("sculpt-middle");
+        let (mut studio, camera, path) = beast("sculpt-down-the-middle");
         let place = |i: usize| {
             let (sin, cos) = (i as f32 * 0.105).sin_cos();
             let (x, y) = (0.06 * cos, 0.035 * sin);
