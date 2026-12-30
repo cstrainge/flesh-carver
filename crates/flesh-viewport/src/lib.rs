@@ -41,6 +41,7 @@ mod map;
 pub mod marks;
 mod muscles;
 mod one_side;
+mod outside;
 mod overlay;
 mod pace;
 pub mod page;
