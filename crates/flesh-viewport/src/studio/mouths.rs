@@ -293,7 +293,7 @@ impl Studio {
             range,
         };
         vec![
-            dial("Open", self.opening(&head), [0.0, Mouth::WIDEST]),
+            dial("Open", self.opening(&head), [0.0, mouth.widest()]),
             dial("Wide", 1.0 - mouth.corner, [1.0 - Mouth::NONE, 0.9]),
             dial("Low", mouth.line, [-Mouth::STEEPEST, Mouth::STEEPEST]),
             dial("Smile", mouth.smile, [-1.0, 1.0]),
@@ -310,7 +310,7 @@ impl Studio {
             dial("Tongue", mouth.tongue, [0.0, 1.0]),
             dial("Lean", mouth.lean, [-0.5, 1.0]),
             dial("Crooked", mouth.uneven, [0.0, 1.0]),
-            dial("Cheeks", mouth.cheeks, [0.0, 0.4]),
+            dial("Cheeks", mouth.cheeks, [0.0, mouth.most_cheeks().min(0.4)]),
             dial("Throat", mouth.throat, [0.5, 1.9]),
             dial("Round corners", mouth.round_corners, [0.005, 0.2]),
             dial("Hinge", mouth.hinge.x, [-0.1, 0.5]),

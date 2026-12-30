@@ -86,6 +86,9 @@ impl Push {
     }
 }
 
+/// The skin of a limb after a pull.
+type Pulled = (Arc<str>, Arc<Contour>);
+
 struct Place {
     bone: TaperedCapsule,
     span: [f32; 2],
@@ -214,7 +217,7 @@ impl Limb<'_> {
 impl SidePull {
     /// The skins of the limbs after a pull. The skin goes where the hand goes: out, in and to
     /// the side, and the further it goes, the more comes along.
-    fn skins(&self, pull: Vec3) -> Option<(Vec<(Arc<str>, Arc<Contour>)>, Push)> {
+    fn skins(&self, pull: Vec3) -> Option<(Vec<Pulled>, Push)> {
         // Only skin that faces the camera comes closer with a pull up, because nothing else
         // could bring it out.
         let pull = self.up.map_or(pull, |up| {

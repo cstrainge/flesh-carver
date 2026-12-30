@@ -330,6 +330,12 @@ impl Mouth {
         Self::WIDEST.min(GAPE * self.throat.clamp(0.5, THROAT))
     }
 
+    /// The most that its cheeks can cover, with its corner and hinge where they are.
+    pub fn most_cheeks(&self) -> f32 {
+        let hinge = self.hinge.x.clamp(-0.2, 0.6);
+        self.corner - hinge - LEAST_CHEEK
+    }
+
     /// The same mouth with its line through a point of the skin.
     pub fn through(self, q: Vec3) -> Self {
         let from = self.on_line(q);
@@ -564,7 +570,9 @@ impl Mouth {
     /// stay where they are.
     pub fn with_corner(self, corner: f32) -> Self {
         let to = Self { corner, ..self }.limited();
-        if self.bends < 4 && self.smile == 0.0 {
+        // A plain smile goes along with its corner. Written into the lips, it would leave a bit
+        // of itself there each time.
+        if self.bends < 4 {
             return to;
         }
         to.with_lips(|along| self.bend(along))
@@ -1124,9 +1132,11 @@ impl Mouth {
                 let along = start + (end - start) * i as f32 / GUM_STEPS as f32;
                 let wide = |lip: Vec3, inset: f32| wide_at(along, lip, inset);
                 // Where the upper lip is pinched, the lower teeth stand outside instead.
-                let [upper, lower] = [LIP, -LIP].map(|off| wide(off * up, 0.0).unwrap_or(0.0));
+                let lower = wide(-LIP * up, 0.0).unwrap_or(0.0);
+                // Across a flat face, a bit further out is much further to the side.
+                let past = skin(place(along, lower) + LIP * up);
                 // Unless none are to hang out.
-                let pinch = self.overbite * ((lower - upper) / PINCH).clamp(0.0, 1.0);
+                let pinch = self.overbite * (past / PINCH).clamp(0.0, 1.0);
                 let mut bite = OVERBITE[jaw];
                 if !is_lower {
                     // Without a gap between the lips they hang in front of the lower one.
@@ -1230,7 +1240,7 @@ impl Mouth {
                     let mut parts = [from, 0.5, 1.0].into_iter();
                     parts.all(|part| skin(root + *way * (part * long)) > 0.4 * wide)
                 };
-                let is_outside = skin(root + LIP * ahead) > OUTSIDE;
+                let is_outside = self.overbite > 0.0 && skin(root + LIP * ahead) > OUTSIDE;
                 let front = ((far - 0.2) / 0.5).clamp(0.0, 1.0);
                 let flat = self.flat * (0.25 + 0.75 * front * front * (3.0 - 2.0 * front));
                 // What is blunt is as thick at its end, so it needs more room behind the lip.
@@ -1271,10 +1281,20 @@ impl Mouth {
                         long *= fits.unwrap_or(1.0 / 16.0);
                     }
                 }
+                // Its root goes on into the jaw as far as that is thick enough, or it would come
+                // out of the skin on the other side.
+                let rooted = 0.35 * long.min(0.05) + away;
+                let holds = |part: &f32| is_outside || depth(root - way * (part * rooted)) > hidden;
+                let rooted = rooted
+                    * (1..=8)
+                        .map(|i| i as f32 / 8.0)
+                        .take_while(holds)
+                        .last()
+                        .unwrap_or(0.0);
                 // The end is as round as it is wide.
                 let end = (BLUNT * self.blunt * wide).min(0.6 * long);
                 teeth.push(Tooth {
-                    root: root - way * (0.35 * long.min(0.05) + away),
+                    root: root - way * rooted,
                     tip: root + way * (long - end),
                     back: self.throatward(),
                     radius: wide,

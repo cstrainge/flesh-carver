@@ -324,7 +324,7 @@ fn no_pull_turns_a_head_inside_out() {
     for i in 0..60 {
         let by = if i % 2 == 0 { 0.2 } else { 4.0 };
         let around = (i % 5) as f32 / 4.0;
-        map = map.pull((i % 12) as f32 / 11.0, around, by, 0.08);
+        map = map.pull((i % 12) as f32 / 11.0, around, by, 0.03);
         if map.slope() > 6.0 {
             break;
         }
@@ -428,6 +428,36 @@ fn a_pull_slides_the_skin_and_leaves_the_middle() {
     let went = |by: f32| slid([by, 0.0]).1.to(beside)[0] - beside[0];
     assert!(went(0.02) < 0.002, "{}", went(0.02));
     assert!(went(0.12) > 0.03, "{}", went(0.12));
+}
+
+#[test]
+fn a_snout_comes_forward_without_swelling() {
+    // As people hold their heads, the face looks to the bottom of the map.
+    let face = face().map;
+    let at = |map: &HeadMap, along: f32, around: f32| {
+        let (sin, cos) = (around * std::f32::consts::PI).sin_cos();
+        map.radius(along, around) * Vec2::new(sin, cos)
+    };
+    let from = [0.6, 0.85];
+    let hold = at(&face, from[0], from[1]);
+    // Seen from the side, the hand pulls it straight down on the screen.
+    let down = Vec2::new(0.0, -0.3);
+    let out = hold.normalize();
+    let by = 1.0 + down.dot(out) / hold.length();
+    let side = down.dot(Vec2::new(out.y, -out.x)) / (std::f32::consts::PI * hold.length());
+    let (map, flow) = face.flowed(from, by, [0.0, side], 0.1);
+    let to = flow.to(from);
+    let went = at(&map, to[0], to[1]) - hold;
+    assert!((went - down).length() < 0.04, "{went}");
+    // Nothing gets wider than it was.
+    let widest = |map: &HeadMap, along: f32| {
+        let around = (0..=40).map(|i| at(map, along, i as f32 / 40.0).x);
+        around.fold(0.0, f32::max)
+    };
+    for along in [0.4, 0.5, 0.6, 0.7, 0.8] {
+        let [was, is] = [&face, &*map].map(|map| widest(map, along));
+        assert!(is < 1.04 * was, "{along} {was} {is}");
+    }
 }
 
 #[test]

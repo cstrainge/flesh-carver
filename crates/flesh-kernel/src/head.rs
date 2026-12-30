@@ -65,79 +65,127 @@ pub struct HeadMap {
 /// The piece of the line that a simple shape around the whole head is built on.
 pub(crate) const CORE: [f32; 2] = [0.2, 0.8];
 
-/// How the skin of a head slides along with a pull.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// How the skin of a head slides along with a pull. All skin near the place goes the same way
+/// as the hand, whichever way it faces, so a snout comes forward and its sides do not swell.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Flow {
-    /// Where the skin that was taken hold of is now, along the head and around it.
+    /// The head before the pull.
+    before: HeadMap,
+    /// Where the skin that was taken hold of was, along the head and around it.
     place: [f32; 2],
-    /// How far it went to get there.
-    by: [f32; 2],
-    /// How far away from there skin still comes along.
+    /// Where the hand took it, in the head's frame, on the half with positive x.
+    push: Vec3,
+    /// How many times as far from the line skin goes that is pushed in.
+    squeeze: f32,
+    /// How far away from the place skin still comes along.
     wide: [f32; 2],
-    /// The same around the head for skin that goes around it.
+    /// The same around the head for skin that slides to the side or along the head.
     side: f32,
+    /// From how far beside the middle skin goes to the side as far as the place does.
+    beside: f32,
     /// How much of the pull there was room for.
     share: f32,
 }
 
-impl Flow {
-    /// How far something is from the place in both directions, on the shorter way around.
-    fn away(&self, along: f32, turn: f32) -> f32 {
-        let [a, b] = [(along - self.place[0]) / self.wide[0], turn / self.wide[1]];
-        (-0.5 * (a * a + b * b)).exp()
-    }
+/// How much of the way from the neck to the skin in hand the neck holds on to.
+const HELD_BY_NECK: f32 = 0.6;
 
-    /// How much the skin at a place comes along, from 0 to 1.
-    fn bump(&self, along: f32, around: f32) -> f32 {
+impl Flow {
+    /// How much the skin that was at a place comes along, 1 where the hand is: when it slides
+    /// over the head, and when it comes out or goes in.
+    fn bump(&self, along: f32, around: f32) -> [f32; 2] {
         let own = self.place[1];
         // Skin at the top and the bottom goes on on the other side.
-        let turn = [around - own, around + own, 2.0 - around - own];
-        let turn = turn.into_iter().map(f32::abs).fold(f32::INFINITY, f32::min);
-        // Skin between the place and the middle comes along, or a pull on the crown from
-        // the side leaves a groove between its two halves.
+        let turns = |at: f32| [at - own, at + own, 2.0 - at - own].map(f32::abs);
+        let bell = |turn: f32| (-0.5 * turn * turn).exp();
+        // Both halves pull at the middle, or a groove stays between them.
+        let both = |at: f32| -> f32 {
+            let turns = turns(at).into_iter();
+            turns.map(|turn| bell(turn / self.wide[1])).sum()
+        };
+        let nearest = turns(around).into_iter().fold(f32::INFINITY, f32::min);
+        // Skin between the place and the middle slides along if the reach covers that.
         let end = if own < 0.5 { 0.0 } else { 1.0 };
         let from_middle = (own - end).abs();
-        let turn = if (around - end).abs() < from_middle {
-            turn * (2.0 * from_middle / self.wide[1] - 1.0).clamp(0.0, 1.0)
+        let nearest = if (around - end).abs() < from_middle {
+            nearest * (2.0 * from_middle / self.side - 1.0).clamp(0.0, 1.0)
         } else {
-            turn
+            nearest
         };
-        self.away(along, turn)
-    }
-
-    /// How far the skin that is at a place now slid. What is in the middle stays there,
-    /// because the other half goes the other way.
-    fn slid(&self, [along, around]: [f32; 2]) -> [f32; 2] {
-        let own = self.place[1];
-        let apart = [around - own, around + own, 2.0 - around - own];
-        let [near, over, under] =
-            apart.map(|turn| self.away(along, turn * self.wide[1] / self.side));
-        let turned = (near - over - under).max(0.0);
-        [
-            self.share * self.by[0] * self.bump(along, around),
-            self.share * self.by[1] * turned,
-        ]
-    }
-
-    /// Where the skin came from that is at a place now.
-    fn source(&self, at: [f32; 2]) -> [f32; 2] {
-        let slid = self.slid(at);
-        [at[0] - slid[0], (at[1] - slid[1]).clamp(0.0, 1.0)]
+        // The back end is in the neck and stays there, or it comes out under the chin.
+        let from_neck = along / (HELD_BY_NECK * self.place[0]).max(1e-3);
+        let from_neck = from_neck.clamp(0.0, 1.0);
+        let loose = from_neck * from_neck * (3.0 - 2.0 * from_neck);
+        let level = loose * bell((along - self.place[0]) / self.wide[0]);
+        [bell(nearest / self.side), both(around) / both(own)].map(|bump| bump * level)
     }
 
     /// Whether it slides at all, and does not only go in or out.
     pub(crate) fn slides(&self) -> bool {
-        self.by != [0.0; 2] && self.share > 0.0
+        self.push != Vec3::ZERO && self.share > 0.0
+    }
+
+    /// Where the skin went that was at a place, and how far from the line it is there.
+    fn went(&self, [along, around]: [f32; 2]) -> ([f32; 2], f32) {
+        let radius = self.before.radius(along, around);
+        let [aside, bump] = self.bump(along, around).map(|bump| self.share * bump);
+        let (sin, cos) = (around * std::f32::consts::PI).sin_cos();
+        // The other half goes the other way, so the middle stays, and what is on it, such as
+        // a nose, is not drawn apart.
+        let x = radius * sin;
+        let beside = (x / self.beside).clamp(0.0, 1.0);
+        let beside = beside * beside * (3.0 - 2.0 * beside);
+        // The ends of a head stay where they are.
+        let own = self.place[0];
+        let room = if self.push.z > 0.0 {
+            (1.0 - along) / (1.0 - own).max(1e-3)
+        } else {
+            along / own.max(1e-3)
+        };
+        let to = Vec3::new(
+            (x + aside * beside * self.push.x).max(0.0),
+            radius * cos + bump * self.push.y,
+            along + aside * room.min(1.0) * self.push.z,
+        );
+        let away = to.x.hypot(to.y);
+        let around = to.x.atan2(to.y) / std::f32::consts::PI;
+        ([to.z.clamp(0.0, 1.0), around], away)
+    }
+
+    /// Where the skin came from that is at a place now.
+    fn source(&self, at: [f32; 2]) -> [f32; 2] {
+        const CLOSE: f32 = 1e-4;
+        let off = |from: [f32; 2]| {
+            let (to, _) = self.went(from);
+            [at[0] - to[0], at[1] - to[1]]
+        };
+        let size = |[a, b]: [f32; 2]| a.hypot(b);
+        let mut from = at;
+        let mut left = off(from);
+        let mut step = 1.0;
+        for _ in 0..24 {
+            if size(left) < CLOSE || step < 0.02 {
+                break;
+            }
+            let next = [0, 1].map(|k| (from[k] + step * left[k]).clamp(0.0, 1.0));
+            let then = off(next);
+            if size(then) < size(left) {
+                (from, left) = (next, then);
+                step = (1.5 * step).min(1.0);
+            } else {
+                step *= 0.5;
+            }
+        }
+        from
     }
 
     /// Where the skin is now that was at a place.
     pub fn to(&self, from: [f32; 2]) -> [f32; 2] {
-        let mut at = from;
-        for _ in 0..12 {
-            let slid = self.slid(at);
-            at = [from[0] + slid[0], (from[1] + slid[1]).clamp(0.0, 1.0)];
+        if self.slides() {
+            self.went(from).0
+        } else {
+            from
         }
-        at
     }
 }
 
@@ -263,73 +311,80 @@ impl HeadMap {
     }
 
     /// The same, and the skin at the place also slides along the head and around it, by as
-    /// much as `slide` says. The further it goes in all, the more skin comes along, so that a
-    /// big pull makes a big form and not a spike.
+    /// much as `slide` says, straight on and not on a circle. The further it goes in all, the
+    /// more skin comes along, so that a big pull makes a big form and not a spike.
     pub fn flowed(&self, from: [f32; 2], by: f32, slide: [f32; 2], size: f32) -> (Arc<Self>, Flow) {
+        use std::f32::consts::PI;
         /// How much more skin comes along, relative to how far the pull goes out or in, and
         /// to how far it slides. With less for that, the skin ahead of it would fold.
         const FLOW: [f32; 2] = [0.6, 1.4];
-        let rows = self.radii.len() / self.spokes;
-        let from = from.map(|at| at.clamp(0.0, 1.0));
-        let by = by.clamp(0.05, 20.0);
-        let own = self.radius(from[0], from[1]);
-        // Both halves of a head are alike, so its middle cannot go to the side. What is near
-        // it, such as a nose, must not be drawn apart either.
-        const FROM_MIDDLE: f32 = 0.5;
+        /// How much of the way to the middle skin can go.
+        const TO_MIDDLE: f32 = 0.5;
         const LESS_THAN_MIDDLE: f32 = 0.6;
-        let girth = std::f32::consts::PI * own;
+        let rows = self.radii.len() / self.spokes;
+        let place = from.map(|at| at.clamp(0.0, 1.0));
+        let by = by.clamp(0.05, 20.0);
+        let own = self.radius(place[0], place[1]);
+        let girth = PI * own;
+        let ahead = (place[0] + slide[0]).clamp(0.0, 1.0) - place[0];
         let turned = girth * slide[1];
-        let side = size.hypot(FLOW[1] * turned) / girth;
-        let side = side.min(FROM_MIDDLE * from[1].min(1.0 - from[1]));
-        let slide = [slide[0], slide[1].clamp(-side / FLOW[1], side / FLOW[1])];
-        let place = [0, 1].map(|k| (from[k] + slide[k]).clamp(0.0, 1.0));
-        let turned = std::f32::consts::PI * own * (place[1] - from[1]);
-        let slid = turned.hypot(place[0] - from[0]);
+        let slid = turned.hypot(ahead);
         let reach = size;
         let size = size.hypot(FLOW[0] * own * (by - 1.0)).hypot(FLOW[1] * slid);
         // As wide across as along, but never all the way around.
-        let girth = std::f32::consts::PI * self.radius(place[0], place[1]);
         let around = (size / girth).min(0.35);
-        // However far it goes, a pull that starts beside the middle leaves that alone, such as
-        // the nose beside a cheek. With a reach that covers the middle, it comes along.
+        // However far it slides, a pull that starts beside the middle leaves that
+        // alone, such as the nose beside a cheek. With a reach that covers it, it comes along.
         let from_middle = place[1].min(1.0 - place[1]);
-        let beside = (2.0 * from_middle * girth / reach - 1.0).clamp(0.0, 1.0);
-        let around = around + (around.min(LESS_THAN_MIDDLE * from_middle) - around) * beside;
-        let wide = [size, around];
+        let apart = (2.0 * from_middle * girth / reach - 1.0).clamp(0.0, 1.0);
+        let side = around + (around.min(LESS_THAN_MIDDLE * from_middle) - around) * apart;
         let cells = [rows - 1, self.spokes - 1].map(|count| LEAST_CELLS / count as f32);
-        let wide = [0, 1].map(|k| wide[k].max(cells[k]));
+        let (sin, cos) = (place[1] * PI).sin_cos();
+        let out = own * (by - 1.0).max(0.0);
+        let x = own * sin;
+        let push = Vec3::new(
+            (out * sin + turned * cos).max(-TO_MIDDLE * x),
+            out * cos - turned * sin,
+            ahead,
+        );
         let mut flow = Flow {
+            before: self.clone(),
             place,
-            by: [0, 1].map(|k| place[k] - from[k]),
-            wide,
-            side: side.max(1e-3),
+            push,
+            squeeze: by.min(1.0),
+            wide: [size.max(cells[0]), around.max(cells[1])],
+            side: side.max(cells[1]),
+            beside: x.max(0.5 * reach).max(1e-3),
             share: 1.0,
         };
         // So that the skin at the place itself goes all the way.
         let grid = (0..self.radii.len()).map(|i| {
             let row = (i / self.spokes) as f32 / (rows - 1) as f32;
-            flow.bump(row, (i % self.spokes) as f32 / (self.spokes - 1) as f32)
+            let around = (i % self.spokes) as f32 / (self.spokes - 1) as f32;
+            flow.bump(row, around)[1]
         });
         let peak = sample(&grid.collect::<Vec<_>>(), self.spokes, place[0], place[1]);
         // A pull goes no further than a skin that can still be drawn.
         let steepest = (STEEPER * self.slope).min(TOO_STEEP);
         let steepest = steepest.max(STEEPEST).max(1.01 * self.slope);
-        let slides = flow.by != [0.0; 2];
+        let slides = flow.slides();
         for _ in 0..8 {
-            let share = flow.share / peak;
-            // Skin that comes out keeps the size of what is on it, such as a nose. Skin that
-            // goes in never gets past the line.
+            let over = Flow {
+                share: flow.share / peak,
+                ..flow.clone()
+            };
             let map = self.reshaped(|radius, along, around| {
-                let radius = if slides {
-                    let [along, around] = flow.source([along, around]);
-                    self.radius(along, around)
+                let (from, radius) = if slides {
+                    let from = over.source([along, around]);
+                    (from, over.went(from).1)
                 } else {
-                    radius
+                    ([along, around], radius)
                 };
-                let bump = share * flow.bump(along, around);
-                match by > 1.0 {
-                    true => radius + bump * (by - 1.0) * own,
-                    false => (radius * (bump * by.ln()).exp()).max(radius.min(THINNEST)),
+                // Skin that goes in never gets past the line.
+                let bump = over.share * over.bump(from[0], from[1])[1];
+                match over.squeeze < 1.0 {
+                    true => (radius * (bump * over.squeeze.ln()).exp()).max(radius.min(THINNEST)),
+                    false => radius,
                 }
             });
             if map.slope <= steepest {
