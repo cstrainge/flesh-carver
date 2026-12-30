@@ -288,16 +288,18 @@ pub(crate) struct Dressing {
 
 /// What can be dialed, how far, and where it is.
 type GrainDial = (&'static str, [f32; 2], fn(&mut Grain) -> &mut f32);
-const DIALS: [GrainDial; 14] = [
+const DIALS: [GrainDial; 16] = [
     ("Size", [0.004, 0.15], |grain| &mut grain.size),
     ("Long", [0.4, 4.0], |grain| &mut grain.long),
     ("Height", [0.0, 0.4], |grain| &mut grain.relief),
     ("Gaps", [0.0, 1.0], |grain| &mut grain.gap),
     ("Round", [0.0, 1.0], |grain| &mut grain.dome),
     ("Corners", [0.0, 1.0], |grain| &mut grain.square),
-    ("Ridge", [0.0, 2.0], |grain| &mut grain.ridge),
+    ("Ridge", [0.0, 8.0], |grain| &mut grain.ridge),
+    ("Thin ridge", [0.0, 1.0], |grain| &mut grain.keel),
     ("Overlap", [0.0, 1.0], |grain| &mut grain.lean),
     ("Uneven", [0.0, 1.0], |grain| &mut grain.uneven),
+    ("Line up", [0.0, 1.0], |grain| &mut grain.rails),
     ("Cracks", [0.0, 1.0], |grain| &mut grain.rough),
     ("Dirt", [0.0, 1.0], |grain| &mut grain.dirt),
     ("Spots", [0.0, 1.0], |grain| &mut grain.marks),

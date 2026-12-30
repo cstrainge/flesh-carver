@@ -2433,10 +2433,12 @@ fn with_heads(
 // What lies on the skin: scales and the like, as `hide_words` in hide.rs lays them out.
 @group(0) @binding(16) var<storage, read> hide_data: array<u32>;
 const HIDE_HEAD = 12u;
-const TILE_WORDS = 17u;
+const TILE_WORDS = 18u;
 // The same as in hide.rs in the kernel.
 const HIDE_REACH = 1.6;
 const HIDE_END = 1.3;
+const HIDE_THINNEST = 0.2;
+const HIDE_BLADE = 0.6;
 const HIDE_SIDE = 1023.0;
 
 struct Worn {
@@ -2484,14 +2486,17 @@ fn flecks(at: vec2f, seed: u32) -> f32 {
     return mix(near, far, s.y);
 }
 
-// How much of a place on a piece has the color of its specks.
-fn specked(specks: f32, long: f32, spot: vec2f, index: u32) -> f32 {
-    if specks <= 0.0 {
+// How much of a place on a piece has the color of the spot that it lies in. `middle` is how
+// deep in that the middle of the piece is, and `run` how that goes on to its edges.
+fn spotted(middle: f32, run: vec4f, long: f32, spot: vec2f, index: u32) -> f32 {
+    let deep = clamp(middle + dot(run.xy, spot), 0.0, 1.0);
+    if deep <= 0.0 {
         return 0.0;
     }
     let at = spot * vec2f(1.0, long);
-    let grain = 0.65 * flecks(6.0 * at + 64.0, index) + 0.35 * flecks(14.0 * at + 64.0, index ^ 0x5555u);
-    return smoothstep(0.0, 1.0, (1.1 * specks - 0.15 - grain) / 0.16 + 0.5);
+    let grain = 0.65 * flecks(9.0 * at + 64.0, index) + 0.35 * flecks(21.0 * at + 64.0, index ^ 0x5555u);
+    let specks = smoothstep(0.0, 1.0, (1.2 * deep - 0.1 - grain) / 0.3 + 0.5);
+    return mix(deep, specks, run.z);
 }
 
 // What the skin wears near `p`.
@@ -2547,8 +2552,12 @@ fn hide_at(p: vec3f) -> Worn {
     let gap_dirt = unpack2x16float(hide_data[best + 14u]);
     let clean = smoothstep(0.0, gap_dirt.x, edge);
     let y = clamp(spot.y, -1.0, 1.0);
-    let ridge = max(1.0 - 4.0 * spot.x * spot.x, 0.0);
-    let keel = ridge * ridge * (0.65 - 0.35 * y);
+    // Sharp on top. It climbs from the far edge and drops off behind its peak.
+    let run = unpack4x8snorm(hide_data[best + 17u]);
+    let side = max(1.0 - abs(spot.x) / (1.0 - (1.0 - HIDE_THINNEST) * run.w), 0.0);
+    var climb = max(min((1.0 - y) / 1.4, (1.0 + y) / 0.6), 0.0);
+    climb += HIDE_BLADE * run.w * clamp(4.0 - 4.0 * abs(y), 0.0, 1.0) * (1.0 - climb);
+    let keel = side * (0.35 + 0.65 * side) * climb;
     let last = hide_data[best + 15u];
     let rough = f32((last >> 24u) & 15u) / 15.0;
     let turn = 40.0 * f32(last >> 28u) / 15.0;
@@ -2559,10 +2568,10 @@ fn hide_at(p: vec3f) -> Worn {
     let top = 1.0 - 0.6 * dome * min(dot(spot, spot), 1.0) + ridge_lean.x * keel
         - ridge_lean.y * 0.45 * (1.0 + y) - 0.3 * rough * pits;
     let shade = unpack4x8unorm(last).rgb;
-    let speck = unpack4x8unorm(hide_data[best + 16u]);
+    let mark = unpack4x8unorm(hide_data[best + 16u]);
     let long = hide_number(best + 7u) / hide_number(best + 3u);
     let index = (best - hide_data[3]) / TILE_WORDS;
-    let paint = mix(shade * shade, speck.rgb * speck.rgb, specked(speck.a, long, spot, index));
+    let paint = mix(shade * shade, mark.rgb * mark.rgb, spotted(mark.a, run, long, spot, index));
     let color = paint * (1.0 - gap_dirt.y * (1.0 - clean)) * (1.0 - 0.35 * rough * pits);
     let cover = smoothstep(0.0, 0.2, HIDE_END - first);
     let height = hide_number(best + 11u) * clean * max(top, 0.05);

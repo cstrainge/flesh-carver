@@ -534,7 +534,8 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
    there too, if the line through the head stands upright and `up` leads to its back.
 2. `mouth_corner` is how far along the head its corners are, up to 0.95, which leaves no
    mouth. It is 0.58 unless it says so.
-3. `mouth_open` is how far the jaw is open, from 0 to 1.1.
+3. `mouth_open` is how far the jaw is open, from 0 to 1.1. No pose opens it further than
+   `mouth_stop`, which is 1.1 unless it says so.
 4. `mouth_smile` bends the front of the lips down below the corners, from 0 for straight to
    1. Below 0 bends it up.
 5. `teeth_count` is how many teeth each side of each jaw has, from 0 to 20. It is 9 unless
@@ -576,7 +577,11 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     `teeth_shaped` is how many teeth those numbers were made for, if that is not
     `teeth_count`. They are then spread over the teeth that there are, and are all back once
     there are as many again. It is 0 unless it says so, for as many as there are.
-16. `teeth_blunt` is how blunt the teeth are, from 0 for points to 1 for pegs with round
+16. `teeth_cross` is how far the lower teeth stand outside the upper lip, in the gaps between
+    the upper ones, from 0 to 1. Then both rows show in a shut mouth, if the lower jaw is
+    about as wide as the upper one. Under a wider snout they stay hidden, and so do those
+    that `teeth_lower` makes shorter than 0.65.
+17. `teeth_blunt` is how blunt the teeth are, from 0 for points to 1 for pegs with round
     ends, and `teeth_flat` is how flat they are, from 0 for round to 1 for chisels. The
     front ones get the flattest. Both are 0 unless it says so.
 
@@ -662,13 +667,17 @@ hide hide1 {
    - `size` is how wide a piece is in meters. 0 leaves the skin bare. `long` is its length
      along the limb relative to that, from 0.2 to 5.
    - `square` goes from round to cornered, and `stagger` up to 0.5 shifts every other row,
-     like bricks. `uneven` lets them stray and differ in size.
+     like bricks. `uneven` lets them stray and differ in size. With `rails = 1` each row has
+     as many as the next, so that their ridges line up along the limb. `uneven` then makes
+     whole lines wider or narrower and bends the rows.
    - `gap` is how broad the grooves are, and `dirt` how dark.
    - `relief` is how high a piece stands relative to its size, `dome` how round its top is,
-     `ridge` up to 3 how high its keel is, and `rough` how cracked it is. `lean` raises the
-     far edge, so that it seems to lie over the next.
+     `ridge` up to 8 how high its keel is, and `rough` how cracked it is. `keel` makes the
+     keel thin, from a peak in the middle to a blade that runs the length of the piece.
+     `lean` raises the far edge, so that it seems to lie over the next.
    - `color` is that of the skin, `mark` that of its spots, and `marks` how many there are.
-     `speckle` turns the spots from whole pieces into fine specks that get denser.
+     Spots run on from one piece to the next. `speckle` breaks them up into fine specks that
+     get denser.
    - `missing` is how many pieces are left out, with bare skin in their place.
 3. `mark_size` is how large the spots are in meters. `bands` turns them into bands around
    the limb.

@@ -112,6 +112,11 @@ const THICKEST: f32 = 0.018;
 const BEHIND: f32 = 0.03;
 /// The corners are at least this far in front of the hinge.
 const LEAST_JAW: f32 = 0.13;
+/// A jaw can always open this far.
+const LEAST_STOP: f32 = 0.02;
+/// How long a lower tooth is, next to what is usual there, from where it starts to cross the
+/// upper lip to where it does so in full.
+const CROSSING: [f32; 2] = [0.65, 0.85];
 const GUM_STEPS: usize = 48;
 /// How far a tooth curves back, relative to how long it is.
 const HOOK: f32 = 0.1;
@@ -149,6 +154,8 @@ pub struct Mouth {
     pub corner: f32,
     /// How far the jaw is open, in radians.
     pub open: f32,
+    /// How far it opens at most, in radians.
+    pub stop: f32,
     /// How far the corners are pulled up from the front, or down below zero.
     pub smile: f32,
     /// How far the line of the lips goes up in places evenly from the corner to the front,
@@ -175,6 +182,9 @@ pub struct Mouth {
     pub flat: f32,
     /// How far the upper teeth hang outside the lower lip, from 0 for not at all to 1.
     pub overbite: f32,
+    /// How far the lower teeth stand outside the upper lip, between the upper ones, from 0
+    /// for not at all to 1.
+    pub cross: f32,
     /// How much longer the fangs are than the rest, from 0 for not at all to 1.
     pub fangs: f32,
     /// How far they lean out of the mouth, in radians. Below zero they lean in.
@@ -221,6 +231,7 @@ impl Default for Mouth {
             line: 0.03,
             corner: 0.58,
             open: 0.0,
+            stop: Self::WIDEST,
             smile: 0.0,
             lips: [0.0; Self::MOST_BENDS],
             bends: 0,
@@ -232,6 +243,7 @@ impl Default for Mouth {
             blunt: 0.0,
             flat: 0.0,
             overbite: 0.0,
+            cross: 0.0,
             fangs: 0.5,
             lean: 0.0,
             uneven: 0.0,
@@ -289,6 +301,7 @@ impl Mouth {
             ridges: self.ridges.clamp(0.0, 1.0),
             gums: self.gums.clamp(0.0, Self::HIGHEST_GUMS),
             cheeks: self.cheeks.clamp(0.0, corner - hinge - LEAST_CHEEK),
+            stop: self.stop.clamp(LEAST_STOP, Self::WIDEST),
             open: self.open.clamp(0.0, self.widest()),
             smile: self.smile.clamp(-1.0, 1.0),
             lips: self.lips.map(|lip| lip.clamp(-DEEPEST, DEEPEST)),
@@ -300,6 +313,7 @@ impl Mouth {
             blunt: self.blunt.clamp(0.0, 1.0),
             flat: self.flat.clamp(0.0, 1.0),
             overbite: self.overbite.clamp(0.0, 1.0),
+            cross: self.cross.clamp(0.0, 1.0),
             teeth: self.teeth.min(Self::MOST_TEETH),
             shaped: match self.shaped.min(Self::MOST_TEETH) {
                 shaped if shaped == self.teeth => 0,
@@ -338,7 +352,8 @@ impl Mouth {
 
     /// The furthest that this one opens.
     pub fn widest(&self) -> f32 {
-        Self::WIDEST.min(GAPE * self.throat.clamp(0.5, THROAT))
+        let stop = self.stop.clamp(LEAST_STOP, Self::WIDEST);
+        stop.min(GAPE * self.throat.clamp(0.5, THROAT))
     }
 
     /// The most that its cheeks can cover, with its corner and hinge where they are.
@@ -378,9 +393,11 @@ impl Mouth {
             self.blunt,
             self.flat,
             self.overbite,
+            self.cross,
             self.line,
             self.corner,
             self.open,
+            self.stop,
             self.smile,
             self.long,
             self.fangs,
@@ -1176,14 +1193,24 @@ impl Mouth {
                 }
             }
             for i in 0..=GUM_STEPS {
+                // Short lower teeth stay behind the lip, where they do not run into the others.
+                let part = i as f32 / GUM_STEPS as f32 * (count as f32 - 1.0).max(0.0);
+                let after = (part as usize + 1).min(longer.len() - 1);
+                let here =
+                    longer[part as usize] + (longer[after] - longer[part as usize]) * part.fract();
+                let cross = self.cross
+                    * ((here - CROSSING[0]) / (CROSSING[1] - CROSSING[0])).clamp(0.0, 1.0);
                 let along = start + (end - start) * i as f32 / GUM_STEPS as f32;
                 let wide = |lip: Vec3, inset: f32| wide_at(along, lip, inset);
                 // Where the upper lip is pinched, the lower teeth stand outside instead.
-                let lower = wide(-LIP * up, 0.0).unwrap_or(0.0);
+                let [upper, lower] = [LIP, -LIP].map(|off| wide(off * up, 0.0).unwrap_or(0.0));
                 // Across a flat face, a bit further out is much further to the side.
                 let past = skin(place(along, lower) + LIP * up);
                 // Unless none are to hang out.
-                let pinch = self.overbite * (past / PINCH).clamp(0.0, 1.0);
+                let mut pinch = self.overbite * (past / PINCH).clamp(0.0, 1.0);
+                if is_lower {
+                    pinch = pinch.max(cross);
+                }
                 let mut bite = OVERBITE[jaw];
                 if !is_lower {
                     // Without a gap between the lips they hang in front of the lower one.
@@ -1207,6 +1234,9 @@ impl Mouth {
                     let apart =
                         *apart.get_or_insert_with(|| wide_at(front, lip, inset).unwrap_or(0.0));
                     side = side.min(apart + SPREAD * (front - along));
+                }
+                if is_lower {
+                    side += cross * (upper - PINCHED[1] - side).max(0.0);
                 }
                 // Between cheeks the palate is higher than the lips and the floor lower. The
                 // teeth reach from there to where they meet.

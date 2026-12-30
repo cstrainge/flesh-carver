@@ -945,6 +945,10 @@ fn a_pose_opens_jaws_and_eyes() {
     pose.open("head", Some(9.0)).open("eye", Some(f32::NAN));
     let most = armature.compile_posed(&pose).unwrap();
     assert_eq!(most.heads()[0].mouth.unwrap().open, Mouth::WIDEST);
+    let mut stopped = armature.clone();
+    stopped.head_mut("head").unwrap().mouth = Some(Mouth { stop: 0.3, ..mouth });
+    let stopped = stopped.compile_posed(&pose).unwrap();
+    assert_eq!(stopped.heads()[0].mouth.unwrap().open, 0.3);
     assert_eq!(pose.opening("eye"), None);
     // What is gone is forgotten.
     pose.open("ghost", Some(1.0));
@@ -1051,7 +1055,7 @@ fn lower_teeth_stand_outside_where_the_upper_lip_is_pinched() {
         ..Mouth::default()
     };
     // How far outside of the skin above the lips the tip of each lower tooth is.
-    let outside = |map: Arc<HeadMap>| -> Vec<(f32, f32)> {
+    let outside = |map: Arc<HeadMap>, mouth: Mouth| -> Vec<(f32, f32)> {
         let lower = |tooth: &flesh_kernel::Tooth| tooth.is_lower;
         let mut armature = neck();
         let head = armature.head_mut("head").unwrap();
@@ -1065,10 +1069,35 @@ fn lower_teeth_stand_outside_where_the_upper_lip_is_pinched() {
         teeth.map(|tooth| (tooth.tip.z, by(tooth.tip))).collect()
     };
     let map = deer_map();
-    assert!(outside(map.clone()).iter().all(|(_, by)| *by < 0.0));
+    assert!(outside(map.clone(), mouth).iter().all(|(_, by)| *by < 0.0));
+    // Interlocked, they come out without a pinch, further where the lower jaw is wide.
+    let wide = (0..6).fold(map.clone(), |map, i| {
+        map.pull(0.6 + 0.07 * i as f32, 0.7, 1.2, 0.07)
+    });
+    let crossed = Mouth {
+        cross: 1.0,
+        ..mouth
+    };
+    for map in [&map, &wide] {
+        let teeth = outside(map.clone(), mouth);
+        for (a, b) in teeth.iter().zip(outside(map.clone(), crossed)) {
+            assert!(b.1 > a.1 + 0.003, "{a:?} and {b:?}");
+        }
+    }
+    let out = |mouth: Mouth| {
+        let teeth = outside(wide.clone(), mouth);
+        teeth.iter().filter(|(_, by)| *by > 0.0).count()
+    };
+    assert!(out(mouth) == 0 && out(crossed) >= 2);
+    // Short ones stay where they were, behind the lip.
+    let short = Mouth {
+        longer: [crossed.longer[0], [0.6; Mouth::MOST_TEETH]],
+        ..crossed
+    };
+    assert_eq!(out(short), 0);
     let at = 0.72;
     let snout = map.pull(at, 0.5, 0.38, 0.07).pull(at, 0.7, 1.3, 0.07);
-    let teeth = outside(snout);
+    let teeth = outside(snout, mouth);
     let mut near = teeth.iter().filter(|(z, _)| (z - at).abs() < 0.04);
     assert!(near.any(|(_, by)| *by > 0.0), "{teeth:?}");
     assert!(teeth.iter().any(|(_, by)| *by < 0.0), "{teeth:?}");
