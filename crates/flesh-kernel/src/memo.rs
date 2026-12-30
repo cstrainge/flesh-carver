@@ -7,7 +7,7 @@
 use std::{
     collections::HashMap,
     fmt::{self, Write},
-    hash::{Hash, Hasher},
+    hash::{BuildHasherDefault, Hash, Hasher},
     sync::{LazyLock, Mutex, MutexGuard},
 };
 
@@ -24,7 +24,16 @@ pub(crate) type Key = [u64; 2];
 /// several times as fast as the one of the standard library, which also withstands somebody
 /// who looks for two that come out the same. Nobody does here.
 #[derive(Clone)]
-struct Mixer(Key);
+pub(crate) struct Mixer(Key);
+
+impl Default for Mixer {
+    fn default() -> Self {
+        Self([MIX[2], MIX[3]])
+    }
+}
+
+/// For maps with small keys that are asked often.
+pub(crate) type BuildMixer = BuildHasherDefault<Mixer>;
 
 /// Odd numbers without a pattern, from the digits of pi.
 const MIX: [u64; 4] = [
@@ -97,7 +106,7 @@ impl Hasher for Mixer {
 
 impl Digest {
     pub fn new() -> Self {
-        Self(Mixer([MIX[2], MIX[3]]))
+        Self(Mixer::default())
     }
 
     pub fn put(&mut self, what: impl Hash) -> &mut Self {
