@@ -260,6 +260,8 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     var went = 0.0;
     var free = 0.0;
     var is_bold = true;
+    // Where it came closest to the skin, and how close.
+    var nearest = vec2f(-1.0, 1e30);
     var i = 0;
     loop {
         var p: vec3f;
@@ -269,8 +271,12 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
         // The cheap steps have a loop of their own. Cards take many rays along at once, and this
         // way they all get to the flesh first and then look at it together.
         loop {
-            if i >= MAX_STEPS || t >= span.y || steps_left == 0u {
+            if t >= span.y {
                 return -1.0;
+            }
+            if i >= MAX_STEPS || steps_left == 0u {
+                // Out of steps, right beside the skin. Better that than a hole.
+                return select(-1.0, nearest.x, nearest.y < 4.0 * view.pixel * t);
             }
             i++;
             p = origin + ray * t;
@@ -429,6 +435,9 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
         let scar = skin_scarring(p);
         let away = min(flesh.skin - scar.raised + scar.carved, flesh.hard + scar.gouged);
         let step = away / (slope + view.scar_slope);
+        if step < nearest.y {
+            nearest = vec2f(t, step);
+        }
         if state == GRAZES {
             tries++;
             let enough = 0.25 * view.pixel * t * (slope + view.scar_slope);
