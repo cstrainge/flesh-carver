@@ -278,7 +278,10 @@ impl Clay {
 /// How high the bones are at the nodes of bricks of a grid, for those that were asked for. All
 /// copies of a clay share it, until one of them is on something else.
 #[derive(Debug, Default)]
-pub(super) struct Bony(Mutex<HashMap<(usize, [i32; 3]), Arc<Page>>>);
+pub(super) struct Bony(Mutex<HashMap<Place, Arc<Page>>>);
+
+/// A grid and a brick of it.
+type Place = (usize, [i32; 3]);
 
 #[cfg(test)]
 mod tests {
@@ -473,5 +476,39 @@ mod tests {
         for (a, b) in worn(1.0).iter().zip(&together) {
             assert!((a - b).abs() < 2e-5, "{a} {b}");
         }
+    }
+
+    /// Such points are asked for when something is posed or colored in small bricks.
+    #[test]
+    fn only_the_wound_is_open_and_not_what_is_deep_behind_it() {
+        let [rest, bones] = limb();
+        let cut = |scar: &Scar| scar.with_cut(true);
+        let dug = dig(&rest, 0.05, 5, true);
+        let strokes: Vec<Vec<_>> = dug.iter().map(|s| s.iter().map(cut).collect()).collect();
+        let (clay, body) = sculpted_with(&rest, &strokes);
+        assert!(least(&gaps(&body, &bones)) < 0.002);
+        let cuts = crate::Cuts::new(&rest, &strokes).unwrap();
+        let cuts = cuts.on(&body);
+        for i in -8..=8 {
+            let angle = 0.1 * i as f32;
+            let out = -Vec3::new(angle.sin(), 0.0, angle.cos());
+            let skin = body.raycast(Vec3::Y * 0.4 + out, -out).unwrap();
+            for deep in 0..8 {
+                let p = skin - out * (0.5 * deep as f32 * clay.voxel());
+                assert_eq!(cuts.depth(p, None), 0.0, "{deep} at {angle}");
+            }
+        }
+        // All the way down the walls, though no brush was at the skin that is closest to them.
+        let mut walls = 0;
+        for i in -40..=40 {
+            let from = Vec3::new(0.0025 * i as f32, 0.4, 1.0);
+            let at = body.raycast(from, -Vec3::Z).unwrap();
+            let was = rest.raycast(from, -Vec3::Z).unwrap();
+            if was.z - at.z > 0.03 {
+                walls += 1;
+                assert!(cuts.depth(at, None) > 0.0, "at {at}");
+            }
+        }
+        assert!(walls > 5, "{walls}");
     }
 }

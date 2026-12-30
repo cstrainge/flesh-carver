@@ -634,6 +634,7 @@ impl Cuts {
                 .each_ref()
                 .map(|mask| mask.as_ref().map(|mask| mask.on(field))),
             skin: Coat::new(self.whole.skin.clone(), field),
+            carved: field.coat().map(|coat| &**coat.clay()),
             plates: plates
                 .map(|plate| self.whole.clay(Some(&plate.name)))
                 .collect(),
@@ -649,6 +650,8 @@ pub struct PosedCuts<'a> {
     gate: PosedMask<'a>,
     gash: [Option<PosedMask<'a>>; 3],
     skin: Coat,
+    /// The clay on the skin with the cuts in it.
+    carved: Option<&'a Clay>,
     plates: Vec<Option<&'a Arc<Clay>>>,
     rest: &'a Field,
     bones: Option<&'a Floor>,
@@ -675,7 +678,8 @@ impl PosedCuts<'_> {
     /// How far below the surface that was there before the cuts a point is, on the plate of this
     /// number or on the skin. It is 0 where nothing was cut, however deep other brushes went.
     pub fn depth(&self, p: Vec3, plate: Option<usize>) -> f32 {
-        if self.gate.at(p, plate) <= 0.0 {
+        let is_open = self.gate.at(p, plate) > 0.0;
+        if !is_open && plate.is_some() {
             return 0.0;
         }
         let height = |clay: &Clay, q: Vec3, bare: f32| match clay.is_bare() {
@@ -699,6 +703,16 @@ impl PosedCuts<'_> {
                 };
                 let bare = |q: Vec3| self.rest.bare_skin(q);
                 let whole = |q: Vec3, bare: f32| bare - height(clay, q, bare);
+                // The walls of a deep one are closest to skin beside it, where no brush was. So
+                // a cut is also where one took clay away. Points can be off the skin, so how
+                // deep they are says nothing.
+                let gone = |carved: &Clay| {
+                    let bare = bare(q);
+                    height(clay, q, bare) - height(carved, q, bare)
+                };
+                if !is_open && self.carved.map_or(0.0, gone) < 0.75 * clay.voxel() {
+                    return 0.0;
+                }
                 climb(q, clay.voxel(), bare, whole)
             }
         }
