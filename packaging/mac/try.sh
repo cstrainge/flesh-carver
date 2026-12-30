@@ -4,6 +4,15 @@
 set -eu
 cd "$(dirname "$0")/../.."
 pictures=$PWD/target/pictures
+# Ends itself in time and says where it was. When GitHub has to end the job, there is no log.
+if [ -z "${watched:-}" ]; then
+    watched=yes perl -e 'alarm 600; exec @ARGV' sh -x "$0" && exit
+    echo "The last line that starts with a + is where it failed or was stuck."
+    ps -Ao pid,%cpu,etime,command -r | head -8
+    sample flesh-carver 2 2> /dev/null | head -90 || true
+    pkill -9 -f "Flesh Carver.app/Contents/MacOS" || true
+    exit 1
+fi
 creature=$PWD/crates/flesh-viewport/samples/arm.flesh
 mkdir -p "$pictures"
 
@@ -50,6 +59,9 @@ echo "Windows: $windows"
 screencapture -x "$pictures/started.png" || true
 sleep 15
 pgrep -f "$program" > /dev/null
+pkill -f "$program"
+
+# After the app, which can keep a slow graphics card busy for minutes. This waits for that.
 cat > target/icon.swift <<'SWIFT'
 import AppKit
 let icon = NSWorkspace.shared.icon(forFile: CommandLine.arguments[1])
@@ -58,5 +70,4 @@ let picture = NSBitmapImageRep(data: icon.tiffRepresentation!)!
 try picture.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
 SWIFT
 swift target/icon.swift "$mine" "$pictures/file-icon.png"
-pkill -f "$program"
 echo "It started, opened the creature and stayed open."

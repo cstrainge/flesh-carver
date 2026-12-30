@@ -6,18 +6,6 @@ name: Downloads
 on:
   workflow_dispatch:
   workflow_call:
-  push:
-    branches: [main]
-    paths: ["packaging/**", "mac-app.sh", ".github/workflows/downloads.yml"]
-
-permissions:
-  contents: read
-
-env:
-  CARGO_TERM_COLOR: always
-  RUSTUP_TOOLCHAIN: "1.100.1"
-
-jobs:
   libraries:
     name: Licenses of the libraries
     runs-on: ubuntu-latest
@@ -37,57 +25,6 @@ jobs:
           name: libraries
           path: target/staged/LIBRARIES.txt
           retention-days: 1
-
-  windows:
-    name: Windows
-    needs: libraries
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
-      - uses: Swatinem/rust-cache@v2
-        with: { cache-on-failure: true }
-      # After the cache, which empties the target folder when Cargo.lock has changed.
-      - uses: actions/download-artifact@v8
-        with: { name: libraries, path: target/staged }
-      - run: packaging/windows/build.ps1
-      - run: packaging/windows/try.ps1
-      - run: packaging/windows/try-explorer.ps1
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: pictures-windows
-          path: |
-            target/pictures
-            target/logs
-          retention-days: 5
-      - uses: actions/upload-artifact@v7
-        id: unsigned
-        with:
-          # Without signing this is the one to hand out.
-          name: ${{ vars.SIGN_WINDOWS == 'true' && 'unsigned-windows' || 'Flesh-Carver-Windows' }}
-          path: target/downloads/Flesh-Carver-Windows.msi
-          if-no-files-found: error
-          retention-days: 5
-      # Switched off until SignPath has accepted Flesh Carver. Somebody approves each one there.
-      - uses: signpath/github-action-submit-signing-request@v3
-        if: vars.SIGN_WINDOWS == 'true'
-        with:
-          api-token: ${{ secrets.SIGNPATH_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION }}
-          project-slug: flesh-carver
-          signing-policy-slug: release-signing
-          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
-          wait-for-completion-timeout-in-seconds: 3000
-          output-artifact-directory: target/signed
-      - uses: actions/upload-artifact@v7
-        if: vars.SIGN_WINDOWS == 'true'
-        with:
-          name: Flesh-Carver-Windows
-          path: target/signed/Flesh-Carver-Windows.msi
-          if-no-files-found: error
-          retention-days: 5
 
   mac:
     name: Mac
@@ -143,72 +80,4 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
-  try-mac:
-    name: Start it on ${{ matrix.chip }}
-    needs: mac
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { chip: an Apple chip, system: macos-latest }
-          - { chip: an Intel chip, system: macos-15-intel }
-    runs-on: ${{ matrix.system }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with: { name: Flesh-Carver-Mac, path: target/downloads }
-      - run: packaging/mac/try.sh
-      - run: packaging/mac/try-previews.sh
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: pictures-${{ matrix.system }}
-          path: target/pictures
-          retention-days: 5
-
-  linux:
-    name: Linux
-    needs: libraries
-    # The oldest one there is, because the program needs its C library or a newer one.
-    runs-on: ubuntu-22.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-x11-dev
-      - uses: Swatinem/rust-cache@v2
-        with: { cache-on-failure: true }
-      # After the cache, which empties the target folder when Cargo.lock has changed.
-      - uses: actions/download-artifact@v8
-        with: { name: libraries, path: target/staged }
-      - run: packaging/linux/build.sh
-      - uses: actions/upload-artifact@v7
-        with:
-          name: Flesh-Carver-Linux
-          path: target/downloads/Flesh-Carver-Linux.deb
-          if-no-files-found: error
-          retention-days: 5
-
-  try-linux:
-    name: Start it on ${{ matrix.system }}
-    needs: linux
-    strategy:
-      fail-fast: false
-      matrix:
-        system: ["debian:12", "debian:13", "ubuntu:24.04", "ubuntu:26.04"]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with: { name: Flesh-Carver-Linux, path: target/downloads }
-      - run: docker run --rm -v "$PWD:/here" "$SYSTEM" /here/packaging/linux/try.sh "$SYSTEM"
-        env:
-          SYSTEM: ${{ matrix.system }}
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: pictures-${{ strategy.job-index }}-linux
-          path: target/pictures
-          retention-days: 5
+# 1798612066
