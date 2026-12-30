@@ -725,6 +725,45 @@ fn clay_on_the_bone_that_makes_the_point_does_not_split_off() {
 }
 
 #[test]
+fn a_finger_that_starts_beside_its_joint_is_not_the_point_of_it() {
+    let joint = |x: f32, z: f32, radius: f32| Joint::new(Vec3::new(x, 0.0, z), radius, 0.01);
+    // How the clay on the knuckle lies when the finger is bent, all around it.
+    let knuckle = |beside: f32| -> Vec<f32> {
+        let mut arm = Armature::new("wrist", joint(-0.1, 0.0, 0.012));
+        let palm = arm.grow(
+            Armature::ROOT,
+            "palm",
+            joint(0.0, 0.0, 0.011),
+            Bone::default(),
+        );
+        let start = joint(0.0, -beside, 0.0105);
+        let finger = arm.grow(palm, "finger.0", start, Bone::default());
+        let middle = joint(0.08, -0.02, 0.01);
+        let middle = arm.grow(finger, "finger.1", middle, Bone::default());
+        let tip = joint(0.12, -0.05, 0.01);
+        arm.grow(middle, "finger.2", tip, Bone::default());
+        let body = arm.compile().unwrap();
+        let mut clay = Clay::new(body.clone());
+        let stroke = from_front(&clay, &body, Brush::Clay, 0.01, 1.0);
+        clay.add(&[stroke]);
+        let mut pose = Pose::default();
+        pose.bend(palm, Quat::from_rotation_y(1.2));
+        let bent = arm.compile_posed(&pose).unwrap();
+        let sculpted = wearing(&bent, &clay);
+        let ways = (-30..=30).map(|a| Quat::from_rotation_y(a as f32 * 0.05) * Vec3::Z);
+        let high = |field: &Field, way| field.raycast(way, -way).map_or(0.0, Vec3::length);
+        ways.map(|way| high(&sculpted, way) - high(&bent, way))
+            .collect()
+    };
+    let [right_there, beside] = [1e-6, 0.0012].map(knuckle);
+    let top = right_there.iter().copied().fold(0.0, f32::max);
+    assert!(top > 0.002, "{top}");
+    let apart = right_there.iter().zip(&beside).map(|(a, b)| (a - b).abs());
+    let apart = apart.fold(0.0, f32::max);
+    assert!(apart < 0.1 * top, "{apart} of {top}");
+}
+
+#[test]
 fn clay_over_a_thin_bone_beside_a_thick_one_stays_in_one_piece_when_the_finger_curls() {
     let joint = |x: f32, y: f32, radius: f32| Joint::new(Vec3::new(x, y, 0.0), radius, 0.02);
     let mut arm = Armature::new("elbow", joint(-0.3, 0.0, 0.04));

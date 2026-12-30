@@ -5416,8 +5416,17 @@ fn hold_joints(bones: &mut Vec<CoatBone>, joints: &[Vec<usize>]) {
         let radius = |bone: &TaperedCapsule| BALL * bone.radii()[1];
         let mold = TaperedCapsule::sphere(end, radius(&bones[before].mold));
         let limbs = [before, after].map(|i| &bones[i].mold);
+        // A finger may start a little beside its joint too, but it goes on.
+        let goes_on = |bone: &CoatBone| {
+            let next = |next: &CoatBone| next.mold.start().distance(bone.mold.end()) < 1e-5;
+            bones[..count]
+                .iter()
+                .any(|bone| is_there(bone) && next(bone))
+        };
         let sticks_out = |bone: &&CoatBone| {
-            is_there(bone) && sticks_out(&bone.mold, limbs, radius(&bones[before].mold))
+            is_there(bone)
+                && sticks_out(&bone.mold, limbs, radius(&bones[before].mold))
+                && !goes_on(bone)
         };
         let points = bones[..count].iter().filter(sticks_out);
         let point = points.max_by(|a, b| {
@@ -5452,12 +5461,13 @@ fn hold_joints(bones: &mut Vec<CoatBone>, joints: &[Vec<usize>]) {
 }
 
 /// Whether a bone is the point of a joint, like that of an elbow: it starts there and leaves it
-/// where neither of the two limbs of the joint does.
+/// where neither of the two limbs of the joint does, nor straight on from the first.
 fn sticks_out(bone: &TaperedCapsule, [before, after]: [&TaperedCapsule; 2], near: f32) -> bool {
     let way = |bone: &TaperedCapsule| (bone.end() - bone.start()).normalize_or_zero();
     let [from, to] = [bone.start(), bone.end()].map(|p| p.distance(before.end()));
     let is_beside = |limb: Vec3| limb.dot(way(bone)) > 0.7;
-    from < near && to > from && !is_beside(-way(before)) && !is_beside(way(after))
+    let limbs = [-way(before), way(before), way(after)];
+    from < near && to > from && !limbs.into_iter().any(is_beside)
 }
 
 /// Puts something into every head that its neck bends under. A head keeps its shape, so what
