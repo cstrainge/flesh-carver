@@ -3,11 +3,12 @@
 
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{
-    Brush, Field, Finish, Gash, Move, PaintBlend, Places, Pose, Quat, Quill, Scar, Spread, Stance,
-    Tip, Vec2, Vec3, Within,
+    Brush, Clay, Field, Finish, Gash, Move, PaintBlend, Places, Pose, Quat, Quill, Recipe, Scar,
+    Spread, Stance, Tip, Vec2, Vec3, Within,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const SPINE: &str = "points = [(0, 0, 0), (0, 0.4, 0), (0.1, 0.8, 0), (0.1, 1.2, 0.1)]";
 
@@ -1030,4 +1031,61 @@ fn edges_from_before_stay_the_way_they_were() {
     let read = again.carving().strokes[count..].iter().flatten();
     let read: Vec<_> = read.map(Scar::spares).collect();
     assert_eq!(read, [true, true, false, false]);
+}
+
+/// A brush of a plugin is saved with the creature: what it does once, and with each point the
+/// numbers that it brings.
+#[test]
+fn a_brush_of_its_own_comes_back_from_the_file() {
+    let text = "near = fade(away)\nrise = 0.2 * strength * near * cos(side * waves)";
+    let recipe = Arc::new(Recipe::new("ripples", text, &["waves", "turn"]).unwrap());
+    let path = write("own-brush", &beast("bone", SPINE, ARM));
+    let mut document = Document::open(&path).unwrap();
+    let clay = Clay::new(posed(&document, &[]));
+    let anchor = |t: f32| clay.bind(Vec3::new(0.0, 0.1 + t, 0.1));
+    let mut scar = Scar::own(recipe.clone(), 0.02, -0.5);
+    let mut other = Scar::own(recipe, 0.02, -0.5).with_flip(true);
+    for i in 0..4 {
+        let t = 0.2 * i as f32;
+        scar.extend_with(anchor(t), 0.5, &[20.0 + i as f32, -12.5]);
+        other.extend_with(anchor(t), 1.0, &[0.125, 0.0]);
+    }
+    let carving = Carving {
+        strokes: vec![vec![scar, other]],
+        ..Carving::default()
+    };
+    document.save_carving(&carving).unwrap();
+    let saved = carve(&path);
+    assert!(
+        saved.contains("brush ripples waves turn: near = fade(away); rise ="),
+        "{saved}"
+    );
+    assert!(saved.contains("press 0.5 with 21 -12.5"), "{saved}");
+    let mut document = Document::open(&path).unwrap();
+    assert!(
+        document.carving_notices().is_empty(),
+        "{:?}",
+        document.carving_notices()
+    );
+    let [back] = &document.carving().strokes[..] else {
+        panic!("{saved}");
+    };
+    for (scar, back) in carving.strokes[0].iter().zip(back) {
+        assert_eq!(back.recipe(), scar.recipe());
+        assert_eq!(back.is_flipped(), scar.is_flipped());
+        for i in 0..4 {
+            assert_eq!(back.numbers(i), scar.numbers(i));
+            assert_eq!(back.press(i), scar.press(i));
+        }
+    }
+    let carving = document.carving().clone();
+    document.save_carving(&carving).unwrap();
+    assert_eq!(carve(&path), saved);
+
+    // A stroke whose brush is gone stays in the file.
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, text.replace("brush ripples", "// brush ripples")).unwrap();
+    let document = Document::open(&path).unwrap();
+    assert!(document.carving().strokes.is_empty());
+    assert!(!document.carving_notices().is_empty());
 }

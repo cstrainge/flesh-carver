@@ -46,6 +46,66 @@ struct Near {
     members: Vec<Member>,
     /// Which of those are in each group.
     groups: Vec<Vec<usize>>,
+    /// The same for smaller cells inside of it, where it is crowded, each once something was
+    /// measured there.
+    finer: OnceLock<Box<[OnceLock<Near>]>>,
+}
+
+impl Near {
+    /// More members than this are worth a closer look.
+    const MANY: usize = 10;
+    /// How often a cell is cut up at most, and into how many along each side.
+    const DEPTH: usize = 2;
+    const FINER: usize = 3;
+
+    /// What of this matters to one of the smaller cells in it, which starts at `corner`.
+    fn within(&self, field: &Field, corner: Vec3, side: f32) -> Self {
+        let mut parts: Vec<_> = self.members.iter().map(|member| member.part).collect();
+        parts.sort_unstable();
+        parts.dedup();
+        let near = field.reaching(&parts, corner, side);
+        let mut places = vec![None; self.members.len()];
+        let mut members = Vec::new();
+        let kept = self.members.iter().zip(&mut places);
+        for (member, place) in kept.filter(|(member, _)| near.contains(&member.part)) {
+            *place = Some(members.len());
+            members.push(*member);
+        }
+        let mut groups = Vec::new();
+        for group in &self.groups {
+            let group: Vec<_> = group.iter().filter_map(|i| places[*i]).collect();
+            if !group.is_empty() && !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+        Self {
+            members,
+            groups,
+            finer: OnceLock::new(),
+        }
+    }
+
+    /// What matters at `p`, in a cell that starts at `corner` and has sides this long.
+    fn at(&self, field: &Field, p: Vec3, mut corner: Vec3, mut side: f32) -> &Self {
+        let mut cell = self;
+        for _ in 0..Self::DEPTH {
+            if cell.members.len() <= Self::MANY {
+                break;
+            }
+            side /= Self::FINER as f32;
+            let last = Vec3::splat(Self::FINER as f32 - 1.0);
+            let own = ((p - corner) / side).floor().clamp(Vec3::ZERO, last);
+            corner += own * side;
+            let [x, y, z] = own.to_array().map(|v| v as usize);
+            let finer = cell
+                .finer
+                .get_or_init(|| (0..Self::FINER.pow(3)).map(|_| OnceLock::new()).collect());
+            let whole = cell;
+            cell = finer[(z * Self::FINER + y) * Self::FINER + x]
+                .get_or_init(|| whole.within(field, corner, side));
+        }
+        cell
+    }
 }
 
 /// How far a point is from each of some members and from the balls they start from, once
@@ -126,7 +186,10 @@ impl Shortcuts {
         let block = &self.blocks[place(at, Self::BLOCKS)];
         let cells = block.get_or_init(|| self.look(field, self.low + at * self.block));
         let own = ((from - at) * Self::CELLS as f32).min(Vec3::splat(Self::CELLS as f32 - 1.0));
-        Some(&cells[place(own, Self::CELLS)])
+        let own = own.floor();
+        let side = self.block / Self::CELLS as f32;
+        let corner = self.low + at * self.block + own * side;
+        Some(cells[place(own, Self::CELLS)].at(field, p, corner, side))
     }
 }
 
@@ -1411,7 +1474,10 @@ impl Field {
         let p = pulled.at;
         let shortcuts = self.shortcuts.as_ref();
         let near = shortcuts.and_then(|shortcuts| shortcuts.near(self, p));
-        let nearest = if let Some(Near { members, groups }) = near {
+        let nearest = if let Some(Near {
+            members, groups, ..
+        }) = near
+        {
             let mut memo = [[None; 2]; MEMO];
             groups.iter().fold(f32::INFINITY, |nearest, group| {
                 let group = group.iter().map(|i| (*i, members[*i]));

@@ -1258,6 +1258,28 @@ fn clay_to_mold(posed: vec3f, skin: f32, skips: bool) -> vec4f {
     return vec4f(q, max(share, 1e-6));
 }
 
+// Which way is out of the closest bone of the mold at hand, and how far out of it a point of the
+// mold is. All 0 if the body is at rest.
+fn clay_out(q: vec3f) -> vec4f {
+    var out = vec4f(0.0);
+    if (clay_data[clay_at + CLAY_STATE] & 3u) == 1u {
+        return out;
+    }
+    var nearest = 1e6;
+    for (var i = 0u; i < clay_data[clay_at + CLAY_BONES] && spend(); i++) {
+        let word = clay_at + CLAY_HEAD + i * BONE_WORDS;
+        let bone = clay_bone(word + 16u);
+        let from_axis = clay_away(bone, q);
+        let away = from_axis.y - clay_radius(bone, from_axis.x);
+        if away < nearest && clay_data[word + 15u] > 0u {
+            nearest = away;
+            let middle = bone.start.xyz + bone.axis.xyz * (from_axis.x * bone.axis.w);
+            out = vec4f((q - middle) / max(from_axis.y, 1e-6), away);
+        }
+    }
+    return out;
+}
+
 // How much the clay stands out at a point that is `skin` away from the skin, how steep it
 // is at most around there, and for how many bricks that holds.
 fn clay_height(p: vec3f, skin: f32) -> vec3f {
