@@ -70,7 +70,7 @@ const MOST: f32 = 1e9;
 /// The most samples for a piece with more than one to a pixel. Next to a piece with nothing in it
 /// there can be one where all rays graze the skin, and those take many times longer. Nobody waits
 /// for such an image, so it does not have to be as fast as it could be.
-const MOST_FINE: f32 = 16384.0;
+const MOST_FINE: f32 = 65536.0;
 /// The fewest pixels along the sides of a piece.
 const LEAST_SIDE: u32 = 8;
 
@@ -426,9 +426,11 @@ mod tests {
             let all: f32 = took.iter().sum();
             let work = all - took.len() as f32;
             assert!(longest(&took) < 2.0 * OWN.fast, "{} ms", longest(&took));
-            // Even the first time, when nothing is known until the creature comes. The pieces of
-            // a fine one are never large, and after it they are still small.
-            let least = (SIZE[0] * SIZE[1] * on_side * on_side) as f32 / MOST_FINE;
+            // Even the first time, when nothing is known until the creature comes.
+            let least = match on_side {
+                1 => 0.0,
+                _ => (SIZE[0] * SIZE[1] * on_side * on_side) as f32 / MOST_FINE,
+            };
             assert!(
                 (took.len() as f32) < 0.35 * work + 16.0 + 1.2 * least,
                 "{} pieces for {work} ms",
@@ -592,10 +594,10 @@ mod tests {
 
     #[test]
     fn an_edge_that_nothing_warns_of_is_no_danger() {
-        // Seen on a real card: 28,800 samples along one edge took 321 ms, next to nothing.
+        // Seen on a real card: 250,000 samples along one edge took 900 ms, next to nothing.
         let edge = |x: u32, y: u32| {
             let is_edge = (840..1008).contains(&x) && (560..728).contains(&y);
-            if is_edge { 1.1e-2 } else { 1e-5 }
+            if is_edge { 3.6e-3 } else { 1e-5 }
         };
         let strips = Strips::new(false);
         for _ in 0..3 {
