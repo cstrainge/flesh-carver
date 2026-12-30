@@ -400,6 +400,32 @@ pub(super) fn is_same_run(flesh: &Field, a: &Scar, b: &Scar) -> bool {
     a_run.len() == b_run.len() && both.all(|(p, q)| p.distance(*q) < a.width())
 }
 
+/// Whether both halves of a stroke touch the same clay. What they do then depends on which of
+/// them does what first.
+pub(super) fn do_halves_meet(flesh: &Field, stroke: &[Scar]) -> bool {
+    let (one, other) = stroke.split_at(stroke.len() / 2);
+    let others: Vec<_> = other.iter().map(|scar| scar.strand(flesh)).collect();
+    one.iter().any(|scar| {
+        // Some brushes look further than they are wide.
+        let reach = 4.0 * scar.width();
+        let strand = scar.strand(flesh);
+        let mut points = others.iter().flat_map(|other| other.points());
+        points.any(|b| {
+            let mut points = strand.points().iter();
+            points.any(|a| a.position.distance(b.position) < reach)
+        })
+    })
+}
+
+/// The same stroke with its other side first, which is how the clay knows one whose sides were
+/// done bit by bit in turns.
+pub(super) fn in_turns(stroke: &[Scar]) -> Vec<Scar> {
+    let mut stroke = stroke.to_vec();
+    let half = stroke.len() / 2;
+    stroke.rotate_left(half);
+    stroke
+}
+
 fn lies_on(flesh: &Field, a: &Scar, b: &Scar) -> bool {
     let [a_strand, b_strand] = [a, b].map(|scar| scar.strand(flesh));
     let near = |point: Vec3| {

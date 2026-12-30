@@ -719,10 +719,12 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             .keys([with_both("s")])
             .unless(is_demo, why),
         Command::new(
-            "Keep as prefab",
+            "Keep as starter model",
             "The whole creature, to start others from",
             Action::KeepBody,
         )
+        // As it was called at first, for those who gave it a key.
+        .id("keep-as-prefab")
         .under(Menu::File, 1),
         Command::new(
             "Export whole creature",

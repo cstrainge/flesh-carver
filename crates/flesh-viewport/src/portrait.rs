@@ -60,6 +60,14 @@ pub struct Sitting {
 
 /// Under what the clay is noted in the picture.
 const CLAY: &str = "Clay";
+/// Raise this when creatures come to look different by themselves, such as with other claws or
+/// eyes. Then the pictures are made again.
+pub(crate) const LOOK: &str = "2";
+
+/// The note about how unpainted things look in a picture.
+pub(crate) fn note(clay: [u8; 3]) -> String {
+    format!("{} {LOOK}", base_clay::text(clay))
+}
 
 /// One that is being drawn, a little at a time.
 pub struct Easel {
@@ -103,7 +111,7 @@ impl Easel {
         }
         gpu.queue.submit([encoder.finish()]);
         let gpu = gpu.device.clone();
-        let clay = base_clay::text(self.sitting.clay);
+        let clay = note(self.sitting.clay);
         std::thread::spawn(move || {
             let [colors, cover] = self.sheets.map(|sheet| sheet.read(&gpu));
             let cut = colors
@@ -268,16 +276,16 @@ pub(crate) fn look_at(picture: &Path) -> Option<Arc<[u8]>> {
     Some(png.into())
 }
 
-/// Whether there is a picture with this clay in it. One from before that was noted may show
+/// Whether there is a picture with this clay in it, and with claws and eyes as they are now. One from before that was noted may show
 /// anything.
 pub(crate) fn shows(picture: &Path, clay: [u8; 3]) -> bool {
     let noted = || {
         let file = io::BufReader::new(fs::File::open(picture).ok()?);
         let reader = png::Decoder::new(file).read_info().ok()?;
         let mut notes = reader.info().uncompressed_latin1_text.iter();
-        base_clay::parse(&notes.find(|note| note.keyword == CLAY)?.text)
+        Some(notes.find(|note| note.keyword == CLAY)?.text.clone())
     };
-    noted() == Some(clay)
+    noted() == Some(note(clay))
 }
 
 fn write(file: &Path, png: &[u8]) {

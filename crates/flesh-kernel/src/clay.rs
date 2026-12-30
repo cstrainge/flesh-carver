@@ -13,7 +13,7 @@ use std::{
     num::NonZero,
     ops::Range,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     thread,
@@ -23,8 +23,8 @@ use glam::{Mat3, Quat, Vec3};
 use rayon::prelude::*;
 
 use crate::{
-    Anchor, Crease, Field, Part, PosedHead, PosedPlate, Scar, Stiff, StiffNow, TaperedCapsule,
-    WebPanel,
+    Anchor, Crease, Field, Here, Part, PosedHead, PosedPlate, Scar, Stiff, StiffNow,
+    TaperedCapsule, WebPanel,
     bony::{self, Bones},
     crease::Line,
     head,
@@ -42,6 +42,7 @@ use trim::Cut;
 
 mod between;
 mod flow;
+mod own;
 mod pack;
 mod shift;
 mod slide;
@@ -184,6 +185,8 @@ pub enum Brush {
     /// Raises a round cord, as thick as the brush is wide, like a vein under the skin. Below
     /// zero it sinks one in, like a crack.
     Vein,
+    /// Does what the [recipe](crate::Recipe) of the stroke says, for the brushes of plugins.
+    Own,
 }
 
 impl Brush {
@@ -191,6 +194,11 @@ impl Brush {
     /// such a stroke has are those two points.
     pub fn grabs(self) -> bool {
         matches!(self, Self::Move | Self::Tug | Self::Twist | Self::Swell)
+    }
+
+    /// Whether it evens out the fine grid, for which it has to know the body more precisely.
+    pub fn evens(self) -> bool {
+        matches!(self, Self::Smooth | Self::Flat)
     }
 }
 
@@ -423,6 +431,8 @@ pub struct Clay {
     shown: Option<bony::Shown>,
     /// What the paint of the dab in hand looks like, if it is not an even round one.
     print: Option<Arc<Print>>,
+    /// What the dab in hand does, if it has a brush of its own.
+    own: Option<Arc<own::Own>>,
     /// How much of a round one is at full strength.
     hardness: f32,
     /// Where the skin folds, for the stroke in hand and a brush of this width.
@@ -449,6 +459,28 @@ struct Folds {
 /// All copies of a clay share it.
 #[derive(Debug, Default)]
 struct Known(Mutex<HashMap<[i32; 3], Arc<Page>>>);
+
+impl Known {
+    /// So many are 60 MB.
+    const MOST: usize = 20_000;
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<[i32; 3], Arc<Page>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn get(&self, at: [i32; 3]) -> Option<Arc<Page>> {
+        self.lock().get(&at).cloned()
+    }
+
+    fn add(&self, at: [i32; 3], page: Arc<Page>) -> Arc<Page> {
+        let mut known = self.lock();
+        if known.len() >= Self::MOST {
+            known.clear();
+        }
+        known.insert(at, page.clone());
+        page
+    }
+}
 
 /// The highest and the lowest on a page, and the most that it changes per voxel.
 struct Bounds {
@@ -484,13 +516,22 @@ impl Sparing<'_> {
     /// so it only asks those that can be close, going by the last place that it asked about.
     fn share(&mut self, q: Vec3) -> f32 {
         let mut nearest = self.reach;
-        for (limb, at, away) in &mut self.limbs {
+        let mut closest = 0;
+        for (i, (limb, at, away)) in self.limbs.iter_mut().enumerate() {
             let least = *away - 1.001 * limb.slope_bound() * q.distance(*at);
             if least < nearest {
                 (*at, *away) = (q, limb.distance(q).value);
-                nearest = nearest.min(*away);
+                if *away < nearest {
+                    (nearest, closest) = (*away, i);
+                }
+                if nearest <= 0.0 {
+                    break;
+                }
             }
         }
+        // Most likely that is the closest at the next place too, and then few others have to
+        // be asked.
+        self.limbs.swap(0, closest);
         1.0 - fade((nearest / self.reach).max(0.0))
     }
 }
@@ -506,7 +547,12 @@ static MADE: AtomicU64 = AtomicU64::new(1);
 /// How many coarse bricks the grid has places for at most.
 const MOST_BRICKS: usize = 6_000_000;
 /// How many of those a [`Survey`] looks at, more or less.
-const SURVEY: usize = 64;
+const SURVEY: usize = 32;
+/// The same for fine ones, of which there are far more.
+const FINE_SURVEY: usize = 192;
+/// How much further than a brush reaches they are measured ahead, as long as nothing nearer is
+/// left.
+const WIDE: f32 = 4.0;
 
 /// How many of the last strokes can be taken back or changed without making all of the clay
 /// anew, whatever that costs, and how many pages may be kept to make it more.
@@ -666,6 +712,13 @@ struct Dab {
     steep: f32,
     /// Whether [the stroke spares](Scar::spares) what is beside it.
     spares: bool,
+    /// Whether a [`Brush::Own`] is about to even out what is there.
+    evens: bool,
+    /// How far off it looks for that, and how far up and down it reaches, in widths.
+    blur: f32,
+    thick: f32,
+    /// How wide the narrowest thing is that it makes, in widths.
+    detail: f32,
 }
 
 impl Spot {
@@ -698,6 +751,10 @@ impl Dab {
             flanks: [(zero, zero); 2],
             steep: 1.0,
             spares: false,
+            evens: false,
+            blur: 0.3,
+            thick: 0.6,
+            detail: 1.0,
         }
     }
 
@@ -736,7 +793,12 @@ impl Dab {
 
     /// How far off [`Brush::Smooth`] looks for what to even out.
     fn blur(&self) -> f32 {
-        0.3 * self.width
+        self.blur * self.width
+    }
+
+    /// Whether it makes the skin more even.
+    fn is_evening(&self) -> bool {
+        self.evens || self.brush == Brush::Smooth
     }
 
     /// How much of the way it goes at each node of a page that starts at `corner`.
@@ -772,6 +834,9 @@ impl Clay {
 
     /// The same for a stroke, where a pen presses this hard.
     pub fn spacing_for(scar: &Scar, press: f32) -> f32 {
+        if let Some(recipe) = scar.recipe() {
+            return recipe.manner().spacing * scar.width();
+        }
         let brush = scar.brush().map_or(Brush::Clay, |(brush, _)| brush);
         Self::spacing_of(brush, scar.width_for(press))
     }
@@ -918,6 +983,7 @@ impl Clay {
             spared: Vec::new(),
             shown: None,
             print: None,
+            own: None,
             hardness: SOLID,
             folds: None,
             owed: Vec::new(),
@@ -1860,6 +1926,9 @@ impl Clay {
             Brush::Paint | Brush::Bone | Brush::Hair | Brush::Feathers | Brush::Vein => {
                 vec![(Vec::new(), false); points.len()]
             }
+            Brush::Own if scar.recipe().is_none_or(|own| !own.manner().spares) => {
+                vec![(Vec::new(), false); points.len()]
+            }
             _ => self.spared_by(scar, &points),
         };
         for (i, (_, is_on_one)) in spared.iter().enumerate() {
@@ -1878,15 +1947,24 @@ impl Clay {
             return;
         }
         let is_end = which.end == points.len();
+        let recipe = scar.recipe().cloned();
+        let width_at = |i: usize| match &recipe {
+            Some(_) => own::width(scar, i),
+            None => scar.width_for(scar.press(i)),
+        };
+        let asks_for = |given: &str| recipe.as_ref().is_some_and(|own| own.asks_for(given));
+        let looks_at = |here| recipe.as_ref().is_some_and(|own| own.looks_at(here));
         let spots = which.filter_map(|i| {
             let p = near(i)?;
-            let width = scar.width_for(scar.press(i));
+            let width = width_at(i);
             // The surface as it was before the stroke, or the clay would climb up on
             // itself.
-            let span = if brush == Brush::Flat { 0.7 } else { 0.4 };
+            let is_level = brush == Brush::Flat || looks_at(Here::Level);
+            let span = if is_level { 0.7 } else { 0.4 };
             let (at, out) = self.land(p, span * width);
             let along = near(i + 1).unwrap_or(p) - i.checked_sub(1).and_then(near).unwrap_or(p);
-            let gape = if brush == Brush::Scar {
+            let along = own::turned(scar, i, along, out);
+            let gape = if brush == Brush::Scar || asks_for("gape") {
                 self.gape(at, width, along)
             } else {
                 0.0
@@ -1909,14 +1987,18 @@ impl Clay {
                 }
             }
         }
-        let body = self.mold.body().filter(|_| brush == Brush::Bone);
+        let body = self.mold.body();
+        let body = body.filter(|_| brush == Brush::Bone || looks_at(Here::Bony));
         let bones = body.map(Bones::new);
         let tip = scar.tip();
         let is_stamped = brush == Brush::Paint && !tip.is_plain();
         self.hardness = (f32::from(tip.hardness) / 100.0).min(0.99);
         for (i, p, mut spot, gape) in dabs {
-            let mut width = scar.width_for(scar.press(i));
-            let mut strength = strength * scar.press(i);
+            let mut width = width_at(i);
+            let mut strength = match recipe {
+                Some(_) => strength,
+                None => strength * scar.press(i),
+            };
             if is_stamped {
                 if !tip.lands_at(i, SPACING) {
                     continue;
@@ -1937,7 +2019,7 @@ impl Clay {
             // Smoothing evens out with what is around it.
             self.look(p, spot.at, 1.3 * width);
             self.spare(&spared[i].0);
-            let steep = if brush == Brush::Inflate {
+            let steep = if brush == Brush::Inflate || asks_for("steep") {
                 self.steep(spot)
             } else {
                 1.0
@@ -1957,12 +2039,12 @@ impl Clay {
             };
             let flanks = match brush {
                 Brush::Vein => [next(i.checked_sub(1)), next(Some(i + 1))],
-                Brush::Flat => [self.level(spot, width, strength < 0.0); 2],
+                Brush::Own if !looks_at(Here::Level) => [(spot.at, spot.out); 2],
+                Brush::Flat | Brush::Own => [self.level(spot, width, strength < 0.0); 2],
                 _ => [(spot.at, spot.out); 2],
             };
-            self.dab(Dab {
-                spares: false,
-                flow: None,
+            let manner = recipe.as_ref().map(|own| own.manner());
+            let dab = Dab {
                 brush,
                 spot,
                 width,
@@ -1973,8 +2055,15 @@ impl Clay {
                 gape,
                 flanks,
                 steep,
-            });
+                blur: manner.map_or(0.3, |own| own.blur),
+                thick: manner.map_or(0.6, |own| own.thick),
+                detail: manner.map_or(1.0, |own| own.detail),
+                ..Dab::still(brush, width)
+            };
+            self.own = self.own_dab(scar, i, &dab).map(Arc::new);
+            self.dab(dab);
         }
+        self.own = None;
         self.spared.clear();
         self.shown = None;
         self.print = None;
@@ -2105,18 +2194,11 @@ impl Clay {
             }
             self.spare(&spared[i].0);
             self.dab(Dab {
-                flow: None,
-                steep: 1.0,
                 spares: scar.spares(),
-                brush: Brush::Edge,
                 spot,
-                width,
                 strength,
-                pull: Vec3::ZERO,
-                steps: 1,
-                run: 0.0,
-                gape: 0.0,
                 flanks,
+                ..Dab::still(Brush::Edge, width)
             });
         }
     }
@@ -2219,6 +2301,7 @@ impl Clay {
             run: 0.0,
             gape: 0.0,
             flanks: [(from, spot.out); 2],
+            ..Dab::still(Brush::Move, width)
         });
     }
 
@@ -2362,6 +2445,21 @@ impl Clay {
                 self.work(dab, 1);
                 if self.is_broad(width) && self.print.is_none() {
                     self.work(dab, 0);
+                }
+            }
+            Brush::Own => {
+                let Some(own) = self.own.clone() else {
+                    return;
+                };
+                if own.recipe.shapes() {
+                    self.work(dab, grid(BROAD / dab.detail));
+                }
+                if own.recipe.evens() {
+                    let dab = Dab { evens: true, ..dab };
+                    for grid in [2, 0] {
+                        self.work(dab, grid);
+                    }
+                    self.polish(&dab);
                 }
             }
             Brush::Hair | Brush::Feathers | Brush::Trim => {}
@@ -2638,7 +2736,7 @@ impl Clay {
         self.keep_straight(&outcome);
         self.commit(outcome);
         // These go on from what is there, and the others can wait until the end of the stroke.
-        if matches!(dab.brush, Brush::Smooth | Brush::Flat) {
+        if dab.is_evening() || dab.brush == Brush::Flat {
             self.round_off();
         }
     }
@@ -2688,7 +2786,7 @@ impl Clay {
         // Where the skin of the body itself gets pinched.
         let is_own = self.is_own(&dab, grid);
         let brings =
-            (dab.brush.grabs() || matches!(dab.brush, Brush::Smooth | Brush::Pinch)) && !is_own;
+            (dab.brush.grabs() || dab.is_evening() || dab.brush == Brush::Pinch) && !is_own;
         let bricks = match grid {
             2 if brings => self.reached_finest(&dab),
             1 if brings && dab.brush.grabs() => {
@@ -2705,8 +2803,8 @@ impl Clay {
         let reach = match dab.brush {
             // A wide one evens out what is there with nothing around it, which does not
             // have to spread.
-            Brush::Smooth if fine && dab.blur() > brick => Some(0.0),
-            Brush::Smooth if fine => Some(dab.blur().max(voxel)),
+            _ if dab.is_evening() && fine && dab.blur() > brick => Some(0.0),
+            _ if dab.is_evening() && fine => Some(dab.blur().max(voxel)),
             // Nothing in a ball that turns or swells comes from further off than its size.
             Brush::Twist | Brush::Swell if fine && !is_own => Some(dab.width),
             brush if brush.grabs() && fine && !is_own => Some(dab.pull.length() * dab.steps as f32),
@@ -2740,6 +2838,9 @@ impl Clay {
                 // It is only ever looked up right on the surface.
                 return self.rough_base(middle).abs() < 1.2 * (0.87 * brick + self.voxel);
             }
+            if let Some(own) = &self.own {
+                return !self.own_skips(own, &dab, corner(*at), voxel);
+            }
             if dab.flow.is_some() && is_own {
                 let source = dab.source(middle);
                 let far = 1.0 - self.dragged(&dab, middle, source, 2.0 * 0.87 * brick).1;
@@ -2754,7 +2855,7 @@ impl Clay {
             let far = self.keen_reach(dab.width) + 1.5 * 0.87 * brick;
             distance.min(wanted) < far && distance.max(wanted) > -far
         };
-        let mut bricks: Vec<_> = if dab.flow.is_some() {
+        let mut bricks: Vec<_> = if dab.flow.is_some() || self.own.is_some() {
             bricks.into_par_iter().filter(matters).collect()
         } else {
             bricks.into_iter().filter(matters).collect()
@@ -2771,7 +2872,7 @@ impl Clay {
             bricks.retain(|at| self.is_brought(&dab, *at, grid, has_clay));
         }
         self.reserve(&bricks, grid, dab.width);
-        if dab.brush == Brush::Smooth && !fine {
+        if dab.is_evening() && !fine {
             // It looks across to what is next to them.
             let next = bricks.iter().flat_map(|at| {
                 (0..6).map(|k| {
@@ -2783,11 +2884,14 @@ impl Clay {
             let next: BTreeSet<_> = next.collect();
             self.measure_mold(&next.into_iter().collect::<Vec<_>>());
         }
-        if dab.brush == Brush::Folds {
+        let own = self.own.clone();
+        let own = own.as_deref();
+        let looks_at = |here| self.own_looks_at(here);
+        if dab.brush == Brush::Folds || looks_at(Here::Folds) {
             self.fold(&bricks, dab.width, voxel);
         }
         let this = &*self;
-        let is_evening = dab.brush == Brush::Smooth && !fine;
+        let is_evening = dab.is_evening() && !fine;
         let evening = is_evening.then(|| {
             let reach = (dab.blur() / voxel).ceil() as i32;
             let stands = this.stands(&bricks, reach);
@@ -2810,6 +2914,7 @@ impl Clay {
                 let needs = match dab.brush {
                     Brush::Clay | Brush::Folds | Brush::Bone | Brush::Edge | Brush::Flat => true,
                     Brush::Inflate => dab.steep > PILED,
+                    Brush::Own => this.own_looks_at(Here::Depth) || this.own_looks_at(Here::Body),
                     _ => false,
                 };
                 evened = needs.then(|| this.even_base(*at, grid));
@@ -2830,11 +2935,12 @@ impl Clay {
             let new = match dab.brush {
                 Brush::Paint => this.paint(&dab, grid, corner, old, this.start_of(*at, grid)),
                 Brush::Vein => this.cord(&dab, grid, corner, old, this.start_of(*at, grid)),
-                Brush::Smooth => {
+                _ if dab.is_evening() => {
                     let evening = evening.as_ref();
                     let evening = evening.map(|(changes, sinks)| (&*changes[at], *sinks));
                     this.smooth(&dab, grid, *at, old, evening)
                 }
+                Brush::Own => this.own_shape(own?, &dab, grid, corner, old, base, folds),
                 _ => this.shape(&dab, grid, corner, old, base, folds),
             }?;
             let least = if is_new { LEAST * voxel } else { 0.0 };
@@ -3243,7 +3349,7 @@ impl Clay {
             let old = page(*at, GRID);
             let mut new = Box::new(*old.unwrap_or(&EMPTY));
             let mut most: f32 = 0.0;
-            let (shares, stands) = (dab.evens(corner(*at), voxel), &stands[at]);
+            let (shares, stands) = (self.evens(dab, corner(*at), voxel), &stands[at]);
             for (i, value) in new.iter_mut().enumerate() {
                 let rest = 1.0 - shares[i];
                 let change = (evened[i] - stands[i]) * (1.0 - rest * rest);
@@ -3531,6 +3637,14 @@ impl Clay {
         sinks.select_nth_unstable_by(one, f32::total_cmp).1.min(0.0)
     }
 
+    /// How much of the way a dab goes to being even, at each node of a page.
+    fn evens(&self, dab: &Dab, corner: Vec3, voxel: f32) -> Box<Page> {
+        match &self.own {
+            Some(own) => self.own_evens(own, dab, corner, voxel),
+            None => dab.evens(corner, voxel),
+        }
+    }
+
     fn smooth(
         &self,
         dab: &Dab,
@@ -3556,7 +3670,7 @@ impl Clay {
                 (&*own, 0.0)
             }
         };
-        let shares = dab.evens(corner, voxel);
+        let shares = self.evens(dab, corner, voxel);
         let mut new = Box::new(*old);
         for (i, value) in new.iter_mut().enumerate() {
             let mut share = shares[i];
@@ -3783,7 +3897,12 @@ impl Clay {
                 // See `smooth`.
                 Brush::Smooth => before,
                 // See `paint`.
-                Brush::Paint | Brush::Hair | Brush::Feathers | Brush::Trim | Brush::Vein => before,
+                Brush::Paint
+                | Brush::Hair
+                | Brush::Feathers
+                | Brush::Trim
+                | Brush::Vein
+                | Brush::Own => before,
                 Brush::Move | Brush::Tug | Brush::Twist | Brush::Swell => {
                     // Back through all steps at once. Taking the clay from where each step
                     // left it would blur it every time.
@@ -4005,7 +4124,7 @@ impl Clay {
         let high = from.max(last_step) + reach;
         let [low, high] = [low, high].map(|at| at.to_array().map(|x| x.floor() as i32));
         // Only moving reaches further out or in than this.
-        let thick = 0.6 * reach + 0.87;
+        let thick = dab.thick * reach + 0.87;
         let is_flat =
             !matches!(dab.brush, Brush::Edge | Brush::Inflate | Brush::Paint) && !dab.brush.grabs();
         let is_line = dab.brush == Brush::Crease;
@@ -4078,12 +4197,71 @@ impl Clay {
             voxel: self.voxel,
             bricks,
             is_exact,
+            fine: Vec::new(),
+            known: self.known.clone(),
         }
     }
 
-    /// What to find out before a brush that reaches this far gets to `at`, on the mold. It
-    /// makes no difference to the clay, but the brush does not have to wait for it.
-    pub fn survey_ahead(&self, at: Vec3, reach: f32) -> Option<Survey> {
+    /// What to find out before a brush that reaches this far gets to `at`, on the mold, or for
+    /// one that `evens` out what is there. After that comes what is by the skin further around.
+    /// It makes no difference to the clay, but the brush does not have to wait for it.
+    pub fn survey_ahead(&self, at: Vec3, reach: f32, evens: bool) -> Option<Survey> {
+        let near = self.survey_near(at, reach, evens);
+        near.or_else(|| self.survey_wide(at, reach))
+    }
+
+    /// What to find out before a point of a stroke gets into the clay without waiting.
+    pub fn survey_for(&self, scar: &Scar, point: usize) -> Option<Survey> {
+        let (brush, _) = scar.brush().filter(|(brush, _)| !brush.grabs())?;
+        let at = self.mold.place(scar.points().get(point)?)?;
+        // Evening out looks at what is next to it too.
+        let reach = scar.width_for(scar.press(point)) + 1.8 * self.step(1) * SIDE as f32;
+        self.survey_near(at, reach, brush.evens())
+    }
+
+    fn survey_near(&self, at: Vec3, reach: f32, evens: bool) -> Option<Survey> {
+        let mut near = self.around(at, reach);
+        near.retain(|at| !self.is_measured(*at));
+        near.truncate(SURVEY);
+        if !near.is_empty() {
+            return Some(self.survey(near, true));
+        }
+        if evens {
+            let fine = self.uneven(at, reach);
+            if !fine.is_empty() {
+                let mut survey = self.survey(Vec::new(), true);
+                survey.fine = fine;
+                return Some(survey);
+            }
+        }
+        None
+    }
+
+    fn survey_wide(&self, at: Vec3, reach: f32) -> Option<Survey> {
+        // What has skin close by goes on in the bricks next to it.
+        let size = self.voxel * SIDE as f32;
+        let deep = reach.min(3.0 * size);
+        let is_by_skin = |at: [i32; 3]| {
+            let cell = self.cell_at(at).filter(|cell| cell.is_exact);
+            cell.is_some_and(|cell| {
+                self.pages[cell.base as usize - 1][PAGE / 2].abs() < deep.max(size)
+            })
+        };
+        let mut wide = self.around(at, WIDE * reach);
+        wide.retain(|at| {
+            let mut next = (0..6).map(|k| {
+                let mut at = *at;
+                at[k / 2] += if k % 2 == 0 { 1 } else { -1 };
+                at
+            });
+            !self.is_measured(*at) && next.any(is_by_skin)
+        });
+        wide.truncate(SURVEY);
+        (!wide.is_empty()).then(|| self.survey(wide, true))
+    }
+
+    /// The coarse bricks within reach of a place on the mold, nearest first.
+    fn around(&self, at: Vec3, reach: f32) -> Vec<[i32; 3]> {
         let brick = self.voxel * SIDE as f32;
         let from = (at - self.low) / brick;
         let reach = reach / brick;
@@ -4094,16 +4272,42 @@ impl Clay {
                 for x in low.x..=high.x {
                     let corner = Vec3::new(x as f32, y as f32, z as f32);
                     let away = from.clamp(corner, corner + 1.0).distance(from);
-                    if away < reach {
+                    if away < reach && self.slot([x, y, z]).is_some() {
                         near.push((away, [x, y, z]));
                     }
                 }
             }
         }
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut bricks = self.unknown(near.into_iter().map(|(_, at)| at), true);
-        bricks.truncate(SURVEY);
-        (!bricks.is_empty()).then(|| self.survey(bricks, true))
+        near.into_iter().map(|(_, at)| at).collect()
+    }
+
+    fn is_measured(&self, at: [i32; 3]) -> bool {
+        self.cell_at(at).is_some_and(|cell| cell.is_exact)
+    }
+
+    /// The nearest fine bricks by the skin that nobody [measured](Self::true_base) yet.
+    fn uneven(&self, at: Vec3, reach: f32) -> Vec<([i32; 3], Box<Page>)> {
+        let brick = self.step(1) * SIDE as f32;
+        let middle = |at: [i32; 3]| self.low + Vec3::from_array(at.map(|i| i as f32 + 0.5)) * brick;
+        let near = self.around(at, reach);
+        let near = near.into_iter().filter(|at| self.is_by_surface(at, brick));
+        let mut fine: Vec<_> = near.flat_map(children).collect();
+        {
+            let known = self.known.lock();
+            fine.retain(|at| !known.contains_key(at));
+        }
+        fine.retain(|to| {
+            let middle = middle(*to);
+            let away = (self.rough_base(middle) - self.lookup(middle, false)).abs();
+            away < 1.15 * brick && middle.distance(at) < reach
+        });
+        fine.sort_by(|a, b| {
+            let [a, b] = [a, b].map(|to| middle(*to).distance_squared(at));
+            a.total_cmp(&b)
+        });
+        fine.truncate(FINE_SURVEY);
+        spread(&fine, |at| (*at, self.even_base(*at, 1)))
     }
 
     /// What to find out, roughly, about the mold around what was sculpted. That only matters
@@ -4239,40 +4443,12 @@ impl Clay {
     /// The mold's distance at the nodes of a brick of the fine grid, with everything that the
     /// coarse one is too coarse for.
     fn true_base(&self, at: [i32; 3]) -> Arc<Page> {
-        /// So many are 60 MB.
-        const MOST: usize = 20_000;
-        /// How wrong [`even_base`](Self::even_base) may be, in fine voxels.
-        const OFF: f32 = 0.005;
-        let lock = || self.known.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(page) = lock().get(&at) {
-            return page.clone();
-        }
-        let voxel = self.step(1);
-        let measured = |i: usize| {
-            let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
-            let node = [0, 1, 2].map(|axis| (at[axis] * SIDE as i32 + node[axis] as i32) as f32);
-            self.mold
-                .distance(self.low + Vec3::from_array(node) * voxel)
-        };
-        let mut page = self.even_base(at, 1);
-        // Most of a body is so smooth that a look at some of them is enough.
-        let mut some = (0..PAGE).filter(|i| {
-            [i % NODES, i / NODES % NODES, i / NODES / NODES]
-                .iter()
-                .all(|i| i % 3 == 1)
-        });
-        if some.any(|i| (measured(i) - page[i]).abs() > OFF * voxel) {
-            page.iter_mut()
-                .enumerate()
-                .for_each(|(i, value)| *value = measured(i));
-        }
-        let page: Arc<Page> = page.into();
-        let mut known = lock();
-        if known.len() >= MOST {
-            known.clear();
-        }
-        known.insert(at, page.clone());
-        page
+        let known = self.known.get(at);
+        known.unwrap_or_else(|| {
+            let page = self.even_base(at, 1);
+            let page = true_page(&self.mold, self.low, self.step(1), at, page);
+            self.known.add(at, page.into())
+        })
     }
 
     fn base_node(&self, at: [i32; 3]) -> f32 {
@@ -5383,6 +5559,26 @@ pub(crate) fn fade(x: f32) -> f32 {
 }
 
 /// Does something to every item, on all processors if there are enough of them.
+/// The mold's distance at the nodes of a fine brick, given what the coarse grid makes of it.
+fn true_page(mold: &Mold, low: Vec3, voxel: f32, at: [i32; 3], mut page: Box<Page>) -> Box<Page> {
+    /// How wrong [`Clay::even_base`] may be, in fine voxels.
+    const OFF: f32 = 0.005;
+    let node = |i: usize| [i % NODES, i / NODES % NODES, i / NODES / NODES];
+    let measured = |i: usize| {
+        let node = node(i);
+        let node = [0, 1, 2].map(|axis| (at[axis] * SIDE as i32 + node[axis] as i32) as f32);
+        mold.distance(low + Vec3::from_array(node) * voxel)
+    };
+    // Most of a body is so smooth that a look at some of them is enough.
+    let mut some = (0..PAGE).filter(|i| node(*i).iter().all(|i| i % 3 == 1));
+    if some.any(|i| (measured(i) - page[i]).abs() > OFF * voxel) {
+        page.iter_mut()
+            .enumerate()
+            .for_each(|(i, value)| *value = measured(i));
+    }
+    page
+}
+
 /// Some places where a [`Clay`] does not know yet how far its mold is. That can be found out
 /// on another thread.
 pub struct Survey {
@@ -5392,6 +5588,9 @@ pub struct Survey {
     /// Coarse ones.
     bricks: Vec<[i32; 3]>,
     is_exact: bool,
+    /// Fine ones, with what the coarse grid makes of them, and where the result goes.
+    fine: Vec<([i32; 3], Box<Page>)>,
+    known: Arc<Known>,
 }
 
 /// What came out of a [`Survey`], for [`Clay::learn`].
@@ -5401,12 +5600,24 @@ pub struct Surveyed {
 }
 
 impl Survey {
+    /// Both at once, for the same clay.
+    pub fn and(mut self, other: Self) -> Self {
+        self.bricks.extend(other.bricks);
+        self.fine.extend(other.fine);
+        self
+    }
+
     pub fn run(self) -> Surveyed {
         let measure = |at: &[i32; 3]| match self.is_exact {
             true => Arc::from(self.exact_page(*at)),
             false => Arc::from(self.rough_page(*at)),
         };
         let pages = share_out(&self.bricks, 2, measure);
+        share_out(&self.fine, 2, |(at, page)| {
+            let voxel = self.voxel / FINER as f32;
+            let page = true_page(&self.mold, self.low, voxel, *at, page.clone());
+            self.known.add(*at, page.into());
+        });
         Surveyed {
             survey: self,
             pages,

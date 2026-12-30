@@ -317,7 +317,7 @@ mod tests {
         for i in 0..40 {
             let from = Vec3::new(0.3 * (i as f32 / 20.0 - 1.0), 0.25, 5.0);
             if let Some(lit) = studio.bone_ends_under(from, -Vec3::Z) {
-                assert_eq!(lit, [own.start(), own.end()]);
+                assert_eq!(lit, own.line());
             }
             if let Some(held) = studio.handle_under(from, -Vec3::Z, false) {
                 assert!(studio.handle_name(held).starts_with("finger."));
