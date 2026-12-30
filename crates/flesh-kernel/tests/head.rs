@@ -1578,15 +1578,79 @@ fn teeth_curve_into_the_throat_however_steep_the_mouth_is() {
     }
 }
 
+/// The radius of a face that is as flat across the lips as people's are.
+fn flat(along: f32, around: f32) -> f32 {
+    const ROUND: f32 = 0.42;
+    let beside = ((1.0 - around) * std::f32::consts::PI).min(0.9);
+    let front = (0.5 - 0.6 * (along - 0.43).abs()) / beside.cos();
+    ROUND + (front - ROUND) * (1.0 - (beside / 0.9).powi(4))
+}
+
+/// A flat face with a small mouth, and what else `change` does to that.
+fn flat_face(change: impl Fn(Mouth) -> Mouth) -> Field {
+    let mut face = face();
+    face.map = HeadMap::around(flat, [0.03, 0.3]).unwrap();
+    face.mouth = face.mouth.map(|mouth| {
+        change(Mouth {
+            corner: 0.83,
+            line: 1.4,
+            ..mouth
+        })
+    });
+    let mut armature = neck();
+    *armature.head_mut("head").unwrap() = face;
+    armature.compile().unwrap()
+}
+
+#[test]
+fn teeth_stand_in_round_rows_on_a_flat_face_that_says_nothing_about_gums() {
+    for cheeks in [0.0, 0.1, 0.21] {
+        let field = flat_face(|mouth| Mouth { cheeks, ..mouth });
+        for is_lower in [false, true] {
+            let teeth = field.heads()[0].teeth.iter();
+            let row = teeth.filter(|tooth| tooth.is_lower == is_lower);
+            let sides: Vec<f32> = row.map(|tooth| tooth.root.x).collect();
+            let straight = 0.5 * (sides[0] + sides[7]);
+            assert!(sides[4] > 1.2 * straight, "{cheeks}: {sides:?}");
+        }
+    }
+}
+
+#[test]
+fn a_gullet_leaves_the_lips_of_a_flat_face() {
+    let open = |gullet: f32| {
+        flat_face(|mouth| Mouth {
+            gullet,
+            open: 0.5,
+            cheeks: 0.21,
+            tongue: 0.6,
+            ..mouth
+        })
+    };
+    let [plain, deep] = [0.0, 1.0].map(open);
+    let [plain, deep_head] = [&plain.heads()[0], &deep.heads()[0]];
+    assert!(deep_head.mouth.unwrap().gullet_wide > 0.01);
+    // The upper lip, from the middle to beside the mouth. The lower one has moved.
+    let mut lips = 0;
+    for i in 0..4000 {
+        let spread = |step: f64| (f64::from(i) * step).fract() as f32;
+        let around = 1.0 - 0.15 * spread(0.8191725);
+        let along = 0.4 + 0.2 * spread(0.6710436);
+        let away = plain.map.radius(along, around) - 0.04 * spread(0.5497005);
+        let (side, up) = (around * std::f32::consts::PI).sin_cos();
+        let q = Vec3::new(side * away, up * away, along);
+        let p = plain.posed.outside(q);
+        let [before, after] = [plain, deep_head].map(|head| head.distance(p).value);
+        if before < 0.0 && plain.mouth.unwrap().from_lips(q)[1] > 0.0 {
+            lips += 1;
+            assert!(after < 0.002, "{q}: {before} {after}");
+        }
+    }
+    assert!(lips > 100, "{lips}");
+}
+
 #[test]
 fn teeth_stay_behind_the_lips_of_a_flat_face_with_big_jowls() {
-    // As flat across the lips as people are.
-    let flat = |along: f32, around: f32| {
-        const ROUND: f32 = 0.42;
-        let beside = ((1.0 - around) * std::f32::consts::PI).min(0.9);
-        let front = (0.5 - 0.6 * (along - 0.43).abs()) / beside.cos();
-        ROUND + (front - ROUND) * (1.0 - (beside / 0.9).powi(4))
-    };
     for corner in [0.82, 0.83, 0.84] {
         let mut face = face();
         face.map = HeadMap::around(flat, [0.03, 0.3]).unwrap();

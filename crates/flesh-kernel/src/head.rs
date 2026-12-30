@@ -88,6 +88,8 @@ pub struct Flow {
     side: f32,
     /// From how far beside the middle skin goes to the side as far as the place does.
     beside: f32,
+    /// Whether the middle is too far off to come along, from 0 to 1.
+    is_aside: f32,
     /// How much of the pull there was room for.
     share: f32,
 }
@@ -150,7 +152,7 @@ impl Flow {
         // A push that keeps to its own side moves both halves alike. If the middle stayed behind
         // then, it would stand out as a keel.
         let sideways = self.push.x.abs() / self.push.length().max(1e-6);
-        let apart = ((sideways - 0.2) / 0.4).clamp(0.0, 1.0);
+        let apart = ((sideways - 0.2) / 0.4).clamp(self.is_aside, 1.0);
         let ahead = bump.min(self.share) + (aside - bump.min(self.share)) * apart;
         let to = Vec3::new(
             (x + aside * beside * self.push.x).max(0.0),
@@ -365,6 +367,7 @@ impl HeadMap {
             wide: [size.max(cells[0]), around.max(cells[1])],
             side: side.max(cells[1]),
             beside: x.max(0.5 * reach).max(1e-3),
+            is_aside: (from_middle * girth / reach - 1.0).clamp(0.0, 1.0),
             share: 1.0,
         };
         // So that the skin at the place itself goes all the way.
@@ -763,21 +766,22 @@ impl Head {
         }
     }
 
-    /// Puts it on its bone, with its jaw as far open as `open`, or else as it is at rest.
-    /// `None` if the bone has no length.
-    fn teeth_of(&self, mouth: Mouth) -> ([f32; 3], f32, Vec<Tooth>) {
-        static TEETH: Memo<([f32; 3], f32, Vec<Tooth>), 64> = Memo::new();
+    /// A mouth with what the skin around it leaves room for, and its teeth.
+    fn teeth_of(&self, mouth: Mouth) -> (Mouth, Vec<Tooth>) {
+        static TEETH: Memo<(Mouth, Vec<Tooth>), 64> = Memo::new();
         let mut digest = Digest::new();
         self.map.digest(&mut digest);
         let key = digest.printed(&mouth).key();
         TEETH.get(key, || {
             let mouth = mouth.arched(|q| self.map.height(q));
-            let gullet = mouth.gullet_room(|q| self.map.height(q));
+            let mouth = mouth.hollowed(|q| self.map.height(q));
             let teeth = mouth.grow_teeth(|q| self.map.height(q));
-            (mouth.arch, gullet, teeth)
+            (mouth, teeth)
         })
     }
 
+    /// Puts it on its bone, with its jaw as far open as `open`, or else as it is at rest.
+    /// `None` if the bone has no length.
     pub(crate) fn placed(
         &self,
         rest: &TaperedCapsule,
@@ -807,13 +811,8 @@ impl Head {
             let open = open.unwrap_or(mouth.open);
             Mouth { open, ..mouth }.limited()
         });
-        let (arch, gullet_wide, teeth) =
-            mouth.map_or_else(Default::default, |mouth| self.teeth_of(mouth));
-        let mouth = mouth.map(|mouth| Mouth {
-            arch,
-            gullet_wide,
-            ..mouth
-        });
+        let (mouth, teeth) = mouth.map(|mouth| self.teeth_of(mouth)).unzip();
+        let teeth = teeth.unwrap_or_default();
         (rest.length() > 0.0 && posed.length() > 0.0).then(|| PosedHead {
             name: self.name.clone(),
             home: self.home.clone(),
