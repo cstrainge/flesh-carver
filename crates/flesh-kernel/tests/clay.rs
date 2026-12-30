@@ -1391,6 +1391,68 @@ fn bulging() -> Field {
     ])
 }
 
+/// A trunk along x with a limb that grows out of its front half and points up.
+fn limbed(radius: f32) -> Field {
+    let part = |name: &str, from: Vec3, to: Vec3, radius: f32| {
+        let section = [CrossSection::default(); 2];
+        let limb = TaperedCapsule::new(from, to, radius, radius, Vec3::Z, section);
+        Part {
+            name: name.into(),
+            rest: limb.clone(),
+            posed: limb,
+            softness: 0.02,
+            detail: None,
+            is_muscle: false,
+            continues: false,
+            is_secondary: false,
+            rooting: Rooting::GoesOn,
+        }
+    };
+    let root = Vec3::new(0.05, 0.06, 0.09);
+    Field::new(vec![
+        part("trunk", Vec3::X * -0.3, Vec3::X * 0.3, 0.12),
+        part("limb", root, root + Vec3::Y * 0.3, radius),
+    ])
+}
+
+/// Clay beside a limb ended in a cliff, even around an arm where it grows out of the chest.
+#[test]
+fn clay_slopes_down_to_a_limb_unless_it_is_from_before() {
+    let width = 0.08;
+    let draw = |radius: f32, eases: bool| {
+        let body = limbed(radius);
+        let bare = Clay::new(body.clone());
+        let mut stroke = Scar::sculpting(Brush::Clay, width, 1.0);
+        for i in 0..=20 {
+            let from = Vec3::new(-0.15 + i as f32 * 0.01, 0.03, 1.0);
+            stroke.extend(bare.bind(body.raycast(from, -Vec3::Z).unwrap()));
+        }
+        assert!(stroke.eases());
+        let mut clay = bare.clone();
+        clay.add(&[stroke.with_ease(eases)]);
+        let worn = wearing(&body, &clay);
+        let height = |x: f32, y: f32| {
+            let front = |body: &Field| body.raycast(Vec3::new(x, y, 1.0), -Vec3::Z).unwrap().z;
+            (front(&worn) - front(&body)) / width
+        };
+        let along: Vec<f32> = (0..200)
+            .map(|i| height(-0.15 + i as f32 * 0.001, 0.03))
+            .collect();
+        let steepest = along.windows(2).map(|two| (two[1] - two[0]).abs());
+        (
+            steepest.fold(0.0, f32::max),
+            height(0.05, 0.03),
+            height(0.05, 0.08),
+        )
+    };
+    // What it does to the skin beside a thick limb, and to one that is thin or not.
+    let [new, before] = [true, false].map(|eases| draw(0.045, eases));
+    assert!(new.0 < 0.01 && before.0 > 0.1, "{new:?} {before:?}");
+    assert!(new.1 > 0.2 && new.2 > 0.05, "{new:?}");
+    let thin = draw(0.02, true);
+    assert!(thin.0 < 0.01 && thin.2 < 0.005, "{thin:?}");
+}
+
 #[test]
 fn edge_leaves_what_bulges_beside_it_unless_it_is_from_before() {
     let body = bulging();
