@@ -77,6 +77,8 @@ struct Segment {
     wring: vec2f,
     // How much the distance to it changes at most per unit travelled.
     steep: f32,
+    // The softest of all parts, which can pull at this one from the furthest.
+    softest: f32,
 }
 
 struct ScarChunk {
@@ -2796,7 +2798,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         }
         let softness = segments[i].softness;
         // Too far beyond the flesh so far to change the blend.
-        let beyond = min(d + softness, nearest_group + 2.0 * softness);
+        let beyond = min(d + softness, nearest_group + softness + segments[i].softest);
         if length(p - segments[i].center) - segments[i].reach >= beyond + select(0.0, 2.0 * short_reach, records) {
             continue;
         }

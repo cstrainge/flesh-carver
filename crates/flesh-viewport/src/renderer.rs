@@ -299,7 +299,9 @@ pub struct Segment {
     wring: [f32; 2],
     /// How much the distance to it changes at most per unit travelled.
     steep: f32,
-    pad: [f32; 3],
+    /// The softest of all parts, which can pull at this one from the furthest.
+    softest: f32,
+    pad: [f32; 2],
 }
 
 impl Segment {
@@ -318,6 +320,8 @@ impl Segment {
         let contours: Vec<_> = contours.collect();
         let apart = field.slopes_apart();
         let steep = |part: usize| apart.map_or(field.flesh_slope(), |(slopes, _)| slopes[part]);
+        let softest = field.parts().iter().map(|part| part.softness);
+        let softest = softest.fold(0.0, f32::max);
         let mut segments = Vec::new();
         for (group, members) in (0..).zip(field.groups()) {
             for member in members {
@@ -327,6 +331,7 @@ impl Segment {
                 segment.group = group;
                 segment.part = member.part as u32;
                 segment.steep = steep(member.part);
+                segment.softest = softest;
                 segment.rise = rises[member.part];
                 segment.span = member.span;
                 segment.strand = field.strands()[member.part];
@@ -425,7 +430,8 @@ impl Segment {
             seam: part.seam(),
             part: 0,
             steep: 1.0,
-            pad: [0.0; 3],
+            softest: part.softness,
+            pad: [0.0; 2],
             wring: capsule.wring(),
         }
     }

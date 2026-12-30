@@ -205,7 +205,7 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
             // same as without a map.
             let close = min(d + doubt, most_here) + reach;
             let before = min(nearest_group + doubt, most_before);
-            let limit = min(close, before + softness + reach);
+            let limit = min(close, before + segments[i].softest + reach);
             rise = max(rise, segments[i].rise);
             let at_least = length(c - segments[i].center) - segments[i].reach;
             if at_least - wide >= limit {

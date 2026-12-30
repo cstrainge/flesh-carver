@@ -1903,8 +1903,11 @@ impl Field {
             // Comparing with the running result keeps skipping exact. Comparing
             // with the nearest bone overall would drop bones that still matter
             // to a blend further down the chain.
+            // Flesh further off than `nearest` can still pull softer flesh nearer than that, so
+            // there the softest counts as well.
             let at_least = p.distance(center) - radius;
-            if at_least >= (total.value + softness).min(nearest + 2.0 * softness) {
+            let reach = softness + self.softest.max(width);
+            if at_least >= (total.value + softness).min(nearest + reach) {
                 continue;
             }
             let mut memo = memo.get_mut(place);
@@ -2251,5 +2254,39 @@ mod tests {
             let slope = flesh.slope_within(p, 0.1);
             assert!(slope <= flesh.slope_bound() + 1e-6);
         }
+    }
+
+    #[test]
+    fn what_is_left_out_for_being_far_does_not_matter() {
+        // Short bones, firm and soft ones in turn. Firm flesh that is a bit further off still
+        // changes how far the soft flesh next to it reaches.
+        let mut state = 1u32;
+        let mut dice = |from: f32, to: f32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            from + (to - from) * (state >> 8) as f32 / 16_777_216.0
+        };
+        let mut worst = 0.0f32;
+        for _ in 0..200 {
+            let mut at = Vec3::ZERO;
+            let mut body = Armature::new("0", Joint::new(at, 0.05, 0.01));
+            let mut last = Armature::ROOT;
+            for i in 1..6 {
+                at += Vec3::new(dice(-0.1, 0.1), dice(0.03, 0.12), dice(-0.1, 0.1));
+                let soft = if dice(0.0, 1.0) < 0.5 { 0.008 } else { 0.08 };
+                let joint = Joint::new(at, dice(0.02, 0.07), soft);
+                last = body.grow(last, format!("{i}"), joint, Bone::default());
+            }
+            let field = body.compile().unwrap();
+            for _ in 0..2000 {
+                let p = Vec3::new(dice(-0.3, 0.3), dice(-0.1, 0.6), dice(-0.3, 0.3));
+                for group in field.groups() {
+                    let whole = field.group_height(group, p, f32::INFINITY);
+                    let nearest = whole + 1e-4;
+                    let short = field.group_height(group, p, nearest).min(nearest);
+                    worst = worst.max((short - whole).abs());
+                }
+            }
+        }
+        assert!(worst < 1e-6, "{worst}");
     }
 }
