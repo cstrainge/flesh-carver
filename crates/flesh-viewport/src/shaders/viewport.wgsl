@@ -1088,6 +1088,18 @@ fn pixels_away(point: vec3f, ray: vec3f) -> f32 {
     return length(point - ray * depth) / (depth * view.pixel * view.line);
 }
 
+// Light that is brighter than a screen, brought down gently, so that pale things keep their shape
+// and their color. What is darker than `EASED` stays as it is.
+const EASED = 0.45;
+fn eased(light: vec3f) -> vec3f {
+    let most = max(light.x, max(light.y, light.z));
+    if most <= EASED {
+        return light;
+    }
+    let more = (most - EASED) / (1.0 - EASED);
+    return light * ((EASED + (1.0 - EASED) * more / (1.0 + more)) / most);
+}
+
 // The color, and how far straight ahead the body is, or 0 where there is none.
 fn shade(uv: vec2f) -> vec4f {
     steps_left = MOST_STEPS;
@@ -1119,7 +1131,7 @@ fn shade(uv: vec2f) -> vec4f {
     if t >= 0.0 {
         let p = view.eye + ray * t;
         let layers = found;
-        color = clay(p, normal, ray, layers);
+        color = eased(clay(p, normal, ray, layers));
         if view.show_plates != 0u && layers.skin < layers.hard {
             color = mix(color, BONE, buried_cover(ray, t));
         }
