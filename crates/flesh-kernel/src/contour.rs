@@ -116,6 +116,11 @@ impl Contour {
     /// How far out the skin is, `along` the limb from 0 to 1, in a direction in the bone's
     /// frame: side, along, front.
     pub fn at(&self, along: f32, n: Vec3) -> f32 {
+        self.within(along, n, true)
+    }
+
+    /// The same for a cap that is either inside the next bone of the limb, or its open end.
+    pub(crate) fn within(&self, along: f32, n: Vec3, goes_on: bool) -> f32 {
         let rows = self.means.len();
         let (row, across) = cell(along, rows);
         let around = (n.x.atan2(n.z) / TAU).rem_euclid(1.0) * self.spokes as f32;
@@ -133,6 +138,9 @@ impl Contour {
             let out: f32 = (0..4).map(|j| down[j] * spoke(j)).sum();
             value += share * (self.means[row] + (out - self.means[row]) * level);
             beside += share * out;
+        }
+        if !goes_on {
+            return value;
         }
         // Where the bone lies close to the skin, the mean is much further out than that. The
         // cap must not stand out of the skin that goes on straight from here.

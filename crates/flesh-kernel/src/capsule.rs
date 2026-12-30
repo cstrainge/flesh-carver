@@ -642,7 +642,9 @@ impl TaperedCapsule {
         // has there stays below the skin of the next one, also where that gets thin fast.
         let away = away.min(self.radius(t) * Contour::OUT[1]);
         let along = self.miter.along(t + n.y * away * self.inv_length);
-        contour.at(span[0] + (span[1] - span[0]) * along, n)
+        let end = if n.y < 0.0 { span[0] } else { span[1] };
+        let goes_on = end > 1e-4 && end < 1.0 - 1e-4;
+        contour.within(span[0] + (span[1] - span[0]) * along, n, goes_on)
     }
 
     /// How fast the radius of a cap at `t` changes along the bone. Only a curved bone's

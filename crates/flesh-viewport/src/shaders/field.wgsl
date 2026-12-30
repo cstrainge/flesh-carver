@@ -488,7 +488,12 @@ fn contour_out(index: u32, t: f32, radius: f32, n: vec3f, away: f32) -> f32 {
         out += across[i] * mix(mean, here, level);
         beside += across[i] * here;
     }
-    // A cap must not stand out of the skin that goes on straight from here.
+    // A cap must not stand out of the skin that goes on straight from here, unless the limb
+    // ends there.
+    let end = select(head_data[bone + 2u], head_data[bone + 1u], n.y < 0.0);
+    if end <= 1e-4 || end >= 1.0 - 1e-4 {
+        return out;
+    }
     return min(out, beside / max(sqrt(off_axis), 1e-6));
 }
 
