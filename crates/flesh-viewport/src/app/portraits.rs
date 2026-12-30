@@ -2,7 +2,7 @@
 //! file holds the same creature.
 
 use super::*;
-use crate::portrait::{self, Plate};
+use crate::portrait::{self, Plate, Sitting};
 
 /// How long everything has to be still before one is taken, if it can be kept right away or
 /// somebody is about to leave.
@@ -63,14 +63,20 @@ impl App {
         (!is_done && is_there && is_plain).then_some(if is_soon { SOON } else { PATIENT })
     }
 
-    /// Where to take the picture from. None if there is one of this creature in the cache.
-    pub fn sit(&mut self) -> Option<OrbitCamera> {
-        self.portrait.kept_in = self.portrait_file().filter(|file| file.exists());
+    /// How to take the picture. None if there is one of this creature in the cache, and in clay
+    /// of the color that the artist wants now.
+    pub fn sit(&mut self) -> Option<Sitting> {
+        let clay = self.clay;
+        let file = self.portrait_file();
+        self.portrait.kept_in = file.filter(|file| portrait::shows(file, clay));
         let is_kept = self.portrait.kept_in.is_some();
         if let Some((picture, creature)) = self.portrait.kept_in.clone().zip(self.path.clone()) {
             portrait::show_outside(picture, creature);
         }
-        (!is_kept).then(|| portrait::view(&self.studio))
+        (!is_kept).then(|| Sitting {
+            camera: portrait::view(&self.studio),
+            clay,
+        })
     }
 
     /// Takes over the picture, which may still have to be developed.
@@ -119,7 +125,10 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::app::{first_view, start_in};
+    use crate::{
+        app::{first_view, start_in},
+        snapshot,
+    };
 
     #[test]
     fn a_picture_is_kept_with_the_file_that_it_is_of() {
@@ -169,6 +178,21 @@ mod tests {
         app.save();
         app.portrait.finish();
         assert_eq!(kept().as_deref(), Some(&b"second"[..]));
+
+        // One in other clay is not good enough, and the same one is.
+        let look = || fs::read(portrait::place(&fs::read(&path).unwrap()).unwrap()).unwrap();
+        assert_eq!(look(), b"second");
+        let noted = snapshot::png_with([1, 1], &[0; 4], &[("Clay", "#4A151B")]);
+        app.hang(taken(&noted.unwrap()));
+        app.portrait.kept_in = None;
+        app.keep_portrait();
+        app.portrait.finish();
+        app.portrait.forget();
+        assert!(app.sit().is_none());
+        app.portrait.forget();
+        app.clay = [70, 68, 65];
+        assert_eq!(app.sit().map(|sitting| sitting.clay), Some([70, 68, 65]));
+        app.clay = crate::base_clay::STANDARD;
 
         // Saved before a picture could be taken, so there is none, and never an old one.
         assert!(app.studio.set_fat(0.0));

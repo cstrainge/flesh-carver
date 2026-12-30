@@ -14,7 +14,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use crate::{Gpu, Light, OrbitCamera, Renderer, Small, Studio, larder, outside, snapshot::png};
+use crate::{
+    Gpu, Light, OrbitCamera, Renderer, Small, Studio, base_clay, larder, outside,
+    snapshot::png_with,
+};
 
 /// In the folder for everything that is kept only to save time. The Mac app looks in there for
 /// Finder: packaging/mac/preview.
@@ -46,35 +49,48 @@ pub fn view(studio: &Studio) -> OrbitCamera {
     }
 }
 
+/// What a picture shows besides the creature itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sitting {
+    pub camera: OrbitCamera,
+    /// The color of clay that nobody has painted. It is a preference, so the file says nothing
+    /// about it, and the picture has to.
+    pub clay: [u8; 3],
+}
+
+/// Under what the clay is noted in the picture.
+const CLAY: &str = "Clay";
+
 /// One that is being drawn, a little at a time.
 pub struct Easel {
-    camera: OrbitCamera,
+    sitting: Sitting,
     /// Its colors, and where it is.
     sheets: [Small; 2],
     done: [u32; 2],
 }
 
 impl Easel {
-    pub fn new(gpu: &Gpu, renderer: &Renderer, camera: OrbitCamera) -> Self {
+    pub fn new(gpu: &Gpu, renderer: &Renderer, sitting: Sitting) -> Self {
         let sheet = || Small::new(gpu, [CANVAS; 2], renderer.format());
         Self {
-            camera,
+            sitting,
             sheets: [sheet(), sheet()],
             done: [0; 2],
         }
     }
 
-    pub fn camera(&self) -> OrbitCamera {
-        self.camera
+    pub fn sitting(&self) -> Sitting {
+        self.sitting
     }
 
     /// Goes on until then, and returns whether that was all of it. Nothing else can be drawn
     /// with this renderer in between.
     pub fn go_on(&mut self, gpu: &Gpu, renderer: &Renderer, until: Instant) -> bool {
-        let light = Light::following(&self.camera);
+        let camera = self.sitting.camera;
+        let light = Light::following(&camera);
         let mut parts = self.sheets.iter().zip(&mut self.done).zip([false, true]);
         parts.all(|((sheet, done), is_outline)| {
-            let look = (self.camera, light, is_outline);
+            let look = (camera, light, is_outline);
             renderer.portray(gpu, &sheet.view(), look, CANVAS, done, until)
         })
     }
@@ -87,13 +103,14 @@ impl Easel {
         }
         gpu.queue.submit([encoder.finish()]);
         let gpu = gpu.device.clone();
+        let clay = base_clay::text(self.sitting.clay);
         std::thread::spawn(move || {
             let [colors, cover] = self.sheets.map(|sheet| sheet.read(&gpu));
             let cut = colors
                 .zip(cover)
                 .and_then(|(colors, cover)| cut_out(&colors, &cover, CANVAS as usize));
             if let Some((size, pixels)) = cut
-                && let Ok(png) = png(size, &pixels)
+                && let Ok(png) = png_with(size, &pixels, &[(CLAY, &clay)])
             {
                 plate.expose(png);
             }
@@ -249,6 +266,18 @@ pub(crate) fn look_at(picture: &Path) -> Option<Arc<[u8]>> {
         let _ = file.set_modified(SystemTime::now());
     }
     Some(png.into())
+}
+
+/// Whether there is a picture with this clay in it. One from before that was noted may show
+/// anything.
+pub(crate) fn shows(picture: &Path, clay: [u8; 3]) -> bool {
+    let noted = || {
+        let file = io::BufReader::new(fs::File::open(picture).ok()?);
+        let reader = png::Decoder::new(file).read_info().ok()?;
+        let mut notes = reader.info().uncompressed_latin1_text.iter();
+        base_clay::parse(&notes.find(|note| note.keyword == CLAY)?.text)
+    };
+    noted() == Some(clay)
 }
 
 fn write(file: &Path, png: &[u8]) {
@@ -452,7 +481,14 @@ mod tests {
         let gpu = Gpu::open(&wgpu::Instance::default(), None).unwrap();
         let studio = Studio::new(crate::clawed_arm());
         let renderer = Renderer::for_pictures(&gpu, &studio);
-        let mut easel = Easel::new(&gpu, &renderer, view(&studio));
+        let mut easel = Easel::new(
+            &gpu,
+            &renderer,
+            Sitting {
+                camera: view(&studio),
+                clay: [1, 2, 3],
+            },
+        );
         let mut bites = 1;
         while !easel.go_on(&gpu, &renderer, Instant::now()) {
             bites += 1;
@@ -467,6 +503,8 @@ mod tests {
         while !file.exists() && start.elapsed() < Duration::from_secs(60) {
             std::thread::sleep(Duration::from_millis(20));
         }
+        assert!(shows(&file, [1, 2, 3]) && !shows(&file, base_clay::STANDARD));
+        assert!(!shows(&folder.join("none.png"), [1, 2, 3]));
         let decoder = png::Decoder::new(std::io::BufReader::new(fs::File::open(&file).unwrap()));
         let mut reader = decoder.read_info().unwrap();
         let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
