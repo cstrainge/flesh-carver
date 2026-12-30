@@ -242,6 +242,7 @@ impl App {
             Action::Latch(self.latched),
             Action::Prefer(Preference::Keymap(self.keymap.clone())),
             Action::BoneStrength(self.bone_strength),
+            Action::Prefer(Preference::Clay(self.clay)),
         ]);
         let linked = studio.linked().into_iter();
         Some(Table {

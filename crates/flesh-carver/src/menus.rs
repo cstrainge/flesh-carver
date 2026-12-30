@@ -151,6 +151,7 @@ impl Shell {
             Sight::Bodies => self.grid.tab = Tab::Bodies,
             Sight::About => self.show_about(cx),
             Sight::Preferences => self.open_preferences(window, cx),
+            Sight::BaseClay => self.open_base_clay(window, cx),
         }
         cx.notify();
     }

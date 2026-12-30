@@ -9,8 +9,8 @@ use rayon::prelude::*;
 
 use crate::{
     Clay, Coat, Crease, Distance, Drift, Fold, Meeting, Member, Mouth, Pad, Pelt, PosedEye,
-    PosedHead, PosedPelt, PosedPlate, PosedSac, PosedTug, Press, Shaped, Stiff, TaperedCapsule,
-    WebPanel, Worn,
+    PosedHead, PosedPelt, PosedPlate, PosedSac, PosedTug, Press, Shades, Shaped, Stiff, Stuff,
+    TaperedCapsule, WebPanel, Worn,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, FULL_SEAM, NO_BALL, melt, seam},
     memo::{Digest, Key},
@@ -320,6 +320,8 @@ pub struct Field {
     /// Whether these are the bones inside of a creature.
     is_bones: bool,
     hide: Option<PosedPelt>,
+    /// What all that nobody painted looks like.
+    shades: Shades,
     joint_detail: Option<Arc<dyn Detail>>,
     shortcuts: Option<Arc<Shortcuts>>,
     flesh_slope: f32,
@@ -407,6 +409,7 @@ impl Field {
             is_looking_back: false,
             is_bones: false,
             hide: None,
+            shades: Shades::STANDARD,
             joint_detail: None,
             shortcuts: None,
             flesh_slope: 1.0,
@@ -552,7 +555,8 @@ impl Field {
     /// is between `least` and `most`, unless it is further open anyway.
     pub fn with_mouths_ajar(&self, least: f32, most: f32) -> Self {
         const TRIES: usize = 5;
-        let shut = self.without_openings();
+        let mut shut = self.without_openings();
+        shut.wear(None);
         let chins: Vec<Vec<Vec3>> = self.heads.iter().map(|head| shut.chin(head)).collect();
         let mut wide = vec![most; self.heads.len()];
         for k in 1..TRIES {
@@ -572,7 +576,8 @@ impl Field {
 
     /// Places all over the skin of a lower jaw, where no other flesh covers it.
     fn chin(&self, head: &PosedHead) -> Vec<Vec3> {
-        const STEPS: usize = 10;
+        // Few of them end up on the jaw.
+        const STEPS: usize = 20;
         let Some(mouth) = head.mouth else {
             return Vec::new();
         };
@@ -603,7 +608,12 @@ impl Field {
             }
         }
         if let Some(hide) = &self.hide {
-            open.hide = Some(hide.moved(|p| open.opened(self.closed(p))));
+            open.hide = None;
+            open.measure();
+            // Pieces are where the skin would be if it did not sink in, and `wear_at` looks there.
+            let whole = open.without_stretched_skin().with_shortcuts();
+            let bare = open.without_openings().with_shortcuts();
+            open.hide = Some(hide.moved(&whole, &bare, |p| open.opened(self.closed(p))));
         }
         open.measure();
         open
@@ -621,10 +631,28 @@ impl Field {
         still
     }
 
+    /// The same where jaws stretch no skin, however far they are open.
+    pub fn without_stretched_skin(&self) -> Self {
+        let mut plain = self.clone();
+        let mouths = plain
+            .heads
+            .iter_mut()
+            .filter_map(|head| head.mouth.as_mut());
+        mouths.for_each(|mouth| mouth.folds = 0.0);
+        plain.measure();
+        plain
+    }
+
     /// Where a point of the skin goes when the mouths [opened](Self::with_mouths_open) for
     /// it are at rest again.
     pub fn closed(&self, p: Vec3) -> Vec3 {
         self.heads.iter().fold(p, |p, head| head.relaxed(p))
+    }
+
+    /// The same for a mesh, where nothing may be left behind between the lips.
+    pub fn closed_lips(&self, p: Vec3) -> Vec3 {
+        let heads = self.heads.iter();
+        heads.fold(p, |p, head| head.relaxed_lips(p))
     }
 
     /// The other way: where a point of the skin goes that is given with the jaws as they are
@@ -881,6 +909,7 @@ impl Field {
         field.look_back(self.is_looking_back);
         // Scales go by places. Those of the rest have no skin left to show on.
         field.wear(self.hide.clone());
+        field.shades = self.shades;
         Some(field)
     }
 
@@ -1030,7 +1059,12 @@ impl Field {
     /// Puts scales and the like on the skin, or takes them off. They go where the bones and
     /// the clay are now, so they have to be put on again when those change.
     pub fn set_hide(&mut self, pelt: Option<&Pelt>) {
-        self.hide = pelt.map(|pelt| pelt.posed(self));
+        // Pieces are where the skin would be if it did not sink in, and `wear_at` looks there.
+        let sinks = |head: &PosedHead| head.mouth.is_some_and(|mouth| mouth.folds > 0.0);
+        self.hide = pelt.map(|pelt| match self.heads.iter().any(sinks) {
+            true => pelt.posed(&self.without_stretched_skin()),
+            false => pelt.posed(self),
+        });
         self.measure();
     }
 
@@ -1058,7 +1092,8 @@ impl Field {
             t * t * (3.0 - 2.0 * t)
         };
         let share = self.heads.iter().map(inside).fold(1.0, f32::min);
-        let mut worn = hide.at(p);
+        let full = self.heads.iter().map(|head| head.sunk(p)).sum::<Vec3>();
+        let mut worn = hide.at(p + full);
         worn.height *= share;
         Some(worn)
     }
@@ -1070,6 +1105,16 @@ impl Field {
         self.eyes.iter().map(|eye| eye.dark(p)).fold(0.0, f32::max)
     }
 
+    /// The clay that it is made of, where nobody painted it.
+    pub fn shades(&self) -> &Shades {
+        &self.shades
+    }
+
+    /// Its hide has colors of its own, see [`Hide::in_clay`](crate::Hide::in_clay).
+    pub fn set_shades(&mut self, shades: Shades) {
+        self.shades = shades;
+    }
+
     /// The color of the tooth nearest to `p`, as light.
     pub fn ivory_at(&self, p: Vec3) -> Vec3 {
         let nearest = self
@@ -1077,7 +1122,8 @@ impl Field {
             .iter()
             .min_by(|a, b| a.bite(p).total_cmp(&b.bite(p)));
         let mouth = nearest.and_then(|head| head.mouth);
-        mouth.map_or(Mouth::IVORY, |mouth| mouth.ivory)
+        let ivory = mouth.map_or(Mouth::IVORY, |mouth| mouth.ivory);
+        self.shades.worn(Stuff::Tooth, ivory)
     }
 
     /// Says which clay keeps its shape when the creature moves. It goes for clay that is put
