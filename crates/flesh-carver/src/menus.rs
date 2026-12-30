@@ -4,6 +4,7 @@ use flesh_viewport::{
     colors::{DIM, EDGE, OXBLOOD, PANEL},
     commands::{Command, Menu, Sight, search_keys},
     desk::Action,
+    prefabs::Tab,
 };
 use gpui::{
     AnyElement, Context, FontWeight, MouseButton, ScrollHandle, Window, deferred, div, prelude::*,
@@ -147,6 +148,7 @@ impl Shell {
                 self.point_at(&name);
             }
             Sight::Settings => self.turn_side(),
+            Sight::Bodies => self.grid.tab = Tab::Bodies,
             Sight::About => self.show_about(cx),
             Sight::Preferences => self.open_preferences(window, cx),
             Sight::BaseClay => self.open_base_clay(window, cx),
