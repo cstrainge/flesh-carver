@@ -6,6 +6,7 @@
 mod anatomy;
 pub mod app;
 pub mod ball;
+pub mod base_clay;
 mod bench;
 mod camera;
 mod change;
@@ -59,6 +60,7 @@ mod shape;
 pub mod shelf;
 mod size;
 mod sliders;
+mod slim;
 mod small;
 mod snapshot;
 mod strips;

@@ -115,7 +115,9 @@ impl<'a> Surface<'a> {
         }
     }
 
-    /// The thin skin between limbs. A fleshy palm is a part of the body like any other.
+    /// The thin skin between limbs. A fleshy palm is a part of the body like any other, and
+    /// so is a web that lies in the flesh and only lifts the skin a little. A sheet of its own
+    /// would show through the skin in shreds.
     pub(crate) fn webs(self) -> Vec<&'a WebPanel> {
         let Some(field) = self.field() else {
             return Vec::new();
@@ -128,10 +130,28 @@ impl<'a> Surface<'a> {
             let limb = limbs.fold(0.0, f32::max);
             web.panel.thick[0].max(web.panel.thick[1]) > FLESHY * limb
         };
+        if field.webs().is_empty() {
+            return Vec::new();
+        }
+        let plain = field.without_webs(|_| true);
+        let plain = Surface::skin(&plain);
+        let stands_out = |web: &WebPanel| {
+            const STEPS: usize = 8;
+            let mut spots = (0..=STEPS * STEPS + 2 * STEPS).map(|i| {
+                let [u, v] = [i % (STEPS + 1), i / (STEPS + 1)].map(|k| k as f32 / STEPS as f32);
+                let [near, far] = web.panel.thick;
+                (web.panel.point(u, v), near + (far - near) * v)
+            });
+            spots.any(|(p, thick)| plain.distance(p) > thick)
+        };
         // All panels of a web go together.
-        let fleshy: Vec<_> = field.webs().iter().filter(|web| is_fleshy(web)).collect();
+        let of = |fits: &dyn Fn(&WebPanel) -> bool| -> Vec<_> {
+            let webs = field.webs().iter().filter(|web| fits(web));
+            webs.map(|web| &web.web).collect()
+        };
+        let [fleshy, standing] = [of(&is_fleshy), of(&stands_out)];
         let webs = field.webs().iter();
-        webs.filter(|web| fleshy.iter().all(|other| other.web != web.web))
+        webs.filter(|web| !fleshy.contains(&&web.web) && standing.contains(&&web.web))
             .collect()
     }
 
@@ -223,15 +243,24 @@ impl<'a> Surface<'a> {
         });
         thin.fold(away, |away, part| {
             let bone = &part.posed;
-            let way = bone.end() - bone.start();
-            let t = (p - bone.start()).dot(way) / way.length_squared().max(1e-12);
-            let t = t.clamp(0.0, 1.0);
             let [a, b] = bone.radii();
-            if a + (b - a) * t < self.least {
-                away.min(p.distance(bone.start() + way * t) - self.least)
+            let line = bone.line();
+            let count = if line.is_straight() {
+                1
             } else {
-                away
-            }
+                line.pieces().count()
+            };
+            let pieces = line.pieces().enumerate();
+            pieces.fold(away, |away, (i, [start, end])| {
+                let way = end - start;
+                let t = (p - start).dot(way) / way.length_squared().max(1e-12);
+                let t = t.clamp(0.0, 1.0);
+                if a + (b - a) * ((i as f32 + t) / count as f32) < self.least {
+                    away.min(p.distance(start + way * t) - self.least)
+                } else {
+                    away
+                }
+            })
         })
     }
 

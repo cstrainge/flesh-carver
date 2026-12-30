@@ -7,10 +7,12 @@ use crate::prefs::{self, Choices, Folders, Preference};
 /// How many changes can be undone.
 const CHANGES: usize = 100;
 
-/// The preferences before a change. The folders are only there if it was about those too.
+/// The preferences before a change. The folders and panels are only there if it was about those
+/// too.
 pub(super) struct Before {
     choices: Choices,
     folders: Option<Folders>,
+    panels: Option<Panels>,
 }
 
 impl App {
@@ -19,6 +21,7 @@ impl App {
             ground: self.shows_ground,
             hints: self.shows_help,
             bones: self.bone_strength,
+            clay: self.clay,
             keymap: self.keymap.clone(),
         }
     }
@@ -55,9 +58,42 @@ impl App {
         }
     }
 
+    /// Writes down which edit layer is in hand, for when this file is opened again.
+    pub(super) fn keep_layer(&mut self) {
+        if self.travel.is_replay {
+            return;
+        }
+        if let Some(path) = &self.path {
+            let layer = self.studio.layer_name();
+            self.prefs.keep_layer(path, layer.as_deref());
+        }
+    }
+
+    /// Takes the edit layer in hand that was in hand when this file was closed. A recording
+    /// would not know about that.
+    pub(super) fn take_up_layer(&mut self) {
+        if self.is_on_trip() {
+            return;
+        }
+        let layer = self.path.as_deref().and_then(|path| self.prefs.layer(path));
+        if let Some(layer) = layer {
+            self.studio.pick_layer(Some(&layer));
+        }
+    }
+
     /// What was open and folded in the window the last time.
     pub fn panels(&self) -> Panels {
         self.prefs.panels()
+    }
+
+    /// Whether other ones came with an import or with undo, and the window does not have them yet.
+    pub fn take_panels(&mut self) -> bool {
+        std::mem::take(&mut self.has_new_panels)
+    }
+
+    fn bring_panels(&mut self, panels: &Panels) {
+        self.prefs.keep_panels(panels);
+        self.has_new_panels = true;
     }
 
     pub fn keep_panels(&mut self, panels: Panels) {
@@ -70,6 +106,7 @@ impl App {
         self.shows_ground = choices.ground;
         self.shows_help = choices.hints;
         self.bone_strength = choices.bones;
+        self.clay = choices.clay;
         self.keymap = choices.keymap;
         self.modifiers = self
             .keymap
@@ -83,22 +120,53 @@ impl App {
         self.redraw();
     }
 
-    /// The same, and it can be undone.
-    fn change_choices(&mut self, choices: Choices, folders: Option<Folders>) {
-        let before = Before {
-            choices: self.choices_now(),
-            folders: folders.is_some().then(|| self.prefs.folders()),
-        };
-        if before.choices == choices && folders == before.folders {
-            return;
-        }
+    fn remember(&mut self, before: Before) {
         self.before.push(before);
         if self.before.len() > CHANGES {
             self.before.remove(0);
         }
+    }
+
+    /// Follows the pointer, so it is one change for as long as the button is down.
+    fn color_clay(&mut self, clay: [u8; 3]) {
+        if clay == self.clay {
+            return;
+        }
+        if self.tuning.is_none() {
+            self.remember(Before {
+                choices: self.choices_now(),
+                folders: None,
+                panels: None,
+            });
+        }
+        self.clay = clay;
+        self.tuning = Some(Tuning::Clay);
+        self.redraw();
+    }
+
+    /// The same, and it can be undone.
+    fn change_choices(
+        &mut self,
+        choices: Choices,
+        folders: Option<Folders>,
+        panels: Option<Panels>,
+    ) {
+        let before = Before {
+            choices: self.choices_now(),
+            folders: folders.is_some().then(|| self.prefs.folders()),
+            panels: panels.is_some().then(|| self.prefs.panels()),
+        };
+        let is_same = folders == before.folders && panels == before.panels;
+        if before.choices == choices && is_same {
+            return;
+        }
+        self.remember(before);
         self.put_choices(choices);
         if let Some(folders) = folders {
             self.prefs.keep_folders(&folders);
+        }
+        if let Some(panels) = panels {
+            self.bring_panels(&panels);
         }
     }
 
@@ -114,6 +182,7 @@ impl App {
             }
             Preference::ResetAllKeys => *keymap = Keymap::default(),
             Preference::Cap(role, cap) => keymap.set_cap(role, cap),
+            Preference::Clay(clay) => return self.color_clay(clay),
             Preference::Keymap(keymap) => {
                 // A recording starts, and there is nothing to go back to.
                 self.keymap = keymap;
@@ -126,6 +195,8 @@ impl App {
             }
             Preference::Take(taken) => {
                 let import = self.import.take();
+                let panels = import.as_ref().and_then(|import| import.panels.clone());
+                let panels = panels.filter(|panels| *panels != self.prefs.panels());
                 let now = self.prefs.folders();
                 let folders = import.map(|import| Folders {
                     project: import.folders.project.or(now.project.clone()),
@@ -133,7 +204,7 @@ impl App {
                     godot: import.folders.godot.or(now.godot.clone()),
                 });
                 let folders = folders.filter(|folders| *folders != now);
-                return self.change_choices(*taken, folders);
+                return self.change_choices(*taken, folders, panels);
             }
             Preference::Leave => {
                 self.import = None;
@@ -145,11 +216,14 @@ impl App {
                     if let Some(folders) = before.folders {
                         self.prefs.keep_folders(&folders);
                     }
+                    if let Some(panels) = before.panels {
+                        self.bring_panels(&panels);
+                    }
                 }
                 return;
             }
         }
-        self.change_choices(choices, None);
+        self.change_choices(choices, None, None);
     }
 
     fn prefs_dialog() -> rfd::AsyncFileDialog {
@@ -182,8 +256,9 @@ impl App {
                 return self.say(format!("There already is a {name}. Pick another name."));
             }
         }
-        let folders = is_whole.then(|| self.prefs.folders());
-        let text = prefs::exported(&self.choices_now(), folders.as_ref());
+        let (folders, panels) = (self.prefs.folders(), self.prefs.panels());
+        let own = is_whole.then_some((&folders, &panels));
+        let text = prefs::exported(&self.choices_now(), own);
         self.say(match std::fs::write(&path, text) {
             Ok(()) => format!("Your preferences are in {}", path.display()),
             Err(error) => format!("Nothing was exported: {error}"),

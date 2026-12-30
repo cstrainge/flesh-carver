@@ -4,7 +4,7 @@ use crate::{Notice, Source, pieces};
 use flesh_kernel::{
     Armature, Beat, Bend, Bone, Bulge, Contour, CrossSection, Expression, Eye, Form, Grain, Head,
     HeadMap, Hide, Joint, JointId, Lesson, Mouth, Plate, Pupil, Quat, Root, Sac, Shaped, Shift,
-    Strap, Tie, Tug, Turning, Vec2, Vec3, Web,
+    Strap, Tie, Tug, Turning, Vec2, Vec3, Web, bow_between, bow_middle, bow_through, square_front,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
@@ -192,6 +192,11 @@ pub struct Handle {
     /// How thick the bone inside is, as a share of the flesh, or `None` if it is as thick as
     /// usual. See [`Joint::core`].
     pub core: Option<f32>,
+    /// How far the middle of the bone that ends here is off its straight line, to the side and
+    /// to the front, next to how long it is.
+    pub bow: [f32; 2],
+    /// Whether its limb runs through its joints as one smooth curve.
+    pub is_curved: bool,
     pub core_aspect: f32,
     /// How long the segments of its limb are next to each other. Empty if it has none. See
     /// [`Armature::set_segments`].
@@ -236,6 +241,11 @@ const MIN_CORE: f64 = 0.02;
 /// The property that says which edit layer a part is on.
 pub(crate) const ON_LAYER: &str = "edit";
 
+fn layer_of(part: &Part<'_>) -> Option<String> {
+    let layer = part.properties.iter().find(|p| p.name == ON_LAYER)?;
+    Some(layer.steps.last()?.1.node.text())
+}
+
 /// A limb with every formula worked out.
 struct Spline<'a> {
     name: &'a str,
@@ -252,6 +262,8 @@ struct Spline<'a> {
     /// How far it glides over what it grows from.
     glide: f64,
     is_secondary: bool,
+    /// Whether its bones run through its joints as one smooth curve.
+    is_curved: bool,
     /// Which way the front of its sections faces.
     front: Vec3,
     /// The shape of its flesh, if it has one.
@@ -280,6 +292,8 @@ struct Point {
     /// Goes for the whole bone that ends here.
     solid: f64,
     turning: Turning,
+    /// How the bone that leads here leaves the straight line at its start and at its end.
+    bow: [Vec2; 2],
 }
 
 impl Creature<'_> {
@@ -296,13 +310,16 @@ impl Creature<'_> {
         if hidden.is_empty() {
             return Vec::new();
         }
-        let is_hidden = |part: &&Part<'_>| {
-            let layer = part.properties.iter().find(|p| p.name == ON_LAYER);
-            let layer = layer.and_then(|layer| Some(layer.steps.last()?.1.node.text()));
-            layer.is_some_and(|layer| hidden.contains(&&*layer))
-        };
+        let is_hidden =
+            |part: &&Part<'_>| layer_of(part).is_some_and(|layer| hidden.contains(&&*layer));
         let parts = self.parts.iter().filter(is_hidden);
         parts.map(|part| part.name).collect()
+    }
+
+    /// Whether any part was made on this edit layer.
+    pub(crate) fn has_part_on(&self, layer: &str) -> bool {
+        let mut layers = self.parts.iter().filter_map(layer_of);
+        layers.any(|on| *on == *layer)
     }
 
     /// What there is to see of the creature if not all of it shows: its armature without the
@@ -675,7 +692,8 @@ fn split(belly: &str, armature: &Armature) -> Option<f32> {
     let [start, joint, end] = [start, joint, end].map(|j| armature.joint_at_rest(j).position);
     let whole = start.distance(end);
     Some(if whole > 0.0 {
-        start.distance(joint) / whole
+        // The bone may be curved, and that goes by how far along the straight line it is.
+        ((joint - start).dot(end - start) / (whole * whole)).clamp(0.0, 1.0)
     } else {
         0.5
     })
@@ -791,6 +809,7 @@ fn strap(
         soft: number("soft", 0.0)?.clamp(0.0, 1.0),
         taut: number("taut", 0.0)?.clamp(0.0, 1.0),
         deep: number("deep", 0.0)?.clamp(0.0, 1.0),
+        free: number("free", 0.0)?.clamp(0.0, 1.0),
         wide: wide.map(|wide| wide.clamp(least, most)),
         blocks: (number("blocks", 1.0)?.round() as usize).clamp(1, Strap::BLOCKS),
         layer: (number("layer", 1.0)?.round() as usize).clamp(1, Strap::LAYERS),
@@ -905,9 +924,12 @@ fn head(
     for (property, set) in [
         ("mouth_line", (|m, x| m.line = x) as fn(&mut Mouth, f32)),
         ("mouth_corner", |m, x| m.corner = x),
+        ("mouth_stop", |m, x| m.stop = x),
         ("mouth_open", |m, x| m.open = x),
         ("mouth_smile", |m, x| m.smile = x),
         ("mouth_overbite", |m, x| m.overbite = x),
+        ("teeth_cross", |m, x| m.cross = x),
+        ("teeth_sockets", |m, x| m.sockets = x),
         ("teeth_thickness", |m, x| m.thick = x),
         ("teeth_blunt", |m, x| m.blunt = x),
         ("teeth_flat", |m, x| m.flat = x),
@@ -918,6 +940,13 @@ fn head(
         ("teeth_length", |m, x| m.long = x),
         ("teeth_fangs", |m, x| m.fangs = x),
         ("mouth_tongue", |m, x| m.tongue = x),
+        ("mouth_ridges", |m, x| m.ridges = x),
+        ("mouth_gullet", |m, x| m.gullet = x),
+        ("mouth_folds", |m, x| m.folds = x),
+        ("mouth_gums", |m, x| m.gums = x),
+        ("mouth_cheeks", |m, x| m.cheeks = x),
+        ("mouth_throat", |m, x| m.throat = x),
+        ("mouth_round", |m, x| m.round_corners = x),
         ("mouth_full", |m, x| m.full = x),
     ] {
         let Some(value) = properties.get(property) else {
@@ -1174,17 +1203,19 @@ fn hide(part: &Part<'_>, properties: &Properties<'_>) -> Result<Hide, Notice> {
 
 /// The numbers of a [`Grain`], and the least and the most that they can be.
 pub(crate) type GrainNumber = (&'static str, [f32; 2], fn(&mut Grain) -> &mut f32);
-pub(crate) const GRAIN: [GrainNumber; 15] = [
+pub(crate) const GRAIN: [GrainNumber; 17] = [
     ("size", [0.0, 1.0], |grain| &mut grain.size),
     ("long", [0.2, 5.0], |grain| &mut grain.long),
     ("square", [0.0, 1.0], |grain| &mut grain.square),
     ("uneven", [0.0, 1.0], |grain| &mut grain.uneven),
     ("stagger", [0.0, 0.5], |grain| &mut grain.stagger),
+    ("rails", [0.0, 1.0], |grain| &mut grain.rails),
     ("gap", [0.0, 1.0], |grain| &mut grain.gap),
     ("relief", [0.0, 1.0], |grain| &mut grain.relief),
     ("rough", [0.0, 1.0], |grain| &mut grain.rough),
     ("dome", [0.0, 1.0], |grain| &mut grain.dome),
-    ("ridge", [0.0, 3.0], |grain| &mut grain.ridge),
+    ("ridge", [0.0, 8.0], |grain| &mut grain.ridge),
+    ("keel", [0.0, 1.0], |grain| &mut grain.keel),
     ("lean", [0.0, 1.0], |grain| &mut grain.lean),
     ("marks", [0.0, 1.0], |grain| &mut grain.marks),
     ("speckle", [0.0, 1.0], |grain| &mut grain.speckle),
@@ -1246,7 +1277,7 @@ fn plate(
     let stretches = number("stretch", 0.0)? > 0.5;
     let ride = number("ride", -1.0)?;
     let color = match properties.get("color") {
-        None => Form::BONE,
+        None => flesh_kernel::Stuff::Plate.shown(),
         Some(Value::Color(color)) => shown(*color),
         Some(_) => return Err(fail("needs a color like `#5c1a22` for `color`")),
     };
@@ -1678,6 +1709,17 @@ impl<'a> Spline<'a> {
             Some(Value::Bool(is_secondary)) => *is_secondary,
             Some(_) => return fail("needs `true` or `false` for `secondary`"),
         };
+        let is_curved = match properties.get("curved") {
+            None => false,
+            Some(Value::Bool(is_curved)) => *is_curved,
+            Some(_) => return fail("needs `true` or `false` for `curved`"),
+        };
+        let Some(bow) = spread("bow", 0.0) else {
+            return fail("needs numbers for `bow`");
+        };
+        let Some(bow_side) = spread("bow_side", 0.0) else {
+            return fail("needs numbers for `bow_side`");
+        };
         let Some(elasticity) = number("elasticity", 0.0) else {
             return fail("needs a number for `elasticity`");
         };
@@ -1746,6 +1788,15 @@ impl<'a> Spline<'a> {
                 fat: along(&fat, t).clamp(-2.0, 2.0),
                 solid: along(&solid, t).clamp(0.0, 1.0),
                 turning: turns[i],
+                bow: match part.kind {
+                    "bone" if i > 0 => bow_through(
+                        [along(&bow_side, t), along(&bow, t)]
+                            .map(|n| n as f32)
+                            .into(),
+                    ),
+                    // A curve has bones enough to bend at its joints.
+                    _ => [Vec2::ZERO; 2],
+                },
             }
         });
         Ok(Spline {
@@ -1760,6 +1811,7 @@ impl<'a> Spline<'a> {
             elasticity: elasticity.max(0.0),
             glide: glide.max(0.0),
             is_secondary,
+            is_curved,
             front: front.normalize(),
             contour,
             form,
@@ -1786,6 +1838,8 @@ impl<'a> Spline<'a> {
                 tone: point.tone as f32,
                 crease: point.crease as f32,
                 wring: point.wring as f32,
+                bow: bow_middle(point.bow).to_array(),
+                is_curved: self.is_curved,
                 core: point.core.map(|core| core as f32),
                 core_aspect: point.core_aspect as f32,
                 segments: self.segments.clone(),
@@ -1818,6 +1872,40 @@ impl<'a> Spline<'a> {
         at.clamp(low, high)
     }
 
+    /// A muscle's middle and the end of its bone, so that the two halves of the bone run along
+    /// the curve that the whole one has.
+    fn divided(&self, start: &Point, belly: Point, end: Point, t: f32) -> (Point, Point) {
+        let [a, b] = end.bow;
+        if end.bow == [Vec2::ZERO; 2] {
+            return (belly, end);
+        }
+        let [from, to] = [start.position, end.position];
+        let long = from.distance(to);
+        let axis = (to - from).normalize_or(Vec3::Y);
+        let front = square_front(self.front, axis);
+        let side = axis.cross(front);
+        let turned = |v: Vec2| side * v.x + front * v.y;
+        let s = 1.0 - t;
+        let off = a * (t * s * s) - b * (t * t * s);
+        let slope = a * (s * (1.0 - 3.0 * t)) - b * (t * (2.0 - 3.0 * t));
+        let middle = belly.position + turned(off) * long;
+        let ways = [a, slope, b].map(|v| axis + turned(v));
+        let halves = [
+            bow_between(from, middle, self.front, [ways[0], ways[1]]),
+            bow_between(middle, to, self.front, [ways[1], ways[2]]),
+        ];
+        let belly = Point {
+            position: middle,
+            bow: halves[0],
+            ..belly
+        };
+        let end = Point {
+            bow: halves[1],
+            ..end
+        };
+        (belly, end)
+    }
+
     /// Joints along the curve, each with its name.
     fn joints(&self) -> Vec<(String, Point)> {
         let name = self.name;
@@ -1846,8 +1934,12 @@ impl<'a> Spline<'a> {
                     fat: middle(|p| p.fat),
                     solid: 0.0,
                     turning: Turning::Free,
+                    bow: [Vec2::ZERO; 2],
                 };
+                let (belly, end) = self.divided(&a, belly, b, t);
                 joints.push((belly_name(name, span), belly));
+                joints.push((format!("{name}.{}", span + 1), end));
+                continue;
             }
             for step in 1..steps {
                 let point = curve(&self.points, span, step as f32 / steps as f32);
@@ -2099,6 +2191,7 @@ fn curve(points: &[Point], span: usize, t: f32) -> Point {
             Turning::Free => Turning::Free,
             _ => Turning::Locked,
         },
+        bow: [Vec2::ZERO; 2],
     }
 }
 
@@ -2165,7 +2258,7 @@ fn grow<'a>(
         let spline = waiting.remove(i);
         let mut joints = spline.joints().into_iter();
         let (name, first) = joints.next()?;
-        let offset = next.map_or(parent_at, |((_, to), t)| parent_at.lerp(to, t));
+        let offset = next.map_or(parent_at, |((end, _), t)| armature.place_on(end, t));
         let at = offset + first.position;
         let section = section(&first);
         let bone = Bone {
@@ -2230,8 +2323,12 @@ fn extend(
             sections,
             // The steps of a curve are too short to level off at each.
             is_level: spline.kind == "bone"
-                && (spline.contour.is_some() || sections != [CrossSection::ROUND; 2]),
+                && (spline.is_curved
+                    || spline.contour.is_some()
+                    || sections != [CrossSection::ROUND; 2]),
             elasticity: spline.elasticity as f32,
+            bow: point.bow,
+            is_curved: spline.kind == "bone" && spline.is_curved,
             shaped: spline.contour.clone().map(|contour| Shaped {
                 contour,
                 span: [previous.along, point.along],

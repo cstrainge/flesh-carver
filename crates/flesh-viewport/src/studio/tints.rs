@@ -8,7 +8,7 @@ use std::sync::{
 use std::thread;
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Clay, Coat, Field, Scar, Spread, Vec3};
+use flesh_kernel::{Brush, Clay, Coat, Field, Scar, Shades, Spread, Vec3};
 use flesh_mesh::{Coats, Tint, size_of};
 
 use super::{Place, Studio};
@@ -59,6 +59,7 @@ struct Glance {
     strokes: usize,
     clay: Vec<[u64; 2]>,
     labels: Vec<MaskLabel>,
+    shades: Shades,
 }
 
 /// Dropping it stops it.
@@ -137,6 +138,7 @@ impl Source {
     fn touched_since(&self, old: &Self) -> Option<Vec<(Vec3, f32)>> {
         let size = size_of(&self.field);
         if !self.has_labels_of(old)
+            || self.field.shades() != old.field.shades()
             || (size - size_of(&old.field)).abs() > 1e-4 * size
             || !self.field.is_still(&old.field)
         {
@@ -208,6 +210,7 @@ impl Studio {
             strokes: self.strokes.len(),
             clay: self.clay_stamps(),
             labels: self.masks.labels.clone(),
+            shades: self.shades,
         }
     }
 
@@ -361,7 +364,7 @@ mod tests {
 
     use super::super::masks::tests::{beast, stroke};
     use super::*;
-    use crate::{Frame, Gpu, Light, Renderer, SNAPSHOT, Tool, pixels};
+    use crate::{Frame, Gpu, Light, OrbitCamera, Renderer, SNAPSHOT, Tool, pixels};
 
     fn sorted(tint: &Tint) -> Vec<flesh_mesh::Brick> {
         let mut all = tint.bricks.clone();
@@ -409,6 +412,111 @@ mod tests {
         });
         assert!(coarse > 0.003, "only {coarse} of it is painted");
         assert!((fine / coarse - 1.0).abs() < 0.2, "{fine} and {coarse}");
+    }
+
+    #[test]
+    fn pale_looks_do_not_burn_out() {
+        let (mut studio, camera, path) = beast("pale");
+        let ends = [0.03, 0.09].map(|x| Vec3::new(x, 0.0, 0.0));
+        stroke(&mut studio, &camera, ends[0], ends[1], false);
+        studio.set_mask_finish(Some(Finish {
+            color: [0xD8, 0xCB, 0xA6],
+            shine: 0,
+            places: flesh_kernel::Places {
+                everywhere: 100,
+                ..Finish::SCAR.places
+            },
+            ..Finish::SCAR
+        }));
+        studio.show_masks(false);
+        studio.finish_tint();
+        let gpu = Gpu::open(&wgpu::Instance::default(), None).unwrap();
+        let renderer = Renderer::new(&gpu, SNAPSHOT, &studio);
+        let frame = Frame {
+            camera,
+            size: [192, 128],
+            samples: 1,
+            show_bones: false,
+            bone_strength: 1.0,
+            lit_bone: None,
+            hot_handle: None,
+            tool: Tool::Stretch,
+            ground: None,
+            light: Light::default(),
+        };
+        let pixels = pixels(&gpu, &renderer, &frame).unwrap();
+        let (all, _) = pixels.as_chunks::<4>();
+        // Even in full light it is still yellowish.
+        let pale = all.iter().filter(|[r, _, b, _]| *r > 200 && *r > b + 15);
+        let white = all.iter().filter(|[r, g, b, _]| r.min(g).min(b) > &250);
+        let (pale, white) = (pale.count(), white.count());
+        assert!(pale > 1000 && white == 0, "{pale} and {white}");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn looks_stay_on_joints_that_turn() {
+        const CREATURE: &str = "creature bent {
+  anatomy {
+    bone body {
+      points = [(0, 0.216, 0.05), (0, 0.218, -0.1)]
+      radius = 0.038
+      solid = 0
+    }
+    bone arm {
+      parent = body.points[1]
+      points = [(0.05, 0, 0), (0.2, 0.05, 0)]
+      radius = 0.03
+      solid = 0
+    }
+  }
+}
+
+carving {
+  turn arm.0 (0, 0, 40)
+  mask skin kept look #20C040 0.25 0.4 everywhere 1
+CLAY}
+";
+        // Bones with clay on them find their skin at rest in another way than those without.
+        let clay = "  inflate 0.02 1\n    arm.0 0.9 0 0\n    arm.0 0.95 0 0\n";
+        let folder = std::env::temp_dir().join(format!("flesh-bent-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let gpu = Gpu::open(&wgpu::Instance::default(), None).unwrap();
+        for clay in ["", clay] {
+            let path = folder.join("bent.flesh");
+            std::fs::write(&path, CREATURE.replace("CLAY", clay)).unwrap();
+            let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+            studio.show_masks(false);
+            studio.finish_clay();
+            studio.finish_tint();
+            let renderer = Renderer::new(&gpu, SNAPSHOT, &studio);
+            for yaw in [0.0, 2.0, 4.0] {
+                let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+                camera.yaw = yaw;
+                let frame = Frame {
+                    camera,
+                    size: [240, 160],
+                    samples: 1,
+                    show_bones: false,
+                    bone_strength: 1.0,
+                    lit_bone: None,
+                    hot_handle: None,
+                    tool: Tool::Stretch,
+                    ground: None,
+                    light: Light::default(),
+                };
+                let pixels = pixels(&gpu, &renderer, &frame).unwrap();
+                let (all, _) = pixels.as_chunks::<4>();
+                let green = all.iter().filter(|[r, g, ..]| g > r && *g > 60).count();
+                let red = all
+                    .iter()
+                    .filter(|[r, g, ..]| *r > 40 && *r > 2 * g.min(&127));
+                let red = red.count();
+                assert!(green > 2000, "{green} at {yaw} with {clay:?}");
+                assert!(red < green / 500, "{red} of {green} at {yaw} with {clay:?}");
+            }
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     /// `FLESH_FILE` is the creature.

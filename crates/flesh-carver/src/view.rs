@@ -8,7 +8,7 @@ use std::{
 
 use flesh_viewport::{
     Coming, Frame, Gpu, Light, OrbitCamera, Pace, Renderer, Small, Studio, clawed_arm,
-    portrait::{Easel, Plate},
+    portrait::{Easel, Plate, Sitting},
     trip::Shutter,
 };
 use gpui::{Bounds, NativeView, Pixels, RenderImage, Window};
@@ -20,6 +20,8 @@ use crate::{copied::Copied, outline::Outline};
 /// Something that has changed again within this time is moving. Once nothing has for as long,
 /// the creature is drawn sharp.
 const REST: Duration = Duration::from_millis(60);
+/// The same while a button is held, because a hand that hesitates is about to go on.
+const HESITATION: Duration = Duration::from_millis(250);
 /// How long to go on with the sharp image before looking whether the hand has moved again.
 const SPELL: Duration = Duration::from_millis(10);
 
@@ -151,6 +153,9 @@ impl Engine {
     pub fn draw(&mut self, target: &wgpu::TextureView, frame: &Frame, share: f32) {
         // The renderer cannot go on with the sharp one after that.
         self.start_over();
+        if self.coming.is_none() {
+            self.creature.slim_down(&self.gpu);
+        }
         self.creature
             .draw_at(&self.gpu, target, frame, &mut self.pace, share);
     }
@@ -233,11 +238,11 @@ impl Engine {
         Some(now)
     }
 
-    /// Goes on for a moment with a small picture of the creature from there. Returns it once
+    /// Goes on for a moment with a small picture of the creature like that. Returns it once
     /// all of it is drawn. Anything else that is drawn meanwhile makes it start over.
-    fn portray(&mut self, camera: OrbitCamera) -> Option<Arc<Plate>> {
-        let easel = self.easel.take().filter(|easel| easel.camera() == camera);
-        let mut easel = easel.unwrap_or_else(|| Easel::new(&self.gpu, &self.creature, camera));
+    fn portray(&mut self, sitting: Sitting) -> Option<Arc<Plate>> {
+        let easel = self.easel.take().filter(|easel| easel.sitting() == sitting);
+        let mut easel = easel.unwrap_or_else(|| Easel::new(&self.gpu, &self.creature, sitting));
         if !easel.go_on(&self.gpu, &self.creature, Instant::now() + SPELL) {
             self.easel = Some(easel);
             return None;
@@ -348,8 +353,8 @@ impl View {
     }
 
     /// See [`Engine::portray`].
-    pub fn portray(&mut self, camera: OrbitCamera) -> Option<Arc<Plate>> {
-        self.engine_mut().portray(camera)
+    pub fn portray(&mut self, sitting: Sitting) -> Option<Arc<Plate>> {
+        self.engine_mut().portray(sitting)
     }
 
     pub fn outline(&self) -> Option<Arc<RenderImage>> {
@@ -511,10 +516,10 @@ impl Sharpness {
             Some((last, share)) if last == frame => share,
             _ => {
                 let has_rested = self.changed_at.is_none_or(|at| now >= at + REST);
-                let wait = if is_still && has_rested {
-                    Duration::ZERO
-                } else {
-                    REST
+                let wait = match is_still {
+                    true if has_rested => Duration::ZERO,
+                    true => REST,
+                    false => HESITATION,
                 };
                 self.last = Some((frame, pace));
                 self.changed_at = Some(now);
@@ -539,6 +544,15 @@ impl Sharpness {
             ..Self::default()
         };
         Want::Sharp(frame)
+    }
+
+    /// It took that long to draw what it was last settled on. The hand could not have been heard
+    /// meanwhile, so that does not count as rest.
+    pub fn held_up(&mut self, took: Duration, now: Instant) {
+        if self.changed_at == Some(now) {
+            self.changed_at = Some(now + took);
+            self.sharpens_at = self.sharpens_at.map(|at| at + took);
+        }
     }
 
     /// When to settle it again if nothing else happens.
@@ -612,7 +626,13 @@ mod tests {
         let later = start + Duration::from_secs(5);
         let want = sharpness.settle(frame(1.1), false, 0.5, later);
         assert_eq!(want, soon(1.1, 0.5));
-        assert_eq!(sharpness.sharpens_at(), Some(later + REST));
+        assert_eq!(sharpness.sharpens_at(), Some(later + HESITATION));
+        // Drawing that took longer than the wait, and the hand went on meanwhile.
+        let took = Duration::from_millis(400);
+        sharpness.held_up(took, later);
+        let want = sharpness.settle(frame(1.1), false, 0.5, later + took);
+        assert_eq!(want, soon(1.1, 0.5));
+        assert_eq!(sharpness.sharpens_at(), Some(later + took + HESITATION));
     }
 
     #[test]
@@ -667,7 +687,7 @@ mod tests {
     fn a_mark_goes_away_without_a_coarse_image() {
         let plain = frame(1.0);
         let marked = Frame {
-            lit_bone: Some([Default::default(); 2]),
+            lit_bone: Some(Default::default()),
             hot_handle: Some(3),
             ..plain
         };

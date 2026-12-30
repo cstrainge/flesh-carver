@@ -1,0 +1,41 @@
+{
+  "id": "tentacles",
+  "name": "Tentacles",
+  "version": "1.0.0",
+  "app": "0.1",
+  "tools": [
+    {
+      "id": "suckers",
+      "label": "Suckers",
+      "more": "Drag along a limb for two rows of suckers, which get smaller as the limb does",
+      "tags": ["octopus", "squid", "cups"],
+      "draws": true,
+      "look": {
+        "tab": "sculpt",
+        "help": "suckers.md",
+        "lines": [[[4, 16], [20, 8]]],
+        "dots": [[7, 9], [13, 6], [11, 18], [17, 15]]
+      },
+      "inputs": [
+        { "id": "size", "label": "Size", "kind": "number", "range": [0.1, 0.8], "value": 0.4 },
+        { "id": "depth", "label": "Depth", "kind": "number", "range": [0, 1], "value": 0.6 }
+      ]
+    },
+    {
+      "id": "melt",
+      "label": "Melt",
+      "more": "Drag over the skin to let it run down like wax, wherever down is",
+      "tags": ["drip", "wax", "goo", "zombie"],
+      "draws": true,
+      "look": {
+        "tab": "sculpt",
+        "help": "melt.md",
+        "lines": [[[4, 6], [20, 6]], [[7, 6], [7, 15]], [[12, 6], [12, 20]], [[17, 6], [17, 12]]]
+      },
+      "inputs": [
+        { "id": "width", "label": "Width", "kind": "number", "range": [0.01, 0.2], "value": 0.06 },
+        { "id": "heat", "label": "Heat", "kind": "number", "range": [0, 1], "value": 0.6 }
+      ]
+    }
+  ]
+}

@@ -323,6 +323,14 @@ The specification's example leaves these open:
     which it is without this. At 1 the flesh turns in proportion from the point before to
     this one, like a forearm when the hand turns over. At 0 all of the twist is right at the
     point. One number goes for all, and a list is spread along the limb like `radius`.
+15. `bow` bends the bones of a `bone` limb, each one between its two joints: how far its
+    middle is off the straight line to the front, for how long that bone is. A list has one
+    number for each point, for the bone that leads there, so the first one does nothing:
+    `bow = [0, 0.1, -0.05]`. `bow_side` is the same to the side, which is the creature's left
+    on a limb that runs upward. 0.25 is the most, and a bone never bends more tightly than its
+    flesh is thick. It is still one bone, and turns and is exported as one.
+16. `curved = true` runs a `bone` limb through its joints as one smooth curve, like a spine or
+    a rib. `bow` comes on top.
 
 ### The bones inside
 
@@ -365,7 +373,8 @@ blade is a mix of these, and each goes for the whole limb except `solid`.
    right at it. That is what makes a nail, a claw or a horn look set in the flesh.
 7. `ridges` is how deep the grooves around it are, from 0 to 1, and `rings` how many there are
    along it, up to 60. Without `ridges` there are none.
-8. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
+8. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1. Without a color it is
+   clay, like everything that has none. How clay looks is up to whoever looks at it.
 9. `fade` is how much of `tip_color` there is at its end, from 0 to 1. `mottle` is how uneven
    the color is, from 0 for flat to 1 for dark and light blotches. Without them it is one flat
    color.
@@ -431,11 +440,14 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 9. `deep` sinks it into what it lies on, from 0, which lies on top and is the default, to 1,
    where it does not stand out at rest. It still pushes the skin out as it bunches up. So a
    body can have all its muscles without looking flayed.
-10. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
-11. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
+10. `free` is how far it may leave the body on its way, from 0, which is the default and keeps
+   it in the flesh however the creature bends, to 1, where it hangs free like the string of a
+   bow.
+11. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
+12. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
    be 8 layers.
-12. Muscles with the same `group`, which can be any name, are selected and moved together.
-13. Cutting off a limb takes the muscles on it away too.
+13. Muscles with the same `group`, which can be any name, are selected and moved together.
+14. Cutting off a limb takes the muscles on it away too.
 
 ## Fusing
 
@@ -529,10 +541,13 @@ the folder `pieces`. Their `pulls` are 60 numbers that change that skin.
 A head has a mouth as soon as one of these is there. Angles are in radians.
 
 1. `mouth_line` is how far the line of the mouth goes down from the hinge of the jaw to the
-   nose. It is 0.03 unless it says so.
+   nose, from -1.9 to 1.9. It is 0.03 unless it says so. At 1.57 it goes straight down, for
+   a mouth on the underside of the head. A face that is flat like an ape's has its mouth
+   there too, if the line through the head stands upright and `up` leads to its back.
 2. `mouth_corner` is how far along the head its corners are, up to 0.95, which leaves no
    mouth. It is 0.58 unless it says so.
-3. `mouth_open` is how far the jaw is open, from 0 to 1.1.
+3. `mouth_open` is how far the jaw is open, from 0 to 1.1. No pose opens it further than
+   `mouth_stop`, which is 1.1 unless it says so.
 4. `mouth_smile` bends the front of the lips down below the corners, from 0 for straight to
    1. Below 0 bends it up.
 5. `teeth_count` is how many teeth each side of each jaw has, from 0 to 20. It is 9 unless
@@ -549,6 +564,21 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     1. `mouth_full` is how full and round the lips are, from 0 for skin on
     skin to 2, and 1 is as usual. `mouth_color` is the color of all that is behind the
     lips, such as `#5f1a22`, and `teeth_color` that of the tips of the teeth.
+    Without them they are clay.
+    `mouth_ridges` is how much the roof of the mouth has ridges across it, from 0 for a
+    smooth one, which it is by default, to 1. `mouth_gums` is how far from where the lips meet the gums are, up to 0.1. Then the teeth
+    stand in a ridge behind the lips. With the same number as `teeth_length`, upper and
+    lower teeth meet. At 0, which it is by default, the teeth stand in the lips.
+    `mouth_cheeks` is how far the mouth goes on behind its corners, inside of the cheeks, for
+    a face with a small mouth and teeth further back. It is 0 unless it says so.
+    `mouth_throat` is how far down around its hinge the jaw goes, from 0.5 to 1.9, which it
+    is by default. From there the skin stretches to the neck. A small one is for a short jaw
+    over a neck that stands upright, and such a mouth opens less far.
+    `mouth_gullet` is how far a dark gullet goes back from the open mouth, from 0 for none to
+    1. `mouth_folds` is how much the skin behind the corners sinks in and folds when an open
+    jaw stretches it, from 0 to 1. Both are 0 unless it says so.
+    `mouth_round` is how round its corners are, 0.09 unless it says so. Lips that are short
+    from the corner to the front need less.
 12. `teeth_thickness` is how thick the teeth are for their length. 1 is as usual.
 13. `teeth_lean` is how far the teeth lean out of the mouth, in radians. Below zero they
     lean in.
@@ -559,9 +589,16 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     `teeth_shaped` is how many teeth those numbers were made for, if that is not
     `teeth_count`. They are then spread over the teeth that there are, and are all back once
     there are as many again. It is 0 unless it says so, for as many as there are.
-16. `teeth_blunt` is how blunt the teeth are, from 0 for points to 1 for pegs with round
+16. `teeth_cross` is how far the lower teeth stand outside the upper lip, in the gaps between
+    the upper ones, from 0 to 1. Then both rows show in a shut mouth, if the lower jaw is
+    about as wide as the upper one. Under a wider snout they stay hidden, and so do those
+    that `teeth_lower` makes shorter than 0.65.
+17. `teeth_blunt` is how blunt the teeth are, from 0 for points to 1 for pegs with round
     ends, and `teeth_flat` is how flat they are, from 0 for round to 1 for chisels. The
     front ones get the flattest. Both are 0 unless it says so.
+18. `teeth_sockets` is how far flesh rises around the roots of the teeth, from 0 for not at
+    all, which it is by default, to 1. Flesh then also makes way for teeth of the other jaw
+    that run into it, as long as they do.
 
 ## Eyes
 
@@ -600,6 +637,7 @@ eye eye1_left {
    default.
 10. `look_front` and `look_up` turn the ball, in radians. `bulge` pushes its front out, from
     0 to 1. `iris` and `white` are its colors, such as `#c08030`.
+    Without both it is clay, with the iris and pupil carved in.
 11. `lift` has a number for each point of the `rim`: how much further the edge stands out
     from the face there, up to 0.45. Without it, none does.
 
@@ -645,18 +683,23 @@ hide hide1 {
    - `size` is how wide a piece is in meters. 0 leaves the skin bare. `long` is its length
      along the limb relative to that, from 0.2 to 5.
    - `square` goes from round to cornered, and `stagger` up to 0.5 shifts every other row,
-     like bricks. `uneven` lets them stray and differ in size.
+     like bricks. `uneven` lets them stray and differ in size. With `rails = 1` each row has
+     as many as the next, so that their ridges line up along the limb. `uneven` then makes
+     whole lines wider or narrower and bends the rows.
    - `gap` is how broad the grooves are, and `dirt` how dark.
    - `relief` is how high a piece stands relative to its size, `dome` how round its top is,
-     `ridge` up to 3 how high its keel is, and `rough` how cracked it is. `lean` raises the
-     far edge, so that it seems to lie over the next.
+     `ridge` up to 8 how high its keel is, and `rough` how cracked it is. `keel` makes the
+     keel thin, from a peak in the middle to a blade that runs the length of the piece.
+     `lean` raises the far edge, so that it seems to lie over the next.
    - `color` is that of the skin, `mark` that of its spots, and `marks` how many there are.
-     `speckle` turns the spots from whole pieces into fine specks that get denser.
+     Spots run on from one piece to the next. `speckle` breaks them up into fine specks that
+     get denser.
    - `missing` is how many pieces are left out, with bare skin in their place.
 3. `mark_size` is how large the spots are in meters. `bands` turns them into bands around
    the limb.
 4. `painted = [scales]` lists masks of the `carving` block, and the hide is only there where
-   one of them has paint. Where the paint is thin, pieces are smaller, flatter and fewer.
+   one of them has paint. Where the paint is thin, pieces are smaller, flatter and fewer,
+   and the bare skin shows through them if no other hide is there.
    On top of a hide without it, it takes the place of that. Where two such patches meet,
    the one with more paint gets the place. `on` counts as well.
 5. `edges = (0.6, -0.6)` says how far up the skin has to face to be the upper side, and
@@ -772,7 +815,7 @@ without an `outline`, cannot be drawn yet.
 14. `sink` is how much deeper it sinks when that joint bends as far as a knee does, in
     thicknesses, from -3 to 3. Below 0 it comes out.
 15. `color` is a color such as `#7A2A2A`, and `shine` goes from 0 to 1. Without them it is
-    dull bone.
+    dull clay.
 
 ## Strings
 

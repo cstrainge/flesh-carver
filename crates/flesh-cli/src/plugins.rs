@@ -193,6 +193,8 @@ fn plugged(folder: &Path, manifest: &Manifest) -> Result<Vec<Plugged>, String> {
         tool,
         drives,
         on,
+        draws: offer.draws,
+        brushes: Vec::new(),
         dials: offer.inputs.iter().filter_map(dial).collect(),
     };
     let commands = manifest
@@ -209,7 +211,12 @@ fn plugged(folder: &Path, manifest: &Manifest) -> Result<Vec<Plugged>, String> {
             .map_err(wrong)?;
         if let Some(drives) = &offer.drives {
             let drives: Tool = named(drives).map_err(wrong)?;
-            return Ok(one(offer, None, Some(drives), on));
+            let brushes = offer.brushes.iter().map(|name| named(name));
+            let brushes = brushes.collect::<Result<_, _>>().map_err(wrong)?;
+            return Ok(Plugged {
+                brushes,
+                ..one(offer, None, Some(drives), on)
+            });
         }
         let about = tool(folder, id, offer).map_err(wrong)?;
         Ok(one(offer, Some(about), None, on))

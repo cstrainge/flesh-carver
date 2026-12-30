@@ -26,6 +26,11 @@ impl Studio {
             .find(|layer| layer.name == name)
     }
 
+    /// What the file calls it.
+    pub fn layer_name(&self) -> Option<String> {
+        Some(self.document.as_ref()?.layer_in_hand()?.name)
+    }
+
     /// Why nothing can be done to the layer in hand, if so.
     pub fn why_not_on_layer(&self) -> Option<String> {
         if self.is_shaping() {

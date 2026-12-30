@@ -1043,6 +1043,83 @@ impl Document {
         self.set_along(joint, "core_aspect", aspect, list, is_done)
     }
 
+    /// Bends the bone that ends at a point into a bow: how far its middle is off the straight
+    /// line to the side and to the front, next to how long the bone is. See
+    /// [`Bone::bow`](flesh_kernel::Bone::bow). It works like [`set_tone`](Self::set_tone).
+    pub fn set_bow(&mut self, joint: &str, bow: [f32; 2]) -> bool {
+        self.set_bows(&[(joint, bow)])
+    }
+
+    /// The same for several bones at once, which have to be the same ones for the whole drag.
+    pub fn set_bows(&mut self, bows: &[(&str, [f32; 2])]) -> bool {
+        let names: Vec<&str> = bows.iter().map(|(joint, _)| *joint).collect();
+        let drag = self.start(&format!("bow {}", names.join(" ")));
+        self.set_tree(drag.before.clone());
+        let mut tree = Some(drag.before.clone());
+        let mut limbs: Vec<&str> = Vec::new();
+        for (joint, _) in bows {
+            let Some(target) = drag.points.iter().find(|h| h.joint == *joint) else {
+                tree = None;
+                break;
+            };
+            if limbs.contains(&&*target.spline) {
+                continue;
+            }
+            limbs.push(&target.spline);
+            let limb = drag.points.iter().filter(|h| h.spline == target.spline);
+            let now: Vec<_> = limb
+                .map(|h| {
+                    let new = bows.iter().find(|(joint, _)| h.joint == *joint);
+                    (h.bow, new.map_or(h.bow, |(_, bow)| *bow))
+                })
+                .collect();
+            for (way, property) in ["bow_side", "bow"].into_iter().enumerate() {
+                if now.iter().any(|(old, new)| old[way] != new[way]) {
+                    let numbers: Vec<f32> = now.iter().map(|(_, new)| new[way]).collect();
+                    tree = tree.and_then(|tree| self.with_list(&tree, target, property, &numbers));
+                }
+            }
+        }
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            bows.iter().all(|(joint, bow)| {
+                let now = points.iter().find(|h| h.joint == *joint);
+                now.is_some_and(|now| (0..2).all(|way| (now.bow[way] - bow[way]).abs() < 1e-3))
+            })
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
+    /// Lets the whole limb that a point is in run through its joints as one smooth curve, or
+    /// bend at them. See [`Bone::is_curved`](flesh_kernel::Bone::is_curved). It works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_curved(&mut self, joint: &str, is_curved: bool) -> bool {
+        let drag = self.start(&format!("curved {joint}"));
+        self.set_tree(drag.before.clone());
+        let target = drag.points.iter().find(|h| h.joint == joint);
+        let tree = target
+            .filter(|target| target.kind == "bone")
+            .and_then(|target| {
+                self.with_line(&drag.before, target, "curved", is_curved.to_string())
+            });
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.is_some_and(|now| now.is_curved == is_curved)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
     fn set_along(
         &mut self,
         joint: &str,
@@ -1434,12 +1511,18 @@ impl Document {
             "solid",
             "core",
             "core_aspect",
+            "bow",
+            "bow_side",
         ] {
             if let Some(line) = last_line(block, shape)
                 && let Some(Expr::List(items)) = line.value()?.expr()
                 && items.len() > 1
             {
-                edits.push(append(line, count, &each(&items.last()?.text()))?);
+                let more = match shape {
+                    "bow" | "bow_side" => "0".to_owned(),
+                    _ => items.last()?.text().to_string(),
+                };
+                edits.push(append(line, count, &each(&more))?);
             }
         }
         // The new bone goes on as thick as the old end was all around.
@@ -1512,7 +1595,8 @@ impl Document {
         let mut start = position(from)?;
         if let Some((next, t)) = toward {
             let (next_part, next_at) = place(next)?;
-            start = start.lerp(position(next)?, t);
+            let [here, there] = [armature.find(from)?, armature.find(next)?];
+            start = armature.place_between(here, there, t);
             if next_part == part {
                 at += (next_at - at) * f64::from(t);
             }
@@ -1623,6 +1707,8 @@ impl Document {
                     "turns",
                     "core",
                     "core_aspect",
+                    "bow",
+                    "bow_side",
                 ];
                 if target.as_deref().is_some_and(|t| per_point.contains(&t))
                     && let Some(Expr::List(items)) = line.value()?.expr()
@@ -1739,7 +1825,7 @@ impl Document {
         if plate.lift != Vec3::ZERO {
             lines.push(("lift", &*lift));
         }
-        if plate.color != Form::BONE {
+        if plate.color != flesh_kernel::Stuff::Plate.shown() {
             lines.push(("color", &*color));
         }
         if plate.shine != 0.0 {
@@ -2003,6 +2089,7 @@ impl Document {
                 ("soft", "0"),
                 ("taut", "0"),
                 ("deep", "0"),
+                ("free", "0"),
                 ("wide", "[1, 1]"),
                 ("bends", "[]"),
                 ("blocks", "1"),
@@ -2051,6 +2138,9 @@ impl Document {
         }
         if strap.deep > 0.0 {
             lines.push(("deep", to_nearest(strap.deep, 1e2)));
+        }
+        if strap.free > 0.0 {
+            lines.push(("free", to_nearest(strap.free, 1e2)));
         }
         if !strap.bends.is_empty() {
             let bend = |bend: &Bend| {

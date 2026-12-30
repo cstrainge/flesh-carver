@@ -242,6 +242,7 @@ impl App {
             Action::Latch(self.latched),
             Action::Prefer(Preference::Keymap(self.keymap.clone())),
             Action::BoneStrength(self.bone_strength),
+            Action::Prefer(Preference::Clay(self.clay)),
         ]);
         let linked = studio.linked().into_iter();
         Some(Table {
@@ -298,6 +299,12 @@ impl App {
         self.hear(|| Step::Held(held));
         self.hear(|| Step::Pen(pen));
         self.hear(|| Step::Moved([cursor.x, cursor.y]));
+        if let Some(layer) = self.studio.layer_name() {
+            self.hear(|| Step::Asked {
+                actions: vec![Action::PickLayer(Some(layer))],
+                is_pressing: false,
+            });
+        }
         self.say(
             self.keymap
                 .tell("Recording. Press `T` when something sucks."),
@@ -422,7 +429,6 @@ impl App {
     /// Sets everything around the creature as it was.
     fn lay(&mut self, table: &Table) {
         self.choices = None;
-        self.has_begun = true;
         self.has_own_place = table.has_own_place;
         for action in &table.settings {
             self.act(action.clone());

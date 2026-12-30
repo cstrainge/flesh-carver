@@ -163,12 +163,22 @@ impl Rooms {
         ])
     }
 
-    /// The sign for the edit layer in hand, under the brush. It always has room.
+    /// The sign for the edit layer in hand, under the brush, or under the ball where that
+    /// leaves too little next to it. It always has room.
     pub fn sign(&self) -> Option<[f32; 4]> {
-        let [left, top, width, _] = self.free();
+        let [left, top, width, height] = self.free();
         let under = self.brush().map_or(0.0, |[.., high]| high + 6.0);
         let beside = self.ball().map_or(0.0, |[.., wide, _]| wide + Self::GAP);
         let room = (width - beside - 2.0 * Self::GAP).max(80.0);
+        if let Some([_, ball, _, high]) = self.ball().filter(|_| room < self.sign) {
+            let [stack, _, wide, _] = self.stack();
+            let at = [stack + wide + Self::GAP, ball + high + 6.0];
+            let more = left + width - Self::GAP - at[0];
+            let floor = self.outline().map_or(top + height, |[_, top, ..]| top);
+            if more > room && at[1] + 30.0 + Self::GAP <= floor {
+                return Some([at[0], at[1], more.min(self.sign), 30.0]);
+            }
+        }
         (self.sign > 0.0).then_some([
             left + Self::GAP,
             top + Self::GAP + under,

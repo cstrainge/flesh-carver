@@ -228,12 +228,16 @@ impl Shell {
         self.folds.side = panels.hides_settings;
         self.side.fold(panels.folded);
         self.bar.pin_all(panels.pins);
-        if panels.help {
-            self.app.answer(vec![Action::OpenHelp(true)], None, false);
+        if panels.help != self.app.desk().has_help_open {
+            let action = Action::OpenHelp(panels.help);
+            self.app.answer(vec![action], None, false);
         }
     }
 
     pub(super) fn keep_panels(&mut self) {
+        if self.app.take_panels() {
+            return self.put_panels();
+        }
         let desk = self.app.desk();
         let panels = Panels {
             hides_settings: self.folds.side,

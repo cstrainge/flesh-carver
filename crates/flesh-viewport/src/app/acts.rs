@@ -1,6 +1,8 @@
 //! Does what a button, a dial or a command asks for.
 
-use super::*;
+use flesh_creature::Clay;
+
+use super::{opening::Source, *};
 
 impl App {
     pub fn act(&mut self, action: Action) {
@@ -11,8 +13,12 @@ impl App {
             // It all works on the creature in its own pose.
             self.stop_playing();
         }
+        let had = self.studio.layer_name();
         self.do_action(action);
         self.back_on_stage();
+        if self.studio.layer_name() != had {
+            self.keep_layer();
+        }
     }
 
     pub(super) fn do_action(&mut self, action: Action) {
@@ -38,11 +44,15 @@ impl App {
             Action::StopPlug => self.stop_plug(),
             Action::Pick(tool) => self.pick(tool),
             Action::Depth(depth) => self.go_down_to(depth),
+            // It is there already.
+            Action::Choose if self.choices.is_some() => {}
             Action::Choose => {
                 self.choices = Some(shelf::creatures());
-                self.prefabs = prefabs::all(self.has_begun);
+                self.prefabs = prefabs::all(!self.is_bare);
                 self.has_looked = false;
             }
+            // Without a creature to go back to, there is still clay to begin with.
+            Action::GoBack if self.is_bare => self.bring(Source::New(Clay::Ball), None),
             Action::GoBack => self.close_choices(),
             Action::StopOpening => self.leave_opening(),
             Action::StartFrom(name) => self.put_away(Next::From(name)),
@@ -80,7 +90,12 @@ impl App {
                 }
             }
             Action::Discard => self.go_on(),
-            Action::KeepWorking => self.next = None,
+            Action::KeepWorking => {
+                self.next = None;
+                if !self.is_bare {
+                    self.close_choices();
+                }
+            }
             Action::TakeTheirs => self.take_theirs(),
             Action::KeepMine => self.keep_mine(),
             Action::DecideLater => self.decide_later(),
@@ -244,6 +259,24 @@ impl App {
                 } else {
                     self.say("Then there would be nothing left to see.");
                 }
+            }
+            Action::Curved(is_curved) => {
+                self.stop_playing();
+                if let Some(joint) = self.selected()
+                    && !self.studio.set_curved(joint, is_curved)
+                {
+                    self.say(BENDING_STAYS);
+                }
+                self.changed = true;
+            }
+            Action::Straighten => {
+                self.stop_playing();
+                if let Some(joint) = self.selected()
+                    && !self.studio.straighten(joint, true)
+                {
+                    self.say(BENDING_STAYS);
+                }
+                self.changed = true;
             }
             Action::Secondary(is_secondary) => {
                 self.stop_playing();
@@ -580,7 +613,8 @@ impl App {
             Action::PaintHide(is_painted) => self.studio.paint_hide(is_painted),
             Action::HideColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
-                self.studio.set_hide_colors(colors);
+                self.studio
+                    .set_hide_colors(self.bare([Stuff::Scale, Stuff::Mark], colors));
             }
             Action::Undress => {
                 if !self.studio.undress() {
@@ -591,23 +625,29 @@ impl App {
             Action::Socket(is_socket) => self.studio.set_socket(is_socket),
             Action::MouthColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
-                self.studio.set_mouth_colors(colors.map(Vec3::from));
+                let colors = self.bare([Stuff::Mouth, Stuff::Tooth], colors.map(Vec3::from));
+                self.studio.set_mouth_colors(colors);
             }
             Action::HairColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
-                self.studio.set_hair_colors(colors);
+                self.studio
+                    .set_hair_colors(self.bare([Stuff::HairRoot, Stuff::HairTip], colors));
             }
             Action::StyleAllHair => self.studio.style_all(),
             Action::EyeColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
-                self.studio.set_eye_colors(colors);
+                let colors = self.bare([Stuff::Iris, Stuff::Eye], colors.map(Vec3::from));
+                self.studio
+                    .set_eye_colors(colors.map(|color| color.to_array()));
             }
             Action::SolidColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
                 if let Some(handle) = self.selected()
                     && let Some((solid, form)) = self.studio.solid(handle)
                 {
-                    let [color, tip_color] = colors.map(Vec3::from);
+                    let colors = colors.map(|color| light(color.into()));
+                    let colors = self.bare([Stuff::Claw, Stuff::ClawTip], colors);
+                    let [color, tip_color] = colors.map(shown);
                     // A second color that was just picked should show.
                     let fade = match form.fade == 0.0 && tip_color != form.tip_color {
                         true => 1.0,
@@ -780,12 +820,18 @@ impl App {
             }
             Action::DeleteSlider(name) => {
                 self.stop_playing();
-                self.studio.delete_slider(&name);
+                let mut all = self.studio.sliders().into_iter();
+                let gone = all.find(|slider| slider.name == name);
+                if self.studio.delete_slider(&name)
+                    && let Some(gone) = gone
+                {
+                    self.say(format!("Deleted {}. Undo brings it back.", gone.label));
+                }
             }
             Action::NewLayer => {
                 self.stop_playing();
                 if self.studio.add_layer() {
-                    self.say("Everything you do now goes on this edit layer.");
+                    self.say("Everything but poses goes on this edit layer now.");
                 }
             }
             Action::PickLayer(name) => {
@@ -939,8 +985,8 @@ impl App {
             Some(Tuning::Finish) => self.studio.finish_release(),
             Some(Tuning::Expression) => self.studio.face_release(),
             Some(Tuning::Floor) => self.studio.release_floor(),
-            Some(Tuning::Bones) if self.travel.is_replay => {}
-            Some(Tuning::Bones) => {
+            Some(Tuning::Bones | Tuning::Clay) if self.travel.is_replay => {}
+            Some(Tuning::Bones | Tuning::Clay) => {
                 let choices = self.choices_now();
                 self.prefs.keep(&choices);
             }

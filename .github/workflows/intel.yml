@@ -1,0 +1,44 @@
+name: Intel trial
+on:
+  push:
+    branches: [claude/project-thread-qtzsd1]
+    paths: [".github/workflows/intel.yml"]
+permissions: { contents: read, actions: read, statuses: write }
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { build: good, run: "52647707567", low: "no" }
+          - { build: bad, run: "52672629946", low: "no" }
+          - { build: bad-low, run: "52672629946", low: "yes" }
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: Flesh-Carver-Mac, path: target/downloads, run-id: "${{ matrix.run }}", github-token: "${{ github.token }}" }
+      - env: { GH_TOKEN: "${{ github.token }}", B: "${{ matrix.build }}", LOW: "${{ matrix.low }}" }
+        run: |
+          say() { gh api -X POST repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA -f state=pending -f context="$B" -f description="$(echo "$1" | cut -c1-138)" > /dev/null || true; echo "$1"; }
+          system_profiler SPDisplaysDataType | grep -i "chipset\|metal\|vendor"; sysctl -n hw.ncpu hw.memsize
+          say "gpu $(system_profiler SPDisplaysDataType | grep -i 'chipset\|metal' | tr -s ' \n' ' ') cpus $(sysctl -n hw.ncpu)"
+          hdiutil attach -quiet -noautoopen target/downloads/Flesh-Carver-Mac.dmg
+          cp -R "/Volumes/Flesh Carver/Flesh Carver.app" /Applications/
+          p="/Applications/Flesh Carver.app/Contents/MacOS/flesh-carver"
+          mkdir -p "$HOME/c"; cp crates/flesh-viewport/samples/arm.flesh "$HOME/c/arm.flesh"
+          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/Flesh Carver.app"
+          start=$(date +%s); open "$HOME/c/arm.flesh"; sleep 2
+          pid=$(pgrep -f "$p" | head -1)
+          [ "$LOW" = no ] || sudo renice 20 $pid
+          [ "$LOW" = no ] || sudo taskpolicy -b -p $pid || true
+          for i in $(seq 14); do
+            sleep 12
+            say "$(( $(date +%s) - start ))s load $(sysctl -n vm.loadavg) | $(ps -Ao %cpu,rss,comm -r | sed -n 2,4p | sed 's#/.*/##' | tr -s ' \n' ' ')"
+            [ $i != 4 ] || sample $pid 2 -file /tmp/s.txt > /dev/null 2>&1 || true
+          done
+          kill -9 $pid || true
+          say "$(( $(date +%s) - start ))s killed"
+          head -150 /tmp/s.txt | cut -c1-200
+# 1798611414

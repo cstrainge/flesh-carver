@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
 use crate::{
+    base_clay,
     commands::Entry,
     engines::EngineKind,
     keymap::{Cap, Keymap, Keys, Role},
@@ -23,6 +24,10 @@ use crate::{
 const FILE: &str = "preferences.toml";
 /// Where some of it was until 2026-12-29, as lines with a name and a value.
 const OLD_FILE: &str = "view.txt";
+/// The part with the edit layer that was in hand in each creature.
+const IN_HAND: &str = "layer_in_hand";
+/// From here on, files that are gone are forgotten.
+const MANY_FILES: usize = 100;
 /// Goes up when a file means something else than it did.
 const VERSION: i64 = 1;
 
@@ -38,6 +43,8 @@ pub struct Choices {
     pub hints: bool,
     /// How strongly the bones cover what is behind them, from 0 to 1.
     pub bones: f32,
+    /// The color of clay that nobody has painted, as on the screen.
+    pub clay: [u8; 3],
     pub keymap: Keymap,
 }
 
@@ -47,6 +54,7 @@ impl Default for Choices {
             ground: true,
             hints: true,
             bones: BONE_STRENGTH,
+            clay: base_clay::STANDARD,
             keymap: Keymap::default(),
         }
     }
@@ -93,6 +101,8 @@ pub enum Preference {
     Reset(String),
     ResetAllKeys,
     Cap(Role, Cap),
+    /// The color of clay that nobody has painted. It goes on until the button is let go.
+    Clay([u8; 3]),
     /// All keys at once, for a recording.
     Keymap(Keymap),
     /// Asks where to write them. `true` is with the folders on this computer.
@@ -122,6 +132,8 @@ pub struct Import {
     pub name: String,
     pub choices: Choices,
     pub folders: Folders,
+    /// What is open, folded and pinned in the window. `None` if it says nothing about that.
+    pub panels: Option<Panels>,
     pub changes: Vec<Difference>,
     /// What cannot be taken over, and why.
     pub skipped: Vec<String>,
@@ -152,7 +164,7 @@ fn from_old(text: &str) -> Table {
         ground: is_on("ground"),
         hints: is_on("hints"),
         bones: bones.map_or(BONE_STRENGTH, |bones: f32| bones.clamp(0.05, 1.0)),
-        keymap: Keymap::default(),
+        ..Choices::default()
     };
     put(&mut table, &choices);
     let folders = Folders {
@@ -180,6 +192,7 @@ fn put(table: &mut Table, choices: &Choices) {
     view.insert("hints".into(), choices.hints.into());
     let bones = (f64::from(choices.bones) * 100.0).round() / 100.0;
     view.insert("bones".into(), bones.into());
+    view.insert("clay".into(), base_clay::text(choices.clay).into());
     let held = part(table, "held");
     for role in Role::ALL {
         let cap = choices.keymap.cap(role).text();
@@ -242,6 +255,10 @@ fn read(table: &Table, now: &Choices, skipped: &mut Vec<String>) -> Choices {
             ("bones", _, Some(bones)) if bones.is_finite() => {
                 choices.bones = (bones as f32).clamp(0.05, 1.0);
             }
+            ("clay", ..) => match value.as_str().and_then(base_clay::parse) {
+                Some(clay) => choices.clay = clay,
+                None => skip(name, value, "this is no color such as #4A151B"),
+            },
             _ => skip(name, value, "this version does not know it"),
         }
     }
@@ -299,6 +316,11 @@ fn differences(from: &Choices, to: &Choices, before: &[Entry], after: &[Entry]) 
             format!("{:.0}%", 100.0 * from.bones),
             format!("{:.0}%", 100.0 * to.bones),
         ),
+        (
+            "Base clay color",
+            base_clay::name(from.clay),
+            base_clay::name(to.clay),
+        ),
     ];
     all.retain(|(_, from, to)| from != to);
     let mut all: Vec<_> = all
@@ -351,17 +373,22 @@ impl Import {
             let place = line.map_or(String::new(), |line| format!(", or line {line} is broken"));
             format!("{NOT_OURS}{place}. Nothing was changed.")
         })?;
-        const PARTS: [&str; 4] = ["view", "held", "keys", "folders"];
+        const PARTS: [&str; 5] = ["view", "held", "keys", "folders", "panels"];
         if !PARTS
             .iter()
             .any(|part| table.get(*part).is_some_and(Value::is_table))
         {
             return Err(format!("{NOT_OURS}. Nothing was changed."));
         }
+        let has_panels = table.get("panels").is_some_and(Value::is_table);
         let mut skipped = Vec::new();
         let choices = read(&table, now, &mut skipped);
         for (name, value) in &table {
-            if name != "version" && !(PARTS.contains(&name.as_str()) && value.is_table()) {
+            // Only in there if it is a copy of the file that the app keeps for itself.
+            if name == "window" && value.is_table() {
+                let why = "Where the window is and how big: that stays as it is here";
+                skipped.push(why.to_owned());
+            } else if name != "version" && !(PARTS.contains(&name.as_str()) && value.is_table()) {
                 skipped.push(format!("{name}: this version does not know it"));
             }
         }
@@ -394,18 +421,21 @@ impl Import {
             name: name.to_owned(),
             choices,
             folders,
+            panels: has_panels.then(|| Panels::read(&table)),
             changes,
             skipped,
         })
     }
 }
 
-/// The text of a file with these, to take along or to give away.
-pub fn exported(choices: &Choices, folders: Option<&Folders>) -> String {
+/// The text of a file with these, to take along or to give away. `own` is only for the artist's
+/// own computers.
+pub fn exported(choices: &Choices, own: Option<(&Folders, &Panels)>) -> String {
     let mut table = Table::new();
     put(&mut table, choices);
-    if let Some(folders) = folders {
+    if let Some((folders, panels)) = own {
         put_folders(&mut table, folders);
+        panels.put(&mut table);
     }
     let mut text = String::new();
     let _ = writeln!(
@@ -415,7 +445,7 @@ pub fn exported(choices: &Choices, folders: Option<&Folders>) -> String {
     );
     let _ = writeln!(text, "# To take them over: Edit, Preferences, Import.");
     let _ = writeln!(text, "# On a Mac, Ctrl is Cmd and Alt is Option.");
-    if folders.is_some() {
+    if own.is_some() {
         let _ = writeln!(text, "# Has folders of your computer in it, at [folders].");
     }
     let _ = write!(text, "\n{table}");
@@ -508,6 +538,9 @@ impl Prefs {
         if choices.bones != before.bones {
             all.bones = choices.bones;
         }
+        if choices.clay != before.clay {
+            all.clay = choices.clay;
+        }
         if choices.keymap != before.keymap {
             all.keymap = choices.keymap.clone();
         }
@@ -528,6 +561,32 @@ impl Prefs {
 
     pub fn keep_place(&mut self, place: &Place) {
         self.change(|table| place.put(table));
+    }
+
+    /// The edit layer that was in hand last in the creature in this file.
+    pub fn layer(&self, file: &Path) -> Option<String> {
+        let name = self.known.get(IN_HAND)?.get(file.to_str()?)?;
+        Some(name.as_str()?.to_owned())
+    }
+
+    /// `None` is the plain creature.
+    pub fn keep_layer(&mut self, file: &Path, layer: Option<&str>) {
+        let Some(path) = file
+            .to_str()
+            .filter(|_| self.layer(file).as_deref() != layer)
+        else {
+            return;
+        };
+        self.change(|table| {
+            let all = part(table, IN_HAND);
+            match layer {
+                Some(layer) => all.insert(path.to_owned(), layer.into()),
+                None => all.remove(path),
+            };
+            if all.len() > MANY_FILES {
+                all.retain(|path, _| Path::new(path).exists());
+            }
+        });
     }
 
     pub fn panels(&self) -> Panels {
@@ -581,6 +640,7 @@ mod tests {
             ground: false,
             hints: false,
             bones: 0.25,
+            clay: [0x12, 0xAB, 0xF0],
             keymap,
         }
     }
@@ -600,7 +660,13 @@ mod tests {
         assert_eq!(import.choices, odd());
         assert_eq!(import.skipped, [""; 0]);
         let changed: Vec<_> = import.changes.iter().map(|one| &*one.what).collect();
-        for what in ["Hints at the bottom", "Show ground", "Undo", "Tool: Pose"] {
+        for what in [
+            "Hints at the bottom",
+            "Show ground",
+            "Base clay color",
+            "Undo",
+            "Tool: Pose",
+        ] {
             assert!(changed.contains(&what), "{what} in {changed:?}");
         }
         // Nothing changes twice.
@@ -619,13 +685,22 @@ mod tests {
         fs::write(here.join("godot.exe"), "").unwrap();
         let name = here.to_str().unwrap().replace('\\', "");
         let bare = |text: String| text.replace('\\', "");
-        assert!(!bare(exported(&odd(), None)).contains(&name));
-        let whole = exported(&odd(), Some(&folders));
+        // The title of a folded group can be a name that the artist gave.
+        let panels = Panels {
+            folded: vec!["Left hoof".into()],
+            pins: Some(vec!["Cut".into()]),
+            ..Panels::default()
+        };
+        let shared = bare(exported(&odd(), None));
+        assert!(!shared.contains(&name) && !shared.contains("panels"));
+        let whole = exported(&odd(), Some((&folders, &panels)));
+        assert!(whole.contains("Left hoof"));
         assert!(bare(whole.clone()).contains(&name));
         let import = import(&whole, &Choices::default()).unwrap();
         assert_eq!(import.folders.project, folders.project);
         assert_eq!(import.folders.godot, folders.godot);
         assert_eq!(import.folders.unreal, None);
+        assert_eq!(import.panels, Some(panels));
         assert!(import.skipped[0].contains("not on this computer"));
     }
 
@@ -634,9 +709,11 @@ mod tests {
         let text = r#"
             version = 99
             smell = "bad"
+            window = { shape = "normal" }
             [view]
             hints = false
             ground = "maybe"
+            clay = "mud"
             [held]
             make = "Ctrl"
             smooth = "Ctrl"
@@ -648,10 +725,20 @@ mod tests {
         "#;
         let import = import(text, &Choices::default()).unwrap();
         assert!(!import.choices.hints && import.choices.ground);
+        assert_eq!(import.choices.clay, base_clay::STANDARD);
         assert_eq!(import.choices.keymap.cap(Role::Smooth), Cap::Shift);
         assert_eq!(import.choices.keymap.own().len(), 1);
         let said = import.skipped.join("\n");
-        for what in ["newer", "smell", "ground", "held", "undo", "show-bones"] {
+        for what in [
+            "newer",
+            "smell",
+            "window is",
+            "ground",
+            "clay",
+            "held",
+            "undo",
+            "show-bones",
+        ] {
             assert!(said.contains(what), "{what} in {said}");
         }
     }

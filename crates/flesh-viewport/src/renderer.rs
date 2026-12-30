@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cell::Cell,
     collections::HashMap,
     error::Error,
@@ -11,8 +12,8 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{
-    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Mask, Part, Rises, ScarRelief, Vec3,
-    quantized,
+    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Mask, Part, Rises, ScarRelief,
+    Shades, Stuff, Vec3, quantized,
 };
 use wgpu::util::DeviceExt;
 
@@ -24,6 +25,7 @@ use crate::{
     hide::hide_words,
     map::MapPrograms,
     overlay::{self, Overlay},
+    slim::{Lacks, Slims, Version},
     strips::{Piece, Strips},
     tint::TintLayer,
 };
@@ -49,6 +51,10 @@ pub(crate) struct Abilities {
     /// Lights smooth skin by the flesh too, and not by samples of it. That is slow, and shows
     /// what the quick way gets wrong.
     pub asks_flesh: bool,
+    /// What it leaves out.
+    pub lacks: Lacks,
+    /// Gives rays so few steps that many run out, to see what becomes of those.
+    pub runs_out: bool,
 }
 
 impl Abilities {
@@ -59,13 +65,23 @@ impl Abilities {
             ("SHARES_STEPS", self.shares_steps),
             ("ASKS_FLESH", self.asks_flesh),
         ];
+        let lacks = self.lacks.switches();
+        let has = lacks.map(|(name, lacks)| (name, !lacks));
         switches
             .into_iter()
+            .chain(has)
             .fold(FIELD_SHADER.to_owned(), |shader, (name, is_on)| {
                 let all = format!("const {name}: bool = true;");
                 debug_assert!(shader.contains(&all), "{name} is no switch");
                 shader.replace(&all, &format!("const {name}: bool = {is_on};"))
             })
+            .replace(
+                "const MOST_STEPS = 60000u;",
+                match self.runs_out {
+                    true => "const MOST_STEPS = 80u;",
+                    false => "const MOST_STEPS = 60000u;",
+                },
+            )
     }
 }
 
@@ -544,10 +560,15 @@ impl PlateShape {
         self.first as usize..(self.first + self.count) as usize
     }
 
-    /// The same but for that.
+    /// The same but for that, and for its colors.
     pub fn is_like(&self, other: &Self) -> bool {
-        let first = self.first;
-        bytemuck::bytes_of(self) == bytemuck::bytes_of(&Self { first, ..*other })
+        let own = Self {
+            first: self.first,
+            color: self.color,
+            tip_color: self.tip_color,
+            ..*other
+        };
+        bytemuck::bytes_of(self) == bytemuck::bytes_of(&own)
     }
 }
 
@@ -607,13 +628,13 @@ pub(crate) fn plate_shapes(field: &Field) -> (Vec<PlateShape>, Vec<[f32; 4]>) {
             narrow: plate.narrow,
             hollow: plate.hollow,
             shine: plate.shine,
-            color: plate.light().into(),
+            color: plate.light(field.shades()).into(),
             bulge: plate.bulge,
             collar: plate.collar,
             ridge: plate.ridge,
             rings: plate.rings,
             fade: plate.fade,
-            tip_color: plate.tip_light().into(),
+            tip_color: plate.tip_light(field.shades()).into(),
             mottle: plate.mottle,
         });
         let start = corners.len();
@@ -710,6 +731,17 @@ pub(crate) fn web_shapes(field: &Field, segment: impl Fn(usize) -> Option<usize>
     webs
 }
 
+/// The hair that shows, in the clay where nobody colored it.
+fn hair_in_clay(studio: &Studio) -> Cow<'_, [Lock]> {
+    let mut locks = studio.seen_hair();
+    let clay = studio.shades();
+    if *clay != Shades::STANDARD {
+        let locks = locks.to_mut();
+        locks.iter_mut().for_each(|lock| lock.wear_clay(clay));
+    }
+    locks
+}
+
 /// How many numbers a skin takes in the shader: its rows, its spokes and the grid.
 fn map_size(map: &HeadMap) -> usize {
     map.radii().len() + 2
@@ -717,8 +749,14 @@ fn map_size(map: &HeadMap) -> usize {
 
 /// The same as `HEAD_START`, `HEAD_SIZE`, `EYE_SIZE` and `TUG_SIZE` in `field.wgsl`.
 pub(crate) const HEADS_START: usize = 7;
-pub(crate) const HEAD_NUMBERS: usize = 60;
+pub(crate) const HEAD_NUMBERS: usize = 76;
 pub(crate) const EYE_NUMBERS: usize = 167;
+/// Those of a head and of an eye that only say what it looks like: colors, and whether an eye is
+/// clay.
+pub(crate) const HEAD_COLORS: [Range<usize>; 2] = [53..56, 57..60];
+pub(crate) const EYE_COLORS: Range<usize> = 26..33;
+/// Added to the shape of the pupil of an eye that nobody painted. The same as in viewport.wgsl.
+const EYE_OF_CLAY: f32 = 4.0;
 pub(crate) const TUG_NUMBERS: usize = 9;
 
 /// The heads and eyes of a [`Field`], laid out for the shader.
@@ -728,6 +766,7 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
 
 pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
     const SIZE: usize = HEAD_NUMBERS;
+    let clay = field.shades();
     let heads = field.heads();
     const TOOTH: usize = 12;
     const EYE: usize = EYE_NUMBERS;
@@ -773,9 +812,16 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
             numbers.extend([mouth.steepness(), mouth.bends as f32]);
             numbers.extend(mouth.lips);
             numbers.push(mouth.tongue);
-            numbers.extend(mouth.color.to_array());
+            numbers.extend(clay.worn(Stuff::Mouth, mouth.color).to_array());
             numbers.push(head.lip() / place.length);
-            numbers.extend(mouth.ivory.to_array());
+            numbers.extend(clay.worn(Stuff::Tooth, mouth.ivory).to_array());
+            numbers.extend([mouth.cheeks, mouth.throat, mouth.round_corners]);
+            numbers.push(mouth.gums);
+            numbers.extend(mouth.arch);
+            numbers.push(mouth.ridges);
+            numbers.push(mouth.gullet_wide);
+            numbers.extend(mouth.gullet_ends().map(|end| end.to_array()).concat());
+            numbers.extend([mouth.folds, mouth.fold_edge(), mouth.sockets]);
             teeth += head.teeth.len() * TOOTH;
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
@@ -790,7 +836,7 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
         numbers.extend(tooth.root.to_array());
         numbers.push(tooth.radius);
         numbers.extend(tooth.tip.to_array());
-        numbers.push(f32::from(tooth.is_lower));
+        numbers.push(f32::from(tooth.is_lower) + 2.0 * f32::from(tooth.is_outside));
         numbers.extend((tooth.thin * tooth.flat).to_array());
         numbers.push(tooth.blunt);
     }
@@ -806,9 +852,10 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
             numbers.extend((eye.gaze * axis).to_array());
         }
-        numbers.extend([eye.cornea(), eye.pupil as u32 as f32]);
-        numbers.extend(eye.iris.to_array());
-        numbers.extend(eye.white.to_array());
+        let (colors, is_clay) = eye.colors(clay);
+        let pupil = eye.pupil as u32 as f32 + if is_clay { EYE_OF_CLAY } else { 0.0 };
+        numbers.extend([eye.cornea(), pupil]);
+        numbers.extend(colors.into_iter().flat_map(|color| color.to_array()));
         numbers.extend(eye.rim);
         for lid in &eye.lids {
             numbers.extend([lid.way.x, lid.way.y, lid.open, lid.shut]);
@@ -969,6 +1016,10 @@ struct View {
     line: f32,
     lit_end: [f32; 3],
     is_outline: u32,
+    flesh: [f32; 4],
+    mouth: [f32; 4],
+    raw: [f32; 4],
+    stain: [f32; 4],
 }
 
 /// The colors of the masks, one after the other, as the screen takes them. None of them looks
@@ -992,8 +1043,8 @@ pub struct Frame {
     pub show_bones: bool,
     /// How strongly the bones cover what is behind them, from 0 to 1.
     pub bone_strength: f32,
-    /// The ends of a bone to light up. It shows even if the others do not.
-    pub lit_bone: Option<[Vec3; 2]>,
+    /// A bone to light up. It shows even if the others do not.
+    pub lit_bone: Option<flesh_kernel::BoneLine>,
     /// Index of the [`Handle`](crate::Handle) to light up. It shows even if the bones do not.
     pub hot_handle: Option<usize>,
     /// Picks the shape of the handles.
@@ -1013,6 +1064,8 @@ struct Pressing {
 pub struct Renderer {
     format: wgpu::TextureFormat,
     strips: Strips,
+    /// Those of images that are drawn bit by bit, while the window waits.
+    bites: Strips,
     /// Those of outlines, which are drawn in between.
     outlines: Strips,
     /// Those of portraits, which must not mix up what is known about the image in the window.
@@ -1037,6 +1090,9 @@ pub struct Renderer {
     pressing: Option<Pressing>,
     /// Whether the creature is bound to one of those.
     is_pressed: bool,
+    /// Versions of all these without what the creature does not have.
+    slims: Slims,
+    lacks: Lacks,
     /// Whether to wait for what the card needs time to get ready for.
     is_patient: bool,
     bind_group: wgpu::BindGroup,
@@ -1052,6 +1108,8 @@ pub struct Renderer {
     scar_slope: f32,
     scar_height: f32,
     is_bone: bool,
+    /// What it is made of where nobody painted it.
+    shades: Shades,
     bounds: (Vec3, f32),
 }
 
@@ -1105,7 +1163,7 @@ impl Renderer {
         let is_hairy = matches!(body, Body::Hairy);
         let strips = || Strips::new(gpu.is_shared());
         let mut hair = HairLayer::new(gpu, format);
-        hair.set(gpu, &studio.seen_hair());
+        hair.set(gpu, &hair_in_clay(studio));
 
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
@@ -1141,6 +1199,7 @@ impl Renderer {
             shape,
             format,
             strips: strips(),
+            bites: Strips::for_bites(),
             outlines: strips(),
             portraits: strips(),
             distance: Cell::new(0.0),
@@ -1157,6 +1216,8 @@ impl Renderer {
             pressed: [None, None],
             pressing: None,
             is_pressed: false,
+            slims: Slims::default(),
+            lacks: Lacks::of(studio.seen()),
             is_patient: false,
             view_buffer,
             overlay: Overlay::default(),
@@ -1165,6 +1226,7 @@ impl Renderer {
             scar_slope: 0.0,
             scar_height: 0.0,
             is_bone: false,
+            shades: Shades::STANDARD,
             bounds: (Vec3::ZERO, 0.0),
         };
         renderer.measure(studio);
@@ -1232,7 +1294,7 @@ impl Renderer {
     }
 
     fn follow_hair(&mut self, gpu: &Gpu, studio: &Studio) {
-        let locks = studio.seen_hair();
+        let locks = hair_in_clay(studio);
         match studio.seen().drift() {
             Some(drift) => {
                 let carried = locks.iter().map(|lock| lock.carried(drift));
@@ -1281,6 +1343,7 @@ impl Renderer {
         if was_pressed != self.is_pressed {
             // The other one can take far longer or shorter.
             self.strips.doubt();
+            self.bites.doubt();
         }
         wants && ignored != self.map.ignores_press
     }
@@ -1311,7 +1374,44 @@ impl Renderer {
         std::mem::replace(&mut self.is_hairy, is_hairy) != is_hairy
     }
 
+    fn version(&self) -> Version {
+        Version {
+            abilities: Abilities {
+                presses: self.is_pressed,
+                lacks: self.lacks,
+                ..self.abilities
+            },
+            is_hairy: self.is_hairy,
+        }
+    }
+
+    /// Gets a version ready on the side that leaves out what the creature does not have, and
+    /// draws with it from when it is there. That is a lot faster. Call it before each image in a
+    /// window, once what draws all has come.
+    pub fn slim_down(&mut self, gpu: &Gpu) {
+        self.follow_slim(gpu, false);
+    }
+
+    /// The same, but waits for it. Returns whether that took any time.
+    pub(crate) fn slim_down_now(&mut self, gpu: &Gpu) -> bool {
+        self.follow_slim(gpu, true)
+    }
+
+    fn follow_slim(&mut self, gpu: &Gpu, is_patient: bool) -> bool {
+        let version = self.version();
+        let slims = &mut self.slims;
+        let is_new = slims.follow(gpu, self.format, &mut self.map, version, is_patient);
+        if is_new {
+            self.strips.doubt_a_little();
+            self.bites.doubt_a_little();
+        }
+        is_new
+    }
+
     fn pipeline(&self) -> &wgpu::RenderPipeline {
+        if let Some(slim) = self.slims.find(self.version()) {
+            return slim;
+        }
         let pipeline = if self.is_pressed {
             &self.pressed[usize::from(self.is_hairy)]
         } else if self.is_hairy {
@@ -1327,6 +1427,7 @@ impl Renderer {
         self.bald = Some(pipeline);
         // It may take far longer than the last one did.
         self.strips.doubt();
+        self.bites.doubt();
     }
 
     /// Catches up with a creature that has changed.
@@ -1357,12 +1458,20 @@ impl Renderer {
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
         let all = self.follow_press(gpu, studio).then(Change::all);
+        let lacks = Lacks::of(studio.seen());
+        if std::mem::replace(&mut self.lacks, lacks) != lacks {
+            // What draws it now may take longer.
+            self.strips.doubt();
+            self.bites.doubt();
+        }
         let change = all.as_ref().unwrap_or(change);
         let parts = studio.seen().parts().len();
         if change.is_other || parts > self.parts + self.parts / 4 {
             self.strips.doubt();
+            self.bites.doubt();
         } else if change.is_all {
             self.strips.doubt_a_little();
+            self.bites.doubt_a_little();
         }
         self.parts = parts;
         self.bind_group = bind(
@@ -1384,6 +1493,7 @@ impl Renderer {
         self.scar_slope = scars.slope() * steep;
         self.scar_height = scars.max_relief();
         self.is_bone = flesh.is_bones();
+        self.shades = *flesh.shades();
         let (center, radius) = flesh.bounding_sphere();
         self.bounds = (center, radius + self.scar_height);
     }
@@ -1407,7 +1517,8 @@ impl Renderer {
         while !self.draw_until(gpu, target, frame, &mut done, None) {}
     }
 
-    /// Goes on with an image, and stops soon after `until`. Returns whether it is finished.
+    /// Goes on with an image, and stops soon after `until`. Its pieces are small then, because
+    /// the hand has to wait for the last one. Returns whether it is finished.
     /// `done` keeps track of how far it is, and starts at 0. Nothing else may be drawn with this renderer in between.
     pub fn draw_until(
         &self,
@@ -1431,15 +1542,19 @@ impl Renderer {
         until: Option<Instant>,
     ) -> bool {
         let samples = frame.samples.max(1);
+        let strips = match until {
+            Some(_) => &self.bites,
+            None => &self.strips,
+        };
         self.look(gpu, frame, share, false);
         // What is still under way would count as time for the first piece.
         wait(gpu);
-        while let Some(piece) = self.strips.next(done, frame.size, samples) {
+        while let Some(piece) = strips.next(done, frame.size, samples) {
             let start = Instant::now();
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             self.draw_piece(gpu, &mut encoder, target, frame, piece, true, [None, None]);
             gpu.run(encoder);
-            self.strips.learn(piece.samples(samples), start.elapsed());
+            strips.learn(piece.samples(samples), start.elapsed());
             if gpu.is_lost() {
                 // Nothing that it is told now makes a difference.
                 *done = u32::MAX;
@@ -1450,7 +1565,7 @@ impl Renderer {
         }
         let is_done = *done >= frame.size[0] * frame.size[1];
         if is_done {
-            self.strips.finish();
+            strips.finish();
         }
         is_done
     }
@@ -1620,16 +1735,20 @@ impl Renderer {
         let distance = frame.camera.distance;
         if !is_outline && self.distance.replace(distance) > 1.5 * distance {
             self.strips.doubt();
+            self.bites.doubt();
         }
         let [width, height] = frame.size.map(|side| side as f32);
         let [right, up, forward] = frame.camera.axes();
         let half_height = OrbitCamera::HALF_HEIGHT;
         let (center, radius) = self.bounds;
-        let lit = frame.lit_bone.unwrap_or_default();
+        // A curved one is among the tiles.
+        let straight = frame.lit_bone.filter(|bone| bone.is_straight());
+        let lit = straight.unwrap_or_default().ends;
         let tiles = self.overlay.tiles(frame);
         let words = &tiles.words[..tiles.words.len().min(overlay::WORDS)];
         gpu.queue
             .write_buffer(&self.tiles, 0, bytemuck::cast_slice(words));
+        let shade = |stuff| self.shades.of_kind(stuff).extend(0.0).into();
         let view = View {
             eye: frame.camera.eye().into(),
             scar_slope: self.scar_slope,
@@ -1660,7 +1779,7 @@ impl Renderer {
                 Tool::Select | Tool::Plate | Tool::String | Tool::Cut
             )
             .into(),
-            lights_bone: frame.lit_bone.is_some().into(),
+            lights_bone: straight.is_some().into(),
             ground_middle: frame.ground.map_or([0.0; 2], |ground| ground.middle),
             ground_height: frame.ground.map_or(0.0, |ground| ground.floor.height),
             ground_square: frame.ground.map_or(1.0, |ground| ground.square),
@@ -1678,6 +1797,10 @@ impl Renderer {
             line: (height / 900.0).max(share).max(0.5),
             lit_end: lit[1].into(),
             is_outline: is_outline.into(),
+            flesh: shade(Stuff::Flesh),
+            mouth: shade(Stuff::Mouth),
+            raw: shade(Stuff::Raw),
+            stain: shade(Stuff::Stain),
         };
         send(size_of::<View>());
         gpu.queue
@@ -2103,6 +2226,92 @@ mod tests {
                 count < 30,
                 "{count} numbers are different after turning by {turn}"
             );
+        }
+    }
+
+    /// A ray that skims an edge can take more steps than it has. Behind the edge there is flesh.
+    #[test]
+    fn rays_that_run_out_of_steps_leave_no_holes() {
+        let gpu = match Gpu::open(&wgpu::Instance::default(), None) {
+            Ok(gpu) => gpu,
+            Err(error) => {
+                eprintln!("SKIPPED, no graphics device: {error}");
+                return;
+            }
+        };
+        let mut studio = Studio::new(clawed_arm());
+        // With the hand bent back, the palm is behind its edge.
+        for (joint, turn) in [("wrist", 0.6), ("elbow", 0.4)] {
+            assert!(
+                studio
+                    .turn_joint(joint, glam::Quat::from_rotation_z(turn))
+                    .is_some(),
+                "{joint}"
+            );
+        }
+        // Flesh pressed flat on the ground takes more steps everywhere.
+        for on_ground in [false, true] {
+            if on_ground {
+                let mut floor = studio.standing_on();
+                floor.height += 0.02;
+                studio.set_floor(floor);
+                studio.release_floor();
+                assert!(studio.press_flat() && studio.flesh().press().is_some());
+            }
+            let wrist = studio.flesh().part("wrist").unwrap().posed.end();
+            let renderers = [false, true].map(|runs_out| {
+                let abilities = Abilities {
+                    runs_out,
+                    ..Abilities::default()
+                };
+                Renderer::able(&gpu, SNAPSHOT, &studio, abilities)
+            });
+            for yaw in [1.6, 2.8] {
+                let mut camera = OrbitCamera::framing((wrist, 0.16));
+                camera.yaw = yaw;
+                let frame = Frame {
+                    camera,
+                    size: [160, 160],
+                    samples: 1,
+                    show_bones: false,
+                    bone_strength: 1.0,
+                    lit_bone: None,
+                    hot_handle: None,
+                    tool: Tool::Pose,
+                    ground: None,
+                    light: Light::default(),
+                };
+                // Flesh is far redder than what is behind it.
+                let covers = |renderer| -> Vec<bool> {
+                    let image = pixels(&gpu, renderer, &frame).unwrap();
+                    image
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|pixel| pixel[0] > pixel[2])
+                        .collect()
+                };
+                let [whole, short] = [covers(&renderers[0]), covers(&renderers[1])];
+                let flesh = whole.iter().filter(|covers| **covers).count();
+                assert!(
+                    flesh > 5000,
+                    "only {flesh} pixels of flesh at {yaw}, {on_ground}"
+                );
+                // The outline may be off by a pixel, but nothing further in.
+                let is_inside = |i: usize| {
+                    let [x, y] = [i % 160, i / 160];
+                    (2..158).contains(&x)
+                        && (2..158).contains(&y)
+                        && (0..25).all(|k| whole[(y + k / 5 - 2) * 160 + x + k % 5 - 2])
+                };
+                let holes = (0..short.len())
+                    .filter(|&i| !short[i] && is_inside(i))
+                    .count();
+                assert!(
+                    holes < 10,
+                    "{holes} holes in {flesh} pixels at {yaw}, {on_ground}"
+                );
+            }
         }
     }
 }

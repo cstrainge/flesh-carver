@@ -34,7 +34,7 @@ impl App {
         self.let_go();
         self.finish_tuning();
         self.next = Some(next);
-        if !self.studio.is_unsaved() {
+        if self.is_bare || !self.studio.is_unsaved() {
             self.go_on();
         }
     }
@@ -45,9 +45,11 @@ impl App {
             // The creature comes in the next step.
             Some(next) if self.waits_for_trip(&next) => {}
             Some(Next::New(clay)) => self.bring(Source::New(clay), None),
-            Some(Next::From(name)) => match prefabs::body(&name) {
+            Some(Next::From(name)) => match prefabs::model(&name) {
+                // That one is ready already.
+                Some(path) if shelf::is_sample(&path) => self.bring(Source::Demo, None),
                 Some(path) => self.bring(Source::From(path), None),
-                None => self.say(format!("there is no body called {name}")),
+                None => self.say(format!("{name} is not there anymore")),
             },
             Some(Next::Demo) => self.bring(Source::Demo, None),
             Some(Next::Open(path)) => self.bring(Source::Open(path), None),
@@ -108,6 +110,7 @@ impl App {
         self.tall = None;
         // Even the same file may have changed.
         self.reload = Reload::default();
+        self.take_up_layer();
         if let Some(missing) = self.missing() {
             self.say(missing);
         }
@@ -143,7 +146,6 @@ impl App {
         self.aim = None;
         self.tool = first_tool(starts_empty);
         self.close_choices();
-        self.has_begun = true;
         self.hovered = None;
         self.selected = None;
         self.naming = None;
@@ -235,6 +237,7 @@ impl App {
         let saved = self.studio.save_as(&path);
         if saved.is_ok() {
             self.path = Some(path);
+            self.keep_layer();
         }
         self.finish_saving(saved);
     }
@@ -301,10 +304,13 @@ impl App {
             self.errands.push(Errand::Work(Box::new(move || {
                 Picked::Drawn(wanted.into_par_iter().map(prefabs::Sketch::find).collect())
             })));
-        } else if let Some(path) = wanted.find_map(|prefab| prefab.drawn_from.clone()) {
+        } else if let Some((path, does)) =
+            wanted.find_map(|prefab| Some((prefab.drawn_from.clone()?, prefab.does)))
+        {
             self.is_drawing = true;
+            let is_watched = self.is_watched.clone();
             self.errands.push(Errand::Work(Box::new(move || {
-                let picture = prefabs::draw(&path);
+                let picture = prefabs::draw(&path, does, &is_watched);
                 Picked::Drawn(vec![(path, picture)])
             })));
         }
@@ -314,12 +320,15 @@ impl App {
         self.choices = None;
         self.prefabs = Vec::new();
         self.has_looked = false;
+        // The graphics card is needed for something else now.
+        let before = std::mem::replace(&mut self.is_watched, Arc::new(AtomicBool::new(true)));
+        before.store(false, Ordering::Relaxed);
     }
 
     pub(super) fn ask_where_to_keep_body(&mut self) {
         let dialog = self.bare_dialog().add_filter("Creatures", &["flesh"]);
         // Where the app looks for them.
-        let folder = prefabs::own_bodies();
+        let folder = prefabs::own_models();
         let dialog = match std::fs::create_dir_all(&folder) {
             Ok(()) => dialog.set_directory(folder),
             Err(_) => dialog,
@@ -342,9 +351,9 @@ impl App {
         if let Err(error) = std::fs::write(&path, text) {
             return self.say(format!("Nothing was saved: {error}"));
         }
-        self.say(match path.parent() == Some(&prefabs::own_bodies()) {
-            true => format!("You can start from {name} now, under Prefabs."),
-            false => format!("{name} is saved, but the app only finds prefabs in their folder."),
+        self.say(match path.parent() == Some(&prefabs::own_models()) {
+            true => format!("You can start from {name} now, in the start screen under Yours."),
+            false => format!("{name} is saved, but the start screen only shows those in the Starter Models folder."),
         });
     }
 
@@ -550,10 +559,8 @@ impl App {
         }
         let (name, to) = (engines::name(self.name()), project.name());
         let side = self.order.side / 1024;
-        let behind = export::left_behind(self.studio.strokes());
-        let behind = behind.map_or(String::new(), |what| format!(" {what}"));
         self.say(format!(
-            "Sending {name} to {to} with {side}K textures. That takes a minute or two.{behind}"
+            "Sending {name} to {to} with {side}K textures. That takes a minute or two."
         ));
         let settings = project.settings(Settings {
             side: self.order.side,
@@ -587,7 +594,7 @@ impl App {
                 Err(error) => format!("Nothing was sent: {error}"),
             };
             drop(sending);
-            Picked::Exported(told + &behind)
+            Picked::Exported(told)
         })));
     }
 
@@ -742,7 +749,7 @@ mod tests {
         let lock = flesh_kernel::Scar::lock(0.02, 0.5, &flesh, &run).unwrap();
         assert!(export::left_behind(&[vec![lock.clone()]]).is_some());
         assert!(export::left_behind(app.studio.strokes()).is_none());
-        let row = lock.with_row(flesh_kernel::FeatherRow {
+        let row = lock.clone().with_row(flesh_kernel::FeatherRow {
             count: 3,
             quills: std::sync::Arc::default(),
         });
@@ -750,12 +757,19 @@ mod tests {
         assert!(told.contains("eathers"), "{told}");
         let told = export::print(
             &flesh,
-            &[vec![lock]],
+            &[vec![lock.clone()]],
             &Print::default(),
             &folder.join("worm.stl"),
         );
         let told = told.unwrap();
-        assert!(told.contains("Hair"), "{told}");
+        assert!(!told.contains("hair"), "{told}");
+        // It reaches from the side of the worm to the tip of the hair, 0.6 of 0.98 m.
+        let bytes = fs::read(folder.join("worm.stl")).unwrap();
+        let wide = bytes[84..]
+            .chunks(50)
+            .map(|face| f32::from_le_bytes(face[12..16].try_into().unwrap()));
+        let [low, high] = wide.fold([0.0_f32; 2], |[low, high], x| [low.min(x), high.max(x)]);
+        assert!(high - low > 50.0, "no hair from {low} to {high}");
 
         app.errands();
         let order = Parcel {
@@ -776,6 +790,45 @@ mod tests {
         app.go_on_to(app.now());
         let shown = app.desk().message.unwrap();
         assert!(shown.starts_with("Exported worm.fbx"), "{shown}");
+
+        // Its hair comes along in what can show it, and a plain mesh says that it doesn't.
+        for (file, has_hair) in [
+            ("furry.fbx", true),
+            ("furry.glb", true),
+            ("furry.obj", false),
+        ] {
+            let path = folder.join(file);
+            let told = export::export(
+                "worm",
+                app.studio.armature(),
+                None,
+                &flesh,
+                &[],
+                None,
+                &[vec![lock.clone()]],
+                &[],
+                &path,
+                &export::Settings {
+                    side: 64,
+                    ..export::Settings::default()
+                },
+                &|_| (),
+            );
+            let told = told.unwrap().told;
+            assert_eq!(told.contains("hair"), !has_hair, "{told}");
+            let bytes = fs::read(&path).unwrap();
+            let is_in = bytes.windows(4).any(|part| part == b"hair");
+            assert_eq!(is_in, has_hair, "{file}");
+            if file.ends_with(".glb") {
+                let text = String::from_utf8_lossy(&bytes);
+                let pictures = text.split("\"uri\":\"").skip(1);
+                let pictures: Vec<_> = pictures.filter_map(|rest| rest.split('"').next()).collect();
+                assert!(pictures.len() > 3);
+                for picture in pictures {
+                    assert!(folder.join(picture).exists(), "{picture} is missing");
+                }
+            }
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 

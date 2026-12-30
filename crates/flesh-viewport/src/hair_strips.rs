@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use flesh_kernel::{Field, Mat3, Quat, Scar, Vec2, Vec3};
-use flesh_mesh::{Hold, StripBone, StripMesh, Strips, Texture};
+use flesh_mesh::{Hold, Strand, StripBone, StripMesh, Strips, Texture, Undercoat};
 use rayon::prelude::*;
 
 use crate::{
@@ -12,14 +12,38 @@ use crate::{
     studio::hung_feathers,
 };
 
-/// How many quads all hair gets in each version, from the finest to the lightest.
+/// How many quads all hair gets in each version, from the finest to the lightest. A thick coat
+/// gets more, see [`grown`].
 pub const BUDGETS: [usize; 3] = [15_000, 6_000, 2_000];
+/// With more locks than this the budgets grow along, up to so many times.
+const COAT: f32 = 10_000.0;
+const MOST_GROWTH: f32 = 4.0;
+/// How far from the middle of a strip the locks in it can be in each version, in thicknesses of
+/// one, and how much of the way out they need to have in common.
+const REACH: [f32; 3] = [2.5, 3.5, 5.0];
+const ALIKE: [f32; 3] = [0.85, 0.75, 0.6];
+/// Locks with fewer strands than this are single hairs. They don't share a strip.
+const SINGLE: f32 = 4.0;
+/// How many of them are left in each version, if they don't get more than a part of the budget.
+/// Those that are get wider for it, but not by more than that.
+const LEFT: [f32; 3] = [1.0, 0.5, 0.25];
+const MOST_SINGLE: f32 = 0.35;
+const WIDER: f32 = 2.0;
+/// Locks that are at least so much fur, with so many strands, color the skin under them.
+const FURRY: f32 = 0.5;
+const DENSE: f32 = 10.0;
+/// The pieces of a lock that color the skin under them.
+const HALF: usize = 7;
 /// How many quads each feather is long in each of them.
 const FEATHER_STEPS: [usize; 3] = [6, 3, 1];
 /// How many feathers go with one bone.
 const PANEL: usize = 3;
 /// The most kinds of hair that get a picture of their own, and the same for feathers.
 const KINDS: usize = 12;
+/// The same for single hairs.
+const SINGLE_KINDS: usize = 8;
+/// How often the kinds move to the middle of what is like them.
+const CENTERED: usize = 4;
 /// How far a lock turns before it takes one more quad.
 const BEND: f32 = 0.35;
 const MOST_STEPS: usize = 12;
@@ -34,6 +58,8 @@ pub struct Growth {
     pub strips: Vec<Strips>,
     /// What all of them show, in one set.
     pub pictures: Vec<Texture>,
+    /// What color it gives the skin that it hides.
+    pub under: Undercoat,
 }
 
 /// A lock with what it is on.
@@ -51,8 +77,14 @@ struct PanelOf {
     feathers: Vec<Lock>,
 }
 
+/// What the budgets are for so many locks. A coat of fur would look like leaves otherwise.
+fn grown(budgets: [usize; 3], locks: usize) -> [usize; 3] {
+    let more = (locks as f32 / COAT).clamp(1.0, MOST_GROWTH);
+    budgets.map(|budget| (budget as f32 * more) as usize)
+}
+
 /// Turns all hair and feathers into strips. `flesh` is the creature at rest. There is a version
-/// for each of the `budgets`, and `side` is how many pixels the pictures have along each side.
+/// for each of the `budgets`, which grow for a thick coat, and `side` is how many pixels the pictures have along each side.
 pub fn strips(flesh: &Field, strokes: &[Vec<Scar>], budgets: [usize; 3], side: usize) -> Growth {
     let all: Vec<_> = strokes
         .iter()
@@ -66,19 +98,46 @@ pub fn strips(flesh: &Field, strokes: &[Vec<Scar>], budgets: [usize; 3], side: u
     let panels = panels(flesh, strokes);
     let feathers: Vec<_> = panels.iter().flat_map(|panel| &panel.feathers).collect();
     if locks.is_empty() && feathers.is_empty() {
-        return Growth::default();
+        let bones: Vec<_> = panels.into_iter().map(|panel| panel.bone).collect();
+        let hidden = (!bones.is_empty()).then(|| Strips {
+            name: "feathers".into(),
+            bones,
+            versions: Default::default(),
+        });
+        return Growth {
+            strips: hidden.into_iter().collect(),
+            ..Growth::default()
+        };
     }
 
-    let (hair_kinds, hair_kind) = kinds(&locks.iter().map(|lock| &lock.lock).collect::<Vec<_>>());
-    let (vane_kinds, vane_kind) = kinds(&feathers);
-    let bunches = budgets.map(|budget| bunches(&locks, &hair_kind, budget));
+    // Single hairs have kinds of their own, or the coat would leave them no colors.
+    let (singles, shared): (Vec<usize>, Vec<usize>) =
+        (0..locks.len()).partition(|i| is_single(&locks[*i].lock));
+    let mut hair_kind = vec![0; locks.len()];
+    let mut hair_kinds = Vec::new();
+    let mut add_kinds = |which: &[usize], most| {
+        let some: Vec<_> = which.iter().map(|i| &locks[*i].lock).collect();
+        let (typical, kind) = kinds(&some, most);
+        for (i, kind) in which.iter().zip(kind) {
+            hair_kind[*i] = hair_kinds.len() + kind;
+        }
+        hair_kinds.extend(typical.into_iter().map(|k| which[k]));
+        hair_kinds.len()
+    };
+    let shared_kinds = add_kinds(&shared, KINDS);
+    add_kinds(&singles, SINGLE_KINDS);
+    let (vane_kinds, vane_kind) = kinds(&feathers, KINDS);
+    let budgets = grown(budgets, locks.len());
+    let bunches = [0, 1, 2].map(|i| bunches(&locks, &hair_kind, budgets[i], i));
     let tile = |lock: &Lock, group| Tile {
         lock: lock.clone(),
         group,
     };
-    // Of each kind of hair there is one lock, and then several together if there are any.
+    // Of each kind of hair there is one lock, and then several together if there are any. That
+    // can't be with single hairs, which come last.
     let single = hair_kinds.iter().map(|i| tile(&locks[*i].lock, None));
-    let wide = hair_kinds.iter().enumerate().map(|(kind, i)| {
+    let shared = &hair_kinds[..shared_kinds];
+    let wide = shared.iter().enumerate().map(|(kind, i)| {
         let is_so = |bunch: &&Vec<usize>| bunch.len() > 1 && hair_kind[bunch[0]] == kind;
         let some = bunches.iter().map(|all| all.iter().filter(is_so));
         let some = some.map(Vec::from_iter).find(|some| !some.is_empty());
@@ -88,12 +147,14 @@ pub fn strips(flesh: &Field, strokes: &[Vec<Scar>], budgets: [usize; 3], side: u
     let vanes = vane_kinds.iter().map(|i| tile(feathers[*i], None));
     let tiles: Vec<_> = single.chain(wide).chain(vanes).collect();
     let (places, pictures) = paint(&tiles, side);
-    let (hair_places, vane_places) = places.split_at(2 * hair_kinds.len());
+    let (hair_places, vane_places) = places.split_at(hair_kinds.len() + shared_kinds);
 
     let mut strips = Vec::new();
     if !locks.is_empty() {
         let version = |(budget, bunches): (&usize, &Vec<Vec<usize>>)| {
-            hair(&locks, &hair_kind, hair_places, *budget, bunches)
+            let [one, several] = [0..hair_kinds.len(), hair_kinds.len()..hair_places.len()];
+            let places = [&hair_places[one], &hair_places[several]];
+            hair(&locks, &hair_kind, places, *budget, bunches)
         };
         strips.push(Strips {
             name: "hair".into(),
@@ -109,7 +170,39 @@ pub fn strips(flesh: &Field, strokes: &[Vec<Scar>], budgets: [usize; 3], side: u
             bones: panels.into_iter().map(|panel| panel.bone).collect(),
         });
     }
-    Growth { strips, pictures }
+    Growth {
+        strips,
+        pictures,
+        under: undercoat(&locks),
+    }
+}
+
+fn is_single(lock: &Lock) -> bool {
+    lock.told()[0] < SINGLE
+}
+
+/// The color of all fur, where it lies.
+fn undercoat(locks: &[Rooted]) -> Undercoat {
+    let is_fur = |lock: &&Rooted| {
+        let told = lock.lock.told();
+        told[15] >= FURRY && told[0] >= DENSE
+    };
+    let fur: Vec<_> = locks.iter().filter(is_fur).map(|lock| &lock.lock).collect();
+    let thick = |lock: &Lock| lock.points()[THICKEST].1;
+    let mean = fur.iter().map(|lock| thick(lock)).sum::<f32>() / fur.len().max(1) as f32;
+    let mut under = Undercoat::new(1.5 * mean);
+    for lock in fur {
+        let told = lock.told();
+        let [root, tip] = [8, 11].map(|i| Vec3::from_slice(&told[i..i + 3]));
+        // Only as far as its middle: tips hang over bare skin beside the fur.
+        let pieces = lock.points().windows(2).enumerate();
+        for (i, pair) in pieces.take(HALF) {
+            let [(a, wide), (b, _)] = [pair[0], pair[1]];
+            let color = root.lerp(tip, i as f32 / HALF as f32);
+            under.add(0.5 * (a + b), color, 2.0 * wide * a.distance(b));
+        }
+    }
+    under
 }
 
 /// Where the bones of all feathers are in the pose of `flesh`, in the order that [`strips`] has
@@ -117,6 +210,40 @@ pub fn strips(flesh: &Field, strokes: &[Vec<Scar>], budgets: [usize; 3], side: u
 pub fn feather_bones(flesh: &Field, strokes: &[Vec<Scar>]) -> Vec<StripBone> {
     let panels = panels(flesh, strokes).into_iter();
     panels.map(|panel| panel.bone).collect()
+}
+
+/// All hair and feathers on `flesh`, which may be posed, for a print.
+pub fn strands(flesh: &Field, strokes: &[Vec<Scar>]) -> Vec<Strand> {
+    let all: Vec<_> = strokes.iter().flatten().collect();
+    let locks = all.par_iter().filter_map(|scar| rooted(flesh, scar, 0));
+    let mut strands: Vec<_> = locks
+        .map(|rooted| Strand {
+            points: rooted.lock.points().to_vec(),
+            side: None,
+        })
+        .collect();
+    let feathers = panels(flesh, strokes)
+        .into_iter()
+        .flat_map(|panel| panel.feathers);
+    strands.extend(feathers.map(|lock| {
+        let points = lock.points().iter().enumerate();
+        let points = points.map(|(i, (at, wide))| {
+            let t = i as f32 / (lock.points().len() - 1) as f32;
+            (*at, wide * vane(t))
+        });
+        Strand {
+            points: points.collect(),
+            side: lock.vane_side(),
+        }
+    }));
+    strands
+}
+
+/// How far a feather goes to the sides at a place from 0 at its root to 1 at its tip, relative
+/// to the most. As in hair.wgsl.
+fn vane(t: f32) -> f32 {
+    let open = (t / 0.3).clamp(0.0, 1.0);
+    (open * open * (3.0 - 2.0 * open) * (1.0 - t.powi(5))).sqrt()
 }
 
 fn rooted<'a>(flesh: &Field, scar: &'a Scar, seed: u32) -> Option<Rooted<'a>> {
@@ -177,7 +304,7 @@ fn panels(flesh: &Field, strokes: &[Vec<Scar>]) -> Vec<PanelOf> {
 }
 
 /// The locks that are typical, by number, and which of those each lock is the most like.
-fn kinds(locks: &[&Lock]) -> (Vec<usize>, Vec<usize>) {
+fn kinds(locks: &[&Lock], most: usize) -> (Vec<usize>, Vec<usize>) {
     let traits = |lock: &Lock| {
         let told = lock.told();
         let long: f32 = lock
@@ -186,7 +313,7 @@ fn kinds(locks: &[&Lock]) -> (Vec<usize>, Vec<usize>) {
             .map(|p| p[0].0.distance(p[1].0))
             .sum();
         let slim = lock.points()[THICKEST].1 / long.max(1e-6);
-        let mut traits = [0.0; 14];
+        let mut traits = [0.0; 16];
         traits[0] = 0.2 * told[0].max(1.0).log2();
         traits[1] = 0.25 * slim.max(1e-3).log2();
         // The way it lies, how many waves there are, and colors as the eye tells them apart.
@@ -201,6 +328,10 @@ fn kinds(locks: &[&Lock]) -> (Vec<usize>, Vec<usize>) {
         for i in 0..6 {
             traits[8 + i] = 2.0 * told[8 + i].max(0.0).sqrt();
         }
+        // Brown and red are as bright as each other, and still not the same hair.
+        let [red, green, blue] = [11, 12, 13].map(|i| told[i].max(0.0) + 0.01);
+        traits[14] = 3.0 * (green / red).sqrt();
+        traits[15] = 1.5 * (blue / red).sqrt();
         traits
     };
     let traits: Vec<_> = locks.iter().map(|lock| traits(lock)).collect();
@@ -218,7 +349,7 @@ fn kinds(locks: &[&Lock]) -> (Vec<usize>, Vec<usize>) {
     // count less than a patch of them.
     let mut typical = Vec::new();
     let mut missed = vec![100.0; alike.len()];
-    while typical.len() < KINDS {
+    while typical.len() < most {
         let weigh = |k: &usize| missed[*k] * (alike[*k].1 as f32).sqrt();
         let next = (0..alike.len()).max_by(|a, b| weigh(a).total_cmp(&weigh(b)));
         let Some(next) = next.filter(|next| missed[*next] > 1e-3) else {
@@ -229,12 +360,34 @@ fn kinds(locks: &[&Lock]) -> (Vec<usize>, Vec<usize>) {
             *missed = missed.min(apart(*first, alike[next].0));
         }
     }
-    let nearest = (0..locks.len()).map(|i| {
-        let all = 0..typical.len();
-        let least = all.min_by(|a, b| apart(i, typical[*a]).total_cmp(&apart(i, typical[*b])));
-        least.unwrap_or(0)
-    });
-    let nearest = nearest.collect();
+    let nearest = |typical: &[usize]| -> Vec<usize> {
+        let nearest = |i: usize| {
+            let all = 0..typical.len();
+            let least = all.min_by(|a, b| apart(i, typical[*a]).total_cmp(&apart(i, typical[*b])));
+            least.unwrap_or(0)
+        };
+        (0..locks.len()).map(nearest).collect()
+    };
+    // Those are the odd ones out, so each hands over to the one in the middle of its kind.
+    for _ in 0..CENTERED {
+        let mut middle = vec![([0.0; 16], 0.0); typical.len()];
+        let kind = nearest(&typical);
+        for (traits, kind) in traits.iter().zip(&kind) {
+            let (sum, count) = &mut middle[*kind];
+            sum.iter_mut().zip(traits).for_each(|(sum, v)| *sum += v);
+            *count += 1.0;
+        }
+        let mut least = vec![f32::MAX; typical.len()];
+        for (i, kind) in kind.into_iter().enumerate() {
+            let (sum, count) = &middle[kind];
+            let pairs = traits[i].iter().zip(sum);
+            let off = pairs.map(|(v, sum)| (v - sum / count).powi(2)).sum();
+            if off < least[kind] {
+                (least[kind], typical[kind]) = (off, i);
+            }
+        }
+    }
+    let nearest = nearest(&typical);
     (typical, nearest)
 }
 
@@ -250,23 +403,90 @@ fn steps(lock: &Lock) -> usize {
     (1 + (bend / BEND) as usize).min(MOST_STEPS)
 }
 
-/// Which locks share a strip. Each has its own if there are few enough for the budget.
-fn bunches(locks: &[Rooted], kind: &[usize], budget: usize) -> Vec<Vec<usize>> {
+/// Whether some locks are too far apart to show them on one flat strip.
+fn is_too_wide(locks: &[Rooted], bunch: &[usize], version: usize) -> bool {
+    if bunch.len() < 2 {
+        return false;
+    }
+    let share = 1.0 / bunch.len() as f32;
+    let mean = |of: &dyn Fn(&Rooted) -> Vec3| -> Vec3 {
+        bunch.iter().map(|i| of(&locks[*i])).sum::<Vec3>() * share
+    };
+    let middle = mean(&|lock| lock.root);
+    let end = mean(&|lock| lock.lock.points()[15].0);
+    let out = mean(&|lock| lock.out).normalize_or_zero();
+    let thick = bunch.iter().map(|i| locks[*i].lock.points()[THICKEST].1);
+    let far = REACH[version] * thick.sum::<f32>() * share;
+    bunch.iter().map(|i| &locks[*i]).any(|lock| {
+        lock.root.distance(middle) > far
+            || lock.lock.points()[15].0.distance(end) > 1.5 * far
+            || lock.out.dot(out) < ALIKE[version]
+    })
+}
+
+/// Which locks share a strip. Each has its own if there are few enough for the budget. Some may
+/// be left out where even that is not enough.
+fn bunches(locks: &[Rooted], kind: &[usize], budget: usize, version: usize) -> Vec<Vec<usize>> {
     let want: usize = locks.iter().map(|lock| steps(&lock.lock)).sum();
     let mean = want as f32 / locks.len().max(1) as f32;
     let most = (budget as f32 / mean.clamp(1.0, 2.0)) as usize;
     if most >= locks.len() {
         return (0..locks.len()).map(|i| vec![i]).collect();
     }
-    let mut groups = BTreeMap::<_, Vec<usize>>::new();
+    let mut groups = [BTreeMap::<_, Vec<usize>>::new(), BTreeMap::new()];
+    let mut singles = 0;
     for (i, lock) in locks.iter().enumerate() {
+        let is_single = is_single(&lock.lock);
+        singles += usize::from(is_single);
+        let groups = &mut groups[usize::from(is_single)];
         groups.entry((lock.bone, kind[i])).or_default().push(i);
     }
-    let mut bunches = Vec::new();
-    for group in groups.into_values() {
-        let share = (group.len() * most / locks.len()).max(1);
-        split(locks, group, share, &mut bunches);
+    let [shared, single] = groups;
+    // Fewer hairs look like hairs, and many on one strip like a sheet.
+    let left = (singles as f32 * LEFT[version]).min(most as f32 * MOST_SINGLE);
+    let mut alone = Vec::new();
+    for group in single.into_values() {
+        let share = (group.len() as f32 * left / singles as f32).round() as usize;
+        let first = alone.len();
+        split(locks, group, share, &mut alone);
+        for bunch in &mut alone[first..] {
+            *bunch = vec![bunch[bunch.len() / 2]];
+        }
     }
+    let most = most.saturating_sub(alone.len()).max(1);
+    let all = |most: usize| {
+        let mut bunches = Vec::new();
+        for group in shared.values() {
+            let share = (group.len() * most / (locks.len() - singles)).max(1);
+            let first = bunches.len();
+            split(locks, group.clone(), share, &mut bunches);
+            let mut left = bunches.split_off(first);
+            while let Some(bunch) = left.pop() {
+                match is_too_wide(locks, &bunch, version) {
+                    true => split(locks, bunch, 2, &mut left),
+                    false => bunches.push(bunch),
+                }
+            }
+        }
+        bunches
+    };
+    // Those that were too wide make it more strips than there should be.
+    let mut fewer = most;
+    let mut bunches = all(most);
+    for _ in 0..4 {
+        if bunches.len() <= most {
+            break;
+        }
+        fewer = fewer * most / bunches.len();
+        bunches = all(fewer);
+    }
+    let many = bunches.len();
+    if many > most {
+        let is_left = |i: usize| (i + 1) * most / many > i * most / many;
+        let mut i = 0..;
+        bunches.retain(|_| i.next().is_some_and(is_left));
+    }
+    bunches.extend(alone);
     bunches
 }
 
@@ -290,7 +510,7 @@ impl Group {
 fn hair(
     locks: &[Rooted],
     kind: &[usize],
-    places: &[Place],
+    [one, several]: [&[Place]; 2],
     budget: usize,
     bunches: &[Vec<usize>],
 ) -> StripMesh {
@@ -304,15 +524,24 @@ fn hair(
     let all: usize = bunches.iter().map(want).sum();
     let crossed = (budget / all).clamp(1, CROSSED);
     let less = (budget as f32 / all as f32).min(1.0);
+    let singles = locks.iter().filter(|lock| is_single(&lock.lock)).count();
+    let is_left = |bunch: &&Vec<usize>| is_single(&locks[bunch[0]].lock);
+    let left = bunches.iter().filter(is_left).count();
+    let wider = (singles as f32 / left.max(1) as f32)
+        .sqrt()
+        .clamp(1.0, WIDER);
     let mut mesh = StripMesh::default();
     for bunch in bunches {
         let steps = ((want(bunch) as f32 * less) as usize).max(1);
         let kind = kind[bunch[0]];
         let place = match bunch.len() > 1 {
-            true => places[places.len() / 2 + kind],
-            false => places[kind],
+            true => several[kind],
+            false => one[kind],
         };
-        let reach = places[kind].reach;
+        let mut reach = one[kind].reach;
+        if is_single(&locks[bunch[0]].lock) {
+            reach *= wider;
+        }
         lay(&mut mesh, locks, bunch, steps, crossed, place, reach);
     }
     mesh
@@ -520,5 +749,72 @@ fn add(mesh: &mut StripMesh, rows: &[Row], place: Place, flips: bool, hold: Hold
         }
         mesh.quads.push(quad);
         mesh.uvs.push(uvs);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flesh_kernel::HairLook;
+
+    use super::*;
+
+    /// Locks all around a round limb that goes up, each lying along it.
+    fn around(count: usize, fill: f32) -> Vec<Rooted<'static>> {
+        let lock = |i: usize| {
+            let angle = i as f32 * std::f32::consts::TAU / count as f32;
+            let out = Vec3::new(angle.cos(), 0.0, angle.sin());
+            let root = 0.05 * out;
+            let run = [root, root + 0.02 * Vec3::Y + 0.005 * out];
+            let look = HairLook::default();
+            Rooted {
+                lock: Lock::draped(&|_| 1.0, &run, 0.005, fill, look, i as u32),
+                root,
+                out,
+                bone: "leg",
+            }
+        };
+        (0..count).map(lock).collect()
+    }
+
+    #[test]
+    fn a_strip_does_not_reach_around_a_limb() {
+        let locks = around(60, 0.5);
+        let kind = vec![0; locks.len()];
+        for (version, budget) in [40, 20, 8].into_iter().enumerate() {
+            let bunches = bunches(&locks, &kind, budget, version);
+            assert!(!bunches.is_empty() && bunches.len() <= budget);
+            for bunch in &bunches {
+                assert!(!is_too_wide(&locks, bunch, version), "{bunch:?}");
+            }
+        }
+        let sides: Vec<_> = (0..60).step_by(30).collect();
+        assert!(is_too_wide(&locks, &sides, 2));
+    }
+
+    #[test]
+    fn single_hairs_get_fewer_instead_of_sharing_a_strip() {
+        let locks = around(60, 0.0);
+        let bunches = bunches(&locks, &[0; 60], 20, 1);
+        assert!(bunches.iter().all(|bunch| bunch.len() == 1));
+        assert_eq!(bunches.len(), 7);
+    }
+
+    #[test]
+    fn single_hairs_keep_their_place_beside_a_thick_coat() {
+        let mut locks = around(400, 0.6);
+        locks.extend(around(40, 0.0));
+        let kind: Vec<_> = (0..440).map(|i| usize::from(i >= 400)).collect();
+        for (version, left) in [(0, 35), (1, 20), (2, 10)] {
+            let bunches = bunches(&locks, &kind, 100, version);
+            let singles: Vec<_> = bunches.iter().filter(|b| b[0] >= 400).collect();
+            assert!(singles.iter().all(|bunch| bunch.len() == 1));
+            assert_eq!(singles.len(), left, "in version {version}");
+        }
+    }
+
+    #[test]
+    fn only_a_thick_coat_gets_more_than_the_budget() {
+        assert_eq!(grown(BUDGETS, 3_000), BUDGETS);
+        assert_eq!(grown(BUDGETS, 1_000_000), BUDGETS.map(|budget| 4 * budget));
     }
 }

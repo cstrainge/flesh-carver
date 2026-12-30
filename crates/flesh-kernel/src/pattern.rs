@@ -6,7 +6,7 @@ use std::{
 
 use glam::{Quat, Vec3};
 
-use crate::{Armature, Field, Form, Plate, Spot, capsule::square_front};
+use crate::{Armature, Field, Plate, Spot, capsule::square_front};
 
 /// Steps from the middle of a plate to a corner.
 const STEPS: usize = 8;
@@ -102,7 +102,7 @@ impl Pattern {
             loose: 0.0,
             ride: None,
             sink: 0.0,
-            color: Form::BONE,
+            color: crate::Stuff::Plate.shown(),
             shine: 0.0,
         };
         let mut pattern = Self {
@@ -754,7 +754,7 @@ impl Field {
             return p;
         };
         let bone = &bone.posed;
-        let radius = p.distance(bone.start().lerp(bone.end(), bone.coords(p).t));
+        let radius = p.distance(bone.middle(bone.coords(p).t));
         // Over a joint it goes smoothly from bone to bone.
         let weights = self.weights(p, radius);
         let sum = weights

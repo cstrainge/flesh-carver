@@ -4,6 +4,7 @@
 use flesh_creature::MaskLabel;
 use flesh_kernel::{Brush, CAPTURED};
 
+pub use crate::sliders::{layer_menu, layer_strengths};
 use crate::{
     Kind, MASK_COLORS, Print, Room, Tool, TurnGrip,
     colors::{Color, NOD, SWAY, TWIST},
@@ -354,7 +355,7 @@ mod tests {
         let creature = Creature::demo();
         let camera = app::first_view(&creature.studio, false);
         let mut app = app::start_in(None, creature, camera, true);
-        app.act(Action::Demo);
+        app.act(Action::GoBack);
         app
     }
 

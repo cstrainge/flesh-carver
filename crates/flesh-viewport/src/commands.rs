@@ -106,6 +106,10 @@ pub enum Sight {
     Setting(String),
     About,
     Preferences,
+    /// What a creature can start from, in the grid of ready parts.
+    Bodies,
+    /// The color of clay that nobody has painted.
+    BaseClay,
 }
 
 impl Command {
@@ -616,11 +620,10 @@ fn everything(desk: &Desk<'_>) -> Vec<Command> {
 fn files(desk: &Desk<'_>) -> Vec<Command> {
     let is_demo = desk.saved == Saved::Never;
     let mut list = vec![
-        Command::new(
-            "New creature",
-            "Starts from a torso",
-            Action::New(Clay::Torso),
-        )
+        Command {
+            shows: Some(Sight::Bodies),
+            ..Command::new("New creature", "Asks what to start from", Action::Choose)
+        }
         .under(Menu::File, 0)
         .keys([with_command("n")]),
         Command::new(
@@ -680,6 +683,16 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         }
         .under(Menu::Edit, 4)
         .keys([with_command(",")]),
+        Command {
+            run: Vec::new(),
+            shows: Some(Sight::BaseClay),
+            ..Command::new(
+                "Base clay color",
+                "The color of everything you haven't painted yet",
+                Action::Undo,
+            )
+        }
+        .under(Menu::Edit, 4),
     ];
     if let Some(choices) = desk.choices {
         list.extend(choices.iter().map(|path| {
@@ -706,10 +719,12 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             .keys([with_both("s")])
             .unless(is_demo, why),
         Command::new(
-            "Keep as prefab",
+            "Keep as starter model",
             "The whole creature, to start others from",
             Action::KeepBody,
         )
+        // As it was called at first, for those who gave it a key.
+        .id("keep-as-prefab")
         .under(Menu::File, 1),
         Command::new(
             "Export whole creature",
@@ -1529,7 +1544,7 @@ mod tests {
     fn everything() -> Vec<Command> {
         let mut app = table();
         let mut list = all(&app.desk());
-        app.act(Action::Demo);
+        app.act(Action::GoBack);
         for tool in Tool::ALL {
             app.act(Action::Pick(tool));
             for command in all(&app.desk()) {

@@ -3,9 +3,10 @@ use gpui_component::input::InputState;
 
 use flesh_creature::Clay;
 use flesh_viewport::{
-    Anatomy, HairWay, Tool,
+    Anatomy, HairWay, Tool, base_clay,
     keymap::{Cap, Keymap, Keys, Role},
-    prefs::{self, Choices, Preference},
+    place::Panels,
+    prefs::{self, Choices, Folders, Preference},
     settings::About,
 };
 
@@ -432,15 +433,15 @@ fn the_window_goes_on_while_a_creature_opens(cx: &mut TestAppContext) {
         });
     };
     ask(cx);
-    // It can be called off, and leads back to the first card.
+    // It can be called off, and leads back to what was there.
     shell.update_in(cx, |shell, window, cx| {
         shell.act(Action::StopOpening, window, cx);
     });
     cx.run_until_parked();
     shell.read_with(cx, |shell, _| {
         assert!(!shell.app.is_opening());
-        assert!(shell.app.desk().choices.is_some());
-        assert_ne!(shell.app.desk().name, "kept");
+        assert!(shell.app.desk().choices.is_none());
+        assert_eq!(shell.app.desk().name, "arm");
     });
     ask(cx);
     cx.run_until_parked();
@@ -795,16 +796,96 @@ fn a_sign_says_which_edit_layer_is_in_hand(cx: &mut TestAppContext) {
     let sign = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.rooms.sign());
     assert_eq!(sign(cx), None);
     act(&shell, Action::NewLayer, cx);
-    let [left, top, ..] = sign(cx).expect("there is a sign");
-    shell.update(cx, |shell, _| shell.side.open(About::Tool));
+    assert!(sign(cx).is_some());
+    // The plain creature is said as well, once there is something else.
+    act(&shell, Action::PickLayer(None), cx);
+    assert!(sign(cx).is_some());
+    act(&shell, Action::Undo, cx);
+    assert_eq!(sign(cx), None);
+
+    // Where the settings are away, there is a way to the list before there is a layer.
+    cx.simulate_resize(size(px(640.0), px(420.0)));
+    cx.run_until_parked();
+    let [left, top, ..] = sign(cx).expect("there is a way to the list");
     let at = point(px(left + 12.0), px(top + 12.0));
     cx.simulate_click(at, gpui::Modifiers::default());
-    assert_eq!(
-        shell.read_with(cx, |shell, _| shell.side.tab()),
-        About::Creature
+    let [side, tab] = shell.read_with(cx, |shell, _| {
+        let is_tool = shell.side.tab() == About::Tool;
+        [shell.rooms.side > 0.0, is_tool]
+    });
+    assert!(
+        side && tab,
+        "the list is there, and the settings are the same"
     );
-    act(&shell, Action::PickLayer(None), cx);
     assert_eq!(sign(cx), None);
+}
+
+#[gpui::test]
+fn one_click_adds_hides_or_fades_an_edit_layer(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    // From the bottom right corner of the list, which is where it hangs.
+    let [right, bottom] = shell.read_with(cx, |shell, _| {
+        let [width, height] = shell.rooms.window;
+        [width, height - shell.rooms.bottom]
+    });
+    let left = right - 272.0;
+    let click = |x: f32, up: f32, cx: &mut VisualTestContext| {
+        cx.simulate_click(point(px(x), px(bottom - up)), gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    let layers = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            let desk = shell.app.desk();
+            let in_hand = desk.layer.as_ref().map(|layer| layer.label.clone());
+            let states = desk.sliders.iter().filter_map(|slider| slider.layer);
+            let states = states.map(|state| state.is_hidden);
+            (states.collect::<Vec<_>>(), in_hand)
+        })
+    };
+    let (new, plain, first) = (25.0, 64.0, 98.0);
+    let before = layers(cx).0.len();
+    click(left + 100.0, new, cx);
+    // The button is still there.
+    click(left + 100.0, new, cx);
+    let (states, in_hand) = layers(cx);
+    assert_eq!(states.len(), before + 2);
+    let last = in_hand.expect("the new one is in hand");
+    click(left + 100.0, plain, cx);
+    assert_eq!(layers(cx).1, None);
+    // Hiding one does not take it in hand.
+    click(left + 28.0, first, cx);
+    let (states, in_hand) = layers(cx);
+    assert_eq!(states.iter().filter(|is_hidden| **is_hidden).count(), 1);
+    assert_eq!(in_hand, None);
+    click(left + 28.0, first, cx);
+    // Neither does fading it.
+    click(right - 75.0, first, cx);
+    let faded = shell.read_with(cx, |shell, _| {
+        let desk = shell.app.desk();
+        let layers = desk.sliders.iter().filter(|slider| slider.layer.is_some());
+        layers.filter(|layer| layer.value < 0.9).count()
+    });
+    assert_eq!((faded, layers(cx).1), (1, None));
+    assert!(!shell.read_with(cx, |shell, _| shell.side.is_pulling()));
+    // The upper row is the one that was made last.
+    click(left + 80.0, first + 34.0, cx);
+    assert_eq!(layers(cx).1, Some(last.clone()));
+    // Nothing moves when the one in hand is hidden, so the same spot brings it back.
+    for is_hidden in [true, false] {
+        click(left + 28.0, first + 34.0, cx);
+        let (states, in_hand) = layers(cx);
+        assert_eq!(states.last(), Some(&is_hidden));
+        assert_eq!(in_hand.as_ref(), Some(&last));
+    }
+    // The menu goes away with a click beside it, and that click does nothing else.
+    let is_open = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.side.open_layer.is_some())
+    };
+    click(right - 28.0, first + 34.0, cx);
+    assert!(is_open(cx));
+    click(left + 100.0, plain, cx);
+    assert!(!is_open(cx));
+    assert_eq!(layers(cx).1, Some(last));
 }
 
 #[gpui::test]
@@ -1179,6 +1260,46 @@ fn the_preferences_fit_any_window(cx: &mut TestAppContext) {
     }
 }
 
+/// One drag is one change, the creature shows it at once, and Undo takes it back.
+#[gpui::test]
+fn the_base_clay_follows_a_drag_and_can_be_undone(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    let clay = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.app.desk().clay);
+    let page =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.preferences.is_some());
+    for (width, height) in [(1600.0, 1000.0), (640.0, 420.0)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        shell.update_in(cx, |shell, window, cx| shell.open_base_clay(window, cx));
+        cx.run_until_parked();
+        assert_eq!(clay(cx), base_clay::STANDARD);
+        let places = shell.read_with(cx, |shell, _| shell.preferences.as_ref().unwrap().places());
+        assert_eq!(places.len(), 3);
+        for at in &places {
+            let end = at.bottom_right();
+            assert!(at.left() >= px(0.0) && at.top() >= px(0.0), "{at:?}");
+            assert!(end.x <= px(width) && end.y <= px(height), "{at:?}");
+        }
+        // Up from the buttons, over the bar with the hues, into the square.
+        let from = point(places[1].center().x, places[0].top() - px(80.0));
+        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        let first = clay(cx);
+        assert_ne!(first, base_clay::STANDARD);
+        cx.simulate_mouse_move(
+            from + point(px(40.0), px(-20.0)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        assert_ne!(clay(cx), first);
+        cx.simulate_mouse_up(from, MouseButton::Left, Default::default());
+        act(&shell, Action::Prefer(Preference::Undo), cx);
+        assert_eq!(clay(cx), base_clay::STANDARD);
+        cx.simulate_keystrokes("escape");
+        assert!(page(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!page(cx));
+    }
+}
+
 #[gpui::test]
 fn what_was_open_and_folded_comes_back(cx: &mut TestAppContext) {
     let (shell, cx) = open_arm(cx);
@@ -1199,6 +1320,37 @@ fn what_was_open_and_folded_comes_back(cx: &mut TestAppContext) {
         assert_eq!(shell.bar.own_pins(), Some(vec!["Cut".into()]));
         assert!(shell.app.desk().has_help_open);
     });
+}
+
+/// Also in the window that is open already, which would write down its own otherwise.
+#[gpui::test]
+fn pinned_tools_come_along_with_an_import(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    let pins = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.bar.own_pins());
+    let before = pins(cx);
+    let panels = Panels {
+        pins: Some(vec!["Cut".into()]),
+        ..Panels::default()
+    };
+    let choices = Choices::default();
+    let name = format!("flesh-pins-{}.toml", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let text = prefs::exported(&choices, Some((&Folders::default(), &panels)));
+    std::fs::write(&path, text).unwrap();
+    preferences(&shell, cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.app.read_prefs(&path);
+        shell.follow(window, cx);
+    });
+    cx.run_until_parked();
+    let taken = Preference::Take(Box::new(choices));
+    act(&shell, Action::Prefer(taken), cx);
+    cx.run_until_parked();
+    assert_eq!(pins(cx), panels.pins);
+    act(&shell, Action::Prefer(Preference::Undo), cx);
+    cx.run_until_parked();
+    assert_eq!(pins(cx), before);
+    std::fs::remove_file(path).unwrap();
 }
 
 #[gpui::test]

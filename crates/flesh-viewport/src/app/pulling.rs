@@ -40,6 +40,13 @@ impl App {
             return;
         }
         if let Some((at, _)) = self.touch() {
+            if let Some(bends) = self.studio.bow_drag(at) {
+                self.changed = true;
+                if !bends {
+                    self.say(BENDING_STAYS);
+                }
+                return;
+            }
             if !self.studio.segment_drag(at)
                 && !self.studio.joint_grip_drag(at, self.follow())
                 && !self.studio.limb_drag(&self.camera, at)
@@ -290,7 +297,7 @@ impl App {
             let away = (to.x - self.pressed_at.x).hypot(to.y - self.pressed_at.y);
             self.is_dragged = away > shake;
             // Brushes work at once. The rest may still be a click.
-            if !matches!(drag, Drag::Paint | Drag::Sculpt) {
+            if !matches!(drag, Drag::Paint | Drag::Sculpt) && !self.plug_draws() {
                 if !self.is_dragged {
                     return;
                 }
@@ -309,6 +316,7 @@ impl App {
             }
             Drag::Pan => self.camera.pan(turn[0], turn[1]),
             Drag::Zoom => self.zoom(-ZOOM * turn[1]),
+            Drag::Plug if self.plug_draws() => self.go_along(from, to),
             // Drawing moves what is in hand, so a fast mouse costs nothing extra.
             Drag::Joint
             | Drag::Muscle
@@ -337,16 +345,21 @@ impl App {
             Drag::Sculpt if self.studio.is_moving_lump() => {}
             Drag::Line if !self.studio.is_drawing_line() => {}
             Drag::Paint | Drag::Sculpt | Drag::Plate | Drag::String | Drag::Lock | Drag::Line => {
-                if self.trail.is_empty() {
-                    self.trail.push((from, self.pressed));
-                }
-                // One that has just left does not press like a mouse all of a sudden.
-                if self.pen.is_some() {
-                    self.pressed = self.firmness();
-                }
-                self.trail.push((to, self.pressed));
+                self.go_along(from, to);
             }
         }
+    }
+
+    /// Remembers all of the way that the pointer takes, for what draws.
+    fn go_along(&mut self, from: Point, to: Point) {
+        if self.trail.is_empty() {
+            self.trail.push((from, self.pressed));
+        }
+        // One that has just left does not press like a mouse all of a sudden.
+        if self.pen.is_some() {
+            self.pressed = self.firmness();
+        }
+        self.trail.push((to, self.pressed));
     }
 
     /// Takes the brush along all that the pointer did since the last time. It waits for the
@@ -406,6 +419,10 @@ impl App {
                         self.studio.lock_drag(&self.camera, place);
                     }
                 }
+            }
+            Drag::Plug => {
+                self.lead_plug(spots);
+                self.warn_of_lost_clay();
             }
             Drag::Line => {
                 for (at, _) in spots {
@@ -848,6 +865,9 @@ impl App {
             }
             Some((_, Drag::Part)) => {
                 self.pull_part();
+                if self.studio.bow_release() {
+                    return;
+                }
                 if !self.studio.segment_release()
                     && !self.studio.joint_grip_release()
                     && !self.studio.limb_release()

@@ -11,8 +11,8 @@
 //! not among them: `Studio::grab` can be in use along with a part, which pulls at joints too.
 
 use super::{
-    Studio, expressions::TugGrab, eyes::EyeGrab, faces::FaceGrab, fan::FanGrab, group::GroupGrab,
-    joint_gizmo::JointGrab, limbs::LimbGrab, limits::TurnGrab, mouths::JawGrab,
+    Studio, bows::BowGrab, expressions::TugGrab, eyes::EyeGrab, faces::FaceGrab, fan::FanGrab,
+    group::GroupGrab, joint_gizmo::JointGrab, limbs::LimbGrab, limits::TurnGrab, mouths::JawGrab,
     muscle_groups::MusclesGrab, plates::PlateGrab, segments::SegmentGrab, select::SelectGrab,
     solid_gizmo::SolidGrab, straps::StrapGrab, strings::StringGrab, webs::WebGrab,
 };
@@ -68,6 +68,7 @@ macro_rules! holdable {
 }
 
 holdable! {
+    Bow(BowGrab),
     Eye(EyeGrab),
     Face(FaceGrab),
     Fan(FanGrab),
@@ -120,6 +121,7 @@ impl Studio {
     fn put_down(&mut self) {
         match self.in_hand.0 {
             None => {}
+            Some(Held::Bow(_)) => drop(self.bow_release()),
             Some(Held::Eye(_)) => self.eye_release(),
             Some(Held::Face(_)) => self.face_release(),
             Some(Held::Fan(_)) => drop(self.fan_release()),
