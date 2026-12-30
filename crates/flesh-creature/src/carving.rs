@@ -114,8 +114,8 @@ use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
 use flesh_kernel::{
     Anchor, Armature, Brush, Coords, FatKind, FeatherRow, Finish, Floor, Gash, HairLook,
-    MOST_FEATHERS, Move, PaintBlend, Places, Quat, Quill, Scar, Spread, Stamp, Stance, Tip, Vec2,
-    Vec3, Within,
+    MOST_FEATHERS, Move, PaintBlend, Places, Quat, Quill, Recipe, Scar, Spread, Stamp, Stance, Tip,
+    Vec2, Vec3, Within,
 };
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
@@ -144,6 +144,9 @@ const IN_BONE: &str = "bones";
 
 /// Comes before how hard the pen pressed at a point.
 const PRESS: &str = "press";
+
+/// Before the numbers that a point brings to a brush of its own.
+const WITH: &str = "with";
 
 /// Says of a stroke that it is narrower where the pen pressed less.
 const TAPERS: &str = "tapers";
@@ -425,6 +428,7 @@ impl Carved {
             written,
             tail,
             mut notices,
+            recipes: _,
         } = read(section.as_ref().map_or(&[], |s| &s.lines), &file);
         let layout = section.map(|section| {
             if !section.is_closed {
@@ -675,6 +679,17 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
             text: text + &look(mask.finish),
         });
     }
+    let mut recipes: Vec<&Arc<Recipe>> = Vec::new();
+    for recipe in carving.strokes.iter().flatten().filter_map(Scar::recipe) {
+        if !recipes.iter().any(|known| known.name() == recipe.name()) {
+            recipes.push(recipe);
+        }
+    }
+    for recipe in recipes {
+        let text = recipe_text(recipe);
+        let kind = Kind::Setting(key(&text));
+        entries.push(Entry { kind, text });
+    }
     let strokes = carving.strokes.iter().map(|stroke| Entry {
         kind: Kind::Stroke,
         text: stroke_text(stroke),
@@ -808,8 +823,33 @@ fn key(line: &str) -> String {
         ONLY => line.to_owned(),
         // One can become the other.
         word if is_limb(word) => format!("limb {name}"),
+        "brush" => format!("brush {}", name.trim_end_matches(':')),
         _ => format!("{word} {name}"),
     }
+}
+
+/// A brush and what it does, in one line.
+fn recipe_text(recipe: &Recipe) -> String {
+    let names = recipe.names().join(" ");
+    let names = if names.is_empty() {
+        names
+    } else {
+        format!(" {names}")
+    };
+    let formulas = recipe.text().replace('\n', "; ");
+    format!("brush {}{names}: {formulas}", recipe.name())
+}
+
+fn read_recipe(rest: &str) -> Option<Recipe> {
+    let (names, formulas) = rest.split_once(':')?;
+    let mut names = names.split_whitespace();
+    let name = names.next()?;
+    Recipe::new(
+        name,
+        &formulas.replace(';', "\n"),
+        &names.collect::<Vec<_>>(),
+    )
+    .ok()
 }
 
 /// A stroke with its points, which start with a space.
@@ -822,8 +862,16 @@ fn stroke_text(stroke: &[Scar]) -> String {
             None => "scar",
             Some((brush, _)) => word_for(brush),
         };
-        if let (0, Some(mask)) = (i, scar.mask()) {
+        if let (0, Some(recipe)) = (i, scar.recipe()) {
+            let _ = write!(text, " {}", recipe.name());
+            if let Some(mask) = scar.mask() {
+                let _ = write!(text, " mask {mask}");
+            }
+        } else if let (0, Some(mask)) = (i, scar.mask()) {
             let _ = write!(text, " {mask}");
+        }
+        if scar.is_flipped() {
+            let _ = write!(text, " {FLIPPED}");
         }
         let _ = write!(text, " {}", number(scar.width(), 1e5));
         if let Some((_, strength)) = brush {
@@ -876,6 +924,12 @@ fn stroke_text(stroke: &[Scar]) -> String {
             let press = scar.press(i);
             if press != 1.0 {
                 let _ = write!(text, " {PRESS} {}", number(press, 1e2));
+            }
+            if !scar.numbers(i).is_empty() {
+                let _ = write!(text, " {WITH}");
+            }
+            for more in scar.numbers(i) {
+                let _ = write!(text, " {}", number(*more, 1e3));
             }
             text += "\n";
         }
@@ -1048,6 +1102,8 @@ fn point(anchors: &[Anchor]) -> String {
 struct Contents {
     carving: Carving,
     limbs: Limbs,
+    /// What the strokes with brushes of their own do.
+    recipes: Vec<Arc<Recipe>>,
     written: Vec<Written>,
     tail: Vec<String>,
     notices: Vec<Notice>,
@@ -1056,10 +1112,11 @@ struct Contents {
 /// A scar that is still being read, and its points.
 type Stretch = (Scar, Vec<Pressed>);
 
-/// What holds a point, and how hard the pen pressed there.
-type Pressed = (Vec<Anchor>, f32);
+/// What holds a point, how hard the pen pressed there, and what else it brings along.
+type Pressed = (Vec<Anchor>, f32, Vec<f32>);
 
-const BRUSHES: [Brush; 18] = [
+const BRUSHES: [Brush; 19] = [
+    Brush::Own,
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
@@ -1099,6 +1156,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Twist => "twist",
         Brush::Swell => "swell",
         Brush::Paint => "paint",
+        Brush::Own => "own",
         Brush::Hair => "hair",
         Brush::Feathers => "feathers",
     }
@@ -1130,6 +1188,8 @@ fn example(word: &str) -> Option<String> {
         "paint" => "paint glow 0.02 1".to_owned(),
         "scar" => "scar 0.0065".to_owned(),
         "lift" => "lift 0.02 0.5".to_owned(),
+        "brush" => "brush dents: rise = -0.1 * strength * fade(away)".to_owned(),
+        "own" => "own dents 0.02 0.5".to_owned(),
         word if is_limb(word) => format!("{word} limb (0, 0, 0) (0, 0.4, 0)"),
         word if BRUSHES.iter().any(|brush| word_for(*brush) == word) => {
             format!("{word} 0.02 0.5")
@@ -1146,7 +1206,7 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
     // Their order is the artist's, wherever the paint is.
     for (_, line) in lines {
         let code = words_of(line);
-        if code.starts_with("mask ") {
+        if code.starts_with("mask ") || code.starts_with("brush ") {
             let _ = read_line(&code, &mut contents, &mut strokes);
         }
     }
@@ -1232,6 +1292,12 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
                 read_line(code, &mut alone, &mut Vec::new());
                 // A key brings the start of its move along.
                 let entry = entries_of(&alone.carving, &alone.limbs).pop();
+                let recipe = alone.recipes.pop().map(|recipe| {
+                    let text = recipe_text(&recipe);
+                    let kind = Kind::Setting(key(&text));
+                    Entry { kind, text }
+                });
+                let entry = entry.or(recipe);
                 entry.unwrap_or_else(|| Entry {
                     kind: Kind::Setting(key(code)),
                     text: String::new(),
@@ -1282,8 +1348,8 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
     let mut strokes = strokes.into_iter().map(|stroke| {
         let scars = stroke.into_iter();
         let scars = scars.map(|(mut scar, points)| {
-            for (anchors, press) in points {
-                scar.extend_pressed(anchors, press);
+            for (anchors, press, numbers) in points {
+                scar.extend_with(anchors, press, &numbers);
             }
             scar
         });
@@ -1433,7 +1499,46 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
     }
     let (word, rest) = line.split_once(' ')?;
     match word {
+        "brush" => {
+            let recipe = Arc::new(read_recipe(rest)?);
+            contents
+                .recipes
+                .retain(|known| known.name() != recipe.name());
+            contents.recipes.push(recipe);
+        }
+        "own" => {
+            let mut words = rest.split_whitespace().peekable();
+            let name = words.next()?;
+            let recipe = contents
+                .recipes
+                .iter()
+                .find(|recipe| **recipe.name() == *name)?;
+            let recipe = recipe.clone();
+            let mask = match words.next_if_eq(&"mask") {
+                Some(_) => Some(
+                    label(&mut contents.carving.masks, words.next()?)?
+                        .name
+                        .clone(),
+                ),
+                None => None,
+            };
+            let is_flipped = words.next_if_eq(&FLIPPED).is_some();
+            let mut numbers = words.map(read_number);
+            let width = numbers.next()?.filter(|width| *width > 0.0)?;
+            let strength = numbers.next()??.clamp(-1.0, 1.0);
+            let girth = read_girth(&mut numbers)?;
+            let scar = Scar::own(recipe, width, strength)
+                .with_flip(is_flipped)
+                .with_girth(girth);
+            let scar = match mask {
+                Some(mask) => scar.on_mask(mask),
+                None => scar,
+            };
+            strokes.push(vec![(scar, Vec::new())]);
+        }
         "scar" | "lift" => {
+            let flipped = rest.strip_prefix(FLIPPED).filter(|_| word == "lift");
+            let rest = flipped.unwrap_or(rest);
             let mut numbers = rest.split_whitespace().map(read_number);
             let width = numbers.next()?.filter(|width| *width > 0.0)?;
             let scar = if word == "scar" {
@@ -1449,6 +1554,14 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 let scar = match (first.brush(), strength) {
                     (Some((Brush::Paint, _)), Some(strength)) => {
                         Scar::painting(first.mask()?.clone(), width, strength?)
+                    }
+                    (Some((Brush::Own, _)), Some(strength)) => {
+                        let scar = Scar::own(first.recipe()?.clone(), width, strength?);
+                        let scar = scar.with_flip(flipped.is_some());
+                        match first.mask() {
+                            Some(mask) => scar.on_mask(mask.clone()),
+                            None => scar,
+                        }
                     }
                     (Some((brush, _)), Some(strength)) => Scar::sculpting(brush, width, strength?),
                     (None, None) => Scar::new(width),
@@ -1704,6 +1817,12 @@ fn label<'a>(masks: &'a mut Vec<MaskLabel>, name: &str) -> Option<&'a mut MaskLa
 
 /// Reads a point of a stroke.
 fn read_point(text: &str) -> Option<Pressed> {
+    if let Some((text, numbers)) = text.split_once(&format!(" {WITH} "))
+        && let Some(numbers) = numbers.split_whitespace().map(read_number).collect()
+    {
+        let (anchors, press, _) = read_point(text)?;
+        return Some((anchors, press, numbers));
+    }
     // A bone can have that name too, and more than one number follows it.
     let mut words = text.rsplitn(3, char::is_whitespace);
     let (last, word, rest) = (words.next()?, words.next(), words.next());
@@ -1713,7 +1832,7 @@ fn read_point(text: &str) -> Option<Pressed> {
     };
     let anchors = text.split(',').map(read_anchor);
     let is_press = (0.0..=1.0).contains(&press);
-    is_press.then_some((anchors.collect::<Option<_>>()?, press))
+    is_press.then_some((anchors.collect::<Option<_>>()?, press, Vec::new()))
 }
 
 /// Reads what kind of fat there is on a mask. What is left out is 0.

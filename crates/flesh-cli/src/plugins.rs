@@ -193,6 +193,7 @@ fn plugged(folder: &Path, manifest: &Manifest) -> Result<Vec<Plugged>, String> {
         tool,
         drives,
         on,
+        draws: offer.draws,
         dials: offer.inputs.iter().filter_map(dial).collect(),
     };
     let commands = manifest

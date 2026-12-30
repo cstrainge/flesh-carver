@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 use flesh_creature::{Called, Shoot};
-use flesh_kernel::Vec3;
+use std::sync::Arc;
+
+use flesh_kernel::{Recipe, Scar, Vec3};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -56,6 +58,9 @@ pub struct Plugged {
     /// The tool of the program that it does the work of.
     pub drives: Option<Tool>,
     pub on: On,
+    /// Whether it draws, so that it gets all of the way that the pointer takes, and starts with
+    /// the press.
+    pub draws: bool,
     pub dials: Vec<PlugDial>,
 }
 
@@ -95,6 +100,28 @@ enum Ask {
         part: String,
         at: Vec3,
     },
+    /// Where these rays meet the skin.
+    Trace {
+        eye: Vec3,
+        rays: Vec<Vec3>,
+    },
+    /// What the skin is like at these places, as far around as `reach`.
+    Skin {
+        at: Vec<Vec3>,
+        reach: f32,
+    },
+    /// Starts a stroke at a place.
+    Stroke {
+        brush: Said,
+        width: f32,
+        strength: f32,
+        at: Vec3,
+    },
+    Dabs {
+        dabs: Vec<Dab>,
+    },
+    Lift,
+    EndStroke,
     Points,
     Size,
     Fat,
@@ -111,6 +138,23 @@ enum Ask {
         tip: Vec3,
         radii: [f32; 2],
     },
+}
+
+/// What a brush is, in the words of the plugin.
+#[derive(Deserialize)]
+struct Said {
+    name: String,
+    formula: String,
+    #[serde(default)]
+    numbers: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Dab {
+    at: Vec3,
+    press: f32,
+    #[serde(default)]
+    numbers: Vec<f32>,
 }
 
 /// All that a plugin does until it is done, which is one step to undo.
@@ -140,6 +184,7 @@ impl Studio {
 
     /// Makes one step to undo of all since the start of it, or takes all of it back.
     pub fn end_transaction(&mut self, transaction: Transaction, keeps: bool) {
+        self.sculpt_release();
         self.drop_joint();
         if keeps && self.place() != transaction.begun.place() {
             return self.undo.commit(transaction.begun);
@@ -178,6 +223,39 @@ impl Studio {
                     json!({ "point": self.armature().name(joint), "share": share, "fat": fat })
                 });
                 around.collect()
+            }
+            Ask::Trace { eye, rays } => json!(self.meet(eye, &rays)),
+            Ask::Skin { at, reach } => {
+                let reach = reach.max(1e-4);
+                at.iter().map(|at| self.skin_at(*at, reach)).collect()
+            }
+            Ask::Stroke {
+                brush,
+                width,
+                strength,
+                at,
+            } => {
+                self.sculpt_release();
+                let recipe = self.recipe(&brush)?;
+                let blank = Scar::own(
+                    recipe,
+                    width.clamp(1e-4, self.flesh().bounding_sphere().1),
+                    strength,
+                );
+                json!(self.open_stroke(blank, at, [Vec3::Z, Vec3::X]))
+            }
+            Ask::Dabs { dabs } => {
+                let dabs = dabs.into_iter().map(|dab| (dab.at, dab.press, dab.numbers));
+                self.own_dabs(&dabs.collect::<Vec<_>>());
+                Value::Null
+            }
+            Ask::Lift => {
+                self.own_lift();
+                Value::Null
+            }
+            Ask::EndStroke => {
+                self.sculpt_release();
+                Value::Null
             }
             Ask::Points => {
                 let body = self.armature();
@@ -228,6 +306,72 @@ impl Studio {
                 };
                 json!(self.grow_at(&shoot).ok_or("Nothing can grow there.")?)
             }
+        })
+    }
+}
+
+impl Studio {
+    /// The recipe of a brush. If the creature has one of the same name that does something else, such
+    /// as from an older version of the plugin, this one gets a number behind its name.
+    fn recipe(&self, said: &Said) -> Result<Arc<Recipe>, String> {
+        let names: Vec<_> = said.numbers.iter().map(String::as_str).collect();
+        let make = |name: &str| Recipe::new(name, &said.formula, &names);
+        let mut recipe = Arc::new(make(&said.name).map_err(|error| error.to_string())?);
+        let known = |name: &str| {
+            let mut all = self.strokes.iter().flatten().filter_map(Scar::recipe);
+            all.find(|known| **known.name() == *name)
+        };
+        let mut count = 1;
+        while let Some(known) = known(recipe.name()) {
+            if *known == recipe {
+                return Ok(known.clone());
+            }
+            count += 1;
+            let name = format!("{}-{count}", said.name);
+            recipe = Arc::new(make(&name).map_err(|error| error.to_string())?);
+        }
+        Ok(recipe)
+    }
+
+    /// What a plugin can know about the skin at a place.
+    fn skin_at(&self, at: Vec3, reach: f32) -> Value {
+        const AROUND: usize = 8;
+        let flesh = self.flesh();
+        let distance = |q: Vec3| flesh.distance(q).value;
+        let step = 0.2 * reach;
+        let along = |way: Vec3| distance(at + way * step) - distance(at - way * step);
+        let out = Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z));
+        let out = out.normalize_or(Vec3::Y);
+        let side = out.any_orthonormal_vector();
+        let ahead = out.cross(side);
+        // The way that it bends the least is the way that it runs.
+        let around = std::array::from_fn::<_, AROUND, _>(|i| {
+            let turn = i as f32 * std::f32::consts::TAU / AROUND as f32;
+            let way = side * turn.cos() + ahead * turn.sin();
+            (way, distance(at + way * reach))
+        });
+        let mean = around.iter().map(|(_, away)| away).sum::<f32>() / AROUND as f32;
+        let bend = |i: usize| around[i].1 + around[i + AROUND / 2].1;
+        let runs = (0..AROUND / 2).min_by(|a, b| bend(*a).abs().total_cmp(&bend(*b).abs()));
+        let weights = flesh.weights(at, 0.0);
+        let bones = weights.iter().filter(|(part, _)| !part.is_muscle);
+        let bone = bones
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(part, _)| part);
+        let muscles = flesh.parts().iter().filter(|part| part.is_muscle);
+        let muscles = muscles.map(|part| (part, part.posed.distance(at).value));
+        let muscle = muscles.min_by(|a, b| a.1.total_cmp(&b.1));
+        let muscle = muscle.filter(|(_, away)| *away < reach);
+        json!({
+            "at": at,
+            "out": out,
+            "hollow": -mean / reach,
+            "runs": runs.map(|i| around[i].0),
+            "part": bone.map(|part| &*part.name),
+            "bone": bone.map(|part| [part.posed.start(), part.posed.end()]),
+            "radii": bone.map(|part| part.posed.radii()),
+            "muscle": muscle.map(|(part, _)| &*part.name),
+            "deep": muscle.map(|(_, away)| away),
         })
     }
 }
