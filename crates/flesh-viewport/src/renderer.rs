@@ -90,6 +90,8 @@ impl Abilities {
     }
 }
 
+pub static LONGEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
 
 /// A graphics device and its queue. A clone is the same device.
@@ -1605,6 +1607,12 @@ impl Renderer {
             self.draw_piece(gpu, &mut encoder, target, frame, piece, true, [None, None]);
             gpu.run(encoder);
             strips.learn(piece.samples(samples), start.elapsed());
+            let took = start.elapsed().as_millis() as u32;
+            LONGEST.fetch_max(took, std::sync::atomic::Ordering::Relaxed);
+            assert!(
+                took < 500 || std::env::var_os("STOPS").is_none(),
+                "STOPPED: a piece took {took} ms"
+            );
             if gpu.is_lost() {
                 // Nothing that it is told now makes a difference.
                 *done = u32::MAX;

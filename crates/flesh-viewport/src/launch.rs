@@ -433,12 +433,52 @@ fn start(
             false => Light::default(),
         },
     };
+    if let Ok(views) = std::env::var("VIEWS") {
+        let mut renderer = Renderer::new(&gpu, crate::SNAPSHOT, &creature.studio);
+        renderer.load(&gpu, &creature.studio);
+        for line in std::fs::read_to_string(views)?.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            let n: Vec<f32> = parts[1..].iter().map(|x| x.parse().unwrap()).collect();
+            let camera = OrbitCamera {
+                yaw: n[0].to_radians(),
+                pitch: n[1].to_radians(),
+                distance: n[2],
+                target: glam::Vec3::new(n[3], n[4], n[5]),
+            };
+            let frame = Frame {
+                camera,
+                size: [n[6] as u32, n[7] as u32],
+                samples: 1,
+                light: Light::following(&camera),
+                ..frame
+            };
+            let from = std::time::Instant::now();
+            save_image(
+                &gpu,
+                &renderer,
+                &frame,
+                &path.with_file_name(format!("{}.png", parts[0])),
+            )?;
+            println!(
+                "{}: {:?} in all, longest piece {} ms",
+                parts[0],
+                from.elapsed(),
+                crate::renderer::LONGEST.swap(0, std::sync::atomic::Ordering::Relaxed)
+            );
+        }
+        return Ok(());
+    }
     let locks = match options.trial_hair {
         0 => Vec::new(),
         strands => Lock::trial(creature.studio.flesh(), 120, strands),
     };
     let Some((name, at)) = &options.moves else {
-        return snapshot(&gpu, &creature.studio, &frame, &locks, path);
+        snapshot(&gpu, &creature.studio, &frame, &locks, path)?;
+        println!(
+            "longest piece {} ms",
+            crate::renderer::LONGEST.load(std::sync::atomic::Ordering::Relaxed)
+        );
+        return Ok(());
     };
     let frames = creature.studio.find_move(name).map(|it| it.frames);
     let frames = frames.ok_or_else(|| format!("there is no move {name:?}"))?;
