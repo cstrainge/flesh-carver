@@ -231,6 +231,7 @@ fn contoured(wring: [f32; 2]) -> Field {
         continues,
         is_secondary: false,
         rooting: Rooting::GoesOn,
+        along: [0.0, 1.0],
     };
     Field::new(vec![
         part("upper", bone(ends[0], knee, [0.2, 0.15], [0.0, 0.5]), false),
@@ -250,6 +251,7 @@ fn tortured() -> Field {
         continues: false,
         is_secondary: false,
         rooting: Rooting::GoesOn,
+        along: [0.0, 1.0],
     };
     let bone =
         |along: Vec3, sections| TaperedCapsule::new(-along, along, 0.2, 0.08, Vec3::Z, sections);

@@ -174,6 +174,7 @@ impl Armature {
             CrossSection::new(self.joint_at_rest(JointId(joint)).core_aspect, 0.0, 0.0)
         };
         let part = |name, rest, posed, is_secondary| Part {
+            along: [0.0, 1.0],
             name,
             rest,
             posed,

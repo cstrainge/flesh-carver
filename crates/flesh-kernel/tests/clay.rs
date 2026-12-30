@@ -22,6 +22,7 @@ fn blade() -> Field {
         continues: false,
         is_secondary: false,
         rooting: Rooting::GoesOn,
+        along: [0.0, 1.0],
     }])
 }
 
@@ -100,6 +101,7 @@ fn a_brush_works_around_thin_spines_that_it_only_crosses() {
             continues: false,
             is_secondary: false,
             rooting: Rooting::GoesOn,
+            along: [0.0, 1.0],
         }
     };
     let mut parts = vec![bone("limb", Vec3::X * -0.3, Vec3::X * 0.3, 0.04)];
@@ -162,6 +164,7 @@ fn elbow() -> Field {
             continues: false,
             is_secondary: false,
             rooting: Rooting::GoesOn,
+            along: [0.0, 1.0],
         }
     };
     Field::new(vec![
@@ -726,6 +729,7 @@ fn fingers() -> Field {
             continues: false,
             is_secondary: false,
             rooting: Rooting::GoesOn,
+            along: [0.0, 1.0],
         }
     };
     Field::new(vec![finger("one", 0.0), finger("other", 0.23)])
@@ -846,6 +850,7 @@ fn a_pen_that_presses_harder_leaves_more() {
         continues: false,
         is_secondary: false,
         rooting: Rooting::GoesOn,
+        along: [0.0, 1.0],
     }]);
     // It hardly touches where it starts and presses fully where it ends.
     let stroke = |clay: &Clay, brush, press: &dyn Fn(f32) -> f32| {
@@ -944,6 +949,7 @@ fn trim_slices_off_what_hangs_past_the_line() {
         let limbs = [palm, arm(0.0), finger(0.0), arm(far), finger(far)];
         let parts = limbs.into_iter().enumerate().map(|(i, limb)| Part {
             rooting: Rooting::GoesOn,
+            along: [0.0, 1.0],
             name: format!("limb.{i}").into(),
             rest: limb.clone(),
             posed: limb,
@@ -1112,6 +1118,7 @@ fn lumpy() -> Field {
         continues: false,
         is_secondary: false,
         rooting: Rooting::GoesOn,
+        along: [0.0, 1.0],
     };
     let [far, from, to] = [-0.8, -0.05, 0.1].map(|x| Vec3::new(x, 0.0, 0.0));
     let lump = [
@@ -1383,6 +1390,7 @@ fn bulging() -> Field {
             continues: name == "thick",
             is_secondary: false,
             rooting: Rooting::GoesOn,
+            along: [0.0, 1.0],
         }
     };
     Field::new(vec![

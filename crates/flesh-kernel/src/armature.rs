@@ -21,7 +21,7 @@ use crate::{
     side::twin_name,
     snug::Skeleton,
     solid::{Run, Stop as Joined},
-    strap::{JointBend, RootSeat, StrapBed, bow, bunching, fuller, shortened},
+    strap::{JointBend, RootSeat, StrapBed, StrapPiece, Winding, bow, bunching, fuller, shortened},
     tie::Place,
     tug::{Footing, shared},
     web::Stop,
@@ -2623,6 +2623,7 @@ impl Armature {
                 continues: false,
                 is_secondary: false,
                 rooting: Rooting::GoesOn,
+                along: [0.0, 1.0],
             };
             parts.push((0, 0, part));
         }
@@ -2741,6 +2742,7 @@ impl Armature {
                 continues: false,
                 is_secondary: limb.bone.is_secondary,
                 rooting: Rooting::GoesOn,
+                along: [0.0, 1.0],
             };
             parts.push((limb.depth, index, part));
         }
@@ -2767,6 +2769,7 @@ impl Armature {
                     continues: half.ends_with("/end"),
                     is_secondary: false,
                     rooting: Rooting::GoesOn,
+                    along: [0.0, 1.0],
                 };
                 // After the limb it lies on, and before whatever comes next.
                 parts.push((limb.depth + 1, index, part));
@@ -3237,20 +3240,8 @@ impl Armature {
         seat
     }
 
-    /// The pieces of a strap, with their depth and the joint whose bone each is on.
-    /// `None` if a bone it holds on to is gone.
-    fn lay_strap(
-        &self,
-        strap: &Strap,
-        parts: &[(usize, usize, Part)],
-        frames: [&[(Vec3, Quat)]; 2],
-        wrings: &[[f32; 2]],
-    ) -> Option<Vec<(usize, usize, Part)>> {
-        let mut homes = [0; 2];
-        for (home, end) in homes.iter_mut().zip(&strap.ends) {
-            *home = self.find(&end.home)?.0;
-        }
-        // The bones on the way from one to the other, in order.
+    /// The bones on the way from one to another, in order.
+    fn bones_between(&self, homes: [usize; 2]) -> Vec<usize> {
         let line = |from: usize| {
             let line = std::iter::successors(Some(from), |joint| self.parent(*joint));
             line.collect::<Vec<_>>()
@@ -3265,6 +3256,93 @@ impl Armature {
         if bones.last() != Some(&homes[1]) {
             bones.push(homes[1]);
         }
+        bones
+    }
+
+    /// Whether such a way leads to a limb on the side of the body.
+    fn is_off_body(&self, bones: &[usize]) -> bool {
+        bones.iter().any(|bone| {
+            let limb = bone.checked_sub(1).and_then(|i| self.limbs.get(i));
+            limb.is_some_and(|limb| limb.sprout.is_some())
+        })
+    }
+
+    /// The joint between two bones that follow each other on such a way, and which way they go
+    /// from there at rest.
+    fn passed(&self, before: usize, after: usize) -> (usize, [Vec3; 2]) {
+        let joint = match self.parent(after) {
+            Some(parent) if parent == before || self.parent(before) == Some(parent) => parent,
+            _ => after,
+        };
+        let at = |joint: usize| self.joint(joint).1.position;
+        let way = |bone: usize| {
+            let end = match self.parent(bone) {
+                Some(parent) if bone == joint => parent,
+                _ => bone,
+            };
+            (at(end) - at(joint)).normalize_or_zero()
+        };
+        (joint, [before, after].map(way))
+    }
+
+    /// The way of a strap around the resting body, whether or not it goes far enough around for
+    /// it to follow that. `flesh` is that of this creature. `None` if it is on nothing.
+    pub fn winding(&self, strap: &Strap, flesh: &Field) -> Option<Winding> {
+        let [from, to] = &strap.ends;
+        let homes = [self.find(&from.home)?.0, self.find(&to.home)?.0];
+        let bones = self.bones_between(homes);
+        let joints = bones.windows(2).map(|pair| {
+            let (joint, ways) = self.passed(pair[0], pair[1]);
+            (self.joint(joint).1.position, ways)
+        });
+        let seats = [from.seats(flesh)?[0], to.seats(flesh)?[0]];
+        Some(strap.wound(seats, &joints.collect::<Vec<_>>()))
+    }
+
+    /// Lets a strap whose ends were moved go around the body the way it did, so that an end that
+    /// is pulled around takes it along. `old` is how it was, just before, and without that it goes
+    /// the shorter way. One that ran straight across although that is far around stays like that,
+    /// and so does one from the body to a limb on its side. That is around two things at once.
+    pub fn rewind(&self, strap: &mut Strap, old: Option<&Strap>, flesh: &Field) {
+        let homes = strap.ends.each_ref().map(|end| self.find(&end.home));
+        if let [Some(from), Some(to)] = homes
+            && strap.around == 0.0
+            && self.is_off_body(&self.bones_between([from.0, to.0]))
+        {
+            return;
+        }
+        let turns = |strap: &Strap| Some(self.winding(strap, flesh)?.turns());
+        let is_new_way = old.is_some_and(|old| old.around != strap.around);
+        if let Some(old) = old.filter(|_| !is_new_way) {
+            let Some(before) = turns(old) else {
+                return;
+            };
+            let mut wound = old.clone();
+            wound.wind(before);
+            if old.around == 0.0 && wound.around != 0.0 {
+                return;
+            }
+            strap.around = before;
+        }
+        if let Some(turns) = turns(strap) {
+            strap.wind(turns);
+        }
+    }
+
+    /// The pieces of a strap, with their depth and the joint whose bone each is on.
+    /// `None` if a bone it holds on to is gone.
+    fn lay_strap(
+        &self,
+        strap: &Strap,
+        parts: &[(usize, usize, Part)],
+        frames: [&[(Vec3, Quat)]; 2],
+        wrings: &[[f32; 2]],
+    ) -> Option<Vec<(usize, usize, Part)>> {
+        let mut homes = [0; 2];
+        for (home, end) in homes.iter_mut().zip(&strap.ends) {
+            *home = self.find(&end.home)?.0;
+        }
+        let bones = self.bones_between(homes);
 
         // Their flesh at rest and in the pose.
         let on = |bone: usize| {
@@ -3313,22 +3391,11 @@ impl Armature {
         };
         let bends = bones.windows(2).enumerate().map(|(i, pair)| {
             let (before, after) = (pair[0], pair[1]);
-            let joint = match self.parent(after) {
-                Some(parent) if parent == before || self.parent(before) == Some(parent) => parent,
-                _ => after,
-            };
-            let at = |joint: usize| frames[0][joint].0;
-            let way = |bone: usize| {
-                let end = match self.parent(bone) {
-                    Some(parent) if bone == joint => parent,
-                    _ => bone,
-                };
-                (at(end) - at(joint)).normalize_or_zero()
-            };
+            let (joint, ways) = self.passed(before, after);
             JointBend {
                 joint: [0, 1].map(|pose| frames[pose][joint].0),
                 radius: self.joint(joint).1.radius,
-                ways: [way(before), way(after)],
+                ways,
                 turns: [turn(before, joint), turn(after, joint)],
                 flesh: [i, i + 1].map(|bone| [body(bone, 0), body(bone, 1)]),
             }
@@ -3379,10 +3446,7 @@ impl Armature {
         });
         let (lower, posed_lower): (Vec<_>, Vec<_>) =
             lower.map(|(.., part)| (&part.rest, &part.posed)).unzip();
-        let is_off_body = bones.iter().any(|bone| {
-            let limb = bone.checked_sub(1).and_then(|i| self.limbs.get(i));
-            limb.is_some_and(|limb| limb.sprout.is_some())
-        });
+        let is_off_body = self.is_off_body(&bones);
         let beds = [0, 1].map(|pose| match &all[pose][..] {
             [] => &bare[pose][..],
             flesh => flesh,
@@ -3411,7 +3475,8 @@ impl Armature {
         };
         let depth = bones.iter().filter_map(under).max().unwrap_or(0) + strap.layer - 1;
         let softness = strap.softness();
-        let pieces = pieces.into_iter().enumerate().map(|(i, [rest, posed])| {
+        let pieces = pieces.into_iter().enumerate().map(|(i, piece)| {
+            let StrapPiece { along, rest, posed } = piece;
             let middle = rest.start().midpoint(rest.end());
             let away = |[flesh, _]: &[Vec<&TaperedCapsule>; 2]| {
                 let gaps = flesh.iter().map(|c| c.distance(middle).value);
@@ -3430,6 +3495,7 @@ impl Armature {
                 continues: i > 0,
                 is_secondary: false,
                 rooting: Rooting::GoesOn,
+                along,
             };
             (depth, owner.unwrap_or(0), part)
         });

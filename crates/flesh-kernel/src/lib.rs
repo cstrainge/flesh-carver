@@ -136,7 +136,7 @@ pub use side::{Side, mirrored, mirrored_turn, twin_name};
 pub use skin::{Drift, Skin};
 pub use solid::Form;
 pub use stiff::{Stiff, StiffNow, StiffPatch};
-pub use strap::{Bend, Bulge, Root, Strap};
+pub use strap::{Bend, Bulge, Root, Strap, Winding};
 pub use sway::Sway;
 pub use take::Take;
 pub use tie::{Lesson, Shift, Tie};

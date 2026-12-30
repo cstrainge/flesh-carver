@@ -804,6 +804,7 @@ fn strap(
         thickness: number("thickness", 0.01)?.clamp(thinnest, thickest),
         bulges,
         bends,
+        around: number("around", 0.0)?.clamp(-Strap::AROUND, Strap::AROUND),
         flat: number("flat", 0.0)?.clamp(0.0, 1.0),
         tone: number("tone", 0.5)?.clamp(0.0, 1.0),
         soft: number("soft", 0.0)?.clamp(0.0, 1.0),

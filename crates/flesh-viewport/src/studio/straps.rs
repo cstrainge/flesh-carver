@@ -23,7 +23,10 @@ const BEND: f32 = 0.28;
 /// A bend that takes a muscle no farther aside, relative to its length, goes.
 const HAIR: f32 = 0.01;
 /// The dials from here on are about all muscles of a group together.
-pub(super) const COUNT: usize = 10;
+pub(super) const COUNT: usize = 11;
+/// The dial for how often one goes around the body, and how far that goes.
+pub(super) const AROUND: usize = 7;
+const TURNS: f32 = 3.0;
 /// Bulges that are dragged this close to another, along the muscle, melt into it.
 const MELTS: f32 = 0.05;
 /// How far a hand moves before it counts, in window heights. Less is a click.
@@ -83,6 +86,8 @@ enum Work {
         from: Vec3,
         /// The body without it.
         flesh: Field,
+        /// How often it goes around that so far.
+        around: f32,
     },
     End {
         end: usize,
@@ -186,7 +191,11 @@ impl Studio {
                     .filter(|_| on_joint)?;
                 self.picked_strap = None;
                 let flesh = self.flesh().clone();
-                Some(Work::Draw { from, flesh })
+                Some(Work::Draw {
+                    from,
+                    flesh,
+                    around: 0.0,
+                })
             });
         let Some(work) = work else {
             self.picked_strap = None;
@@ -814,9 +823,20 @@ impl Studio {
         };
         let on = |flesh: &Field| flesh.raycast(camera.eye(), camera.ray(to[0], to[1]));
         match &mut grab.work {
-            Work::Draw { from, flesh } => {
+            Work::Draw {
+                from,
+                flesh,
+                around,
+            } => {
                 // Off the body there is nothing to hold on to.
                 let strap = on(flesh).and_then(|to| Strap::between(NEW, flesh, [*from, to]));
+                let strap = strap.map(|mut strap| {
+                    // It goes around the body the way that the hand went.
+                    strap.around = *around;
+                    self.armature.rewind(&mut strap, None, flesh);
+                    *around = strap.around;
+                    strap
+                });
                 self.armature.remove_strap(NEW);
                 self.armature.remove_strap(NEW_TWIN);
                 if let Some(strap) = strap {
@@ -885,7 +905,8 @@ impl Studio {
             } => {
                 let to = flesh.at_rest(carry.to(flesh, camera, to, leaps));
                 let mut steered = strap.clone();
-                if steered.steer(*bend, flesh, *from, to) {
+                let winding = self.armature.winding(strap, flesh);
+                if steered.steer(*bend, flesh, winding.as_ref(), [*from, to]) {
                     self.show_strap(&steered);
                 }
             }
@@ -1160,6 +1181,7 @@ impl Studio {
             dial("Soft", strap.soft, [0.0, 1.0]),
             dial("Tendon", strap.taut, [0.0, 1.0]),
             dial(HANG_FREE, strap.free, [0.0, 1.0]),
+            around_dial(strap.around),
             dial("Bulge at", thickest_at(strap), [0.0, 1.0]),
         ]
         .into_iter()
@@ -1184,6 +1206,9 @@ impl Studio {
             });
         }
         strap = tuned(&strap, index, value.max(0.001) / size(&strap), value);
+        if index == AROUND {
+            self.wrap(&mut strap);
+        }
         self.show_strap(&strap);
     }
 
@@ -1212,6 +1237,7 @@ impl Studio {
 
     /// Shows a changed muscle on the body. It only goes in the file when it is let go.
     fn show_strap(&mut self, strap: &Strap) {
+        let strap = &self.rewound(strap);
         let twin = self.twin_of_reshaped(strap);
         for strap in twin.iter().chain([strap]) {
             if let Some(old) = self.armature.strap_mut(&strap.name) {
@@ -1223,6 +1249,25 @@ impl Studio {
 }
 
 impl Studio {
+    /// A changed muscle that goes around the body as it did, wherever its ends are now.
+    pub(super) fn rewound(&self, strap: &Strap) -> Strap {
+        let mut strap = strap.clone();
+        if let Some(old) = self.strap_named(&strap.name)
+            && old.ends != strap.ends
+        {
+            self.armature.rewind(&mut strap, Some(old), self.flesh());
+        }
+        strap
+    }
+
+    /// Brings how often one goes around the body, as a dial has it, to what its ends allow.
+    pub(super) fn wrap(&self, strap: &mut Strap) {
+        strap.wind(strap.around);
+        if strap.around != 0.0 {
+            self.armature.rewind(strap, None, self.flesh());
+        }
+    }
+
     /// What becomes of the muscle on the other side when one changes into `strap`. It
     /// looks the same, and only an end that moved here moves there.
     pub(super) fn twin_of_reshaped(&self, strap: &Strap) -> Option<Strap> {
@@ -1241,8 +1286,19 @@ impl Studio {
             ends,
             group: twin.group.clone(),
             bends: strap.mirrored_bends(),
+            around: -strap.around,
             ..strap.clone()
         })
+    }
+}
+
+/// How often a muscle goes around the body. One that already goes around more can keep that.
+pub(super) fn around_dial(around: f32) -> Dial {
+    let most = TURNS.max(around.abs());
+    Dial {
+        label: "Wrap around".to_owned(),
+        value: around,
+        range: [-most, most],
     }
 }
 

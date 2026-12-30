@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, f32::consts::TAU, sync::Arc};
 
 use glam::{Quat, Vec2, Vec3};
 
@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// See [`Strap::shapes`].
-static SHAPES: Memo<Vec<[TaperedCapsule; 2]>, 2048> = Memo::new();
+static SHAPES: Memo<Vec<StrapPiece>, 2048> = Memo::new();
 /// See [`Strap::rested`].
 static RESTS: Memo<Arc<Rested>, 2048> = Memo::new();
 
@@ -30,6 +30,16 @@ const HELD: usize = 6;
 /// How far to the side of the straight way a joint has to be, relative to how thick it is,
 /// for a tendon to start to follow the bones, and to follow them all the way.
 const OFF: [f32; 2] = [2.6, 4.0];
+/// How far around the body a strap has to go to start to follow the curve of that instead of the
+/// straight way, and to follow it all the way.
+const WINDS: [f32; 2] = [40.0 * TAU / 360.0, 80.0 * TAU / 360.0];
+/// How far one that winds gets at most from one of its places to the next: around the body, and
+/// along it relative to how thick that is.
+const WOUND: [f32; 2] = [TAU / 8.0, 1.5];
+/// How often it looks half as far out again for the outside of a broad body.
+const BROADEST: usize = 6;
+/// Into how many pieces it is divided at most for that.
+const MOST_WOUND: f32 = 64.0;
 /// The farthest that a strap runs to the side of the straight way, relative to how long that
 /// is.
 const ASIDE: f32 = 1.0;
@@ -196,6 +206,10 @@ pub struct Strap {
     pub bulges: Vec<Bulge>,
     /// Where it is steered around things, in order.
     pub bends: Vec<Bend>,
+    /// About how many times it goes around the body on its way, along the skin. More than 0 goes
+    /// one way, less than 0 the other, seen along the bone that it starts on. Its ends say how far
+    /// exactly. At 0 it runs straight.
+    pub around: f32,
     /// 0 is a round cord and 1 a broad band.
     pub flat: f32,
     /// How much wider each end is than `flat` makes it, without getting any thicker. A
@@ -342,6 +356,8 @@ impl Strap {
     /// The most blocks that one can be cut into.
     pub const BLOCKS: usize = 8;
     pub const LAYERS: usize = 8;
+    /// The most times that one goes around the body.
+    pub const AROUND: f32 = 8.0;
     /// How wide its ends can be, relative to how wide they are by themselves.
     pub const WIDTHS: [f32; 2] = [0.2, 12.0];
 
@@ -364,6 +380,7 @@ impl Strap {
                 radius: 1.6 * thickness,
             }],
             bends: Vec::new(),
+            around: 0.0,
             flat: 0.0,
             wide: [1.0; 2],
             tone: 0.5,
@@ -447,28 +464,37 @@ impl Strap {
     }
 
     /// Steers it over the resting skin of `flesh` by one of its bends, as far as from one
-    /// place to another.
-    pub fn steer(&mut self, index: usize, flesh: &Field, from: Vec3, to: Vec3) -> bool {
+    /// place to another. `winding` is its way if it goes around the body.
+    pub fn steer(
+        &mut self,
+        index: usize,
+        flesh: &Field,
+        winding: Option<&Winding>,
+        [from, to]: [Vec3; 2],
+    ) -> bool {
         let [Some(start), Some(end)] = [0, 1].map(|end| self.ends[end].place(flesh)) else {
             return false;
         };
         let chord = end - start;
         let long = chord.length();
-        if long < 1e-4 || index >= self.bends.len() {
+        if long < 1e-4 && self.around == 0.0 || index >= self.bends.len() {
             return false;
         }
-        let along = |p: Vec3| (p - start).dot(chord) / (long * long);
+        let along = |p: Vec3| (p - start).dot(chord) / (long * long).max(1e-12);
         let outs = [start, end].map(|p| flesh.normal_at_rest(p));
         let aside = |p: Vec3| {
             let out = outs[0].lerp(outs[1], along(p).clamp(0.0, 1.0));
-            let side = chord.cross(square(out, chord)) / long;
-            (p - start).dot(side) / long
+            let side = chord.cross(square(out, chord)) / long.max(1e-6);
+            (p - start).dot(side) / long.max(1e-6)
         };
         let bend = self.bends[index];
+        let straight = [along(to) - along(from), aside(to) - aside(from)];
+        let winding = winding.filter(|_| self.around != 0.0);
+        let [forth, over] = winding.map_or(straight, |way| way.unrolled(bend, from, to));
         let low = index.checked_sub(1).map_or(0.0, |i| self.bends[i].at);
         let high = self.bends.get(index + 1).map_or(1.0, |next| next.at);
-        let at = bend.at + along(to) - along(from);
-        let aside = bend.aside + aside(to) - aside(from);
+        let at = bend.at + forth;
+        let aside = bend.aside + over;
         self.bends[index] = Bend {
             at: at.clamp(low + APART, (high - APART).max(low + APART)),
             aside: aside.clamp(-ASIDE, ASIDE),
@@ -529,6 +555,8 @@ impl Strap {
             Some("ends must be finite")
         } else if !(self.thickness.is_finite() && self.thickness > 0.0) {
             Some("thickness must be positive")
+        } else if !(-Self::AROUND..=Self::AROUND).contains(&self.around) {
+            Some("a muscle can go around up to 8 times")
         } else if !is_ordered {
             Some("bulges must be positive and in order")
         } else if !self
@@ -621,11 +649,11 @@ impl Strap {
     /// The places that its pieces run between, and how thick it is there: its ends and
     /// bulges, and the joints that it passes.
     ///
-    fn stations(&self, bed: &StrapBed<'_>) -> Vec<Bulge> {
+    fn stations(&self, bed: &StrapBed<'_>, winding: Option<&Winding>) -> Vec<Bulge> {
         let [(from, _), (to, _)] = [0, 1].map(|end| self.hold(end, bed.ends[0][end]));
         let chord = to - from;
         if self.blocks > 1 {
-            return self.cut_up(chord.length());
+            return self.cut_up(winding.map_or(chord.length(), |winding| winding.long));
         }
         let route = self.route(bed);
         let passed = bed.bends.iter().enumerate().map(|(i, bend)| {
@@ -659,9 +687,20 @@ impl Strap {
         // It turns right where it is steered, however close a bulge comes.
         let steered = steered.map(|more| (more, HAIR));
         let long = chord.length().max(1e-6);
-        let passed = passed.chain(held);
+        // One that winds is steered around by as many places as that takes. Those do for the
+        // joints, too, of which a snake has more than it needs.
+        let wound = winding.map_or(0, |winding| winding.pieces);
+        let around = (1..wound).map(|i| {
+            let at = i as f32 / wound as f32;
+            let radius = self.profile(at);
+            Bulge { at, radius }
+        });
+        let passed = passed.chain(held).filter(|_| winding.is_none());
+        let long = winding.map_or(long, |winding| winding.long);
+        let apart = apart(winding);
         let close = if self.is_eased() { CLOSE[0] } else { 0.0 };
-        let passed = passed.map(|more| (more, APART.max(close * more.radius / long)));
+        let passed = passed.chain(around);
+        let passed = passed.map(|more| (more, apart.max(close * more.radius / long)));
         for (more, apart) in steered.chain(passed) {
             let is_free = |other: &Bulge| (other.at - more.at).abs() > apart;
             if (0.0..1.0).contains(&more.at) && stations.iter().all(is_free) {
@@ -684,7 +723,8 @@ impl Strap {
     /// come and go.
     ///
     /// `long` is how far apart its ends are at rest, so that a pose changes nothing about that.
-    fn eased(&self, stations: &[Bulge], mut line: Line, long: f32) -> Line {
+    /// `apart` is how close two places can come, along it.
+    fn eased(&self, stations: &[Bulge], mut line: Line, long: f32, apart: f32) -> Line {
         let is_own = |at: f32| {
             let own = self.bulges.iter().map(|bulge| bulge.at);
             let mut own = own.chain(self.bends.iter().map(|bend| bend.at));
@@ -696,7 +736,7 @@ impl Strap {
                 continue;
             }
             let near = (at - stations[i - 1].at).min(stations[i + 1].at - at) * long;
-            let apart = [APART * long, CLOSE[0] * radius];
+            let apart = [apart * long, CLOSE[0] * radius];
             let from = apart[0].max(apart[1]);
             let to = from * CLOSE[1] / CLOSE[0];
             let firm = ((near - from) / (to - from).max(1e-6)).clamp(0.0, 1.0);
@@ -811,8 +851,54 @@ impl Strap {
         })
     }
 
+    /// The way around the body, for one that goes far enough around it.
+    fn winding(&self, bed: &StrapBed<'_>) -> Option<Winding> {
+        if self.around == 0.0 {
+            return None;
+        }
+        let seats = [0, 1].map(|end| bed.ends[0][end].seat);
+        let joints = bed.bends.iter().map(|bend| (bend.joint[0], bend.ways));
+        let winding = self.wound(seats, &joints.collect::<Vec<_>>());
+        (winding.sweep.abs() > WINDS[0]).then_some(winding)
+    }
+
+    /// The same however little it goes around it. `seats` are those of its ends at rest, and
+    /// `joints` what it passes, each with the ways from there along the bones on each side.
+    pub(crate) fn wound(&self, seats: [Seat; 2], joints: &[(Vec3, [Vec3; 2])]) -> Winding {
+        let middles = [0, 1].map(|end| seats[end].outside(Vec3::Y * self.ends[end].offset.y));
+        let outs = [0, 1].map(|end| seats[end].outside(self.ends[end].offset) - middles[end]);
+        let mut points = vec![middles[0]];
+        points.extend(joints.iter().map(|(joint, _)| *joint));
+        points.push(middles[1]);
+        // All turned the way that the first bone goes, wherever the strap goes from there, so
+        // that an end can be pulled past the other without turning it around.
+        let first = seats[0].turn * Vec3::Y;
+        let axes = match joints {
+            [] => vec![first; 2],
+            [(_, start), ..] => {
+                let after = joints.iter().map(|(_, ways)| ways[1]);
+                let axes: Vec<Vec3> = [-start[0]].into_iter().chain(after).collect();
+                let sign = if axes[0].dot(first) < 0.0 { -1.0 } else { 1.0 };
+                let between = axes.windows(2).map(|pair| pair[0] + pair[1]);
+                let ends = [axes[0], axes[axes.len() - 1]];
+                let axes = [ends[0]].into_iter().chain(between).chain([ends[1]]);
+                axes.map(|axis| (axis * sign).normalize_or(first)).collect()
+            }
+        };
+        Winding::new(points, axes, outs, self.around)
+    }
+
+    /// Lets it go so many times around the body. As good as none is none.
+    pub fn wind(&mut self, around: f32) {
+        let around = around.clamp(-Self::AROUND, Self::AROUND);
+        self.around = match around.abs() * TAU > WINDS[0] {
+            true => (around * 100.0).round() / 100.0,
+            false => 0.0,
+        };
+    }
+
     /// Where it runs on the resting body, and which way is out there.
-    fn laid(&self, stations: &[Bulge], bed: &StrapBed<'_>) -> Line {
+    fn laid(&self, stations: &[Bulge], bed: &StrapBed<'_>, winding: Option<&Winding>) -> Line {
         let [from, to] = [0, 1].map(|end| self.hold(end, bed.ends[0][end]));
         let ((from, out_from), (to, out_to)) = (from, to);
         let chord = to - from;
@@ -825,6 +911,13 @@ impl Strap {
         let route = self.route(bed);
         let place = |s: f32| {
             let (at, out) = place(s);
+            if let Some(winding) = winding {
+                let (middle, round, way) = winding.at(s, self.aside(s));
+                let at = at.lerp(middle, winding.share);
+                let way = chord.lerp(way, winding.share);
+                let out = out.lerp(round, winding.share).normalize_or(round);
+                return (at, out, way);
+            }
             let Some(route) = route.as_ref().filter(|_| s > 0.0 && s < 1.0) else {
                 return (at, out, chord);
             };
@@ -848,15 +941,30 @@ impl Strap {
         let heap: f32 = bed.under[0].iter().flat_map(|strap| strap.radii()).sum();
         let thickest = thickest.fold(0.0, f32::max) + heap.min(chord.length());
         let bed = bed.all(0);
+        // From the middle of the body it is never down to the other side.
+        let lowest = match winding {
+            Some(winding) => (winding.share - 1.0) * HOLLOW * chord.length(),
+            None => -HOLLOW * chord.length(),
+        };
         let laid = stations.iter().map(|station| {
-            let (at, out, way) = place(station.at);
-            if station.at == 0.0 || station.at == 1.0 {
-                return (at, out);
+            // Its ends stay where they hold on, at the side of what it goes around.
+            if station.at == 0.0 {
+                return (from, out_from);
             }
+            if station.at == 1.0 {
+                return (to, out_to);
+            }
+            let (at, out, way) = place(station.at);
             let clear = self.ride(station.radius);
             // From outside in, so that it lands on the near side of the limb.
             let mut height = under + thickest + clear;
-            let lowest = -HOLLOW * chord.length();
+            // A broad body goes farther out to the side than it is thick.
+            for _ in 0..BROADEST {
+                if winding.is_none() || gap(&bed, at + out * height) > clear {
+                    break;
+                }
+                height *= 1.5;
+            }
             for _ in 0..48 {
                 let gap = gap(&bed, at + out * height) - clear;
                 if gap < 1e-5 || height <= lowest {
@@ -866,7 +974,8 @@ impl Strap {
             }
             if height <= lowest && self.taut == 0.0 {
                 // There is nothing under it here.
-                return (at, out);
+                let round = winding.map_or(0.0, |winding| winding.share * winding.radius);
+                return (at + out * round, out);
             }
             let mut at = at + out * height.max(lowest);
             if self.taut > 0.0 {
@@ -886,7 +995,16 @@ impl Strap {
     ///
     /// It is carried by the bones, so it stays on its side of the limb and goes around
     /// the outside of a bend. Across the inside it lifts off a little.
-    fn posed(&self, stations: &[Bulge], rest: &Line, bed: &StrapBed<'_>) -> (Line, f32) {
+    ///
+    /// `winds` is how much it follows the curve of the body. On its way around that, the straight
+    /// line says nothing.
+    fn posed(
+        &self,
+        stations: &[Bulge],
+        rest: &Line,
+        bed: &StrapBed<'_>,
+        winds: f32,
+    ) -> (Line, f32) {
         let holds = [0, 1].map(|end| self.hold(end, bed.ends[1][end]));
         let [(from, _), (to, _)] = holds;
         let (rest_from, rest_to) = (rest[0].0, rest[rest.len() - 1].0);
@@ -913,6 +1031,7 @@ impl Strap {
                 at = held_down(posed, at, gap(flesh, *p), way);
             }
             let taut = from.lerp(to, s) + turn * (*p - rest_from.lerp(rest_to, s));
+            let taut = taut.lerp(at, winds);
             let lift = (taut - at).dot(out);
             let slack = bed
                 .bends
@@ -1049,23 +1168,31 @@ impl Strap {
     }
 
     /// Its pieces at rest and in the pose.
-    pub(crate) fn shapes(&self, bed: &StrapBed<'_>) -> Vec<[TaperedCapsule; 2]> {
+    pub(crate) fn shapes(&self, bed: &StrapBed<'_>) -> Vec<StrapPiece> {
         let [at_rest, all] = bed.keys(self);
         SHAPES.get(all, || {
             // No pose changes any of that.
             let rested = RESTS.get(at_rest, || Arc::new(self.rested(bed)));
             let posed = self.in_pose(&rested, bed);
-            let rest = rested.pieces.iter().cloned();
-            rest.zip(posed).map(|(a, b)| [a, b]).collect()
+            let ends = rested.stations.windows(2).enumerate();
+            let ends = ends.filter(|(i, _)| self.is_flesh(*i));
+            let ends = ends.map(|(_, ends)| [ends[0].at, ends[1].at]);
+            let pieces = rested.pieces.iter().cloned().zip(posed).zip(ends);
+            let pieces = pieces.map(|((rest, posed), along)| StrapPiece { along, rest, posed });
+            pieces.collect()
         })
     }
 
     fn rested(&self, bed: &StrapBed<'_>) -> Rested {
-        let stations = self.stations(bed);
-        let mut line = self.laid(&stations, bed);
-        let across = line[0].0.distance(line[line.len() - 1].0);
+        let winding = self.winding(bed);
+        let winding = winding.as_ref();
+        let stations = self.stations(bed, winding);
+        let mut line = self.laid(&stations, bed, winding);
+        let straight = line[0].0.distance(line[line.len() - 1].0);
+        let long = winding.map_or(straight, |winding| winding.long);
+        let apart = apart(winding);
         if self.is_eased() {
-            line = self.eased(&stations, line, across);
+            line = self.eased(&stations, line, long, apart);
         }
         let (pieces, air) = self.pieces(
             &stations,
@@ -1083,6 +1210,9 @@ impl Strap {
             stations,
             line,
             pieces,
+            long,
+            apart,
+            winds: winding.map_or(0.0, |winding| winding.share),
         }
     }
 
@@ -1091,15 +1221,17 @@ impl Strap {
             stations,
             line: rest,
             air,
+            long: rest_long,
+            apart,
+            winds,
             ..
         } = rested;
-        let across = rest[0].0.distance(rest[rest.len() - 1].0);
         let (mut posed, long) = match bed.is_off_body && self.taut == 0.0 {
             true => self.wrapped(stations, rest, bed),
-            false => self.posed(stations, rest, bed),
+            false => self.posed(stations, rest, bed, *winds),
         };
         if self.is_eased() {
-            posed = self.eased(stations, posed, across);
+            posed = self.eased(stations, posed, *rest_long, *apart);
         }
         let [least, most] = STRETCH;
         let springs = self.springs(length(rest) - long);
@@ -1124,6 +1256,12 @@ impl Strap {
         let flesh = bed.body(1);
         let (pieces, _) = self.pieces(stations, posed, pulled, &flesh, Some(air));
         pieces
+    }
+
+    /// Whether there is flesh between two of its places. Between two blocks there is only a
+    /// groove.
+    fn is_flesh(&self, i: usize) -> bool {
+        self.blocks == 1 || i % 2 == 1
     }
 
     /// Its flesh along a line. `rest_air` is how much air was under it at rest. Returns how much
@@ -1202,9 +1340,7 @@ impl Strap {
         let ways = ways(&line);
         let line: Vec<_> = line.into_iter().zip(ways).collect();
         let pairs = line.windows(2).zip(fat.windows(2));
-        // Between two blocks there is only a groove.
-        let is_flesh = |i: usize| self.blocks == 1 || i % 2 == 1;
-        let pairs = pairs.enumerate().filter(|(i, _)| is_flesh(*i));
+        let pairs = pairs.enumerate().filter(|(i, _)| self.is_flesh(*i));
         let pieces = pairs.map(|(i, (line, fat))| {
             let [a, b] = [line[0], line[1]];
             let front = a.0.1 + b.0.1;
@@ -1221,6 +1357,15 @@ impl Strap {
         });
         (pieces.collect(), air)
     }
+}
+
+/// A piece of a strap.
+#[derive(Clone)]
+pub(crate) struct StrapPiece {
+    /// Where it starts and ends along the strap, from 0 to 1.
+    pub along: [f32; 2],
+    pub rest: TaperedCapsule,
+    pub posed: TaperedCapsule,
 }
 
 /// What a pose does to the shape of a strap.
@@ -1240,6 +1385,12 @@ struct Rested {
     pieces: Vec<TaperedCapsule>,
     /// How much air is under it, at the places that [`Strap::hold_in`] looks at.
     air: Vec<f32>,
+    /// How long the way is that its places are counted along, and how close two of them come,
+    /// relative to that.
+    long: f32,
+    apart: f32,
+    /// See [`Winding::share`].
+    winds: f32,
 }
 
 /// How steeply the thickness changes at each point of a line, so that it gets thicker and
@@ -1347,6 +1498,123 @@ impl Route {
             unreachable!("a route has two ends");
         };
         (end, (end - before).normalize_or_zero())
+    }
+}
+
+/// How close two places on a strap can come, along it.
+fn apart(winding: Option<&Winding>) -> f32 {
+    winding.map_or(APART, |winding| 0.4 / winding.pieces as f32)
+}
+
+/// The way of a strap around the bones that it passes. See [`Armature::winding`].
+///
+/// [`Armature::winding`]: crate::Armature::winding
+pub struct Winding {
+    /// From one end to the other.
+    knots: Vec<Knot>,
+    /// How far around it goes, in radians.
+    sweep: f32,
+    /// How far from the middle it is.
+    radius: f32,
+    /// How long its way is.
+    long: f32,
+    /// Into how many pieces it is divided to follow that.
+    pieces: usize,
+    /// How much of the way there to go from the straight line.
+    share: f32,
+}
+
+/// A place in the middle of the body, how far along it that is, which way the body goes there,
+/// and one way out that does not wind around it.
+type Knot = (Vec3, f32, Vec3, Vec3);
+
+impl Winding {
+    /// `points` are in the middle of the body, with the way that it goes at each. `outs` lead from
+    /// there to its own ends.
+    fn new(points: Vec<Vec3>, axes: Vec<Vec3>, outs: [Vec3; 2], around: f32) -> Self {
+        let mut knots = Vec::with_capacity(points.len());
+        let mut along = 0.0;
+        let mut before = (points[0], axes[0], square(outs[0], axes[0]));
+        for (point, axis) in points.into_iter().zip(axes) {
+            along += before.0.distance(point);
+            let out = Quat::from_rotation_arc(before.1, axis) * before.2;
+            knots.push((point, along, axis, out));
+            before = (point, axis, out);
+        }
+        let (_, axis, out) = before;
+        let end = square(outs[1], axis);
+        let over = axis.dot(out.cross(end)).atan2(out.dot(end));
+        let sweep = over + TAU * (around - over / TAU).round();
+        let radius = outs.map(|out| out.length());
+        let radius = (0.5 * (radius[0] + radius[1])).max(1e-4);
+        let share = (sweep.abs() - WINDS[0]) / (WINDS[1] - WINDS[0]);
+        let share = share.clamp(0.0, 1.0);
+        let pieces = (sweep.abs() / WOUND[0]).max(along / (WOUND[1] * radius));
+        Self {
+            knots,
+            sweep,
+            radius,
+            long: along.hypot(radius * sweep).max(1e-4),
+            pieces: pieces.ceil().clamp(1.0, MOST_WOUND) as usize,
+            share: share * share * (3.0 - 2.0 * share),
+        }
+    }
+
+    /// How many times it goes around the body, see [`Strap::around`].
+    pub fn turns(&self) -> f32 {
+        self.sweep / TAU
+    }
+
+    /// How far a strap comes along its way and to the side of it on a way over the body from one
+    /// place to another, relative to how long it is. `bend` is where it starts from.
+    fn unrolled(&self, bend: Bend, from: Vec3, to: Vec3) -> [f32; 2] {
+        let (middle, out, way) = self.at(bend.at, bend.aside);
+        let axis = self.axis(bend.at);
+        let [a, b] = [from, to].map(|p| (p - middle).reject_from_normalized(axis));
+        let turn = axis.dot(a.cross(b)).atan2(a.dot(b));
+        let over = axis * (to - from).dot(axis) + axis.cross(out) * (turn * self.radius);
+        let way = way / self.long;
+        [over.dot(way), over.dot(way.cross(out))].map(|part| part / self.long)
+    }
+
+    /// Which way the body goes this far along it.
+    fn axis(&self, s: f32) -> Vec3 {
+        let (a, b, t) = self.between(s);
+        a.2.lerp(b.2, t).normalize_or(a.2)
+    }
+
+    /// The places before and after that, and how far from the one to the other it is.
+    fn between(&self, s: f32) -> (Knot, Knot, f32) {
+        let left = s * self.knots[self.knots.len() - 1].1;
+        let next = self.knots.iter().position(|knot| knot.1 > left);
+        let next = next.unwrap_or(self.knots.len() - 1).max(1);
+        let (a, b) = (self.knots[next - 1], self.knots[next]);
+        let t = match b.1 - a.1 {
+            span if span > 1e-6 => ((left - a.1) / span).clamp(0.0, 1.0),
+            _ => s,
+        };
+        (a, b, t)
+    }
+
+    /// Where the middle of the body is this far along it, which way is out from there, and which
+    /// way it goes on, as long as all of it is. `aside` is how far it is steered to the side,
+    /// relative to how long it is.
+    fn at(&self, s: f32, aside: f32) -> (Vec3, Vec3, Vec3) {
+        let whole = self.knots[self.knots.len() - 1].1;
+        let (a, b, t) = self.between(s);
+        let axis = a.2.lerp(b.2, t).normalize_or(a.2);
+        let level = square(a.3.lerp(b.3, t), axis);
+        let on = |turn: f32| {
+            let out = Quat::from_axis_angle(axis, turn) * level;
+            let forth = (b.0 - a.0).try_normalize().unwrap_or(axis) * whole;
+            let way = forth + axis.cross(out) * (self.radius * self.sweep);
+            (out, square(way, out).normalize_or(axis) * self.long)
+        };
+        let (out, way) = on(s * self.sweep);
+        let side = way.cross(out) * aside;
+        let around = side.dot(axis.cross(out)) / self.radius;
+        let (out, way) = on(s * self.sweep + around);
+        (a.0.lerp(b.0, t) + axis * side.dot(axis), out, way)
     }
 }
 
