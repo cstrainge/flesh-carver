@@ -1913,10 +1913,40 @@ impl Clay {
     /// Does some of the points of a stroke. A point is best left until the one after it
     /// is known, which tells where the brush was heading.
     pub fn sculpt(&mut self, scar: &Scar, which: Range<usize>) {
+        let is_end = which.end == scar.points().len();
+        self.down_to_bone(scar, |clay| {
+            clay.sculpt_freely(scar, which);
+            if is_end {
+                clay.even_out_freely(scar);
+            }
+        });
+    }
+
+    /// Does what is left to do at the end of a stroke that was sculpted
+    /// [roughly](Self::sculpt_roughly).
+    pub fn even_out(&mut self, scar: &Scar) {
+        self.down_to_bone(scar, |clay| clay.even_out_freely(scar));
+    }
+
+    /// Like [`sculpt`](Self::sculpt), but leaves out what evens out the end of a stroke. That can
+    /// take as long as a few dabs.
+    pub fn sculpt_roughly(&mut self, scar: &Scar, which: Range<usize>) {
+        self.down_to_bone(scar, |clay| clay.sculpt_freely(scar, which));
+    }
+
+    /// Does something for a stroke, which can't cut into the bones if it stops at them.
+    fn down_to_bone(&mut self, scar: &Scar, work: impl FnOnce(&mut Self)) {
         self.is_stopping = scar.stops() && self.floor.is_some();
-        self.sculpt_freely(scar, which);
+        work(self);
         self.lay_bare();
         self.is_stopping = false;
+    }
+
+    fn even_out_freely(&mut self, scar: &Scar) {
+        let is_one = |(brush, _): (Brush, f32)| brush.grabs() || brush == Brush::Trim;
+        if !scar.brush().is_none_or(is_one) {
+            self.round_off();
+        }
     }
 
     fn sculpt_freely(&mut self, scar: &Scar, which: Range<usize>) {
@@ -1975,15 +2005,10 @@ impl Clay {
         }
         let near = |i: usize| points.get(i).copied().flatten();
         if brush == Brush::Edge {
-            let is_end = which.end == points.len();
             self.sharpen(&points, which, scar, strength, &spared);
-            if is_end {
-                self.round_off();
-            }
             self.spared.clear();
             return;
         }
-        let is_end = which.end == points.len();
         let recipe = scar.recipe().cloned();
         let width_at = |i: usize| match &recipe {
             Some(_) => own::width(scar, i),
@@ -2111,9 +2136,6 @@ impl Clay {
         self.spared.clear();
         self.shown = None;
         self.print = None;
-        if is_end {
-            self.round_off();
-        }
     }
 
     /// For each point of a stroke, the parts that the brush has to spare there, and whether
