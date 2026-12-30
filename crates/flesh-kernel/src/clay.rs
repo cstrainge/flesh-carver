@@ -4831,9 +4831,9 @@ pub struct CoatBone {
 /// it. The skin of a closed hand stays below the first nearly everywhere.
 const LOST: (f32, f32) = (0.35, 0.7);
 
-/// How many cells of the grid skin may be off its own bone's skin on the mold and still have its
-/// place there, and from where on it has none, see [`Coat::place`]. The shader has it as well.
-const OFF_BONE: (f32, f32) = (1.0, 3.0);
+/// How many cells of the grid skin has to start out below that of the mold to count as covered,
+/// and from where on it is for good, see [`Coat::place`]. The shader has it as well.
+const COVERED: (f32, f32) = (1.0, 5.0);
 
 /// How often a point is brought closer to where it was on the mold.
 pub const TRIES: usize = 4;
@@ -5146,7 +5146,8 @@ impl Coat {
         let there = self.bones.iter().enumerate();
         let there = there.filter(|(_, bone)| !bone.around.is_empty());
         let (number, owner) = there.min_by(|a, b| near(a.1).total_cmp(&near(b.1)))?;
-        let mut q = carry(&owner.now, &owner.mold, p);
+        let start = carry(&owner.now, &owner.mold, p);
+        let mut q = start;
         let mut unsettled = 0.0;
         for _ in 0..TRIES {
             let (mut at, mut back, mut total) = (Vec3::ZERO, Vec3::ZERO, 0.0);
@@ -5209,15 +5210,21 @@ impl Coat {
                 let long = (Vec3::length(first_step) / self.clay.voxel).min(1.0);
                 let flat = (1.0 - Vec3::length(first_slope)).max(0.0) * long;
                 let miss = turn + unsettled + 2.0 * (flat + (base - skin).abs() / far);
-                let lost = ((miss - LOST.0) / (LOST.1 - LOST.0)).clamp(0.0, 1.0);
-                let lost = lost * lost * (3.0 - 2.0 * lost);
-                if lost > 0.0 {
-                    // In the crook of a joint the search ends far off as well. But there the
-                    // skin does have a place, right on its own bone.
-                    let (t, away) = axis(&owner.mold, q);
-                    let off = (away - radius(&owner.mold, t) - skin).abs() / self.clay.voxel;
-                    let off = ((off - OFF_BONE.0) / (OFF_BONE.1 - OFF_BONE.0)).clamp(0.0, 1.0);
-                    share = 1.0 - lost * off * off * (3.0 - 2.0 * off);
+                // In the crook of a joint the search ends far off as well. But there the skin
+                // does have a place. Only what goes along with its bone into other flesh was
+                // covered, and that has none even where the search happens to find one far away.
+                let (t, _) = axis(&owner.mold, start);
+                let miss = miss + q.distance(start) / radius(&owner.mold, t).max(1e-6);
+                if miss > LOST.0 {
+                    let lost = ((miss - LOST.0) / (LOST.1 - LOST.0)).clamp(0.0, 1.0);
+                    let lost = lost * lost * (3.0 - 2.0 * lost);
+                    let deep = self
+                        .clay
+                        .base(start)
+                        .map_or(f32::INFINITY, |(base, _)| skin - base);
+                    let deep = (deep / self.clay.voxel - COVERED.0) / (COVERED.1 - COVERED.0);
+                    let deep = deep.clamp(0.0, 1.0);
+                    share = 1.0 - lost * deep * deep * (3.0 - 2.0 * deep);
                 }
             }
             last = Some((slope, step));

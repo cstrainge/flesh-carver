@@ -970,7 +970,7 @@ const CLAY_TRIES = 4;
 const CLAY_PULL = 2.0;
 // How badly posed skin has to miss its place on the mold to lose some of its clay, and all.
 const CLAY_LOST = vec2f(0.35, 0.7);
-const CLAY_OFF_BONE = vec2f(1.0, 3.0);
+const CLAY_COVERED = vec2f(1.0, 5.0);
 
 // Where the clay at hand starts: 0 for that on the skin, or that of a plate.
 var<private> clay_at: u32 = 0u;
@@ -1243,7 +1243,8 @@ fn clay_to_mold(posed: vec3f, skin: f32, skips: bool) -> vec4f {
     if owner == 0u || (skips && (clay_data[owner + 31u] >> 31u) != 0u) {
         return vec4f(0.0);
     }
-    var q = clay_carry(clay_bone_now(owner), clay_bone(owner + 16u), p);
+    let start = clay_carry(clay_bone_now(owner), clay_bone(owner + 16u), p);
+    var q = start;
     let first = clay_at + (clay_data[owner + 31u] & 0x7fffffffu);
     let count = clay_data[owner + 15u];
     let voxel = clay_number(clay_at + CLAY_VOXEL);
@@ -1319,14 +1320,23 @@ fn clay_to_mold(posed: vec3f, skin: f32, skips: bool) -> vec4f {
             // Skin that something else covers on the mold has no place there, see `Coat::place`.
             let flat = max(1.0 - length(first_slope), 0.0) * min(first_step / voxel, 1.0);
             let left = abs(base.x - skin) / (first_step + voxel);
-            let miss = distance(slope, first_slope) + unsettled + 2.0 * (flat + left);
+            // In the crook of a joint the search ends far off as well. But there the skin does have
+            // a place. Only what goes along with its bone into other flesh was covered, and that
+            // has none even where the search happens to find one far away.
+            let mold = clay_bone(owner + 16u);
+            let thick = max(clay_radius(mold, clay_away(mold, start).x), 1e-6);
+            let gone = distance(q + off, start) / thick;
+            let miss = distance(slope, first_slope) + unsettled + 2.0 * (flat + left) + gone;
             let lost = smoothstep(CLAY_LOST.x, CLAY_LOST.y, miss);
             if lost > 0.0 {
-                // In the crook of a joint the skin has a place, right on its own bone.
-                let mold = clay_bone(owner + 16u);
-                let on = clay_away(mold, q + off);
-                let far = abs(on.y - clay_radius(mold, on.x) - skin) / voxel;
-                share = 1.0 - lost * smoothstep(CLAY_OFF_BONE.x, CLAY_OFF_BONE.y, far);
+                let started = clay_bricks(start);
+                let from = clay_cell(started);
+                var deep = 1.0;
+                if from != 0u {
+                    let base = clay_page(clay_data[from], fract(started) * 8.0).x;
+                    deep = smoothstep(CLAY_COVERED.x, CLAY_COVERED.y, (skin - base) / voxel);
+                }
+                share = 1.0 - lost * deep;
             }
         }
     }
