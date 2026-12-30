@@ -440,11 +440,14 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 9. `deep` sinks it into what it lies on, from 0, which lies on top and is the default, to 1,
    where it does not stand out at rest. It still pushes the skin out as it bunches up. So a
    body can have all its muscles without looking flayed.
-10. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
-11. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
+10. `free` is how far it may leave the body on its way, from 0, which is the default and keeps
+   it in the flesh however the creature bends, to 1, where it hangs free like the string of a
+   bow.
+11. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
+12. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
    be 8 layers.
-12. Muscles with the same `group`, which can be any name, are selected and moved together.
-13. Cutting off a limb takes the muscles on it away too.
+13. Muscles with the same `group`, which can be any name, are selected and moved together.
+14. Cutting off a limb takes the muscles on it away too.
 
 ## Fusing
 
