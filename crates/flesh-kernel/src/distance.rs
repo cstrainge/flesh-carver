@@ -24,8 +24,7 @@ pub struct Blend {
     pub share: f32,
 }
 
-/// How deep into a joint's crook a point must be for flesh to fill it, as a
-/// fraction of the softness. Smaller fills harder but makes the field steeper.
+/// The [`seam`] that leaves all of the softness.
 const CROOK_DEPTH: f32 = 0.5;
 /// Softness that is left where there is no crook, also as a fraction. Bones whose
 /// sections do not quite match at a joint would show a seam without it. It costs
@@ -71,10 +70,13 @@ pub(crate) fn melt(a: Distance, b: Distance, softness: f32, ball: f32, seam: f32
     let (mut dip, mut mix) = (0.0, 0.0);
     if gap < softness {
         let (past_a, past_b) = ((ball - a.value).max(0.0), (ball - b.value).max(0.0));
-        // The harmonic mean is smooth and vanishes when either one does.
-        let crook = 2.0 * past_a * past_b / (past_a + past_b).max(1e-20);
-        let reach =
-            softness * ((crook + seam * softness) / (crook + CROOK_DEPTH * softness)).sqrt();
+        // Softness of a round fillet that just fits between the two sides of the bend, however
+        // slight that is. It is the same all across the crook, and ends where that does. More
+        // would be cut off there, which shows as a ridge with a groove beside it.
+        let fit = past_a + past_b + 2.0 * (past_a * past_b).sqrt();
+        let full = fit * fit / (fit * fit + softness * softness);
+        let left = seam / CROOK_DEPTH;
+        let reach = softness * (left + (1.0 - left) * full).sqrt();
         let overlap = (reach - gap).max(0.0);
         dip = overlap * overlap / (4.0 * reach);
         mix = (softness - gap) / (2.0 * softness);
