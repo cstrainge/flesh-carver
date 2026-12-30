@@ -183,6 +183,8 @@ pub struct Desk<'a> {
     pub show_bones: bool,
     /// How strongly they cover what is behind them.
     pub bone_strength: f32,
+    /// The color of clay that nobody has painted, as on the screen.
+    pub clay: [u8; 3],
     pub is_mirrored: bool,
     /// Whether the creature has two sides to work on.
     pub can_mirror: bool,

@@ -50,6 +50,12 @@ struct View {
     lit_end: vec3f,
     // 1 to only tell how much of each pixel the creature covers.
     is_outline: u32,
+    // The shades of the clay that nobody painted: skin, the insides of mouths, the raw rim of torn
+    // skin, and what that leaves on plates. See `Shades` in the kernel.
+    flesh: vec4f,
+    mouth: vec4f,
+    raw: vec4f,
+    stain: vec4f,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
@@ -68,7 +74,6 @@ struct View {
 const TILE_JOINT = 0x80000000u;
 
 // Palette from the design specification, converted from sRGB to linear.
-const OXBLOOD = vec3f(0.0685, 0.0075, 0.0110); // #4A151B
 // Bones with no flesh on them.
 const BARE_BONE = vec3f(0.30, 0.245, 0.17);
 const SLATE = vec3f(0.0130, 0.0160, 0.0222); // #1E2229
@@ -79,16 +84,14 @@ const HELPER = vec3f(0.1590, 0.4735, 0.8070); // #6FB7E8
 const SCAR = vec3f(0.19, 0.045, 0.040);
 const WOUND = vec3f(0.10, 0.002, 0.004);
 
-// Skin torn open just now.
-const RAW = vec3f(0.27, 0.012, 0.012);
-// Old bone, and bone with blood rubbed into it.
 // Far down in an empty opening.
 const HOLLOW = vec3f(0.006, 0.003, 0.003);
-const STAIN = vec3f(0.09, 0.018, 0.012);
 
 // How much darker an iris is at its edge.
 const IRIS_EDGE = vec3f(0.333, 0.183, 0.229);
 const PUPIL = vec3f(0.003);
+// Added to the shape of the pupil of an eye that nobody painted. The same as in renderer.rs.
+const EYE_OF_CLAY = 4.0;
 
 const MAX_STEPS = 256;
 
@@ -550,18 +553,63 @@ fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
     return clamp(1.0 - 7.0 * hidden, 0.0, 1.0);
 }
 
+// A ball of clay with the iris and the pupil cut into it, as on a statue. Keep the cuts the same
+// as `carved` in the baker.
+fn carved_eye(eye: Eye, pupil: f32, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32) -> vec3f {
+    let q = (p - eye.center) * eye.gaze / eye.size;
+    let from_middle = length(q.xy);
+    var color = eye.white;
+    var bent = n;
+    if q.z > 0.0 {
+        let cuts = eye_cuts(q.xy, pupil);
+        color = mix(mix(eye.white, eye.iris, cuts.x), eye.white * 0.12, cuts.y);
+        // The groove around the iris has two sides, and one of them faces the lamp.
+        let away = eye.gaze * vec3f(q.xy / max(from_middle, 1e-4), 0.0);
+        let side = (from_middle - IRIS_GROOVE) / IRIS_GROOVE_WIDTH;
+        bent = normalize(n + away * (1.2 * side * exp(-side * side)));
+    }
+    let key = view.lamp;
+    let direct = max((dot(bent, key) + 0.35) / 1.35, 0.0) * mix(0.25, 1.0, shadow) * 2.4;
+    let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(bent, view.sky)) * mix(0.35, 1.0, occlusion);
+    let gloss = pow(max(dot(bent, normalize(key - ray)), 0.0), 30.0) * 0.05 * shadow;
+    return color * (direct + sky) + vec3f(gloss);
+}
+
+const IRIS_GROOVE = 0.68;
+const IRIS_GROOVE_WIDTH = 0.07;
+
+// How much of a place on the front of the ball is iris, and how deep it is cut.
+fn eye_cuts(at: vec2f, pupil: f32) -> vec2f {
+    let from_middle = length(at);
+    let side = (from_middle - IRIS_GROOVE) / IRIS_GROOVE_WIDTH;
+    let groove = 0.6 * exp(-side * side);
+    let hole = 1.0 - smoothstep(0.85, 1.1, from_pupil(at, pupil));
+    // What sculptors leave standing in the hole, which looks like a glint.
+    let glint = 1.0 - smoothstep(0.07, 0.11, length(at - vec2f(-0.09, 0.13)));
+    let is_round = select(0.0, 1.0, pupil == 0.0);
+    return vec2f(1.0 - smoothstep(0.62, 0.7, from_middle), max(groove, hole * (1.0 - glint * is_round)));
+}
+
+// How far a place is from the middle of the pupil, which ends at 1.
+fn from_pupil(at: vec2f, pupil: f32) -> f32 {
+    if pupil == 1.0 {
+        return length(vec2f(at.x / 0.11, at.y / 0.52));
+    }
+    if pupil == 2.0 {
+        return pow(pow(abs(at.x) / 0.42, 4.0) + pow(abs(at.y) / 0.16, 4.0), 0.25);
+    }
+    return length(at) / 0.3;
+}
+
 // A wet ball with an iris and a pupil in it.
 fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32) -> vec3f {
+    if eye.pupil >= EYE_OF_CLAY {
+        return carved_eye(eye, eye.pupil - EYE_OF_CLAY, p, n, ray, shadow, occlusion);
+    }
     let q = (p - eye.center) * eye.gaze / eye.size;
     let from_middle = length(q.xy);
     let around = atan2(q.y, q.x);
-    // A pupil's edge, as if it were round.
-    var dark = from_middle / 0.3;
-    if eye.pupil == 1.0 {
-        dark = length(vec2f(q.x / 0.11, q.y / 0.52));
-    } else if eye.pupil == 2.0 {
-        dark = pow(pow(abs(q.x) / 0.42, 4.0) + pow(abs(q.y) / 0.16, 4.0), 0.25);
-    }
+    let dark = from_pupil(q.xy, eye.pupil);
     let fibers = 0.75 + 0.25 * sin(around * 37.0 + 3.0 * sin(around * 11.0));
     let iris = mix(eye.iris, eye.iris * IRIS_EDGE, smoothstep(0.25, 0.68, from_middle)) * fibers;
     var color = mix(iris, eye.white, smoothstep(0.66, 0.74, from_middle));
@@ -665,14 +713,14 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let mouth = in_mouth(p);
     let socket = in_socket(p);
     let inside = max(mouth.w, socket);
-    var outside = select(OXBLOOD, BARE_BONE, view.is_bone != 0u);
+    var outside = select(view.flesh.xyz, BARE_BONE, view.is_bone != 0u);
     if sizes.hide != 0u {
         let worn = worn_at(skin_source(p).at);
         outside = mix(outside, worn.color, worn.cover);
     }
     outside = mix(outside, HOLLOW, in_hollow(p));
-    let lined = mix(mix(outside, RAW, layers.raw), mouth.xyz, mouth.w);
-    let bare_tissue = mix(lined, vec3f(0.115, 0.010, 0.017), socket);
+    let lined = mix(mix(outside, view.raw.xyz, layers.raw), mouth.xyz, mouth.w);
+    let bare_tissue = mix(lined, view.mouth.xyz, socket);
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, 1e6);
@@ -693,7 +741,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     } else if bare > 0.0 {
         solid = ivory_at(p);
     }
-    let plate = mix(solid, STAIN, clamp(stain, 0.0, 1.0) * 0.85);
+    let plate = mix(solid, view.stain.xyz, clamp(stain, 0.0, 1.0) * 0.85);
     var color = mix(tissue * mix(1.0, 0.6, cut), plate, bare);
     // Teeth are hard but no plate, and take no paint.
     let is_tooth = bare > 0.5 && layers.plate == NO_PLATE;
@@ -1011,7 +1059,7 @@ fn quick_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
         let wrapped = pow(max((dot(n, key) + 0.35) / 1.35, 0.0), 1.5);
         let light = wrapped * soft_shadow(p + n * h, key) * 3.0 + 0.4 + 0.4 * dot(n, view.sky);
         let gloss = pow(max(dot(n, normalize(key - ray)), 0.0), 42.0) * 0.16;
-        color = OXBLOOD * light * ambient_occlusion(p, n) + BONE * gloss;
+        color = view.flesh.xyz * light * ambient_occlusion(p, n) + BONE * gloss;
     } else {
         color = mix(color, BONE, ground_cover(ray, 1e30));
     }

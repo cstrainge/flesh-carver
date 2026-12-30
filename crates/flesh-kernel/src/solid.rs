@@ -3,7 +3,7 @@ use std::sync::Arc;
 use glam::{Mat3, Quat, Vec3};
 
 use crate::{
-    CrossSection, PosedPlate,
+    CrossSection, PosedPlate, Stuff,
     capsule::square_front,
     plate::{ROUNDING, rounded},
 };
@@ -55,8 +55,8 @@ impl Default for Form {
             bulge: 0.0,
             ridges: 0.0,
             rings: 12.0,
-            color: Self::BONE,
-            tip_color: Self::DARK,
+            color: Stuff::Claw.shown(),
+            tip_color: Stuff::ClawTip.shown(),
             fade: 0.0,
             mottle: 0.0,
             shine: 0.3,
@@ -65,10 +65,6 @@ impl Default for Form {
 }
 
 impl Form {
-    /// The color of bone, which plates have too.
-    pub const BONE: Vec3 = Vec3::new(0.557, 0.498, 0.404);
-    /// What a tip is colored with until an artist picks something else.
-    pub const DARK: Vec3 = Vec3::new(0.2, 0.149, 0.11);
     /// How narrow and how wide it can be.
     pub const WIDTHS: [f32; 2] = [0.05, 14.0];
     /// How far a `hook` of 1 bends the middle out, compared with the length.
