@@ -193,7 +193,8 @@ impl Clay {
         ];
         // Paint goes from nothing to all, however wide the brush is.
         let unit = if self.mask.is_some() { 1.0 } else { dab.width };
-        let spared = self.spared_near(dab);
+        let mut spared = self.spared_near(dab, corner, voxel);
+        let mouths = self.mouths_near(dab);
         let mut new: Option<Box<Page>> = None;
         for (i, &before) in old.iter().enumerate() {
             let q = corner + node(i) * voxel;
@@ -215,7 +216,12 @@ impl Clay {
                 continue;
             }
             if !spared.is_empty() {
-                change *= dab.unspared(&spared, q);
+                change *= spared.share(q);
+            }
+            // What swells a lip stays out of the mouth.
+            if change > 0.0 && !mouths.is_empty() {
+                let inside = mouths.iter().map(|head| head.within_lips(q));
+                change *= 1.0 - inside.fold(0.0, f32::max);
             }
             let mut after = before + change;
             if self.mask.is_some() {
