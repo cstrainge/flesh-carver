@@ -1562,9 +1562,11 @@ fn clay_look_around(middle: vec3f, reach: f32) {
 }
 
 // How much more broadly to look at the clay at hand.
+// Clay goes in straight lines between the nodes of its grids. Looking across most of a cell hides the
+// kinks there, which showed as fine lines in the light.
 fn clay_spread_for(reach: f32) -> vec3f {
     let voxel = clay_number(clay_at + CLAY_VOXEL);
-    return max(vec3f(0.6, 0.15, 0.0375) * voxel / reach, vec3f(1.0));
+    return max(vec3f(0.87, 0.2175, 0.0544) * voxel / reach, vec3f(1.0));
 }
 
 struct Coated {
