@@ -430,9 +430,7 @@ impl Studio {
             }
             return;
         }
-        self.changes
-            .push((self.strokes.len(), Change::Shape(before)));
-        self.undone.clear();
+        self.did(Change::Shape(before));
         if let Some(document) = &mut self.document {
             document.release();
         }
@@ -1151,7 +1149,7 @@ mod tests {
         assert_eq!(drag(&mut studio, &camera, a, b), Tied::NoPlate);
         assert_eq!(drag(&mut studio, &camera, a, [0.49, 0.49]), Tied::Fine);
         assert!(!studio.string_press(&camera, [0.49, 0.49], REACH));
-        assert!(studio.changes.is_empty() && studio.strings(&camera).is_empty());
+        assert!(studio.undo.steps() == 0 && studio.strings(&camera).is_empty());
         let belly = |h: &crate::Handle| studio.armature.is_belly(h.joint);
         let belly = studio.handles().iter().position(belly).unwrap();
         let end = studio.end_near(&camera, at(&studio, belly), REACH).unwrap();

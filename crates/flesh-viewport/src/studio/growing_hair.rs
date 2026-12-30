@@ -292,9 +292,7 @@ impl Studio {
     ) -> Pulled {
         if let Some(before) = growing.before.take() {
             if before != self.strokes {
-                self.changes
-                    .push((self.strokes.len(), Change::Scars(before)));
-                self.undone.clear();
+                self.did(Change::Scars(before));
                 self.courses.take();
             }
             return Pulled::Fine;
@@ -309,9 +307,8 @@ impl Studio {
             }
         }
         if self.strokes.len() > growing.from {
-            self.undone.clear();
             self.courses.take();
-            self.bundle(growing.from);
+            self.undo.did_strokes(growing.from);
             self.comb_only(|stroke| stroke >= growing.from);
         }
         match growing.is_full {

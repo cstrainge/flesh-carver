@@ -627,9 +627,9 @@ impl App {
                 self.stop_plug();
             }
             Some((MouseButton::Left, _)) if self.is_dragged => {
-                let before = self.studio.edits();
+                let before = self.studio.place();
                 self.let_go();
-                if self.studio.edits() != before {
+                if self.studio.place() != before {
                     self.studio.undo();
                 }
                 self.changed = true;

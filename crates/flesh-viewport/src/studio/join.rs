@@ -106,8 +106,7 @@ impl Studio {
             }
         }
         let change = Change::Bones(before, self.pose.clone(), strokes);
-        self.changes.push((self.strokes.len(), change));
-        self.undone.clear();
+        self.did(change);
         self.repose();
     }
 }
