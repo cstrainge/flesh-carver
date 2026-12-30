@@ -6,7 +6,7 @@ use std::time::Duration;
 use flesh_creature::{Called, Shoot};
 use std::sync::Arc;
 
-use flesh_kernel::{Recipe, Scar, Vec3};
+use flesh_kernel::{Brush, Recipe, Scar, Vec3};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -61,6 +61,8 @@ pub struct Plugged {
     /// Whether it draws, so that it gets all of the way that the pointer takes, and starts with
     /// the press.
     pub draws: bool,
+    /// The brushes that it does, if it drives a tool that has several.
+    pub brushes: Vec<Brush>,
     pub dials: Vec<PlugDial>,
 }
 

@@ -2370,6 +2370,11 @@ impl Clay {
         (at, out.normalize_or(spot.out))
     }
 
+    /// Whether a dab brings the skin to a [`level`](Self::level). That shows every little mistake.
+    fn is_flattening(&self, dab: &Dab) -> bool {
+        dab.brush == Brush::Flat || !dab.evens && self.own_looks_at(Here::Level)
+    }
+
     /// Marks that the stroke in hand looks at the clay between two places and as far from
     /// there as `reach`.
     fn look(&mut self, from: Vec3, to: Vec3, reach: f32) {
@@ -2453,6 +2458,9 @@ impl Clay {
                 };
                 if own.recipe.shapes() {
                     self.work(dab, grid(BROAD / dab.detail));
+                    if self.is_flattening(&dab) {
+                        self.polish(&dab);
+                    }
                 }
                 if own.recipe.evens() {
                     let dab = Dab { evens: true, ..dab };
@@ -2736,7 +2744,7 @@ impl Clay {
         self.keep_straight(&outcome);
         self.commit(outcome);
         // These go on from what is there, and the others can wait until the end of the stroke.
-        if dab.is_evening() || dab.brush == Brush::Flat {
+        if dab.is_evening() || self.is_flattening(&dab) {
             self.round_off();
         }
     }
@@ -2907,7 +2915,7 @@ impl Clay {
         });
         let results = spread(&bricks, |at| {
             let (evened, exact);
-            let base = if grid == 1 && dab.brush == Brush::Flat {
+            let base = if grid == 1 && this.is_flattening(&dab) {
                 exact = this.true_base(*at);
                 Some(&*exact)
             } else if fine {
@@ -3640,8 +3648,8 @@ impl Clay {
     /// How much of the way a dab goes to being even, at each node of a page.
     fn evens(&self, dab: &Dab, corner: Vec3, voxel: f32) -> Box<Page> {
         match &self.own {
-            Some(own) => self.own_evens(own, dab, corner, voxel),
-            None => dab.evens(corner, voxel),
+            Some(own) if dab.evens => self.own_evens(own, dab, corner, voxel),
+            _ => dab.evens(corner, voxel),
         }
     }
 
@@ -4216,7 +4224,8 @@ impl Clay {
         let at = self.mold.place(scar.points().get(point)?)?;
         // All at once, because somebody waits for it.
         let width = scar.width_for(scar.press(point));
-        self.survey_near(at, width, brush.evens(), [usize::MAX; 2])
+        let evens = scar.recipe().map_or(brush.evens(), |own| own.is_exact());
+        self.survey_near(at, width, evens, [usize::MAX; 2])
     }
 
     /// At `most` so many coarse bricks and fine ones.
@@ -4822,6 +4831,10 @@ pub struct CoatBone {
 /// it. The skin of a closed hand stays below the first nearly everywhere.
 const LOST: (f32, f32) = (0.35, 0.7);
 
+/// How many cells of the grid skin may be off its own bone's skin on the mold and still have its
+/// place there, and from where on it has none, see [`Coat::place`]. The shader has it as well.
+const OFF_BONE: (f32, f32) = (1.0, 3.0);
+
 /// How often a point is brought closer to where it was on the mold.
 pub const TRIES: usize = 4;
 /// How much faster places on the mold can go by than here where flesh bends, and at most
@@ -5095,7 +5108,10 @@ impl Coat {
     /// measured so far, so the same hand always makes the same stroke.
     pub fn bring_to_mold(&self, p: Vec3, skin: f32) -> Option<Vec3> {
         let base = |q| self.clay.exact_base_as(q, as_drawn);
-        self.place_by(p, skin, base).map(|(q, _)| q)
+        // Where there can be clay for this skin, whether or not there is any so far.
+        let far = self.clay.voxel * SIDE as f32;
+        let is_known = |q| base(q).is_some_and(|(base, _)| (base - skin).abs() < far);
+        self.place_by(p, skin, base, is_known).map(|(q, _)| q)
     }
 
     /// Whether clay hardly shows at a point on the skin, because something else covers that skin
@@ -5108,7 +5124,8 @@ impl Coat {
     /// Skin that something else covers on the mold, such as the flank behind a leg, has no place
     /// there. It would get torn bits of clay from whatever is close.
     fn place(&self, p: Vec3, skin: f32) -> Option<(Vec3, f32)> {
-        self.place_by(p, skin, |q| self.clay.base_as(q, as_drawn))
+        let base = |q| self.clay.base_as(q, as_drawn);
+        self.place_by(p, skin, base, |q| self.clay.base(q).is_some())
     }
 
     fn place_by(
@@ -5116,6 +5133,7 @@ impl Coat {
         p: Vec3,
         skin: f32,
         base: impl Fn(Vec3) -> Option<(f32, Vec3)>,
+        is_known: impl Fn(Vec3) -> bool,
     ) -> Option<(Vec3, f32)> {
         if self.is_still {
             return Some((p, 1.0));
@@ -5163,6 +5181,17 @@ impl Coat {
             }
             q += off / total.max(1.0);
         }
+        // Deep in the crook of a bent joint, skin comes from further out than any clay is known.
+        // Skin that is not on this bone now is on a limb that the clay has not heard of yet, and
+        // must not get what was sculpted on another one.
+        let is_on = || near(owner) - skin < radius(&owner.now, axis(&owner.now, p).0);
+        if !is_known(q) && is_on() {
+            let below = under(&owner.mold, q, skin);
+            let is_skin = |(base, _): (f32, Vec3)| (base - skin).abs() < self.clay.voxel * 8.0;
+            if base(below).is_none_or(is_skin) {
+                q = below;
+            }
+        }
         // The flesh may be fuller here than it was there. Deep in a fold this can go a long
         // way, and then the card's coarser numbers end up somewhere else. So these are the same.
         let mut share = 1.0;
@@ -5181,7 +5210,15 @@ impl Coat {
                 let flat = (1.0 - Vec3::length(first_slope)).max(0.0) * long;
                 let miss = turn + unsettled + 2.0 * (flat + (base - skin).abs() / far);
                 let lost = ((miss - LOST.0) / (LOST.1 - LOST.0)).clamp(0.0, 1.0);
-                share = 1.0 - lost * lost * (3.0 - 2.0 * lost);
+                let lost = lost * lost * (3.0 - 2.0 * lost);
+                if lost > 0.0 {
+                    // In the crook of a joint the search ends far off as well. But there the
+                    // skin does have a place, right on its own bone.
+                    let (t, away) = axis(&owner.mold, q);
+                    let off = (away - radius(&owner.mold, t) - skin).abs() / self.clay.voxel;
+                    let off = ((off - OFF_BONE.0) / (OFF_BONE.1 - OFF_BONE.0)).clamp(0.0, 1.0);
+                    share = 1.0 - lost * off * off * (3.0 - 2.0 * off);
+                }
             }
             last = Some((slope, step));
             q -= step;
@@ -5357,6 +5394,13 @@ fn axis(bone: &TaperedCapsule, p: Vec3) -> (f32, f32) {
 fn radius(bone: &TaperedCapsule, t: f32) -> f32 {
     let [r0, r1] = bone.radii();
     r0 + (r1 - r0) * t
+}
+
+/// The place that is `skin` away from a bone, straight below or above a point.
+fn under(bone: &TaperedCapsule, p: Vec3, skin: f32) -> Vec3 {
+    let (t, away) = axis(bone, p);
+    let middle = bone.start().lerp(bone.end(), t);
+    middle + (p - middle) * ((radius(bone, t) + skin) / away.max(1e-6))
 }
 
 /// Takes a point along from one shape of a bone to another.
