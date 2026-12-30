@@ -2676,6 +2676,8 @@ creature man {
       mouth_corner = 0.831
       mouth_lips = [-0.0159, -0.009, -0.0056, -0.0012, -0.0003, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0]
       mouth_cheeks = 0.21
+      mouth_gums = 0.02
+      mouth_ridges = 0.4
       mouth_throat = 1.0
       mouth_round = 0.045
       mouth_full = 0.08

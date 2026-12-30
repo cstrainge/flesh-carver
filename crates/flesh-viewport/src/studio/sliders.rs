@@ -25,6 +25,8 @@ pub struct OwnSlider {
     pub reshapes: bool,
     /// If it is an edit layer, how that is set.
     pub layer: Option<EditLayer>,
+    /// Whether it does nothing yet, because nothing was put into it.
+    pub is_empty: bool,
 }
 
 /// Everything as it was before the creature was reshaped to make a slider.
@@ -61,6 +63,7 @@ impl Studio {
         let sliders = document.slider_settings().into_iter();
         sliders
             .map(|slider| OwnSlider {
+                is_empty: slider.is_empty && !self.is_sculpted_on(&slider.name),
                 is_own: document.is_own_slider(&slider.name),
                 name: slider.name,
                 label: slider.label,
@@ -186,6 +189,7 @@ impl Studio {
             is_own: true,
             reshapes: true,
             layer: name.layer,
+            is_empty: false,
         })
     }
 
