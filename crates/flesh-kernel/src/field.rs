@@ -1414,7 +1414,10 @@ impl Field {
         let shortcuts = self.shortcuts.as_ref();
         let near = shortcuts.and_then(|shortcuts| shortcuts.near(self, p));
         let nearest = if let Some(skin) = &self.one_skin {
-            self.muscled(skin.distance(p), p)
+            let crease = skin.crease(p);
+            let bent = if crease < 1.0 { skin.distance(p) } else { 0.0 };
+            let stiff = if crease > 0.0 { self.as_stiff(p) } else { 0.0 };
+            self.muscled(bent + crease * (stiff - bent), p)
         } else if let Some(Near { members, groups }) = near {
             let mut memo = [[None; 2]; MEMO];
             groups.iter().fold(f32::INFINITY, |nearest, group| {
@@ -1443,6 +1446,16 @@ impl Field {
             Some(_) => nearest,
             None => nearest - self.squeezed(p),
         }
+    }
+
+    /// Distance to the flesh of the bones as if each of them were stiff.
+    fn as_stiff(&self, p: Vec3) -> f32 {
+        self.groups().iter().fold(f32::INFINITY, |nearest, group| {
+            let bones = group.iter().copied().enumerate();
+            let bones = bones.filter(|(_, member)| !self.parts[member.part].is_muscle);
+            let blend = self.blend(bones, &mut [], p, 0.0, nearest, |_, _| {});
+            nearest.min(blend.value)
+        })
     }
 
     /// Lays the muscles on the flesh of the bones, which is `flesh` away from `p`.

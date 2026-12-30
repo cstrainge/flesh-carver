@@ -119,7 +119,7 @@ pub use mask::{
 };
 pub use mouth::{Mouth, Tooth};
 pub use moves::{Key, Move, Only, Stance, face_part};
-pub use one_skin::{Hold, OneSkin};
+pub use one_skin::{Crook, Hold, OneSkin};
 pub use pad::{FatKind, FatNumber, Pad, Smear};
 pub use pattern::Pattern;
 pub use plate::{Plate, PosedPlate, Seat};
