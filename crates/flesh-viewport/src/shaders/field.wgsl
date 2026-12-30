@@ -1831,6 +1831,10 @@ const MOUTH_HOLLOW = 0.04;
 const MOUTH_FURROW = 0.006;
 const MOUTH_SWELL = 0.7;
 const MOUTH_TONGUE = 0.03;
+const MOUTH_LIES = 0.3;
+const MOUTH_SUNK = 0.004;
+const MOUTH_GROOVE = 0.25;
+const MOUTH_GROOVE_WIDE = 0.02;
 const MOUTH_CHEEK = 0.9;
 const MOUTH_GUM_DEEP = 0.042;
 const MOUTH_GUM_WIDE = 0.013;
@@ -2113,11 +2117,22 @@ fn mouth_ridge(mouth: Mouth, open: f32, lip: f32, deep: f32) -> f32 {
 }
 
 // Room behind the lips for gums. See `Mouth::with_gums`.
-fn mouth_gums(mouth: Mouth, gap: f32, lips: vec2f, deep: f32, gums: vec2f) -> f32 {
+fn mouth_gums(
+    mouth: Mouth,
+    gap: f32,
+    side: f32,
+    lips: vec2f,
+    deep: f32,
+    gums: vec2f,
+) -> f32 {
     let share = min(mouth.gums / MOUTH_GUM_SOON, 1.0);
     let roof = mouth.gums + MOUTH_PALATE * share;
     let behind = max(gums.y - MOUTH_GUM_DEEP - MOUTH_GUM_WIDE - MOUTH_FURROW, 0.0);
-    let tongue = mouth.tongue * level(MOUTH_SWELL * behind, MOUTH_TONGUE + roof);
+    let lies = min(mouth.open / MOUTH_LIES, 1.0);
+    let top = roof + MOUTH_TONGUE - lies * (MOUTH_TONGUE + MOUTH_SUNK);
+    let across = side / MOUTH_GROOVE_WIDE;
+    let groove = lies * MOUTH_GROOVE * exp(-across * across);
+    let tongue = mouth.tongue * level(MOUTH_SWELL * behind, top) * (1.0 - groove);
     let high = max(lips.x - roof, lips.y - roof + tongue);
     let room = round_max(MOUTH_THICK - deep, high, MOUTH_GUM_ROUND);
     let open = -round_max(-gap, -room, MOUTH_GUM_ROUND);
@@ -2165,7 +2180,7 @@ fn mouth_hollow(mouth: Mouth, on_upper: vec3f, on_lower: vec3f, skin: f32) -> f3
             mouth_gum_depth(mouth, on_upper.x, upper.x, -skin),
             mouth_gum_depth(mouth, on_lower.x, lower.x, -skin),
         );
-        gap = mouth_gums(mouth, gap, vec2f(above, below) / mouth.steep, -skin, gums);
+        gap = mouth_gums(mouth, gap, on_lower.x, vec2f(above, below) / mouth.steep, -skin, gums);
     }
     let between = min(round_max(above, below, mouth.round), 0.0);
     let drawn = mouth_drawn(mouth);

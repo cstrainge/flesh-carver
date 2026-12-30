@@ -23,6 +23,12 @@ const HOLLOW: f32 = 0.04;
 const FURROW: f32 = 0.006;
 pub(crate) const SWELL: f32 = 0.7;
 const TONGUE: f32 = 0.03;
+/// How far a jaw is open once the tongue lies flat, how far below the roof of the lower gums it
+/// is then, and how deep a groove goes down its middle, for how thick it is, and how wide.
+const LIES: f32 = 0.3;
+const SUNK: f32 = 0.004;
+const GROOVE: f32 = 0.25;
+const GROOVE_WIDE: f32 = 0.02;
 /// How far under the skin the middle of the gums is, half their width there, and how round they
 /// are.
 const GUM_DEEP: f32 = 0.042;
@@ -888,7 +894,7 @@ impl Mouth {
         let gap = gap - LINE * self.round() / LIP * (1.0 - seal);
         let gums = [(lips[0].x, upper.x), (lips[1].x, lower.x)];
         let gums = gums.map(|(side, along)| self.gum_depth(side, along, -skin));
-        let gap = self.with_gums(gap, [above / steep, below / steep], -skin, gums);
+        let gap = self.with_gums(gap, lips[1].x, [above / steep, below / steep], -skin, gums);
         // The cheeks draw back between the jaws, and inside it goes on to the throat.
         let between = round_max(above, below, self.round_corners).min(0.0);
         let drawn = self.drawn();
@@ -1098,15 +1104,20 @@ impl Mouth {
 
     /// Makes room behind the lips for gums and what they hold. `gap` is the distance to the
     /// hollow without them, `lips` how far it is above the upper lip and below the lower one,
-    /// `deep` how far under the skin, and `gums` how far that is for the gums of both jaws.
-    fn with_gums(&self, gap: f32, lips: [f32; 2], deep: f32, gums: [f32; 2]) -> f32 {
+    /// `side` how far from the middle, `deep` how far under the skin, and `gums` how far that is for the gums of both jaws.
+    fn with_gums(&self, gap: f32, side: f32, lips: [f32; 2], deep: f32, gums: [f32; 2]) -> f32 {
         if self.gums <= 0.0 {
             return gap;
         }
         let share = self.has_gums();
         let roof = self.gums + PALATE * share;
         let behind = (gums[1] - GUM_DEEP - GUM_WIDE - FURROW).max(0.0);
-        let tongue = self.tongue * level(SWELL * behind, TONGUE + roof);
+        // It fills a shut mouth. In an open one it lies between the lower teeth, with a groove.
+        let lies = (self.open / LIES).min(1.0);
+        let high = roof + TONGUE - lies * (TONGUE + SUNK);
+        let across = side / GROOVE_WIDE;
+        let groove = lies * GROOVE * (-across * across).exp();
+        let tongue = self.tongue * level(SWELL * behind, high) * (1.0 - groove);
         let [above, below] = lips;
         let room = (above - roof).max(below - roof + tongue);
         let room = round_max(THICK - deep, room, GUM_ROUND);
