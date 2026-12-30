@@ -393,7 +393,7 @@ impl Document {
                 let near = MIDDLE
                     * flesh.part(&end.home).map_or(0.0, |part| {
                         let bone = &part.rest;
-                        (seat.at - bone.start().lerp(bone.end(), end.along)).length()
+                        (seat.at - bone.middle(end.along)).length()
                     });
                 let near = near.max(MIDDLE * strap.thickness);
                 Some(cleft.side(&end.home, seat.outside(end.offset), near))

@@ -87,7 +87,7 @@ fn wrapped(part: &Part, mouth: Option<Mouth>) -> Option<Head> {
         // Beyond the ends it is as thick as there, and the ends round it off.
         let t = ((along - behind) / (1.0 - behind - ahead)).clamp(0.0, 1.0);
         let (sin, cos) = (around * PI).sin_cos();
-        let on = bone.start().lerp(bone.end(), t);
+        let on = bone.middle(t);
         // The bone under it melts into it, which makes that a little thicker.
         reach(bone, on, top * cos + side * sin) / length - 0.25 * SOFTNESS
     };

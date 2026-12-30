@@ -7,9 +7,11 @@ use crate::{Frame, Markers, OrbitCamera, Studio};
 
 /// The words that the tiles, what is in them and the bones may take together.
 pub const WORDS: usize = 1 << 17;
-/// The words of a bone: its start, whether it is secondary, and the way to its end. The same as
+/// The words of a bone: its start, whether it is secondary or lit up, and the way to its end. The same as
 /// in `viewport.wgsl`.
 const BONE: usize = 7;
+/// Marks a piece of a curved bone that is lit up. The same as in `viewport.wgsl`.
+const LIT: u32 = 2;
 /// Marks a joint in a tile. The same as in `viewport.wgsl`.
 const JOINT: u32 = 1 << 31;
 /// How many pixels a tile has along each side, at least.
@@ -17,6 +19,8 @@ const TILE: u32 = 32;
 /// How far from the middle of a bone and of a joint anything of it shows, in the pixels of
 /// `pixels_away`, with a little to spare. A square and a plus reach further at their corners.
 const REACHES: [f32; 2] = [2.0, 12.5];
+/// The same for a bone that is lit up.
+const LIT_REACH: f32 = 3.0;
 /// Nothing shows closer to the eye than this.
 const CLOSE: f32 = 1e-4;
 
@@ -42,15 +46,14 @@ impl Overlay {
     pub fn new(studio: &Studio) -> Self {
         let parts = studio.seen().parts().iter().filter(|part| !part.is_muscle);
         let bone = |part: &flesh_kernel::Part| {
-            let bone = &part.posed;
-            let [_, axis, _] = bone.frame();
-            let ends = [bone.start(), axis * bone.length()];
-            (ends, part.is_secondary)
+            let is_secondary = part.is_secondary;
+            let pieces = part.posed.line().pieces();
+            pieces.map(move |[start, end]| ([start, end - start], is_secondary))
         };
         let joints = studio.handles().iter();
         let joints = joints.map(|h| studio.shows_joint(h.joint).then_some(h.position));
         Self {
-            bones: parts.map(bone).collect(),
+            bones: parts.flat_map(bone).collect(),
             joints: joints.collect(),
         }
     }
@@ -81,10 +84,21 @@ impl Overlay {
                 },
             );
         };
-        if frame.show_bones {
-            for (i, ([start, long], _)) in self.bones.iter().enumerate() {
-                add([*start, *start + *long], REACHES[0], i as u32);
-            }
+        let shown = if frame.show_bones {
+            &self.bones[..]
+        } else {
+            &[]
+        };
+        let lit = frame.lit_bone.filter(|bone| !bone.is_straight());
+        let lit = lit.into_iter().flat_map(flesh_kernel::BoneLine::pieces);
+        let lit = lit.map(|[start, end]| ([start, end - start], LIT));
+        let shown = shown
+            .iter()
+            .map(|(line, is_secondary)| (*line, u32::from(*is_secondary)));
+        let bones: Vec<_> = shown.chain(lit).collect();
+        for (i, ([start, long], kind)) in bones.iter().enumerate() {
+            let reach = if *kind == LIT { LIT_REACH } else { REACHES[0] };
+            add([*start, *start + *long], reach, i as u32);
         }
         let shows_joints = frame.tool.markers() != Markers::None;
         for (i, joint) in self.joints.iter().enumerate().filter(|_| shows_joints) {
@@ -114,12 +128,10 @@ impl Overlay {
             };
             *at += 1;
         }
-        if frame.show_bones {
-            for ([start, long], is_secondary) in &self.bones {
-                words.extend(start.to_array().map(f32::to_bits));
-                words.push(u32::from(*is_secondary));
-                words.extend(long.to_array().map(f32::to_bits));
-            }
+        for ([start, long], kind) in bones {
+            words.extend(start.to_array().map(f32::to_bits));
+            words.push(kind);
+            words.extend(long.to_array().map(f32::to_bits));
         }
         Tiles {
             words,

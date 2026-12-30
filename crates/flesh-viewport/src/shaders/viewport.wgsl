@@ -971,8 +971,14 @@ fn bone_cover(ray: vec3f, at: vec2f) -> vec2f {
         let along = dot(bone, ray);
         let spread = dot(bone, bone) - along * along;
         let u = clamp((dot(start, ray) * along - dot(start, bone)) / max(spread, 1e-9), 0.0, 1.0);
-        var line = 0.7 * (1.0 - smoothstep(0.5, 1.5, pixels_away(start + bone * u, ray)));
         let kind = tiles[i + 3u];
+        let off = pixels_away(start + bone * u, ray);
+        if kind == 2u {
+            // A piece of a curved bone that is lit up.
+            cover = max(cover, vec2f(1.0 - smoothstep(1.5, 2.5, off), 0.0));
+            continue;
+        }
+        var line = 0.7 * (1.0 - smoothstep(0.5, 1.5, off));
         if kind == 1u {
             // As long on the screen for a long bone as for a short one.
             let long = length(bone - ray * along) / (dot(start, ray) * view.pixel * 14.0 * view.share);
