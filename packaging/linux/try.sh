@@ -16,6 +16,7 @@ apt-get install -y -qq --no-install-recommends ./target/downloads/Flesh-Carver-L
 flesh-carver check "$creature"
 flesh-carver plugins
 [ -f /opt/flesh-carver/LIBRARIES.txt ]
+[ -f /opt/flesh-carver/models/mantis.flesh ]
 . /etc/os-release
 newer=
 if [ "$VERSION_CODENAME" = bookworm ]; then

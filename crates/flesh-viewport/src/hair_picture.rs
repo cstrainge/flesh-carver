@@ -177,12 +177,12 @@ fn hairs(lock: &Lock, number: u32) -> Vec<Strand> {
         let dots = (0..=STEPS).map(|i| {
             let t = i as f32 / STEPS as f32;
             let away = off(&told, seed, t * reach, spread, radius(t * reach));
-            let shade = mix(0.5, 1.0, smoothstep(-1.0, 0.8, away.y))
-                * mix(0.6, 1.0, smoothstep(0.0, 0.25, t))
+            let shade = mix(mix(0.5, 0.75, fur), 1.0, smoothstep(-1.0, 0.8, away.y))
+                * mix(mix(0.6, 0.8, fur), 1.0, smoothstep(0.0, 0.25, t))
                 * mix(0.7, 1.3, luck(5));
             Dot {
                 at: Vec2::new(away.x * radius(t * reach), t * reach),
-                half: thick * (1.0 - 0.7 * t * t),
+                half: thick * (1.0 - mix(0.7, 0.95, fur.max(1.0 - spread)) * t * t),
                 color: root.lerp(tip, t) * shade,
                 lean: (0.6 * away.x).clamp(-0.8, 0.8),
             }
@@ -266,9 +266,11 @@ impl Tile {
                     let t = (n as f32 + 0.5) / count as f32;
                     let aside = (1.0 - narrow) * (2.0 * t - 1.0);
                     let back = chance(n);
-                    // Or it would end like something cut from paper.
-                    let short = mix(0.65, 1.0, chance(n + 64));
-                    for hair in &mut hairs {
+                    let most = mix(0.8, 1.0, chance(n + 64));
+                    for (i, hair) in hairs.iter_mut().enumerate() {
+                        // Or it would end like something cut from paper.
+                        let own = chance(4096 * (n + 1) + i as u32).sqrt();
+                        let short = most * mix(0.45, 1.0, own);
                         hair.depth += 1.5 * back;
                         for dot in &mut hair.dots {
                             dot.at = Vec2::new(aside + narrow * dot.at.x, short * dot.at.y);

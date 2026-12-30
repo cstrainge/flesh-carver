@@ -55,6 +55,10 @@ pub struct Offer {
     /// What a drag with a tool has to start on. Anywhere else it turns the view.
     #[serde(default)]
     pub on: Option<String>,
+    /// Whether it draws. It starts with the press then, and gets all of the way that the pointer
+    /// takes.
+    #[serde(default)]
+    pub draws: bool,
     /// Only for a tool that does not drive one of the program.
     #[serde(default)]
     pub look: Option<Look>,

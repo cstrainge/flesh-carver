@@ -24,12 +24,25 @@ pub fn snapshot(
 }
 
 /// Packs an image of [`pixels`] into a PNG.
-pub fn png([width, height]: [u32; 2], pixels: &[u8]) -> Result<Vec<u8>, png::EncodingError> {
+pub fn png(size: [u32; 2], pixels: &[u8]) -> Result<Vec<u8>, png::EncodingError> {
+    png_with(size, pixels, &[])
+}
+
+/// The same with notes in it, each under a name. They come before the image, so they can be
+/// read without unpacking that.
+pub fn png_with(
+    [width, height]: [u32; 2],
+    pixels: &[u8],
+    notes: &[(&str, &str)],
+) -> Result<Vec<u8>, png::EncodingError> {
     let mut packed = Vec::new();
     let mut encoder = png::Encoder::new(&mut packed, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    for (name, note) in notes {
+        encoder.add_text_chunk((*name).to_owned(), (*note).to_owned())?;
+    }
     let mut writer = encoder.write_header()?;
     writer.write_image_data(pixels)?;
     writer.finish()?;

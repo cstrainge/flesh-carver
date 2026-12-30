@@ -140,9 +140,7 @@ impl App {
             return self.redraw();
         }
         if self.choices.is_some() && key == Key::Escape {
-            if self.has_begun {
-                self.act(Action::GoBack);
-            }
+            self.act(Action::GoBack);
             return self.redraw();
         }
         if is_growing && commands::plants(&self.keymap, &key, held) {
@@ -363,7 +361,13 @@ impl App {
             for (path, picture) in pictures {
                 for prefab in &mut self.prefabs {
                     if prefab.drawn_from.as_ref() == Some(&path) {
-                        prefab.picture = picture.clone();
+                        prefab.picture = match picture.clone() {
+                            Picture::Broken(problem) => {
+                                prefab.problem = Some(problem);
+                                Picture::Missing
+                            }
+                            picture => picture,
+                        };
                     }
                 }
             }
