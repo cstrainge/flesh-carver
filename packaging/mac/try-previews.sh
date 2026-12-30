@@ -19,7 +19,8 @@ pluginkit -m -A | grep io.github.cstrainge.flesh-carver
 [ "$(pluginkit -m -A | grep -c io.github.cstrainge.flesh-carver)" = 2 ]
 
 sample=crates/flesh-viewport/samples/arm.flesh
-cp "$sample" "$folder/without.flesh"
+# Not the sample itself, because the app may have made a picture of that one by now.
+{ cat "$sample"; echo; echo; echo; } > "$folder/without.flesh"
 { cat "$sample"; echo; } > "$folder/with.flesh"
 # Old enough that nobody waits for a picture of it.
 touch -t 202601010000 "$folder/without.flesh" "$folder/with.flesh"

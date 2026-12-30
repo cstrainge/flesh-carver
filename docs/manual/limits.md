@@ -8,10 +8,13 @@ What doesn't work yet, or hasn't been tried. Take a line out once it's no longer
   worked on since, but nobody has tried it on a Mac again yet. So save your work in other programs
   first. Commands such as `flesh-carver export` don't use the graphics card, so they are safe.
 - The view shows the color and shine of masks and cuts, but not their pores, **Height** and **Light through**. Those are in the exported textures.
-- Hair doesn't swing, and exports leave it out.
+- Hair doesn't swing.
 
 ## Exports
 
+- Hair and feathers come along as flat strips with a picture on them in `.fbx` and `.glb` files.
+  `.obj` files leave them out. The strips have been looked at in Blender, not yet in an
+  engine.
 - Sending to Unreal has worked in Unreal 5.9 on Windows, started from the command line. The entries
   in the File menu and new Unreal projects haven't been tried there yet.
 - An `.fbx` can't bring roughness or light through the skin into Unreal.
