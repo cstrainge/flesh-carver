@@ -52,6 +52,8 @@ pub(crate) struct Abilities {
     /// Lights smooth skin by the flesh too, and not by samples of it. That is slow, and shows
     /// what the quick way gets wrong.
     pub asks_flesh: bool,
+    /// Gives rays so few steps that many run out, to see what becomes of those.
+    pub runs_out: bool,
 }
 
 impl Abilities {
@@ -70,6 +72,13 @@ impl Abilities {
                 debug_assert!(shader.contains(&all), "{name} is no switch");
                 shader.replace(&all, &format!("const {name}: bool = {is_on};"))
             })
+            .replace(
+                "const MOST_STEPS = 60000u;",
+                match self.runs_out {
+                    true => "const MOST_STEPS = 80u;",
+                    false => "const MOST_STEPS = 60000u;",
+                },
+            )
     }
 
     /// Those that it takes to draw this.
@@ -2359,6 +2368,76 @@ mod tests {
                 count < 30,
                 "{count} numbers are different after turning by {turn}"
             );
+        }
+    }
+
+    /// A ray that skims an edge can take more steps than it has. Behind the edge there is flesh.
+    #[test]
+    fn rays_that_run_out_of_steps_leave_no_holes() {
+        let gpu = match Gpu::open(&wgpu::Instance::default(), None) {
+            Ok(gpu) => gpu,
+            Err(error) => {
+                eprintln!("SKIPPED, no graphics device: {error}");
+                return;
+            }
+        };
+        let mut studio = Studio::new(clawed_arm());
+        // With the hand bent back, the palm is behind its edge.
+        for (joint, turn) in [("wrist", 0.6), ("elbow", 0.4)] {
+            assert!(
+                studio
+                    .turn_joint(joint, glam::Quat::from_rotation_z(turn))
+                    .is_some(),
+                "{joint}"
+            );
+        }
+        let wrist = studio.flesh().part("wrist").unwrap().posed.end();
+        let renderers = [false, true].map(|runs_out| {
+            let abilities = Abilities {
+                runs_out,
+                ..Abilities::default()
+            };
+            Renderer::able(&gpu, SNAPSHOT, &studio, abilities)
+        });
+        for yaw in [1.6, 2.8] {
+            let mut camera = OrbitCamera::framing((wrist, 0.16));
+            camera.yaw = yaw;
+            let frame = Frame {
+                camera,
+                size: [160, 160],
+                samples: 1,
+                show_bones: false,
+                bone_strength: 1.0,
+                lit_bone: None,
+                hot_handle: None,
+                tool: Tool::Pose,
+                ground: None,
+                light: Light::default(),
+            };
+            // Flesh is far redder than what is behind it.
+            let covers = |renderer| -> Vec<bool> {
+                let image = pixels(&gpu, renderer, &frame).unwrap();
+                image
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|pixel| pixel[0] > pixel[2])
+                    .collect()
+            };
+            let [whole, short] = [covers(&renderers[0]), covers(&renderers[1])];
+            let flesh = whole.iter().filter(|covers| **covers).count();
+            assert!(flesh > 5000, "only {flesh} pixels of flesh at {yaw}");
+            // The outline may be off by a pixel, but nothing further in.
+            let is_inside = |i: usize| {
+                let [x, y] = [i % 160, i / 160];
+                (2..158).contains(&x)
+                    && (2..158).contains(&y)
+                    && (0..25).all(|k| whole[(y + k / 5 - 2) * 160 + x + k % 5 - 2])
+            };
+            let holes = (0..short.len())
+                .filter(|&i| !short[i] && is_inside(i))
+                .count();
+            assert!(holes < 10, "{holes} holes in {flesh} pixels at {yaw}");
         }
     }
 }
