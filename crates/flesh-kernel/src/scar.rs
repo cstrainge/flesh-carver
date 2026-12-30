@@ -56,6 +56,8 @@ pub struct Scar {
     spares: bool,
     /// Whether it opens the skin, so that what is inside shows. See [`Cuts`](crate::Cuts).
     cuts: bool,
+    /// Whether it ends at the bones, see [`stops`](Self::stops).
+    stops: bool,
     gash: Gash,
     /// How paint touches down. The rest of the brushes do not have one.
     tip: Tip,
@@ -394,6 +396,7 @@ impl Scar {
             && self.tapers == other.tapers
             && self.tip == other.tip
             && self.spares == other.spares
+            && self.stops == other.stops
             && self.own == other.own
     }
 
@@ -449,6 +452,20 @@ impl Scar {
     /// Whether what is inside shows where it dug.
     pub fn cuts(&self) -> bool {
         self.cuts
+    }
+
+    /// The same stroke as one that cannot dig into bones, or as one that goes through them.
+    /// Strokes on the bones themselves always can.
+    pub fn with_stop(&self, stops: bool) -> Self {
+        Self {
+            stops: stops && !self.in_bone,
+            ..self.clone()
+        }
+    }
+
+    /// Whether it ends at the bones and lays them bare, instead of going through.
+    pub fn stops(&self) -> bool {
+        self.stops
     }
 
     /// The same stroke with cuts like that.
@@ -578,6 +595,7 @@ impl Scar {
             tapers: self.tapers,
             spares: self.spares,
             cuts: self.cuts,
+            stops: self.stops,
             gash: self.gash,
             tip: self.tip,
             own,
@@ -647,6 +665,7 @@ impl Scar {
             tapers: false,
             spares: false,
             cuts: false,
+            stops: false,
             gash: Gash::default(),
             tip: Tip::default(),
             own: None,

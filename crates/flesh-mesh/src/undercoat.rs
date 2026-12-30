@@ -8,7 +8,7 @@ use flesh_kernel::Vec3;
 /// skin between its hairs that anyone can see.
 const COVERS: [f32; 2] = [0.35, 0.9];
 /// It is darker down there.
-const DEEP: f32 = 0.6;
+const DEEP: f32 = 0.85;
 
 /// Where fur lies and in what color, in cubes.
 #[derive(Clone, Debug, Default)]

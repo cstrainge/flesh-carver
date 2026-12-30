@@ -115,6 +115,7 @@ use in_hand::InHand;
 pub use limits::{Kind, Room, Stop, TurnDial, TurnGrip};
 use locks::Hair;
 pub use locks::{HairWay, Pulled};
+pub(crate) use locks::{held_by, laid};
 pub use masks::MaskBrush;
 use masks::Masks;
 use mirror::{held_in_middle, stretch_twin};

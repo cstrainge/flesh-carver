@@ -566,6 +566,11 @@ impl App {
                 brushes.cuts = cuts;
                 self.studio.set_brushes(brushes);
             }
+            Action::BreaksBones(breaks) => {
+                let mut brushes = self.studio.brushes();
+                brushes.breaks_bones = breaks;
+                self.studio.set_brushes(brushes);
+            }
             Action::MoveMask(mask, is_up) => self.studio.move_mask(mask, is_up),
             Action::ClearMask(mask) => self.studio.clear_mask(mask),
             Action::RemoveMask(mask) => self.studio.remove_mask(mask),
@@ -658,6 +663,19 @@ impl App {
                         color,
                         tip_color,
                         fade,
+                        ..form
+                    };
+                    self.studio.set_solid(handle, solid, form);
+                }
+            }
+            Action::GapColor(color) => {
+                self.tuning = Some(Tuning::Dial);
+                if let Some(handle) = self.selected()
+                    && let Some((solid, form)) = self.studio.solid(handle)
+                {
+                    let [color] = self.bare([Stuff::Flesh], [light(color.into())]);
+                    let form = Form {
+                        seat_color: shown(color),
                         ..form
                     };
                     self.studio.set_solid(handle, solid, form);

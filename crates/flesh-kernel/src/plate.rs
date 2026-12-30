@@ -7,7 +7,7 @@ use std::{
 use glam::{IVec3, Mat3, Quat, Vec2, Vec3, Vec4};
 
 use crate::{
-    Coords, Drift, Field, Part, Shades, Shift, Stuff, TaperedCapsule,
+    Coords, Drift, Field, Part, Shades, Shift, Stuff, TaperedCapsule, Window,
     capsule::square_front,
     fat::Fat,
     field::descend,
@@ -518,6 +518,7 @@ impl Plate {
             collar: 0.0,
             ridge: 0.0,
             rings: 0.0,
+            windows: Vec::new(),
         }
     }
 
@@ -839,6 +840,8 @@ pub struct PosedPlate {
     /// there are from one point of its path to the next.
     pub ridge: f32,
     pub rings: f32,
+    /// The openings in it that limbs come out of, in its own frame.
+    pub windows: Vec<Window>,
 }
 
 impl PosedPlate {
@@ -908,6 +911,7 @@ impl PosedPlate {
             collar: 0.0,
             ridge: 0.0,
             rings: 0.0,
+            windows: Vec::new(),
         }
     }
 
@@ -1183,6 +1187,7 @@ impl PosedPlate {
             && self.collar == other.collar
             && self.ridge == other.ridge
             && self.rings == other.rings
+            && self.windows == other.windows
     }
 
     /// Whether it is cut and curved the same, wherever it is, give or take what a different
@@ -1214,6 +1219,17 @@ impl PosedPlate {
     /// Distance to the hard surface, without the skin.
     pub fn distance(&self, p: Vec3) -> f32 {
         let q = self.inside(p);
+        let whole = self.whole(q);
+        // The rim of one must not close another.
+        let cuts = self.windows.iter().map(|window| window.cut(q, whole));
+        let (raised, opened) = cuts.fold((whole, f32::NEG_INFINITY), |(raised, opened), cut| {
+            (raised.min(cut.raised), opened.max(cut.hard))
+        });
+        raised.max(opened)
+    }
+
+    /// The same without any opening in it, for a place in its own frame.
+    fn whole(&self, q: Vec3) -> f32 {
         let mut nearest = Vec3::INFINITY;
         let mut within = false;
         // The distance to a rod, and the piece of it that is closest.
@@ -1296,12 +1312,19 @@ impl PosedPlate {
 
     pub fn slope(&self) -> f32 {
         let ring = COLLAR_SLOPE * self.bulge / self.collar.max(1e-9);
-        self.steepness * (1.0 + ring) + TATTER * TATTER_SLOPE * self.torn
+        let [from, to] = Window::CALM;
+        let thin = self.windows.iter().map(|window| window.thick);
+        let calm = 1.5 * (self.bulge + 0.25 * self.softness)
+            / ((to - from) * thin.fold(f32::INFINITY, f32::min));
+        self.steepness * (1.0 + ring) + calm + TATTER * TATTER_SLOPE * self.torn
     }
 
     /// Whether it can change the skin at a point that is `skin` away from it.
     pub(crate) fn matters(&self, p: Vec3, skin: f32) -> bool {
-        let margin = self.softness + self.stray() - self.peel;
+        let mut margin = self.softness + self.stray() - self.peel;
+        if !self.windows.is_empty() {
+            margin = margin.max(0.0);
+        }
         self.at_least(p) < (skin + margin).max(self.collar)
     }
 
@@ -1312,24 +1335,105 @@ impl PosedPlate {
 
     /// Lets the skin, `skin` away, swell up around the plate that is `hard` away. It is
     /// highest a little way out and rolls down to the plate, which leaves a seam.
-    pub(crate) fn swollen(&self, skin: f32, hard: f32) -> f32 {
+    pub(crate) fn swollen(&self, p: Vec3, skin: f32, hard: f32) -> f32 {
         if hard >= self.collar {
             return skin;
         }
         let out = (hard / self.collar).max(0.0);
         let left = 1.0 - out * out;
-        skin - self.bulge * left * left * (0.888 + 1.065 * out)
+        skin - self.bulge * self.beyond_windows(p) * left * left * (0.888 + 1.065 * out)
+    }
+
+    /// From 0 in its openings to 1 far away from them. Skin that swells up or melts into it
+    /// there would creep out over their rims.
+    fn beyond_windows(&self, p: Vec3) -> f32 {
+        if self.windows.is_empty() {
+            return 1.0;
+        }
+        let q = self.inside(p);
+        let beyond = self.windows.iter().map(|window| window.beyond(q));
+        beyond.fold(1.0, f32::min)
+    }
+
+    /// Closes the openings in it with soft skin, where there is none yet.
+    pub(crate) fn closed(&self, p: Vec3, skin: f32) -> f32 {
+        if self.windows.is_empty() {
+            return skin;
+        }
+        let q = self.inside(p);
+        let whole = self.whole(q);
+        let soft = self.windows.iter().map(|window| window.cut(q, whole).soft);
+        soft.fold(skin, f32::min)
+    }
+
+    /// A point of the soft skin in a window: `turn` is how far around the limb, in radians,
+    /// and `out` goes from 0, inside the limb, to 1, under the rim.
+    pub fn window_spot(&self, window: usize, turn: f32, out: f32) -> Vec3 {
+        let window = &self.windows[window];
+        self.outside(window.spot(turn, out, |q| self.whole(q)))
+    }
+
+    /// About where a point of the rim around a window is: `out` goes from 0, deep down in the
+    /// opening, to 1, where the rim ends.
+    pub fn rim_spot(&self, window: usize, turn: f32, out: f32) -> Vec3 {
+        let window = &self.windows[window];
+        self.outside(window.rim(turn, out, |q| self.whole(q)))
+    }
+
+    /// Moves a point of its surface out of sight if there is a window.
+    pub fn under_windows(&self, p: Vec3) -> Vec3 {
+        let q = self.inside(p);
+        let moved = self.windows.iter().fold(q, |q, window| window.under(q));
+        if moved == q { p } else { self.outside(moved) }
+    }
+
+    /// Whether soft skin at `p` would lie in one of its openings. It grew there, so it is not raw.
+    pub fn is_in_window(&self, p: Vec3) -> bool {
+        !self.windows.is_empty() && {
+            let q = self.inside(p);
+            self.windows.iter().any(|window| window.holds(q))
+        }
+    }
+
+    /// How high the highest rim around an opening stands out.
+    pub fn rim_height(&self) -> f32 {
+        self.windows.iter().map(Window::rise).fold(0.0, f32::max)
+    }
+
+    /// How far under its surface the nearest thing in an opening is at most.
+    pub fn window_depth(&self) -> f32 {
+        self.windows.iter().map(Window::depth).fold(0.0, f32::max)
+    }
+
+    /// Cuts these openings into it. They are in the world, and it takes them into its frame.
+    pub(crate) fn opened(&mut self, windows: impl Iterator<Item = Window>) {
+        let back = self.turn.inverse();
+        for window in windows {
+            let window = Window {
+                root: self.inside(window.root),
+                axis: back * window.axis,
+                lean: back * window.lean,
+                ..window
+            };
+            self.windows.push(window);
+        }
+        if !self.windows.is_empty() {
+            self.radius += self.rim_height();
+            self.steepness *= Window::STEEPER;
+        }
     }
 
     /// Drapes the skin, `skin` away from `p`, over the plate that is `hard` away.
     pub(crate) fn drape(&self, p: Vec3, skin: f32, hard: f32) -> f32 {
+        let skin = self.closed(p, skin);
         let mut held = hard + self.peel;
         if self.torn > 0.0 {
             held += self.stray() * tatter(self.inside(p) / self.thickness);
         }
-        let near = (self.softness - (skin - held).abs()).max(0.0);
-        let skin = skin.min(held) - near * near / (4.0 * self.softness);
-        self.swollen(skin, hard)
+        let softness = (self.softness * self.beyond_windows(p)).max(1e-9);
+        let near = (softness - (skin - held).abs()).max(0.0);
+        let skin = skin.min(held) - near * near / (4.0 * softness);
+        self.swollen(p, skin, hard)
     }
 
     /// The point of a sheet above or below `p`, in the plate's frame. A rod's points are

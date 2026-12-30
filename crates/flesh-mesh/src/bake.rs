@@ -855,7 +855,7 @@ impl<'a> Ground<'a> {
     /// What all looks and sculpted scars come to at a point of the skin, where `out` is the way
     /// out.
     pub(crate) fn skin_tint(&self, p: Vec3, out: Vec3, near: Near) -> Stain {
-        let flesh = self.field.shades().of_kind(Stuff::Flesh);
+        let flesh = self.field.bare_light(p);
         let asks_under = self.coats.iter().any(|coat| {
             let places = &coat.finish.places;
             places.muscle > 0 || places.bone > 0
@@ -1008,6 +1008,9 @@ impl<'a> Ground<'a> {
                 continue;
             }
             let near = plate.distance(p) / plate.thickness;
+            if plate.peel > 0.0 && plate.is_in_window(p) {
+                continue;
+            }
             if plate.peel > 0.0 {
                 raw = raw.max(plate.torn * (1.0 - smoothstep(0.3, 2.6, near)));
             } else {
@@ -1206,8 +1209,11 @@ impl<'a> Ground<'a> {
         )
     }
 
-    /// Whether a point is in a plate or in a solid limb, or on it.
+    /// Whether a point is in a bone that lies bare, in a plate or in a solid limb, or on it.
     fn is_in_bone(&self, p: Vec3) -> bool {
+        if self.cuts.as_ref().is_some_and(|cuts| cuts.is_on_bone(p)) {
+            return true;
+        }
         let near = 0.0005 * self.size;
         let mut plates = self.field.plates().iter();
         plates.any(|plate| {
@@ -1457,7 +1463,8 @@ impl<'a> Ground<'a> {
 
         let (muscle, bone, raw) = self.under(p);
         let clay = field.shades();
-        let [flesh, gums] = [Stuff::Flesh, Stuff::Mouth].map(|stuff| clay.of_kind(stuff));
+        let gums = clay.of_kind(Stuff::Mouth);
+        let flesh = field.bare_light(p);
         let mouths = field.heads().iter().map(|head| {
             let color = head
                 .mouth
@@ -1540,7 +1547,11 @@ impl<'a> Ground<'a> {
         let hard = |p: Vec3| field.plate_distance(plate, p) - self.relief.plate_relief(p);
         let (p, normal) = settled(spot, hard);
         let over = field.whole_skin(p);
-        let torn = field.plates()[plate].torn;
+        // Around an opening nothing was torn.
+        let torn = match field.plates()[plate].is_in_window(p) {
+            true => 0.0,
+            false => field.plates()[plate].torn,
+        };
         let edge = torn * (1.0 - smoothstep(0.0, 0.004, over));
         let stain = edge
             .max(-180.0 * self.relief.plate_relief(p))

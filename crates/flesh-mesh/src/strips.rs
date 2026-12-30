@@ -16,6 +16,8 @@ pub struct Strips {
     pub name: String,
     /// Joints of their own, for what turns stiffly around its root.
     pub bones: Vec<StripBone>,
+    /// The [pieces](Piece) that a [`Hold::Part`] can go with, by their names.
+    pub parts: Vec<String>,
     /// The same from the finest to the lightest, as many as other pieces have.
     pub versions: Vec<StripMesh>,
 }
@@ -45,6 +47,8 @@ pub struct StripMesh {
 pub enum Hold {
     /// The skin, or whatever else is at this place.
     Skin(Vec3),
+    /// The same, but on one of the [parts](Strips::parts), even if another one covers it at rest.
+    Part(Vec3, usize),
     /// One of the [bones](Strips::bones) of the strips.
     Bone(usize),
 }
@@ -55,30 +59,37 @@ struct Ground<'a> {
 }
 
 impl Ground<'_> {
-    /// The piece and the point of it that are nearest to each place.
-    fn nearest(&self, places: &[Vec3]) -> Vec<(usize, usize)> {
-        // Neighbors in a strip mostly share a root.
-        let mut asked: Vec<Vec3> = places.to_vec();
-        asked.sort_by(|a, b| {
-            a.to_array()
-                .map(f32::to_bits)
-                .cmp(&b.to_array().map(f32::to_bits))
+    /// The piece and the point of it that are nearest to each place. If a place belongs to one
+    /// of these parts, only that one counts, with what decorates it.
+    fn nearest(&self, places: &[(Vec3, Option<usize>)], parts: &[String]) -> Vec<(usize, usize)> {
+        let of_part = parts.iter().map(|part| {
+            let is_in = |piece: &Piece| piece.name == *part || piece.on.as_ref() == Some(part);
+            let own = (0..self.pieces.len()).filter(|i| is_in(&self.pieces[*i]));
+            own.collect::<Vec<_>>()
         });
+        let of_part: Vec<_> = of_part.collect();
+        let all: Vec<_> = (0..self.pieces.len()).collect();
+        let key =
+            |(place, part): &(Vec3, Option<usize>)| (place.to_array().map(f32::to_bits), *part);
+        // Neighbors in a strip mostly share a root.
+        let mut asked = places.to_vec();
+        asked.sort_by_key(key);
         asked.dedup();
-        let found = asked.par_iter().map(|place| {
-            let pieces = self.pieces.iter().enumerate();
-            let points = pieces.flat_map(|(i, piece)| {
-                let points = piece.versions[0].mesh.points.iter().enumerate();
+        let found = asked.par_iter().map(|asked| {
+            let (place, part) = asked;
+            let own = part.map(|part| &of_part[part]);
+            let pieces = own.filter(|own| !own.is_empty()).unwrap_or(&all);
+            let points = pieces.iter().flat_map(|&i| {
+                let points = self.pieces[i].versions[0].mesh.points.iter().enumerate();
                 points.map(move |(k, p)| (p.distance_squared(*place), i, k))
             });
             let (_, i, k) = points
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .unwrap_or_default();
-            (place.to_array().map(f32::to_bits), (i, k))
+            (key(asked), (i, k))
         });
         let found: crate::maps::HashMap<_, _> = found.collect::<Vec<_>>().into_iter().collect();
-        let place = |place: &Vec3| found[&place.to_array().map(f32::to_bits)];
-        places.iter().map(place).collect()
+        places.iter().map(|place| found[&key(place)]).collect()
     }
 }
 
@@ -99,11 +110,11 @@ impl Model {
         let ground = Ground {
             pieces: &self.pieces[..bodies],
         };
-        let roots: Vec<Vec3> = strips.bones.iter().map(|bone| bone.root).collect();
+        let roots: Vec<_> = strips.bones.iter().map(|bone| (bone.root, None)).collect();
         let shares =
             |(piece, point): (usize, usize)| &self.pieces[piece].versions[0].weights[point];
         let first = self.joints.len();
-        let bones = strips.bones.iter().zip(ground.nearest(&roots));
+        let bones = strips.bones.iter().zip(ground.nearest(&roots, &[]));
         let bones = bones.map(|(bone, on)| {
             let most = shares(on).iter().max_by(|a, b| a.1.total_cmp(&b.1));
             Joint {
@@ -123,15 +134,16 @@ impl Model {
         // For every version, the skin that each point goes with.
         let grounds = strips.versions.iter().map(|mesh| {
             let places = mesh.holds.iter().map(|hold| match hold {
-                Hold::Skin(place) => *place,
+                Hold::Skin(place) => (*place, None),
+                Hold::Part(place, part) => (*place, Some(*part)),
                 Hold::Bone(bone) => roots[*bone],
             });
-            ground.nearest(&places.collect::<Vec<_>>())
+            ground.nearest(&places.collect::<Vec<_>>(), &strips.parts)
         });
         let grounds: Vec<Vec<(usize, usize)>> = grounds.collect();
         let versions = strips.versions.iter().zip(&grounds).map(|(mesh, on)| {
             let weights = mesh.holds.iter().zip(on).map(|(hold, on)| match hold {
-                Hold::Skin(_) => shares(*on).clone(),
+                Hold::Skin(_) | Hold::Part(..) => shares(*on).clone(),
                 Hold::Bone(bone) => vec![(first + bone, 1.0)],
             });
             Shape {
@@ -177,9 +189,9 @@ impl Model {
             found.1.first().cloned()
         };
         let bends = self.bends.iter().map(|bend| {
-            along(&|piece| match self.pieces[piece].kind {
-                Kind::Skin => bend.moves.first().cloned(),
-                _ => first_of(&bend.plates, piece),
+            along(&|piece| match self.pieces[piece].is_body() {
+                true => bend.moves.first().cloned(),
+                false => first_of(&bend.plates, piece),
             })
         });
         let bends: Vec<_> = bends.collect();

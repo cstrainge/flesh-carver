@@ -172,6 +172,7 @@ impl Clay {
         let tight = rest.tight(strokes);
         let tasks = clay.tasks(Some(rest), tight.as_ref(), rest.creases(), strokes);
         let tasks = tasks.into_iter();
+        clay.floor = clay.floor_for(Some(rest), strokes);
         clay.strokes = tasks.map(|task| (task.deed(), None)).collect();
         clay.measure();
         Some(clay)

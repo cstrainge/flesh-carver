@@ -12,6 +12,7 @@ Shapes the skin with brushes, like clay.
 - Hold `Alt` for the opposite brush. Clay then digs, and Inflate sinks the skin.
 - What you sculpt rides on the flesh, so it bends with the body.
 - You can change old strokes. Pick **Old strokes** on the right, then click a stroke to move, change or delete it.
+- Turn on **Cut open** to scrape the flesh off down to the bone.
 - Select a finger and press **Link all**, and a stroke on one lands on all of them.
 
 ## In detail
@@ -33,6 +34,14 @@ where you rub: joints knob out of a hollow, shafts show as a ridge, and so does 
 skin. `Alt` buries them again.
 
 **Edge** finds the rim next to the pointer and sharpens it into a blade; `Alt` cuts it flat.
+
+## Down to the bone
+With **Cut open** on, Clay, Inflate and Crease dig through the skin and stop at the bone, which
+comes to light in its real shape, with all that you sculpted on it. Smooth the wound, dig on or
+build flesh back up: the bone stays whole. Change a bone later, and the wound shows the new one.
+
+Every creature has bones. They are plain poles until you shape them, see below. **Break bones**
+lets a cut go through one.
 
 ## Keys and pens
 Most brushes have an opposite next to them, such as Inflate and Deflate. Hold `Alt` for the

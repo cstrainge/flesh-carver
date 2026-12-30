@@ -91,7 +91,7 @@ pub(crate) struct Tight {
 }
 
 /// Those of the strokes that change the shape of the bones now.
-fn on_bones(strokes: &[Vec<Scar>]) -> Vec<Vec<Scar>> {
+pub(crate) fn on_bones(strokes: &[Vec<Scar>]) -> Vec<Vec<Scar>> {
     let is_on = |scar: &Scar| scar.is_in_bone() && scar.dose() != 0.0;
     let strokes = strokes.iter().filter(|stroke| stroke.iter().any(is_on));
     strokes.cloned().collect()
@@ -937,7 +937,7 @@ impl<'a> Inside<'a> {
 ///
 /// Clay is only known up to some way off, and ending there would be a step that tears the
 /// skin. Further out, that on the way to the bone counts.
-fn sculpted(bones: &Field, p: Vec3, bare: f32) -> f32 {
+pub(crate) fn sculpted(bones: &Field, p: Vec3, bare: f32) -> f32 {
     let Some(coat) = bones.coat() else {
         return bare;
     };

@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use crate::{
     Beat, CrossSection, Expression, Eye, Field, Fold, Form, Head, Hide, Miter, Pad, Part, Plate,
     PosedPlate, PosedTug, Root, Rooting, Sac, Shaped, Side, Strap, Sway, TaperedCapsule, Tie, Tug,
-    Turning, Web, WebPanel,
+    Turning, Web, WebPanel, Window,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -1164,6 +1164,92 @@ impl Armature {
             run.placed(limb.name.clone())
         });
         limbs.collect()
+    }
+
+    /// Cuts a window for each solid limb with a seat into the hard things that it comes out
+    /// of. It stays where it is on them when the limb swings.
+    fn open_seats(&self, plates: &mut [PosedPlate], frames: &[(Vec3, Quat)]) {
+        let after = std::cell::OnceCell::new();
+        let limbs = plates.iter().filter(|plate| plate.is_limb);
+        let seated: Vec<_> = limbs
+            .filter_map(|plate| {
+                let first = self.find(&plate.name)?;
+                let limb = &self.limbs[first.0 - 1];
+                let open = limb.bone.form.seat;
+                if open <= 0.0 {
+                    return None;
+                }
+                let pivot = self.pivot(first);
+                let next = match pivot == first.0 {
+                    true => self.solid_after(first.0)?,
+                    false => first.0,
+                };
+                let [from, to] = [pivot, next].map(|joint| self.joint(joint).1);
+                let way = (to.position - from.position).normalize_or_zero();
+                // What it grows from tells where the window is.
+                let axis = frames[limb.parent].1 * way;
+                let now = frames[pivot].1 * way;
+                let window = Window {
+                    root: frames[pivot].0,
+                    axis,
+                    long: 0.0,
+                    thick: from.radius.max(1e-4),
+                    open,
+                    lean: now.reject_from_normalized(axis),
+                    color: crate::light(limb.bone.form.seat_color),
+                };
+                // How thick it is how far along, since it can be a lot thicker further out.
+                let after = after.get_or_init(|| self.all_solid_after());
+                let after = |joint: &usize| after[*joint];
+                let joints = std::iter::successors(Some(pivot), after).take(64);
+                let mut far = 0.0;
+                let mut last = from.position;
+                let thick = joints.map(|joint| {
+                    let joint = self.joint(joint).1;
+                    far += joint.position.distance(last);
+                    last = joint.position;
+                    (far, joint.radius * (1.0 / plate.narrow).max(1.0))
+                });
+                let thick: Vec<_> = thick.collect();
+                (way != Vec3::ZERO).then_some((first, window, thick))
+            })
+            .collect();
+        if seated.is_empty() {
+            return;
+        }
+        for plate in plates {
+            let own = match plate.is_limb {
+                true => self.find(&plate.name),
+                false => {
+                    let drawn = self.plates.iter().find(|drawn| drawn.name == plate.name);
+                    drawn.and_then(|drawn| self.find(&drawn.home))
+                }
+            };
+            let windows = seated.iter().filter_map(|(limb, window, thick)| {
+                // A limb never cuts itself, or what it carries.
+                if own.is_some_and(|own| self.comes_after(own, *limb)) {
+                    return None;
+                }
+                // It opens what it grows from, and nothing that it only brushes past. If that is
+                // soft, it opens the armor on it.
+                let host = JointId(self.limbs[limb.0 - 1].parent);
+                if self.is_solid(host) {
+                    let own = own.filter(|_| plate.is_limb)?;
+                    if self.solid_root(own) != self.solid_root(host) {
+                        return None;
+                    }
+                }
+                window.through(plate, thick)
+            });
+            let windows: Vec<_> = windows.collect();
+            plate.opened(windows.into_iter());
+        }
+    }
+
+    /// Whether a joint is this one or grows from it, however far on.
+    fn comes_after(&self, joint: JointId, first: JointId) -> bool {
+        let before = std::iter::successors(Some(joint), |joint| self.parent_of(*joint));
+        before.into_iter().any(|joint| joint == first)
     }
 
     /// The place of a solid bone at rest, and the joint that it turns with. It has no flesh
@@ -2584,7 +2670,9 @@ impl Armature {
             ))
         });
         let mut plates: Vec<_> = plates.collect();
-        plates.extend(self.solid_limbs(&self.frames(pose)));
+        let frames = self.frames(pose);
+        plates.extend(self.solid_limbs(&frames));
+        self.open_seats(&mut plates, &frames);
         if !plates.is_empty() {
             field.set_plates(plates);
         }
