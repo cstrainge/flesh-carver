@@ -484,13 +484,22 @@ impl Sparing<'_> {
     /// so it only asks those that can be close, going by the last place that it asked about.
     fn share(&mut self, q: Vec3) -> f32 {
         let mut nearest = self.reach;
-        for (limb, at, away) in &mut self.limbs {
+        let mut closest = 0;
+        for (i, (limb, at, away)) in self.limbs.iter_mut().enumerate() {
             let least = *away - 1.001 * limb.slope_bound() * q.distance(*at);
             if least < nearest {
                 (*at, *away) = (q, limb.distance(q).value);
-                nearest = nearest.min(*away);
+                if *away < nearest {
+                    (nearest, closest) = (*away, i);
+                }
+                if nearest <= 0.0 {
+                    break;
+                }
             }
         }
+        // Most likely that is the closest at the next place too, and then few others have to
+        // be asked.
+        self.limbs.swap(0, closest);
         1.0 - fade((nearest / self.reach).max(0.0))
     }
 }
