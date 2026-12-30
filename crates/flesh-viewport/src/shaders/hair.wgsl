@@ -271,7 +271,7 @@ fn strand(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u3
     let ahead = dot(from_eye, view.forward);
     // Fewer strands are fatter, so that they fill the lock just as well. None is so thin that
     // it slips between the samples.
-    let thick = mix(1.0, 1.3, spread) * locks[lock * LOCK_POINTS + 5u].radius / sqrt(share) * (1.0 - 0.7 * t * t)
+    let thick = mix(1.0, 1.3, spread) * locks[lock * LOCK_POINTS + 5u].radius / sqrt(share) * (1.0 - mix(0.7, 0.95, max(fur, 1.0 - spread)) * t * t)
         * mix(1.0, FINE, fur * spread);
     let half_width = max(thick, 0.55 * view.pixel * ahead);
     let sideways = normalize(cross(from_eye, along));
@@ -280,7 +280,14 @@ fn strand(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u3
     let i = min(u32(t * reach * f32(LOCK_POINTS - 1u)), LOCK_POINTS - 1u);
     let middle = locks[lock * LOCK_POINTS + i];
     let off = p - middle.center;
-    let out = off - along * dot(off, along);
+    var out = off - along * dot(off, along);
+    if spread == 0.0 {
+        // A single hair has no lock around it, so it is lit like a round thread.
+        out = along * dot(from_eye, along) - from_eye;
+    }
+    // Fur is lit as one coat and not lock by lock. The side of a lock points away from the skin.
+    let coat = middle.side - along * dot(middle.side, along);
+    out = mix(out / max(length(out), 1e-6), coat / max(length(coat), 1e-6), 0.8 * fur * spread);
     let depth = dot(q, view.forward);
     return Strand(
         vec4f(
@@ -307,7 +314,8 @@ fn hair(in: Strand) -> @location(0) vec4f {
     // Light on a thread, dimmed where the rest of the lock is in the way.
     let across = sqrt(max(1.0 - pow(dot(along, key), 2.0), 0.0));
     let facing = 0.5 + 0.5 * dot(normalize(in.out), key);
-    let open = mix(0.25, 1.0, in.place.y) * mix(0.35, 1.0, smoothstep(0.0, 0.25, in.place.x));
+    let open = mix(mix(0.25, 0.65, in.fur), 1.0, in.place.y)
+        * mix(mix(0.35, 0.7, in.fur), 1.0, smoothstep(0.0, 0.25, in.place.x));
     let half_way = normalize(key + toward);
     let glint = pow(max(1.0 - pow(dot(along, half_way), 2.0), 0.0), 60.0);
     // Lit from the front it is as bright as the color says.

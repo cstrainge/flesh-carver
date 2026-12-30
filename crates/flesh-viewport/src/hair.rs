@@ -267,6 +267,13 @@ impl Lock {
         self.vane.map(|vane| vane.side)
     }
 
+    /// Away from the skin under a lock that lies on it. Its root is sunk in, so it rises there.
+    fn off_skin(&self) -> Vec3 {
+        let [(root, _), (first, _), ..] = self.points;
+        let along = (self.points[POINTS - 1].0 - first).normalize_or(Vec3::Y);
+        (first - root).reject_from_normalized(along)
+    }
+
     fn packed(&self) -> [LockPoint; POINTS] {
         let mut side = Vec3::ZERO;
         let told = self.told();
@@ -276,9 +283,7 @@ impl Lock {
             let after = self.points[(i + 1).min(POINTS - 1)].0;
             let along = (after - before).normalize_or(Vec3::Y);
             if i == 0 {
-                side = self
-                    .vane
-                    .map_or(along.any_orthonormal_vector(), |vane| vane.side);
+                side = self.vane.map_or(self.off_skin(), |vane| vane.side);
             }
             side = (side - along * side.dot(along)).normalize_or(along.any_orthonormal_vector());
             LockPoint {
