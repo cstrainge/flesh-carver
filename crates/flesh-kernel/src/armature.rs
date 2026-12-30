@@ -1333,14 +1333,23 @@ impl Armature {
         let Some(home) = self.find(&was.home) else {
             return Vec::new();
         };
-        let sits = |limb: &Limb| {
-            let sprout = limb.sprout?;
-            (sprout.next.unwrap_or(limb.parent) == home.0).then_some(())
+        // One can also start at the other end of the bone inside the head, as a nose may.
+        let root = self.parent_of(home).map(|root| root.0);
+        let inside: Vec<usize> = std::iter::successors(Some(home), |joint| self.parent_of(*joint))
+            .map(|joint| joint.0)
+            .collect();
+        let sits = |index: usize, limb: &Limb| {
+            let next = limb.sprout.and_then(|sprout| sprout.next);
+            let is_on = match next {
+                Some(next) => next == home.0,
+                None => limb.parent == home.0 || Some(limb.parent) == root,
+            };
+            is_on && !inside.contains(&index)
         };
         let on_it = || {
             (1..)
                 .zip(&self.limbs)
-                .filter(|(_, limb)| sits(limb).is_some())
+                .filter(|(index, limb)| sits(*index, limb))
         };
         if on_it().next().is_none() {
             return Vec::new();
@@ -1358,11 +1367,29 @@ impl Armature {
                 .distance(body.joint(home.0).1.position)
         };
         let bone = long(self) / long(before).max(1e-6);
-        let seats = on_it().filter_map(|(index, limb)| {
+        let to = |index: usize| {
             let place = before.limbs.get(index - 1)?.joint.position;
-            let to = here.outside(was.carried_place(&now, bone, flow, there.inside(place))?);
-            let at = limb.joint.position;
-            (to.distance(at) > 1e-5).then_some((JointId(index), to))
+            let to = was.carried_place(&now, bone, flow, there.inside(place))?;
+            Some((JointId(index), here.outside(to)))
+        };
+        let moves = |(joint, to): &(JointId, Vec3)| {
+            to.distance(self.limbs[joint.0 - 1].joint.position) > 1e-5
+        };
+        let seats = on_it().flat_map(|(index, _)| {
+            // What lies on the skin all along goes with it joint by joint, such as a nose.
+            // What stands on it only starts somewhere else, such as a horn.
+            let next = |joint: &usize| {
+                let mut limbs = (1..).zip(&self.limbs);
+                let next = limbs.find(|(_, limb)| limb.parent == *joint && limb.sprout.is_none());
+                next.map(|(index, _)| index)
+            };
+            let joints: Vec<usize> = std::iter::successors(Some(index), next).collect();
+            let all: Option<Vec<_>> = joints.iter().map(|joint| to(*joint)).collect();
+            let seats = match all {
+                Some(all) if all.len() > 1 && all.iter().any(moves) => all,
+                _ => to(index).filter(moves).into_iter().collect(),
+            };
+            seats.into_iter()
         });
         seats.collect()
     }

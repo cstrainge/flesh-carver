@@ -780,7 +780,7 @@ mod tests {
         let (was, high) = (top(&studio), depth(&studio, 0.12));
         assert!(high > 0.15, "{high}");
         // Seen from the side, a pull up only slides the lump up.
-        let mut side = camera.clone();
+        let mut side = camera;
         side.yaw = std::f32::consts::FRAC_PI_2;
         let flip = side.eye().z.abs() > side.eye().x.abs();
         assert!(!flip, "{:?}", side.eye());
@@ -889,7 +889,7 @@ mod tests {
         };
         let was = ends(&studio);
         // The place on the side of the chest is seen from the side, so up slides it up.
-        let mut side = camera.clone();
+        let mut side = camera;
         side.yaw = std::f32::consts::FRAC_PI_2;
         let lump = seen_at(&studio, &camera, Vec3::new(0.05, 0.2, 0.2));
         let per = side.locate(lump + 0.1 * Vec3::Y)[1] - side.locate(lump)[1];
