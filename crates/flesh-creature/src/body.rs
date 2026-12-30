@@ -1258,7 +1258,7 @@ fn plate(
     let stretches = number("stretch", 0.0)? > 0.5;
     let ride = number("ride", -1.0)?;
     let color = match properties.get("color") {
-        None => Form::BONE,
+        None => flesh_kernel::Stuff::Plate.shown(),
         Some(Value::Color(color)) => shown(*color),
         Some(_) => return Err(fail("needs a color like `#5c1a22` for `color`")),
     };

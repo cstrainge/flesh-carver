@@ -8,7 +8,7 @@ cargo run --release -- --shot fist.png --move fist   # one image per frame
 ```
 
 The light in an image stays in front of the creature. With `--follow-light` it goes along with
-the camera, as it does in the window.
+the camera, as it does in the window. `--clay 464441` shows what is not painted in another clay.
 
 To time how fast it draws, poses and sculpts on your computer, for a creature of your own or
 for the sample arm:

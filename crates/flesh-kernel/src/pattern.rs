@@ -6,7 +6,7 @@ use std::{
 
 use glam::{Quat, Vec3};
 
-use crate::{Armature, Field, Form, Plate, Spot, capsule::square_front};
+use crate::{Armature, Field, Plate, Spot, capsule::square_front};
 
 /// Steps from the middle of a plate to a corner.
 const STEPS: usize = 8;
@@ -102,7 +102,7 @@ impl Pattern {
             loose: 0.0,
             ride: None,
             sink: 0.0,
-            color: Form::BONE,
+            color: crate::Stuff::Plate.shown(),
             shine: 0.0,
         };
         let mut pattern = Self {

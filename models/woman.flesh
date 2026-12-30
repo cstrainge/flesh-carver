@@ -2506,7 +2506,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_thumb_right {
@@ -2516,7 +2515,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_index_left {
@@ -2526,7 +2524,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_index_right {
@@ -2536,7 +2533,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_middle_left {
@@ -2546,7 +2542,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_middle_right {
@@ -2556,7 +2551,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_ring_left {
@@ -2566,7 +2560,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_ring_right {
@@ -2576,7 +2569,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_little_left {
@@ -2586,7 +2578,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_little_right {
@@ -2596,7 +2587,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_big_toe_left {
@@ -2606,7 +2596,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_big_toe_right {
@@ -2616,7 +2605,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_second_toe_left {
@@ -2626,7 +2614,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_second_toe_right {
@@ -2636,7 +2623,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_third_toe_left {
@@ -2646,7 +2632,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_third_toe_right {
@@ -2656,7 +2641,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_fourth_toe_left {
@@ -2666,7 +2650,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_fourth_toe_right {
@@ -2676,7 +2659,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_little_toe_left {
@@ -2686,7 +2668,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_little_toe_right {
@@ -2696,7 +2677,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     eye eye_left {

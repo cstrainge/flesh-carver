@@ -5,7 +5,7 @@ use std::{
 
 use glam::{Mat3, Quat, Vec2, Vec3};
 
-use crate::{Armature, Field, Pose, Seat, capsule::square_front, mirrored};
+use crate::{Armature, Field, Pose, Seat, Shades, Stuff, capsule::square_front, mirrored};
 
 /// How far out the lids are from the middle of the ball, and how broadly the skin around
 /// flows into them. This and all below are relative to the size of the opening.
@@ -114,8 +114,8 @@ pub struct Eye {
 
 impl Eye {
     /// The colors that a ball has unless it says so.
-    pub const IRIS: Vec3 = Vec3::new(0.72, 0.30, 0.035);
-    pub const WHITE: Vec3 = Vec3::new(0.10, 0.045, 0.030);
+    pub const IRIS: Vec3 = Stuff::Iris.standard();
+    pub const WHITE: Vec3 = Stuff::Eye.standard();
     /// How deep a ball sits.
     pub const SUNK: f32 = 0.5;
     /// How deep the middle of an empty opening is.
@@ -559,6 +559,14 @@ pub struct PosedEye {
 }
 
 impl PosedEye {
+    /// The colors of its iris and the rest in some clay, and whether nobody painted either of
+    /// them. Then it is a ball of clay, with the iris and the pupil cut into it.
+    pub fn colors(&self, clay: &Shades) -> ([Vec3; 2], bool) {
+        let all = [(Stuff::Iris, self.iris), (Stuff::Eye, self.white)];
+        let is_clay = all.iter().all(|(stuff, color)| stuff.is_unpainted(*color));
+        (all.map(|(stuff, color)| clay.worn(stuff, color)), is_clay)
+    }
+
     /// Distance to the ball. Far away if there is none.
     pub fn ball(&self, p: Vec3) -> f32 {
         if !self.has_ball {

@@ -740,8 +740,8 @@ fn a_gullet_goes_back_into_the_dark() {
     assert!(deep.distance(at).value > 0.0);
     let (_, front) = between_jaws(mouth(1.0), 2.0 * corner, 0.7);
     let [plain, deep] = [&plain.heads()[0], &deep.heads()[0]];
-    assert!(deep.mouth_color(at).length() < 0.3 * deep.mouth_color(front).length());
-    assert_eq!(plain.mouth_color(at), plain.mouth_color(front));
+    assert!(deep.mouth_light(at) < 0.3 * deep.mouth_light(front));
+    assert_eq!(plain.mouth_light(at), plain.mouth_light(front));
 }
 
 #[test]

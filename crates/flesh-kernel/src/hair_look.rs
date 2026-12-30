@@ -1,5 +1,7 @@
 use glam::Vec3;
 
+use crate::{Shades, Stuff};
+
 /// How the hairs in a [lock](crate::Scar::lock) lie, and their colors. All numbers go from 0
 /// to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,13 +32,22 @@ impl Default for HairLook {
             frizz: 0.0,
             stray: 0.0,
             fur: 0.0,
-            root: Vec3::new(0.036, 0.021, 0.015),
-            tip: Vec3::new(0.225, 0.108, 0.054),
+            root: Stuff::HairRoot.standard(),
+            tip: Stuff::HairTip.standard(),
         }
     }
 }
 
 impl HairLook {
+    /// The same in some clay, where nobody colored it.
+    pub fn in_clay(self, clay: &Shades) -> Self {
+        Self {
+            root: clay.worn(Stuff::HairRoot, self.root),
+            tip: clay.worn(Stuff::HairTip, self.tip),
+            ..self
+        }
+    }
+
     /// The same with numbers that make sense.
     pub fn tamed(self) -> Self {
         let part = |x: f32| {

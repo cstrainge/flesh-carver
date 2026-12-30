@@ -2,7 +2,10 @@ use std::f32::consts::TAU;
 
 use glam::{Vec2, Vec3};
 
-use crate::head::{cell, weights};
+use crate::{
+    Stuff,
+    head::{cell, weights},
+};
 
 /// Shut lips still show a line this wide.
 const LINE: f32 = 0.005;
@@ -272,9 +275,9 @@ impl Default for Mouth {
 
 impl Mouth {
     /// The color inside of a mouth that does not say so.
-    pub const GUM: Vec3 = Vec3::new(0.115, 0.010, 0.017);
+    pub const GUM: Vec3 = Stuff::Mouth.standard();
     /// The color of teeth that do not say so.
-    pub const IVORY: Vec3 = Vec3::new(0.27, 0.21, 0.135);
+    pub const IVORY: Vec3 = Stuff::Tooth.standard();
     /// The furthest that a jaw opens.
     pub const WIDEST: f32 = 1.1;
     /// With its corners this far ahead there is no mouth left.

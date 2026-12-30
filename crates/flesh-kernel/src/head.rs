@@ -855,11 +855,11 @@ impl PosedHead {
         self.posed.turn * turn * self.posed.turn.inverse()
     }
 
-    /// The color inside of the mouth at a point, darker the further down the throat it is.
-    pub fn mouth_color(&self, p: Vec3) -> Vec3 {
-        self.mouth.map_or(Mouth::GUM, |mouth| {
-            mouth.color * (1.0 - GLOOM * mouth.gloom(self.inside(p)))
-        })
+    /// How much light there is inside of the mouth at a point, from 1 at the lips to less the
+    /// further down the throat it is.
+    pub fn mouth_light(&self, p: Vec3) -> f32 {
+        self.mouth
+            .map_or(1.0, |mouth| 1.0 - GLOOM * mouth.gloom(self.inside(p)))
     }
 
     /// The most that how freely the lips move changes per meter.
