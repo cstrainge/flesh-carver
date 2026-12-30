@@ -2832,7 +2832,7 @@ fn walk(p: vec3f, start: f32, cell: u32, count: u32, list: u32, kind: u32) -> Wa
         height = map_number(MAP_FOLDS);
         horizon = MAP_BEYOND * map_number(MAP_EDGE);
     }
-    let is_plain = list == 0u && !only_muscles;
+    let is_plain = list == 0u && kind == WALKS_ALL;
     let is_short = goes_short && is_plain && distance(p, short_at) <= short_reach;
     let records = makes_short && is_plain;
     var next_short = 0u;
