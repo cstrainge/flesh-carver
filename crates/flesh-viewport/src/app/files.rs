@@ -110,6 +110,7 @@ impl App {
         self.tall = None;
         // Even the same file may have changed.
         self.reload = Reload::default();
+        self.take_up_layer();
         if let Some(missing) = self.missing() {
             self.say(missing);
         }
@@ -236,6 +237,7 @@ impl App {
         let saved = self.studio.save_as(&path);
         if saved.is_ok() {
             self.path = Some(path);
+            self.keep_layer();
         }
         self.finish_saving(saved);
     }

@@ -50,6 +50,8 @@ pub struct SliderSetting {
     pub reshapes: bool,
     /// If it is an edit layer, how that is set.
     pub layer: Option<EditLayer>,
+    /// Whether it does nothing and no part is on it. Strokes may still be.
+    pub is_empty: bool,
 }
 
 /// An edit layer is a slider that the artist works on like a layer in a painting program:
@@ -351,6 +353,7 @@ impl<'a> Creature<'a> {
             group: slider.group.map(str::to_owned),
             layer: slider.is_layer.then_some(slider.state),
             reshapes: true,
+            is_empty: slider.lines.is_empty() && !self.has_part_on(slider.name),
             value,
             range,
         })
@@ -392,6 +395,7 @@ impl<'a> Creature<'a> {
                 group: None,
                 layer: None,
                 reshapes: false,
+                is_empty: false,
                 value,
                 range: limits.unwrap_or(if value == 0.0 {
                     [0.0, 1.0]

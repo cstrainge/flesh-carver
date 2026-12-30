@@ -24,6 +24,10 @@ use crate::{
 const FILE: &str = "preferences.toml";
 /// Where some of it was until 2026-12-29, as lines with a name and a value.
 const OLD_FILE: &str = "view.txt";
+/// The part with the edit layer that was in hand in each creature.
+const IN_HAND: &str = "layer_in_hand";
+/// From here on, files that are gone are forgotten.
+const MANY_FILES: usize = 100;
 /// Goes up when a file means something else than it did.
 const VERSION: i64 = 1;
 
@@ -557,6 +561,32 @@ impl Prefs {
 
     pub fn keep_place(&mut self, place: &Place) {
         self.change(|table| place.put(table));
+    }
+
+    /// The edit layer that was in hand last in the creature in this file.
+    pub fn layer(&self, file: &Path) -> Option<String> {
+        let name = self.known.get(IN_HAND)?.get(file.to_str()?)?;
+        Some(name.as_str()?.to_owned())
+    }
+
+    /// `None` is the plain creature.
+    pub fn keep_layer(&mut self, file: &Path, layer: Option<&str>) {
+        let Some(path) = file
+            .to_str()
+            .filter(|_| self.layer(file).as_deref() != layer)
+        else {
+            return;
+        };
+        self.change(|table| {
+            let all = part(table, IN_HAND);
+            match layer {
+                Some(layer) => all.insert(path.to_owned(), layer.into()),
+                None => all.remove(path),
+            };
+            if all.len() > MANY_FILES {
+                all.retain(|path, _| Path::new(path).exists());
+            }
+        });
     }
 
     pub fn panels(&self) -> Panels {
