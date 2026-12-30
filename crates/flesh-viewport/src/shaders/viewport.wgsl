@@ -246,90 +246,104 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     var went = 0.0;
     var free = 0.0;
     var is_bold = true;
-    for (var i = 0; i < MAX_STEPS && t < span.y && steps_left > 0u; i++) {
-        let p = origin + ray * t;
-        let cell = cell_at(p);
-        let goes_on = state == SKIMS || state == WALKS;
-        if goes_on && cell.room > leap {
-            t += cell.room;
-            went = 0.0;
-            close = -1.0;
-            passed = 1e30;
-            before = vec2f(t, 1e30);
-            continue;
-        }
-        let steep = max(map_number(cell.at + CELL_STEEP), 1.0);
-        let is_thin_here = cell.at != 0u && (map[cell.at + CELL_NEAR] & CELL_THIN) != 0u;
-        if goes_on {
-            let d = solid_distance(p, cell);
-            if state == SKIMS {
-                if is_thin_here {
-                    thin = t;
-                }
-                let is_thin = thin >= 0.0 && thin >= before.x - gap && (close < 0.0 || thin >= close);
-                if d <= 0.0 && before.y < 1e30 && before.y > 0.0 {
-                    state = SEEKS;
-                    tries = 0;
-                    until = t + gap;
-                    // It should go on into the flesh like it came. If not, this is thin.
-                    let fall = (before.y - d) / (t - before.x);
-                    t = mix(before.x, t, before.y / (before.y - d));
-                    let behind = origin + ray * (t + gap);
-                    if is_thin || solid_distance(behind, cell_at(behind)) > -0.5 * fall * gap {
-                        state = WALKS;
-                        t = max(select(before.x, close, close >= 0.0) - gap, span.x);
+    var i = 0;
+    loop {
+        var p: vec3f;
+        var cell: Cell;
+        var steep = 1.0;
+        var is_thin_here = false;
+        // The cheap steps have a loop of their own. Cards take many rays along at once, and this
+        // way they all get to the flesh first and then look at it together.
+        loop {
+            if i >= MAX_STEPS || t >= span.y || steps_left == 0u {
+                return -1.0;
+            }
+            i++;
+            p = origin + ray * t;
+            cell = cell_at(p);
+            let goes_on = state == SKIMS || state == WALKS;
+            if goes_on && cell.room > leap {
+                t += cell.room;
+                went = 0.0;
+                close = -1.0;
+                passed = 1e30;
+                before = vec2f(t, 1e30);
+                continue;
+            }
+            steep = max(map_number(cell.at + CELL_STEEP), 1.0);
+            is_thin_here = cell.at != 0u && (map[cell.at + CELL_NEAR] & CELL_THIN) != 0u;
+            if goes_on {
+                let d = solid_distance(p, cell);
+                if state == SKIMS {
+                    if is_thin_here {
+                        thin = t;
+                    }
+                    let is_thin = thin >= 0.0 && thin >= before.x - gap && (close < 0.0 || thin >= close);
+                    if d <= 0.0 && before.y < 1e30 && before.y > 0.0 {
+                        state = SEEKS;
+                        tries = 0;
+                        until = t + gap;
+                        // It should go on into the flesh like it came. If not, this is thin.
+                        let fall = (before.y - d) / (t - before.x);
+                        t = mix(before.x, t, before.y / (before.y - d));
+                        let behind = origin + ray * (t + gap);
+                        if is_thin || solid_distance(behind, cell_at(behind)) > -0.5 * fall * gap {
+                            state = WALKS;
+                            t = max(select(before.x, close, close >= 0.0) - gap, span.x);
+                            last = vec2f(t, -1.0);
+                            continue;
+                        }
+                        if close < 0.0 {
+                            close = before.x;
+                        }
+                        last = vec2f(t, 0.0);
+                        continue;
+                    }
+                    if close >= 0.0 && d > before.y + 0.02 * gap && view.scar_height == 0.0 && !is_thin {
+                        state = GRAZES;
+                        tries = 0;
+                        until = t + gap;
+                        // It was close for about as long before that place as it will be after.
+                        rounds = 0;
+                        middle = before.x;
+                        aside = clamp(0.5 * (middle - close), 0.5 * gap, 2.0 * gap);
+                        t = max(middle - aside, span.x);
                         last = vec2f(t, -1.0);
                         continue;
                     }
-                    if close < 0.0 {
-                        close = before.x;
+                    // It got close and goes away again, or began in there.
+                    if d <= 0.0 || (close >= 0.0 && d > before.y + 0.02 * gap) {
+                        state = WALKS;
+                        until = t + gap;
+                        t = max(select(t, close, close >= 0.0) - gap, span.x);
+                        last = vec2f(t, -1.0);
+                        continue;
                     }
-                    last = vec2f(t, 0.0);
+                    passed = select(max(passed, d), 1e30, d > band);
+                    if d < min(band, passed - 0.02 * gap) && close < 0.0 {
+                        close = t;
+                    }
+                    before = vec2f(t, d);
+                    t += clamp(d / steep, 0.15 * gap, edge);
                     continue;
                 }
-                if close >= 0.0 && d > before.y + 0.02 * gap && view.scar_height == 0.0 && !is_thin {
-                    state = GRAZES;
-                    tries = 0;
-                    until = t + gap;
-                    // It was close for about as long before that place as it will be after.
-                    rounds = 0;
-                    middle = before.x;
-                    aside = clamp(0.5 * (middle - close), 0.5 * gap, 2.0 * gap);
-                    t = max(middle - aside, span.x);
-                    last = vec2f(t, -1.0);
+                // A step that was too long shows only at the flesh itself.
+                let around = d / steep - blur - view.scar_height;
+                let is_free = went <= free + max(around, 0.0);
+                if is_free && t > until && d > band {
+                    went = 0.0;
+                    state = SKIMS;
+                    close = -1.0;
+                    before = vec2f(t, d);
                     continue;
                 }
-                // It got close and goes away again, or began in there.
-                if d <= 0.0 || (close >= 0.0 && d > before.y + 0.02 * gap) {
-                    state = WALKS;
-                    until = t + gap;
-                    t = max(select(t, close, close >= 0.0) - gap, span.x);
-                    last = vec2f(t, -1.0);
+                if is_free && around > 0.0 {
+                    t += clamp(around, 0.1 * blur, edge);
+                    went = 0.0;
                     continue;
                 }
-                passed = select(max(passed, d), 1e30, d > band);
-                if d < min(band, passed - 0.02 * gap) && close < 0.0 {
-                    close = t;
-                }
-                before = vec2f(t, d);
-                t += clamp(d / steep, 0.15 * gap, edge);
-                continue;
             }
-            // A step that was too long shows only at the flesh itself.
-            let around = d / steep - blur - view.scar_height;
-            let is_free = went <= free + max(around, 0.0);
-            if is_free && t > until && d > band {
-                went = 0.0;
-                state = SKIMS;
-                close = -1.0;
-                before = vec2f(t, d);
-                continue;
-            }
-            if is_free && around > 0.0 {
-                t += clamp(around, 0.1 * blur, edge);
-                went = 0.0;
-                continue;
-            }
+            break;
         }
         // Looks that close in on the skin are next to each other. How far off a fold is, which a
         // short list does not know, only matters to one that walks.
