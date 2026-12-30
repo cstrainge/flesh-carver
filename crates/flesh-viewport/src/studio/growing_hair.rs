@@ -1,6 +1,6 @@
 //! Painting hair: a drag over the skin grows locks there, which lie the way of the hand.
 
-use std::f32::consts::TAU;
+use std::{collections::HashSet, f32::consts::TAU};
 
 use flesh_kernel::{Armature, Field, HairLook, Quat, Scar, Strand, Vec2, Vec3};
 use rayon::prelude::*;
@@ -272,7 +272,7 @@ impl Studio {
         }
         // The last side first, because the others move up.
         gone.sort_by(|a, b| b.cmp(a));
-        for (stroke, side) in gone {
+        for &(stroke, side) in &gone {
             if self.mirror {
                 self.strokes[stroke].clear();
             } else if side < self.strokes[stroke].len() {
@@ -280,7 +280,8 @@ impl Studio {
             }
             self.strands[stroke] = self.trace(&self.strokes[stroke]);
         }
-        self.comb();
+        let gone: HashSet<usize> = gone.into_iter().map(|(stroke, _)| stroke).collect();
+        self.comb_only(|stroke| gone.contains(&stroke));
     }
 
     /// Lifts the hair brush, which makes one step to undo of the whole stroke.
@@ -311,7 +312,7 @@ impl Studio {
             self.undone.clear();
             self.courses.take();
             self.bundle(growing.from);
-            self.comb();
+            self.comb_only(|stroke| stroke >= growing.from);
         }
         match growing.is_full {
             true => Pulled::Full,
@@ -632,6 +633,32 @@ mod tests {
         let hair: Vec<_> = hair.collect();
         assert!(hair.len() > 20, "{}", hair.len());
         assert!(hair.iter().all(|lock| !studio.soil().is_on_solid(lock)));
+    }
+
+    /// Hair that is not touched stays as it is, and must be what laying it again gives.
+    #[test]
+    fn hair_beside_the_brush_stays_as_fresh() {
+        let mut studio = arm();
+        let camera = OrbitCamera::framing(studio.flesh.bounding_sphere());
+        let soft = soft(&studio, &camera);
+        let at = |t: f32| camera.locate(soft[(t * (soft.len() - 1) as f32) as usize]);
+        for (mirror, sheds) in [(true, false), (true, true), (false, false), (false, true)] {
+            studio.set_mirror(mirror);
+            assert!(studio.hair_press(&camera, at(0.3), sheds));
+            for i in 1..=4 {
+                studio.lock_drag(&camera, at(0.3 + 0.05 * i as f32));
+            }
+            studio.lock_release();
+            assert!(!studio.locks_of_hair().is_empty());
+            let (which, shown) = (studio.hair.which.clone(), studio.hair.shown.clone());
+            studio.comb();
+            assert_eq!(which, studio.hair.which);
+            assert!(shown == studio.hair.shown);
+            studio.set_mirror(true);
+            assert!(studio.hair_press(&camera, at(0.8), false));
+            studio.lock_drag(&camera, at(0.9));
+            studio.lock_release();
+        }
     }
 
     /// Not a test: `cargo test --release -p flesh-viewport growing_costs -- --ignored --nocapture`.
