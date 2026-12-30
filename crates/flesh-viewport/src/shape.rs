@@ -24,7 +24,7 @@ const ANY_SIDE: f32 = 0.15;
 pub(crate) const LEAST_SEEN: f32 = 0.25;
 /// The skin of a head that is turned away from the camera by less than this faces it. Which way
 /// it leans is hard to see then, and a pull along that would go in as often as out.
-const FACING: f32 = 0.5;
+pub(crate) const FACING: f32 = 0.5;
 /// The most that a body can be wider than deep, or deeper than wide.
 const FLATTEST: f32 = 5.0;
 /// This close to round counts as round, so that it is easy to find again.
