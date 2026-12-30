@@ -116,11 +116,12 @@ impl Contour {
     /// How far out the skin is, `along` the limb from 0 to 1, in a direction in the bone's
     /// frame: side, along, front.
     pub fn at(&self, along: f32, n: Vec3) -> f32 {
-        self.within(along, n, true)
+        self.within(along, n, None)
     }
 
-    /// The same for a cap that is either inside the next bone of the limb, or its open end.
-    pub(crate) fn within(&self, along: f32, n: Vec3, goes_on: bool) -> f32 {
+    /// The same where the cap is inside the next bone of the limb, unless `from` is `None`.
+    /// That is how far from the bone the point is that this is for, on the same scale.
+    pub(crate) fn within(&self, along: f32, n: Vec3, from: Option<f32>) -> f32 {
         let rows = self.means.len();
         let (row, across) = cell(along, rows);
         let around = (n.x.atan2(n.z) / TAU).rem_euclid(1.0) * self.spokes as f32;
@@ -139,12 +140,14 @@ impl Contour {
             value += share * (self.means[row] + (out - self.means[row]) * level);
             beside += share * out;
         }
-        if !goes_on {
+        let Some(from) = from else {
             return value;
-        }
+        };
         // Where the bone lies close to the skin, the mean is much further out than that. The
-        // cap must not stand out of the skin that goes on straight from here.
-        value.min(beside / off_axis.sqrt().max(1e-6))
+        // cap must not stand out of the skin that goes on straight from here. So the point also
+        // is as far away as it is from that wall. Seen from the bone the wall would be far too
+        // steep where it is close.
+        value.min(beside + from * (1.0 - off_axis.sqrt()))
     }
 }
 
@@ -407,6 +410,10 @@ mod tests {
                 .shaped(Some(Shaped { contour, span }))
         };
         let [one, next] = [bone(0.0, [0.0, 0.5]), bone(1.0, [0.5, 1.0])];
+        // Steps toward steep flesh are short, and then rays run out of them.
+        let open = bone(0.0, [0.0, 1.0]);
+        let [steep, before] = [&one, &open].map(|bone| bone.distance(Vec3::X).slope);
+        assert!(steep < 1.05 * before, "{steep} instead of {before}");
         for i in 1..60 {
             for j in 0..32 {
                 let around = j as f32 / 32.0 * TAU;

@@ -495,13 +495,13 @@ fn start_ball(index: u32, p: vec3f) -> f32 {
     }
     let away = length(q);
     let n = select(vec3f(0.0, 0.0, 1.0), q / max(away, 1e-20), away > 0.0);
-    return away - (*s).radii.x * section_reach((*s).section0, n)
-        * contour_out(index, 0.0, (*s).radii.x, n, away) / (1.0 - cap_slope(index, 0.0) * n.y);
+    let plain = (*s).radii.x * section_reach((*s).section0, n) / (1.0 - cap_slope(index, 0.0) * n.y);
+    return away - plain * contour_out(index, 0.0, (*s).radii.x, n, away, plain);
 }
 
-// How much further out the skin of a bone is for the shape of its flesh, at `t` along it in
-// the direction `n`, seen from `away` from it. The same as `TaperedCapsule::out`.
-fn contour_out(index: u32, t: f32, radius: f32, n: vec3f, away: f32) -> f32 {
+// How much further out than `plain` the skin of a bone is for the shape of its flesh, at `t`
+// along it in the direction `n`, seen from `away` from it. The same as `TaperedCapsule::out`.
+fn contour_out(index: u32, t: f32, radius: f32, n: vec3f, away: f32, plain: f32) -> f32 {
     let contour = segments[index].contour;
     if contour == 0u {
         return 1.0;
@@ -546,7 +546,7 @@ fn contour_out(index: u32, t: f32, radius: f32, n: vec3f, away: f32) -> f32 {
     if end <= 1e-4 || end >= 1.0 - 1e-4 {
         return out;
     }
-    return min(out, beside / max(sqrt(off_axis), 1e-6));
+    return min(out, beside + away / max(plain, 1e-9) * (1.0 - sqrt(off_axis)));
 }
 
 // How fast the radius of a cap changes along the bone. Only a curved bone's do.
@@ -585,8 +585,8 @@ fn segment_within(index: u32, p: vec3f, span: vec2f) -> f32 {
     let curve = t * (1.0 - t) * ((*s).bend.x * (1.0 - t) - (*s).bend.y * t);
     let hump = 4.0 * t * (1.0 - t);
     let radius = mix((*s).radii.x, (*s).radii.y, t) + curve + (*s).swell * hump * hump;
-    return away - radius * section_reach(section, n) * contour_out(index, t, radius, n, away)
-        / (1.0 - cap_slope(index, t) * n.y);
+    let plain = radius * section_reach(section, n) / (1.0 - cap_slope(index, t) * n.y);
+    return away - plain * contour_out(index, t, radius, n, away, plain);
 }
 
 // Mostly fills the crook between the shapes. `ball` is the joint they share.

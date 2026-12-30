@@ -857,7 +857,8 @@ impl Strap {
             // From outside in, so that it lands on the near side of the limb.
             let mut height = under + thickest + clear;
             let lowest = -HOLLOW * chord.length();
-            for _ in 0..48 {
+            // Above steep flesh the steps are short.
+            for _ in 0..1024 {
                 let gap = gap(&bed, at + out * height) - clear;
                 if gap < 1e-5 || height <= lowest {
                     break;

@@ -741,24 +741,29 @@ impl TaperedCapsule {
 
     /// The same as seen from a point that is `away` from the bone.
     fn surface_near(&self, t: f32, n: Vec3, away: f32) -> f32 {
-        self.radius(t)
+        let plain = self.radius(t)
             * CrossSection::between(self.sections[0], self.sections[1], t).reach(n)
-            * self.out(t, n, away)
-            / (1.0 - self.cap_slope(t) * n.y)
+            / (1.0 - self.cap_slope(t) * n.y);
+        plain * self.out(t, n, away, plain)
     }
 
-    /// How much further out the skin is for the shape of the flesh.
-    fn out(&self, t: f32, n: Vec3, away: f32) -> f32 {
+    /// How much further out the skin is for the shape of the flesh than `plain`.
+    fn out(&self, t: f32, n: Vec3, away: f32, plain: f32) -> f32 {
         let Some(Shaped { contour, span }) = &self.shaped else {
             return 1.0;
         };
+        let from = away / plain.max(1e-9);
         // A point past the end of the bone is on a section further along. So what a bone
         // has there stays below the skin of the next one, also where that gets thin fast.
         let away = away.min(self.radius(t) * Contour::OUT[1]);
         let along = self.miter.along(t + n.y * away * self.inv_length);
         let end = if n.y < 0.0 { span[0] } else { span[1] };
         let goes_on = end > 1e-4 && end < 1.0 - 1e-4;
-        contour.within(span[0] + (span[1] - span[0]) * along, n, goes_on)
+        contour.within(
+            span[0] + (span[1] - span[0]) * along,
+            n,
+            goes_on.then_some(from),
+        )
     }
 
     /// How fast the radius of a cap at `t` changes along the bone. Only a curved bone's

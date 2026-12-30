@@ -1,6 +1,6 @@
 use flesh_kernel::{
-    Armature, Bone, Bulge, Contour, Field, Joint, JointId, Plate, Pose, Quat, Shaped, Strap, Vec2,
-    Vec3,
+    Armature, Bone, Bulge, Contour, Field, Joint, JointId, Part, Plate, Pose, Quat, Shaped, Strap,
+    Vec2, Vec3,
 };
 
 const RADII: [f32; 3] = [0.07, 0.06, 0.04];
@@ -559,5 +559,45 @@ fn a_strap_only_leaves_the_body_on_purpose() {
     assert!(
         held < half && half < free && free > 0.05,
         "{held} {half} {free}"
+    );
+}
+
+#[test]
+fn a_strap_lies_on_steep_flesh_and_not_above_it() {
+    // A limb with a sharp fin along its back and a thick end, and a muscle on its belly.
+    let lying = |fin: f32| {
+        let spokes = 48;
+        let row = (0..spokes).map(|i| if i == spokes / 2 { fin } else { 1.0 });
+        let contour = Contour::new(row.collect::<Vec<_>>().repeat(5), spokes).unwrap();
+        let joint = |x: f32, radius: f32| Joint::new(Vec3::X * x, radius, 0.02);
+        let bone = |span| Bone {
+            shaped: Some(Shaped {
+                contour: contour.clone(),
+                span,
+            }),
+            ..Bone::default()
+        };
+        let mut limb = Armature::new("hip", joint(0.0, 0.05));
+        let knee = limb.grow(Armature::ROOT, "knee", joint(0.4, 0.05), bone([0.0, 0.5]));
+        limb.grow(knee, "foot", joint(0.8, 0.3), bone([0.5, 1.0]));
+        let bare = limb.compile().unwrap();
+        // The front of a contour's rows, away from the fin.
+        let front = bare.parts()[1].posed.frame()[2];
+        let on = |x: f32| bare.raycast(Vec3::X * x + front, -front).unwrap();
+        let mut strap = Strap::between("muscle1", &bare, [on(0.15), on(0.65)]).unwrap();
+        strap.thickness = 0.001;
+        strap.bulges.clear();
+        limb.add_strap(strap);
+        let field = limb.compile().unwrap();
+        let steep = |part: &Part| part.posed.distance(Vec3::ZERO).slope;
+        let slope = bare.parts().iter().map(steep).fold(0.0, f32::max);
+        let middle = field.strap("muscle1").next().unwrap().posed.end();
+        (bare.distance(middle).value, slope)
+    };
+    let ((smooth, _), (steep, slope)) = (lying(1.0), lying(7.5));
+    assert!(slope > 14.0, "{slope}");
+    assert!(
+        (steep - smooth).abs() < 0.002,
+        "{steep} instead of {smooth}"
     );
 }
