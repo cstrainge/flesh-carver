@@ -88,6 +88,10 @@ Solid turns flesh hard, with Select, Stretch or Grow. Click a joint and pull up 
 limb is solid from there to its tip. That brings more dials: how sharp and full it is, how far it
 hooks and which way, how wide and hollow, how far the skin climbs over it, its color and shine.
 
+A hard limb that grows out of something hard, like a crab's leg out of its shell, gets a gap
+with a raised rim and soft folded skin in it, so that it can swing. **Gap around it** makes that
+wider, or closes it at 0.
+
 A claw, horn, spike or blade is a mix of those, and so is anything you come up with. At 0 it is
 flesh again.
 
