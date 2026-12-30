@@ -1441,6 +1441,68 @@ fn wear_lays_bare_a_bone_that_is_close_below() {
 }
 
 #[test]
+fn looks_reach_the_skin_that_swells_up_around_a_solid_limb() {
+    let mut armature = creature();
+    let form = Form {
+        cover: 0.6,
+        bulge: 0.5,
+        ..Form::default()
+    };
+    let elbow = armature.find("elbow_left").unwrap();
+    armature.set_radius(elbow, 0.12);
+    armature.set_solid(elbow, 1.0, form);
+    let field = armature.compile().unwrap();
+    let green = Finish {
+        color: [0, 250, 0],
+        places: Places {
+            patchy: 1,
+            ..Places::default()
+        },
+        ..Finish::SCAR
+    };
+    let layer = Layer {
+        blend: PaintBlend::Normal,
+        clings: false,
+        strength: 1.0,
+        paint: Mask::new("own".into(), &field),
+        wiped: None,
+        finish: green,
+    };
+    let coats = Coats {
+        painted: vec![layer],
+        ..Coats::default()
+    };
+    let tint = Tint::new(&field, &[], &coats, 350.0, None, &AtomicBool::new(false)).unwrap();
+    let on_skin = tint.bricks.iter().filter(|brick| brick.plate.is_none());
+    let bricks: std::collections::HashSet<_> = on_skin.map(|brick| brick.at).collect();
+
+    // The skin that shows, all around where the arm leaves the chest.
+    let middle = Vec3::new(0.1, 0.49, 0.0);
+    let (mut seen, mut raised) = (0, 0);
+    for i in 0..2000 {
+        let up = 1.0 - (i as f32 + 0.5) / 1000.0;
+        let (sin, cos) = (2.399_963 * i as f32).sin_cos();
+        let way = Vec3::new(
+            cos * (1.0 - up * up).sqrt(),
+            up,
+            sin * (1.0 - up * up).sqrt(),
+        );
+        let mut p = middle + 0.4 * way;
+        for _ in 0..200 {
+            p -= 0.5 * field.shown_skin(p) * way;
+        }
+        if field.shown_skin(p).abs() > 1e-4 || field.is_hard_at(p) {
+            continue;
+        }
+        seen += 1;
+        raised += usize::from(field.whole_skin(p).abs() > 0.004);
+        let at = (p / tint.side()).floor().as_ivec3().to_array();
+        assert!(bricks.contains(&at), "nothing at {p}");
+    }
+    assert!(seen > 500 && raised > 10, "{seen} and {raised}");
+}
+
+#[test]
 fn wear_shows_what_is_inside_and_buildup_fills_the_seams() {
     const SIDE: usize = 1024;
     let mut armature = creature();
