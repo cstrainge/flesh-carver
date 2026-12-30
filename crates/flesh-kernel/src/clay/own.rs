@@ -104,6 +104,12 @@ impl Clay {
                 Here::Ahead => along(dab.spot.ahead()),
                 Here::Up => along(dab.spot.out),
                 Here::Away => Some([nearest - 1e-4, furthest + 1e-4]),
+                Here::Body => {
+                    let body = self.rough_base(dab.spot.at + middle * dab.width) / dab.width;
+                    // Half the diagonal, and some more because it is not measured exactly.
+                    let reach = 1.5 * 1.74 * half;
+                    Some([body - reach, body + reach])
+                }
                 _ => None,
             })
     }

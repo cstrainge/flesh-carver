@@ -53,9 +53,9 @@ export const FORMULAS: Record<string, string> = {
     thick = 0.6
     rise = folds * fade(away) * by_body * much / 7.1111`,
 
-  /** Lets the bone below show. */
-  // Not in plugin.json yet: 3 to 5 ms slower per move than the one in Rust.
+  /** Lets the bone below show. Knuckles are in a row, so fingers next to it are not spared. */
   Bone: `${NEAR}
+    spares = 0
     detail = 0.5
     thick = 0.6
     rise = bony * fade(away) * by_body * much / 7.1111`,
