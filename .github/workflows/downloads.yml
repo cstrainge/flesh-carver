@@ -6,6 +6,17 @@ name: Downloads
 on:
   workflow_dispatch:
   workflow_call:
+  push:
+    branches: [claude/project-thread-qtzsd1]
+    paths: [".github/workflows/downloads.yml"]
+
+permissions: { contents: read, actions: read, statuses: write }
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: "1.100.1"
+
+jobs:
   libraries:
     name: Licenses of the libraries
     runs-on: ubuntu-latest
@@ -80,4 +91,32 @@ on:
           if-no-files-found: error
           retention-days: 5
 
-# 1798612066
+
+  try:
+    needs: mac
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { build: as-before }
+          - { build: new-script }
+    runs-on: macos-15-intel
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: Flesh-Carver-Mac, path: target/downloads }
+      - env: { GH_TOKEN: "${{ github.token }}", B: "${{ matrix.build }}" }
+        run: |
+          say() { gh api -X POST repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA -f state=pending -f context="$B" -f description="$(echo "$1" | cut -c1-138)" > /dev/null || true; }
+          [ "$B" = new-script ] || { cp .github/try-old.sh packaging/mac/try.sh; sed -i '' 's/^set -eu/set -eux/' packaging/mac/try.sh; }
+          start=$(date +%s)
+          perl -e 'alarm 700; exec @ARGV' packaging/mac/try.sh > /tmp/try.txt 2>&1 &
+          t=$!
+          while kill -0 $t 2> /dev/null; do
+            sleep 12
+            say "$(( $(date +%s) - start ))s $(sysctl -n vm.loadavg | cut -d' ' -f2) $(ps -Ao %cpu,comm -r | sed -n 2,3p | sed 's#/.*/##' | cut -c1-22 | tr -s ' \n' ' ')| $(grep '^+' /tmp/try.txt | tail -1 | cut -c1-70)"
+          done
+          wait $t && say "ended well" || say "ended with $?"
+          cat /tmp/try.txt
+# 1798612083
