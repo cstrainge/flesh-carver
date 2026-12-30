@@ -2402,12 +2402,16 @@ fn ivory_at(p: vec3f) -> vec3f {
     return ivory;
 }
 
+// How much the last point for `in_mouth` was at an open mouth, the edges of the lips too.
+var<private> at_mouth: f32;
+
 // The color inside of the mouth that a point is in, and how much it is, from 0 to 1. See
 // `PosedHead::in_mouth` in the kernel.
 fn in_mouth(posed: vec3f) -> vec4f {
     let pulled = skin_source(posed);
     let p = pulled.at;
     var deepest = vec4f(0.0);
+    at_mouth = 0.0;
     let count = sizes.heads;
     for (var i = 0u; i < count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
@@ -2432,6 +2436,7 @@ fn in_mouth(posed: vec3f) -> vec4f {
         let sunk = mouth_sunk(mouth, upper, lower);
         let near = 1.0 - smoothstep(0.001, 0.011, mouth_hollow(mouth, upper, lower, skin + sunk));
         let inside = near * smoothstep(0.004, 0.014, -skin - sunk);
+        at_mouth = max(at_mouth, near * smoothstep(0.0, 0.1, mouth.open));
         if inside > deepest.w {
             let dark = GULLET_GLOOM * mouth_gloom(mouth, q);
             deepest = vec4f(head_vector(at + 53u) * (1.0 - dark), inside);

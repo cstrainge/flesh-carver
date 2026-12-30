@@ -918,7 +918,8 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
 
     // A thin line at the outline. If it were wider, all of a palm that is seen at a shallow angle
     // would turn pale, with an edge where a finger bends away.
-    let rim = pow(clamp(1.0 - dot(n, -ray), 0.0, 1.0), 12.0);
+    // Behind the edge of a lip is the mouth, and no light comes from there.
+    let rim = pow(clamp(1.0 - dot(n, -ray), 0.0, 1.0), 12.0) * (1.0 - at_mouth);
     color += vec3f(0.16, 0.19, 0.25) * rim * occlusion * (0.35 + 0.65 * max(dot(n, view.sky), 0.0));
     return color;
 }
