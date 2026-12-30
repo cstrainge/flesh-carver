@@ -1,31 +1,28 @@
-# Asks Windows for the thumbnails of creatures the way Explorer does, with Flesh Carver installed.
-# Pictures go to target/pictures. This writes to the cache of whoever runs it, so it is for
-# GitHub's computers.
+# Installs Flesh Carver for an ordinary user without administrator rights, and asks Windows for the
+# thumbnails of creatures the way Explorer does. Whoever has administrator rights in use, as on
+# GitHub, gets no such helpers that are installed for one person only, so this makes a second user.
+# That is why it is for GitHub's computers. Pictures go to target/pictures.
+param([switch] $AsUser)
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot/../.."
-New-Item -ItemType Directory -Force target/pictures | Out-Null
-
-# Whoever has administrator rights in use, as on GitHub, gets no helpers that are installed for one
-# person only. So this gives those rights up first, and then runs the way Explorer normally does.
-Add-Type @'
-using System; using System.ComponentModel; using System.Runtime.InteropServices;
-public static class Rights {
-    [StructLayout(LayoutKind.Sequential)] struct Label { public IntPtr Sid; public int Attributes; }
-    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
-    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, int access, out IntPtr token);
-    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool ConvertStringSidToSid(string text, out IntPtr sid);
-    [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int kind, ref Label label, int size);
-    public static void GiveUp() {
-        if (!OpenProcessToken(GetCurrentProcess(), 0x88, out var token)) throw new Win32Exception();
-        if (!ConvertStringSidToSid("S-1-16-8192", out var sid)) throw new Win32Exception();
-        var label = new Label { Sid = sid, Attributes = 0x20 };
-        if (!SetTokenInformation(token, 25, ref label, Marshal.SizeOf<Label>() + 12)) throw new Win32Exception();
-    }
+if (-not $AsUser) {
+    New-Item -ItemType Directory -Force target/pictures, target/logs | Out-Null
+    $password = ConvertTo-SecureString "Meat-$(New-Guid)" -AsPlainText -Force
+    New-LocalUser carver -Password $password | Out-Null
+    Add-LocalGroupMember -SID S-1-5-32-545 -Member carver
+    icacls $PWD /grant 'carver:(OI)(CI)RX' /q | Out-Null
+    icacls "$PWD/target" /grant 'carver:(OI)(CI)M' /q | Out-Null
+    $user = [PSCredential]::new("$env:COMPUTERNAME\carver", $password)
+    $run = Start-Process pwsh "-NoProfile -File `"$PSCommandPath`" -AsUser" -Credential $user `
+        -LoadUserProfile -WorkingDirectory $PWD -PassThru `
+        -RedirectStandardOutput target/logs/explorer.txt -RedirectStandardError target/logs/explorer-wrong.txt
+    if (-not $run.WaitForExit(240000)) { $run.Kill($true) }
+    Get-Content target/logs/explorer.txt, target/logs/explorer-wrong.txt
+    if (-not (Select-String -Quiet 'It all works' target/logs/explorer.txt)) { exit 1 }
+    exit 0
 }
-'@
-[Rights]::GiveUp()
-whoami /groups | Select-String 'Label'
-Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+"This is $(whoami), at home in $HOME, who keeps things in $env:LOCALAPPDATA"
+Add-Type -AssemblyName System.Drawing
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class Thumbnails {
@@ -56,6 +53,13 @@ function Assert($what, $is) { if (-not $is) { throw "Not so: $what" }; Write-Out
 
 # The name of a picture in the cache, as crates/flesh-viewport/src/portrait.rs makes it.
 Add-Type 'public static class Fnv { public static string Name(byte[] text) { ulong n = 0xcbf29ce484222325; foreach (var b in text) n = unchecked((n ^ b) * 0x100000001b3); return n.ToString("x16") + ".png"; } }'
+
+function Setup($arguments) {
+    $ended = Start-Process msiexec "$arguments /qn /l*v `"$PWD/target/logs/explorer-setup.txt`"" -Wait -PassThru
+    Assert "$arguments went well, code $($ended.ExitCode)" ($ended.ExitCode -eq 0)
+}
+$msi = "$PWD\target\downloads\Flesh-Carver-Windows.msi"
+Setup "/i `"$msi`""
 
 $cache = "$env:LOCALAPPDATA\FleshCarver\Portraits\v1"
 $folder = "$HOME\Chlo$([char]0xEB)'s pictures"
@@ -105,10 +109,7 @@ Assert 'a picture that comes later is found' ((Thumbnail 'late') -eq 0)
 $inside = Get-Process explorer -ErrorAction Ignore | ForEach-Object Modules | Where-Object ModuleName -eq 'flesh-carver-explorer.dll'
 Assert 'it does not run inside Explorer' (-not $inside)
 
-explorer.exe $folder
-Start-Sleep -Seconds 12
-$screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
-$image = New-Object Drawing.Bitmap $screen.Width, $screen.Height
-[Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
-$image.Save("$PWD/target/pictures/explorer.png")
+Setup "/x `"$msi`""
+Assert 'the helper is gone' (-not (Test-Path 'HKCU:\Software\Classes\CLSID\{748B3AC8-5D9D-41B0-B5E8-2AAAE51B1AA2}'))
+Assert 'and creatures have no thumbnail any more' ((Thumbnail 'with' 64) -ne 0)
 Write-Output 'It all works.'
