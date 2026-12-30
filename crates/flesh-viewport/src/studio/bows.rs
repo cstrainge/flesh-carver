@@ -520,4 +520,16 @@ mod tests {
             assert!((a - b).abs() < 5e-4, "{a} {b}");
         }
     }
+
+    #[test]
+    fn the_line_around_a_limb_follows_its_bends() {
+        let (mut studio, camera) = studio("outline", "");
+        pull(&mut studio, &camera, "arm_right.2", [0.0, 0.03]);
+        let first = studio.armature.find("arm_right.0").unwrap();
+        let line = studio.limb_outline(first, &camera);
+        let middle = dot(&studio, &camera, "arm_right.2").at;
+        let near = line.iter().map(|p| p.distance(middle));
+        let near = near.fold(f32::INFINITY, f32::min);
+        assert!((0.055..0.1).contains(&near), "{near}");
+    }
 }
