@@ -61,6 +61,9 @@ pub struct Report {
     /// Getting a finished image from the card to memory, and from there to the card again. The
     /// window needs both for each one, except on a Mac.
     pub copying: [Times; 2],
+    /// Until there was something that draws every creature, and then something faster that only
+    /// draws what this one has. Much shorter once the driver knows both.
+    pub ready: [Duration; 2],
     pub rows: Vec<Row>,
 }
 
@@ -104,6 +107,12 @@ impl fmt::Display for Report {
             f,
             "Not in there: each image also goes to memory ({out:.1} ms) and to the card again \
              ({back:.1} ms) in a window, except on a Mac."
+        )?;
+        let [whole, slim] = self.ready.map(|time| time.as_secs_f32());
+        writeln!(
+            f,
+            "The card took {whole:.1} s to get ready, and {slim:.1} s for a faster version that \
+             leaves out what this creature does not have. The window makes that one on the side."
         )
     }
 }
@@ -119,7 +128,9 @@ pub fn bench(
     // Or it would time a creature that does not wear its sculpting yet.
     studio.finish_clay();
     studio.finish_tint();
+    let start = Instant::now();
     let mut stage = Stage::new(gpu, studio, size)?;
+    let whole = start.elapsed();
     // As in the window, where nothing slow keeps the hand waiting.
     studio.hurry();
     // Or it would be drawn without its hair until that is ready.
@@ -127,6 +138,9 @@ pub fn bench(
     if !own.is_empty() {
         stage.renderer.set_hair(gpu, studio, &own);
     }
+    let start = Instant::now();
+    stage.renderer.slim_down_now(gpu);
+    let slim = start.elapsed();
     let frame = Frame {
         camera,
         size,
@@ -235,6 +249,7 @@ pub fn bench(
         card: format!("{} ({})", info.name, info.backend),
         size,
         copying: copying(gpu, size)?,
+        ready: [whole, slim],
         rows,
     })
 }
