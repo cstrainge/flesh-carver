@@ -182,7 +182,8 @@ mod tests {
         // One in other clay is not good enough, and the same one is.
         let look = || fs::read(portrait::place(&fs::read(&path).unwrap()).unwrap()).unwrap();
         assert_eq!(look(), b"second");
-        let noted = snapshot::png_with([1, 1], &[0; 4], &[("Clay", "#4A151B")]);
+        let note = portrait::note(crate::base_clay::STANDARD);
+        let noted = snapshot::png_with([1, 1], &[0; 4], &[("Clay", &note)]);
         app.hang(taken(&noted.unwrap()));
         app.portrait.kept_in = None;
         app.keep_portrait();

@@ -45,9 +45,11 @@ impl App {
             // The creature comes in the next step.
             Some(next) if self.waits_for_trip(&next) => {}
             Some(Next::New(clay)) => self.bring(Source::New(clay), None),
-            Some(Next::From(name)) => match prefabs::body(&name) {
+            Some(Next::From(name)) => match prefabs::model(&name) {
+                // That one is ready already.
+                Some(path) if shelf::is_sample(&path) => self.bring(Source::Demo, None),
                 Some(path) => self.bring(Source::From(path), None),
-                None => self.say(format!("there is no body called {name}")),
+                None => self.say(format!("{name} is not there anymore")),
             },
             Some(Next::Demo) => self.bring(Source::Demo, None),
             Some(Next::Open(path)) => self.bring(Source::Open(path), None),
@@ -108,6 +110,7 @@ impl App {
         self.tall = None;
         // Even the same file may have changed.
         self.reload = Reload::default();
+        self.take_up_layer();
         if let Some(missing) = self.missing() {
             self.say(missing);
         }
@@ -234,6 +237,7 @@ impl App {
         let saved = self.studio.save_as(&path);
         if saved.is_ok() {
             self.path = Some(path);
+            self.keep_layer();
         }
         self.finish_saving(saved);
     }
@@ -300,10 +304,12 @@ impl App {
             self.errands.push(Errand::Work(Box::new(move || {
                 Picked::Drawn(wanted.into_par_iter().map(prefabs::Sketch::find).collect())
             })));
-        } else if let Some(path) = wanted.find_map(|prefab| prefab.drawn_from.clone()) {
+        } else if let Some((path, does)) =
+            wanted.find_map(|prefab| Some((prefab.drawn_from.clone()?, prefab.does)))
+        {
             self.is_drawing = true;
             self.errands.push(Errand::Work(Box::new(move || {
-                let picture = prefabs::draw(&path);
+                let picture = prefabs::draw(&path, does);
                 Picked::Drawn(vec![(path, picture)])
             })));
         }
@@ -318,7 +324,7 @@ impl App {
     pub(super) fn ask_where_to_keep_body(&mut self) {
         let dialog = self.bare_dialog().add_filter("Creatures", &["flesh"]);
         // Where the app looks for them.
-        let folder = prefabs::own_bodies();
+        let folder = prefabs::own_models();
         let dialog = match std::fs::create_dir_all(&folder) {
             Ok(()) => dialog.set_directory(folder),
             Err(_) => dialog,
@@ -341,9 +347,9 @@ impl App {
         if let Err(error) = std::fs::write(&path, text) {
             return self.say(format!("Nothing was saved: {error}"));
         }
-        self.say(match path.parent() == Some(&prefabs::own_bodies()) {
-            true => format!("You can start from {name} now, under Prefabs."),
-            false => format!("{name} is saved, but the app only finds prefabs in their folder."),
+        self.say(match path.parent() == Some(&prefabs::own_models()) {
+            true => format!("You can start from {name} now, in the start screen under Yours."),
+            false => format!("{name} is saved, but the start screen only shows those in the Starter Models folder."),
         });
     }
 

@@ -1044,8 +1044,8 @@ pub struct Frame {
     pub show_bones: bool,
     /// How strongly the bones cover what is behind them, from 0 to 1.
     pub bone_strength: f32,
-    /// The ends of a bone to light up. It shows even if the others do not.
-    pub lit_bone: Option<[Vec3; 2]>,
+    /// A bone to light up. It shows even if the others do not.
+    pub lit_bone: Option<flesh_kernel::BoneLine>,
     /// Index of the [`Handle`](crate::Handle) to light up. It shows even if the bones do not.
     pub hot_handle: Option<usize>,
     /// Picks the shape of the handles.
@@ -1694,7 +1694,9 @@ impl Renderer {
         let [right, up, forward] = frame.camera.axes();
         let half_height = OrbitCamera::HALF_HEIGHT;
         let (center, radius) = self.bounds;
-        let lit = frame.lit_bone.unwrap_or_default();
+        // A curved one is among the tiles.
+        let straight = frame.lit_bone.filter(|bone| bone.is_straight());
+        let lit = straight.unwrap_or_default().ends;
         let tiles = self.overlay.tiles(frame);
         let words = &tiles.words[..tiles.words.len().min(overlay::WORDS)];
         gpu.queue
@@ -1730,7 +1732,7 @@ impl Renderer {
                 Tool::Select | Tool::Plate | Tool::String | Tool::Cut
             )
             .into(),
-            lights_bone: frame.lit_bone.is_some().into(),
+            lights_bone: straight.is_some().into(),
             ground_middle: frame.ground.map_or([0.0; 2], |ground| ground.middle),
             ground_height: frame.ground.map_or(0.0, |ground| ground.floor.height),
             ground_square: frame.ground.map_or(1.0, |ground| ground.square),

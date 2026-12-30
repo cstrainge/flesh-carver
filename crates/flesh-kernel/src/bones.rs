@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 
+use crate::bend::Curve;
 use crate::{Armature, CrossSection, Field, JointId, Part, Pose, Rooting, TaperedCapsule};
 
 /// How thick a bone is next to its flesh, if nobody says.
@@ -32,6 +33,8 @@ struct Stop {
     turns: [Quat; 2],
     radius: f32,
     aspect: f32,
+    /// How the bone that leads here leaves the straight line, at rest.
+    curve: Curve,
 }
 
 /// A place on a limb.
@@ -104,14 +107,15 @@ impl Armature {
     fn bone_places(&self, frames: &[(Vec3, Quat)]) -> Vec<Vec3> {
         // The bone goes straight on where a muscle is, whatever that does.
         let place = |joint: usize| match self.after_belly(JointId(joint)) {
-            Some(next) => {
+            // One that bends has the muscle on its curve.
+            Some(next) if !self.bends(next.0) => {
                 let before = self.parent(joint).unwrap_or(0);
                 let [from, at, to] =
                     [before, joint, next.0].map(|i| self.joint_at_rest(JointId(i)).position);
                 let t = from.distance(at) / (from.distance(at) + at.distance(to)).max(1e-9);
                 frames[before].0.lerp(frames[next.0].0, t)
             }
-            None => frames[joint].0,
+            _ => frames[joint].0,
         };
         (0..self.joints_count()).map(place).collect()
     }
@@ -219,8 +223,9 @@ impl Armature {
             let bone = self.bone(joint).unwrap_or_default();
             let sections = [first, index].map(section);
             let radii = [first, index].map(radius);
+            let curve = self.curve(index);
             let shape = |from, to, front| {
-                TaperedCapsule::curved(from, to, radii, [0.0; 2], front, sections)
+                TaperedCapsule::curved(from, to, radii, [0.0; 2], front, sections).along(curve)
             };
             let whole = shape(start, rest[index], bone.front);
             let [_, _, front] = whole.frame();
@@ -303,7 +308,11 @@ impl Armature {
             }
             let at = rest[joint.0];
             let before = places.last();
-            let along = before.map_or(0.0, |stop| stop.along + stop.rest.distance(at));
+            let curve = match before {
+                Some(_) => self.curve_at_rest(joint.0),
+                None => Curve::default(),
+            };
+            let along = before.map_or(0.0, |stop| stop.along + curve.length(at - stop.rest));
             let turn = frames[joint.0].1;
             let from = before.map_or(turn, |stop| stop.turns[1]);
             let known = self.joint_at_rest(joint);
@@ -315,6 +324,7 @@ impl Armature {
                 turns: [from, turn],
                 radius: self.bone_radius(joint.0),
                 aspect: known.core_aspect,
+                curve,
             });
         }
         if let Some(last) = places.last_mut() {
@@ -377,11 +387,18 @@ impl Row {
             let t = 2.0 * t - 1.0;
             (own.slerp(turned, t), way(to).lerp(there, t))
         };
+        let bone = b.rest - a.rest;
+        let (t, way) = if b.curve.is_straight() {
+            (t, along_it.normalize_or(way(to)))
+        } else {
+            let t = b.curve.at_share(bone, t);
+            (t, (bone + b.curve.slope(t)).normalize_or(way(to)))
+        };
         let mix = |a: f32, b: f32| a + (b - a) * t;
         Spot {
-            rest: a.rest.lerp(b.rest, t),
-            way: along_it.normalize_or(way(to)),
-            posed: a.posed.lerp(b.posed, t),
+            rest: a.rest.lerp(b.rest, t) + b.curve.offset(t),
+            way,
+            posed: a.posed.lerp(b.posed, t) + b.curve.turned(own).offset(t),
             turn,
             radius: mix(a.radius, b.radius),
             aspect: mix(a.aspect, b.aspect),

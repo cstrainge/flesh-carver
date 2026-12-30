@@ -18,23 +18,29 @@ use crate::value::Value;
 use crate::{Library, library::creatures};
 
 /// Where pieces can be. The first folder that has one wins: the one in `FLESH_PIECES`, then
-/// `pieces` next to the program and in the folders above it, then the artist's own. A Mac app
-/// has its own in `Resources`, and the repository has them in this crate.
+/// those that come with the program, then the artist's own.
 pub fn folders() -> Vec<PathBuf> {
-    folders_of("pieces", own_folder())
+    let chosen = std::env::var_os("FLESH_PIECES").map(PathBuf::from);
+    let all = chosen.into_iter().chain(shipped()).chain(own_folder());
+    all.filter(|folder| folder.is_dir()).collect()
 }
 
-/// The folders called `name` next to the program or above it, and then `own`. Cargo can put the
-/// program anywhere, but tells it where its source is.
+/// `parts` in the `models` that come with the program.
+fn shipped() -> Vec<PathBuf> {
+    let models = folders_of("models", None).into_iter();
+    let parts = models.map(|models| models.join("parts"));
+    parts.filter(|folder| folder.is_dir()).collect()
+}
+
+/// The folders called `name` next to the program or above it, and then `own`. A Mac app has
+/// them in `Resources`. Cargo can put the program anywhere, but tells it where its source is.
 pub fn folders_of(name: &str, own: Option<PathBuf>) -> Vec<PathBuf> {
     let chosen = std::env::var_os(format!("FLESH_{}", name.to_uppercase())).map(PathBuf::from);
     let program = std::env::current_exe().unwrap_or_default();
     let source = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
     let source = source.iter().flat_map(|source| source.ancestors());
     let above = program.ancestors().skip(1).chain(source);
-    let shipped = above.flat_map(|up| {
-        ["", "Resources", "crates/flesh-creature"].map(|folder| up.join(folder).join(name))
-    });
+    let shipped = above.flat_map(|up| ["", "Resources"].map(|folder| up.join(folder).join(name)));
     let all = chosen.into_iter().chain(shipped).chain(own);
     let mut folders: Vec<PathBuf> = Vec::new();
     for folder in all.filter(|folder| folder.is_dir()) {
@@ -46,16 +52,24 @@ pub fn folders_of(name: &str, own: Option<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// The pieces that come with the program, by name, as they were when it was built. They are for
-/// a program that was copied somewhere without its folder, so a file always comes first.
+/// a program that was copied somewhere without its folder.
 pub fn built_in() -> &'static [(&'static str, &'static str)] {
     include!(concat!(env!("OUT_DIR"), "/pieces.rs"))
 }
 
-/// The ones of those that no file was `found` for.
+/// The ones of those that count, next to the files that were `found`. None do if the program has
+/// its folder: whoever takes a file out of there wants it gone.
 pub fn without_file(
     found: &BTreeMap<String, PathBuf>,
 ) -> impl Iterator<Item = (&'static str, &'static str)> {
-    let all = built_in().iter().copied();
+    spare(found, !shipped().is_empty())
+}
+
+fn spare(
+    found: &BTreeMap<String, PathBuf>,
+    has_folder: bool,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let all = built_in().iter().filter(move |_| !has_folder).copied();
     all.filter(|(name, _)| !found.contains_key(*name))
 }
 
@@ -256,9 +270,10 @@ pub fn text(name: &str) -> Option<String> {
     let mut files = files.map(|folder| folder.join(format!("{name}.flesh")));
     let text = files.find_map(|file| std::fs::read_to_string(file).ok());
     text.or_else(|| {
-        let mut known = built_in().iter();
+        let nothing = BTreeMap::new();
+        let mut known = without_file(&nothing);
         let (_, text) = known.find(|(known, _)| *known == name)?;
-        Some((*text).to_owned())
+        Some(text.to_owned())
     })
 }
 
@@ -303,7 +318,7 @@ mod tests {
     #[test]
     fn a_program_without_its_folder_has_all_pieces() {
         let nothing = BTreeMap::new();
-        let names: Vec<_> = without_file(&nothing).map(|(name, _)| name).collect();
+        let names: Vec<_> = spare(&nothing, false).map(|(name, _)| name).collect();
         assert!(
             names.contains(&"deer") && names.contains(&"claw"),
             "{names:?}"
@@ -313,6 +328,39 @@ mod tests {
         }
         // One that has a file is not there twice.
         let found = BTreeMap::from([("deer".to_owned(), PathBuf::new())]);
-        assert!(without_file(&found).all(|(name, _)| name != "deer"));
+        assert!(spare(&found, false).all(|(name, _)| name != "deer"));
+        // One that was taken out of the folder stays away.
+        assert_eq!(spare(&nothing, true).count(), 0);
+    }
+
+    #[test]
+    fn the_pieces_inside_are_the_ones_in_the_folder() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let folder = here.join("../../models/parts");
+        // This package on its own has no such folder.
+        if !here.join("../../models").is_dir() {
+            return;
+        }
+        let texts = |folder: &Path| -> BTreeMap<String, String> {
+            let files = files(vec![folder.to_owned()], None).into_iter();
+            files
+                .map(|(name, file)| (name, std::fs::read_to_string(file).unwrap()))
+                .collect()
+        };
+        let there = texts(&folder);
+        assert!(!there.is_empty());
+        let copies = here.join("pieces");
+        if std::env::var_os("FLESH_WRITE_MODELS").is_some() {
+            for name in texts(&copies).keys() {
+                std::fs::remove_file(copies.join(format!("{name}.flesh"))).unwrap();
+            }
+            for (name, text) in &there {
+                std::fs::write(copies.join(format!("{name}.flesh")), text).unwrap();
+            }
+        }
+        assert!(
+            texts(&copies) == there,
+            "crates/flesh-creature/pieces is a copy of models/parts and differs. Run this test with FLESH_WRITE_MODELS=1 to copy it again."
+        );
     }
 }

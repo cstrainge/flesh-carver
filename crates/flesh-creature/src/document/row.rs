@@ -168,6 +168,13 @@ impl Document {
                 None => ("skin", skin.text().to_string()),
             });
         }
+        if let Some(line) = last_line(block, "bow_side") {
+            let side = line.value()?;
+            lines.push(match across {
+                Some(_) => ("bow_side", super::across::negated(side)?),
+                None => ("bow_side", side.text().to_string()),
+            });
+        }
         if last_line(block, "hook").is_some() {
             lines.push(("hook", tuple(turned(first.form.hook))));
         }
@@ -183,6 +190,8 @@ impl Document {
             "wring",
             "core",
             "core_aspect",
+            "bow",
+            "curved",
             "segments",
             "fat",
             "loose",

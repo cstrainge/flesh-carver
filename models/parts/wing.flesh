@@ -1,0 +1,17 @@
+// Four long fingers with skin between them, like a bat's.
+creature wing {
+  anatomy {
+    fan wing {
+      bones  = 4
+      joints = 2
+      spread = 1.9
+      thick  = 0.035
+      taper  = 0.4
+      round  = 0
+      slant  = 0.35
+      root   = 0.1
+      skin   = 0.98
+      hollow = 0.45
+    }
+  }
+}

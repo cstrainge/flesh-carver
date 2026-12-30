@@ -214,9 +214,7 @@ impl Plate {
             along if bone.length() > 0.0 => along.max(0.01),
             along => along,
         };
-        let limb = flesh
-            .settle(middle)
-            .distance(bone.start().lerp(bone.end(), along));
+        let limb = flesh.settle(middle).distance(bone.middle(along));
         if length < 0.15 * limb {
             return None;
         }
@@ -757,9 +755,9 @@ pub struct Seat {
 
 impl Seat {
     pub(crate) fn on(bone: &TaperedCapsule, along: f32) -> Self {
-        let [side, axis, front] = bone.frame_at(along);
+        let [side, axis, front] = bone.seat_frame(along);
         Self {
-            at: bone.start().lerp(bone.end(), along),
+            at: bone.middle(along),
             turn: Quat::from_mat3(&Mat3::from_cols(side, axis, front)).normalize(),
         }
     }
