@@ -31,14 +31,19 @@ jobs:
           [byte[]]$a = 1,2,3; [byte[]]$b = 1,2,3,4
           [IO.File]::WriteAllBytes("$folder\opened before.flesh", $a); [IO.File]::WriteAllBytes("$folder\never opened.flesh", $b)
           Copy-Item packaging/clay-ball.png "$cache\$([Fnv]::Name($a))"
+          $adv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+          "icons only: $((Get-ItemProperty $adv).IconsOnly)"
+          Set-ItemProperty $adv IconsOnly 0 -Type DWord
+          [byte[]]$c = 1,2,3,4,5; [IO.File]::WriteAllBytes("$folder\another never opened.flesh", $c)
+          Stop-Process -Name explorer -Force; Start-Sleep 6
           (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
           explorer.exe $folder; Start-Sleep 8
-          foreach ($w in (New-Object -ComObject Shell.Application).Windows()) { $w.Document.CurrentViewMode = 1; $w.Document.IconSize = 256; $w.Left = 60; $w.Top = 40; $w.Width = 900; $w.Height = 560 }
-          Start-Sleep 8
+          foreach ($w in (New-Object -ComObject Shell.Application).Windows()) { $w.Document.CurrentViewMode = 1; $w.Document.IconSize = 256; $w.Left = 60; $w.Top = 40; $w.Width = 900; $w.Height = 660 }
+          Start-Sleep 25
           Add-Type -AssemblyName System.Drawing, System.Windows.Forms
           $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $s.Width, $s.Height
           [Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$PWD/target/pictures/explorer.png")
       - if: always()
         shell: bash
         run: for f in target/pictures/*.png; do echo "PICTURE $(basename $f)"; base64 < $f | tr -d '\n'; echo; done
-# 1798589354
+# 1798589451
