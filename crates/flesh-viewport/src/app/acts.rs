@@ -325,6 +325,12 @@ impl App {
                     self.say(TURNING_STAYS);
                 }
             }
+            Action::LimitFreeJoints => {
+                self.stop_playing();
+                if !self.studio.limit_free_joints() {
+                    self.say(TURNING_STAYS);
+                }
+            }
             Action::Pull(pull) => self.studio.set_pull_kind(pull),
             Action::Growth(growth) => self.studio.set_growth(growth),
             Action::Drawn(drawn) => self.studio.set_drawn(drawn),

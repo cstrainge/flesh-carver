@@ -12,6 +12,7 @@ Pulls new limbs out of the body, such as legs, tails, horns and tentacles.
 - Start at the end of a limb to make that one longer.
 - Pick **Drawn** on the right and the limb follows the line you draw. Zigzag across a leg, and it winds around it.
 - Scroll while you draw for a thicker or a thinner limb.
+- The new joints already know how far they bend. **Set limits** in Pose changes that.
 - **Strands** twists several into a rope, and **Coil** winds them up like a spring.
 
 ## In detail

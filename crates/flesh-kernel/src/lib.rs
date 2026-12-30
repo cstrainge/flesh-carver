@@ -63,6 +63,7 @@ mod pins;
 mod plate;
 mod press;
 mod reach;
+mod room;
 mod row;
 mod sac;
 mod scar;
