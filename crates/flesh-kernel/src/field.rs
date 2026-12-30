@@ -8,13 +8,12 @@ use glam::{Quat, Vec3};
 use rayon::prelude::*;
 
 use crate::{
-    Clay, Coat, Crease, Distance, Drift, Fold, Meeting, Member, Mouth, OneSkin, Pad, Pelt,
-    PosedEye, PosedHead, PosedPelt, PosedPlate, PosedSac, PosedTug, Press, Shades, Shaped, Stiff,
-    Stuff, TaperedCapsule, WebPanel, Worn,
+    Clay, Coat, Crease, Distance, Drift, Fold, Meeting, Member, Mouth, Pad, Pelt, PosedEye,
+    PosedHead, PosedPelt, PosedPlate, PosedSac, PosedTug, Press, Shades, Shaped, Stiff, Stuff,
+    TaperedCapsule, WebPanel, Worn,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, FULL_SEAM, NO_BALL, melt, seam},
     memo::{Digest, Key},
-    one_skin,
     snug::{Skeleton, Tight},
     tug::{self, Pulled},
 };
@@ -357,8 +356,6 @@ pub struct Field {
     folds: Vec<Option<Fold>>,
     /// The thin skin between bones.
     webs: Vec<WebPanel>,
-    /// The flesh of the bones while it bends as one piece.
-    one_skin: Option<Arc<OneSkin>>,
     creases: Vec<Crease>,
     tight: f32,
     pads: Arc<[Pad]>,
@@ -457,7 +454,6 @@ impl Field {
             folds: vec![None; parts.len()],
             parts,
             webs: Vec::new(),
-            one_skin: None,
             creases: Vec::new(),
             tight: 0.0,
             pads: Arc::new([]),
@@ -553,21 +549,8 @@ impl Field {
 
     /// Lets parts that are not connected touch instead of melt.
     pub(crate) fn set_anatomy(&mut self, anatomy: Anatomy) {
-        self.layout = Layout::new(anatomy, &self.parts, self.one_skin.is_some());
+        self.layout = Layout::new(anatomy, &self.parts);
         self.measure();
-    }
-
-    /// Whether these are its bones and how they go together, all at rest.
-    pub(crate) fn is_made_of(&self, bones: &[Part], anatomy: &Anatomy) -> bool {
-        let is_same = |(a, b): (&Part, &Part)| {
-            a.name == b.name
-                && a.rest == b.rest
-                && a.softness == b.softness
-                && a.is_secondary == b.is_secondary
-        };
-        self.parts.len() == bones.len()
-            && self.parts.iter().zip(bones).all(is_same)
-            && self.layout.anatomy() == Some(anatomy)
     }
 
     /// Which muscle each part is a piece of. Bones have 0.
@@ -620,18 +603,6 @@ impl Field {
     pub(crate) fn set_heads(&mut self, heads: Vec<PosedHead>) {
         self.heads = heads;
         self.measure();
-    }
-
-    /// Lets the skin of all bones bend as one piece. `rest` is the flesh of the bones at
-    /// rest, with the heads that go with them.
-    pub(crate) fn set_one_skin(&mut self, rest: Self) {
-        self.one_skin = OneSkin::new(rest, &self.parts, &self.heads).map(Arc::new);
-        self.measure();
-    }
-
-    /// The flesh of the bones, if it bends as one piece in this pose. See [`OneSkin`].
-    pub fn one_skin(&self) -> Option<&Arc<OneSkin>> {
-        self.one_skin.as_ref()
     }
 
     pub fn heads(&self) -> &[PosedHead] {
@@ -936,7 +907,6 @@ impl Field {
     ///
     /// What is left looks as it did, except where it ran into what is gone.
     pub fn only(&self, is_kept: impl Fn(&str) -> bool) -> Option<Self> {
-        let is_kept: &dyn Fn(&str) -> bool = &is_kept;
         let anatomy = self.layout.anatomy();
         let mut bones: HashMap<usize, bool> = HashMap::new();
         if let Some(anatomy) = anatomy {
@@ -961,11 +931,6 @@ impl Field {
         }
         let mut field = Self::new(kept.iter().map(|i| self.parts[*i].clone()).collect());
         field.folds = kept.iter().map(|i| self.folds[*i]).collect();
-        let rest = self.one_skin.as_ref();
-        let rest = rest.and_then(|skin| skin.rest().only(is_kept));
-        field.one_skin = rest
-            .and_then(|rest| OneSkin::new(rest, &field.parts, &self.heads))
-            .map(Arc::new);
         field.is_bones = self.is_bones;
         if let Some(anatomy) = anatomy {
             field.layout = Layout::new(
@@ -975,7 +940,6 @@ impl Field {
                     fused: anatomy.fused.clone(),
                 },
                 &field.parts,
-                field.one_skin.is_some(),
             );
         }
         let webs = self.webs.iter().filter_map(|web| {
@@ -991,7 +955,7 @@ impl Field {
         field.webs = webs.collect();
         let creases = self.creases.iter();
         field.creases = creases
-            .filter(|crease| crease.is_on(is_kept))
+            .filter(|crease| crease.is_on(&is_kept))
             .cloned()
             .collect();
         let shows = |head: &PosedHead| is_kept(&head.home) && is_kept(&head.name);
@@ -1322,13 +1286,10 @@ impl Field {
                 c.start().distance(center).max(c.end().distance(center)) + flesh + part.max_relief()
             })
             .fold(0.0, f32::max);
-        let mut blend = match self.parts[1..].iter().any(|part| part.softness > 0.0) {
+        let blend = match self.parts[1..].iter().any(|part| part.softness > 0.0) {
             true => BLEND_SLOPE,
             false => 1.0,
         };
-        if self.one_skin.is_some() {
-            blend *= one_skin::SQUEEZE;
-        }
         let slopes = self.parts.iter().map(|part| part.slope().max(1.0) * blend);
         let slopes: Vec<f32> = slopes.collect();
         let steepest = slopes.iter().fold(1.0, |a: f32, b| a.max(*b));
@@ -1411,9 +1372,6 @@ impl Field {
     /// lot. Do not change it afterwards.
     pub fn with_shortcuts(mut self) -> Self {
         self.shortcuts = Some(Arc::new(Shortcuts::new(&self)));
-        self.one_skin = self
-            .one_skin
-            .map(|skin| Arc::new((*skin).clone().with_shortcuts()));
         self
     }
 
@@ -1528,12 +1486,7 @@ impl Field {
         let p = pulled.at;
         let shortcuts = self.shortcuts.as_ref();
         let near = shortcuts.and_then(|shortcuts| shortcuts.near(self, p));
-        let nearest = if let Some(skin) = &self.one_skin {
-            let crease = skin.crease(p);
-            let bent = if crease < 1.0 { skin.distance(p) } else { 0.0 };
-            let stiff = if crease > 0.0 { self.as_stiff(p) } else { 0.0 };
-            self.muscled(bent + crease * (stiff - bent), p)
-        } else if let Some(Near {
+        let nearest = if let Some(Near {
             members, groups, ..
         }) = near
         {
@@ -1555,53 +1508,14 @@ impl Field {
             }
             nearest.min(self.web_height(web, p))
         });
-        let heads = self.heads.iter().enumerate();
-        let heads = heads.filter(|(_, head)| self.one_skin.is_none() || !head.is_one_with_skin());
-        let nearest = heads.fold(nearest, |nearest, (i, head)| {
-            head.melt(nearest, p, pulled.lips_of(i))
-        });
-        match &self.one_skin {
-            Some(_) => nearest,
-            None => nearest - self.squeezed(p),
-        }
-    }
-
-    /// Distance to the flesh of the bones as if each of them were stiff.
-    fn as_stiff(&self, p: Vec3) -> f32 {
-        self.groups().iter().fold(f32::INFINITY, |nearest, group| {
-            let bones = group.iter().copied().enumerate();
-            let bones = bones.filter(|(_, member)| !self.parts[member.part].is_muscle);
-            let blend = self.blend(bones, &mut [], p, 0.0, nearest, |_, _| {});
-            nearest.min(blend.value)
-        })
-    }
-
-    /// Lays the muscles on the flesh of the bones, which is `flesh` away from `p`.
-    fn muscled(&self, flesh: f32, p: Vec3) -> f32 {
-        let mut total = Distance {
-            value: flesh,
-            slope: 1.0,
-        };
-        let (mut under, mut strand) = (total, 0);
-        for (part, next) in self.parts.iter().zip(&self.strands) {
-            if !part.is_muscle {
-                continue;
-            }
-            if *next != strand {
-                (under, strand) = (total, *next);
-            }
-            let (center, radius) = part.posed.bounding_sphere();
-            if p.distance(center) - radius - part.max_relief() < total.value + part.softness {
-                let away = Distance {
-                    value: part.height_within(p, [0.0, 1.0]),
-                    slope: part.slope(),
-                };
-                let ball = part.start_ball(p);
-                let blend = melt(under, away, part.softness, ball, part.seam());
-                total.value = total.value.min(blend.distance.value);
-            }
-        }
-        total.value
+        let nearest = self
+            .heads
+            .iter()
+            .enumerate()
+            .fold(nearest, |nearest, (i, head)| {
+                head.melt(nearest, p, pulled.lips_of(i))
+            });
+        nearest - self.squeezed(p)
     }
 
     /// Distance to the skin with the clay on it, and what it wears. At `p` is the skin that
@@ -1908,13 +1822,34 @@ impl Field {
         // From outside in, so that it lands on the top of a bump.
         let mut above = high;
         let low = high.max(self.coat.as_ref().map_or(0.0, |coat| coat.clay().depth()));
-        for _ in 0..48 {
+        let gap = |above: f32| {
             let there = p + out * above;
-            let gap = self.skin(there, there);
-            if gap < 2e-5 || above < -low {
+            self.skin(there, there)
+        };
+        // Skin that was pulled far has a slope bound so steep that steps which can never go too
+        // far would take a thousand. So these can, and then it is in between.
+        let (mut over, mut under) = (above, None);
+        for _ in 0..48 {
+            let gap = gap(above);
+            if gap.abs() < 2e-5 || above < -low {
                 break;
             }
-            above -= gap / self.slope_bound;
+            if gap < 0.0 {
+                under = Some(above);
+                break;
+            }
+            over = above;
+            above -= 0.5 * gap;
+        }
+        if let Some(mut under) = under {
+            for _ in 0..16 {
+                let middle = 0.5 * (over + under);
+                match gap(middle) < 0.0 {
+                    true => under = middle,
+                    false => over = middle,
+                }
+            }
+            above = over;
         }
         p + out * above
     }
@@ -2060,6 +1995,27 @@ impl Field {
         None
     }
 
+    /// The same, but only at every so many micrometers along the ray. How far apart the looks on
+    /// the way there are depends on all clay, also on what is still on its way. Where the same
+    /// hand puts a stroke must not.
+    pub fn raycast_evenly(&self, origin: Vec3, ray: Vec3) -> Option<Vec3> {
+        const STEP: f32 = 1e-5;
+        /// It is never this far off, unless the ray just grazes the skin.
+        const MOST: i32 = 64;
+        let hit = self.raycast(origin, ray)?;
+        let first = ((hit - origin).dot(ray) / STEP).round() as i32;
+        let at = |i: i32| origin + ray * (i as f32 * STEP);
+        let is_out = |i: i32| self.distance(at(i)).value > 0.0;
+        let step = match is_out(first) {
+            true => (first + 1..first + MOST).find(|i| !is_out(*i)),
+            false => (first - MOST..first)
+                .rev()
+                .find(|i| is_out(*i))
+                .map(|i| i + 1),
+        };
+        Some(at(step.unwrap_or(first)))
+    }
+
     /// Where a ray goes in between a place outside and one inside.
     fn way_in(&self, origin: Vec3, ray: Vec3, [mut outside, mut inside]: [f32; 2]) -> f32 {
         while inside - outside > 2e-5 {
@@ -2180,7 +2136,7 @@ impl Field {
     /// from its skin one can still pull on others. `None` where that says too little, because
     /// something else stretches the flesh as well.
     pub fn slopes_apart(&self) -> Option<(&[f32], f32)> {
-        let is_plain = self.drift.is_none() && self.tugs.is_empty() && self.one_skin().is_none();
+        let is_plain = self.drift.is_none() && self.tugs.is_empty();
         is_plain.then_some((&self.steepness.parts, PULL * self.softest))
     }
 

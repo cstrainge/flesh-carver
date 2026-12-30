@@ -210,11 +210,21 @@ fn limits(desk: &Desk<'_>) -> Vec<Setting> {
         });
     }
     if let Some(wring) = desk.wring.filter(|_| twists) {
-        let slide = Slide::new("Up the limb", wring, [0.0, 1.0], Action::Wring);
-        list.push(Setting::Slide(slide.more(
-            "How much of the twist runs back up the limb before it, the way a whole forearm \
-             turns with the hand. At 0% it all happens right at the joint.",
-        )));
+        let (label, more) = match desk.bend_follows {
+            Some(false) => (
+                "Down the limb",
+                "How much of the twist is wound along the limb beyond it, the way a forearm \
+                 starts still at the elbow and is turned over at the wrist. At 0% it all \
+                 happens right at the joint.",
+            ),
+            _ => (
+                "Up the limb",
+                "How much of the twist runs back up the limb before it, the way a whole \
+                 forearm turns with the hand. At 0% it all happens right at the joint.",
+            ),
+        };
+        let slide = Slide::new(label, wring, [0.0, 1.0], Action::Wring);
+        list.push(Setting::Slide(slide.more(more)));
     }
     if nods && turning != Kind::Cone {
         list.push(Setting::Hint(

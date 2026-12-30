@@ -8,9 +8,8 @@ use flesh_kernel::{Clay, Coat, Field, TaperedCapsule, Vec3};
 use crate::{
     drift::Drawn,
     renderer::{
-        CROOK, CROOKS, EYE_COLORS, EYE_NUMBERS, HEAD_COLORS, HEAD_NUMBERS, HEADS_START,
-        HOLD_NUMBERS, PlateShape, Segment, TUG_NUMBERS, WebShape, head_numbers, plate_shapes,
-        web_shapes,
+        EYE_COLORS, EYE_NUMBERS, HEAD_COLORS, HEAD_NUMBERS, HEADS_START, PlateShape, Segment,
+        TUG_NUMBERS, WebShape, head_numbers, plate_shapes, web_shapes,
     },
 };
 
@@ -18,7 +17,6 @@ use crate::{
 const MOST_SPHERES: usize = 64;
 
 /// What is different from the last time.
-#[derive(Default)]
 pub struct Change {
     /// Everything may be.
     pub is_all: bool,
@@ -104,15 +102,14 @@ pub(crate) struct Shape {
 impl Shape {
     pub fn new(field: &Field) -> Self {
         let slots = Slots::new(field);
-        let mut segments = slots.fill(field);
-        segments.extend(Segment::resting(field));
+        let segments = slots.fill(field);
         let (plates, corners) = plate_shapes(field);
         let mut drawn = Drawn::default();
         drawn.update(field);
         Self {
             drawn,
             webs: web_shapes(field, |part| slots.find(part)),
-            heads: head_numbers(field, slots.count()),
+            heads: head_numbers(field),
             clay: field.coat().map(Worn::new),
             shells: shells(field),
             segments,
@@ -129,15 +126,14 @@ impl Shape {
             *self = Self::new(field);
             return Change::all();
         }
-        let mut segments = slots.fill(field);
-        segments.extend(Segment::resting(field));
+        let segments = slots.fill(field);
         let (plates, corners) = plate_shapes(field);
         let mut drawn = std::mem::take(&mut self.drawn);
         let moved = drawn.update(field);
         let next = Self {
             drawn,
             webs: web_shapes(field, |part| slots.find(part)),
-            heads: head_numbers(field, slots.count()),
+            heads: head_numbers(field),
             clay: field.coat().map(Worn::new),
             shells: shells(field),
             segments,
@@ -265,14 +261,9 @@ impl Shape {
         let count = next.segments.iter().map(|segment| segment.contour());
         let count = count.max().unwrap_or(0) as usize;
         let contours = shapes + 5 * count;
-        let skin = match b[7] as usize {
-            0 => b.len(),
-            skin => skin,
-        };
-        if a[contours..skin] != b[contours..skin] {
+        if a[contours..] != b[contours..] {
             return None;
         }
-        compare_skins(&a[skin..], &b[skin..], change)?;
         let of = |numbers: &[f32], contour: usize| {
             let at = shapes + 5 * contour;
             <[f32; 5]>::try_from(&numbers[at..at + 5]).ok()
@@ -286,54 +277,6 @@ impl Shape {
         }
         Some(())
     }
-}
-
-/// Adds where skin that bends as one piece has moved. Its bones come first, and then lists
-/// about them, which stay the same in all poses.
-fn compare_skins(a: &[f32], b: &[f32], change: &mut Change) -> Option<()> {
-    /// The holds, the heads, how far out it matters and the crooks.
-    const FIRST: usize = 4;
-    /// How far around a crook its bones can melt, in their thickness.
-    const MELTS: f32 = 4.0;
-    let Some(count) = b.first().map(|count| *count as usize) else {
-        return Some(());
-    };
-    let bent = FIRST + count * HOLD_NUMBERS;
-    let lists = bent + count * CROOKS * CROOK;
-    if a[..FIRST - 1] != b[..FIRST - 1] || a[lists..] != b[lists..] {
-        return None;
-    }
-    let holds = |numbers: &'_ [f32]| -> Vec<[f32; HOLD_NUMBERS]> {
-        numbers[FIRST..bent].as_chunks().0.to_vec()
-    };
-    let (old, new) = (holds(a), holds(b));
-    let has_moved: Vec<bool> = old.iter().zip(&new).map(|(a, b)| a != b).collect();
-    // The lists of bones around each start at places counted from the start of everything.
-    let start = new.first()?[24] as usize;
-    for (old, new) in old.iter().zip(&new) {
-        let from = lists + new[24] as usize - start;
-        let around = &b[from..from + new[25] as usize];
-        if !around.iter().any(|i| has_moved[*i as usize]) {
-            continue;
-        }
-        for hold in [old, new] {
-            let [length, thick, long, reach] = [3, 7, 11, 15].map(|i| hold[i]);
-            let middle = Vec3::from_slice(&hold[8..]) + 0.5 * long * Vec3::from_slice(&hold[12..]);
-            let wide = reach.max(2.2 * thick) + b[2];
-            change.sphere(middle, 0.5 * long.max(length) + wide);
-        }
-    }
-    let crooks =
-        |numbers: &'_ [f32]| -> Vec<[f32; CROOK]> { numbers[bent..lists].as_chunks().0.to_vec() };
-    for (old, new) in crooks(a).iter().zip(&crooks(b)) {
-        for crook in [old, new]
-            .into_iter()
-            .filter(|crook| old != new && crook[7] > 0.0)
-        {
-            change.sphere(Vec3::from_slice(crook), MELTS * crook[3]);
-        }
-    }
-    Some(())
 }
 
 /// Whether two heads or eyes are the same but for these numbers, which are colors. Colors change
@@ -624,16 +567,11 @@ impl Slots {
         true
     }
 
-    /// How many places there are.
-    fn count(&self) -> usize {
-        self.contacts + self.touching.len()
-    }
-
     /// The segments in their places.
     fn fill(&self, field: &Field) -> Vec<Segment> {
-        let mut segments = vec![Segment::nothing(); self.count()];
+        let mut segments = vec![Segment::nothing(); self.contacts + self.touching.len()];
         // As they come in the field, group by group.
-        let mut all = Segment::of(field, 0).into_iter();
+        let mut all = Segment::all(field).into_iter();
         for (group, room) in field.groups().iter().zip(&self.of_groups) {
             let Room { first, parts } = &self.rooms[*room];
             let places = (*first..).zip(parts).filter(|(_, part)| part.is_some());

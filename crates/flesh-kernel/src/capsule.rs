@@ -5,6 +5,7 @@ use glam::{Quat, Vec2, Vec3};
 use crate::{
     Contour, CrossSection, Distance, Miter, Shaped,
     clay::share_out,
+    contour::turned_ends,
     memo::{Digest, Memo},
 };
 
@@ -120,7 +121,7 @@ impl BoneLine {
 /// end spheres. Shaped sections push the surface in and out along rays from the
 /// bone, which keeps the surface exact but only approximates distance away
 /// from it. The [`Distance`] carries a slope that makes up for that.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct TaperedCapsule {
     start: Vec3,
     side: Vec3,
@@ -329,6 +330,15 @@ impl TaperedCapsule {
             return self;
         }
         self.wring = wring;
+        self.miter = self.miter.wrung(wring, self.widest() * self.inv_length);
+        // The line of a curved limb goes on into the next bone, so its ends turn as well.
+        if self.curve != [Vec2::ZERO; 2] {
+            self.curve = turned_ends(self.curve, wring);
+            if self.shaped.is_none() {
+                self.bow.slopes = self.curve;
+                self.slope_bound = self.slope_bound.max(self.bowed_slope());
+            }
+        }
         let is_round = self.sections == [CrossSection::ROUND; 2] && self.shaped.is_none();
         if self.inv_length > 0.0 && !is_round {
             // How steep it is around the bone, at most, is how steep it gets along it.
@@ -470,9 +480,13 @@ impl TaperedCapsule {
         let mut q = self.in_frame(p);
         let miter = self.miter();
         if !miter.is_straight() {
-            q = miter.frame(0.0).map(|axis| axis.dot(q)).into();
+            q = miter
+                .frame(0.0, self.wring[0])
+                .map(|axis| axis.dot(q))
+                .into();
+        } else {
+            q = self.unwrung(0.0, q, false);
         }
-        q = self.unwrung(0.0, q, false);
         let away = q.length();
         let n = if away > 0.0 { q / away } else { Vec3::Z };
         away - self.surface_near(0.0, n, away)
@@ -768,13 +782,13 @@ impl TaperedCapsule {
             let t = miter.section(q * self.inv_length).clamp(from, to);
             let q = q - miter.middle(t) * self.length();
             let away = q.length();
-            let n = miter.frame(t).map(|axis| axis.dot(q));
+            let n = miter.frame(t, self.wrung_by(t)).map(|axis| axis.dot(q));
             let n = if away > 0.0 {
                 Vec3::from(n) / away
             } else {
                 Vec3::Z
             };
-            return (t, away, self.unwrung(t, n, false));
+            return (t, away, n);
         }
         let Vec3 { x, y, z } = self.unbowed(self.in_frame(p));
         let off_axis = (x * x + z * z).sqrt();
@@ -798,13 +812,13 @@ impl TaperedCapsule {
 
     /// The point offset by `q`, in the bone's frame, from the bone at `t`.
     fn place(&self, t: f32, q: Vec3) -> Vec3 {
-        let q = self.unwrung(t, q, true);
         let miter = self.miter();
         if !miter.is_straight() {
-            let [side, along, front] = miter.frame(t);
+            let [side, along, front] = miter.frame(t, self.wrung_by(t));
             let q = miter.middle(t) * self.length() + side * q.x + along * q.y + front * q.z;
             return self.start + self.side * q.x + self.axis * q.y + self.front * q.z;
         }
+        let q = self.unwrung(t, q, true);
         let goal = Vec3::new(q.x, t * self.length() + q.y, q.z);
         let mut at = goal;
         if self.bow != Bow::default() {
@@ -869,11 +883,19 @@ impl TaperedCapsule {
     fn measured_slope(&self) -> f32 {
         // Turning a bone changes the last digits of all its numbers.
         const STEPS: f32 = 16384.0;
+        // Finding out about flesh with a shape takes milliseconds, and where a limb glides its
+        // proportions change with every pose. This is well within the margin.
+        const ROUGH_STEPS: f32 = 1024.0;
         let mut digest = Digest::new();
-        let mut round = |n: f32| {
-            let steps = (n * STEPS).round();
-            digest.put(steps as i32);
-            steps / STEPS
+        let mut round_to = |n: f32, steps: f32| {
+            let whole = (n * steps).round();
+            digest.put(whole as i32);
+            whole / steps
+        };
+        let size_steps = if self.shaped.is_some() {
+            ROUGH_STEPS
+        } else {
+            STEPS
         };
         // Only its proportions matter.
         let size = self.length().max(self.r0).max(self.r1);
@@ -882,37 +904,40 @@ impl TaperedCapsule {
             return self.sample_slope();
         }
         let miter = self.miter();
-        let length = round(self.length() * share);
+        let length = round_to(self.length() * share, size_steps);
         let shape = Self {
             start: Vec3::ZERO,
             side: Vec3::X,
             axis: Vec3::Y,
             front: Vec3::Z,
             inv_length: if length > 0.0 { 1.0 / length } else { 0.0 },
-            lean: round(self.lean),
-            bend: self.bend.map(|n| round(n * share)),
-            swell: round(self.swell * share),
+            lean: round_to(self.lean, STEPS),
+            bend: self.bend.map(|n| round_to(n * share, size_steps)),
+            swell: round_to(self.swell * share, size_steps),
             bow: Bow {
-                slopes: self.bow.slopes.map(|v| (v * share).map(&mut round)),
-                twist: self.bow.twist.map(&mut round),
+                slopes: self
+                    .bow
+                    .slopes
+                    .map(|v| (v * share).map(|n| round_to(n, STEPS))),
+                twist: self.bow.twist.map(|n| round_to(n, STEPS)),
             },
+            r0: round_to(self.r0 * share, size_steps),
+            r1: round_to(self.r1 * share, size_steps),
             curve: [Vec2::ZERO; 2],
-            r0: round(self.r0 * share),
-            r1: round(self.r1 * share),
             wring: [0.0; 2],
             sections: self.sections.map(|section| CrossSection {
-                aspect: round(section.aspect),
-                pinch: round(section.pinch),
-                flatten: round(section.flatten),
+                aspect: round_to(section.aspect, STEPS),
+                pinch: round_to(section.pinch, STEPS),
+                flatten: round_to(section.flatten, STEPS),
             }),
             miter: Miter {
-                slopes: miter.slopes.map(|v| v.map(&mut round)),
-                tip: round(miter.tip),
-                paces: miter.paces.map(&mut round),
+                slopes: miter.slopes.map(|v| v.map(|n| round_to(n, STEPS))),
+                tip: round_to(miter.tip, STEPS),
+                paces: miter.paces.map(|n| round_to(n, STEPS)),
             },
             shaped: self.shaped.as_ref().map(|shaped| Shaped {
                 contour: shaped.contour.clone(),
-                span: shaped.span.map(&mut round),
+                span: shaped.span.map(|n| round_to(n, STEPS)),
             }),
             slope_bound: 1.0,
         };

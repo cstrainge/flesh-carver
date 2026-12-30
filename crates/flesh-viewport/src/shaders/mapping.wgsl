@@ -30,14 +30,6 @@ fn change_number(i: u32) -> f32 {
     return bitcast<f32>(changes[i]);
 }
 
-// The pages about bent skin: how many of them were ever taken, how many of those are free
-// again, and which.
-struct Pages {
-    next: atomic<u32>,
-    free: atomic<i32>,
-    which: array<u32>,
-}
-@group(0) @binding(18) var<storage, read_write> pages: Pages;
 // The marked segments with flesh, group by group, and where each group starts.
 const MOST_KEPT = 512u;
 const MOST_GROUPS = 32u;
@@ -166,13 +158,6 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     var clay = 1e6;
     var rise = 0.0;
     let count = sizes.segments;
-    let is_whole = is_one_skin();
-    // Whether it is on the inside of a bent joint, and how far the flesh of the bones is at most.
-    var has_crease = false;
-    var bones = 1e6;
-    if is_whole {
-        has_crease = skin_crease(c, wide_beyond) > 0.0;
-    }
     let words = sizes.map;
     var kept_count = 0u;
     var softest = 0.0;
@@ -186,25 +171,6 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
                 break;
             }
             if parent != 0u && (map[parent + CELL_MASKS + word] & (1u << bit)) == 0u {
-                continue;
-            }
-            // Skin that bends as one piece can come from any bone, and be near any plate.
-            if is_whole {
-                if segments[i].strand != 0u {
-                    marked |= 1u << bit;
-                } else if has_crease && segments[i].is_contact == 0u {
-                    // There each bone has its own flesh as well.
-                    let slack = 2.0 * segments[i].softness;
-                    if length(c - segments[i].center) - segments[i].reach - wide < bones + slack {
-                        let away = segment_distance(i, c);
-                        let doubt = segments[i].steep * wide;
-                        if away - doubt < bones + slack {
-                            marked |= 1u << bit;
-                        }
-                        bones = min(bones, away + doubt);
-                    }
-                }
-                rise = max(rise, segments[i].rise);
                 continue;
             }
             if segments[i].fold_height > 0.0 {
@@ -283,25 +249,21 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
         }
     }
     d = min(d, nearest_group);
-    if is_whole {
-        clay = -1e6;
-    }
     most = min(d + doubt, min(most_here, most_before));
 
     // Webs and heads only bring the skin closer, and are always looked at.
-    let web_count = sizes.webs;
+    let web_count = count_webs();
     for (var i = 0u; i < web_count && spend(); i++) {
         let away = (distance(c, webs[i].center) - webs[i].radius) / webs[i].steep;
         if away < d + webs[i].softness {
             d = min(d, web_distance(i, c));
         }
     }
-    let melted =
-        with_heads(here, Pulled(c, 1.0, 1e6, 0u, c, c), d, steepest, 0u, sizes.heads);
+    let melted = with_heads(here, Pulled(c, 1.0, 1e6, 0u, c, c), d, steepest);
     var skin = melted.distance;
     // Everything after this only brings the skin closer.
     let soft_doubt = min(melted.slope * r, max(most - skin, 0.0));
-    let plate_count = sizes.plates;
+    let plate_count = count_plates();
     let plate_words = map[MAP_CELL_WORDS] - CELL_MASKS - words;
     for (var word = 0u; word < plate_words && spend(); word++) {
         var marked = 0u;
@@ -436,10 +398,6 @@ fn map_touched(@builtin(global_invocation_id) block: vec3u) {
     if any(block >= size) {
         return;
     }
-    // More may have been taken last time than there were.
-    if all(block == vec3u(0u)) {
-        atomicMax(&pages.free, 0);
-    }
     var is_touched = false;
     for (var i = 0u; i < 27u && !is_touched; i++) {
         let there = max(block + vec3u(i % 3u, i / 3u % 3u, i / 9u), vec3u(1u)) - 1u;
@@ -449,7 +407,7 @@ fn map_touched(@builtin(global_invocation_id) block: vec3u) {
 }
 
 // The distance at the middle of a cell that is far from the skin, where nobody measured it.
-const FAR = CELL_FAR;
+const FAR = 1e5;
 // Closer than this many cells to the skin rays look at the flesh itself. Further away it is
 // enough to know what can matter in the whole block.
 const MAP_CLOSE = 1.5;
@@ -483,18 +441,12 @@ fn map_cells(@builtin(global_invocation_id) id: vec3u, @builtin(workgroup_id) gr
         // What the block says about how steep it is holds this far out.
         room = max(room, min(room_of(c, flesh), 4.0 * edge));
         is_close = room <= MAP_CLOSE * edge && d + steepest * MAP_CLOSE * edge >= 0.0;
-        if is_least && d > edge {
-            // Next to what is known, it would look like a very steep place.
-            d = FAR;
-        }
     }
     if is_close {
         mark(to, parent, c, 0.8661 * edge, false);
     } else {
         for (var i = 0u; i < words && spend(); i++) {
-            if i != CELL_NEAR {
-                map[to + i] = map[parent + i];
-            }
+            map[to + i] = map[parent + i];
         }
     }
     map[to + CELL_ROOM] = bitcast<u32>(room);
@@ -506,12 +458,8 @@ fn middle_distance(cell: vec3i) -> f32 {
     let size = vec3i(vec3u(map[MAP_SIZE], map[MAP_SIZE + 1u], map[MAP_SIZE + 2u]));
     let to = cell_words(vec3u(clamp(cell, vec3i(0), size - 1)));
     let d = map_number(to + CELL_DISTANCE);
-    if d != FAR {
-        return d;
-    }
-    // Far away it is at least the room there, and outside at least a cell.
-    let room = map_number(to + CELL_ROOM);
-    return select(room, max(room, map_number(MAP_EDGE)), room > 0.0);
+    // Far away it is at least the room there.
+    return select(d, map_number(to + CELL_ROOM), d == FAR);
 }
 
 // How steep the distance gets around a cell, going by the middles of those next to it.
@@ -549,15 +497,7 @@ fn map_near(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) b
     // As far as from the middle to a corner, and somewhat more.
     let is_near = abs(map_number(to + CELL_DISTANCE)) < map_number(MAP_EDGE) * around;
     map[to + CELL_STEEP] = bitcast<u32>(around);
-    // A cell keeps its page as long as it needs one.
-    var page = map[to + CELL_NEAR] / CELL_PAGE;
-    if changes[CHANGE_ALL] != 0u {
-        page = 0u;
-    } else if !is_near && page != 0u {
-        pages.which[atomicAdd(&pages.free, 1)] = page;
-        page = 0u;
-    }
-    map[to + CELL_NEAR] = page * CELL_PAGE + u32(is_near);
+    map[to + CELL_NEAR] = u32(is_near);
     if is_near && has_thin(to, map_low() + (vec3f(cell) + 0.5) * map_number(MAP_EDGE)) {
         map[to + CELL_NEAR] |= CELL_THIN;
     }
@@ -587,7 +527,7 @@ fn has_thin(to: u32, c: vec3f) -> bool {
             }
         }
     }
-    for (var i = 0u; i < sizes.webs && spend(); i++) {
+    for (var i = 0u; i < count_webs() && spend(); i++) {
         let away = distance(p, webs[i].center) - webs[i].radius;
         if away < reach && min(webs[i].thick0, webs[i].thick1) < thin {
             if web_distance(i, p) < reach * webs[i].steep {
@@ -596,7 +536,7 @@ fn has_thin(to: u32, c: vec3f) -> bool {
         }
     }
     // Every tooth ends in a point.
-    for (var i = 0u; i < sizes.heads && spend(); i++) {
+    for (var i = 0u; i < count_heads() && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         let size = head_data[at + 3u];
         if head_data[at + 19u] <= 0.0 || head_data[at + 25u] <= 0.0 {
@@ -652,55 +592,6 @@ fn map_list(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) b
     }
 }
 
-fn take_page() -> u32 {
-    let free = atomicSub(&pages.free, 1);
-    if free > 0 {
-        return pages.which[free - 1];
-    }
-    let next = atomicAdd(&pages.next, 1u);
-    return select(0u, map[MAP_WARPS] + next * WARP_WORDS, next < map[MAP_PAGES]);
-}
-
-var<workgroup> page: u32;
-
-// Finds out where the skin in a cell on the list was before it bent, so that nothing else has
-// to.
-@compute @workgroup_size(CELL_WARPS, CELL_WARPS, CELL_WARPS)
-fn map_warps(
-    @builtin(local_invocation_id) local: vec3u,
-    @builtin(workgroup_id) group: vec3u,
-) {
-    count_all();
-    let listed = group.x + LIST_ROW * (group.y + changes[CHANGE_ROW]);
-    let is_used = listed < atomicLoad(&list.count);
-    let packed = list.cells[select(0u, listed, is_used)];
-    let cell = vec3u(packed, packed >> 10u, packed >> 20u) & vec3u(1023u);
-    let to = cell_words(cell);
-    if all(local == vec3u(0u)) {
-        page = 0u;
-        if is_used {
-            let near = map[to + CELL_NEAR];
-            page = near / CELL_PAGE;
-            if near != 0u && page == 0u {
-                page = take_page();
-                map[to + CELL_NEAR] = near + page * CELL_PAGE;
-            }
-        }
-    }
-    workgroupBarrier();
-    if page == 0u {
-        return;
-    }
-    let edge = map_number(MAP_EDGE);
-    let p = map_low() + (vec3f(cell) + vec3f(local) / f32(CELL_WARPS - 1u)) * edge;
-    let back = skin_back(skin_source(p).at, true);
-    let at = page + 4u * (local.x + CELL_WARPS * (local.y + CELL_WARPS * local.z));
-    map[at] = bitcast<u32>(back.x);
-    map[at + 1u] = bitcast<u32>(back.y);
-    map[at + 2u] = bitcast<u32>(back.z);
-    map[at + 3u] = back_hold | (u32(min(back_room * WARP_ROOM, 65535.0)) << 16u);
-}
-
 const SAMPLES = CELL_SAMPLES * CELL_SAMPLES * CELL_SAMPLES;
 var<workgroup> samples: array<f32, SAMPLES>;
 var<workgroup> steepest_sample: atomic<u32>;
@@ -746,7 +637,6 @@ fn map_samples(
     var d = 0.0;
     if is_used && is_close {
         let p = map_low() + (vec3f(id) + 0.5) * edge / f32(CELL_SAMPLES);
-        near_is_enough = true;
         d = flesh_in(p, map_number(MAP_SLOPE) * press_steep(p, 0.0), to).distance;
     } else if is_used {
         let spot = (vec3f(id) + 0.5) / f32(CELL_SAMPLES) - 0.5;

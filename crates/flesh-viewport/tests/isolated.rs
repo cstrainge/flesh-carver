@@ -147,40 +147,6 @@ fn clay_goes_along() {
     pair.check(&studio, "taking a pull back");
 }
 
-/// Skin that bends as one piece goes along with all bones around it.
-#[test]
-fn one_skin_goes_along() {
-    let row = |out: f32| format!("[{}]", [out; 6].map(|n| n.to_string()).join(", "));
-    let skin = [1.0, 1.2, 0.9, 1.1, 1.0].map(row).join(", ");
-    let text = format!(
-        "creature arm {{ anatomy {{ bone arm {{
-            points = [(0, 0, 0), (0.4, 0, 0), (0.8, 0, 0), (1.1, 0, 0)]
-            radius = [0.1, 0.08, 0.06, 0.05]
-            skin = [{skin}]
-        }} }} }}"
-    );
-    let path = std::env::temp_dir().join(format!("one-skin-{}.flesh", std::process::id()));
-    std::fs::write(&path, text).unwrap();
-    let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
-    std::fs::remove_file(&path).unwrap();
-    let mut pair = Pair::new(&studio);
-    pull_around(&mut studio, &mut pair);
-    assert!(studio.flesh().one_skin().is_some());
-
-    // One that does not wait draws the same in the end.
-    let mut hasty = Renderer::hasty(&pair.gpu, SNAPSHOT, &studio);
-    assert!(hasty.waits_for_more());
-    while hasty.waits_for_more() {
-        assert!(pixels(&pair.gpu, &hasty, &pair.frame).is_ok());
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        if hasty.has_more_come() {
-            hasty.load(&pair.gpu, &studio);
-        }
-    }
-    pair.old = hasty;
-    pair.check(&studio, "getting ready");
-}
-
 #[test]
 fn loose_flesh_leaves_nothing_behind() {
     let mut studio = Studio::new(clawed_arm());
@@ -213,34 +179,6 @@ fn loose_flesh_leaves_nothing_behind() {
     }
     studio.lay_flat();
     pair.check(&studio, "lying flat");
-}
-
-/// Rough skin leaves rays little room all around a limb that bends as one piece. They must not
-/// take that for the skin itself.
-#[test]
-fn rays_only_stop_at_skin() {
-    let studio = fixture("tests/fixtures/rough_limb.flesh");
-    assert!(studio.flesh().one_skin().is_some());
-    let mut pair = Pair::new(&studio);
-    pair.frame.size = [120, 120];
-    let [width, height] = pair.frame.size.map(|n| n as usize);
-    let seen = pixels(&pair.gpu, &pair.old, &pair.frame).unwrap();
-    let eye = pair.frame.camera.eye();
-    let (mut hits, mut wrong) = (0, 0);
-    for (i, pixel) in seen.as_chunks::<4>().0.iter().enumerate() {
-        let x = ((i % width) as f32 + 0.5) / height as f32 - 0.5;
-        let y = 0.5 - ((i / width) as f32 + 0.5) / height as f32;
-        let is_hit = studio
-            .flesh()
-            .raycast(eye, pair.frame.camera.ray(x, y))
-            .is_some();
-        // Flesh is red, and what is behind it is not.
-        let is_flesh = pixel[0] > pixel[2].saturating_add(14);
-        hits += usize::from(is_hit);
-        wrong += usize::from(is_hit != is_flesh);
-    }
-    assert!(hits > 1000, "{hits}");
-    assert!(20 * wrong < hits, "{wrong} of {hits}");
 }
 
 #[test]

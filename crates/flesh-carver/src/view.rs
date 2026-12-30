@@ -153,6 +153,9 @@ impl Engine {
     pub fn draw(&mut self, target: &wgpu::TextureView, frame: &Frame, share: f32) {
         // The renderer cannot go on with the sharp one after that.
         self.start_over();
+        if self.coming.is_none() {
+            self.creature.slim_down(&self.gpu);
+        }
         self.creature
             .draw_at(&self.gpu, target, frame, &mut self.pace, share);
     }
@@ -387,9 +390,32 @@ impl View {
         self.engine().creature.has_more_come()
     }
 
-    /// Whether to leave the creature as it is for now. See [`Gpu::is_busy`].
-    pub fn is_busy(&self) -> bool {
-        self.engine().gpu.is_busy()
+    /// How many pictures the card still has to draw or is at.
+    pub fn images_ahead(&self) -> usize {
+        self.engine().gpu.images_ahead()
+    }
+
+    /// How long the program has waited for the card so far.
+    pub fn waited(&self) -> Duration {
+        self.engine().gpu.waited()
+    }
+
+    /// Whether a picture has arrived that the next [`draw`](Self::draw) will show.
+    pub fn has_news(&self) -> bool {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Live(_) => false,
+            Self::Copied(copied) => copied.has_news(),
+        }
+    }
+
+    /// How many coarse pictures went to the card so far, without waiting for them.
+    pub fn sent(&self) -> usize {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Live(_) => 0,
+            Self::Copied(copied) => copied.sent,
+        }
     }
 
     /// Which graphics card draws, and how.
@@ -424,17 +450,19 @@ impl View {
     }
 
     /// Shows the creature in this part of the window. Returns whether to call it again soon,
-    /// because it does not show this image yet.
+    /// because it does not show this image yet. If it `is_due`, the card may get this one while
+    /// it is still at the last.
     pub fn draw(
         &mut self,
         want: Want,
+        is_due: bool,
         area: Bounds<Pixels>,
         window: &mut Window,
     ) -> Result<bool, Box<dyn Error>> {
         match self {
             #[cfg(target_os = "macos")]
             Self::Live(live) => live.draw(want, window.scale_factor()),
-            Self::Copied(copied) => copied.draw(want, area, window),
+            Self::Copied(copied) => copied.draw(want, is_due, area, window),
         }
     }
 }

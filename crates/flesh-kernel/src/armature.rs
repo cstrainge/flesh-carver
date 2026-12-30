@@ -6,17 +6,17 @@ use std::{
 };
 
 use glam::{Quat, Vec2, Vec3};
+use rayon::prelude::*;
 
 use crate::{
     Beat, CrossSection, Expression, Eye, Field, Flow, Fold, Form, Head, Hide, Miter, Pad, Part,
-    Plate, PosedHead, PosedPlate, PosedTug, Root, Rooting, Sac, Shaped, Side, Strap, Sway,
-    TaperedCapsule, Tie, Tug, Turning, Web, WebPanel,
+    Plate, PosedPlate, PosedTug, Root, Rooting, Sac, Shaped, Side, Strap, Sway, TaperedCapsule,
+    Tie, Tug, Turning, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
     fat::Fat,
     memo::{Digest, Key, Memo},
-    one_skin::Resting,
     plate::{Bed, Cover, Seat},
     side::twin_name,
     snug::Skeleton,
@@ -61,8 +61,8 @@ pub struct Joint {
     /// See [`Armature::set_glide`].
     pub glide: f32,
     /// How much of its twist wrings the limb before it, from 0 to 1. A hand turns over
-    /// because the whole forearm does, up to the elbow. At 0 all of that is right at the
-    /// joint.
+    /// because the whole forearm does, up to the elbow. An elbow wrings the limb beyond it
+    /// instead. At 0 all of that is right at the joint.
     pub wring: f32,
     /// How thick the hard bone inside of the flesh is here, as a share of that. `None` is as
     /// thick as usual. See [`Armature::core`].
@@ -255,8 +255,6 @@ pub struct Armature {
     pads: Arc<[Pad]>,
     /// Parts and joints that are exported in a layer of their own, with its name.
     layers: Vec<[Arc<str>; 2]>,
-    /// Kept from the last time it was compiled.
-    resting: Resting,
     /// Limbs whose bones come in segments, and how long each is next to the others.
     pub(crate) segments: Vec<(Arc<str>, Vec<f32>)>,
 }
@@ -586,7 +584,6 @@ impl Armature {
             tight: 0.0,
             pads: Arc::new([]),
             layers: Vec::new(),
-            resting: Resting::default(),
             segments: Vec::new(),
         }
     }
@@ -2890,9 +2887,11 @@ impl Armature {
         }
         let mut straps: Vec<_> = self.straps.iter().collect();
         straps.sort_by_key(|strap| strap.layer);
-        for strap in straps {
-            let laid = self.lay_strap(strap, &parts, [&at_rest, &frames], &wrings);
-            parts.extend(laid.into_iter().flatten());
+        // Those on one layer know nothing of each other.
+        for layer in straps.chunk_by(|a, b| a.layer == b.layer) {
+            let lay = |strap: &&Strap| self.lay_strap(strap, &parts, [&at_rest, &frames], &wrings);
+            let laid: Vec<_> = layer.par_iter().map(lay).collect();
+            parts.extend(laid.into_iter().flatten().flatten());
         }
         parts.sort_by_key(|(depth, ..)| *depth);
         let owners: Vec<usize> = parts.iter().map(|(_, owner, _)| *owner).collect();
@@ -2903,6 +2902,7 @@ impl Armature {
         });
         let folds = folds.collect();
         field.set_folds(folds);
+        field.set_anatomy(fleshed.anatomy(&owners, field.parts(), &frames));
         let webs = self.webs.iter();
         let webs = webs.flat_map(|web| self.lay_web(web, field.parts(), &frames));
         let webs = webs.collect();
@@ -2923,30 +2923,6 @@ impl Armature {
         });
         let heads = heads.collect();
         field.set_heads(heads);
-        let is_shaped = |part: &Part| part.rest.shape().is_some();
-        if field.parts().iter().any(is_shaped) {
-            let bones = field.parts().iter().zip(&owners);
-            let bones =
-                bones.filter(|(part, _)| !part.is_muscle && part.rooting != Rooting::Hidden);
-            let (bones, owners): (Vec<_>, Vec<_>) = bones
-                .map(|(part, owner)| {
-                    let posed = part.rest.clone();
-                    (
-                        Part {
-                            posed,
-                            ..part.clone()
-                        },
-                        *owner,
-                    )
-                })
-                .unzip();
-            let anatomy = fleshed.anatomy(&owners, &bones, &at_rest);
-            let mut rest = self.resting.flesh(bones, anatomy);
-            let heads = field.heads().iter().filter(|head| head.is_one_with_skin());
-            rest.set_heads(heads.map(PosedHead::resting).collect());
-            field.set_one_skin(rest);
-        }
-        field.set_anatomy(fleshed.anatomy(&owners, field.parts(), &frames));
         let starts = self.limb_starts();
         // Where things lie on the resting skin is the same in every pose.
         let is_plain = self.eyes.is_empty() && self.plates.is_empty();
@@ -3430,9 +3406,11 @@ impl Armature {
             let flesh = flesh.flat_map(|bone| bone[pose].iter().copied());
             flesh.collect::<Vec<_>>()
         });
+        // Looking through all parts for every strap adds up when there are hundreds of both.
+        let is_bare = all[0].is_empty() || flesh.iter().any(|bone| bone[0].is_empty());
         let bare: [Vec<_>; 2] = parts
             .iter()
-            .filter(|(.., part)| !is_strap(part))
+            .filter(|(.., part)| is_bare && !is_strap(part))
             .map(|(.., part)| (&part.rest, &part.posed))
             .unzip()
             .into();
@@ -3505,6 +3483,10 @@ impl Armature {
             other.is_some_and(|other| other.layer < strap.layer)
         };
         let lower = parts.iter().filter(|(.., part)| {
+            // Nothing is lower than the lowest layer.
+            if strap.layer == 1 || !part.is_muscle {
+                return false;
+            }
             let (center, radius) = part.rest.bounding_sphere();
             center.distance(from.midpoint(to)) < reach + radius && is_lower(part)
         });
@@ -3544,13 +3526,13 @@ impl Armature {
         let softness = strap.softness();
         let pieces = pieces.into_iter().enumerate().map(|(i, [rest, posed])| {
             let middle = rest.start().midpoint(rest.end());
-            let away = |bone: usize| {
-                let [flesh, _] = on(bone);
-                let gaps = flesh.into_iter().map(|c| c.distance(middle).value);
+            let away = |[flesh, _]: &[Vec<&TaperedCapsule>; 2]| {
+                let gaps = flesh.iter().map(|c| c.distance(middle).value);
                 gaps.fold(f32::INFINITY, f32::min)
             };
-            let owner = bones.iter().copied();
-            let owner = owner.min_by(|a, b| away(*a).total_cmp(&away(*b)));
+            let owner = bones.iter().copied().zip(flesh.iter().map(away));
+            let owner = owner.min_by(|(_, a), (_, b)| a.total_cmp(b));
+            let owner = owner.map(|(bone, _)| bone);
             let part = Part {
                 name: strap_piece(&strap.name, i),
                 rest,
@@ -3820,7 +3802,7 @@ fn strap_piece(strap: &str, piece: usize) -> Arc<str> {
 }
 
 fn is_strap(part: &Part) -> bool {
-    part.name.contains("/strap/")
+    part.is_muscle && part.name.contains("/strap/")
 }
 
 /// Flesh in a pose, and where its plates go.

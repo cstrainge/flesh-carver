@@ -15,8 +15,16 @@ use crate::{
 impl Studio {
     /// How tall the creature is at rest, in the space that it is sculpted in.
     pub fn sculpted_height(&self) -> f32 {
-        let rest: Field = self.armature.compile().expect("the armature is valid");
-        reach(&rest, 1.0) + reach(&rest, -1.0)
+        self.measure_height()()
+    }
+
+    /// The same, to find out on the side.
+    pub(crate) fn measure_height(&self) -> impl FnOnce() -> f32 + Send + 'static {
+        let armature = self.armature.clone();
+        move || {
+            let rest: Field = armature.compile().expect("the armature is valid");
+            reach(&rest, 1.0) + reach(&rest, -1.0)
+        }
     }
 
     /// How many times larger the real creature is.

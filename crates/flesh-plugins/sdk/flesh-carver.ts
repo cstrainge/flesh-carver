@@ -81,14 +81,18 @@ export interface Skin {
  *
  * - `rise`: how far the skin moves out there. Below zero it moves in.
  * - `evens`: how much of the way it goes to being as even as the skin around it, from 0 to 1.
- * - `from_side`, `from_ahead`, `from_up`: where the skin there is brought from.
+ * - `cover`: how much of a mask it paints there, from 0 to 1. Where dabs overlap, the one that covers
+ *   the most counts. A stroke with a `strength` below zero wipes off instead. It needs a `mask`.
+ * - `from_side`, `from_ahead`, `from_up`: where the skin there is brought from. A formula with none
+ *   of the two above carries fine detail along whole. With `rise`, it ends up as fine as the brush.
  *
  * What a formula can look at:
  *
  * - `side`, `ahead`, `up`: where the place is from the middle of the dab, across the stroke, along
  *   it and out of the skin. `away` is how far that is in all. Nothing past 1 is changed.
  * - `depth`: how far it is above the skin. `body` is the same for the body without clay.
- * - `clay`: how high the clay is there. `before` is how high it was before the stroke.
+ * - `clay`: how high the clay is there. `before` is how high it was before the stroke. For `cover`
+ *   these are how much paint there is, and nothing here sees the clay. `creature.skin` does.
  * - `hollow`: above zero in a hollow, and below on what stands out.
  * - `level`: how far it is above the plane that the skin around the dab is nearest to.
  * - `muscle`: how far it is above the nearest muscle.
@@ -145,18 +149,27 @@ export const creature = {
   touch: (pointer: Pointer): Touch | undefined =>
     ask({ op: "touch", eye: pointer.eye, ray: pointer.ray }) ?? undefined,
   /** Where each of these meets the skin. The clay of the stroke in hand does not count. */
-  trace: (pointers: Pointer[]): (Vec3 | undefined)[] => {
+  trace: (pointers: Pick<Pointer, "eye" | "ray">[]): (Vec3 | undefined)[] => {
     if (!pointers.length) return [];
     const hits = ask({ op: "trace", eye: pointers[0].eye, rays: pointers.map((p) => p.ray) });
     return hits.map((hit: Vec3 | null) => hit ?? undefined);
   },
   /** What the skin is like at these places, as far around as `reach`. */
   skin: (at: Vec3[], reach: number): Skin[] => at.length ? ask({ op: "skin", at, reach }) : [],
-  /** Starts a stroke at a place on the skin. Nothing if the brush cannot do anything there. */
+  /**
+   * Starts a stroke at a place on the skin. With a `mask` it paints the one of that name, which is
+   * made if there is none. Nothing if the brush cannot do anything there, or the mask is locked.
+   */
   stroke<Name extends string = never>(
-    { brush, width, strength, at }: { brush: Brush<Name>; width: number; strength: number; at: Vec3 },
+    { brush, width, strength, at, mask }: {
+      brush: Brush<Name>;
+      width: number;
+      strength: number;
+      at: Vec3;
+      mask?: string;
+    },
   ): Stroke<Name> | undefined {
-    if (!ask({ op: "stroke", brush, width, strength, at })) return;
+    if (!ask({ op: "stroke", brush, width, strength, at, mask })) return;
     const names = brush.numbers ?? [];
     return {
       dab(dabs) {

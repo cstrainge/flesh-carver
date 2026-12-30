@@ -22,10 +22,7 @@ const MAP_FOLDS = 16u;
 // steep.
 const MAP_PULL = 17u;
 const MAP_LEAST_SLOPE = 18u;
-// Where the pages about bent skin start, and how many fit.
-const MAP_WARPS = 19u;
-const MAP_PAGES = 20u;
-const MAP_HEAD = 24u;
+const MAP_HEAD = 20u;
 
 // The words of one cell or block: how far from its middle there is nothing, how far from the
 // skin clay can matter, the distance at its middle, and how steep that gets inside of it as far as `solid` shows.
@@ -39,8 +36,6 @@ const CELL_NEAR = 4u;
 const CELL_THIN = 2u;
 // Set there where the skin has wrinkles that are too fine for those samples.
 const CELL_FINE = 4u;
-// The rest of that word is where its page about bent skin starts, or 0 if it has none.
-const CELL_PAGE = 8u;
 const CELL_SLOPE = 5u;
 const CELL_MASKS = 6u;
 // A block has these in place of the third and the fourth: whether anything in it has changed, and whether
@@ -50,16 +45,6 @@ const BLOCK_TOUCHED = 4u;
 
 // How many samples of the distance there are along each side of a cell. The same as in map.rs.
 const CELL_SAMPLES = 4u;
-
-// A page says where the places in a cell that has skin in it were on the resting body, if that
-// bends as one piece. `CELL_NEAR` of the cell says where it starts then. There are this many
-// places along each side, from one face to the other. Each takes 4 words: the place, and the
-// number of the bone that holds it with how much room the skin has there.
-const CELL_WARPS = 2u;
-const WARP_WORDS = 32u;
-const WARP_ROOM = 20000.0;
-// What `CELL_DISTANCE` is far from the skin, where nobody measured it.
-const CELL_FAR = 1e5;
 
 // What a cell says holds for this many cells further out.
 const MAP_BEYOND = 2.0;

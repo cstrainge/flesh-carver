@@ -4,7 +4,7 @@ use std::{path::Path, time::Instant};
 
 use flesh_cli::plugins::Shelf;
 use flesh_creature::Document;
-use flesh_kernel::Vec3;
+use flesh_kernel::{Brush, Vec3};
 use flesh_plugins::Way;
 use flesh_viewport::{
     OrbitCamera, Studio, Tool,
@@ -144,4 +144,56 @@ fn a_brush_nobody_planned_for() {
         assert_eq!(app.studio().contents().unwrap(), after, "{tool}");
         app.act(Action::Undo);
     }
+}
+
+/// Dirt goes where the skin is hollow, as only the script knows, and onto a mask of its own.
+#[test]
+fn a_script_paints_a_mask_by_what_the_skin_is_like() {
+    let mut app = open(TENTACLE, "grimy.flesh");
+    let at = |x: f32, y: f32| Vec3::new(0.09 + x, y, 0.12);
+    // A deep groove along the limb.
+    app.act(Action::Pick(Tool::Sculpt));
+    let brushes = app.desk().brushes;
+    app.act(Action::Sculpt(brushes.with(Brush::Crease, 0.05, 1.0)));
+    for _ in 0..3 {
+        let from = in_window(&app, at(0.0, 0.35));
+        app.moved(from);
+        app.button(MouseButton::Left, true);
+        for i in 1..=20 {
+            let to = in_window(&app, at(0.0, 0.35 + 0.015 * i as f32));
+            app.moved(to);
+            app.go_on_to(Instant::now());
+        }
+        app.button(MouseButton::Left, false);
+        settle(&mut app);
+    }
+    let before = app.studio().contents().unwrap();
+    draw(&mut app, "Grime", &[at(0.0, 0.4), at(0.0, 0.6)]);
+    let after = app.studio().contents().unwrap();
+    assert_ne!(after, before, "{:?}", app.desk().message);
+    let studio = app.studio();
+    assert_eq!(&*studio.masks()[0].name, "grime");
+    let paint = |x: f32| {
+        let flesh = studio.flesh();
+        let from = Vec3::new(0.09 + x, 0.5, 2.0);
+        let hit = flesh.raycast(from, -Vec3::Z).unwrap();
+        studio.shown_mask().unwrap().on(flesh).at(hit, None)
+    };
+    let [groove, beside] = [paint(0.0), paint(0.03).max(paint(-0.03))];
+    println!("{groove} in the groove, {beside} beside it");
+    assert!(groove > 0.3 && beside < 0.3 * groove, "{groove} {beside}");
+    // The file has all of it.
+    let folder = std::env::temp_dir().join(format!("flesh-brushes-{}", std::process::id()));
+    let path = folder.join("again.flesh");
+    std::fs::write(&path, after.concat()).unwrap();
+    let mut again = Studio::open(Document::open(&path).unwrap()).unwrap();
+    again.show_masks(true);
+    assert!(again.contents().unwrap() == after);
+    let spot = Vec3::new(0.09, 0.5, 2.0);
+    let hit = again.flesh().raycast(spot, -Vec3::Z).unwrap();
+    let paint = again.shown_mask().unwrap().on(again.flesh()).at(hit, None);
+    assert!((paint - groove).abs() < 0.02, "{paint} {groove}");
+    app.act(Action::Undo);
+    assert_eq!(app.studio().contents().unwrap(), before);
+    assert!(app.studio().masks().is_empty());
 }

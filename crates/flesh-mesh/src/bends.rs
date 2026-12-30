@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use flesh_kernel::{Armature, Field, JointId, Pose, PosedHead, Quat, Vec2, Vec3};
 use rayon::prelude::*;
 
@@ -29,6 +31,13 @@ const SAME: f32 = 1e-3;
 const UNSURE: f32 = 3e-5;
 /// How far a point may go to find the bent skin, relative to the thickness of the limb.
 const FAR: f32 = 0.9;
+/// The way to the bent skin leaves out anything smaller than this, relative to the thickness
+/// of the limb.
+const BROAD: f32 = 0.15;
+/// Rounds of evening out normals for that at most.
+const ROUNDS: f32 = 60.0;
+/// Neighbors are taken apart by this many times their distance at most.
+const STEEP: f32 = 3.0;
 /// Rounds of filling in what is hidden in the crease from the skin around it.
 const FILL: usize = 40;
 /// Rounds of evening out the shape, or it would show the borders of the crease.
@@ -368,8 +377,7 @@ impl Bent<'_> {
         let reach = DRAG * self.shift.length().max(1e-6);
         // How far each point is from the limb along the skin.
         let mut far: Vec<f32> = whole.iter().map(|share| (1.0 - share) * reach).collect();
-        let mut open: std::collections::VecDeque<usize> =
-            (0..points.len()).filter(|i| whole[*i] > 0.0).collect();
+        let mut open: VecDeque<usize> = (0..points.len()).filter(|i| whole[*i] > 0.0).collect();
         while let Some(i) = open.pop_front() {
             for n in near[i].iter().map(|n| *n as usize) {
                 let there = far[i] + points[i].distance(points[n]);
@@ -585,6 +593,7 @@ impl Bent<'_> {
             points[i].lerp(turned, shares[i])
         };
         let turn = |i: usize| Quat::IDENTITY.slerp(self.turn, shares[i]);
+        let outward = broad_normals(shape, near, BROAD * self.thick);
         let found: Vec<Option<f32>> = (0..points.len())
             .into_par_iter()
             .map(|i| {
@@ -601,12 +610,34 @@ impl Bent<'_> {
                 }
                 // Lips that touch have no skin of their own there.
                 let is_plain = off[i].abs() < 0.02 * self.thick;
-                let height = self.height(there, turn(i) * shape.normals[i]);
+                let height = self.height(there, turn(i) * outward[i]);
                 height.filter(|_| is_plain).map(|height| height + off[i])
             })
             .collect();
         let mut heights: Vec<f32> = found.iter().map(|h| h.unwrap_or(0.0)).collect();
         let is_hidden = |i: usize| found[i].is_none();
+        // From its border inward, or the middle of a wide crease would hardly be reached.
+        let mut left: Vec<usize> = (0..points.len()).filter(|i| is_hidden(*i)).collect();
+        let mut is_known: Vec<bool> = found.iter().map(Option::is_some).collect();
+        loop {
+            let next = left.iter().filter_map(|i| {
+                let known = near[*i]
+                    .iter()
+                    .map(|n| *n as usize)
+                    .filter(|n| is_known[*n]);
+                let known: Vec<f32> = known.map(|n| heights[n]).collect();
+                let even = known.iter().sum::<f32>() / known.len() as f32;
+                (!known.is_empty()).then_some((*i, even))
+            });
+            let next: Vec<(usize, f32)> = next.collect();
+            if next.is_empty() {
+                break;
+            }
+            for (i, height) in next {
+                (heights[i], is_known[i]) = (height, true);
+            }
+            left.retain(|i| !is_known[*i]);
+        }
         let is_border = |i: usize| near[i].iter().any(|n| is_hidden(*n as usize));
         for round in 0..FILL + EVEN {
             let is_open = |i: &usize| is_hidden(*i) || round >= FILL && is_border(*i);
@@ -623,6 +654,7 @@ impl Bent<'_> {
                 heights[i] = height;
             }
         }
+        calm(&mut heights, &outward, points, near);
         let coat = self.fields[1].coat();
         let held = |i: usize| coat.and_then(|coat| coat.held(points[i]));
         let held: Vec<_> = (0..points.len()).into_par_iter().map(held).collect();
@@ -631,7 +663,7 @@ impl Bent<'_> {
             Some((place, _, share)) => there.lerp(place, share),
             None => there,
         };
-        let out = |i: usize| turn(i) * shape.normals[i] * heights[i];
+        let out = |i: usize| turn(i) * outward[i] * heights[i];
         let goes = |i: usize| hold(i, bent(i) + out(i));
         let moves = (0..points.len()).into_par_iter().filter_map(|i| {
             let there = goes(i);
@@ -657,6 +689,57 @@ impl Bent<'_> {
             is_bent || is_hidden(i) || goes(i).distance(bent(i)) > SLIGHT * self.thick
         });
         (moves.collect(), changed.collect())
+    }
+}
+
+/// Which way is out, without small things such as veins, creases and scars. The sides of those
+/// face any way, and points that look for the bent skin along them would end up all over it.
+fn broad_normals(shape: &Shape, near: &[Vec<u32>], size: f32) -> Vec<Vec3> {
+    let points = &shape.mesh.points;
+    let sides = points.par_iter().zip(near).map(|(p, near)| {
+        let sides = near.iter().map(|n| points[*n as usize].distance(*p));
+        sides.sum::<f32>() / near.len().max(1) as f32
+    });
+    let side = sides.sum::<f32>() / points.len().max(1) as f32;
+    let rounds = (size / side.max(1e-9)).powi(2).min(ROUNDS) as usize;
+    let mut broad = shape.normals.clone();
+    for _ in 0..rounds {
+        let next = near.par_iter().enumerate().map(|(i, near)| {
+            let around: Vec3 = near.iter().map(|n| broad[*n as usize]).sum();
+            0.5 * broad[i] + 0.5 * around / near.len().max(1) as f32
+        });
+        broad = next.collect();
+    }
+    let broad = broad.into_iter().zip(&shape.normals);
+    broad.map(|(broad, own)| broad.normalize_or(*own)).collect()
+}
+
+/// Brings heights down until no side of a quad gets much longer than [`STEEP`] times what it is.
+/// Skin that ends up inside of other flesh, or in a deep crease, would tear otherwise.
+fn calm(heights: &mut [f32], outward: &[Vec3], points: &[Vec3], near: &[Vec<u32>]) {
+    let most = near.par_iter().enumerate().map(|(i, near)| {
+        let sides = near.iter().map(|n| {
+            // Ways that spread carry neighbors apart the further they go.
+            let spread = outward[i].distance(outward[*n as usize]).max(1e-6);
+            STEEP * points[i].distance(points[*n as usize]) / spread
+        });
+        sides.fold(f32::INFINITY, f32::min)
+    });
+    let most: Vec<f32> = most.collect();
+    for (height, most) in heights.iter_mut().zip(most) {
+        *height = height.clamp(-most, most);
+    }
+    let mut open: VecDeque<usize> = (0..points.len()).collect();
+    while let Some(i) = open.pop_front() {
+        for n in near[i].iter().map(|n| *n as usize) {
+            let step = STEEP * points[i].distance(points[n]);
+            let [low, high] = [heights[i].min(0.0) - step, heights[i].max(0.0) + step];
+            let there = heights[n].clamp(low, high);
+            if (there - heights[n]).abs() > 1e-2 * step {
+                heights[n] = there;
+                open.push_back(n);
+            }
+        }
     }
 }
 

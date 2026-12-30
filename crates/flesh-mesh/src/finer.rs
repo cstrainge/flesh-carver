@@ -8,6 +8,8 @@ use crate::{Surface, cage::Mesh};
 const OFF: f32 = 1.2e-3;
 /// The same, relative to the length of the edges it has then.
 const BENT: f32 = 0.08;
+/// This many times [`OFF`] shows however large the quad is.
+const SEEN: f32 = 3.0;
 /// The first on a head, relative to its length. Nothing is looked at as closely as a face.
 const OFF_HEAD: f32 = 1.4e-3;
 /// How far around an eye that does not hold, relative to its size.
@@ -167,7 +169,11 @@ impl Mesh {
                     return (0.0, 0.0);
                 }
                 let [a, b, c, d] = quad.map(|i| finest.points[i as usize]);
-                let off = surface.distance(0.25 * (a + b + c + d)).abs();
+                // A small bump right on a corner hides between the middles of quads.
+                let sides = [a + b, b + c, c + d, d + a].map(|p| 0.5 * p);
+                let looks = sides.into_iter().chain([0.25 * (a + b + c + d)]);
+                let off = looks.map(|p| surface.distance(p).abs());
+                let off = off.fold(0.0, f32::max);
                 let size = 0.5 * (c - a).cross(d - b).length();
                 // A nose matters more than a thigh that is as far off.
                 most = (most.0.max(off), most.1.max(off / size.sqrt().max(1e-9)));
@@ -175,7 +181,10 @@ impl Mesh {
             most
         });
         let off: Vec<(f32, f32)> = off.collect();
-        let is_off = |i: &usize| off[*i].0 > least(&self.quads[*i]) && off[*i].1 > BENT;
+        let is_off = |i: &usize| {
+            let least = least(&self.quads[*i]);
+            off[*i].0 > least && (off[*i].1 > BENT || off[*i].0 > SEEN * least)
+        };
         let (long, short): (Vec<usize>, Vec<usize>) = (0..off.len()).partition(is_long);
         let mut worst: Vec<usize> = short.into_iter().filter(is_off).collect();
         worst.sort_by(|a, b| off[*b].1.total_cmp(&off[*a].1));
