@@ -800,7 +800,7 @@ impl Studio {
             let home = skin.part(&skin.bone_at_rest(p));
             home.map_or(0.0, |home| {
                 let bone = &home.rest;
-                p.distance(bone.start().lerp(bone.end(), bone.coords(p).t))
+                p.distance(bone.middle(bone.coords(p).t))
             })
         });
         let long = from.distance(to);

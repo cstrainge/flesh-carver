@@ -69,6 +69,7 @@ enum Edit {
     Key,
     Thicken,
     Crease,
+    Bend,
     Wring,
     Stop,
     Tie,
@@ -149,7 +150,7 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 52] = [
+const ALL: [Edit; 53] = [
     Edit::Feathers,
     Edit::Layers,
     Edit::Stretch,
@@ -157,6 +158,7 @@ const ALL: [Edit; 52] = [
     Edit::Key,
     Edit::Thicken,
     Edit::Crease,
+    Edit::Bend,
     Edit::Wring,
     Edit::Stop,
     Edit::Tie,
@@ -469,6 +471,19 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::Crease => {
             studio.set_crease(handle, dice.between(0.0, 1.0), dice.below(2) == 0);
             studio.drop_joint();
+        }
+        Edit::Bend => {
+            let whole = dice.below(4);
+            if whole == 0 && studio.is_curved(handle).is_some() {
+                studio.set_curved(handle, dice.below(2) == 0);
+            } else if whole == 1 {
+                studio.straighten(handle, dice.below(2) == 0);
+            } else if studio.bow_press(handle, &camera, place, 0.01) {
+                for at in on_way(place, to, 4) {
+                    studio.bow_drag(at);
+                }
+                studio.bow_release();
+            }
         }
         Edit::Wring => {
             if studio.wring(handle).is_none() {

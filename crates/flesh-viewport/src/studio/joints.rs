@@ -35,9 +35,21 @@ impl Studio {
             let ends = [from, to].map(|end| self.handles[end].position);
             let [a, b] = ends.map(|end| camera.locate(end));
             let long = (a[0] - b[0]).hypot(a[1] - b[1]);
-            (long > 4.0 * reach).then(|| (to, ends[0].midpoint(ends[1])))
+            (long > 4.0 * reach).then(|| {
+                (
+                    to,
+                    self.middle_of_bone(to).unwrap_or(ends[0].midpoint(ends[1])),
+                )
+            })
         });
         places.collect()
+    }
+
+    /// The middle of the bone that ends at a handle, on its curve.
+    fn middle_of_bone(&self, end: usize) -> Option<Vec3> {
+        let joint = self.handles[end].joint;
+        let bone = self.armature.bent_bones(&[joint], &self.pose);
+        Some(bone[0]?.middle)
     }
 
     /// The bone, by the joint it ends at, whose place for a new joint is at a point of

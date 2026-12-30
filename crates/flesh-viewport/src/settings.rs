@@ -2196,6 +2196,17 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         list.push(Setting::Own(Own::Lock));
         list.extend(set_limits(desk));
     }
+    if let Some(is_on) = desk.is_curved {
+        list.push(Setting::Switch {
+            label: "Smooth curve",
+            more: "Runs the bones of this limb through its joints as one smooth curve, like a \
+                   spine or a rib, instead of straight from joint to joint. Drag the dot in \
+                   the middle of a bone to bend that one more."
+                .to_owned(),
+            is_on,
+            act: Action::Curved,
+        });
+    }
     if let Some(is_on) = desk.is_secondary {
         list.push(Setting::Switch {
             label: "Secondary bone",
@@ -2208,6 +2219,11 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         });
     }
     let mut buttons = Vec::new();
+    if desk.has_bow {
+        let more = "Makes the bones of this limb straight again. Double-click the dot in the \
+                    middle of a bone for that one alone.";
+        buttons.push(Press::new("Straighten", more, Action::Straighten));
+    }
     if desk.has_whole_limb && !desk.starts_limb {
         let more = "Move, turn and size all of it. A click on its flesh does the same.";
         buttons.push(Press::new("Whole limb", more, Action::WholeLimb));
