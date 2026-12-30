@@ -909,9 +909,9 @@ impl TaperedCapsule {
                     .map(|v| (v * share).map(|n| round_to(n, STEPS))),
                 twist: self.bow.twist.map(|n| round_to(n, STEPS)),
             },
-            curve: [Vec2::ZERO; 2],
             r0: round_to(self.r0 * share, size_steps),
             r1: round_to(self.r1 * share, size_steps),
+            curve: [Vec2::ZERO; 2],
             wring: [0.0; 2],
             sections: self.sections.map(|section| CrossSection {
                 aspect: round_to(section.aspect, STEPS),

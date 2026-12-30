@@ -219,7 +219,7 @@ impl Studio {
     /// Remembers how all hair is laid now, if there is much of it.
     fn note_laid(&mut self, which: &[Which], shown: &[Option<Lock>]) {
         self.hair.laid = Laid::default();
-        if !self.in_background || which.len() <= AT_ONCE {
+        if which.len() <= AT_ONCE {
             return;
         }
         let flesh = self.flesh();
@@ -235,7 +235,8 @@ impl Studio {
     fn carried(&mut self, which: &[Which]) -> Option<Vec<Option<Lock>>> {
         let moves = self.grab.is_some() || self.resting.is_some() || self.stage.is_some();
         let laid = &self.hair.laid;
-        if !(moves || laid.behind.is_some()) || laid.locks.len() != which.len() {
+        let goes_along = (moves && self.in_background) || laid.behind.is_some();
+        if !goes_along || laid.locks.len() != which.len() {
             return None;
         }
         let is_same = laid
@@ -255,6 +256,13 @@ impl Studio {
         self.hair.laid.next = None;
         self.hair.laid.behind = Some(Instant::now());
         Some(locks)
+    }
+
+    /// Before a joint turns: much hair only goes along with it, until [`Self::finish_hair`].
+    pub(super) fn let_hair_go_along(&mut self) {
+        if !self.hair.laid.locks.is_empty() {
+            self.hair.laid.behind = Some(Instant::now());
+        }
     }
 
     /// Whether much hair only goes along with the body, and has yet to be laid on it.
@@ -1084,6 +1092,29 @@ mod tests {
         studio.finish_hair();
         waiting.pose = studio.pose.clone();
         waiting.repose();
+        assert_eq!(studio.locks_of_hair(), waiting.locks_of_hair());
+    }
+
+    #[test]
+    fn turning_joints_lays_much_hair_only_when_asked_to() {
+        let mut studio = hairy("turned");
+        let name = |studio: &Studio| {
+            let names = ["b.0", "b.points[0]"].into_iter();
+            let mut names = names.filter(|name| studio.armature.find(name).is_some());
+            names.next().unwrap()
+        };
+        let before = studio.locks_of_hair().to_vec();
+        let joint = name(&studio);
+        studio
+            .turn_joint(joint, Quat::from_rotation_x(0.3))
+            .unwrap();
+        assert!(studio.is_hair_behind());
+        assert_ne!(studio.locks_of_hair(), before);
+        studio.finish_hair();
+        let mut waiting = hairy("turned");
+        waiting.pose = studio.pose.clone();
+        waiting.repose();
+        assert!(!waiting.is_hair_behind());
         assert_eq!(studio.locks_of_hair(), waiting.locks_of_hair());
     }
 

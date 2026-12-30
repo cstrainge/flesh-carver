@@ -13,8 +13,8 @@ use std::{
 use flesh_creature::MaskLabel;
 use flesh_kernel::{Armature, Cuts, Field, Finish, Floor, Mask, Move, Scar};
 use flesh_mesh::{
-    Coats, Inside, Layer, Model, Print, Size, Solid, Texture, bake, unreal_file, write_fbx,
-    write_glb, write_obj, write_unity_fbx, write_unreal_fbx,
+    Coats, Inside, Layer, Model, Print, Size, Solid, Texture, Undercoat, bake, unreal_file,
+    write_fbx, write_glb, write_obj, write_unity_fbx, write_unreal_fbx,
 };
 use serde::{Deserialize, Serialize};
 
@@ -227,6 +227,7 @@ pub(crate) fn coats(
             cuts: Cuts::following(flesh, scars, before.inside.cuts, clay),
         },
         shades: *flesh.shades(),
+        under: Undercoat::default(),
     }
 }
 
@@ -248,7 +249,7 @@ pub fn export(
     doing: Hears<'_>,
 ) -> Result<Exported, Box<dyn Error>> {
     doing("Turning flesh into quads".into());
-    let coats = coats(flesh, masks, scars, Coats::default());
+    let mut coats = coats(flesh, masks, scars, Coats::default());
     let masks = masks
         .iter()
         .filter(|mask| mask.exports && mask.inside.is_none());
@@ -265,6 +266,7 @@ pub fn export(
     if !is_bare && grown.any(|scar| scar.hair().is_some() || scar.row().is_some()) {
         doing("Turning hair and feathers into strips".into());
         growth = strips(flesh, scars, BUDGETS, settings.side.min(HAIR));
+        coats.under = std::mem::take(&mut growth.under);
         doing("Turning flesh into quads".into());
     }
     let feathers = |posed: &Field| feather_bones(posed, scars);

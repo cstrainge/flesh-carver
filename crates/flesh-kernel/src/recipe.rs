@@ -317,6 +317,12 @@ impl Recipe {
         Ok(recipe)
     }
 
+    /// Whether the body has to be known more precisely for it, like for
+    /// [our own that even out](crate::Brush::evens).
+    pub fn is_exact(&self) -> bool {
+        self.evens() || self.looks_at(Here::Level)
+    }
+
     /// The name of the brush.
     pub fn name(&self) -> &Arc<str> {
         &self.name
@@ -359,6 +365,27 @@ impl Recipe {
     /// Whether it brings clay from somewhere else.
     pub fn drags(&self) -> bool {
         self.out[2..].iter().any(Option::is_some)
+    }
+
+    /// Whether that is all it does. Then clay of each fineness gets carried by itself, and
+    /// nothing fine is lost on the way.
+    pub fn only_drags(&self) -> bool {
+        self.drags() && self.out[..2].iter().all(Option::is_none)
+    }
+
+    /// How far it brings clay from at most, in widths.
+    pub fn furthest(&self, mixed: &Mixed) -> f32 {
+        let within = [-1.0, 1.0];
+        let bounds = self.bounds(mixed, |here| match here {
+            Here::Side | Here::Ahead | Here::Up => Some(within),
+            Here::Away => Some([0.0, 1.0]),
+            _ => None,
+        });
+        let ways = self.out[2..].iter().flatten().map(|i| {
+            let [low, high] = bounds[*i as usize];
+            low.abs().max(high.abs()).min(1.0)
+        });
+        ways.map(|way| way * way).sum::<f32>().sqrt()
     }
 
     /// Leaves out the steps that nothing goes on from.
@@ -526,6 +553,17 @@ impl Recipe {
         wants: [bool; OUT.len()],
         here: impl Fn(Here) -> Option<[f32; 2]>,
     ) -> bool {
+        let bounds = self.bounds(mixed, here);
+        let mut out = self
+            .out
+            .iter()
+            .zip(wants)
+            .filter_map(|(out, wants)| out.filter(|_| wants));
+        out.all(|i| bounds[i as usize] == [0.0; 2])
+    }
+
+    /// The least and the most that each step can come to.
+    fn bounds(&self, mixed: &Mixed, here: impl Fn(Here) -> Option<[f32; 2]>) -> Vec<[f32; 2]> {
         let mut bounds: Vec<[f32; 2]> = Vec::with_capacity(self.steps.len());
         for (i, step) in self.steps.iter().enumerate() {
             if self.is_even[i] {
@@ -548,12 +586,7 @@ impl Recipe {
             let is_sound = !bound[0].is_nan() && !bound[1].is_nan();
             bounds.push(if is_sound { bound } else { ANY });
         }
-        let mut out = self
-            .out
-            .iter()
-            .zip(wants)
-            .filter_map(|(out, wants)| out.filter(|_| wants));
-        out.all(|i| bounds[i as usize] == [0.0; 2])
+        bounds
     }
 }
 

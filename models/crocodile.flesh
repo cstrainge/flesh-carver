@@ -159,6 +159,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest0_right {
@@ -179,6 +180,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest1_left {
@@ -199,6 +201,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest1_right {
@@ -219,6 +222,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest2_left {
@@ -239,6 +243,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest2_right {
@@ -259,6 +264,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest3_left {
@@ -279,6 +285,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest3_right {
@@ -299,6 +306,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest4_left {
@@ -319,6 +327,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest4_right {
@@ -339,6 +348,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest5_left {
@@ -359,6 +369,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest5_right {
@@ -379,6 +390,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest6_left {
@@ -399,6 +411,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest6_right {
@@ -419,6 +432,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest7_left {
@@ -439,6 +453,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest7_right {
@@ -459,6 +474,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest8_left {
@@ -479,6 +495,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest8_right {
@@ -499,6 +516,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest9_left {
@@ -519,6 +537,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest9_right {
@@ -539,6 +558,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest10_left {
@@ -559,6 +579,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest10_right {
@@ -579,6 +600,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest11_left {
@@ -599,6 +621,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest11_right {
@@ -619,6 +642,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest12_left {
@@ -639,6 +663,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest12_right {
@@ -659,6 +684,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest13_left {
@@ -679,6 +705,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest13_right {
@@ -699,6 +726,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest14_left {
@@ -719,6 +747,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest14_right {
@@ -739,6 +768,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest15_left {
@@ -759,6 +789,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest15_right {
@@ -779,6 +810,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest16 {
@@ -799,6 +831,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest17 {
@@ -819,6 +852,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest18 {
@@ -839,6 +873,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest19 {
@@ -859,6 +894,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest20 {
@@ -879,6 +915,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest21 {
@@ -899,6 +936,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest22 {
@@ -919,6 +957,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest23 {
@@ -939,6 +978,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest24 {
@@ -959,6 +999,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest25 {
@@ -979,6 +1020,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest26 {
@@ -999,6 +1041,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest27 {
@@ -1019,6 +1062,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest28 {
@@ -1039,6 +1083,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest29 {
@@ -1059,6 +1104,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest30 {
@@ -1079,6 +1125,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest31 {
@@ -1099,6 +1146,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest32 {
@@ -1119,6 +1167,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone crest33 {
@@ -1139,6 +1188,7 @@ creature crocodile {
       shine = 0
       front = (0, 0, 1)
       secondary = true
+      turns = lock
     }
 
     bone hind_left {
@@ -1206,7 +1256,7 @@ creature crocodile {
       cover = 0.3
       color = #33281c
       shine = 0.5
-      turns = [cone(18deg, 0, 0, 5deg), hinge(-107deg, -30deg, 45deg, 10deg, 3deg), hinge(-151deg, -30deg, 45deg, 3deg, 3deg)]
+      turns = [cone(18deg, 0, 0, 5deg), hinge(-107deg, -30deg, 45deg, 10deg, 3deg), hinge(-151deg, -30deg, 45deg, 3deg, 3deg), lock]
     }
 
     bone hind_toe2_left {
@@ -1224,7 +1274,7 @@ creature crocodile {
       cover = 0.3
       color = #33281c
       shine = 0.5
-      turns = [cone(18deg, 0, 0, 5deg), hinge(98deg, -30deg, 45deg, 10deg, 3deg), hinge(131deg, -30deg, 45deg, 3deg, 3deg)]
+      turns = [cone(18deg, 0, 0, 5deg), hinge(98deg, -30deg, 45deg, 10deg, 3deg), hinge(131deg, -30deg, 45deg, 3deg, 3deg), lock]
     }
 
     bone hind_toe3_left {
@@ -1242,7 +1292,7 @@ creature crocodile {
       cover = 0.3
       color = #33281c
       shine = 0.5
-      turns = [cone(18deg, 0, 0, 5deg), hinge(93deg, -30deg, 45deg, 10deg, 3deg), hinge(109deg, -30deg, 45deg, 3deg, 3deg)]
+      turns = [cone(18deg, 0, 0, 5deg), hinge(93deg, -30deg, 45deg, 10deg, 3deg), hinge(109deg, -30deg, 45deg, 3deg, 3deg), lock]
     }
 
     bone hind_toe4_left {
@@ -1290,7 +1340,7 @@ creature crocodile {
       cover = 0.3
       color = #33281c
       shine = 0.5
-      turns = [cone(18deg, 0, 0, 5deg), hinge(107deg, -30deg, 45deg, 10deg, 3deg), hinge(151deg, -30deg, 45deg, 3deg, 3deg)]
+      turns = [cone(18deg, 0, 0, 5deg), hinge(107deg, -30deg, 45deg, 10deg, 3deg), hinge(151deg, -30deg, 45deg, 3deg, 3deg), lock]
     }
 
     bone hind_toe2_right {
@@ -1308,7 +1358,7 @@ creature crocodile {
       cover = 0.3
       color = #33281c
       shine = 0.5
-      turns = [cone(18deg, 0, 0, 5deg), hinge(-98deg, -30deg, 45deg, 10deg, 3deg), hinge(-131deg, -30deg, 45deg, 3deg, 3deg)]
+      turns = [cone(18deg, 0, 0, 5deg), hinge(-98deg, -30deg, 45deg, 10deg, 3deg), hinge(-131deg, -30deg, 45deg, 3deg, 3deg), lock]
     }
 
     bone hind_toe3_right {
@@ -1326,7 +1376,7 @@ creature crocodile {
       cover = 0.3
       color = #33281c
       shine = 0.5
-      turns = [cone(18deg, 0, 0, 5deg), hinge(-93deg, -30deg, 45deg, 10deg, 3deg), hinge(-109deg, -30deg, 45deg, 3deg, 3deg)]
+      turns = [cone(18deg, 0, 0, 5deg), hinge(-93deg, -30deg, 45deg, 10deg, 3deg), hinge(-109deg, -30deg, 45deg, 3deg, 3deg), lock]
     }
 
     bone hind_toe4_right {
@@ -1424,7 +1474,7 @@ creature crocodile {
       cover = 0.3
       color = #33281c
       shine = 0.5
-      turns = [cone(18deg, 0, 0, 5deg), hinge(-95deg, -30deg, 45deg, 10deg, 3deg), hinge(-116deg, -30deg, 45deg, 3deg, 3deg)]
+      turns = [cone(18deg, 0, 0, 5deg), hinge(-95deg, -30deg, 45deg, 10deg, 3deg), hinge(-116deg, -30deg, 45deg, 3deg, 3deg), lock]
     }
 
     bone fore_toe2_left {
@@ -1442,7 +1492,7 @@ creature crocodile {
       cover = 0.3
       color = #33281c
       shine = 0.5
-      turns = [cone(18deg, 0, 0, 5deg), hinge(-112deg, -30deg, 45deg, 10deg, 3deg), hinge(-157deg, -30deg, 45deg, 3deg, 3deg)]
+      turns = [cone(18deg, 0, 0, 5deg), hinge(-112deg, -30deg, 45deg, 10deg, 3deg), hinge(-157deg, -30deg, 45deg, 3deg, 3deg), lock]
     }
 
     bone fore_toe3_left {
@@ -1460,7 +1510,7 @@ creature crocodile {
       cover = 0.3
       color = #33281c
       shine = 0.5
-      turns = [cone(18deg, 0, 0, 5deg), hinge(98deg, -30deg, 45deg, 10deg, 3deg), hinge(130deg, -30deg, 45deg, 3deg, 3deg)]
+      turns = [cone(18deg, 0, 0, 5deg), hinge(98deg, -30deg, 45deg, 10deg, 3deg), hinge(130deg, -30deg, 45deg, 3deg, 3deg), lock]
     }
 
     bone fore_toe4_left {
@@ -1496,7 +1546,7 @@ creature crocodile {
       cover = 0.3
       color = #33281c
       shine = 0.5
-      turns = [cone(18deg, 0, 0, 5deg), hinge(95deg, -30deg, 45deg, 10deg, 3deg), hinge(116deg, -30deg, 45deg, 3deg, 3deg)]
+      turns = [cone(18deg, 0, 0, 5deg), hinge(95deg, -30deg, 45deg, 10deg, 3deg), hinge(116deg, -30deg, 45deg, 3deg, 3deg), lock]
     }
 
     bone fore_toe2_right {
@@ -1514,7 +1564,7 @@ creature crocodile {
       cover = 0.3
       color = #33281c
       shine = 0.5
-      turns = [cone(18deg, 0, 0, 5deg), hinge(112deg, -30deg, 45deg, 10deg, 3deg), hinge(157deg, -30deg, 45deg, 3deg, 3deg)]
+      turns = [cone(18deg, 0, 0, 5deg), hinge(112deg, -30deg, 45deg, 10deg, 3deg), hinge(157deg, -30deg, 45deg, 3deg, 3deg), lock]
     }
 
     bone fore_toe3_right {
@@ -1532,7 +1582,7 @@ creature crocodile {
       cover = 0.3
       color = #33281c
       shine = 0.5
-      turns = [cone(18deg, 0, 0, 5deg), hinge(-98deg, -30deg, 45deg, 10deg, 3deg), hinge(-130deg, -30deg, 45deg, 3deg, 3deg)]
+      turns = [cone(18deg, 0, 0, 5deg), hinge(-98deg, -30deg, 45deg, 10deg, 3deg), hinge(-130deg, -30deg, 45deg, 3deg, 3deg), lock]
     }
 
     bone fore_toe4_right {
