@@ -36,6 +36,7 @@ use self::{note::Note, prefs::Preferences, search::Search};
 #[cfg(target_os = "macos")]
 use crate::live::{self, Live, Place};
 use crate::{
+    ahead::Ahead,
     bar::Bar,
     copied::Copied,
     help,
@@ -242,6 +243,11 @@ pub struct Shell {
     view: Option<View>,
     /// Whether what the hand did has to wait for the next image.
     is_behind: bool,
+    ahead: Ahead,
+    /// How many pictures the card had left when that was last looked at.
+    images: usize,
+    /// When this step began, and how long the program had waited for the card by then.
+    step: (Instant, Duration),
     /// Why there is no view, if there never will be.
     problem: Option<String>,
     /// Whether the creature reaches the window as copied pictures.
@@ -304,6 +310,9 @@ impl Shell {
             rooms: Rooms::new([1280.0, 800.0], Folds::default()),
             view: None,
             is_behind: false,
+            ahead: Ahead::default(),
+            images: 0,
+            step: (Instant::now(), Duration::ZERO),
             problem: None,
             copies: false,
             losses: Vec::new(),
@@ -370,6 +379,7 @@ impl Shell {
     fn start_card_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.view = None;
         self.is_behind = false;
+        (self.ahead, self.images) = (Ahead::default(), 0);
         self.sharpness.reset();
         if self.may_try_again(Instant::now()) {
             // The window goes on meanwhile.
@@ -560,7 +570,7 @@ impl Shell {
         });
         // Until the last image is done, the hand may do whatever it likes, and only where it is
         // by then counts.
-        self.is_behind = self.view.as_ref().is_some_and(View::is_busy);
+        self.is_behind = !self.is_due();
         if !self.is_behind {
             self.app.go_on_to(Instant::now());
         }
@@ -575,6 +585,22 @@ impl Shell {
         self.app.set_brush(brush);
         self.app.answer(Vec::new(), None, self.side.is_pulling());
         self.follow(window, cx);
+    }
+
+    /// Whether to go on to what the hand does now. If not, the picture before comes first.
+    fn is_due(&mut self) -> bool {
+        let Some(view) = &self.view else {
+            return true;
+        };
+        let now = Instant::now();
+        let images = view.images_ahead();
+        for left in (images..self.images).rev() {
+            self.ahead.done(now, left);
+        }
+        self.images = images;
+        self.step = (now, view.waited());
+        // One that has arrived should show at once, and not only after the next step.
+        !view.has_news() && self.ahead.is_due(now, images)
     }
 
     /// Draws the creature under what was laid out.
@@ -621,7 +647,8 @@ impl Shell {
             true => self.sharpness.begin_with(frame, view.share()),
             false => self.sharpness.settle(frame, is_still, view.share(), now),
         };
-        let is_behind = match view.draw(want, area, window) {
+        let sent = view.sent();
+        let is_behind = match view.draw(want, !self.is_behind, area, window) {
             Ok(is_behind) => is_behind,
             Err(_) if view.is_lost() => return self.start_card_again(window, cx),
             Err(error) => {
@@ -630,6 +657,16 @@ impl Shell {
                 return cx.on_next_frame(window, |_, _, cx| cx.notify());
             }
         };
+        if view.sent() > sent {
+            let done = Instant::now();
+            let waited = view.waited().saturating_sub(self.step.1);
+            let step = done.saturating_duration_since(self.step.0);
+            let images = view.images_ahead();
+            // This one is among them.
+            self.ahead
+                .sent(done, step.saturating_sub(waited), images.saturating_sub(1));
+            self.images = images;
+        }
         self.sharpness.held_up(now.elapsed(), now);
         if !is_behind && self.app.picture_is_there(now) {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
