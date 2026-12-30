@@ -1196,8 +1196,11 @@ impl<'a> Ground<'a> {
         )
     }
 
-    /// Whether a point is in a plate or in a solid limb, or on it.
+    /// Whether a point is in a bone that lies bare, in a plate or in a solid limb, or on it.
     fn is_in_bone(&self, p: Vec3) -> bool {
+        if self.cuts.as_ref().is_some_and(|cuts| cuts.is_on_bone(p)) {
+            return true;
+        }
         let near = 0.0005 * self.size;
         let mut plates = self.field.plates().iter();
         plates.any(|plate| {

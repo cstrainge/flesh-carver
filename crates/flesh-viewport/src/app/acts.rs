@@ -543,6 +543,11 @@ impl App {
                 brushes.cuts = cuts;
                 self.studio.set_brushes(brushes);
             }
+            Action::BreaksBones(breaks) => {
+                let mut brushes = self.studio.brushes();
+                brushes.breaks_bones = breaks;
+                self.studio.set_brushes(brushes);
+            }
             Action::MoveMask(mask, is_up) => self.studio.move_mask(mask, is_up),
             Action::ClearMask(mask) => self.studio.clear_mask(mask),
             Action::RemoveMask(mask) => self.studio.remove_mask(mask),

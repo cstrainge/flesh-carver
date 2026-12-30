@@ -520,6 +520,10 @@ fn cuts_and_what_they_show_are_kept() {
         ..Gash::default()
     };
     carving.strokes.push(vec![slit.with_gash(charred)]);
+    let bare = slit.with_gash(charred).with_stop(true);
+    let whole = bare.with_cut(false);
+    let scabby = bare.on_slider(Some("scabs".into()));
+    carving.strokes.extend([vec![bare, whole], vec![scabby]]);
     carving
         .strokes
         .push(vec![slit.on_slider(Some("scabs".into()))]);
@@ -553,6 +557,9 @@ fn cuts_and_what_they_show_are_kept() {
         "lift 0.02 1",
         "clay 0.02 -0.5 cuts ragged 0.4 burnt 1",
         "clay 0.02 -0.5 cuts slider scabs",
+        "clay 0.02 -0.5 cuts ragged 0.4 burnt 1 stops",
+        "lift 0.02 -0.5 stops",
+        "clay 0.02 -0.5 cuts ragged 0.4 burnt 1 stops slider scabs",
         "mask fat kept inside 0.0125 look #955F57 0.64 0",
         "mask skull inside bones",
     ] {
@@ -566,9 +573,10 @@ fn cuts_and_what_they_show_are_kept() {
     let paint = &read[read.len() - 1];
     assert_eq!([paint[0].tip(), paint[1].tip()], [splat, Tip::default()]);
     let cut = read[count..read.len() - 1].iter().flatten();
-    assert!(cut.clone().count() == 4 && cut.clone().all(Scar::cuts));
+    assert!(cut.clone().count() == 7 && cut.clone().filter(|scar| scar.cuts()).count() == 6);
     assert_eq!(cut.clone().filter(|scar| scar.tapers()).count(), 1);
-    assert_eq!(cut.filter(|scar| scar.gash() == charred).count(), 1);
+    assert_eq!(cut.clone().filter(|scar| scar.stops()).count(), 3);
+    assert_eq!(cut.filter(|scar| scar.gash() == charred).count(), 4);
 }
 
 #[test]

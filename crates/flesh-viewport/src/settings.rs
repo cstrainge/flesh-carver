@@ -1133,6 +1133,13 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             act: Action::Cuts,
         });
         if brushes.cuts {
+            list.push(Setting::Switch {
+                label: "Break bones",
+                more: "Digs through bones too. Off, a cut ends at the bone and lays it bare"
+                    .to_owned(),
+                is_on: brushes.breaks_bones,
+                act: Action::BreaksBones,
+            });
             list.push(hint(if Brushes::can_cut(brushes.picked) {
                 "It cuts as deep as you dig. The view does not show the layers yet, but exported \
                  textures do."

@@ -6,11 +6,11 @@
 //! again for that, however a slider moves: only the pages that a sheet has clay on are added
 //! up anew, and only those go to the graphics card.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rayon::prelude::*;
 
-use super::{Arc, CHILDREN, Cell, Clay, EMPTY, MADE, Ordering, Page, Patch};
+use super::{Arc, CHILDREN, Cell, Clay, EMPTY, MADE, Ordering, PAGE, Page, Patch};
 
 /// A brick and the grid that it is on.
 type Key = ([i32; 3], u8);
@@ -30,6 +30,8 @@ pub struct Stack {
     mix: Arc<Clay>,
     /// The clay that is always there comes first.
     seen: Vec<Seen>,
+    /// What was brought back up to a bone, because all of them together dug into it.
+    lifted: HashSet<Key>,
 }
 
 /// Something that is different whenever the clay is.
@@ -80,6 +82,7 @@ impl Stack {
         Self {
             mix: Arc::new(mix),
             seen: vec![seen],
+            lifted: HashSet::new(),
         }
     }
 
@@ -121,6 +124,11 @@ impl Stack {
         mix.clock += 1;
         let worn = all.iter().filter(|(_, _, weight)| *weight > 0.0);
         mix.cuts = worn.flat_map(|(_, clay, _)| clay.cuts()).collect();
+        let terms = all.iter().filter(|(_, _, weight)| *weight != 0.0);
+        let terms: Vec<_> = terms.map(|(_, clay, weight)| (*clay, *weight)).collect();
+        let stops = |clay: &&Clay| clay.strokes.iter().any(|(deed, _)| deed.stops());
+        let stopping = terms.iter().map(|(clay, _)| *clay).find(stops);
+        let floor = stopping.and_then(|clay| clay.floor.clone());
         for (name, clay, weight) in all {
             let known = self.seen.iter().position(|seen| seen.name == name);
             let known = known.unwrap_or_else(|| {
@@ -151,6 +159,25 @@ impl Stack {
                 seen.weight = weight;
             }
         }
+        // Each of them ends at the bones by itself, and so has the sum of them to.
+        let mut worn = self.seen.iter().filter(|seen| seen.weight != 0.0);
+        let floor = floor.filter(|_| worn.nth(1).is_some());
+        if !mix.stands_on(floor.as_deref()) {
+            dirty.extend(self.seen.iter().flat_map(|seen| seen.pages.keys()));
+            mix.stand_on(floor);
+        }
+        let cell = |(at, grid): &Key| Clay::cell_of(*at, usize::from(*grid));
+        let cells: HashSet<_> = match self.lifted.is_empty() && mix.floor.is_none() {
+            true => HashSet::new(),
+            false => dirty.iter().map(cell).collect(),
+        };
+        self.lifted.retain(|key| {
+            let is_again = cells.contains(&cell(key));
+            if is_again {
+                dirty.insert(*key);
+            }
+            !is_again
+        });
         let seen = &self.seen;
         let mixed = dirty.par_iter().map(|key| {
             let shown = seen.iter().filter(|seen| seen.weight != 0.0);
@@ -206,6 +233,25 @@ impl Stack {
             {
                 mix.write(page, values);
             }
+        }
+        if mix.floor.is_some() {
+            let mut dug: BTreeSet<_> = cells.iter().map(|at| (0, *at)).collect();
+            let finest = dirty.iter().filter(|(_, grid)| *grid == 2);
+            dug.extend(finest.map(|(at, _)| (2, *at)));
+            // One that goes through a bone by itself still does.
+            mix.begin();
+            let lifted = mix.lift(&dug, |_, at, grid| {
+                let mut least = Box::new([f32::INFINITY; PAGE]);
+                for (clay, weight) in &terms {
+                    let own = clay.heights(at, grid, false);
+                    let both = least.iter_mut().zip(&*own);
+                    both.for_each(|(least, own)| *least = least.min(weight * own));
+                }
+                least
+            });
+            mix.patch = Patch::default();
+            let lifted = lifted.into_iter().map(|(grid, at)| (at, grid as u8));
+            self.lifted.extend(lifted);
         }
         mix.measure();
         self.mix.clone()

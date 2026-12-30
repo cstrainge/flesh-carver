@@ -792,6 +792,17 @@ pub(super) mod tests {
         assert!(cut.cuts() && cut.brush().unwrap().1 < 0.0);
         let fill = dig(&mut studio, true);
         assert!(!fill.cuts() && fill.brush().unwrap().1 > 0.0);
+        // A cut ends at the bones, and so does all that is done to the wound, unless told not to.
+        assert!(cut.stops() && fill.stops());
+        let clay = &studio.clay;
+        assert_eq!(
+            clay.is_behind(&studio.resting_shape(), &studio.strokes),
+            Some(0)
+        );
+        brushes.breaks_bones = true;
+        studio.set_brushes(brushes);
+        assert!(!dig(&mut studio, false).stops());
+        studio.undo();
         let names = |studio: &Studio| -> Vec<String> {
             let masks = studio.masks().iter();
             masks.map(|mask| mask.name.to_string()).collect()

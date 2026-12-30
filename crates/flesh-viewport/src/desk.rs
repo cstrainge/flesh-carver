@@ -754,6 +754,7 @@ pub enum Action {
     Inside(Within),
     /// Whether brushes cut the skin open.
     Cuts(bool),
+    BreaksBones(bool),
     LockMask(bool),
     /// Up is on top of the next one.
     MoveMask(usize, bool),
