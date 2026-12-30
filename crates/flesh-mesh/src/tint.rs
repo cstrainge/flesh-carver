@@ -98,17 +98,16 @@ impl Tint {
         let asks_depth = ground.asks_depth();
         let skin_corner = |p: Vec3, out: Vec3| Corner {
             relief: ground.reliefs(p, out, &sizes, |p| ground.skin_distance(p)),
-            depth: if asks_depth {
-                ground.depth(p, out)
-            } else {
-                [0.0; 2]
-            },
+            depth: ground.depth(p, out, asks_depth),
         };
         // Skin is drawn up to what came through it. Once that moves, the skin under it shows too.
-        let is_pierced = field.plates().iter().any(|plate| plate.peel > 0.0);
+        let pierced = field.plates().iter().filter(|plate| plate.peel > 0.0);
+        let pierced: Vec<_> = pierced.map(|plate| (plate.center, plate.reach())).collect();
         let to_skin = |p: Vec3| {
             let whole = ground.skin_distance(p);
-            if !is_pierced {
+            // Measuring it once more is slow, and further away it makes no difference.
+            let is_near = |(middle, reach): &(Vec3, f32)| p.distance(*middle) < reach + whole.abs();
+            if !pierced.iter().any(is_near) {
                 return whole;
             }
             let shown = field.shown_skin(p);
@@ -128,7 +127,7 @@ impl Tint {
                 (spots, clay + swelling)
             }),
             sizes: &sizes,
-            corner: (has_relief || asks_depth).then_some(&skin_corner),
+            corner: (has_relief || asks_depth != [false; 2]).then_some(&skin_corner),
             seams: &|p, radius| ground.seams_near(p, radius, None),
             look: &|p, out, near| ground.skin_tint(p, out, near),
         };
