@@ -1,33 +1,51 @@
-//! The page with the preferences: the hints, every command with its keys, and taking all of
+//! The page with the preferences: the hints, the base clay, every command with its keys, and taking all of
 //! that to another computer.
 //!
 //! A click on a key waits for the new one. If something has that already, it says what, and asks.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{Arc, LazyLock},
+};
 
 use flesh_viewport::{
-    colors::{ALARM, BONE, DIM, EDGE, OXBLOOD, PANEL, RAISED},
+    base_clay,
+    colors::{ALARM, BONE, Color, DIM, EDGE, OXBLOOD, PANEL, RAISED},
     commands::{Changes, Command, Entry, Keys},
     desk::Action,
     find,
     hand::{Key, Modifiers},
     keymap::{Cap, Keymap, Role},
+    place::Panels,
+    portrait,
     prefs::{Import, Preference},
 };
 use gpui::{
-    AnyElement, Bounds, Context, Entity, Focusable, FontWeight, Pixels, SharedString, Subscription,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    AnyElement, Bounds, Context, Entity, Focusable, FontWeight, Pixels, RenderImage, SharedString,
+    Subscription, UniformListScrollHandle, Window, div, img, prelude::*, px, uniform_list,
 };
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 
-use super::{Shell, button_like, card};
+use super::{Shell, button_like, card, over_all, plate};
 use crate::{
+    colors::Picker,
     help::rich,
     look::{self, DEEP, with_tip},
     paint::color as tint,
 };
 
 const ROW: f32 = 46.0;
+
+/// A ball of each ready clay. Made once, because GPUI keeps every picture that it ever drew.
+static BALLS: LazyLock<Vec<Option<Arc<RenderImage>>>> = LazyLock::new(|| {
+    let balls = base_clay::READY.iter().map(|(_, clay)| {
+        // As bright as the light over the creature makes it.
+        let rgb = clay.map(|part| (1.5 * f32::from(part)).min(255.0) as u8);
+        look::clay_ball("Clay", Some(Color { rgb, strength: 1.0 }))
+    });
+    balls.collect()
+});
 
 /// A new key that something has already.
 struct Clash {
@@ -48,8 +66,12 @@ pub struct Preferences {
     clash: Option<Clash>,
     /// Whether it asks what to export.
     exports: bool,
+    /// Whether it shows the colors for clay, beside the creature.
+    shows_clay: bool,
     /// Where the rows of buttons are, for the tests.
     places: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    /// How many bytes the small pictures of creatures take up, once the disk has said so.
+    pictures: Option<u64>,
     /// What just happened.
     told: Option<String>,
     _typed: Subscription,
@@ -109,6 +131,15 @@ fn lines(entries: Vec<Entry>, text: &str, only_changed: bool, keymap: &Keymap) -
     found.map(Line::Entry).collect()
 }
 
+/// How much of the disk that is, for people.
+fn amount(bytes: u64) -> String {
+    match bytes as f64 / 1e6 {
+        0.0 => "0 MB".to_owned(),
+        few if few < 1.0 => "less than 1 MB".to_owned(),
+        many => format!("{many:.0} MB"),
+    }
+}
+
 impl Shell {
     pub fn open_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preferences.is_some() {
@@ -135,11 +166,37 @@ impl Shell {
             waiting: None,
             clash: None,
             exports: false,
+            shows_clay: false,
             places: Rc::default(),
+            pictures: None,
             told: None,
             _typed: typed,
         });
         self.app.set_panels(true, true);
+        self.weigh_pictures(cx);
+        cx.notify();
+    }
+
+    pub fn open_base_clay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_preferences(window, cx);
+        self.leave_preferences_field(window, cx);
+        self.side.picker = Some(Picker::base_clay(self.app.desk().clay));
+        if let Some(page) = &mut self.preferences {
+            page.shows_clay = true;
+            page.waiting = None;
+            page.clash = None;
+            page.told = None;
+        }
+        cx.notify();
+    }
+
+    fn leave_base_clay(&mut self, cx: &mut Context<Self>) {
+        // A drag may still be going on, and ends with the button.
+        self.side.picker = None;
+        self.app.answer(Vec::new(), None, false);
+        if let Some(page) = &mut self.preferences {
+            page.shows_clay = false;
+        }
         cx.notify();
     }
 
@@ -187,6 +244,8 @@ impl Shell {
         if key == Some(Key::Escape) {
             if page.waiting.take().is_some() || page.clash.take().is_some() || page.exports {
                 page.exports = false;
+            } else if page.shows_clay {
+                self.leave_base_clay(cx);
             } else if self.app.import().is_some() {
                 self.prefer(Preference::Leave, window, cx);
             } else {
@@ -351,6 +410,9 @@ impl Shell {
 
     pub fn show_preferences(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let page = self.preferences.as_ref()?;
+        if page.shows_clay {
+            return Some(self.shows_base_clay(page, cx));
+        }
         let import = self.app.import();
         let inside = match (import, page.exports) {
             (Some(import), _) => self.imports(import, cx),
@@ -412,19 +474,38 @@ impl Shell {
         .flex_1()
         .min_h_0();
         let shows = desk.shows_help;
-        let hints = div()
+        let hints = look::button("hints", shows)
+            .child(if shows { "On" } else { "Off" })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.act(Action::ShowHelp(!shows), window, cx);
+            }));
+        let hints = with_tip(hints, "What the tool does, and which keys to hold");
+        let [red, green, blue] = desk.clay;
+        let dot = div()
+            .size(px(16.0))
+            .rounded_full()
+            .border_1()
+            .border_color(tint(BONE))
+            .bg(gpui::rgb(u32::from_be_bytes([0, red, green, blue])));
+        let clay = look::button("base clay", false)
+            .child(dot)
+            .child(base_clay::name(desk.clay))
+            .on_click(cx.listener(|this, _, window, cx| this.open_base_clay(window, cx)));
+        let clay = with_tip(clay, "The color of everything you haven't painted yet");
+        let named = |button: gpui::Stateful<gpui::Div>, what: String| {
+            let row = div().flex().flex_none().items_center().gap_2();
+            row.child(button).child(what)
+        };
+        let switches = div()
             .flex()
             .flex_none()
+            .flex_wrap()
             .items_center()
-            .gap_3()
-            .child(
-                look::button("hints", shows)
-                    .child(if shows { "On" } else { "Off" })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.act(Action::ShowHelp(!shows), window, cx);
-                    })),
-            )
-            .child("Hints at the bottom: what the tool does, and which keys to hold");
+            .gap_x_5()
+            .gap_y_2()
+            .child(named(hints, "Hints at the bottom".to_owned()))
+            .child(named(clay, "Base clay color".to_owned()))
+            .child(self.pictures(page, named, cx));
         let only = page.only_changed;
         let search = div()
             .flex()
@@ -514,13 +595,149 @@ impl Shell {
             .flex_1()
             .min_h_0()
             .gap_3()
-            .child(hints)
+            .child(switches)
             .child(search)
             .children(nothing)
             .children((count > 0).then_some(rows))
             .children(page.clash.as_ref().map(|clash| self.asks(clash, cx)))
             .children(told)
             .child(ends)
+            .into_any_element()
+    }
+
+    /// Asks the disk on the side how much the small pictures take up.
+    fn weigh_pictures(&self, cx: &mut Context<Self>) {
+        let size = cx.background_spawn(async { portrait::size() });
+        cx.spawn(async move |this, cx| {
+            let size = size.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(page) = &mut this.preferences {
+                    page.pictures = Some(size);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn empty_pictures(&mut self, cx: &mut Context<Self>) {
+        let emptied = cx.background_spawn(async { portrait::empty() });
+        cx.spawn(async move |this, cx| {
+            let told = match emptied.await {
+                Ok(freed) => format!(
+                    "Freed {}. Your creatures are untouched, and the pictures come back as you \
+                     open them.",
+                    amount(freed)
+                ),
+                Err(error) => format!("Some of the small pictures are still there: {error}"),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.tell(told, cx);
+                this.weigh_pictures(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Throws out the small pictures, and says how much they take up.
+    fn pictures(
+        &self,
+        page: &Preferences,
+        named: impl Fn(gpui::Stateful<gpui::Div>, String) -> gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let empty = match page.pictures {
+            Some(1..) => {
+                let button = look::button("empty pictures", false)
+                    .child("Empty")
+                    .on_click(cx.listener(|this, _, _, cx| this.empty_pictures(cx)));
+                let more = "Throws out the pictures in Open recent and Prefabs to free the \
+                            space. Your creatures stay, and the pictures are made again";
+                with_tip(button, more)
+            }
+            _ => look::dead_button("empty pictures", "There are none").child("Empty"),
+        };
+        let size = page.pictures.map(|size| format!(", {}", amount(size)));
+        named(empty, format!("Small pictures{}", size.unwrap_or_default()))
+    }
+
+    /// Beside the creature, which shows the color at once.
+    fn shows_base_clay(&self, page: &Preferences, cx: &mut Context<Self>) -> AnyElement {
+        let clay = self.app.desk().clay;
+        let ready = base_clay::READY.iter().zip(BALLS.iter());
+        let ready = ready.map(|((name, color), ball)| {
+            let color = *color;
+            div()
+                .id(*name)
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .py_1()
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(tint(if color == clay { BONE } else { PANEL }))
+                .hover(|style| style.bg(tint(EDGE)))
+                .cursor_pointer()
+                .children(ball.clone().map(|ball| img(ball).size(px(36.0))))
+                .child(div().text_size(px(12.0)).whitespace_nowrap().child(*name))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.prefer(Preference::Clay(color), window, cx);
+                }))
+        });
+        let ready: Vec<_> = ready.collect();
+        let undo = match self.app.can_undo_preference() {
+            true => look::button("undo clay", false)
+                .child("Undo")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.prefer(Preference::Undo, window, cx);
+                })),
+            false => {
+                look::dead_button("undo clay", "You haven't changed anything yet").child("Undo")
+            }
+        };
+        let done = look::button("clay done", true)
+            .child("Done")
+            .on_click(cx.listener(|this, _, _, cx| this.leave_base_clay(cx)));
+        let ends = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .child(undo)
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(tint(DIM))
+                    .child(base_clay::name(clay)),
+            )
+            .child(done)
+            .on_children_prepainted({
+                let places = page.places.clone();
+                move |all, _, _| *places.borrow_mut() = all
+            });
+        let more = "Only what you haven't painted. Your creature file stays the same.";
+        let inside = div()
+            .id("base clay colors")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(div().flex_none().text_color(tint(DIM)).child(more))
+            .child(div().flex().flex_none().gap_1().children(ready))
+            .child(self.base_clay_picker(clay, cx));
+        let panel = plate(330.0)
+            .p_4()
+            .child(div().flex_none().text_xl().child("Base clay color"))
+            .child(inside)
+            .child(ends);
+        over_all()
+            .bg(tint(PANEL.faded(0.0)))
+            .justify_end()
+            .id("base clay page")
+            .child(panel)
             .into_any_element()
     }
 
@@ -694,11 +911,10 @@ impl Shell {
             .into_iter()
             .filter_map(|(what, folder)| Some(format!("{what}: {}", folder?.display())))
             .collect();
+        let open = "Also has your pinned tools, what is open and folded";
         let own = match known.is_empty() {
-            true => "Right now that is the same as the other one, because Flesh Carver doesn't \
-                     know any of your folders yet."
-                .to_owned(),
-            false => format!("Also has these folders of yours. {}", known.join(". ")),
+            true => format!("{open}."),
+            false => format!("{open}, and these folders of yours. {}", known.join(". ")),
         };
         let choice = |text: &'static str, more: String, color, is_whole: bool| {
             let button = button_like(text.into(), color).on_click(cx.listener(
@@ -753,10 +969,29 @@ impl Shell {
             };
             Some((what.to_owned(), shown(old), shown(Some(new))))
         });
+        let now = self.app.panels();
+        let mut panels = Vec::new();
+        if let Some(new) = &import.panels {
+            let pins = |panels: &Panels| match &panels.pins {
+                None => "as they came".to_owned(),
+                Some(pins) if pins.is_empty() => "none".to_owned(),
+                Some(pins) => pins.join(", "),
+            };
+            if new.pins != now.pins {
+                panels.push(("Pinned tools".to_owned(), pins(&now), pins(new)));
+            }
+            let open =
+                |panels: &Panels| (panels.hides_settings, panels.help, panels.folded.clone());
+            if open(new) != open(&now) {
+                let what = "What is open and folded".to_owned();
+                panels.push((what, "as it is".to_owned(), "as in the file".to_owned()));
+            }
+        }
         let changes = import.changes.iter();
         let changes = changes.map(|one| (one.what.clone(), one.from.clone(), one.to.clone()));
         let rows: Vec<_> = changes
             .chain(folders)
+            .chain(panels)
             .map(|(what, from, to)| {
                 div()
                     .flex()

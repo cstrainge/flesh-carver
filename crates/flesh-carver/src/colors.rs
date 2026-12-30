@@ -3,8 +3,11 @@
 use std::{cell::Cell, rc::Rc};
 
 use flesh_viewport::{
+    base_clay,
     colors::{BONE, Color, DIM, EDGE, PANEL},
+    desk::Action,
     plain,
+    prefs::Preference,
     settings::{Group, Setting},
 };
 use gpui::{
@@ -16,14 +19,22 @@ use crate::{paint::color as tint, window::Shell};
 
 /// The color that is open to be changed.
 pub struct Picker {
-    /// Of its group and of its own.
-    names: [String; 2],
+    of: Of,
     /// Its hue, how strong and how bright it is, from 0 to 1. Kept here, because gray has no
     /// hue to find again.
     shade: [f32; 3],
     /// What that looks like, as the creature keeps it.
     color: [f32; 3],
     held: Option<(Part, Bounds<Pixels>)>,
+}
+
+/// What has the color.
+#[derive(Clone, PartialEq)]
+enum Of {
+    /// A setting, with the name of its group and its own.
+    Setting([String; 2]),
+    /// All clay that nobody has painted.
+    BaseClay,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -33,6 +44,16 @@ enum Part {
 }
 
 impl Picker {
+    pub fn base_clay(clay: [u8; 3]) -> Self {
+        let color = base_clay::linear(clay).to_array();
+        Self {
+            of: Of::BaseClay,
+            shade: shade(color),
+            color,
+            held: None,
+        }
+    }
+
     pub fn is_held(&self) -> bool {
         self.held.is_some()
     }
@@ -48,7 +69,8 @@ impl Shell {
     ) -> AnyElement {
         let open = |label: &str| {
             let picker = self.side.picker.as_ref();
-            picker.filter(|picker| picker.names == [group.title.as_str(), label])
+            let is_it = |of: &Of| matches!(of, Of::Setting([title, own]) if *title == group.title && own == label);
+            picker.filter(|picker| is_it(&picker.of))
         };
         let swatches = colors.iter().map(|(label, color)| {
             let names = [group.title.clone(), (*label).to_owned()];
@@ -71,7 +93,7 @@ impl Shell {
                 .child(*label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.side.picker = (!is_open).then(|| Picker {
-                        names: names.clone(),
+                        of: Of::Setting(names.clone()),
                         shade: shade(color),
                         color,
                         held: None,
@@ -91,7 +113,10 @@ impl Shell {
                 .zip(color)
                 .all(|(a, b)| (a - b).abs() < 0.01);
             let shade = if is_same { picker.shade } else { shade(color) };
-            self.picker(shade, cx)
+            let picker = self.picker(shade, cx);
+            let how = "Drag to pick. Click the color again to close.";
+            let how = div().text_size(px(12.0)).text_color(tint(DIM)).child(how);
+            picker.child(how)
         });
         div()
             .flex()
@@ -102,7 +127,24 @@ impl Shell {
             .into_any_element()
     }
 
-    fn picker(&self, [hue, strong, bright]: [f32; 3], cx: &mut Context<Self>) -> AnyElement {
+    /// To pick the color of clay that nobody has painted.
+    pub fn base_clay_picker(
+        &self,
+        clay: [u8; 3],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        // The hue of gray and of black is only known from before, unless undo or a ready one
+        // changed the color since.
+        let picker = self.side.picker.as_ref();
+        let same = picker.filter(|picker| picker.of == Of::BaseClay && picked(picker) == clay);
+        let shade = same.map_or_else(
+            || shade(base_clay::linear(clay).to_array()),
+            |picker| picker.shade,
+        );
+        self.picker(shade, cx)
+    }
+
+    fn picker(&self, [hue, strong, bright]: [f32; 3], cx: &mut Context<Self>) -> gpui::Div {
         const DOT: f32 = 14.0;
         let clear = |color: Hsla| Hsla { a: 0.0, ..color };
         let fade = |angle, from: Hsla, to: Hsla| {
@@ -189,13 +231,6 @@ impl Shell {
             .bg(tint(PANEL))
             .child(held(Part::Square, square))
             .child(held(Part::Bar, bar))
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(tint(DIM))
-                    .child("Drag to pick. Click the color again to close."),
-            )
-            .into_any_element()
     }
 
     /// Goes on picking. Returns whether a color is held at all.
@@ -225,11 +260,23 @@ impl Shell {
             Part::Bar => picker.shade[0] = across,
         }
         picker.color = linear(picker.shade);
-        let (color, names) = (picker.color, picker.names.clone());
+        let color = picker.color;
+        let action = match picker.of.clone() {
+            Of::BaseClay => Some(Action::Prefer(Preference::Clay(shown(color).rgb))),
+            Of::Setting(names) => self.picked_setting(&names, color),
+        };
+        self.app.answer(action.into_iter().collect(), None, true);
+        self.follow(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// What gives a setting this color.
+    fn picked_setting(&self, names: &[String; 2], color: [f32; 3]) -> Option<Action> {
         // The settings are made anew each time, so it is looked up by its name.
         let groups = plain::groups(&self.app.desk());
         let group = groups.iter().find(|group| group.title == names[0]);
-        let action = group.and_then(|group| {
+        group.and_then(|group| {
             group.settings.iter().find_map(|setting| {
                 let Setting::Colors { colors, act } = setting else {
                     return None;
@@ -239,11 +286,7 @@ impl Shell {
                 all[at] = color;
                 Some(act(&all))
             })
-        });
-        self.app.answer(action.into_iter().collect(), None, true);
-        self.follow(window, cx);
-        cx.notify();
-        true
+        })
     }
 
     pub fn drop_color(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -256,6 +299,11 @@ impl Shell {
         cx.notify();
         true
     }
+}
+
+/// The color that was picked, as on the screen.
+fn picked(picker: &Picker) -> [u8; 3] {
+    shown(picker.color).rgb
 }
 
 fn shown(color: [f32; 3]) -> Color {
