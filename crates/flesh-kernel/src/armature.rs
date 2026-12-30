@@ -2834,6 +2834,12 @@ impl Armature {
             let heads = field.heads().iter().filter(|head| head.is_one_with_skin());
             rest.set_heads(heads.map(PosedHead::resting).collect());
             field.set_one_skin(rest);
+            let is_free = |part: &Part| {
+                let name = part.name.split_once("/strap/").map(|(name, _)| name);
+                let mut straps = self.straps.iter().filter(|strap| strap.free > 0.0);
+                straps.any(|strap| Some(&*strap.name) == name)
+            };
+            field.hold_in_skin(|part| is_strap(part) && !is_free(part));
         }
         field.set_anatomy(fleshed.anatomy(&owners, field.parts(), &frames));
         let starts = self.limb_starts();

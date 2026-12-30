@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     fmt::Debug,
+    ops::Range,
     sync::{Arc, OnceLock},
 };
 
@@ -26,6 +27,12 @@ const PULL: f32 = 3.0;
 const BURIED: f32 = 0.02;
 /// Something laid this far above the bare flesh, in meters, was laid on the muscle there.
 const ON_TOP: f32 = 0.01;
+/// How often a strung muscle is pulled toward the skin at most.
+const PULLS: usize = 8;
+/// A strung muscle is pulled in only where there is more air under it than this, in its own
+/// thickness, and then until there is no more than that.
+const SHOWS: f32 = 0.8;
+const CLOSED: f32 = 0.2;
 
 /// Sculpted relief that sits on top of the smooth flesh.
 pub trait Detail: Debug + Send + Sync {
@@ -626,6 +633,95 @@ impl Field {
     /// rest, with the heads that go with them.
     pub(crate) fn set_one_skin(&mut self, rest: Self) {
         self.one_skin = OneSkin::new(rest, &self.parts, &self.heads).map(Arc::new);
+        self.measure();
+    }
+
+    /// Pulls strung muscles into the one skin where there is air under them, as far as `is_held`
+    /// says. They are laid on the bones one by one, and in a hard bend the skin is elsewhere.
+    pub(crate) fn hold_in_skin(&mut self, is_held: impl Fn(&Part) -> bool + Sync) {
+        let Some(skin) = self.one_skin.clone() else {
+            return;
+        };
+        let distance = |p: Vec3| self.boned(&skin, p);
+        let pulled = |p: Vec3, thick: f32| {
+            let mut at = p;
+            let mut air = distance(at) - thick;
+            if air < SHOWS * thick {
+                return p;
+            }
+            for _ in 0..PULLS {
+                if air <= CLOSED * thick {
+                    break;
+                }
+                let step = 0.1 * thick;
+                let slant =
+                    Vec3::AXES.map(|axis| distance(at + step * axis) - distance(at - step * axis));
+                let next = at - air * Vec3::from(slant).normalize_or_zero();
+                let left = distance(next) - thick;
+                // Deep in a fold the skin does not say which way it is.
+                if left > 0.8 * air {
+                    break;
+                }
+                (at, air) = (next, left);
+            }
+            at
+        };
+        // Pieces that follow each other share a point.
+        let mut chains: Vec<Range<usize>> = Vec::new();
+        for (i, part) in self.parts.iter().enumerate() {
+            if !part.is_muscle || !is_held(part) {
+                continue;
+            }
+            match chains.last_mut() {
+                Some(chain) if chain.end == i && part.continues => chain.end += 1,
+                _ => chains.push(i..i + 1),
+            }
+        }
+        let moved = chains.par_iter().map(|chain| {
+            let pieces = &self.parts[chain.clone()];
+            let shift = |p: Vec3, thick: f32| pulled(p, thick) - p;
+            let mut points: Vec<Vec3> = pieces
+                .iter()
+                .map(|part| shift(part.posed.start(), part.posed.radii()[0]))
+                .collect();
+            let last = &pieces[pieces.len() - 1].posed;
+            points.push(shift(last.end(), last.radii()[1]));
+            // What is between two points goes in with both of them.
+            for (i, part) in pieces.iter().enumerate() {
+                let posed = &part.posed;
+                let middle = posed.middle(0.5) + points[i].midpoint(points[i + 1]);
+                let more = shift(middle, posed.radius(0.5));
+                points[i] += more;
+                points[i + 1] += more;
+            }
+            if points.iter().all(|shift| *shift == Vec3::ZERO) {
+                return None;
+            }
+            let moved = pieces.iter().zip(points.windows(2)).map(|(part, shift)| {
+                let posed = &part.posed;
+                posed.between([posed.start() + shift[0], posed.end() + shift[1]])
+            });
+            let moved: Vec<TaperedCapsule> = moved.collect();
+            let air = |piece: &TaperedCapsule| {
+                let looks = [0.0, 0.25, 0.5, 0.75, 1.0];
+                let air = looks.map(|t| distance(piece.middle(t)) - piece.radius(t));
+                air.into_iter().fold(f32::MIN, f32::max)
+            };
+            let was = pieces.iter().map(|part| air(&part.posed));
+            let now = moved.iter().map(air);
+            // A bow between two points can come out where they went in.
+            let is_better = now.fold(f32::MIN, f32::max) < was.fold(f32::MIN, f32::max);
+            is_better.then_some(moved)
+        });
+        let moved: Vec<Option<Vec<TaperedCapsule>>> = moved.collect();
+        for (chain, moved) in chains.into_iter().zip(moved) {
+            for (part, piece) in self.parts[chain]
+                .iter_mut()
+                .zip(moved.into_iter().flatten())
+            {
+                part.posed = piece;
+            }
+        }
         self.measure();
     }
 
@@ -1529,10 +1625,7 @@ impl Field {
         let shortcuts = self.shortcuts.as_ref();
         let near = shortcuts.and_then(|shortcuts| shortcuts.near(self, p));
         let nearest = if let Some(skin) = &self.one_skin {
-            let crease = skin.crease(p);
-            let bent = if crease < 1.0 { skin.distance(p) } else { 0.0 };
-            let stiff = if crease > 0.0 { self.as_stiff(p) } else { 0.0 };
-            self.muscled(bent + crease * (stiff - bent), p)
+            self.muscled(self.boned(skin, p), p)
         } else if let Some(Near {
             members, groups, ..
         }) = near
@@ -1564,6 +1657,14 @@ impl Field {
             Some(_) => nearest,
             None => nearest - self.squeezed(p),
         }
+    }
+
+    /// Distance to the one skin without the muscles, creased on the inside of hard bends.
+    fn boned(&self, skin: &OneSkin, p: Vec3) -> f32 {
+        let crease = skin.crease(p);
+        let bent = if crease < 1.0 { skin.distance(p) } else { 0.0 };
+        let stiff = if crease > 0.0 { self.as_stiff(p) } else { 0.0 };
+        bent + crease * (stiff - bent)
     }
 
     /// Distance to the flesh of the bones as if each of them were stiff.

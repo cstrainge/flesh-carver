@@ -868,7 +868,15 @@ fn paint_has_no_holes_over_thick_fat() {
         );
     }
     let scars = ScarRelief::default();
-    let shown = run(&card, &fat, &scars, Some(&mask), &points, true, PAINT_SHADER);
+    let shown = run(
+        &card,
+        &fat,
+        &scars,
+        Some(&mask),
+        &points,
+        true,
+        PAINT_SHADER,
+    );
     let mut painted = 0;
     let mut off: Vec<(f32, Vec3)> = Vec::new();
     for ([x, y, z, _], shown) in points.iter().zip(&shown) {

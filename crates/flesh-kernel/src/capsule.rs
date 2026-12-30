@@ -452,6 +452,30 @@ impl TaperedCapsule {
         }
     }
 
+    /// The same capsule between other ends.
+    pub(crate) fn between(&self, [start, end]: [Vec3; 2]) -> Self {
+        let bone = end - start;
+        let length = bone.length();
+        if self.inv_length == 0.0 || length < 1e-6 {
+            return Self {
+                start,
+                ..self.clone()
+            };
+        }
+        let axis = bone / length;
+        let turn = Quat::from_rotation_arc(self.axis, axis);
+        let mut capsule = Self {
+            start,
+            side: turn * self.side,
+            axis,
+            front: turn * self.front,
+            inv_length: 1.0 / length,
+            ..self.clone()
+        };
+        capsule.slope_bound = self.slope_bound.max(capsule.bowed_slope());
+        capsule
+    }
+
     pub fn distance(&self, p: Vec3) -> Distance {
         Distance {
             value: self.height(p),
