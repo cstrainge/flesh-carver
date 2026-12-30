@@ -8,7 +8,7 @@ use std::sync::{
 use std::thread;
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Clay, Coat, Field, Scar, Spread, Vec3};
+use flesh_kernel::{Brush, Clay, Coat, Field, Scar, Shades, Spread, Vec3};
 use flesh_mesh::{Coats, Tint, size_of};
 
 use super::{Place, Studio};
@@ -59,6 +59,7 @@ struct Glance {
     strokes: usize,
     clay: Vec<[u64; 2]>,
     labels: Vec<MaskLabel>,
+    shades: Shades,
 }
 
 /// Dropping it stops it.
@@ -137,6 +138,7 @@ impl Source {
     fn touched_since(&self, old: &Self) -> Option<Vec<(Vec3, f32)>> {
         let size = size_of(&self.field);
         if !self.has_labels_of(old)
+            || self.field.shades() != old.field.shades()
             || (size - size_of(&old.field)).abs() > 1e-4 * size
             || !self.field.is_still(&old.field)
         {
@@ -208,6 +210,7 @@ impl Studio {
             strokes: self.strokes.len(),
             clay: self.clay_stamps(),
             labels: self.masks.labels.clone(),
+            shades: self.shades,
         }
     }
 

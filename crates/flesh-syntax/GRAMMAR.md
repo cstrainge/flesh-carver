@@ -365,7 +365,8 @@ blade is a mix of these, and each goes for the whole limb except `solid`.
    right at it. That is what makes a nail, a claw or a horn look set in the flesh.
 7. `ridges` is how deep the grooves around it are, from 0 to 1, and `rings` how many there are
    along it, up to 60. Without `ridges` there are none.
-8. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
+8. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1. Without a color it is
+   clay, like everything that has none. How clay looks is up to whoever looks at it.
 9. `fade` is how much of `tip_color` there is at its end, from 0 to 1. `mottle` is how uneven
    the color is, from 0 for flat to 1 for dark and light blotches. Without them it is one flat
    color.
@@ -552,6 +553,7 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     1. `mouth_full` is how full and round the lips are, from 0 for skin on
     skin to 2, and 1 is as usual. `mouth_color` is the color of all that is behind the
     lips, such as `#5f1a22`, and `teeth_color` that of the tips of the teeth.
+    Without them they are clay.
     `mouth_ridges` is how much the roof of the mouth has ridges across it, from 0 for a
     smooth one, which it is by default, to 1. `mouth_gums` is how far from where the lips meet the gums are, up to 0.1. Then the teeth
     stand in a ridge behind the lips. With the same number as `teeth_length`, upper and
@@ -584,6 +586,9 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
 17. `teeth_blunt` is how blunt the teeth are, from 0 for points to 1 for pegs with round
     ends, and `teeth_flat` is how flat they are, from 0 for round to 1 for chisels. The
     front ones get the flattest. Both are 0 unless it says so.
+18. `teeth_sockets` is how far flesh rises around the roots of the teeth, from 0 for not at
+    all, which it is by default, to 1. Flesh then also makes way for teeth of the other jaw
+    that run into it, as long as they do.
 
 ## Eyes
 
@@ -622,6 +627,7 @@ eye eye1_left {
    default.
 10. `look_front` and `look_up` turn the ball, in radians. `bulge` pushes its front out, from
     0 to 1. `iris` and `white` are its colors, such as `#c08030`.
+    Without both it is clay, with the iris and pupil carved in.
 11. `lift` has a number for each point of the `rim`: how much further the edge stands out
     from the face there, up to 0.45. Without it, none does.
 
@@ -798,7 +804,7 @@ without an `outline`, cannot be drawn yet.
 14. `sink` is how much deeper it sinks when that joint bends as far as a knee does, in
     thicknesses, from -3 to 3. Below 0 it comes out.
 15. `color` is a color such as `#7A2A2A`, and `shine` goes from 0 to 1. Without them it is
-    dull bone.
+    dull clay.
 
 ## Strings
 

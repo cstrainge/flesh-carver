@@ -2,7 +2,10 @@ use std::f32::consts::TAU;
 
 use glam::{Vec2, Vec3};
 
-use crate::head::{cell, weights};
+use crate::{
+    Stuff,
+    head::{cell, weights},
+};
 
 /// Shut lips still show a line this wide.
 const LINE: f32 = 0.005;
@@ -118,12 +121,29 @@ const LEAST_STOP: f32 = 0.02;
 /// upper lip to where it does so in full.
 const CROSSING: [f32; 2] = [0.65, 0.85];
 const GUM_STEPS: usize = 48;
+/// The flesh around the root of a tooth: how much wider than the tooth, how far along it, and
+/// how softly that comes out of the lip.
+const SOCKET: f32 = 1.4;
+const SOCKET_HIGH: f32 = 0.16;
+pub(crate) const SOCKET_ROUND: f32 = 0.012;
+/// How much room flesh leaves around a tooth of the other jaw that runs through it, also for
+/// scales, from how far along that tooth on, and how round the rim is.
+const ROOM: f32 = 0.0045;
+const ROOM_FROM: f32 = 0.35;
+const ROOM_ROUND: f32 = 0.009;
+
 /// How far a tooth curves back, relative to how long it is.
 const HOOK: f32 = 0.1;
 /// Keeps the distance to a curved cone from changing faster than one goes.
 const TOOTH_STEP: f32 = 0.7;
+/// The flesh around a tooth goes along with its jaw this far from it, and fades over as much.
+const WITH_TOOTH: f32 = 0.004;
+/// Jaws have to be this far open for that, or the other lip would go along as well.
+const LIPS_PART: f32 = 0.1;
 /// The mouth ends this far in front of the skin. What melts into the head bulges out a little.
-const AHEAD: f32 = 0.055;
+/// Between open jaws no place counts as further from the skin than half of this, so clay
+/// that is thicker than that would hang between them in strings.
+const AHEAD: f32 = 0.09;
 /// The jaw turns as a whole down to here, in radians below the line of the mouth, unless a
 /// mouth says so. From there on back to the neck, the throat stretches.
 const THROAT: f32 = 1.9;
@@ -185,6 +205,9 @@ pub struct Mouth {
     /// How far the lower teeth stand outside the upper lip, between the upper ones, from 0
     /// for not at all to 1.
     pub cross: f32,
+    /// How far flesh rises around the roots of the teeth, and makes way for teeth of the other
+    /// jaw that run into it, from 0 for not at all to 1.
+    pub sockets: f32,
     /// How much longer the fangs are than the rest, from 0 for not at all to 1.
     pub fangs: f32,
     /// How far they lean out of the mouth, in radians. Below zero they lean in.
@@ -244,6 +267,7 @@ impl Default for Mouth {
             flat: 0.0,
             overbite: 0.0,
             cross: 0.0,
+            sockets: 0.0,
             fangs: 0.5,
             lean: 0.0,
             uneven: 0.0,
@@ -266,9 +290,9 @@ impl Default for Mouth {
 
 impl Mouth {
     /// The color inside of a mouth that does not say so.
-    pub const GUM: Vec3 = Vec3::new(0.115, 0.010, 0.017);
+    pub const GUM: Vec3 = Stuff::Mouth.standard();
     /// The color of teeth that do not say so.
-    pub const IVORY: Vec3 = Vec3::new(0.27, 0.21, 0.135);
+    pub const IVORY: Vec3 = Stuff::Tooth.standard();
     /// The furthest that a jaw opens.
     pub const WIDEST: f32 = 1.1;
     /// With its corners this far ahead there is no mouth left.
@@ -314,6 +338,7 @@ impl Mouth {
             flat: self.flat.clamp(0.0, 1.0),
             overbite: self.overbite.clamp(0.0, 1.0),
             cross: self.cross.clamp(0.0, 1.0),
+            sockets: self.sockets.clamp(0.0, 1.0),
             teeth: self.teeth.min(Self::MOST_TEETH),
             shaped: match self.shaped.min(Self::MOST_TEETH) {
                 shaped if shaped == self.teeth => 0,
@@ -394,6 +419,7 @@ impl Mouth {
             self.flat,
             self.overbite,
             self.cross,
+            self.sockets,
             self.line,
             self.corner,
             self.open,
@@ -1061,6 +1087,33 @@ impl Mouth {
         round_max(flesh, -hollow, self.round())
     }
 
+    /// Flesh that is `flesh` away with sockets around the `teeth`, before the hollow is taken
+    /// out of it, and how far the room for those teeth is.
+    pub(crate) fn socketed(&self, flesh: f32, q: Vec3, teeth: &[Tooth]) -> (f32, f32) {
+        if self.sockets <= 0.0 {
+            return (flesh, f32::INFINITY);
+        }
+        let on_jaw = self.on_jaw(q);
+        let nearest = teeth.iter().fold([f32::INFINITY; 2], |[gum, room], tooth| {
+            let q = if tooth.is_lower { on_jaw } else { q };
+            let q = Vec3::new(q.x.abs(), q.y, q.z);
+            [
+                gum.min(tooth.socket(q, self.sockets)),
+                room.min(tooth.room(q)),
+            ]
+        });
+        let gum = -round_max(-flesh, -nearest[0], SOCKET_ROUND);
+        (gum, nearest[1])
+    }
+
+    /// Takes the room for teeth out of flesh.
+    pub(crate) fn dented(&self, flesh: f32, room: f32) -> f32 {
+        if self.sockets <= 0.0 {
+            return flesh;
+        }
+        round_max(flesh, ROOM * self.sockets - room, ROOM_ROUND)
+    }
+
     /// `q` as it is seen from the lower jaw when that is shut.
     pub(crate) fn on_jaw(&self, q: Vec3) -> Vec3 {
         self.turned(q, self.open)
@@ -1134,6 +1187,26 @@ impl Mouth {
     /// How much this is the mouth of a flat face, whose corners do not go back when it opens.
     pub(crate) fn tightness(&self) -> f32 {
         (2.0 - 2.0 * self.round_corners / ROUND).clamp(0.0, 1.0)
+    }
+
+    /// How much of the way a point goes along with the jaw, if skin there goes `share` of it.
+    /// What stands up around a tooth goes along with that tooth, however far it reaches.
+    pub(crate) fn along_with_teeth(&self, q: Vec3, share: f32, teeth: &[Tooth]) -> f32 {
+        if self.sockets <= 0.0 || self.open <= 0.0 {
+            return share;
+        }
+        let on_jaw = self.on_jaw(q);
+        let away = teeth.iter().map(|tooth| {
+            let q = if tooth.is_lower { on_jaw } else { q };
+            let q = Vec3::new(q.x.abs(), q.y, q.z);
+            (tooth.socket(q, self.sockets), tooth.is_lower)
+        });
+        let Some((away, is_lower)) = away.min_by(|a, b| a.0.total_cmp(&b.0)) else {
+            return share;
+        };
+        let with = 1.0 - smooth((away / WITH_TOOTH - 1.0).clamp(0.0, 1.0));
+        let with = with * smooth((self.open / LIPS_PART).clamp(0.0, 1.0));
+        share + with * (f32::from(u8::from(is_lower)) - share)
     }
 
     /// The place in the open mouth of what is at `q` when it is shut, on the lower jaw.
@@ -1379,6 +1452,7 @@ impl Mouth {
                     flat: 1.0 / (1.0 - FLATTEST * flat),
                     blunt: self.blunt,
                     is_lower,
+                    is_outside,
                     index: i,
                 });
             }
@@ -1441,6 +1515,8 @@ pub struct Tooth {
     /// See [`Mouth::blunt`].
     pub blunt: f32,
     pub is_lower: bool,
+    /// Whether it hangs outside of the other lip.
+    pub is_outside: bool,
     /// Which one it is in its jaw, from the corner.
     pub index: usize,
 }
@@ -1449,6 +1525,24 @@ impl Tooth {
     /// Distance to it, and to the same tooth on the other side.
     pub(crate) fn distance(&self, q: Vec3) -> f32 {
         self.away(Vec3::new(q.x.abs(), q.y, q.z)) * TOOTH_STEP
+    }
+
+    /// Distance to the flesh around its root.
+    fn socket(&self, q: Vec3, sockets: f32) -> f32 {
+        let long = self.tip - self.root;
+        let t = (q - self.root).dot(long) / long.length_squared();
+        let on = self.root + long * t.clamp(0.0, SOCKET_HIGH);
+        q.distance(on) - SOCKET * self.radius * sockets
+    }
+
+    /// Distance to its outer part, which other flesh makes way for.
+    fn room(&self, q: Vec3) -> f32 {
+        if !self.is_outside {
+            return f32::INFINITY;
+        }
+        let long = self.tip - self.root;
+        let t = ((q - self.root).dot(long) / long.length_squared()).clamp(0.0, 1.0);
+        self.away(q) * TOOTH_STEP + (ROOM_FROM - t).max(0.0) * long.length()
     }
 
     /// About how far it is from its surface.
@@ -1547,7 +1641,7 @@ fn round_max(a: f32, b: f32, round: f32) -> f32 {
 }
 
 /// From 0 to 1, slowly at both ends.
-fn smooth(x: f32) -> f32 {
+pub(crate) fn smooth(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
 }

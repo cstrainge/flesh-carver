@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use flesh_kernel::{Field, Mat3, Quat, Scar, Vec2, Vec3};
-use flesh_mesh::{Hold, StripBone, StripMesh, Strips, Texture};
+use flesh_mesh::{Hold, Strand, StripBone, StripMesh, Strips, Texture};
 use rayon::prelude::*;
 
 use crate::{
@@ -66,7 +66,16 @@ pub fn strips(flesh: &Field, strokes: &[Vec<Scar>], budgets: [usize; 3], side: u
     let panels = panels(flesh, strokes);
     let feathers: Vec<_> = panels.iter().flat_map(|panel| &panel.feathers).collect();
     if locks.is_empty() && feathers.is_empty() {
-        return Growth::default();
+        let bones: Vec<_> = panels.into_iter().map(|panel| panel.bone).collect();
+        let hidden = (!bones.is_empty()).then(|| Strips {
+            name: "feathers".into(),
+            bones,
+            versions: Default::default(),
+        });
+        return Growth {
+            strips: hidden.into_iter().collect(),
+            pictures: Vec::new(),
+        };
     }
 
     let (hair_kinds, hair_kind) = kinds(&locks.iter().map(|lock| &lock.lock).collect::<Vec<_>>());
@@ -117,6 +126,40 @@ pub fn strips(flesh: &Field, strokes: &[Vec<Scar>], budgets: [usize; 3], side: u
 pub fn feather_bones(flesh: &Field, strokes: &[Vec<Scar>]) -> Vec<StripBone> {
     let panels = panels(flesh, strokes).into_iter();
     panels.map(|panel| panel.bone).collect()
+}
+
+/// All hair and feathers on `flesh`, which may be posed, for a print.
+pub fn strands(flesh: &Field, strokes: &[Vec<Scar>]) -> Vec<Strand> {
+    let all: Vec<_> = strokes.iter().flatten().collect();
+    let locks = all.par_iter().filter_map(|scar| rooted(flesh, scar, 0));
+    let mut strands: Vec<_> = locks
+        .map(|rooted| Strand {
+            points: rooted.lock.points().to_vec(),
+            side: None,
+        })
+        .collect();
+    let feathers = panels(flesh, strokes)
+        .into_iter()
+        .flat_map(|panel| panel.feathers);
+    strands.extend(feathers.map(|lock| {
+        let points = lock.points().iter().enumerate();
+        let points = points.map(|(i, (at, wide))| {
+            let t = i as f32 / (lock.points().len() - 1) as f32;
+            (*at, wide * vane(t))
+        });
+        Strand {
+            points: points.collect(),
+            side: lock.vane_side(),
+        }
+    }));
+    strands
+}
+
+/// How far a feather goes to the sides at a place from 0 at its root to 1 at its tip, relative
+/// to the most. As in hair.wgsl.
+fn vane(t: f32) -> f32 {
+    let open = (t / 0.3).clamp(0.0, 1.0);
+    (open * open * (3.0 - 2.0 * open) * (1.0 - t.powi(5))).sqrt()
 }
 
 fn rooted<'a>(flesh: &Field, scar: &'a Scar, seed: u32) -> Option<Rooted<'a>> {

@@ -14,6 +14,11 @@ use crate::{
 const GLOOM: f32 = 0.94;
 /// How deep what goes along with stretched skin is, and over how much more that fades.
 const SINKS: [f32; 2] = [0.045, 0.03];
+/// How deep behind the skin of a shut head the inside of the mouth starts for strokes from
+/// outside, and over how much more they fade out, and the same for the distance from the mouth.
+const BEHIND_LIPS: [f32; 2] = [0.004, 0.018];
+const AROUND_MOUTH: [f32; 2] = [0.03, 0.03];
+/// Headroom on the slope, which is measured on the surface and not proven.
 const SLOPE_MARGIN: f32 = 1.05;
 /// How blunt the ends of a head are. 2 is an ellipse, and more is boxier.
 const BLUNT: f32 = 2.4;
@@ -990,7 +995,8 @@ impl PosedHead {
         let q = self.inside(p);
         // The floor of the mouth is on the jaw as a whole, also between the cheeks.
         let [cheek, floor] = [mouth.jaw_share(q), mouth.floor_share(q)];
-        (1.0 - away).clamp(0.0, 1.0) * (cheek + self.in_mouth(p) * (floor - cheek))
+        let share = (1.0 - away).clamp(0.0, 1.0) * (cheek + self.in_mouth(p) * (floor - cheek));
+        mouth.along_with_teeth(q, share, &self.teeth)
     }
 
     /// Where the edge of a lip behind the corner meets the other one, if the mouth is shut at
@@ -1066,6 +1072,22 @@ impl PosedHead {
         near * away(0.004, 0.014, -skin - mouth.sunk([q; 2]))
     }
 
+    /// How far behind the lips a point is, from 0 on the outside to 1, whether in the hollow
+    /// or in the flesh around it, as far as clay on either jaw gets.
+    pub(crate) fn within_lips(&self, p: Vec3) -> f32 {
+        let Some(mouth) = self.mouth else {
+            return 0.0;
+        };
+        let q = self.inside(p);
+        let skin = self.map.height(mouth.shut(q));
+        let deep = crate::mouth::smooth((-skin - BEHIND_LIPS[0]) / BEHIND_LIPS[1]);
+        if deep <= 0.0 {
+            return 0.0;
+        }
+        deep * (1.0
+            - crate::mouth::smooth((mouth.hollow(q, skin) - AROUND_MOUTH[0]) / AROUND_MOUTH[1]))
+    }
+
     /// How the skin at a point got to where it is by [sinking in](Mouth::folds), the other way
     /// around.
     pub(crate) fn sunk(&self, p: Vec3) -> Vec3 {
@@ -1104,11 +1126,11 @@ impl PosedHead {
         self.posed.turn * turn * self.posed.turn.inverse()
     }
 
-    /// The color inside of the mouth at a point, darker the further down the throat it is.
-    pub fn mouth_color(&self, p: Vec3) -> Vec3 {
-        self.mouth.map_or(Mouth::GUM, |mouth| {
-            mouth.color * (1.0 - GLOOM * mouth.gloom(self.inside(p)))
-        })
+    /// How much light there is inside of the mouth at a point, from 1 at the lips to less the
+    /// further down the throat it is.
+    pub fn mouth_light(&self, p: Vec3) -> f32 {
+        self.mouth
+            .map_or(1.0, |mouth| 1.0 - GLOOM * mouth.gloom(self.inside(p)))
     }
 
     /// The most that how freely the lips move changes per meter.
@@ -1144,6 +1166,19 @@ impl PosedHead {
         let turn = mouth.relaxing(q, self.rest_open) * self.owns(mouth.shut(q));
         let to = mouth.turned(q, turn);
         self.posed.origin + self.posed.turn * to * self.posed.length
+    }
+
+    /// Like [`relaxed`](Self::relaxed), for the flesh around the teeth too: that goes along
+    /// with its tooth, as [`jaw_share`](Self::jaw_share) says.
+    pub(crate) fn relaxed_lips(&self, p: Vec3) -> Vec3 {
+        let Some(mouth) = self.mouth.filter(|_| !self.is_jaw_at_rest()) else {
+            return p;
+        };
+        let q = self.posed.inside(p);
+        let far = mouth.open - self.rest_open;
+        let share = mouth.relaxing(q, self.rest_open) / far * self.owns(mouth.shut(q));
+        let turn = mouth.along_with_teeth(q, share, &self.teeth) * far;
+        self.posed.outside(mouth.turned(q, turn))
     }
 
     /// The other way: where a point of the skin goes that is given with the jaw as at rest,
@@ -1276,12 +1311,17 @@ impl PosedHead {
         let near = (softness - (flesh - head).abs()).max(0.0);
         let melted = flesh.min(head) - near * near / (4.0 * softness);
         // The mouth goes through the bone inside the head too.
-        let mouth = mouth.filter(|_| !self.is_filled);
         mouth.map_or(melted, |mouth| {
+            if self.is_filled {
+                // Scales lie on the flesh around the teeth too.
+                let flesh = melted / place.length;
+                return mouth.socketed(flesh, q, &self.teeth).0 * place.length;
+            }
             let lips = lips.map(|p| place.inside(p));
             let hollow = mouth.hollow_between(lips, skin);
             let flesh = melted / place.length + mouth.sunk(lips);
-            mouth.carve(flesh, hollow) * place.length
+            let (flesh, room) = mouth.socketed(flesh, q, &self.teeth);
+            mouth.dented(mouth.carve(flesh, hollow), room) * place.length
         })
     }
 

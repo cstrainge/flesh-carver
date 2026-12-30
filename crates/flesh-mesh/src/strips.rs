@@ -91,9 +91,6 @@ impl Model {
             return;
         }
         for strips in strips {
-            if strips.versions.iter().all(|mesh| mesh.quads.is_empty()) {
-                continue;
-            }
             self.add_some(strips, bodies);
         }
     }
@@ -118,6 +115,11 @@ impl Model {
             }
         });
         let bones: Vec<Joint> = bones.collect();
+        if strips.versions.iter().all(|mesh| mesh.quads.is_empty()) {
+            // A slider hides them. All variants of a creature have the same bones.
+            self.joints.extend(bones);
+            return;
+        }
         // For every version, the skin that each point goes with.
         let grounds = strips.versions.iter().map(|mesh| {
             let places = mesh.holds.iter().map(|hold| match hold {

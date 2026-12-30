@@ -9,8 +9,8 @@ use rayon::prelude::*;
 
 use crate::{
     Clay, Coat, Crease, Distance, Drift, Fold, Meeting, Member, Mouth, OneSkin, Pad, Pelt,
-    PosedEye, PosedHead, PosedPelt, PosedPlate, PosedSac, PosedTug, Press, Shaped, Stiff,
-    TaperedCapsule, WebPanel, Worn,
+    PosedEye, PosedHead, PosedPelt, PosedPlate, PosedSac, PosedTug, Press, Shades, Shaped, Stiff,
+    Stuff, TaperedCapsule, WebPanel, Worn,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, FULL_SEAM, NO_BALL, melt, seam},
     memo::{Digest, Key},
@@ -323,6 +323,8 @@ pub struct Field {
     /// Whether these are the bones inside of a creature.
     is_bones: bool,
     hide: Option<PosedPelt>,
+    /// What all that nobody painted looks like.
+    shades: Shades,
     joint_detail: Option<Arc<dyn Detail>>,
     shortcuts: Option<Arc<Shortcuts>>,
     flesh_slope: f32,
@@ -411,6 +413,7 @@ impl Field {
             is_looking_back: false,
             is_bones: false,
             hide: None,
+            shades: Shades::STANDARD,
             joint_detail: None,
             shortcuts: None,
             flesh_slope: 1.0,
@@ -674,6 +677,12 @@ impl Field {
     /// it are at rest again.
     pub fn closed(&self, p: Vec3) -> Vec3 {
         self.heads.iter().fold(p, |p, head| head.relaxed(p))
+    }
+
+    /// The same for a mesh, where nothing may be left behind between the lips.
+    pub fn closed_lips(&self, p: Vec3) -> Vec3 {
+        let heads = self.heads.iter();
+        heads.fold(p, |p, head| head.relaxed_lips(p))
     }
 
     /// The other way: where a point of the skin goes that is given with the jaws as they are
@@ -946,6 +955,7 @@ impl Field {
         field.look_back(self.is_looking_back);
         // Scales go by places. Those of the rest have no skin left to show on.
         field.wear(self.hide.clone());
+        field.shades = self.shades;
         Some(field)
     }
 
@@ -1136,6 +1146,16 @@ impl Field {
         self.eyes.iter().map(|eye| eye.dark(p)).fold(0.0, f32::max)
     }
 
+    /// The clay that it is made of, where nobody painted it.
+    pub fn shades(&self) -> &Shades {
+        &self.shades
+    }
+
+    /// Its hide has colors of its own, see [`Hide::in_clay`](crate::Hide::in_clay).
+    pub fn set_shades(&mut self, shades: Shades) {
+        self.shades = shades;
+    }
+
     /// The color of the tooth nearest to `p`, as light.
     pub fn ivory_at(&self, p: Vec3) -> Vec3 {
         let nearest = self
@@ -1143,7 +1163,8 @@ impl Field {
             .iter()
             .min_by(|a, b| a.bite(p).total_cmp(&b.bite(p)));
         let mouth = nearest.and_then(|head| head.mouth);
-        mouth.map_or(Mouth::IVORY, |mouth| mouth.ivory)
+        let ivory = mouth.map_or(Mouth::IVORY, |mouth| mouth.ivory);
+        self.shades.worn(Stuff::Tooth, ivory)
     }
 
     /// Says which clay keeps its shape when the creature moves. It goes for clay that is put

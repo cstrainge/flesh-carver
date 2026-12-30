@@ -580,7 +580,8 @@ impl App {
             Action::PaintHide(is_painted) => self.studio.paint_hide(is_painted),
             Action::HideColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
-                self.studio.set_hide_colors(colors);
+                self.studio
+                    .set_hide_colors(self.bare([Stuff::Scale, Stuff::Mark], colors));
             }
             Action::Undress => {
                 if !self.studio.undress() {
@@ -591,23 +592,29 @@ impl App {
             Action::Socket(is_socket) => self.studio.set_socket(is_socket),
             Action::MouthColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
-                self.studio.set_mouth_colors(colors.map(Vec3::from));
+                let colors = self.bare([Stuff::Mouth, Stuff::Tooth], colors.map(Vec3::from));
+                self.studio.set_mouth_colors(colors);
             }
             Action::HairColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
-                self.studio.set_hair_colors(colors);
+                self.studio
+                    .set_hair_colors(self.bare([Stuff::HairRoot, Stuff::HairTip], colors));
             }
             Action::StyleAllHair => self.studio.style_all(),
             Action::EyeColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
-                self.studio.set_eye_colors(colors);
+                let colors = self.bare([Stuff::Iris, Stuff::Eye], colors.map(Vec3::from));
+                self.studio
+                    .set_eye_colors(colors.map(|color| color.to_array()));
             }
             Action::SolidColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
                 if let Some(handle) = self.selected()
                     && let Some((solid, form)) = self.studio.solid(handle)
                 {
-                    let [color, tip_color] = colors.map(Vec3::from);
+                    let colors = colors.map(|color| light(color.into()));
+                    let colors = self.bare([Stuff::Claw, Stuff::ClawTip], colors);
+                    let [color, tip_color] = colors.map(shown);
                     // A second color that was just picked should show.
                     let fade = match form.fade == 0.0 && tip_color != form.tip_color {
                         true => 1.0,
@@ -939,8 +946,8 @@ impl App {
             Some(Tuning::Finish) => self.studio.finish_release(),
             Some(Tuning::Expression) => self.studio.face_release(),
             Some(Tuning::Floor) => self.studio.release_floor(),
-            Some(Tuning::Bones) if self.travel.is_replay => {}
-            Some(Tuning::Bones) => {
+            Some(Tuning::Bones | Tuning::Clay) if self.travel.is_replay => {}
+            Some(Tuning::Bones | Tuning::Clay) => {
                 let choices = self.choices_now();
                 self.prefs.keep(&choices);
             }

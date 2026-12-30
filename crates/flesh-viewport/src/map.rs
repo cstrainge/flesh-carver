@@ -316,6 +316,11 @@ impl SpaceMap {
         if is_all {
             queue.write_buffer(&self.pages, 0, &[0; 8]);
         }
+        if !is_all && change.is_none() {
+            // A color, for example. All of the map still holds.
+            self.waited.set(Duration::ZERO);
+            return;
+        }
 
         let mut changes = vec![u32::from(is_all), change.spheres.len() as u32, 0, 0];
         for (bits, count) in [&change.segments, &change.plates].into_iter().zip(marks) {

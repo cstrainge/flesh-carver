@@ -318,6 +318,7 @@ impl Studio {
             dial("Hinge", mouth.hinge.x, [-0.1, 0.5]),
             dial("Gullet", mouth.gullet, [0.0, 1.0]),
             dial("Stretched corners", mouth.folds, [0.0, 1.0]),
+            dial("Sockets", mouth.sockets, [0.0, 1.0]),
         ]
     }
 
@@ -349,7 +350,18 @@ impl Studio {
         match index {
             // Or it would stop early if the throat is close.
             0 => mouth = mouth.opened(value),
-            1 => mouth = mouth.with_corner(1.0 - value),
+            // The smile goes along. Lips that made up for it would bend a little more with
+            // each time that both dials go to and fro.
+            1 => {
+                let straight = Mouth {
+                    smile: 0.0,
+                    ..mouth
+                };
+                mouth = Mouth {
+                    smile: mouth.smile,
+                    ..straight.with_corner(1.0 - value)
+                }
+            }
             2 => mouth.line = value,
             3 => mouth.smile = value,
             4 => mouth = mouth.with_teeth(value.round() as usize),
@@ -372,7 +384,8 @@ impl Studio {
             21 => mouth.round_corners = value,
             22 => mouth.hinge.x = value,
             23 => mouth.gullet = value,
-            _ => mouth.folds = value,
+            24 => mouth.folds = value,
+            _ => mouth.sockets = value,
         }
         self.set_mouth(&head, mouth.limited());
     }
@@ -501,7 +514,7 @@ mod tests {
         assert_eq!(text(&studio), wide);
 
         // The dials change both, as one step.
-        assert_eq!(studio.mouth_dials().len(), 25);
+        assert_eq!(studio.mouth_dials().len(), 26);
         for value in [3.0, 7.4, 12.2] {
             studio.set_mouth_dial(4, value);
         }
