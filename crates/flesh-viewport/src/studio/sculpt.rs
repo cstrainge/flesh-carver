@@ -1382,6 +1382,8 @@ pub(super) mod tests {
     use flesh_creature::Document;
     use flesh_kernel::{Follow, mirrored};
 
+    use flesh_kernel::Recipe;
+
     use super::*;
     use crate::{Tool, clawed_arm};
 
@@ -1504,6 +1506,42 @@ pub(super) mod tests {
         );
         let gap = gap(at_once.flesh(), bit_by_bit.flesh());
         assert!(gap < 0.01 * at_once.sculpt_width(), "{gap}");
+    }
+
+    #[test]
+    fn a_brush_of_a_plugin_waits_for_the_body_too() {
+        for text in [
+            "evens = 0.5 * fade(away)",
+            "rise = 0.2 * (depth - max(depth, level))",
+        ] {
+            let recipe = Arc::new(Recipe::new("own", text, &[]).unwrap());
+            let strokes = [false, true].map(|waits| {
+                let (mut studio, camera, path) = beast(&format!("sculpt-own-{waits}"));
+                studio.in_background = waits;
+                let rays = (0..=10).map(|i| camera.ray(0.02 + 0.004 * i as f32, 0.0));
+                let hits: Vec<_> = rays
+                    .map(|ray| studio.seen().raycast(camera.eye(), ray).unwrap())
+                    .collect();
+                let blank = Scar::own(recipe.clone(), studio.sculpt_width(), 0.6);
+                assert!(studio.open_stroke(blank, hits[0], [Vec3::Z, Vec3::X]));
+                let dabs: Vec<_> = hits.iter().map(|at| (*at, 1.0, Vec::new())).collect();
+                studio.own_dabs(&dabs);
+                assert_eq!(studio.is_stroke_waiting(), waits, "{text}");
+                let start = Instant::now();
+                while studio.is_stroke_behind() {
+                    assert!(start.elapsed().as_secs() < 60, "it never came");
+                    studio.tend_surveys();
+                    studio.follow_stroke();
+                    thread::sleep(Duration::from_millis(1));
+                }
+                studio.sculpt_release();
+                studio.finish_clay();
+                std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+                studio
+            });
+            let gap = gap(strokes[0].flesh(), strokes[1].flesh());
+            assert!(gap < 0.01 * strokes[0].sculpt_width(), "{text}: {gap}");
+        }
     }
 
     #[test]
