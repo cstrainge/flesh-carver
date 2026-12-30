@@ -97,6 +97,8 @@ impl Spread {
     Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub struct Places {
+    /// On all there is, plates and solid limbs too.
+    pub everywhere: u8,
     /// Down in creases, and between what stands out.
     pub folds: u8,
     /// Where a plate, a claw or the like meets skin or another one.
@@ -116,7 +118,7 @@ pub struct Places {
     /// Along the edge of that one.
     pub around: u8,
     /// How much of all that is missing, in blotches. If there is nothing else, how much is missing
-    /// from everywhere.
+    /// from the whole creature.
     pub patchy: u8,
 }
 
@@ -141,6 +143,7 @@ pub struct Site {
 
 impl Places {
     const NOWHERE: Self = Self {
+        everywhere: 0,
         folds: 0,
         seams: 0,
         edges: 0,
@@ -153,7 +156,8 @@ impl Places {
         patchy: 0,
     };
 
-    pub const ALL: [PlaceNumber; 10] = [
+    pub const ALL: [PlaceNumber; 11] = [
+        ("everywhere", |places| &mut places.everywhere),
         ("folds", |places| &mut places.folds),
         ("seams", |places| &mut places.seams),
         ("edges", |places| &mut places.edges),
@@ -174,6 +178,7 @@ impl Places {
     /// Whether nothing about a place draws it there. With blotches it is all over then.
     fn has_no_reason(&self) -> bool {
         let all = [
+            self.everywhere,
             self.folds,
             self.seams,
             self.edges,
@@ -184,12 +189,13 @@ impl Places {
             self.below,
             self.around,
         ];
-        all == [0; 9]
+        all == [0; 10]
     }
 
     /// How much there is by itself at a point like this, from 0 to 1.
     pub fn at(&self, site: &Site) -> f32 {
         let all = [
+            (self.everywhere, 1.0),
             (self.folds, site.folds),
             (self.seams, site.seams),
             (self.edges, site.edges),
