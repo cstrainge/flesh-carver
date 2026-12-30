@@ -566,6 +566,11 @@ fn carved_eye(eye: Eye, pupil: f32, p: vec3f, n: vec3f, ray: vec3f, shadow: f32,
         for (var i = 0; i < 32 && round - length(q) < eye_cut(q.xy, pupil); i++) {
             q += way * 0.02;
         }
+        // Halfway back and forth to where it meets the clay, or the walls get steps.
+        for (var back = 0.01; back > 0.0006 && length(q) < round - 1e-4; back *= 0.5) {
+            let is_out = round - length(q) < eye_cut(q.xy, pupil);
+            q += way * select(-back, back, is_out);
+        }
         deep = max(round - length(q), 0.0);
         let right = vec2f(0.012, 0.0);
         let slope = vec2f(
@@ -746,9 +751,10 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, 1e6);
-        // Both are the same ball, worked out in two ways that differ in the last digits.
-        if eyed.ball < layers.skin && eyed.ball <= layers.hard + 1e-4 {
-            return eyeball(eye_at(eyed.index), p, n, ray, shadow, occlusion);
+        let eye = eye_at(eyed.index);
+        // Both are the same ball, worked out in two ways that differ a little.
+        if eyed.ball < layers.skin && eyed.ball <= layers.hard + 0.03 * eye.size {
+            return eyeball(eye, p, n, ray, shadow, occlusion);
         }
     }
     let skin = layers.skin - scar.raised + scar.carved;
