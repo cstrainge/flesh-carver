@@ -1,0 +1,25 @@
+// A hard, hooked claw on the back of a round fingertip. It rises off it and reaches past it.
+creature claw {
+  anatomy {
+    // Stands for what the claw grows out of.
+    bone body {
+      points = [(0, 0, -0.1), (0, 0, 0)]
+      radius = 0.03
+    }
+    bone claw {
+      parent = body.points[1]
+      points = [(0, 0.016, -0.016), (0, 0.012, 0.085)]
+      radius = [0.019, 0.01]
+      front  = (0, 1, 0)
+      solid  = 1
+      sharp  = 0.95
+      full   = 0.6
+      width  = 0.8
+      hollow = 0.4
+      hook   = (0, -0.5, 0)
+      cover  = 0.15
+      bulge  = 0.4
+      shine  = 0.6
+    }
+  }
+}

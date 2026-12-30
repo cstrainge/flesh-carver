@@ -50,7 +50,7 @@ pub struct Bow {
 
 impl Bow {
     /// How far off the straight line it is at `t`. It goes on straight past the ends.
-    fn offset(&self, t: f32) -> Vec2 {
+    pub(crate) fn offset(&self, t: f32) -> Vec2 {
         let [a, b] = self.slopes;
         let past = t;
         let t = t.clamp(0.0, 1.0);
@@ -75,6 +75,41 @@ impl Bow {
         let [a, b] = self.slopes.map(Vec2::length);
         // A curve like that peaks at 4/27 of its slope.
         0.149 * (a + b)
+    }
+}
+
+/// The line in the middle of a bone, to draw it or to point at it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BoneLine {
+    pub ends: [Vec3; 2],
+    /// How it leaves the straight line at each end, for its whole length. Zero if it does not.
+    ways: [Vec3; 2],
+}
+
+impl BoneLine {
+    /// The straight pieces that a curved one is drawn in.
+    const PIECES: usize = 12;
+
+    pub fn is_straight(&self) -> bool {
+        self.ways == [Vec3::ZERO; 2]
+    }
+
+    fn at(&self, t: f32) -> Vec3 {
+        let [start, end] = self.ends;
+        let [a, b] = self.ways;
+        let s = 1.0 - t;
+        start.lerp(end, t) + a * (t * s * s) - b * (t * t * s)
+    }
+
+    /// Straight pieces that look like it, one after the other.
+    pub fn pieces(self) -> impl Iterator<Item = [Vec3; 2]> {
+        let count = if self.is_straight() { 1 } else { Self::PIECES };
+        let at = move |i: usize| match i {
+            0 => self.ends[0],
+            _ if i == count => self.ends[1],
+            _ => self.at(i as f32 / count as f32),
+        };
+        (0..count).map(move |i| [at(i), at(i + 1)])
     }
 }
 
@@ -103,6 +138,9 @@ pub struct TaperedCapsule {
     swell: f32,
     /// See [`bowed`](Self::bowed). Zero when it is straight.
     bow: Bow,
+    /// The slopes at each end of the bow that somebody gave the bone it is on. Whatever sits on
+    /// it follows this one. Zero when it is straight.
+    curve: [Vec2; 2],
     /// See [`wrung`](Self::wrung).
     wring: [f32; 2],
     r0: f32,
@@ -115,7 +153,7 @@ pub struct TaperedCapsule {
 
 /// The part of `front` square to a bone, or an arbitrary side if it runs along
 /// the bone.
-pub(crate) fn square_front(front: Vec3, axis: Vec3) -> Vec3 {
+pub fn square_front(front: Vec3, axis: Vec3) -> Vec3 {
     let square = front.reject_from_normalized(axis);
     // Rounding leaves a little of a front that runs along the bone.
     if square.length() <= 1e-5 * front.length() {
@@ -188,6 +226,7 @@ impl TaperedCapsule {
                 bend: slopes.map_or([0.0; 2], |slopes| slopes.map(|m| m * length - (r1 - r0))),
                 swell: 0.0,
                 bow: Bow::default(),
+                curve: [Vec2::ZERO; 2],
                 wring: [0.0; 2],
                 r0,
                 r1,
@@ -212,6 +251,7 @@ impl TaperedCapsule {
                 bend: [0.0; 2],
                 swell: 0.0,
                 bow: Bow::default(),
+                curve: [Vec2::ZERO; 2],
                 wring: [0.0; 2],
                 r0: radius,
                 r1: radius,
@@ -347,6 +387,28 @@ impl TaperedCapsule {
         capsule
     }
 
+    /// The same capsule along a curve between its ends, whatever else it is like. This goes
+    /// after its shape is known. One with flesh of any shape has a [`miter`](Self::mitred) for
+    /// that, and here only what sits on it learns of it.
+    pub(crate) fn along(mut self, slopes: [Vec2; 2]) -> Self {
+        if slopes == [Vec2::ZERO; 2] || self.inv_length == 0.0 {
+            return self;
+        }
+        let length = self.length();
+        self.curve = slopes.map(|slope| slope * length);
+        if self.shaped.is_some() {
+            return self;
+        }
+        self.bow = Bow {
+            slopes: slopes.map(|slope| slope * length),
+            twist: [0.0; 2],
+        };
+        // It is steeper in the air on the inside of the bend than on the skin.
+        let measured = self.measured_slope() * SLOPE_MARGIN;
+        self.slope_bound = measured.max(self.bowed_slope());
+        self
+    }
+
     /// The steepest slope of a bowed capsule, or a bit more. There can be hundreds, all
     /// new in every pose, so nothing is measured.
     fn bowed_slope(&self) -> f32 {
@@ -476,6 +538,43 @@ impl TaperedCapsule {
         self.frame().map(|way| turn * way)
     }
 
+    /// The place in the middle of the limb at `t`, on the curve if the bone has one.
+    pub fn middle(&self, t: f32) -> Vec3 {
+        let straight = self.start.lerp(self.end(), t);
+        if self.curve == [Vec2::ZERO; 2] {
+            return straight;
+        }
+        let off = self.curve_only().offset(t);
+        straight + self.side * off.x + self.front * off.y
+    }
+
+    /// The line in its middle.
+    pub fn line(&self) -> BoneLine {
+        BoneLine {
+            ends: [self.start(), self.end()],
+            ways: self.curve.map(|way| self.side * way.x + self.front * way.y),
+        }
+    }
+
+    /// The frame there, for whatever sits on the limb: it turns with the curve.
+    pub(crate) fn seat_frame(&self, t: f32) -> [Vec3; 3] {
+        let frame = self.frame_at(t);
+        if self.curve == [Vec2::ZERO; 2] {
+            return frame;
+        }
+        let slope = self.curve_only().slope(t) * self.inv_length;
+        let way = self.axis + self.side * slope.x + self.front * slope.y;
+        let turn = Quat::from_rotation_arc(self.axis, way.normalize_or(self.axis));
+        frame.map(|side| turn * side)
+    }
+
+    fn curve_only(&self) -> Bow {
+        Bow {
+            slopes: self.curve,
+            twist: [0.0; 2],
+        }
+    }
+
     pub fn inv_length(&self) -> f32 {
         self.inv_length
     }
@@ -569,6 +668,7 @@ impl TaperedCapsule {
             && self.miter() == other.miter()
             && self.wring == other.wring
             && self.bow() == other.bow()
+            && self.curve == other.curve
     }
 
     pub fn length(&self) -> f32 {
@@ -796,6 +896,7 @@ impl TaperedCapsule {
                 slopes: self.bow.slopes.map(|v| (v * share).map(&mut round)),
                 twist: self.bow.twist.map(&mut round),
             },
+            curve: [Vec2::ZERO; 2],
             r0: round(self.r0 * share),
             r1: round(self.r1 * share),
             wring: [0.0; 2],
@@ -832,6 +933,7 @@ impl TaperedCapsule {
             bend,
             swell,
             bow: Bow { slopes, twist },
+            curve,
             wring,
             r0,
             r1,
@@ -845,7 +947,7 @@ impl TaperedCapsule {
         }
         digest.numbers([*inv_length, *lean, *swell, *r0, *r1, *slope_bound]);
         digest.numbers(*bend);
-        for slope in slopes {
+        for slope in slopes.iter().chain(curve) {
             digest.numbers(slope.to_array());
         }
         digest.numbers(*twist).numbers(*wring);

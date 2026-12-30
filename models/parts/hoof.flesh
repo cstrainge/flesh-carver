@@ -1,0 +1,17 @@
+// Two toes that touch.
+creature hoof {
+  anatomy {
+    fan hoof {
+      bones  = 2
+      joints = 1
+      spread = 0.12
+      thick  = 0.32
+      taper  = 1.2
+      round  = 0
+      slant  = 0
+      root   = 0.5
+      skin   = 0
+      hollow = 0.5
+    }
+  }
+}

@@ -361,7 +361,13 @@ impl App {
             for (path, picture) in pictures {
                 for prefab in &mut self.prefabs {
                     if prefab.drawn_from.as_ref() == Some(&path) {
-                        prefab.picture = picture.clone();
+                        prefab.picture = match picture.clone() {
+                            Picture::Broken(problem) => {
+                                prefab.problem = Some(problem);
+                                Picture::Missing
+                            }
+                            picture => picture,
+                        };
                     }
                 }
             }
