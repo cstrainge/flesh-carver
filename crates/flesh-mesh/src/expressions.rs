@@ -8,7 +8,7 @@
 use flesh_kernel::{Armature, CAPTURED, Expression, Field, JointId, Pose, PosedEye, Quat, Vec3};
 use rayon::prelude::*;
 
-use crate::{Kind, Moves, Piece, Shape, model::Skeleton};
+use crate::{Moves, Piece, Shape, model::Skeleton};
 
 /// Points that go no further than this, relative to the size of the creature, stay.
 const SEEN: f32 = 2e-5;
@@ -53,9 +53,9 @@ pub(crate) fn faces(
             let turns = turns(armature, secondary, skeleton, rest, &pose);
             let moves = pieces.iter().enumerate().map(|(i, piece)| {
                 let versions = piece.versions.iter();
-                let versions = versions.map(|shape| match piece.kind {
-                    Kind::Skin => moved(shape, Some((&pulled, ajar)), &turns, least),
-                    _ => moved(shape, None, &turns, least),
+                let versions = versions.map(|shape| match piece.is_body() {
+                    true => moved(shape, Some((&pulled, ajar)), &turns, least),
+                    false => moved(shape, None, &turns, least),
                 });
                 (i, versions.collect::<Vec<_>>())
             });

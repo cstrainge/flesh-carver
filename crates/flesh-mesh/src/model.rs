@@ -1,5 +1,6 @@
 use crate::maps::HashMap;
 use std::{
+    borrow::Cow,
     f32::consts::FRAC_PI_2,
     hash::{Hash, Hasher},
 };
@@ -11,7 +12,7 @@ use rayon::prelude::*;
 use crate::{
     Bend, Clip, Density, Face, Mesh, MeshError, Surface,
     bends::{Bending, Moves, bends, plate_shares, stretches},
-    bits::{ball, is_stub, limb, teeth},
+    bits::{ball, fine_enough, is_stub, limb, open_up, seat, teeth},
     cage::missing,
     clips::JIGGLE,
     expressions::faces,
@@ -179,6 +180,13 @@ pub struct Piece {
     pub versions: Vec<Shape>,
 }
 
+impl Piece {
+    /// If it is the skin of the creature itself, and not soft skin in a hard piece.
+    pub(crate) fn is_body(&self) -> bool {
+        self.kind == Kind::Skin && self.on.is_none()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Shape {
     pub mesh: Mesh,
@@ -321,7 +329,9 @@ impl Model {
         let weigh = |mesh: &Mesh| skeleton.weights(&ajar, mesh);
         // Lids are thin, so nothing that looks for their outside may find the hollow behind.
         // How they are made knows that shape, and only the normals need it.
-        let [full, empty] = [ajar.with_full_sockets(), ajar.without_balls()];
+        let [full, empty] = [ajar.with_full_sockets(), ajar.without_balls()]
+            // Skin that closes a gap around a hard limb is made on its own.
+            .map(Field::without_windows);
         let mut skin = match layer {
             Layer::Bones => Vec::new(),
             _ => versions([&full, &empty].map(Surface::skin), density, weigh)?,
@@ -360,6 +370,12 @@ impl Model {
         }
         let stiff = armature.without_strings();
         let is_hard = layer != Layer::Flesh;
+        // The edges of its openings are made on their own.
+        let has_windows = field.plates().iter().any(|plate| !plate.windows.is_empty());
+        let shut = match has_windows {
+            true => Cow::Owned(field.clone().without_windows()),
+            false => Cow::Borrowed(field),
+        };
         let plates = field.plates().par_iter().enumerate();
         let plates = plates.filter(|_| is_hard).map(|(i, plate)| {
             if plate.is_limb {
@@ -372,11 +388,15 @@ impl Model {
                     () if plate.thickness > STOUT * size || is_stub(plate) => CUTS + 1,
                     () => CUTS,
                 };
+                let most = fine_enough(plate, most, CUTS + 2);
                 let versions = (0..=CUTS).map(|cut| {
                     let cuts = most.saturating_sub(cut);
-                    let distance = |p: Vec3| field.plate_distance(i, p);
+                    let distance = |p: Vec3| shut.plate_distance(i, p);
                     let shares = |p: Vec3| skeleton.on_solid(armature, &plate.name, p);
-                    limb(plate, [cuts, most], distance, shares)
+                    let mut shape = limb(plate, [cuts, most], distance, shares);
+                    let distance = |p: Vec3| field.plate_distance(i, p);
+                    open_up(&mut shape, plate, CUTS - cut, distance, shares);
+                    shape
                 });
                 return (plate, Ok(versions.collect()));
             }
@@ -387,8 +407,19 @@ impl Model {
             let shares = skeleton.wrung(shares, plate.center);
             (
                 plate,
-                versions([Surface::plate(field, i); 2], density, |mesh| {
+                versions([Surface::plate(&shut, i); 2], density, |mesh| {
                     vec![shares.clone(); mesh.points.len()]
+                })
+                .map(|mut versions| {
+                    for (cut, shape) in versions.iter_mut().enumerate() {
+                        // Without this its texture has no place for the edges of openings.
+                        if !shape.mesh.flats.is_empty() {
+                            let distance = |p: Vec3| field.plate_distance(i, p);
+                            let shares = |_: Vec3| shares.clone();
+                            open_up(shape, plate, CUTS - cut, distance, shares);
+                        }
+                    }
+                    versions
                 }),
             )
         });
@@ -407,6 +438,28 @@ impl Model {
                     }
                 }
                 Err(MeshError(why)) => notices.push(format!("{} is missing: {why}", plate.name)),
+            }
+        }
+        for (i, plate) in field.plates().iter().enumerate().filter(|_| is_hard) {
+            for window in 0..plate.windows.len() {
+                let limb = field.seated_in(i, window);
+                let name = limb.map_or(&plate.name, |limb| &limb.name);
+                let home = armature.plates().iter().find(|p| p.name == plate.name);
+                let host = |p: Vec3| match home {
+                    Some(plate) => vec![(skeleton.mover(armature, &plate.home), 1.0)],
+                    None => skeleton.on_solid(armature, &plate.name, p),
+                };
+                let shares = |p: Vec3| {
+                    let own = limb.map(|limb| skeleton.on_solid(armature, &limb.name, p));
+                    [host(p), own.unwrap_or_else(|| host(p))]
+                };
+                let version = |cut| seat(plate, window, CUTS - cut, shares);
+                pieces.push(Piece {
+                    name: format!("{name}_seat"),
+                    kind: Kind::Skin,
+                    on: Some(plate.name.to_string()),
+                    versions: (0..=CUTS).map(version).collect(),
+                });
             }
         }
         let eyes = field.eyes().iter().zip(&skeleton.eyes);

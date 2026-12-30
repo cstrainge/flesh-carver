@@ -485,9 +485,10 @@ fn isolate(desk: &Desk<'_>) -> Option<Setting> {
 /// Takes out what only solid parts have, because it is too much for one list: what shapes them,
 /// and what they look like.
 fn solid(desk: &Desk<'_>, selected: &mut Vec<Setting>) -> [Vec<Setting>; 2] {
-    const SHAPE: [&str; 7] = [
+    const SHAPE: [&str; 8] = [
         "Skin over it",
         "Bulge around it",
+        "Gap around it",
         "Sharp",
         "Full",
         "Hook",
@@ -1142,6 +1143,13 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             act: Action::Cuts,
         });
         if brushes.cuts {
+            list.push(Setting::Switch {
+                label: "Break bones",
+                more: "Digs through bones too. Off, a cut ends at the bone and lays it bare"
+                    .to_owned(),
+                is_on: brushes.breaks_bones,
+                act: Action::BreaksBones,
+            });
             list.push(hint(if Brushes::can_cut(brushes.picked) {
                 "It cuts as deep as you dig. The view does not show the layers yet, but exported \
                  textures do."
@@ -2200,6 +2208,12 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         list.push(Setting::Colors {
             colors: ["Color", "Second"].into_iter().zip(colors).collect(),
             act: |colors| Action::SolidColors([colors[0], colors[1]]),
+        });
+    }
+    if let Some(color) = desk.gap_color {
+        list.push(Setting::Colors {
+            colors: vec![("Skin in the gap", color)],
+            act: |colors| Action::GapColor(colors[0]),
         });
     }
     if desk.turning.is_some() {

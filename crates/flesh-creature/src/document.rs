@@ -1261,6 +1261,7 @@ impl Document {
         say("hollow", form.hollow, old.hollow, plain.hollow);
         say("cover", form.cover, old.cover, plain.cover);
         say("bulge", form.bulge, old.bulge, plain.bulge);
+        say("seat", form.seat, old.seat, plain.seat);
         say("ridges", form.ridges, old.ridges, plain.ridges);
         say("rings", form.rings, old.rings, plain.rings);
         say("fade", form.fade, old.fade, plain.fade);
@@ -1272,6 +1273,12 @@ impl Document {
         for (name, new, old, plain) in [
             ("color", form.color, old.color, plain.color),
             ("tip_color", form.tip_color, old.tip_color, plain.tip_color),
+            (
+                "seat_color",
+                form.seat_color,
+                old.seat_color,
+                plain.seat_color,
+            ),
         ] {
             if new != plain || old != plain {
                 lines.push((name, hex(new)));

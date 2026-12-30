@@ -355,6 +355,47 @@ fn solid() -> Field {
     field
 }
 
+/// A hard body with two hard legs in gaps of their own, one of them leaning far over.
+fn seated() -> Field {
+    let mut armature = Armature::new("body", Joint::new(Vec3::NEG_Z * 0.2, 0.1, 0.02));
+    let hard = |seat: f32| Bone {
+        solid: 1.0,
+        form: Form {
+            cover: 0.0,
+            seat,
+            ..Form::default()
+        },
+        ..Bone::default()
+    };
+    let end = Joint::new(Vec3::Z * 0.2, 0.1, 0.02);
+    let chest = armature.grow(Armature::ROOT, "chest", end, hard(0.0));
+    let mut pose = Pose::default();
+    for (i, side) in [-1.0, 1.0].into_iter().enumerate() {
+        let joint = |x: f32, r: f32| Joint::new(Vec3::new(side * x, 0.01, 0.0), r, 0.01);
+        let along = Some((chest, 0.5));
+        let hip = armature.sprout(
+            Armature::ROOT,
+            along,
+            format!("leg{i}.0"),
+            joint(0.07, 0.035),
+        );
+        armature.grow(
+            hip,
+            format!("leg{i}.1"),
+            joint(0.3, 0.02),
+            hard([0.5, 1.0][i]),
+        );
+        pose.bend(hip, Quat::from_rotation_z(0.8 * i as f32));
+    }
+    let field = armature.compile_posed(&pose).unwrap();
+    let body = field
+        .plates()
+        .iter()
+        .find(|plate| !plate.windows.is_empty());
+    assert_eq!(body.unwrap().windows.len(), 2);
+    field
+}
+
 /// Two fingers with skin between them, apart and half shut.
 fn webbed() -> [Field; 2] {
     let palm = Joint::new(Vec3::ZERO, 0.08, 0.05);
@@ -1004,6 +1045,7 @@ fn shader_and_kernel_agree() {
         (contoured([0.2, 1.3]), smooth()),
         (wrung, smooth()),
         (solid(), smooth()),
+        (seated(), smooth()),
         (headed, smooth()),
         (snarling, smooth()),
         (chewing, smooth()),

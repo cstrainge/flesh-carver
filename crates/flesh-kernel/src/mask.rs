@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use glam::Vec3;
 
-use crate::{Brush, Clay, Coat, Field, Gash, PosedPlate, Scar};
+use crate::{Brush, Clay, Coat, Field, Gash, PosedPlate, Scar, clay::Floor};
 
 /// What the creature looks like where a mask is painted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -510,6 +510,8 @@ pub struct Cuts {
     /// How much of each of [`Gash::ALL`] there is.
     gash: [Option<Mask>; 3],
     rest: Field,
+    /// The bones that may show in them.
+    bones: Option<Arc<Floor>>,
 }
 
 impl Cuts {
@@ -531,6 +533,11 @@ impl Cuts {
         before: Option<Self>,
         clay: Option<&Clay>,
     ) -> Option<Self> {
+        let bones = Floor::new(rest, strokes);
+        let known = before.as_ref().and_then(|before| before.bones.clone());
+        let is_same = |known: &Arc<Floor>| bones.as_ref().is_some_and(|new| new.is_like(known));
+        let known = known.filter(is_same);
+        let bones = known.or_else(|| bones.map(Arc::new));
         let (gate_before, whole_before, gash_before) = match before {
             Some(before) => (Some(before.gate), Some(before.whole), before.gash),
             None => (None, None, [None, None, None]),
@@ -613,6 +620,7 @@ impl Cuts {
             gash,
             // Every point in a cut measures it several times.
             rest: rest.clone().with_shortcuts(),
+            bones,
         })
     }
 
@@ -626,10 +634,12 @@ impl Cuts {
                 .each_ref()
                 .map(|mask| mask.as_ref().map(|mask| mask.on(field))),
             skin: Coat::new(self.whole.skin.clone(), field),
+            carved: field.coat().map(|coat| &**coat.clay()),
             plates: plates
                 .map(|plate| self.whole.clay(Some(&plate.name)))
                 .collect(),
             rest: &self.rest,
+            bones: self.bones.as_deref(),
         }
     }
 }
@@ -640,11 +650,24 @@ pub struct PosedCuts<'a> {
     gate: PosedMask<'a>,
     gash: [Option<PosedMask<'a>>; 3],
     skin: Coat,
+    /// The clay on the skin with the cuts in it.
+    carved: Option<&'a Clay>,
     plates: Vec<Option<&'a Arc<Clay>>>,
     rest: &'a Field,
+    bones: Option<&'a Floor>,
 }
 
 impl PosedCuts<'_> {
+    /// Whether a point of the skin is on a bone, or in one.
+    pub fn is_on_bone(&self, p: Vec3) -> bool {
+        self.bones.is_some_and(|bones| {
+            // Clay that was brought back to a bone is that close to it.
+            let near = 0.1 * self.skin.clay().voxel();
+            let q = self.skin.to_mold(p, 0.0);
+            q.is_some_and(|q| bones.is_within(q, near))
+        })
+    }
+
     /// How much of each of [`Gash::ALL`] the cuts at a point have, from 0 to 1. It fades out
     /// around them.
     pub fn gash(&self, p: Vec3, plate: Option<usize>) -> [f32; 3] {
@@ -655,7 +678,8 @@ impl PosedCuts<'_> {
     /// How far below the surface that was there before the cuts a point is, on the plate of this
     /// number or on the skin. It is 0 where nothing was cut, however deep other brushes went.
     pub fn depth(&self, p: Vec3, plate: Option<usize>) -> f32 {
-        if self.gate.at(p, plate) <= 0.0 {
+        let is_open = self.gate.at(p, plate) > 0.0;
+        if !is_open && plate.is_some() {
             return 0.0;
         }
         let height = |clay: &Clay, q: Vec3, bare: f32| match clay.is_bare() {
@@ -679,6 +703,16 @@ impl PosedCuts<'_> {
                 };
                 let bare = |q: Vec3| self.rest.bare_skin(q);
                 let whole = |q: Vec3, bare: f32| bare - height(clay, q, bare);
+                // The walls of a deep one are closest to skin beside it, where no brush was. So
+                // a cut is also where one took clay away. Points can be off the skin, so how
+                // deep they are says nothing.
+                let gone = |carved: &Clay| {
+                    let bare = bare(q);
+                    height(clay, q, bare) - height(carved, q, bare)
+                };
+                if !is_open && self.carved.map_or(0.0, gone) < 0.75 * clay.voxel() {
+                    return 0.0;
+                }
                 climb(q, clay.voxel(), bare, whole)
             }
         }

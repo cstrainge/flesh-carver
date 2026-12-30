@@ -288,13 +288,18 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
             if distance(here, plates[i].center) - plates[i].radius - r >= close {
                 continue;
             }
-            let hard = plate_distance(i, in_plate(i, here));
+            var hard = plate_distance(i, in_plate(i, here));
+            // Its rims are not closer than the one, and what closes its openings is not further
+            // than the other.
+            let deepest = hard + plates[i].sunk;
+            hard -= plates[i].rim;
             if hard - steep * r < close {
                 marked |= 1u << bit;
                 rise = max(rise, plates[i].rise);
                 clay = min(clay, hard - plates[i].rise - margin);
             }
-            skin = min(skin, hard + plates[i].peel + plates[i].stray) - plates[i].bulge;
+            skin = min(skin, deepest + max(plates[i].peel, 0.0) * f32(plates[i].windows == 0u)
+                + min(plates[i].peel, 0.0) + plates[i].stray) - plates[i].bulge;
         }
         map[to + CELL_MASKS + words + word] = marked;
     }

@@ -371,11 +371,15 @@ blade is a mix of these, and each goes for the whole limb except `solid`.
 5. `cover` is how far the skin climbs over its root. At 1 all of it is under the skin.
 6. `bulge` is how far the flesh swells up in a ring around its root, from 0 to 1, with a seam
    right at it. That is what makes a nail, a claw or a horn look set in the flesh.
-7. `ridges` is how deep the grooves around it are, from 0 to 1, and `rings` how many there are
+7. `seat` is for a limb that comes out of something hard, from 0 for none to 1. It opens a gap
+   around it there, with a raised rim and soft, folded skin further in, so that the limb can
+   swing. The gap stays where it is when the limb moves. `seat_color` is the color of that skin,
+   and without one it is clay.
+8. `ridges` is how deep the grooves around it are, from 0 to 1, and `rings` how many there are
    along it, up to 60. Without `ridges` there are none.
-8. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1. Without a color it is
+9. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1. Without a color it is
    clay, like everything that has none. How clay looks is up to whoever looks at it.
-9. `fade` is how much of `tip_color` there is at its end, from 0 to 1. `mottle` is how uneven
+10. `fade` is how much of `tip_color` there is at its end, from 0 to 1. `mottle` is how uneven
    the color is, from 0 for flat to 1 for dark and light blotches. Without them it is one flat
    color.
 
