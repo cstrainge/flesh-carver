@@ -8,12 +8,12 @@ use std::{
     thread,
 };
 
-use flesh_kernel::{Brush, Clay, Coat, Field, Gash, Scar, Vec3};
+use flesh_kernel::{Brush, Clay, Coat, Field, Gash, Here, Scar, Vec3};
 use rayon::prelude::*;
 
 use super::{
-    Studio, limbs::LimbGrab, links::Follower, muscle_groups::MusclesGrab, straps::StrapGrab,
-    surveys::fill_in, webs::WebGrab,
+    Studio, limbs::LimbGrab, links::Follower, muscle_groups::MusclesGrab, old_strokes::brush_of,
+    straps::StrapGrab, surveys::fill_in, webs::WebGrab,
 };
 use crate::{Deed, OrbitCamera, larder::Shelf};
 
@@ -76,7 +76,7 @@ impl Brushes {
     }
 
     /// Where its width and strength are kept. A cut has neither, and shares the place of the
-    /// scar tool, which keeps its own elsewhere. So does the tool for veins. What grabs has no strength.
+    /// scar tool, which keeps its own elsewhere. So do the tool for veins and brushes of plugins. What grabs has no strength.
     fn slot(brush: Brush) -> usize {
         match brush {
             Brush::Trim | Brush::Vein | Brush::Own => Brush::Scar as usize,
@@ -252,6 +252,29 @@ impl Studio {
         self.brushes.width() * self.size
     }
 
+    /// What a press does, and whether it cuts the skin open. See
+    /// [`sculpt_press`](Self::sculpt_press).
+    pub(crate) fn sculpts_with(&self, smooths: bool, digs: bool) -> (Deed, bool) {
+        let own = self.brushes.strength();
+        let picked = self.brushes.picked;
+        let cuts = self.brushes.cuts && !smooths && Brushes::can_cut(picked);
+        // A crease goes in by itself.
+        let goes_in = picked != Brush::Crease;
+        let deed = if smooths {
+            Deed::new(Brush::Smooth, false)
+        } else if cuts {
+            Deed::new(picked, goes_in != digs)
+        } else {
+            Deed::new(picked, digs != (own < 0.0))
+        };
+        (deed, cuts)
+    }
+
+    /// How strong the brush for this is. Below zero it digs.
+    pub(crate) fn strength_of(&self, deed: Deed) -> f32 {
+        deed.signed(self.brushes.strengths[Brushes::slot(deed.brush)])
+    }
+
     /// Puts the brush on the skin. `smooths` takes the smooth brush for this one stroke,
     /// and `digs` does the opposite of the one in hand. Returns false if the ray misses, or if it
     /// hits something that the brush does nothing to.
@@ -266,20 +289,8 @@ impl Studio {
         if self.brushes.picked == Brush::Trim && !smooths {
             return false;
         }
-        let own = self.brushes.strength();
-        let picked = self.brushes.picked;
-        let cuts = self.brushes.cuts && !smooths && Brushes::can_cut(picked);
-        // A crease goes in by itself.
-        let goes_in = picked != Brush::Crease;
-        let deed = if smooths {
-            Deed::new(Brush::Smooth, false)
-        } else if cuts {
-            Deed::new(picked, goes_in != digs)
-        } else {
-            Deed::new(picked, digs != (own < 0.0))
-        };
-        let strength = self.brushes.strengths[Brushes::slot(deed.brush)];
-        let blank = Scar::sculpting(deed.brush, self.sculpt_width(), deed.signed(strength))
+        let (deed, cuts) = self.sculpts_with(smooths, digs);
+        let blank = Scar::sculpting(deed.brush, self.sculpt_width(), self.strength_of(deed))
             .with_taper(self.brushes.tapers)
             .with_cut(cuts && !digs)
             .with_gash(if cuts && !digs {
@@ -332,7 +343,10 @@ impl Studio {
         let brush = blank.brush().map(|(brush, _)| brush);
         let in_bone = self.is_in_bones() && plate.is_none();
         // These need skin.
-        let needs_skin = matches!(brush, Some(Brush::Folds | Brush::Bone | Brush::Scar));
+        let needs_skin = matches!(brush, Some(Brush::Folds | Brush::Bone | Brush::Scar))
+            || blank
+                .recipe()
+                .is_some_and(|own| own.looks_at(Here::Folds) || own.looks_at(Here::Bony));
         if in_bone && (needs_skin || blank.mask().is_some()) {
             return false;
         }
@@ -402,8 +416,9 @@ impl Studio {
 
     /// What the stroke in hand does.
     pub fn deed(&self) -> Option<Deed> {
-        let (brush, strength) = self.sculpting.as_ref()?.blank.brush()?;
-        Some(Deed::new(brush, strength < 0.0))
+        let blank = &self.sculpting.as_ref()?.blank;
+        let (_, strength) = blank.brush()?;
+        Some(Deed::new(brush_of(blank)?, strength < 0.0))
     }
 
     /// Whether something is being sculpted.

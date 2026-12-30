@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use super::*;
+use super::{pressing::TOO_HARD, *};
 use crate::plugged::{On, Plugged, Plugs, Transaction};
 
 /// The most time that plugins get of an image.
@@ -167,11 +167,26 @@ impl App {
             // Guts are not in there.
             return None;
         }
+        if self.tool == Tool::Sculpt {
+            if self.picks_strokes {
+                return None;
+            }
+            let (deed, cuts) = self.sculpts_with();
+            let does = |one: &&Plugged| one.brushes.contains(&deed.brush) && !cuts;
+            let mut all = self.plugins.list.iter();
+            return all.find(|one| one.drives == Some(Tool::Sculpt) && does(one));
+        }
         let is_it = |one: &&Plugged| match self.tool {
             Tool::Plug(tool) => one.tool == Some(tool),
             tool => one.drives == Some(tool),
         };
         self.plugins.list.iter().find(is_it)
+    }
+
+    /// What a press would sculpt with, and whether it would cut the skin open.
+    fn sculpts_with(&self) -> (Deed, bool) {
+        let smooths = self.modifiers.shift_key();
+        self.studio.sculpts_with(smooths, self.digs())
     }
 
     /// Starts the plugin of the tool in hand, if it has one, before anybody needs it.
@@ -197,6 +212,14 @@ impl App {
         let mut inputs = tool.inputs();
         if tool.drives == Some(Tool::Fat) {
             inputs["spot"] = json!(self.studio.fattens_spot());
+        }
+        if tool.drives == Some(Tool::Sculpt) {
+            let (deed, _) = self.sculpts_with();
+            let brushes = self.studio.brushes();
+            inputs["brush"] = json!(deed.brush);
+            inputs["width"] = json!(self.studio.sculpt_width());
+            inputs["strength"] = json!(self.studio.strength_of(deed));
+            inputs["tapers"] = json!(brushes.tapers);
         }
         let (id, draws) = (tool.id.clone(), tool.draws);
         if draws {
@@ -301,6 +324,13 @@ impl App {
         let gone = "That is not there any more.";
         let id = ask["id"].as_u64().unwrap_or(u64::MAX) as usize;
         match ask["op"].as_str() {
+            Some("stroke") => {
+                let went = self.studio.answer_plugin(ask);
+                if went.as_ref().is_ok_and(|went| *went == json!(false)) {
+                    self.say(TOO_HARD);
+                }
+                went
+            }
             Some("meeting") => {
                 let meeting = self.with_pointer(ask, |app| app.meeting_under_cursor());
                 Ok(meeting.map_or(json!(null), |meeting| {
@@ -415,6 +445,7 @@ mod tests {
                 drives: None,
                 on: On::Skin,
                 draws: false,
+                brushes: Vec::new(),
                 dials: vec![PlugDial {
                     id: "by".into(),
                     label: "How much".into(),

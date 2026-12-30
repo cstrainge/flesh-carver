@@ -331,7 +331,12 @@ impl Clay {
                 near.fold(2.0 * width, f32::min) / width
             }),
             Here::Bony => match &self.shown {
-                Some(shown) => fill(page, less, |i| shown.height(place(i))),
+                // It takes long, and nothing further out gets changed.
+                Some(shown) => fill(page, less, |i| {
+                    let q = place(i);
+                    let is_in = q.distance_squared(at) < width * width;
+                    if is_in { shown.height(q) } else { 0.0 }
+                }),
                 None => page.fill(0.0),
             },
             Here::Folds => match known.and_then(|known| known.folds) {
