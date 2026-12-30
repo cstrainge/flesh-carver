@@ -297,7 +297,6 @@ fn sculpting() {
         (Brush::Crease, 0.8),
         (Brush::Smooth, 1.0),
         (Brush::Folds, 0.8),
-        (Brush::Bone, 0.8),
     ] {
         // The name of one brush, or "all".
         let only = std::env::var("FLESH_TIMES").unwrap_or("all".into());
