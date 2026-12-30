@@ -18,7 +18,7 @@ use flesh_mesh::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::hair_strips::{BUDGETS, Growth, feather_bones, strips};
+use crate::hair_strips::{BUDGETS, Growth, feather_bones, strands, strips};
 
 /// How many textures are written at the same time.
 const PACKERS: usize = 3;
@@ -91,16 +91,16 @@ impl Default for Settings {
     }
 }
 
-/// What a creature has that does not go into a print or an `.obj` yet, in words for the artist.
+/// What a creature has that does not go into an `.obj`, in words for the artist.
 /// `None` if all of it goes along.
 pub fn left_behind(scars: &[Vec<Scar>]) -> Option<&'static str> {
     let shown = || scars.iter().flatten().filter(|scar| scar.is_visible());
     let has_hair = shown().any(|scar| scar.hair().is_some());
     let has_feathers = shown().any(|scar| scar.row().is_some());
     match (has_hair, has_feathers) {
-        (true, true) => Some("Hair and feathers can't go along yet, so they stay here."),
-        (true, false) => Some("Hair can't go along yet, so it stays here."),
-        (false, true) => Some("Feathers can't go along yet, so they stay here."),
+        (true, true) => Some("An .obj leaves the hair and feathers out."),
+        (true, false) => Some("An .obj leaves the hair out."),
+        (false, true) => Some("An .obj leaves the feathers out."),
         (false, false) => None,
     }
 }
@@ -327,7 +327,7 @@ pub fn print(
     print: &Print,
     path: &Path,
 ) -> Result<String, Box<dyn Error>> {
-    let solids = Solid::pieces(flesh, print)?;
+    let solids = Solid::with_strands(flesh, &strands(flesh, scars), print)?;
     let file = path.file_name().unwrap_or_default().to_string_lossy();
     let mut told = if let [solid] = &*solids {
         solid.write_stl(BufWriter::new(File::create(path)?))?;
@@ -351,9 +351,6 @@ pub fn print(
         told += &format!(". {notice}");
     }
     told.push('.');
-    if let Some(behind) = left_behind(scars) {
-        told += &format!(" {behind}");
-    }
     Ok(told)
 }
 
