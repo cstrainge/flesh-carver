@@ -587,8 +587,11 @@ fn tinted(p: vec3f, plate: u32) -> Tint {
         if clay_at == 0u {
             return none;
         }
-        q = clay_to_mold(skin_source(p).at, 0.0).xyz;
+        q = clay_to_mold(skin_source(p).at, 0.0, false).xyz;
         clay_at = 0u;
+    } else if all(q == vec3f(0.0)) {
+        // No clay is near, but a look may be.
+        q = clay_to_mold(skin_source(p).at, 0.0, false).xyz;
     }
     let at = q / bitcast<f32>(head.x);
     let brick = floor(at);

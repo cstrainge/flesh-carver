@@ -1169,8 +1169,8 @@ fn clay_held(p: vec3f, q: vec3f, bone: u32) -> vec3f {
 }
 
 // Where a point near the skin was on the mold, and 1, or 0 if the mold does not have that
-// part of the body.
-fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
+// part of the body. `skips` also gives 0 where no clay is near, which is quicker.
+fn clay_to_mold(posed: vec3f, skin: f32, skips: bool) -> vec4f {
     if (clay_data[clay_at + CLAY_STATE] & 3u) == 1u {
         return vec4f(posed, 1.0);
     }
@@ -1190,11 +1190,11 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
         }
     }
     // The highest bit says that there is no clay near it.
-    if owner == 0u || (clay_data[owner + 31u] >> 31u) != 0u {
+    if owner == 0u || (skips && (clay_data[owner + 31u] >> 31u) != 0u) {
         return vec4f(0.0);
     }
     var q = clay_carry(clay_bone_now(owner), clay_bone(owner + 16u), p);
-    let first = clay_at + clay_data[owner + 31u];
+    let first = clay_at + (clay_data[owner + 31u] & 0x7fffffffu);
     let count = clay_data[owner + 15u];
     for (var step = 0; step < CLAY_TRIES; step++) {
         var back = vec4f(0.0);
@@ -1240,7 +1240,7 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
 // How much the clay stands out at a point that is `skin` away from the skin, how steep it
 // is at most around there, and for how many bricks that holds.
 fn clay_height(p: vec3f, skin: f32) -> vec3f {
-    let place = clay_to_mold(p, skin);
+    let place = clay_to_mold(p, skin, true);
     if place.w == 0.0 {
         return vec3f(0.0, 0.0, 1.0);
     }
@@ -1275,7 +1275,7 @@ fn clay_measure(p: vec3f, reach: f32, skin: f32) {
     clay_step = reach;
     if (sizes.clay & 3u) != 0u {
         let source = skin_source(p).at;
-        clay_look_around(clay_to_mold(source, skin + clay_height(source, skin).x).xyz, reach);
+        clay_look_around(clay_to_mold(source, skin + clay_height(source, skin).x, true).xyz, reach);
     }
 }
 
@@ -1361,7 +1361,7 @@ fn painted(p: vec3f, plate: u32) -> f32 {
     } else if (clay_data[mask + CLAY_STATE] & 3u) == 0u {
         clay_at = 0u;
     } else {
-        let place = clay_to_mold(skin_source(p).at, 0.0);
+        let place = clay_to_mold(skin_source(p).at, 0.0, true);
         q = place.xyz;
         clay_at = select(0u, clay_at, place.w > 0.0);
     }
