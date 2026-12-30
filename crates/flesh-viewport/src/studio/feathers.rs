@@ -454,7 +454,7 @@ mod tests {
             studio.strokes.push(vec![lock.unwrap()]);
         }
         let budgets = [900, 300, 90];
-        let growth = strips(&flesh, &studio.strokes, budgets, 256);
+        let growth = strips(studio.armature(), &flesh, &studio.strokes, budgets, 256);
         assert_eq!(growth.pictures.len(), 3);
         for picture in &growth.pictures {
             assert_eq!(picture.pixels.len(), 256 * 256 * picture.channels);
@@ -481,7 +481,9 @@ mod tests {
             assert!(mesh.points.iter().all(|p| p.length() < 2.0));
             for hold in &mesh.holds {
                 match hold {
-                    Hold::Skin(root) => assert!(flesh.distance(*root).value.abs() < 2e-3),
+                    Hold::Skin(root) | Hold::Part(root, _) => {
+                        assert!(flesh.distance(*root).value.abs() < 2e-3)
+                    }
                     Hold::Bone(i) => assert!(*i < all.bones.len()),
                 }
             }
@@ -508,10 +510,14 @@ mod tests {
         for row in &mut studio.strokes[0] {
             row.set_dose(0.0);
         }
-        let hidden = strips(&flesh, &studio.strokes, budgets, 64);
+        let hidden = strips(studio.armature(), &flesh, &studio.strokes, budgets, 64);
         assert_eq!(names(&hidden.strips[1].bones), names(&plumes.bones));
         assert!(hidden.strips[1].versions[0].quads.is_empty());
-        assert!(strips(&flesh, &[], budgets, 64).strips.is_empty());
+        assert!(
+            strips(studio.armature(), &flesh, &[], budgets, 64)
+                .strips
+                .is_empty()
+        );
     }
 
     #[test]
@@ -593,7 +599,13 @@ mod tests {
     fn feathers_fold_with_the_wing_in_exported_moves() {
         let (mut studio, ..) = winged("feathers-move");
         let flesh = studio.resting_flesh();
-        let growth = strips(&flesh, &studio.strokes, [300, 90, 30], 64);
+        let growth = strips(
+            studio.armature(),
+            &flesh,
+            &studio.strokes,
+            [300, 90, 30],
+            64,
+        );
         let armature = studio.armature().clone();
         let mut pose = flesh_kernel::Pose::default();
         let limb = armature.find("limb_right.1").unwrap();
@@ -649,7 +661,13 @@ mod tests {
         for row in &mut studio.strokes[0] {
             row.set_dose(0.0);
         }
-        let hidden = strips(&flesh, &studio.strokes, [300, 90, 30], 64);
+        let hidden = strips(
+            studio.armature(),
+            &flesh,
+            &studio.strokes,
+            [300, 90, 30],
+            64,
+        );
         let mut bald = flesh_mesh::Model::new("wing", &armature, &flesh).unwrap();
         bald.add_strips(&hidden.strips);
         let names = |model: &flesh_mesh::Model| -> Vec<String> {

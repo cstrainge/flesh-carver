@@ -17,6 +17,8 @@ const NEIGHBORS: u32 = 12;
 pub(crate) const THICKEST: usize = 5;
 /// How thick the hairs of fur are, relative to others. The same as in hair.wgsl.
 const FINE: f32 = 0.12;
+/// How many of them are left in a picture.
+const OPEN: f32 = 0.5;
 /// Empty pixels around each picture, so that they don't run into each other from afar.
 const MARGIN: f32 = 6.0;
 
@@ -194,7 +196,9 @@ fn hairs(lock: &Lock, number: u32) -> Vec<Strand> {
             depth: front,
         }
     };
-    (0..share as u32).map(strand).collect()
+    // All hairs of fur would run together into one lump, with no gaps but at the ends.
+    let count = share * mix(1.0, OPEN, fur * spread);
+    (0..count.ceil() as u32).map(strand).collect()
 }
 
 /// The same for a feather. See `barb` in hair.wgsl.
@@ -257,31 +261,58 @@ fn barbs(lock: &Lock) -> Vec<Strand> {
     all
 }
 
+/// Makes a tuft of fur pointed at both ends, or strips of it look like cut paper: its hairs start
+/// one above the other, and those at its sides are short. To the side `reach` is as far as it goes.
+fn point(hairs: &mut [Strand], fur: f32, reach: f32, seed: u32) {
+    for (i, hair) in hairs.iter_mut().enumerate() {
+        let luck = |n: u32| chance(mixed(seed.wrapping_add(i as u32)).wrapping_add(n));
+        let middle = hair.dots[hair.dots.len() / 2].at.x;
+        let aside = (middle.abs() / reach).min(1.0).powi(2);
+        let start = fur * (0.22 * luck(0) + 0.22 * aside);
+        let end = 1.0 - fur * (0.1 * luck(1) + 0.4 * aside);
+        let last = hair.dots.len() as f32 - 1.0;
+        for (k, dot) in hair.dots.iter_mut().enumerate() {
+            dot.at.y = start + dot.at.y * (end - start);
+            dot.half *= mix(1.0, smoothstep(-0.05, 0.3, k as f32 / last), fur);
+        }
+    }
+}
+
 impl Tile {
     fn strands(&self) -> Vec<Strand> {
+        let told = self.lock.told();
+        let fur = told[15] * (1.0 - 1.0 / told[0].max(1.0).sqrt());
         let mut all = match (self.lock.vane_side(), self.group.map(Group::tamed)) {
             (Some(_), _) => barbs(&self.lock),
-            (None, None) => hairs(&self.lock, 0),
-            (None, Some(Group { count, narrow })) => (0..count)
-                .flat_map(|n| {
-                    let mut hairs = hairs(&self.lock, n);
-                    let t = (n as f32 + 0.5) / count as f32;
-                    let aside = (1.0 - narrow) * (2.0 * t - 1.0);
-                    let back = chance(n);
-                    let most = mix(0.8, 1.0, chance(n + 64));
-                    for (i, hair) in hairs.iter_mut().enumerate() {
-                        // Or it would end like something cut from paper.
-                        let own = chance(4096 * (n + 1) + i as u32).sqrt();
-                        let short = most * mix(0.45, 1.0, own);
-                        hair.depth += 1.5 * back;
-                        for dot in &mut hair.dots {
-                            dot.at = Vec2::new(aside + narrow * dot.at.x, short * dot.at.y);
-                            dot.half *= narrow;
+            (None, None) => {
+                let mut hairs = hairs(&self.lock, 0);
+                point(&mut hairs, fur, 1.0, 0);
+                hairs
+            }
+            (None, Some(Group { count, narrow })) => {
+                let mut hairs: Vec<_> = (0..count)
+                    .flat_map(|n| {
+                        let mut hairs = hairs(&self.lock, n);
+                        let t = (n as f32 + 0.5) / count as f32;
+                        let aside = (1.0 - narrow) * (2.0 * t - 1.0);
+                        let back = chance(n);
+                        let most = mix(0.8, 1.0, chance(n + 64));
+                        for (i, hair) in hairs.iter_mut().enumerate() {
+                            // Or it would end like something cut from paper.
+                            let own = chance(4096 * (n + 1) + i as u32).sqrt();
+                            let short = most * mix(0.45, 1.0, own);
+                            hair.depth += 1.5 * back;
+                            for dot in &mut hair.dots {
+                                dot.at = Vec2::new(aside + narrow * dot.at.x, short * dot.at.y);
+                                dot.half *= narrow;
+                            }
                         }
-                    }
-                    hairs
-                })
-                .collect(),
+                        hairs
+                    })
+                    .collect();
+                point(&mut hairs, fur, 1.0, 4096);
+                hairs
+            }
         };
         all.sort_by(|a, b| a.depth.total_cmp(&b.depth));
         all
@@ -432,5 +463,39 @@ fn draw(
             under.lean = mix(under.lean, lean, cover);
             under.cover = mix(under.cover, 1.0, cover);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flesh_kernel::HairLook;
+
+    use super::*;
+
+    #[test]
+    fn a_tuft_of_fur_is_pointed_and_has_no_square_end() {
+        let run = [Vec3::ZERO, 0.03 * Vec3::Y];
+        let covered = |fur: f32| {
+            let look = HairLook {
+                fur,
+                ..HairLook::default()
+            };
+            let lock = Lock::draped(&|_| 1.0, &run, 0.005, 0.3, look, 7);
+            let group = Some(Group {
+                count: 3,
+                narrow: 0.4,
+            });
+            let (pixels, ..) = painted(&Tile { lock, group }, [128, 256]);
+            // How much of the tile is covered in each row, from the root up.
+            let rows = pixels.chunks(128).rev();
+            let rows = rows.map(|row| row.iter().map(|pixel| pixel.cover).sum::<f32>() / 128.0);
+            rows.collect::<Vec<_>>()
+        };
+        let (fur, hair) = (covered(1.0), covered(0.0));
+        let middle = fur[128];
+        assert!(middle > 0.25, "{middle}");
+        assert!(fur[12] < 0.4 * middle && fur[235] < 0.4 * middle);
+        // Long hair still covers the skin that it grows from.
+        assert!(hair[12] > 2.0 * fur[12], "{} {}", hair[12], fur[12]);
     }
 }
