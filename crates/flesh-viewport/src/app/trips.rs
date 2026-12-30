@@ -242,6 +242,7 @@ impl App {
             Action::Latch(self.latched),
             Action::Prefer(Preference::Keymap(self.keymap.clone())),
             Action::BoneStrength(self.bone_strength),
+            Action::Prefer(Preference::Clay(self.clay)),
         ]);
         let linked = studio.linked().into_iter();
         Some(Table {
@@ -422,7 +423,6 @@ impl App {
     /// Sets everything around the creature as it was.
     fn lay(&mut self, table: &Table) {
         self.choices = None;
-        self.has_begun = true;
         self.has_own_place = table.has_own_place;
         for action in &table.settings {
             self.act(action.clone());

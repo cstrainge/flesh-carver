@@ -50,6 +50,12 @@ struct View {
     lit_end: vec3f,
     // 1 to only tell how much of each pixel the creature covers.
     is_outline: u32,
+    // The shades of the clay that nobody painted: skin, the insides of mouths, the raw rim of torn
+    // skin, and what that leaves on plates. See `Shades` in the kernel.
+    flesh: vec4f,
+    mouth: vec4f,
+    raw: vec4f,
+    stain: vec4f,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
@@ -68,7 +74,6 @@ struct View {
 const TILE_JOINT = 0x80000000u;
 
 // Palette from the design specification, converted from sRGB to linear.
-const OXBLOOD = vec3f(0.0685, 0.0075, 0.0110); // #4A151B
 // Bones with no flesh on them.
 const BARE_BONE = vec3f(0.30, 0.245, 0.17);
 const SLATE = vec3f(0.0130, 0.0160, 0.0222); // #1E2229
@@ -79,16 +84,14 @@ const HELPER = vec3f(0.1590, 0.4735, 0.8070); // #6FB7E8
 const SCAR = vec3f(0.19, 0.045, 0.040);
 const WOUND = vec3f(0.10, 0.002, 0.004);
 
-// Skin torn open just now.
-const RAW = vec3f(0.27, 0.012, 0.012);
-// Old bone, and bone with blood rubbed into it.
 // Far down in an empty opening.
 const HOLLOW = vec3f(0.006, 0.003, 0.003);
-const STAIN = vec3f(0.09, 0.018, 0.012);
 
 // How much darker an iris is at its edge.
 const IRIS_EDGE = vec3f(0.333, 0.183, 0.229);
 const PUPIL = vec3f(0.003);
+// Added to the shape of the pupil of an eye that nobody painted. The same as in renderer.rs.
+const EYE_OF_CLAY = 4.0;
 
 const MAX_STEPS = 256;
 
@@ -135,6 +138,9 @@ fn smooth_normal(p: vec3f) -> vec3f {
 // How far apart the two may be, for each unit of slope. While something moves faster than the card
 // can follow, a little more is better than fewer pixels.
 const SMOOTH = 0.01;
+// How far around a look its short list still holds, in cells of the map: at least and at most.
+const SHORT_LEAST = 0.1;
+const SHORT_MOST = 0.25;
 const SMOOTH_MOVING = 0.03;
 
 fn surface_normal(p: vec3f, h: f32, skin: f32) -> vec3f {
@@ -161,10 +167,12 @@ fn surface_normal(p: vec3f, h: f32, skin: f32) -> vec3f {
     }
     clay_measure(p, h * sqrt(3.0), skin);
     var slope = vec3f(0.0);
+    goes_short = true;
     for (var i = 0u; i < 4u; i++) {
         let way = cube_corner(i);
         slope += way * field_distance(p + way * h);
     }
+    goes_short = false;
     clay_measured();
     return normalize(slope);
 }
@@ -241,92 +249,116 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     var went = 0.0;
     var free = 0.0;
     var is_bold = true;
-    for (var i = 0; i < MAX_STEPS && t < span.y && steps_left > 0u; i++) {
-        let p = origin + ray * t;
-        let cell = cell_at(p);
-        let goes_on = state == SKIMS || state == WALKS;
-        if goes_on && cell.room > leap {
-            t += cell.room;
-            went = 0.0;
-            close = -1.0;
-            passed = 1e30;
-            before = vec2f(t, 1e30);
-            continue;
-        }
-        let steep = max(map_number(cell.at + CELL_STEEP), 1.0);
-        let is_thin_here = cell.at != 0u && (map[cell.at + CELL_NEAR] & CELL_THIN) != 0u;
-        if goes_on {
-            let d = solid_distance(p, cell);
-            if state == SKIMS {
-                if is_thin_here {
-                    thin = t;
-                }
-                let is_thin = thin >= 0.0 && thin >= before.x - gap && (close < 0.0 || thin >= close);
-                if d <= 0.0 && before.y < 1e30 && before.y > 0.0 {
-                    state = SEEKS;
-                    tries = 0;
-                    until = t + gap;
-                    // It should go on into the flesh like it came. If not, this is thin.
-                    let fall = (before.y - d) / (t - before.x);
-                    t = mix(before.x, t, before.y / (before.y - d));
-                    let behind = origin + ray * (t + gap);
-                    if is_thin || solid_distance(behind, cell_at(behind)) > -0.5 * fall * gap {
-                        state = WALKS;
-                        t = max(select(before.x, close, close >= 0.0) - gap, span.x);
+    var i = 0;
+    loop {
+        var p: vec3f;
+        var cell: Cell;
+        var steep = 1.0;
+        var is_thin_here = false;
+        // The cheap steps have a loop of their own. Cards take many rays along at once, and this
+        // way they all get to the flesh first and then look at it together.
+        loop {
+            if i >= MAX_STEPS || t >= span.y || steps_left == 0u {
+                return -1.0;
+            }
+            i++;
+            p = origin + ray * t;
+            cell = cell_at(p);
+            let goes_on = state == SKIMS || state == WALKS;
+            if goes_on && cell.room > leap {
+                t += cell.room;
+                went = 0.0;
+                close = -1.0;
+                passed = 1e30;
+                before = vec2f(t, 1e30);
+                continue;
+            }
+            steep = max(map_number(cell.at + CELL_STEEP), 1.0);
+            is_thin_here = cell.at != 0u && (map[cell.at + CELL_NEAR] & CELL_THIN) != 0u;
+            if goes_on {
+                let d = solid_distance(p, cell);
+                if state == SKIMS {
+                    if is_thin_here {
+                        thin = t;
+                    }
+                    let is_thin = thin >= 0.0 && thin >= before.x - gap && (close < 0.0 || thin >= close);
+                    if d <= 0.0 && before.y < 1e30 && before.y > 0.0 {
+                        state = SEEKS;
+                        tries = 0;
+                        until = t + gap;
+                        // It should go on into the flesh like it came. If not, this is thin.
+                        let fall = (before.y - d) / (t - before.x);
+                        t = mix(before.x, t, before.y / (before.y - d));
+                        let behind = origin + ray * (t + gap);
+                        if is_thin || solid_distance(behind, cell_at(behind)) > -0.5 * fall * gap {
+                            state = WALKS;
+                            t = max(select(before.x, close, close >= 0.0) - gap, span.x);
+                            last = vec2f(t, -1.0);
+                            continue;
+                        }
+                        if close < 0.0 {
+                            close = before.x;
+                        }
+                        last = vec2f(t, 0.0);
+                        continue;
+                    }
+                    if close >= 0.0 && d > before.y + 0.02 * gap && view.scar_height == 0.0 && !is_thin {
+                        state = GRAZES;
+                        tries = 0;
+                        until = t + gap;
+                        // It was close for about as long before that place as it will be after.
+                        rounds = 0;
+                        middle = before.x;
+                        aside = clamp(0.5 * (middle - close), 0.5 * gap, 2.0 * gap);
+                        t = max(middle - aside, span.x);
                         last = vec2f(t, -1.0);
                         continue;
                     }
-                    if close < 0.0 {
-                        close = before.x;
+                    // It got close and goes away again, or began in there.
+                    if d <= 0.0 || (close >= 0.0 && d > before.y + 0.02 * gap) {
+                        state = WALKS;
+                        until = t + gap;
+                        t = max(select(t, close, close >= 0.0) - gap, span.x);
+                        last = vec2f(t, -1.0);
+                        continue;
                     }
-                    last = vec2f(t, 0.0);
+                    passed = select(max(passed, d), 1e30, d > band);
+                    if d < min(band, passed - 0.02 * gap) && close < 0.0 {
+                        close = t;
+                    }
+                    before = vec2f(t, d);
+                    t += clamp(d / steep, 0.15 * gap, edge);
                     continue;
                 }
-                if close >= 0.0 && d > before.y + 0.02 * gap && view.scar_height == 0.0 && !is_thin {
-                    state = GRAZES;
-                    tries = 0;
-                    until = t + gap;
-                    // It was close for about as long before that place as it will be after.
-                    rounds = 0;
-                    middle = before.x;
-                    aside = clamp(0.5 * (middle - close), 0.5 * gap, 2.0 * gap);
-                    t = max(middle - aside, span.x);
-                    last = vec2f(t, -1.0);
+                // A step that was too long shows only at the flesh itself.
+                let around = d / steep - blur - view.scar_height;
+                let is_free = went <= free + max(around, 0.0);
+                if is_free && t > until && d > band {
+                    went = 0.0;
+                    state = SKIMS;
+                    close = -1.0;
+                    before = vec2f(t, d);
                     continue;
                 }
-                // It got close and goes away again, or began in there.
-                if d <= 0.0 || (close >= 0.0 && d > before.y + 0.02 * gap) {
-                    state = WALKS;
-                    until = t + gap;
-                    t = max(select(t, close, close >= 0.0) - gap, span.x);
-                    last = vec2f(t, -1.0);
+                if is_free && around > 0.0 {
+                    t += clamp(around, 0.1 * blur, edge);
+                    went = 0.0;
                     continue;
                 }
-                passed = select(max(passed, d), 1e30, d > band);
-                if d < min(band, passed - 0.02 * gap) && close < 0.0 {
-                    close = t;
-                }
-                before = vec2f(t, d);
-                t += clamp(d / steep, 0.15 * gap, edge);
-                continue;
             }
-            // A step that was too long shows only at the flesh itself.
-            let around = d / steep - blur - view.scar_height;
-            let is_free = went <= free + max(around, 0.0);
-            if is_free && t > until && d > band {
-                went = 0.0;
-                state = SKIMS;
-                close = -1.0;
-                before = vec2f(t, d);
-                continue;
-            }
-            if is_free && around > 0.0 {
-                t += clamp(around, 0.1 * blur, edge);
-                went = 0.0;
-                continue;
-            }
+            break;
+        }
+        // Looks that close in on the skin are next to each other. How far off a fold is, which a
+        // short list does not know, only matters to one that walks.
+        goes_short = state != WALKS && distance(p, short_at) < 0.5 * short_reach;
+        makes_short = !goes_short;
+        if makes_short {
+            let edge = map_number(MAP_EDGE);
+            short_reach = clamp(4.0 * view.pixel * t, SHORT_LEAST * edge, SHORT_MOST * edge);
         }
         let flesh = flesh_in(p, view.flesh_slope, cell.at);
+        makes_short = false;
+        goes_short = false;
         found = flesh;
         let slope = min(flesh.slope, 1.15 * steep);
         // Until the flesh is close, scars cannot matter. This keeps their steeper
@@ -521,18 +553,87 @@ fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
     return clamp(1.0 - 7.0 * hidden, 0.0, 1.0);
 }
 
+// A ball of clay with the iris and the pupil cut into it, as on a statue. The ray goes on into the
+// cuts, so that the hole of the pupil has walls and is dark because no light gets there.
+fn carved_eye(eye: Eye, pupil: f32, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32) -> vec3f {
+    var q = (p - eye.center) * eye.gaze / eye.size;
+    let round = length(q);
+    var deep = 0.0;
+    var bent = n;
+    if q.z > 0.0 {
+        let way = ray * eye.gaze;
+        for (var i = 0; i < 32 && round - length(q) < eye_cut(q.xy, pupil); i++) {
+            q += way * 0.02;
+        }
+        // Halfway back and forth to where it meets the clay, or the walls get steps.
+        for (var back = 0.01; back > 0.0006 && length(q) < round - 1e-4; back *= 0.5) {
+            let is_out = round - length(q) < eye_cut(q.xy, pupil);
+            q += way * select(-back, back, is_out);
+        }
+        deep = max(round - length(q), 0.0);
+        let right = vec2f(0.012, 0.0);
+        let slope = vec2f(
+            eye_cut(q.xy + right, pupil) - eye_cut(q.xy - right, pupil),
+            eye_cut(q.xy + right.yx, pupil) - eye_cut(q.xy - right.yx, pupil),
+        ) / 0.024;
+        // Steeper than this is a wall, and a pixel sees no more of it than that.
+        let steep = slope * min(1.0, 2.5 / max(length(slope), 1e-6));
+        // Deep in the hole it is only dark, without walls that could be told apart.
+        let shown = 1.0 - smoothstep(0.03, 0.4 * PUPIL_CUT, deep);
+        bent = normalize(n + eye.gaze * vec3f(steep * shown, 0.0));
+    }
+    let share = 1.0 - smoothstep(0.9 * IRIS_CUT * CARVED_IRIS, IRIS_CUT * CARVED_IRIS, length(q.xy));
+    let color = mix(eye.white, eye.iris, share * step(0.0, q.z));
+    // Light hardly gets into so small a hole, wherever it comes from.
+    let open = occlusion * (1.0 - 0.9 * smoothstep(0.02, 0.5 * PUPIL_CUT, deep));
+    let lit = shadow * (1.0 - smoothstep(0.01, 0.3 * PUPIL_CUT, deep));
+    let key = view.lamp;
+    let direct = max((dot(bent, key) + 0.35) / 1.35, 0.0) * mix(0.12, 1.0, lit) * 2.4;
+    let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(bent, view.sky)) * mix(0.15, 1.0, open);
+    let gloss = pow(max(dot(bent, normalize(key - ray)), 0.0), 30.0) * 0.05 * lit;
+    return color * (direct * mix(0.4, 1.0, open) + sky) + vec3f(gloss);
+}
+
+// How large the iris of a carved eye is, for that of a wet one, and where its edge is.
+const CARVED_IRIS = 0.72;
+const IRIS_CUT = 0.68;
+const PUPIL_CUT = 0.45;
+
+// How deep the front of a carved eye is cut. Keep it the same as `eye_cut` in the baker.
+fn eye_cut(place: vec2f, pupil: f32) -> f32 {
+    let at = place / CARVED_IRIS;
+    let from_middle = length(at);
+    // A shallow dish, deepest at its edge.
+    let dish = 0.05 * (1.0 - smoothstep(0.62, IRIS_CUT, from_middle)) * smoothstep(0.1, 0.6, from_middle);
+    var hole = 1.0 - smoothstep(0.9, 1.05, from_pupil(at, pupil));
+    if pupil == 0.0 {
+        // Sculptors leave a tab at the upper edge, which catches the light like a glint.
+        let hangs = length(vec2f(at.x + 0.05, min(at.y - 0.18, 0.0)));
+        hole *= smoothstep(0.065, 0.095, hangs);
+    }
+    return max(dish, PUPIL_CUT * hole);
+}
+
+// How far a place is from the middle of the pupil, which ends at 1.
+fn from_pupil(at: vec2f, pupil: f32) -> f32 {
+    if pupil == 1.0 {
+        return length(vec2f(at.x / 0.11, at.y / 0.52));
+    }
+    if pupil == 2.0 {
+        return pow(pow(abs(at.x) / 0.42, 4.0) + pow(abs(at.y) / 0.16, 4.0), 0.25);
+    }
+    return length(at) / 0.3;
+}
+
 // A wet ball with an iris and a pupil in it.
 fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32) -> vec3f {
+    if eye.pupil >= EYE_OF_CLAY {
+        return carved_eye(eye, eye.pupil - EYE_OF_CLAY, p, n, ray, shadow, occlusion);
+    }
     let q = (p - eye.center) * eye.gaze / eye.size;
     let from_middle = length(q.xy);
     let around = atan2(q.y, q.x);
-    // A pupil's edge, as if it were round.
-    var dark = from_middle / 0.3;
-    if eye.pupil == 1.0 {
-        dark = length(vec2f(q.x / 0.11, q.y / 0.52));
-    } else if eye.pupil == 2.0 {
-        dark = pow(pow(abs(q.x) / 0.42, 4.0) + pow(abs(q.y) / 0.16, 4.0), 0.25);
-    }
+    let dark = from_pupil(q.xy, eye.pupil);
     let fibers = 0.75 + 0.25 * sin(around * 37.0 + 3.0 * sin(around * 11.0));
     let iris = mix(eye.iris, eye.iris * IRIS_EDGE, smoothstep(0.25, 0.68, from_middle)) * fibers;
     var color = mix(iris, eye.white, smoothstep(0.66, 0.74, from_middle));
@@ -567,9 +668,32 @@ struct Tint {
 const TINT_WIDTH = 1024u;
 const TINT_HEAD = 2u;
 const TINT_NODES = 5.0;
+const NO_BRICK = 0xffffffffu;
+// How many bricks further on a look is searched for.
+const TINT_TRIES = 12.0;
 
 fn tint_entry(i: u32) -> vec2u {
     return textureLoad(tint_table, vec2u(i % TINT_WIDTH, i / TINT_WIDTH), 0).xy;
+}
+
+// Which brick this place is in, counted in bricks, or NO_BRICK. `on` is 0 for the skin, and
+// `last` the last slot of the table.
+fn tint_brick(at: vec3f, on: u32, last: u32) -> u32 {
+    let which = vec3u(vec3i(floor(at)) & vec3i(1023));
+    let place = which.x | (which.y << 10u) | (which.z << 20u);
+    let mixed = (place * 0x9e3779b1u) ^ (on * 0x85ebca77u);
+    var slot = (mixed ^ (mixed >> 15u)) & last;
+    while spend() {
+        let entry = tint_entry(TINT_HEAD + slot);
+        if entry.y == 0u {
+            break;
+        }
+        if entry.x == place && (entry.y >> 20u) == on {
+            return (entry.y & 0xfffffu) - 1u;
+        }
+        slot = (slot + 1u) & last;
+    }
+    return NO_BRICK;
 }
 
 // `surface_normal` has to have been there before. It knows where the skin was at rest.
@@ -579,36 +703,44 @@ fn tinted(p: vec3f, plate: u32) -> Tint {
     if head.y == 0u {
         return none;
     }
-    var q = clay_middle;
+    let on = select(plate + 1u, 0u, plate == NO_PLATE);
+    let side = bitcast<f32>(head.x);
+    var at: vec3f;
+    var found = NO_BRICK;
     if plate != NO_PLATE {
-        q = in_plate(plate, p);
-    } else if (sizes.clay & 3u) == 0u {
-        clay_at = clay_data[CLAY_LOOKS];
-        if clay_at == 0u {
-            return none;
+        at = in_plate(plate, p) / side;
+        found = tint_brick(at, on, head.y);
+    } else {
+        var q = clay_middle;
+        let has_clay = (sizes.clay & 3u) != 0u;
+        if !has_clay {
+            clay_at = clay_data[CLAY_LOOKS];
+            if clay_at == 0u {
+                return none;
+            }
         }
-        q = clay_to_mold(skin_source(p).at, 0.0).xyz;
+        // No clay may be near, but a look can be.
+        if !has_clay || all(q == vec3f(0.0)) {
+            q = clay_to_mold(skin_source(p).at, 0.0, false).xyz;
+        }
+        at = q / side;
+        found = tint_brick(at, on, head.y);
+        if found == NO_BRICK {
+            // At a sharp bend the place found is off the skin that was there, so look for that
+            // skin toward the surface of the closest bone.
+            let out = clay_out(q);
+            let steps = min(ceil(abs(out.w) / side), TINT_TRIES);
+            for (var i = 1.0; i <= steps && found == NO_BRICK && spend(); i += 1.0) {
+                at = (q - out.xyz * (sign(out.w) * min(i * side, abs(out.w)))) / side;
+                found = tint_brick(at, on, head.y);
+            }
+        }
         clay_at = 0u;
     }
-    let at = q / bitcast<f32>(head.x);
-    let brick = floor(at);
-    let which = vec3u(vec3i(brick) & vec3i(1023));
-    let place = which.x | (which.y << 10u) | (which.z << 20u);
-    let on = select(plate + 1u, 0u, plate == NO_PLATE);
-    let mixed = (place * 0x9e3779b1u) ^ (on * 0x85ebca77u);
-    var slot = (mixed ^ (mixed >> 15u)) & head.y;
-    var found = 0u;
-    while spend() {
-        let entry = tint_entry(TINT_HEAD + slot);
-        if entry.y == 0u {
-            return none;
-        }
-        if entry.x == place && (entry.y >> 20u) == on {
-            found = (entry.y & 0xfffffu) - 1u;
-            break;
-        }
-        slot = (slot + 1u) & head.y;
+    if found == NO_BRICK {
+        return none;
     }
+    let brick = floor(at);
     let wide = tint_entry(1u);
     let corner = vec3f(vec3u(found % wide.x, found / wide.x % wide.x, found / wide.x / wide.x));
     let node = corner * TINT_NODES + 0.5 + (at - brick) * (TINT_NODES - 1.0);
@@ -636,19 +768,21 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let mouth = in_mouth(p);
     let socket = in_socket(p);
     let inside = max(mouth.w, socket);
-    var outside = select(OXBLOOD, BARE_BONE, view.is_bone != 0u);
+    var outside = select(view.flesh.xyz, BARE_BONE, view.is_bone != 0u);
     if sizes.hide != 0u {
         let worn = worn_at(skin_source(p).at);
         outside = mix(outside, worn.color, worn.cover);
     }
     outside = mix(outside, HOLLOW, in_hollow(p));
-    let lined = mix(mix(outside, RAW, layers.raw), mouth.xyz, mouth.w);
-    let bare_tissue = mix(lined, vec3f(0.115, 0.010, 0.017), socket);
+    let lined = mix(mix(outside, view.raw.xyz, layers.raw), mouth.xyz, mouth.w);
+    let bare_tissue = mix(lined, view.mouth.xyz, socket);
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, 1e6);
-        if eyed.ball < layers.skin && eyed.ball <= layers.hard {
-            return eyeball(eye_at(eyed.index), p, n, ray, shadow, occlusion);
+        let eye = eye_at(eyed.index);
+        // Both are the same ball, worked out in two ways that differ a little.
+        if eyed.ball < layers.skin && eyed.ball <= layers.hard + 0.03 * eye.size {
+            return eyeball(eye, p, n, ray, shadow, occlusion);
         }
     }
     let skin = layers.skin - scar.raised + scar.carved;
@@ -664,7 +798,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     } else if bare > 0.0 {
         solid = ivory_at(p);
     }
-    let plate = mix(solid, STAIN, clamp(stain, 0.0, 1.0) * 0.85);
+    let plate = mix(solid, view.stain.xyz, clamp(stain, 0.0, 1.0) * 0.85);
     var color = mix(tissue * mix(1.0, 0.6, cut), plate, bare);
     // Teeth are hard but no plate, and take no paint.
     let is_tooth = bare > 0.5 && layers.plate == NO_PLATE;
@@ -886,6 +1020,7 @@ fn pixels_away(point: vec3f, ray: vec3f) -> f32 {
 // The color, and how far straight ahead the body is, or 0 where there is none.
 fn shade(uv: vec2f) -> vec4f {
     steps_left = MOST_STEPS;
+    short_at = vec3f(1e30);
     let ray = normalize(view.forward + view.right * uv.x + view.up * uv.y);
     var color = background(uv);
     var t = -1.0;
@@ -981,7 +1116,7 @@ fn quick_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
         let wrapped = pow(max((dot(n, key) + 0.35) / 1.35, 0.0), 1.5);
         let light = wrapped * soft_shadow(p + n * h, key) * 3.0 + 0.4 + 0.4 * dot(n, view.sky);
         let gloss = pow(max(dot(n, normalize(key - ray)), 0.0), 42.0) * 0.16;
-        color = OXBLOOD * light * ambient_occlusion(p, n) + BONE * gloss;
+        color = view.flesh.xyz * light * ambient_occlusion(p, n) + BONE * gloss;
     } else {
         color = mix(color, BONE, ground_cover(ray, 1e30));
     }

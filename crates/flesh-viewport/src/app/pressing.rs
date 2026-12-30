@@ -470,6 +470,7 @@ impl App {
                 self.pressed = self.firmness();
                 self.studio.set_press(self.pressed);
                 if self.studio.sculpt_press(&self.camera, ray, smooths, digs) {
+                    self.warn_of_lost_clay();
                     return Some(Drag::Sculpt);
                 }
                 // The flesh is there, so what is in the way is bone.

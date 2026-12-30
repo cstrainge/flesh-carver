@@ -24,6 +24,8 @@ function Picture($name, $window) {
     $box = New-Object Native+Box
     if ($window) { [Native]::DwmGetWindowAttribute($window, 9, [ref]$box, 16) | Out-Null }
     else { $box.Right = 1024; $box.Bottom = 768 }
+    # A page that shows for a moment only may be gone by now.
+    if ($box.Right -le $box.Left) { Write-Output "No picture of $name"; return }
     $image = New-Object Drawing.Bitmap ($box.Right - $box.Left), ($box.Bottom - $box.Top)
     [Drawing.Graphics]::FromImage($image).CopyFromScreen($box.Left, $box.Top, 0, 0, $image.Size)
     $image.Save("$PWD/target/pictures/$name.png")

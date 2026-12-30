@@ -18,6 +18,7 @@ use flesh_viewport::{
     hand::{self, CursorIcon, Key, Point, Sheet},
     keymap, launch,
     marks::marks,
+    portrait::Sitting,
     recovery::Answer,
     shelf::{self, Creature},
     watch::Watch,
@@ -253,7 +254,7 @@ pub struct Shell {
     /// What shows, and since when nothing has been different.
     quiet: Option<(Frame, Instant)>,
     /// Where the small picture of the creature is taken from, while it is.
-    sitting: Option<OrbitCamera>,
+    sitting: Option<Sitting>,
     path: Path,
     pen: Option<Pen>,
     search: Option<Search>,
@@ -628,6 +629,7 @@ impl Shell {
                 return cx.on_next_frame(window, |_, _, cx| cx.notify());
             }
         };
+        self.sharpness.held_up(now.elapsed(), now);
         if !is_behind && self.app.picture_is_there(now) {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
@@ -653,7 +655,7 @@ impl Shell {
         let portrait = match portrait {
             Some(at) if now >= at && is_settled => {
                 self.sitting = self.sitting.or_else(|| self.app.sit());
-                match self.sitting.map(|camera| view.portray(camera)) {
+                match self.sitting.map(|sitting| view.portray(sitting)) {
                     Some(Some(plate)) => {
                         self.sitting = None;
                         self.app.hang(plate);
@@ -975,6 +977,8 @@ impl Shell {
                     this.act(Action::Record(records.is_none()), window, cx);
                 }))
         });
+        // Without a creature there is nothing to save, and nothing with a name or settings.
+        let is_there = !self.app.is_bare();
         div()
             .absolute()
             .top_0()
@@ -992,7 +996,7 @@ impl Shell {
                 cx.listener(|this, _, _, cx| this.close_menu(cx)),
             )
             .child(div().flex().flex_none().children(self.menu_bar(rooms, cx)))
-            .children(buttons)
+            .children(buttons.into_iter().filter(|_| is_there))
             .child(self.find_box(rooms, cx))
             .child(
                 div()
@@ -1002,27 +1006,29 @@ impl Shell {
                     .overflow_hidden()
                     .justify_center()
                     .gap_4()
-                    .child(name)
+                    .children(is_there.then_some(name))
                     .children(missing),
             )
             .children(record)
-            .child(look::with_tip(
-                look::button("prefabs", false).child("Prefabs").on_click(
-                    cx.listener(|this, _, window, cx| this.act(Action::Choose, window, cx)),
-                ),
-                match desk.choices {
-                    None => "Ready bodies and parts, and your own creatures",
-                    Some(_) => "",
-                },
-            ))
-            .child(
+            .children(is_there.then(|| {
+                look::with_tip(
+                    look::button("prefabs", false).child("Prefabs").on_click(
+                        cx.listener(|this, _, window, cx| this.act(Action::Choose, window, cx)),
+                    ),
+                    match desk.choices {
+                        None => "Ready bodies and parts, and your own creatures",
+                        Some(_) => "",
+                    },
+                )
+            }))
+            .children(is_there.then(|| {
                 look::button("side", false)
                     .child(if is_open { "Hide settings" } else { "Settings" })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.folds.side = Some(is_open);
                         cx.notify();
-                    })),
-            )
+                    }))
+            }))
     }
 
     /// What has to be answered before anything else, if there is something.
@@ -1443,7 +1449,10 @@ impl Render for Shell {
         // Something else than what the artist wants to see is on the table.
         let is_rough = self.view.as_ref().is_some_and(View::is_rough);
         let is_hidden = self.app.hides_creature() || is_rough && self.app.desk().choices.is_some();
-        let cover = is_hidden.then(|| div().absolute().inset_0().bg(tint(PANEL)));
+        // All of the window is one empty table as long as there is no creature.
+        let is_there = !self.app.is_bare();
+        let behind = if is_there { PANEL } else { DEEP };
+        let cover = is_hidden.then(|| div().absolute().inset_0().bg(tint(behind)));
         let waiting = self.view.is_none().then(|| {
             let (text, color) = match &self.problem {
                 Some(problem) => (format!("The creature cannot be drawn: {problem}"), ALARM),
@@ -1479,7 +1488,10 @@ impl Render for Shell {
                 .text_color(tint(color))
         };
         // The card says what it waits for.
-        let awaited = self.view.as_ref().filter(|_| !self.app.is_opening());
+        let awaited = self
+            .view
+            .as_ref()
+            .filter(|_| !self.app.is_opening() && !self.app.is_bare());
         let awaited = awaited.and_then(View::awaits);
         // Where the eyes are, and not only in the line at the bottom.
         let told = self.message().map(|told| bubble(BONE).child(told));
@@ -1544,13 +1556,18 @@ impl Render for Shell {
                     .children(waiting)
                     .child(hand),
             )
-            .children(self.over(&rooms, cx))
+            .children(
+                is_there
+                    .then(|| self.over(&rooms, cx))
+                    .into_iter()
+                    .flatten(),
+            )
             .child(place(div()).child(says))
-            .children((rooms.tools > 0.0).then(|| self.tool_bar(&rooms, cx)))
-            .children((rooms.side > 0.0).then(|| self.side(&rooms, window, cx)))
-            .children(self.timeline(&rooms, cx))
-            .child(self.status(&rooms, window, cx))
-            .children(self.help_card(&rooms, cx))
+            .children((is_there && rooms.tools > 0.0).then(|| self.tool_bar(&rooms, cx)))
+            .children((is_there && rooms.side > 0.0).then(|| self.side(&rooms, window, cx)))
+            .children(is_there.then(|| self.timeline(&rooms, cx)).flatten())
+            .children(is_there.then(|| self.status(&rooms, window, cx)))
+            .children(is_there.then(|| self.help_card(&rooms, cx)).flatten())
             .children(self.moves(&rooms, cx))
             .children(self.behind_menu(cx))
             .child(self.top(&rooms, cx))

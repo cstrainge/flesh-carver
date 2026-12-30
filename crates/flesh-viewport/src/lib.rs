@@ -6,6 +6,7 @@
 mod anatomy;
 pub mod app;
 pub mod ball;
+pub mod base_clay;
 mod bench;
 mod camera;
 mod change;
@@ -41,6 +42,7 @@ mod map;
 pub mod marks;
 mod muscles;
 mod one_side;
+mod outside;
 mod overlay;
 mod pace;
 pub mod page;

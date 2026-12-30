@@ -140,9 +140,7 @@ impl App {
             return self.redraw();
         }
         if self.choices.is_some() && key == Key::Escape {
-            if self.has_begun {
-                self.act(Action::GoBack);
-            }
+            self.act(Action::GoBack);
             return self.redraw();
         }
         if is_growing && commands::plants(&self.keymap, &key, held) {
