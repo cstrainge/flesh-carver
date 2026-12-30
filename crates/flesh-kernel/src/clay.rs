@@ -467,6 +467,34 @@ impl Bounds {
     }
 }
 
+/// The limbs that a dab has to spare on one page.
+struct Sparing<'a> {
+    /// Each with a place and how far that is from it.
+    limbs: Vec<(&'a TaperedCapsule, Vec3, f32)>,
+    /// How far around them it fades out.
+    reach: f32,
+}
+
+impl Sparing<'_> {
+    fn is_empty(&self) -> bool {
+        self.limbs.is_empty()
+    }
+
+    /// How little a place belongs to any of them. It takes long to find out how far a limb is,
+    /// so it only asks those that can be close, going by the last place that it asked about.
+    fn share(&mut self, q: Vec3) -> f32 {
+        let mut nearest = self.reach;
+        for (limb, at, away) in &mut self.limbs {
+            let least = *away - 1.001 * limb.slope_bound() * q.distance(*at);
+            if least < nearest {
+                (*at, *away) = (q, limb.distance(q).value);
+                nearest = nearest.min(*away);
+            }
+        }
+        1.0 - fade((nearest / self.reach).max(0.0))
+    }
+}
+
 /// What a dab makes of the bricks of one grid that it changes.
 struct Outcome {
     grid: usize,
@@ -709,13 +737,6 @@ impl Dab {
     /// How far off [`Brush::Smooth`] looks for what to even out.
     fn blur(&self) -> f32 {
         0.3 * self.width
-    }
-
-    /// How little a place belongs to a limb that is spared.
-    fn unspared(&self, spared: &[&TaperedCapsule], q: Vec3) -> f32 {
-        let away = spared.iter().map(|limb| limb.distance(q).value);
-        let away = away.fold(f32::INFINITY, f32::min) / (SPARED * self.width);
-        1.0 - fade(away.max(0.0))
     }
 
     /// How much of the way it goes at each node of a page that starts at `corner`.
@@ -3411,13 +3432,26 @@ impl Clay {
         new
     }
 
-    /// Limbs near a dab that are spared.
-    fn spared_near(&self, dab: &Dab) -> Vec<&TaperedCapsule> {
-        let is_near = |limb: &&TaperedCapsule| {
+    /// Limbs that are spared and close enough to a dab to matter somewhere on the page that
+    /// starts at `corner`.
+    fn spared_near(&self, dab: &Dab, corner: Vec3, voxel: f32) -> Sparing<'_> {
+        let side = SIDE as f32 * voxel;
+        let middle = corner + 0.5 * side;
+        // Half the diagonal, and a little more.
+        let around = 0.88 * side;
+        let reach = SPARED * dab.width;
+        let near = self.spared.iter().filter_map(|limb| {
             let (center, radius) = limb.bounding_sphere();
-            center.distance(dab.spot.at) < radius + (1.0 + SPARED) * dab.width
-        };
-        self.spared.iter().filter(is_near).collect()
+            if center.distance(dab.spot.at) >= radius + dab.width + reach {
+                return None;
+            }
+            let away = limb.distance(middle).value;
+            (away - limb.slope_bound() * around < reach).then_some((limb, middle, away))
+        });
+        Sparing {
+            limbs: near.collect(),
+            reach,
+        }
     }
 
     /// The heads near a stroke whose mouths it does not fill, since it did not start in there. Without that, what swells a lip goes on over the gums, up to a torn edge where
@@ -3507,7 +3541,7 @@ impl Clay {
     ) -> Option<Box<Page>> {
         let voxel = self.step(grid);
         let corner = Vec3::from_array(at.map(|i| i as f32)) * SIDE as f32 * voxel + self.low;
-        let spared = self.spared_near(dab);
+        let mut spared = self.spared_near(dab, corner, voxel);
         let own;
         let (change, sinks) = match evened {
             Some(evened) => evened,
@@ -3529,7 +3563,7 @@ impl Clay {
             if share > 0.0 && !spared.is_empty() {
                 let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
                 let q = corner + Vec3::from_array(node.map(|i| i as f32)) * voxel;
-                share *= dab.unspared(&spared, q);
+                share *= spared.share(q);
             }
             *value += (change[i] - sinks) * share;
         }
@@ -3552,7 +3586,7 @@ impl Clay {
         let (width, strength) = (dab.width, dab.strength);
         let fine = grid > 0;
         let voxel = self.step(grid);
-        let spared = self.spared_near(dab);
+        let mut spared = self.spared_near(dab, corner, voxel);
         let mouths = self.mouths_near(dab);
         let ways = dab.flow.map(|flow| {
             // Nobody sees what is deep inside, or was. Twisted flesh can be steep.
@@ -3782,7 +3816,7 @@ impl Clay {
             let after = if spared.is_empty() || after == before {
                 after
             } else {
-                before + (after - before) * dab.unspared(&spared, q)
+                before + (after - before) * spared.share(q)
             };
             let after = if mouths.is_empty() || after <= before {
                 after
