@@ -15,7 +15,7 @@ use super::{
     select::{ARROW, Gizmo, Grip, SHAKE, dot, length, minus, plus, pull_around, side_seen},
     straps::{COUNT, bulging_at, size, thickest_at},
 };
-use crate::{Dial, OrbitCamera};
+use crate::{Dial, OrbitCamera, settings::HANG_FREE};
 
 /// The smallest and biggest that the ring gets, in window heights, and how far it stays
 /// off the muscles.
@@ -956,7 +956,7 @@ impl Studio {
             dial("Tone", mean(|strap| strap.tone), [0.0, 1.0]),
             dial("Soft", mean(|strap| strap.soft), [0.0, 1.0]),
             dial("Tendon", mean(|strap| strap.taut), [0.0, 1.0]),
-            dial("Hang free", mean(|strap| strap.free), [0.0, 1.0]),
+            dial(HANG_FREE, mean(|strap| strap.free), [0.0, 1.0]),
             dial("Bulge at", mean(thickest_at), [0.0, 1.0]),
         ];
         dials.extend(step_dials(first));
