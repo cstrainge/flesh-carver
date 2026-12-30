@@ -1598,15 +1598,15 @@ impl Studio {
         true
     }
 
-    /// How much of a joint's twist wrings the limb before it, from 0 to 1. `None` if nothing
+    /// How much of a joint's twist wrings the limb before it, or beyond an elbow, from 0 to 1. `None` if nothing
     /// there can wring.
     pub fn wring(&self, handle: usize) -> Option<f32> {
         let joint = self.handles.get(handle)?.joint;
-        let can = self.armature.can_wring(joint);
+        let can = self.armature.can_wring(joint) || self.armature.wrings_beyond(joint);
         can.then(|| self.armature.joint_at_rest(joint).wring)
     }
 
-    /// Changes how much of a joint's twist wrings the limb before it. Returns
+    /// Changes how much of a joint's twist wrings the limb. Returns
     /// false if the creature's file keeps it from changing. Finish with [`drop_joint`](Self::drop_joint).
     pub fn set_wring(&mut self, handle: usize, wring: f32) -> bool {
         let Handle { joint, position } = self.handles[handle];
