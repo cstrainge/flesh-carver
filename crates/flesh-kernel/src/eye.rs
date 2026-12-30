@@ -243,6 +243,8 @@ impl Eye {
 
     /// Where it leaves the resting skin, and the way out of that there.
     pub(crate) fn bed(&self, flesh: &Field, rest: Seat) -> [Vec3; 2] {
+        // The way out may go through a mouth, and there it would stop in the throat.
+        let flesh = &flesh.without_openings();
         let way = rest.turn * self.toward.normalize();
         let skin = leave(flesh, rest.at, way);
         let h = 0.5 * self.size;

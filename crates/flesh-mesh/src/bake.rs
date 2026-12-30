@@ -4,8 +4,9 @@ use std::ops::Range;
 
 use bevy_mikktspace::{Geometry, TangentSpace, generate_tangents};
 use flesh_kernel::{
-    Cuts, Detail, Field, Finish, Mask, PaintBlend, PosedCuts, PosedEye, PosedMask, PosedPlate,
-    Pupil, Scar, ScarRelief, Shades, Site, Spread, Strand, Stuff, TaperedCapsule, Vec3, Within,
+    Cuts, Detail, Field, Finish, Mask, PaintBlend, Places, PosedCuts, PosedEye, PosedMask,
+    PosedPlate, Pupil, Scar, ScarRelief, Shades, Site, Spread, Strand, Stuff, TaperedCapsule, Vec3,
+    Within,
     noise::{cellular, fbm, perlin},
 };
 use glam::Vec2;
@@ -918,19 +919,27 @@ impl<'a> Ground<'a> {
         sizes
     }
 
-    /// Whether any look asks how thin the skin is or how close bone is.
-    pub(crate) fn asks_depth(&self) -> bool {
-        self.coats.iter().any(|coat| {
-            let places = &coat.finish.places;
-            places.thin > 0 || places.bone > 0
-        })
+    /// Whether any look asks how thin the skin is, and whether any asks how close bone is.
+    pub(crate) fn asks_depth(&self) -> [bool; 2] {
+        let asks =
+            |place: fn(&Places) -> u8| self.coats.iter().any(|coat| place(&coat.finish.places) > 0);
+        [asks(|places| places.thin), asks(|places| places.bone)]
     }
 
     /// How thin the flesh is at a point of the skin, and how much bone is close below, both from
-    /// 0 to 1.
-    pub(crate) fn depth(&self, p: Vec3, out: Vec3) -> [f32; 2] {
-        let thick = self.thickness(p, out);
-        [1.0 - smoothstep(0.1, 0.6, thick), self.below(p, out).dense]
+    /// 0 to 1, or 0 if nothing `asks` for it.
+    pub(crate) fn depth(&self, p: Vec3, out: Vec3, asks: [bool; 2]) -> [f32; 2] {
+        let thin = if asks[0] {
+            1.0 - smoothstep(0.1, 0.6, self.thickness(p, out))
+        } else {
+            0.0
+        };
+        let bone = if asks[1] {
+            self.below(p, out).dense
+        } else {
+            0.0
+        };
+        [thin, bone]
     }
 
     /// What can make a seam within `radius` of a point, on the skin or on this `plate`.
@@ -1443,7 +1452,7 @@ impl<'a> Ground<'a> {
             let color = head
                 .mouth
                 .map_or(gums, |mouth| clay.worn(Stuff::Mouth, mouth.color));
-            (head.in_mouth(p), color)
+            (head.in_mouth(p), color * head.mouth_light(p))
         });
         let deepest = mouths.max_by(|a, b| a.0.total_cmp(&b.0));
         let (inside, gum) = deepest.unwrap_or((0.0, gums));

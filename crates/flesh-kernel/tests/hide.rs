@@ -336,6 +336,14 @@ fn painted_pieces_thin_out_where_the_paint_ends() {
     let [middle, edge] = [average(0.95, 1.0), average(0.1, 0.6)];
     assert!(edge.x < 0.8 * middle.x, "{edge} and {middle}");
     assert!(edge.y < 0.95 * middle.y, "{edge} and {middle}");
+    // And the bare skin shows through them, so that the last ones don't lie there like coins.
+    let solid = |low: f32, high: f32| {
+        let tiles = dressed.hide().unwrap().tiles().iter();
+        let tiles = tiles.filter(|tile| (low..=high).contains(&on.at(tile.at, None)));
+        tiles.map(|tile| tile.look.solid).fold(1.0, f32::min)
+    };
+    assert!(solid(0.99, 1.0) > 0.99);
+    assert!(solid(0.1, 0.6) < 0.3);
 
     // On top of another hide they take its place and leave the rest of it alone.
     let mut below = hide(0.03);
@@ -345,6 +353,8 @@ fn painted_pieces_thin_out_where_the_paint_ends() {
         .for_each(|grain| grain.color = Vec3::X);
     let both = Pelt::lay(&rest, &[below, painted]).unwrap();
     dressed.set_hide(Some(&both.painted(&[mask])));
+    let tiles = dressed.hide().unwrap().tiles().iter();
+    assert!(tiles.clone().all(|tile| tile.look.solid == 1.0));
     let red = |p: Vec3| dressed.worn(p).unwrap().color.x;
     assert!(red(up(0.0, 0.0)) < 0.3);
     assert!(red(up(0.0, 0.35)) > 0.3);
@@ -443,7 +453,7 @@ fn pieces_look_like_the_side_that_they_face() {
     let edges = hide.edges;
     let pelt = Pelt::lay(&rest, &[hide]).unwrap();
     rest.set_hide(Some(&pelt));
-    let mut seen = [0; 3];
+    let (mut seen, mut mixed) = ([0; 3], 0);
     for tile in rest.hide().unwrap().tiles() {
         // Close to where one side goes over into the next, it can be either.
         if edges.iter().any(|edge| (tile.out.y - edge).abs() < 0.36) {
@@ -451,8 +461,224 @@ fn pieces_look_like_the_side_that_they_face() {
         }
         let zone = edges.iter().filter(|edge| tile.out.y < **edge).count();
         let of = colors.map(|color| color.dot(tile.look.color));
-        assert!(of[zone] > 0.9 * of.iter().sum::<f32>(), "{zone}: {tile:?}");
+        // What comes out of a fold takes on some of the colors around it.
+        let part = of[zone] / of.iter().sum::<f32>();
+        assert!(part > 0.6, "{zone}: {tile:?}");
+        mixed += usize::from(part < 0.9);
         seen[zone] += 1;
     }
     assert!(seen[0] > 5 && seen[1] > 20 && seen[2] > 5, "{seen:?}");
+    assert!(
+        20 * mixed < seen.iter().sum::<usize>(),
+        "{mixed} mixed ones"
+    );
+}
+
+/// A straight limb in this hide, and places on its side, all of them `step` from the next.
+fn dressed_limb(hide: Hide, step: f32) -> (Field, Vec<Vec3>) {
+    let mut armature = Armature::new("body.0", joint(0.0, 0.5, -0.4, 0.15));
+    let end = joint(0.0, 0.5, 0.4, 0.15);
+    armature.grow(Armature::ROOT, "body.1", end, Bone::default());
+    let mut rest = armature.compile().unwrap();
+    let pelt = Pelt::lay(&rest, &[hide]).unwrap();
+    rest.set_hide(Some(&pelt));
+    let places = (0..(0.5 / step) as usize).map(|i| {
+        let from = Vec3::new(1.0, 0.52, -0.25 + step * i as f32);
+        rest.raycast(from, Vec3::NEG_X).unwrap()
+    });
+    let places = places.collect();
+    (rest, places)
+}
+
+#[test]
+fn spots_run_on_from_one_piece_to_the_next() {
+    let mut spotted = hide(0.04);
+    for grain in &mut spotted.zones {
+        (grain.color, grain.mark) = (Vec3::ONE, Vec3::ZERO);
+        (grain.marks, grain.speckle) = (0.5, 0.0);
+        (grain.uneven, grain.dirt, grain.rough) = (0.0, 0.0, 0.0);
+    }
+    spotted.mark_size = 0.2;
+    let (body, places) = dressed_limb(spotted, 0.001);
+    let shades: Vec<f32> = places
+        .iter()
+        .map(|p| body.worn(*p).unwrap().color.x)
+        .collect();
+    let [low, high] = [
+        shades.iter().copied().fold(1.0, f32::min),
+        shades.iter().copied().fold(0.0, f32::max),
+    ];
+    assert!(high - low > 0.6, "there are no spots: {low} to {high}");
+    let jumps = shades.windows(2).map(|pair| (pair[0] - pair[1]).abs());
+    let jump = jumps.fold(0.0, f32::max);
+    assert!(
+        jump < 0.2,
+        "a spot stops at a border, with a step of {jump}"
+    );
+}
+
+#[test]
+fn ridges_are_sharp_and_no_steeper_than_rays_can_take() {
+    let mut keeled = hide(0.05);
+    for grain in &mut keeled.zones {
+        (grain.relief, grain.ridge, grain.dome) = (0.1, 3.0, 0.3);
+        (grain.uneven, grain.lean, grain.rough) = (0.0, 0.0, 0.0);
+    }
+    let (body, places) = dressed_limb(keeled, 0.0005);
+    let tiles = body.hide().unwrap().tiles();
+    let look = tiles[0].look;
+    let [side, top] = [[0.5, -0.4], [0.0, -0.4]].map(|at| look.height(at, 1.0));
+    assert!(top > 1.8 * side, "{top} on the ridge and {side} beside it");
+    assert!(top > 0.1 * 0.05, "the ridge is only {top} high");
+    let heights = places.iter().map(|p| body.worn(*p).unwrap().height);
+    let heights: Vec<f32> = heights.collect();
+    let slopes = heights
+        .windows(2)
+        .map(|pair| (pair[0] - pair[1]).abs() / 0.0005);
+    let steep = slopes.fold(0.0, f32::max);
+    let most = body.hide().unwrap().slope();
+    assert!(steep < most + 0.1, "{steep} is steeper than {most}");
+}
+
+#[test]
+fn small_pieces_grow_where_a_pose_opens_the_skin() {
+    let (armature, knee) = beast();
+    let rest = armature.compile().unwrap();
+    let pelt = Pelt::lay(&rest, &[hide(0.02)]).unwrap();
+    let uncovered = |pose: &Pose| {
+        let bare = armature.compile_posed(pose).unwrap();
+        let mut dressed = bare.clone();
+        dressed.set_hide(Some(&pelt));
+        let tiles = dressed.hide().unwrap().tiles().to_vec();
+        let points = skin(&bare);
+        let is_bald = |p: &&Vec3| tiles.iter().all(|tile| tile.reaches(**p) > 1.6);
+        (
+            points.iter().filter(is_bald).count() as f32 / points.len() as f32,
+            tiles.len(),
+        )
+    };
+    let (_, still) = uncovered(&Pose::default());
+    assert!(still <= pelt.count(), "{still} pieces on a body that rests");
+    let mut wide = Pose::default();
+    wide.bend(knee, Quat::from_rotation_z(1.2));
+    let (bald, _) = uncovered(&wide);
+    assert!(bald < 0.02, "{bald} of the skin is bald");
+}
+
+#[test]
+fn lined_up_rows_have_the_same_number_of_pieces() {
+    let mut armature = Armature::new("body.0", joint(0.0, 0.5, -0.4, 0.1));
+    let end = joint(0.0, 0.5, 0.4, 0.16);
+    armature.grow(Armature::ROOT, "body.1", end, Bone::default());
+    let rest = armature.compile().unwrap();
+    // How far the middles on top are from the straight lines that run along it.
+    let spread = |rails: f32| {
+        let mut lined = hide(0.05);
+        for grain in &mut lined.zones {
+            (grain.rails, grain.uneven, grain.stagger) = (rails, 0.0, 0.0);
+        }
+        let mut body = rest.clone();
+        body.set_hide(Some(&Pelt::lay(&rest, &[lined]).unwrap()));
+        let tiles = body.hide().unwrap().tiles();
+        let turn = |at: Vec3| at.x.atan2(at.y - 0.5);
+        let middle = tiles
+            .iter()
+            .filter(|tile| turn(tile.at).abs() < 0.6 && tile.at.z.abs() < 0.3);
+        let turns: Vec<f32> = middle.map(|tile| turn(tile.at)).collect();
+        assert!(turns.len() > 10, "{} pieces", turns.len());
+        let away = turns.iter().map(|a| {
+            let near = turns.iter().filter(|b| (*a - **b).abs() < 0.05).count();
+            1.0 / near as f32
+        });
+        away.sum::<f32>()
+    };
+    let [free, lined] = [0.0, 1.0].map(spread);
+    assert!(lined < free, "{lined} lines instead of {free}");
+}
+
+#[test]
+fn a_thin_ridge_leaves_the_sides_of_a_piece_flat() {
+    let height = |keel: f32, x: f32| {
+        let mut keeled = hide(0.05);
+        for grain in &mut keeled.zones {
+            (grain.relief, grain.ridge, grain.keel, grain.dome) = (0.05, 4.0, keel, 0.0);
+            (grain.uneven, grain.lean, grain.rough) = (0.0, 0.0, 0.0);
+        }
+        let (body, _) = dressed_limb(keeled, 0.1);
+        body.hide().unwrap().tiles()[0].look.height([x, -0.4], 1.0)
+    };
+    assert!(height(0.8, 0.0) > 1.5 * height(0.8, 0.5));
+    assert!(height(0.8, 0.5) / height(0.8, 0.0) < height(0.0, 0.5) / height(0.0, 0.0));
+}
+
+#[test]
+fn a_mouth_that_is_opened_for_an_export_wears_as_much_as_in_a_pose() {
+    let joint = |z: f32, radius| Joint::new(Vec3::new(0.0, 0.0, z), radius, 0.02);
+    let mut armature = Armature::new("neck", joint(0.0, 0.05));
+    armature.grow(Armature::ROOT, "nose", joint(0.4, 0.004), Bone::default());
+    armature.add_head(Head {
+        mouth: Some(Mouth::default()),
+        ..Head::plain("face", "nose")
+    });
+    let rest = armature.compile().unwrap();
+    let pelt = Pelt::lay(&rest, &[hide(0.012)]).unwrap();
+    let mut shut = rest.clone();
+    shut.set_hide(Some(&pelt));
+    let open = shut.with_mouths_open(0.8);
+    let mut bare = open.clone();
+    bare.wear(None);
+    let points = skin(&bare);
+    let bald = |body: &Field| {
+        let tiles = body.hide().unwrap().tiles();
+        let is_bald = |p: &&Vec3| tiles.iter().all(|tile| tile.reaches(**p) > 1.6);
+        points.iter().filter(is_bald).count()
+    };
+    let mut posed = bare.clone();
+    posed.set_hide(Some(&pelt));
+    let [moved, posed] = [&open, &posed].map(bald);
+    assert!(
+        moved <= posed + points.len() / 100,
+        "{moved} instead of {posed}"
+    );
+}
+
+#[test]
+fn only_ridges_make_a_hide_steeper_for_rays() {
+    let slope = |ridge: f32| {
+        let mut bumpy = hide(0.05);
+        for grain in &mut bumpy.zones {
+            (grain.relief, grain.ridge) = (0.4, ridge);
+        }
+        dressed_limb(bumpy, 0.1).0.hide().unwrap().slope()
+    };
+    let [flat, ridged] = [0.0, 3.0].map(slope);
+    assert!(
+        flat < 1.11 && ridged > 1.4,
+        "{flat} without and {ridged} with"
+    );
+}
+
+/// A scrap of a zone beside a wide one must not be filled with as many pieces as fit around the
+/// whole limb.
+#[test]
+fn no_piece_is_a_sliver() {
+    let (armature, _) = beast();
+    let body = armature.compile().unwrap();
+    let grain = Grain {
+        size: 0.03,
+        rails: 1.0,
+        ..Grain::default()
+    };
+    let hide = Hide {
+        zones: [grain; 3],
+        ..Hide::default()
+    };
+    let mut worn = body.clone();
+    worn.set_hide(Pelt::lay(&body, &[hide]).as_ref());
+    let tiles = worn.hide().unwrap().tiles();
+    assert!(tiles.len() > 100, "{}", tiles.len());
+    for tile in tiles {
+        let [wide, long] = tile.look.half;
+        assert!(wide > 0.1 * long, "{:?} at {}", tile.look.half, tile.at);
+    }
 }

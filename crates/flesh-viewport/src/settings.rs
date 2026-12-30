@@ -1713,7 +1713,12 @@ fn materials() -> [Material; 8] {
 /// How much of a mask's look goes to each place by itself: what to call it, what it is, and
 /// which number.
 type Place = (&'static str, &'static str, fn(&mut Places) -> &mut u8);
-const PLACES: [Place; 10] = [
+const PLACES: [Place; 11] = [
+    (
+        "Everywhere",
+        "On the whole creature, claws and shells too",
+        |to| &mut to.everywhere,
+    ),
     ("Folds", "Down in creases and between scales", |to| {
         &mut to.folds
     }),
