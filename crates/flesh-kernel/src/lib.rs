@@ -65,6 +65,7 @@ mod plate;
 mod press;
 mod reach;
 mod recipe;
+mod room;
 mod row;
 mod sac;
 mod scar;

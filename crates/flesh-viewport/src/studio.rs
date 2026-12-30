@@ -67,6 +67,7 @@ mod masks;
 mod mirror;
 mod mouths;
 mod muscle_groups;
+mod new_limits;
 mod old_strokes;
 mod pads;
 mod pieces;
@@ -1816,7 +1817,9 @@ impl Studio {
             && !posed
         {
             changed = grab.text != Some(document.text());
-            is_rounded = document.release();
+            let is_limited =
+                grab.grown.is_some() && new_limits::limit_new(document, &grab.before.armature);
+            is_rounded = document.release() || is_limited;
         }
         if changed {
             if posed {
@@ -2415,6 +2418,7 @@ impl Studio {
             document.cancel();
             return None;
         };
+        new_limits::limit_new(document, &body.armature);
         document.release();
         self.remember_bones(body, pose, strokes);
         self.rebuild();

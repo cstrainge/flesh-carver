@@ -789,7 +789,7 @@ impl Studio {
     /// Changes how joints turn, on both sides if the mirror is on. All of them, or none if
     /// the creature's file keeps one from changing. Finish with
     /// [`drop_joint`](Self::drop_joint).
-    fn set_turnings(&mut self, turnings: &[(JointId, Turning)]) -> bool {
+    pub(super) fn set_turnings(&mut self, turnings: &[(JointId, Turning)]) -> bool {
         let Some((first, _)) = turnings.first() else {
             return false;
         };

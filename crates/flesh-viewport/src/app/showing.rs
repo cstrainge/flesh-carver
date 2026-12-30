@@ -464,6 +464,7 @@ impl App {
             can_share_turning: self
                 .turned()
                 .is_some_and(|joint| self.studio.can_share_turning(joint)),
+            has_free_joints: self.studio.has_free_joints(),
             isolated: self.studio.isolated().map(<[_]>::len),
             can_isolate: self.studio.isolated().is_none()
                 && (self.selected().is_some() || !self.studio.group_starts().is_empty()),

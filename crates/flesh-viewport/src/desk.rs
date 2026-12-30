@@ -404,6 +404,8 @@ pub struct Desk<'a> {
     pub rooms: Vec<(Room, [f32; 2])>,
     /// Whether the rest of its limb turns in another way.
     pub can_share_turning: bool,
+    /// Whether any joint of the creature has no limits.
+    pub has_free_joints: bool,
     /// Whether the bend of the joint turns along with its twist, if it has both.
     pub bend_follows: Option<bool>,
     /// Whether the selected joints are one solid piece. `None` if there are not several.
@@ -700,6 +702,8 @@ pub enum Action {
     LockWay(TurnGrip, bool),
     Room(Room, f32),
     ShareTurning,
+    /// Gives all joints without limits some that suit their shape.
+    LimitFreeJoints,
     /// Lets the bend of a joint turn along with its twist, or keeps it where it is.
     BendFollows(bool),
     /// What the next drag with Pose does.

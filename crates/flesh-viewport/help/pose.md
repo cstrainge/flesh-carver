@@ -63,6 +63,11 @@ Click another joint to go on with that one, and press **Done** or Esc to go back
 limits stay on, and their dots are out of the way. **Copy to whole limb** is for spines, necks and
 tails.
 
+A limb that you grow gets its limits from its shape. A short thick piece bends less than a long
+thin one, and a limb stops before it goes down into the body. Set other limits any time, or pick
+**No limits**. In an older creature, **Limit all free joints** does the same for every joint that
+has no limits yet.
+
 ## Joints that move together
 To make a solid hip or shoulder, pick its joints with Select (`Shift`-click) and press **Lock
 together**. In Pose they then move as one piece, and the limbs that start there still swing.

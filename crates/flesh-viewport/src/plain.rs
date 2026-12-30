@@ -254,6 +254,13 @@ fn limits(desk: &Desk<'_>) -> Vec<Setting> {
         let share = Press::new("Copy to whole limb", more, Action::ShareTurning);
         list.push(Setting::Buttons(vec![share]));
     }
+    if desk.has_free_joints {
+        let more = "Gives every joint of the creature that has no limits some that suit its \
+                    shape. Thick short pieces bend less than long thin ones, and limbs stop at \
+                    the body. Joints with limits keep theirs.";
+        let limit = Press::new("Limit all free joints", more, Action::LimitFreeJoints);
+        list.push(Setting::Buttons(vec![limit]));
+    }
     list
 }
 
