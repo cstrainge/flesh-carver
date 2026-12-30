@@ -181,7 +181,7 @@ fn hairs(lock: &Lock, number: u32) -> Vec<Strand> {
             let away = off(&told, seed, t * reach, spread, radius(t * reach));
             let shade = mix(mix(0.5, 0.75, fur), 1.0, smoothstep(-1.0, 0.8, away.y))
                 * mix(mix(0.6, 0.8, fur), 1.0, smoothstep(0.0, 0.25, t))
-                * mix(0.7, 1.3, luck(5));
+                * mix(mix(0.7, 0.9, fur), mix(1.3, 1.1, fur), luck(5));
             Dot {
                 at: Vec2::new(away.x * radius(t * reach), t * reach),
                 half: thick * (1.0 - mix(0.7, 0.95, fur.max(1.0 - spread)) * t * t),

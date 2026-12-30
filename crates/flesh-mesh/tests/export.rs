@@ -2950,24 +2950,30 @@ fn fine_shape_gets_small_quads() {
     let root = joint(Vec3::new(0.0, 0.3, 0.29), 0.03);
     body.grow(Armature::ROOT, "bump", root, Bone::default());
     let field = body.compile().unwrap();
-    let density = Density {
-        edge: 0.1 * field.bounding_sphere().1,
-        cuts: 1,
-    };
-    let meshes = flesh_mesh::mesh(Surface::skin(&field), density).unwrap();
-    let mesh = &meshes[1];
-    let size = |quad: &[u32; 4]| {
-        let [a, b, c, d] = quad.map(|i| mesh.points[i as usize]);
-        (0.25 * (a + b + c + d), 0.5 * (c - a).cross(d - b).length())
-    };
-    let sizes: Vec<(Vec3, f32)> = mesh.quads.iter().map(size).collect();
-    let mean = |is_in: &dyn Fn(f32) -> bool| {
-        let some = sizes.iter().filter(|(p, _)| is_in(p.distance(bump)));
-        let some: Vec<f32> = some.map(|(_, size)| *size).collect();
-        some.iter().sum::<f32>() / some.len() as f32
-    };
-    let (near, far) = (mean(&|away| away < 0.05), mean(&|away| away > 0.25));
-    assert!(near * 4.0 < far, "{near} at the bump and {far} elsewhere");
+    // With some of these, a corner of a large quad lies right on the top of the bump.
+    for edge in [0.1, 0.104, 0.138] {
+        let density = Density {
+            edge: edge * field.bounding_sphere().1,
+            cuts: 1,
+        };
+        let meshes = flesh_mesh::mesh(Surface::skin(&field), density).unwrap();
+        let mesh = &meshes[1];
+        let size = |quad: &[u32; 4]| {
+            let [a, b, c, d] = quad.map(|i| mesh.points[i as usize]);
+            (0.25 * (a + b + c + d), 0.5 * (c - a).cross(d - b).length())
+        };
+        let sizes: Vec<(Vec3, f32)> = mesh.quads.iter().map(size).collect();
+        let mean = |is_in: &dyn Fn(f32) -> bool| {
+            let some = sizes.iter().filter(|(p, _)| is_in(p.distance(bump)));
+            let some: Vec<f32> = some.map(|(_, size)| *size).collect();
+            some.iter().sum::<f32>() / some.len() as f32
+        };
+        let (near, far) = (mean(&|away| away < 0.05), mean(&|away| away > 0.25));
+        assert!(
+            near * 4.0 < far,
+            "{near} at the bump and {far} elsewhere, with {edge}"
+        );
+    }
 }
 
 /// A straight arm with two scutes over the elbow and a lump far from it.

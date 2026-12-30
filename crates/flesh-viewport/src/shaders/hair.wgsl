@@ -52,6 +52,9 @@ const FINE = 0.12;
 // How many points hair in a lock gathers in, and how many of all hairs can stand out.
 const CLUMPS = 7u;
 const STRAYS = 0.3;
+// Half the least width of a hair in pixels, so that it doesn't slip between the samples. Any
+// more would make fine hair coarse and pale on a creature that is small in the image.
+override LEAST = 0.55;
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> locks: array<LockPoint>;
@@ -230,7 +233,7 @@ fn barb(lock: u32, index: u32, corner: u32) -> Strand {
     // Both sides are lit, and the shaft lies on top.
     out = select(out, -out, dot(out, toward) > 0.0);
     let from_eye = toward + select(vec3f(0.0), out * 0.03 * wide, is_shaft);
-    half_width = max(half_width, 0.55 * view.pixel * dot(from_eye, view.forward));
+    half_width = max(half_width, LEAST * view.pixel * dot(from_eye, view.forward));
     let q = from_eye + across * (half_width * (f32(corner & 1u) * 2.0 - 1.0));
     return Strand(
         vec4f(
@@ -274,7 +277,7 @@ fn strand(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u3
     // it slips between the samples.
     let thick = mix(1.0, 1.3, spread) * locks[lock * LOCK_POINTS + 5u].radius / sqrt(share) * (1.0 - mix(0.7, 0.95, max(fur, 1.0 - spread)) * t * t)
         * mix(1.0, FINE, fur * spread);
-    let half_width = max(thick, 0.55 * view.pixel * ahead);
+    let half_width = max(thick, LEAST * view.pixel * ahead);
     let sideways = normalize(cross(from_eye, along));
     let q = from_eye + sideways * (half_width * (f32(corner & 1u) * 2.0 - 1.0));
 
@@ -320,7 +323,8 @@ fn hair(in: Strand) -> @location(0) vec4f {
     let half_way = normalize(key + toward);
     let glint = pow(max(1.0 - pow(dot(along, half_way), 2.0), 0.0), 60.0);
     // Lit from the front it is as bright as the color says.
-    let color = mix(in.root, in.tip, in.place.x) / 3.0 * mix(0.7, 1.4, in.place.z);
+    // Strands of fur differ less, or a short coat looks like strokes of a brush.
+    let color = mix(in.root, in.tip, in.place.x) / 3.0 * mix(mix(0.7, 0.9, in.fur), mix(1.4, 1.15, in.fur), in.place.z);
     let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(in.out, view.sky));
     let lit = color * (across * facing * facing * 3.4 + sky) + vec3f(0.16, 0.14, 0.12) * (glint * facing * mix(1.0, 0.25, in.fur));
     // The lamp behind it glows through hair that has little of the lock in its way.
