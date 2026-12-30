@@ -1517,6 +1517,16 @@ fn eye_evened(beyond: f32, grows: f32, least: f32) -> f32 {
     return near / grows + (beyond - near) * least;
 }
 
+// Where a place is across the opening, and by how much distances there are too long. The
+// same as `flat` in eye.rs.
+fn eye_flat(at: u32, q: vec3f, away: f32) -> vec3f {
+    if head_data[at + 165u] == 0.0 {
+        return vec3f(q.xy, 1.0);
+    }
+    let wider = EYE_LIDS / clamp(away, EYE_HOLLOW, EYE_LIDS);
+    return vec3f(q.xy * wider, 1.0 / wider);
+}
+
 // Distance to the edge of the opening between the lids, across it.
 fn eye_gap(at: u32, q: vec2f) -> f32 {
     let open = eye_rim(at, q);
@@ -1630,8 +1640,9 @@ fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
         }
         let turn = mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u));
         let q = (p - head_vector(at)) * turn / size;
-        let gap = eye_gap(at, q.xy);
-        let lifted = eye_lifted(at, q.xy, gap);
+        let across = eye_flat(at, q, away);
+        let gap = eye_gap(at, across.xy) * across.z;
+        let lifted = eye_lifted(at, across.xy, gap);
         let is_round = head_data[at + 165u] > 0.0;
         if is_round {
             let socket = away - EYE_LIDS - lifted;
@@ -1690,8 +1701,9 @@ fn reopened(p: vec3f, flesh: f32, high: f32) -> f32 {
         if away - reach >= EYE_RIM - skin {
             continue;
         }
-        let gap = eye_gap(at, q.xy);
-        let slot = eye_opening(at, q, away, gap, eye_lifted(at, q.xy, gap));
+        let across = eye_flat(at, q, away);
+        let gap = eye_gap(at, across.xy) * across.z;
+        let slot = eye_opening(at, q, away, gap, eye_lifted(at, across.xy, gap));
         // Where nothing lies on it, its rim is round already.
         let covers = clamp(high / (EYE_RIM * size), 0.0, 1.0);
         let near = max(EYE_RIM - abs(skin + slot), 0.0);
