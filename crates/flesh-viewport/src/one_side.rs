@@ -136,7 +136,7 @@ impl Studio {
         let has_twin = self.other(&limb.bones[0].name).is_some();
         let twin = (self.is_mirrored() && !has_twin).then(|| mirrored(middle));
         let out = |bone: &TaperedCapsule, t: f32, p: Vec3| {
-            let on = bone.start().lerp(bone.end(), t);
+            let on = bone.middle(t);
             (p - on).normalize_or_zero()
         };
         let faces = out(rest, at.t, middle);

@@ -48,6 +48,10 @@ form under the skin.
 **Tendon** makes one a cord that stands out when its joints bend toward it, such as those on the
 back of a hand, and fades when they bend away.
 
+## Outside the body
+A muscle stays in the body however the creature bends. **Hang free** lets it leave: turned all the
+way up, it goes straight from end to end like the string of a bow, with air under it.
+
 ## Put one right
 If one came out wrong, drag its dots, or press **Quarter turn** or **Swap ends** to make it run
 another way. The **Muscles** slider turns one into several, or several into one. The arrows, the

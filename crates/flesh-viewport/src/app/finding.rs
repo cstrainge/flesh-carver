@@ -276,7 +276,7 @@ impl App {
 
     /// The bone to light up: the one that ends at the joint under the pointer, or else the
     /// one that the pointer is on.
-    pub(super) fn bone_under_cursor(&self) -> Option<[Vec3; 2]> {
+    pub(super) fn bone_under_cursor(&self) -> Option<flesh_kernel::BoneLine> {
         if !self.finds_hidden_bones() || self.grip.is_some() || self.limit.is_some() {
             return None;
         }

@@ -113,7 +113,7 @@ pub fn layers(desk: &Desk<'_>) -> Option<Group> {
         };
         let pick = Press::new(
             label,
-            "Everything you do goes on this edit layer",
+            "Everything but poses goes on this edit layer",
             Action::PickLayer(Some(name.clone())),
         );
         settings.push(Setting::Buttons(vec![
@@ -132,14 +132,14 @@ pub fn layers(desk: &Desk<'_>) -> Option<Group> {
     if has_layers {
         let plain = Press::new(
             "Plain creature",
-            "What you do goes on the creature itself, under all edit layers",
+            "What you do goes on the creature itself, and no edit layer hides it",
             Action::PickLayer(None),
         );
         buttons.push(plain.picked(in_hand.is_none()));
     }
     buttons.push(Press::new(
         "+ New edit layer",
-        "Whatever you do goes on it until you pick another, and you can hide all of that",
+        "Everything but poses goes on it until you pick another, and you can hide all of that",
         Action::NewLayer,
     ));
     settings.push(Setting::Buttons(buttons));
@@ -148,7 +148,7 @@ pub fn layers(desk: &Desk<'_>) -> Option<Group> {
     }
     Some(Group {
         title: "Edit layers".to_owned(),
-        about: About::Creature,
+        about: About::Layers,
         settings,
     })
 }
@@ -158,10 +158,33 @@ fn strength(layer: &OwnSlider) -> Slide {
     let slide = Slide::new("How much shows", layer.value, layer.range, move |value| {
         Action::Slider(name.clone(), value)
     });
+    Slide {
+        menu: layer_menu(layer),
+        ..slide.more("The strength of this edit layer")
+    }
+}
+
+/// The strength of each edit layer, by the name that it has in the file, because two can be
+/// called the same.
+pub fn layer_strengths(desk: &Desk<'_>) -> Group {
+    let layers = desk.sliders.iter().filter(|slider| slider.layer.is_some());
+    let slides = layers.map(|layer| Slide {
+        label: layer.name.to_string(),
+        ..strength(layer)
+    });
+    Group {
+        title: "Strength of edit layers".to_owned(),
+        about: About::Layers,
+        settings: slides.map(Setting::Slide).collect(),
+    }
+}
+
+/// What else can be done with an edit layer.
+pub fn layer_menu(layer: &OwnSlider) -> Vec<Press> {
     let menu = |label: &str, more: &str, act: fn(String) -> Action| {
         Press::new(label, more, act(layer.name.clone()))
     };
-    let menu = vec![
+    vec![
         menu("Rename", "Another name", Action::NameSlider),
         menu(
             "Duplicate",
@@ -183,11 +206,7 @@ fn strength(layer: &OwnSlider) -> Slide {
             "Takes out the edit layer and all that is on it",
             Action::DeleteSlider,
         ),
-    ];
-    Slide {
-        menu,
-        ..slide.more("The strength of this edit layer")
-    }
+    ]
 }
 
 fn slide(slider: &OwnSlider) -> Slide {
