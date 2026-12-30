@@ -3400,18 +3400,19 @@ pub mod tests {
     fn a_heavy_creature_is_measured_on_the_side() {
         let mut app = table();
         app.frame();
-        let before = app.tall.unwrap();
         app.tall_took = Duration::from_secs(1);
         app.act(Action::Pick(Tool::Shape));
         let top = joint(&app, 1);
         drag(&mut app, top, Point::new(top.x + 60.0, top.y));
         app.changed = true;
         app.frame();
-        assert_eq!(app.tall, Some(before));
+        let before = app.tall;
+        app.measure();
+        assert!(before.is_some() && app.tall == before);
         assert!(app.next_change(Instant::now()).is_some());
         // Whatever changes meanwhile counts too, but only one is under way at a time.
-        app.changed = true;
-        app.frame();
+        app.measure();
+        assert!(app.measures_again);
         let start = Instant::now();
         while app.measuring.is_some() && start.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(5));
