@@ -370,6 +370,7 @@ impl Scar {
             // There is no opposite of these.
             None | Some((Brush::Scar | Brush::Hair | Brush::Feathers, _)) => self.dose.max(0.0),
             Some((Brush::Paint, _)) => self.dose.clamp(0.0, 1.0),
+            Some((Brush::Own, _)) if self.mask.is_some() => self.dose.clamp(0.0, 1.0),
             // Roughening skin up would be noise.
             Some((Brush::Smooth, _)) => self.dose.abs().min(1.0),
             Some(_) => self.dose,

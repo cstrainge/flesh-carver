@@ -30,6 +30,8 @@ pub struct Copied {
     /// What was drawn last.
     drawn: Option<Want>,
     image: Option<Arc<RenderImage>>,
+    /// How many coarse pictures went to the card so far.
+    pub sent: usize,
 }
 
 /// A picture on its way to memory.
@@ -53,6 +55,7 @@ impl Copied {
             on_the_way: VecDeque::new(),
             drawn: None,
             image: None,
+            sent: 0,
         }
     }
 
@@ -74,10 +77,11 @@ impl Copied {
 
     /// Shows the latest picture that has arrived, and draws the next one if the creature
     /// would look different on it. Returns whether to call it again soon, because this one does
-    /// not show yet.
+    /// not show yet. If it `is_due`, a coarse one may go to the card while that is still busy.
     pub fn draw(
         &mut self,
         want: Want,
+        is_due: bool,
         area: Bounds<Pixels>,
         window: &mut Window,
     ) -> Result<bool, Box<dyn Error>> {
@@ -97,7 +101,7 @@ impl Copied {
         let has_room = want.frame().size.iter().all(|side| *side > 0);
         if let Some(want) = want.after(self.drawn).filter(|_| has_room)
             && self.on_the_way.len() < ABREAST
-            && !self.engine.gpu.is_busy()
+            && self.can_draw(want, is_due)
         {
             match want {
                 Want::Soon(_, share) => {
@@ -118,9 +122,20 @@ impl Copied {
         Ok(!self.on_the_way.is_empty() || want.after(self.drawn).is_some())
     }
 
+    fn can_draw(&self, want: Want, is_due: bool) -> bool {
+        !self.engine.gpu.is_busy() || is_due && matches!(want, Want::Soon(..))
+    }
+
+    /// Whether a picture has arrived that does not show yet.
+    pub fn has_news(&self) -> bool {
+        let first = self.on_the_way.front();
+        first.is_some_and(|copy| copy.has_landed.load(Ordering::Acquire))
+    }
+
     fn send_soon(&mut self, frame: Frame, share: f32) {
         let (canvas, view) = self.engine.canvas(frame.size, self.canvas.take());
         self.engine.draw(&view, &frame, share);
+        self.sent += 1;
         self.send(&canvas, frame);
         self.canvas = Some((canvas, view));
     }

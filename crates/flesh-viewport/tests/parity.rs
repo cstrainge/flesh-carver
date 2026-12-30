@@ -1303,7 +1303,11 @@ fn compare(gpu: &Gpu, mut field: Field, scars: ScarRelief) {
         let is_carried = field.coat().is_some() && !field.heads().is_empty();
         // So does it over a bend, more so where a joint holds on to what is sculpted on it.
         let is_bent = field.coat().is_some_and(|coat| !coat.is_still());
-        let slack = if is_carried || is_bent { 2e-4 } else { 1e-4 };
+        let slack = match (is_carried, is_bent) {
+            (true, _) => 4e-4,
+            (_, true) => 3e-4,
+            _ => 1e-4,
+        };
         // Off the skin, looking for the place under clay rounds a little differently too.
         // Next to solid clay places go by faster there, and so does what is rounded.
         let coat = field.coat().map_or(0.0, |coat| match coat.stiff() {

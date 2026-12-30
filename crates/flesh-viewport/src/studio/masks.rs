@@ -227,6 +227,36 @@ impl Studio {
         self.sculpt_with(blank, camera, ray)
     }
 
+    /// Takes the mask of this name in hand for a plugin to paint, and makes it if there is none.
+    /// `None` if it is locked or no paint goes on it.
+    pub(crate) fn mask_for_plugin(&mut self, name: &str) -> Result<Option<Arc<str>>, String> {
+        let name = MaskLabel::name_from(name).ok_or("A mask needs a name.")?;
+        let place = self
+            .masks
+            .labels
+            .iter()
+            .position(|label| *label.name == *name);
+        if place.is_none() {
+            if *self.free_name(&name, None) != *name {
+                return Err(format!("A mask called {name} means something else."));
+            }
+            let mut labels = self.masks.labels.clone();
+            labels.push(MaskLabel::new(name));
+            self.masks.picked = labels.len() - 1;
+            self.change_masks(labels, |scar| Some(scar.clone()));
+        }
+        let picked = place.unwrap_or(self.masks.labels.len() - 1);
+        // Those say what the clay is like, and are all or nothing.
+        let is_special = self.is_solid_mask(picked) || self.is_hide_mask(picked);
+        self.masks.picked = picked;
+        if is_special || self.is_mask_locked() || self.is_mask_inside() {
+            return Ok(None);
+        }
+        self.masks.is_open = true;
+        self.follow_mask();
+        Ok(Some(self.masks.labels[picked].name.clone()))
+    }
+
     /// Makes another mask and takes it in hand.
     pub fn add_mask(&mut self) {
         self.add_label(MaskLabel::new(self.free_name("mask", None)));
