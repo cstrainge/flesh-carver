@@ -234,12 +234,19 @@ impl Bump {
     fn heights(&self, q: Vec3) -> [f32; 2] {
         let from = q - self.at;
         let up = from.dot(self.out);
+        // Most of what gets asked for is out of reach, and this is asked a lot.
+        if up <= 0.0 {
+            return [0.0; 2];
+        }
         let flat = from - self.out * up;
         let [first, last] = self.radii;
         // Not on the far side of the limb.
         let facing = |radius: f32| self.shown * ease(up / (0.5 * radius));
         if self.length == 0.0 {
             let away = flat.length() / first;
+            if away >= WIDE {
+                return [0.0; 2];
+            }
             let knob = KNOB * fade((away / 0.95).min(1.0));
             let along = flat.dot(self.way) / first / away.max(1e-6);
             let beside = 1.0 - (1.0 - NECK) * self.runs * along * along;
@@ -247,6 +254,9 @@ impl Bump {
             return [knob, hollow].map(|part| first * part * facing(first));
         }
         let along = flat.dot(self.way);
+        if along <= 0.2 * first || self.length - along <= 0.2 * last {
+            return [0.0; 2];
+        }
         let part = (along / self.length).clamp(0.0, 1.0);
         let radius = first + (last - first) * part;
         let side = (flat - self.way * along).length() / radius;

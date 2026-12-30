@@ -8,7 +8,7 @@ use std::{
 
 use flesh_cli::plugins::Shelf;
 use flesh_creature::Document;
-use flesh_kernel::{Brush, Meeting, Vec3};
+use flesh_kernel::{Brush, Meeting, Recipe, Vec3};
 use flesh_plugins::Way;
 use flesh_viewport::{
     Brushes, OrbitCamera, Studio, Tool,
@@ -297,6 +297,7 @@ fn sculpting() {
         (Brush::Crease, 0.8),
         (Brush::Smooth, 1.0),
         (Brush::Folds, 0.8),
+        (Brush::Bone, 0.8),
     ] {
         // The name of one brush, or "all".
         let only = std::env::var("FLESH_TIMES").unwrap_or("all".into());
@@ -314,7 +315,15 @@ fn sculpting() {
         }
         let [with, without] = apps.map(Option::unwrap);
         let mut own = with.studio().strokes().iter().flatten();
-        assert!(own.all(|scar| scar.recipe().is_some()), "{brush:?}");
+        // Knuckles are in a row, so the brush for them holds back from no finger.
+        let is_right = |recipe: &Recipe| {
+            let is_bone = &**recipe.name() == "sculpt-bone";
+            recipe.manner().spares != is_bone
+        };
+        assert!(
+            own.all(|scar| scar.recipe().is_some_and(|own| is_right(own))),
+            "{brush:?}"
+        );
         let both = skin(&with).into_iter().zip(skin(&without));
         let off = both.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         let [time, rust] = times;
