@@ -1,15 +1,15 @@
 //! Hair and feathers as flat strips with a picture on them, for files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use flesh_kernel::{Field, Mat3, Quat, Scar, Vec2, Vec3};
+use flesh_kernel::{Armature, Field, Mat3, Quat, Scar, Vec2, Vec3};
 use flesh_mesh::{Hold, Strand, StripBone, StripMesh, Strips, Texture, Undercoat};
 use rayon::prelude::*;
 
 use crate::{
-    hair::{Lock, out_of},
+    hair::Lock,
     hair_picture::{Group, Place, THICKEST, Tile, paint},
-    studio::hung_feathers,
+    studio::{held_by, hung_feathers, laid},
 };
 
 /// How many quads all hair gets in each version, from the finest to the lightest. A thick coat
@@ -32,6 +32,12 @@ const WIDER: f32 = 2.0;
 /// Locks that are at least so much fur, with so many strands, color the skin under them.
 const FURRY: f32 = 0.5;
 const DENSE: f32 = 10.0;
+/// The sine of how far from upright hair has to be for its strips to lie flat.
+const FLAT: f32 = 0.4;
+/// How far strips of fur turn around the way they go, and how far up or down they start, in
+/// lengths of their own.
+const TILTED: f32 = 0.2;
+const SHIFTED: f32 = 0.08;
 /// The pieces of a lock that color the skin under them.
 const HALF: usize = 7;
 /// How many quads each feather is long in each of them.
@@ -69,6 +75,8 @@ struct Rooted<'a> {
     /// Away from the body.
     out: Vec3,
     bone: &'a str,
+    /// Which of the [`Parts`] it grows on, if it is one of those.
+    part: Option<usize>,
 }
 
 /// Some feathers next to each other that move as one.
@@ -85,7 +93,14 @@ fn grown(budgets: [usize; 3], locks: usize) -> [usize; 3] {
 
 /// Turns all hair and feathers into strips. `flesh` is the creature at rest. There is a version
 /// for each of the `budgets`, which grow for a thick coat, and `side` is how many pixels the pictures have along each side.
-pub fn strips(flesh: &Field, strokes: &[Vec<Scar>], budgets: [usize; 3], side: usize) -> Growth {
+pub fn strips(
+    armature: &Armature,
+    flesh: &Field,
+    strokes: &[Vec<Scar>],
+    budgets: [usize; 3],
+    side: usize,
+) -> Growth {
+    let parts = Parts::new(armature, strokes);
     let all: Vec<_> = strokes
         .iter()
         .enumerate()
@@ -93,7 +108,7 @@ pub fn strips(flesh: &Field, strokes: &[Vec<Scar>], budgets: [usize; 3], side: u
         .collect();
     let locks: Vec<_> = all
         .par_iter()
-        .filter_map(|(i, j, scar)| rooted(flesh, scar, (2 * i + j) as u32))
+        .filter_map(|(i, j, scar)| rooted(flesh, scar, (2 * i + j) as u32, Some(&parts)))
         .collect();
     let panels = panels(flesh, strokes);
     let feathers: Vec<_> = panels.iter().flat_map(|panel| &panel.feathers).collect();
@@ -102,6 +117,7 @@ pub fn strips(flesh: &Field, strokes: &[Vec<Scar>], budgets: [usize; 3], side: u
         let hidden = (!bones.is_empty()).then(|| Strips {
             name: "feathers".into(),
             bones,
+            parts: Vec::new(),
             versions: Default::default(),
         });
         return Growth {
@@ -159,6 +175,7 @@ pub fn strips(flesh: &Field, strokes: &[Vec<Scar>], budgets: [usize; 3], side: u
         strips.push(Strips {
             name: "hair".into(),
             bones: Vec::new(),
+            parts: parts.names,
             versions: budgets.par_iter().zip(&bunches).map(version).collect(),
         });
     }
@@ -168,6 +185,7 @@ pub fn strips(flesh: &Field, strokes: &[Vec<Scar>], budgets: [usize; 3], side: u
             name: "feathers".into(),
             versions: FEATHER_STEPS.iter().map(version).collect(),
             bones: panels.into_iter().map(|panel| panel.bone).collect(),
+            parts: Vec::new(),
         });
     }
     Growth {
@@ -215,7 +233,9 @@ pub fn feather_bones(flesh: &Field, strokes: &[Vec<Scar>]) -> Vec<StripBone> {
 /// All hair and feathers on `flesh`, which may be posed, for a print.
 pub fn strands(flesh: &Field, strokes: &[Vec<Scar>]) -> Vec<Strand> {
     let all: Vec<_> = strokes.iter().flatten().collect();
-    let locks = all.par_iter().filter_map(|scar| rooted(flesh, scar, 0));
+    let locks = all
+        .par_iter()
+        .filter_map(|scar| rooted(flesh, scar, 0, None));
     let mut strands: Vec<_> = locks
         .map(|rooted| Strand {
             points: rooted.lock.points().to_vec(),
@@ -246,25 +266,63 @@ fn vane(t: f32) -> f32 {
     (open * open * (3.0 - 2.0 * open) * (1.0 - t.powi(5))).sqrt()
 }
 
-fn rooted<'a>(flesh: &Field, scar: &'a Scar, seed: u32) -> Option<Rooted<'a>> {
-    scar.hair()?;
-    let (_, fill) = scar.brush()?;
-    let width = scar.dose() * scar.width();
-    let around = scar.around(flesh, 2.0 * width)?;
-    let run = scar.run_in(flesh, &around);
-    if run.len() < 2 || width <= 0.0 {
-        return None;
-    }
-    let away = |p| around.roughly(p);
-    let lock = Lock::draped(&away, &run, width, fill, scar.look(), seed);
-    let anchors = scar.points().first()?.iter();
-    let bone = anchors.max_by(|a, b| a.weight.total_cmp(&b.weight))?;
+fn rooted<'a>(
+    flesh: &Field,
+    scar: &'a Scar,
+    seed: u32,
+    parts: Option<&Parts>,
+) -> Option<Rooted<'a>> {
+    let laid = laid(flesh, scar, seed)?;
+    let bone = held_by(scar)?;
+    let part = parts.filter(|_| laid.is_on_part);
     Some(Rooted {
-        out: out_of(flesh, run[0], 12.0 * width),
-        lock,
-        root: run[0],
-        bone: &bone.bone,
+        lock: laid.lock,
+        root: laid.root,
+        out: laid.out,
+        bone,
+        part: part.and_then(|parts| parts.of_bones.get(bone).copied()),
     })
+}
+
+/// The solid parts that hair grows on. Each is a piece of its own in a file.
+struct Parts {
+    names: Vec<String>,
+    of_bones: HashMap<String, usize>,
+}
+
+impl Parts {
+    fn new(armature: &Armature, strokes: &[Vec<Scar>]) -> Self {
+        let home = |bone: &str| {
+            let joint = armature.find(bone)?;
+            let first = armature.solid_root(joint)?;
+            let below = std::iter::successors(Some(first), |joint| armature.parent_of(*joint));
+            let mut limbs = below.filter_map(|joint| armature.solid_root(joint));
+            let limb = limbs.find(|limb| !armature.is_secondary(*limb))?;
+            Some(armature.name(limb).to_owned())
+        };
+        let hairs = strokes
+            .iter()
+            .flatten()
+            .filter(|scar| scar.hair().is_some());
+        let roots = hairs.filter_map(|scar| scar.points().first());
+        let bones: BTreeSet<_> = roots
+            .flat_map(|root| root.iter().map(|a| &*a.bone))
+            .collect();
+        let mut names = Vec::new();
+        let mut of_bones = HashMap::new();
+        for bone in bones {
+            let Some(home) = home(bone) else {
+                continue;
+            };
+            let known = names.iter().position(|name| *name == home);
+            let part = known.unwrap_or(names.len());
+            if known.is_none() {
+                names.push(home);
+            }
+            of_bones.insert(bone.to_owned(), part);
+        }
+        Self { names, of_bones }
+    }
 }
 
 /// All rows of feathers, cut into pieces that move as one. A row that a slider hides keeps its
@@ -603,6 +661,9 @@ fn lay(
     let first = bunch.iter().min_by(|a, b| away(a).total_cmp(&away(b)));
     let first = *first.expect("a bunch has locks");
     let root = locks[first].root;
+    let hold = locks[first]
+        .part
+        .map_or(Hold::Skin(root), |part| Hold::Part(root, part));
 
     let ahead = |t: f32| {
         let step = 0.5 / steps as f32;
@@ -611,8 +672,9 @@ fn lay(
     };
     let start = ahead(0.0);
     let flat = |v: Vec3, way: Vec3| v - way * v.dot(way);
-    // Locks next to each other tell which way the strip is wide. One alone lies flat on the skin
-    // if it lies there at all, and else any way is as good.
+    // It lies flat on the skin if its hair lies there at all. On its edge it would show its back,
+    // which is lit from the wrong side. Else locks next to each other tell which way it is wide,
+    // and for one alone any way is as good.
     let far = bunch
         .iter()
         .map(|i| flat(locks[*i].root - middle, start))
@@ -620,11 +682,17 @@ fn lay(
     let luck = (first as f32 * 2.399_963).rem_euclid(std::f32::consts::TAU);
     let lying = start.cross(out);
     let mut side = match far {
+        _ if lying.length() > FLAT => lying,
         Some(far) if bunch.len() > 1 && far.length() > 1e-6 => far,
-        _ if lying.length() > 0.5 => lying,
         _ => Quat::from_axis_angle(start, luck) * start.any_orthonormal_vector(),
     }
     .normalize_or(start.any_orthonormal_vector());
+
+    // In neat rows strips of fur would look like shingles on a roof.
+    let fur = locks[first].lock.told()[15];
+    let loose = |n: f32| fur * (2.0 * (luck * n).fract() - 1.0);
+    side = Quat::from_axis_angle(start, TILTED * loose(3.7)) * side;
+    let shift = start * (SHIFTED * loose(5.3) * center(1.0).distance(middle));
 
     // Several cover all the skin that they grow on, and lie on top of a round limb instead of
     // cutting through it.
@@ -635,7 +703,7 @@ fn lay(
     let (behind, before, over) = (most(-start), most(start), most(flat(out, start)));
     let center = |t: f32| {
         let along = before * t - behind * (1.0 - t);
-        center(t) + start * along + flat(out, start) * over
+        center(t) + shift + start * along + flat(out, start) * over
     };
 
     let rows: Vec<_> = (0..=steps)
@@ -668,7 +736,7 @@ fn lay(
             }
         });
         let rows: Vec<_> = rows.collect();
-        add(mesh, &rows, place, flips != (card == 1), Hold::Skin(root));
+        add(mesh, &rows, place, flips != (card == 1), hold);
     }
 }
 
@@ -771,6 +839,7 @@ mod tests {
                 root,
                 out,
                 bone: "leg",
+                part: None,
             }
         };
         (0..count).map(lock).collect()
@@ -816,5 +885,57 @@ mod tests {
     fn only_a_thick_coat_gets_more_than_the_budget() {
         assert_eq!(grown(BUDGETS, 3_000), BUDGETS);
         assert_eq!(grown(BUDGETS, 1_000_000), BUDGETS.map(|budget| 4 * budget));
+    }
+
+    /// A hard finger whose root is inside another hard limb, with hair that only shows when the
+    /// finger bends.
+    #[test]
+    fn hair_under_another_part_stays_there_and_goes_with_its_own() {
+        use flesh_kernel::{Bone, Joint, Pose};
+        let joint = |x: f32, y: f32, r: f32| Joint::new(Vec3::new(x, y, 0.0), r, 0.005);
+        let hard = || Bone {
+            solid: 1.0,
+            ..Bone::default()
+        };
+        let mut armature = Armature::new("body", joint(0.0, -0.4, 0.2));
+        let mut add = |name: &str, [a, b]: [Joint; 2]| {
+            let root = armature.sprout(Armature::ROOT, None, format!("{name}.0"), a);
+            armature.set_solid(root, 1.0, Default::default());
+            armature.grow(root, format!("{name}.1"), b, hard());
+            root
+        };
+        add("arm", [joint(0.0, 0.0, 0.1), joint(0.0, 1.0, 0.1)]);
+        let finger = add("finger", [joint(0.07, 1.0, 0.06), joint(0.07, 1.5, 0.06)]);
+        let mut pose = Pose::default();
+        pose.bend(finger, Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2));
+        let bent = armature.compile_posed(&pose).unwrap();
+        let root = Vec3::new(0.11, 1.06, 0.0);
+        let run: Vec<_> = (0..5)
+            .map(|i| root + Vec3::new(0.01, 0.004, 0.0) * i as f32)
+            .collect();
+        let hair = Scar::lock(0.01, 0.5, &bent, &run).unwrap();
+        assert_eq!(held_by(&hair), Some("finger.0"));
+
+        let strokes = [vec![hair]];
+        let parts = Parts::new(&armature, &strokes);
+        let flesh = armature.compile().unwrap();
+        for (flesh, is_hidden) in [(&bent, false), (&flesh, true)] {
+            let hair = rooted(flesh, &strokes[0][0], 0, Some(&parts)).unwrap();
+            assert_eq!(parts.names[hair.part.unwrap()], "finger.0");
+            let deep = |p: Vec3| flesh.distance(p).value < -0.01;
+            assert_eq!(deep(hair.root), is_hidden);
+            assert_eq!(deep(hair.lock.points()[15].0), is_hidden);
+        }
+        // In a file it moves with the finger, though the arm's skin is closer.
+        let growth = strips(&armature, &flesh, &strokes, BUDGETS, 64);
+        let mut model = flesh_mesh::Model::new("hand", &armature, &flesh).unwrap();
+        model.add_strips(&growth.strips);
+        let hair = model.pieces.last().unwrap();
+        for shape in &hair.versions {
+            for (joint, _) in shape.weights.iter().flatten() {
+                let name = &model.joints[*joint].name;
+                assert!(name.starts_with("finger"), "{name}");
+            }
+        }
     }
 }

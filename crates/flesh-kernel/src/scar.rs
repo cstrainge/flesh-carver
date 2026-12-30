@@ -54,8 +54,12 @@ pub struct Scar {
     /// Whether a [`Brush::Edge`] leaves what bulges beside it alone, see
     /// [`spares`](Self::spares).
     spares: bool,
+    /// Whether it goes over into limbs that it only crosses, see [`eases`](Self::eases).
+    eases: bool,
     /// Whether it opens the skin, so that what is inside shows. See [`Cuts`](crate::Cuts).
     cuts: bool,
+    /// Whether it ends at the bones, see [`stops`](Self::stops).
+    stops: bool,
     gash: Gash,
     /// How paint touches down. The rest of the brushes do not have one.
     tip: Tip,
@@ -119,6 +123,7 @@ impl Scar {
         Self {
             brush: Some((brush, strength)),
             spares: brush == Brush::Edge,
+            eases: brush.crosses(),
             ..Self::new(width)
         }
     }
@@ -394,6 +399,8 @@ impl Scar {
             && self.tapers == other.tapers
             && self.tip == other.tip
             && self.spares == other.spares
+            && self.eases == other.eases
+            && self.stops == other.stops
             && self.own == other.own
     }
 
@@ -438,6 +445,23 @@ impl Scar {
         }
     }
 
+    /// Whether clay slopes down to the thin limbs that the stroke only crosses, and is held back
+    /// less the thicker they are. New ones do that. Those from before end in a cliff around each,
+    /// even around an arm where it grows out of the chest, and have to stay the way they were. The
+    /// same goes for steep edges of a wide stroke, which had ripples.
+    /// Brushes that even out, like Smooth, leave thin limbs alone as a whole either way.
+    pub fn eases(&self) -> bool {
+        self.eases
+    }
+
+    /// The same stroke with that or without.
+    pub fn with_ease(&self, eases: bool) -> Self {
+        Self {
+            eases: eases && self.brush.is_some_and(|(brush, _)| brush.crosses()),
+            ..self.clone()
+        }
+    }
+
     /// The same stroke as a cut that opens the skin, or as one that only dents it.
     pub fn with_cut(&self, cuts: bool) -> Self {
         Self {
@@ -449,6 +473,20 @@ impl Scar {
     /// Whether what is inside shows where it dug.
     pub fn cuts(&self) -> bool {
         self.cuts
+    }
+
+    /// The same stroke as one that cannot dig into bones, or as one that goes through them.
+    /// Strokes on the bones themselves always can.
+    pub fn with_stop(&self, stops: bool) -> Self {
+        Self {
+            stops: stops && !self.in_bone,
+            ..self.clone()
+        }
+    }
+
+    /// Whether it ends at the bones and lays them bare, instead of going through.
+    pub fn stops(&self) -> bool {
+        self.stops
     }
 
     /// The same stroke with cuts like that.
@@ -577,7 +615,9 @@ impl Scar {
             presses,
             tapers: self.tapers,
             spares: self.spares,
+            eases: self.eases,
             cuts: self.cuts,
+            stops: self.stops,
             gash: self.gash,
             tip: self.tip,
             own,
@@ -646,7 +686,9 @@ impl Scar {
             presses: Vec::new(),
             tapers: false,
             spares: false,
+            eases: false,
             cuts: false,
+            stops: false,
             gash: Gash::default(),
             tip: Tip::default(),
             own: None,

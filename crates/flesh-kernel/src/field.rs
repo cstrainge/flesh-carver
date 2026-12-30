@@ -839,6 +839,25 @@ impl Field {
         field
     }
 
+    /// The same creature with nothing cut out of its hard parts for limbs.
+    pub fn without_windows(mut self) -> Self {
+        for plate in &mut self.plates {
+            plate.windows.clear();
+        }
+        self
+    }
+
+    /// The solid limb that comes out of a window of a plate.
+    pub fn seated_in(&self, plate: usize, window: usize) -> Option<&PosedPlate> {
+        let host = &self.plates[plate];
+        let root = host.outside(host.windows.get(window)?.root);
+        let limbs = self.plates.iter().enumerate();
+        let limbs = limbs.filter(|(i, limb)| *i != plate && limb.is_limb);
+        let away = |limb: &PosedPlate| limb.limb_spot(0.0, glam::Vec2::ZERO, 0.0).distance(root);
+        let nearest = limbs.map(|(_, limb)| limb);
+        nearest.min_by(|a, b| away(a).total_cmp(&away(b)))
+    }
+
     /// The same creature with smooth skin where its eyes are.
     pub fn without_eyes(&self) -> Self {
         let mut field = self.clone();
@@ -1145,6 +1164,19 @@ impl Field {
 
     pub fn hide(&self) -> Option<&PosedPelt> {
         self.hide.as_ref()
+    }
+
+    /// The light of bare skin at a point: clay, or what soft skin in a gap is painted with.
+    pub fn bare_light(&self, p: Vec3) -> Vec3 {
+        let plates = self.plates.iter().filter(|plate| !plate.windows.is_empty());
+        let near = plates.filter(|plate| p.distance(plate.center) < plate.radius);
+        let mut found = near.flat_map(|plate| {
+            let q = plate.inside(p);
+            let windows = plate.windows.iter().filter(move |window| window.holds(q));
+            windows.filter_map(|window| window.paint())
+        });
+        let clay = || self.shades().of_kind(Stuff::Flesh);
+        found.next().unwrap_or_else(clay)
     }
 
     /// What the skin at a point of the surface wears. There is nothing inside of mouths.
@@ -1456,10 +1488,13 @@ impl Field {
         let covered = self.plates.iter().filter(|plate| plate.peel <= 0.0);
         let pulled = self.pulled(p);
         let mut skin = self.draped(p, pulled, covered);
+        for plate in self.plates.iter().filter(|plate| plate.peel > 0.0) {
+            skin = plate.closed(p, skin);
+        }
         // The flesh swells up around those that came through all the same.
         for plate in self.plates.iter().filter(|plate| plate.peel > 0.0) {
             if plate.bulge > 0.0 && plate.at_least(p) < plate.collar {
-                skin = plate.swollen(skin, plate.distance(p));
+                skin = plate.swollen(p, skin, plate.distance(p));
             }
         }
         self.coated(pulled.at, self.lidded(pulled.at, skin))

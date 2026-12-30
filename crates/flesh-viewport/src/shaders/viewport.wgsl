@@ -826,7 +826,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let mouth = in_mouth(p);
     let socket = in_socket(p);
     let inside = max(mouth.w, socket);
-    var outside = select(view.flesh.xyz, BARE_BONE, view.is_bone != 0u);
+    var outside = select(bare_light(p, view.flesh.xyz, layers.opened), BARE_BONE, view.is_bone != 0u);
     if has_hide() {
         let worn = worn_at(skin_source(p).at);
         outside = mix(outside, worn.color, worn.cover);

@@ -47,6 +47,8 @@
 //!   and is left out where it is 1. A stroke with `tapers` at the end of its first line is
 //!   narrower too where the pen pressed less. An `edge` with `spares` there hardly cuts into
 //!   what bulges beside it. Without the word it planes that off, as they all did once.
+//!   With `eases` there, clay slopes down to the thin limbs that the stroke only crosses, and
+//!   ends in a cliff around them without it. Steep edges have no ripples then either.
 //! - `trim` slices off what hangs past a line. Its four points are the ends of the line, how
 //!   deep it goes, and one on the side that comes off.
 //! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony`, `vein`, `flat`, `pinch`
@@ -65,7 +67,8 @@
 //!   make it a layer inside the creature, or `bones` or `muscles` for one that is where those
 //!   are, which shows where a stroke with `cuts` (and `ragged`, `wet` or `burnt`, each with how
 //!   much, for what the cut looks like) at the end of
-//!   its line went that deep. The look of a later mask
+//!   its line went that deep. With `stops` after that, a stroke ends at the bones instead of
+//!   digging through them. The look of a later mask
 //!   lies on top of those of earlier ones. `look #955F57 0.64 0` at the end is what the creature
 //!   looks like there: a color, how much it shines from 0 to 1, and how much is left of the
 //!   pores. `metal` and a number from 0 to 1 can follow, and then where it goes by itself:
@@ -164,8 +167,13 @@ const FLIPPED: &str = "flipped";
 /// Says of an `edge` that it hardly cuts into what bulges beside it.
 const SPARES: &str = "spares";
 
+/// Says of a stroke that clay slopes down to the thin limbs that it only crosses.
+const EASES: &str = "eases";
+
 /// Ends the line of a stroke that opens the skin.
 const CUTS: &str = "cuts";
+/// Says of a stroke that it ends at the bones.
+const STOPS: &str = "stops";
 
 /// Layers inside that have the shape of these.
 const BONES: &str = "bones";
@@ -903,6 +911,9 @@ fn stroke_text(stroke: &[Scar]) -> String {
         if scar.spares() {
             let _ = write!(text, " {SPARES}");
         }
+        if scar.eases() {
+            let _ = write!(text, " {EASES}");
+        }
         if scar.tapers() {
             let _ = write!(text, " {TAPERS}");
         }
@@ -914,6 +925,9 @@ fn stroke_text(stroke: &[Scar]) -> String {
                     let _ = write!(text, " {word} {}", f32::from(much) / 100.0);
                 }
             }
+        }
+        if scar.stops() {
+            let _ = write!(text, " {STOPS}");
         }
         if let (0, Some(slider)) = (i, scar.slider()) {
             let _ = write!(text, " {ON_SLIDER} {slider}");
@@ -1465,6 +1479,15 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         return Some(());
     }
     let can_cut = is_stroke || first == "lift";
+    let plain = line
+        .strip_suffix(STOPS)
+        .and_then(|line| line.strip_suffix(' '));
+    if let Some(line) = plain.filter(|line| can_cut && line.contains(' ')) {
+        read_line(line, contents, strokes)?;
+        let (scar, _) = last_of(strokes)?;
+        *scar = scar.with_stop(true);
+        return Some(());
+    }
     if let Some((line, gash)) = line.rsplit_once(&format!(" {CUTS} ")).filter(|_| can_cut) {
         let gash = read_gash(gash)?;
         read_line(&format!("{line} {CUTS}"), contents, strokes)?;
@@ -1472,7 +1495,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         *scar = scar.with_gash(gash);
         return Some(());
     }
-    for word in [CUTS, TAPERS, SPARES] {
+    for word in [CUTS, TAPERS, EASES, SPARES] {
         let plain = line.strip_suffix(word);
         let plain = plain.and_then(|line| line.strip_suffix(' '));
         let plain = plain.filter(|line| (is_stroke || first == "lift") && line.contains(' '));
@@ -1483,6 +1506,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         let (scar, _) = last_of(strokes)?;
         *scar = match word {
             CUTS => scar.with_cut(true),
+            EASES => scar.with_ease(true),
             SPARES => scar.with_spares(true),
             _ => scar.with_taper(true),
         };
@@ -1569,6 +1593,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 };
                 scar.with_girth(girth)
                     .with_spares(false)
+                    .with_ease(false)
                     .on_slider(first.slider().cloned())
                     .put_in_bone(first.is_in_bone())
             };
@@ -1758,7 +1783,8 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             let girth = read_girth(&mut numbers)?;
             let scar = Scar::sculpting(brush, width, strength)
                 .with_girth(girth)
-                .with_spares(false);
+                .with_spares(false)
+                .with_ease(false);
             strokes.push(vec![(scar, Vec::new())]);
         }
     }

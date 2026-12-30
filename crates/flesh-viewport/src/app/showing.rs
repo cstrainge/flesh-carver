@@ -4,13 +4,13 @@ use super::*;
 
 impl App {
     /// Colors of the creature as they look now. Those that nobody picked are the clay's.
-    fn in_clay(&self, stuff: [Stuff; 2], colors: [Vec3; 2]) -> [Vec3; 2] {
+    fn in_clay<const N: usize>(&self, stuff: [Stuff; N], colors: [Vec3; N]) -> [Vec3; N] {
         let shades = self.studio.shades();
         std::array::from_fn(|i| shades.worn(stuff[i], colors[i]))
     }
 
     /// The other way around. When one of two is picked, the other one stays clay.
-    pub(super) fn bare(&self, stuff: [Stuff; 2], colors: [Vec3; 2]) -> [Vec3; 2] {
+    pub(super) fn bare<const N: usize>(&self, stuff: [Stuff; N], colors: [Vec3; N]) -> [Vec3; N] {
         let shades = self.studio.shades();
         std::array::from_fn(|i| shades.bare(stuff[i], colors[i]))
     }
@@ -564,6 +564,14 @@ impl App {
                     let colors = [form.color, form.tip_color].map(light);
                     let colors = self.in_clay([Stuff::Claw, Stuff::ClawTip], colors);
                     colors.map(|color| flesh_kernel::shown(color).to_array())
+                }),
+            gap_color: selected
+                .filter(|_| self.sets_thickness())
+                .and_then(|handle| self.studio.solid(handle))
+                .filter(|(solid, form)| *solid > 0.0 && form.seat > 0.0)
+                .map(|(_, form)| {
+                    let [color] = self.in_clay([Stuff::Flesh], [light(form.seat_color)]);
+                    flesh_kernel::shown(color).to_array()
                 }),
             bone: selected.and_then(|handle| self.studio.bone_dials(handle)),
             tone: selected

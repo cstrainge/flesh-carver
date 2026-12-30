@@ -91,7 +91,7 @@ pub(crate) struct Tight {
 }
 
 /// Those of the strokes that change the shape of the bones now.
-fn on_bones(strokes: &[Vec<Scar>]) -> Vec<Vec<Scar>> {
+pub(crate) fn on_bones(strokes: &[Vec<Scar>]) -> Vec<Vec<Scar>> {
     let is_on = |scar: &Scar| scar.is_in_bone() && scar.dose() != 0.0;
     let strokes = strokes.iter().filter(|stroke| stroke.iter().any(is_on));
     strokes.cloned().collect()
@@ -195,8 +195,9 @@ impl Tight {
 /// Where tight skin is.
 pub(crate) struct Snug {
     near: Buckets,
-    /// The same points where they went.
-    gone: Buckets,
+    /// The same points where they went: those about as far apart as before, and the others. Few
+    /// get far apart, and with all in large cells, too many would be asked at every place.
+    gone: [Buckets; 2],
     points: Vec<Place>,
     gap: f32,
     /// The body as it is now and its bones, if they can push it out.
@@ -284,7 +285,7 @@ impl Snug {
     pub fn height_there(&self, at: Vec3, away: f32, out: Vec3) -> (f32, f32) {
         let (mut left, mut height, mut moved) = (0.0, 0.0, 0.0);
         let mut total = 0.0;
-        self.gone.around(at, |i| {
+        let mut see = |i: usize| {
             let point = &self.points[i];
             let off = at - point.gone();
             let reach = self.gap * point.apart;
@@ -294,7 +295,8 @@ impl Snug {
             height += share * point.level;
             moved += share * point.level.abs();
             total += share;
-        });
+        };
+        self.gone.iter().for_each(|gone| gone.around(at, &mut see));
         if total <= 0.0 {
             return (0.0, 0.0);
         }
@@ -317,6 +319,8 @@ const FAR: f32 = 0.5;
 
 /// The furthest apart that points can get, relative to before, and still count as far.
 const APART: f32 = 3.0;
+/// Points that are no further apart than this count as close, relative to before.
+const CLOSE: f32 = 1.25;
 /// How far around a place its height comes from, in gaps.
 const REACH: f32 = 2.5;
 
@@ -678,9 +682,13 @@ impl Net {
         for (place, (way, apart)) in points.iter_mut().zip(faces) {
             (place.way, place.apart) = (way, apart);
         }
+        let is_close: Vec<bool> = points.iter().map(|place| place.apart <= CLOSE).collect();
         Snug {
             points,
-            gone: Buckets::new(&gone, REACH * APART * net.gap),
+            gone: [
+                Buckets::some(&gone, REACH * CLOSE * net.gap, |i| is_close[i]),
+                Buckets::some(&gone, REACH * APART * net.gap, |i| !is_close[i]),
+            ],
             near: Buckets::new(&net.spots, REACH * net.gap),
             gap: net.gap,
             bones: None,
@@ -929,7 +937,7 @@ impl<'a> Inside<'a> {
 ///
 /// Clay is only known up to some way off, and ending there would be a step that tears the
 /// skin. Further out, that on the way to the bone counts.
-fn sculpted(bones: &Field, p: Vec3, bare: f32) -> f32 {
+pub(crate) fn sculpted(bones: &Field, p: Vec3, bare: f32) -> f32 {
     let Some(coat) = bones.coat() else {
         return bare;
     };

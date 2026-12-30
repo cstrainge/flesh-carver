@@ -205,6 +205,8 @@ pub struct Desk<'a> {
     pub thickness: Option<f32>,
     /// What that is colored with, if it is solid.
     pub solid_colors: Option<[[f32; 3]; 2]>,
+    /// The color of the soft skin in the gap around it, if it has one.
+    pub gap_color: Option<[f32; 3]>,
     /// The hard bone at the selected joint, while the work is on those.
     pub bone: Option<[BoneDial; 3]>,
     /// How firm the flesh is at the selected joint.
@@ -760,6 +762,7 @@ pub enum Action {
     Inside(Within),
     /// Whether brushes cut the skin open.
     Cuts(bool),
+    BreaksBones(bool),
     LockMask(bool),
     /// Up is on top of the next one.
     MoveMask(usize, bool),
@@ -799,6 +802,8 @@ pub enum Action {
     Dial(usize, f32),
     /// What a solid limb is colored with, and what that runs into toward its tip.
     SolidColors([[f32; 3]; 2]),
+    /// The color of the soft skin in the gap around it.
+    GapColor([f32; 3]),
     WholeLimb,
     /// Shows the joints of a solid limb, to work on them one by one.
     ItsPoints,

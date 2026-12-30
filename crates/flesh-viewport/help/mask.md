@@ -65,6 +65,9 @@ with a name, a thickness and a look. They show where you dig with **Cut open** o
 tool, the next one the deeper you go. A layer can also have the shape of the creature's bones or
 muscles, so that a cut lays bare the very ones that are there.
 
+A cut ends at the bone, however long you dig, and the bone comes to light as you shaped it. To
+gnaw or snap one, turn on **Break bones** below **Cut open**.
+
 Any other groove or dent keeps the skin it had. How a cut looks is up to the brush: **Ragged**,
 **Wet** and **Burnt** below **Cut open** go from a clean slice to shreds, blood and char, and each
 stroke keeps its own.
