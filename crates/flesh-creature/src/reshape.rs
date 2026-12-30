@@ -484,7 +484,10 @@ fn usual(kind: &str, property: &str) -> Option<(Option<&'static str>, Value)> {
         ("head", "up") => (Some("up"), up(0.0, 1.0, 0.0)),
         ("head", "mouth_open") => number("mouth_open", 0.0),
         ("head", "mouth_smile") => number("mouth_smile", 0.0),
+        ("head", "mouth_stop") => number("mouth_stop", 1.1),
         ("head", "mouth_overbite") => number("mouth_overbite", 0.0),
+        ("head", "teeth_cross") => number("teeth_cross", 0.0),
+        ("head", "teeth_sockets") => number("teeth_sockets", 0.0),
         ("tarp", "hollow") => number("hollow", 0.0),
         _ => return None,
     })
