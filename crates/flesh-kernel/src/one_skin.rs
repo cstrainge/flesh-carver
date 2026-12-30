@@ -9,6 +9,9 @@
 //!
 //! There can be several answers: where an arm lies against the chest, and in the crook of a
 //! joint, where the skin folds onto itself. The nearest of them is the body.
+//!
+//! On the inside of a hard bend there is no room for any of that: the skin would turn inside
+//! out. There every bone keeps its own stiff flesh, and they meet in a [`Crook`]'s crease.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -42,6 +45,13 @@ const WEAK: f32 = 6.0;
 /// Flesh is no further from its bone than this, in the thickness of the bone. The nearest
 /// bone gets a try even if it is.
 const NEAR: f32 = 2.2;
+
+/// How far to the inside of a bent joint the crease is there, in the thickness of the bones,
+/// and how far from the joint it ends.
+const INSIDE: [f32; 2] = [-0.2, 0.5];
+const CREASE_REACH: f32 = 12.0;
+/// How far a joint has to bend for that, from the first sign of it to all of it, in radians.
+const CREASED: [f32; 2] = [0.3, 0.8];
 
 /// The flesh of the bones at rest, as it was the last time. It stays the same while a creature
 /// is posed, and finding out where it touches takes longer than all the rest.
@@ -82,6 +92,71 @@ pub struct Hold {
     pub around: Vec<usize>,
     /// The first of the bones that move as one with it. It can be this one.
     pub kin: usize,
+}
+
+/// The inside of a bent joint. The skin has no room there to pass softly from one bone to the
+/// other, so each of them keeps its own flesh and the two meet in a crease.
+#[derive(Clone, Copy, Debug)]
+pub struct Crook {
+    pub at: Vec3,
+    /// Which way the inside of the bend is.
+    pub way: Vec3,
+    /// How thick the bones are there.
+    pub thick: f32,
+    /// How much of a crease it is, from 0 to 1.
+    pub sharp: f32,
+}
+
+impl Crook {
+    /// How far a point is on the inside of the bend, from 0 to 1.
+    fn holds(&self, p: Vec3) -> f32 {
+        let from = (p - self.at) / self.thick;
+        let fade = (1.0 - from.length_squared() / (CREASE_REACH * CREASE_REACH)).max(0.0);
+        self.sharp * smoothly(INSIDE, from.dot(self.way)) * fade * (2.0 - fade)
+    }
+}
+
+/// Goes from 0 to 1 between two places.
+fn smoothly([from, to]: [f32; 2], x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Where the bones are bent against each other.
+fn crooks(holds: &[Hold]) -> Vec<Crook> {
+    let mut crooks: Vec<([usize; 2], Vec3, Crook)> = Vec::new();
+    for bone in holds {
+        for other in holds {
+            let is_joint = other.kin != bone.kin
+                && other.away(bone.start) < 1e-3
+                && bone.length > 0.5 * bone.thick
+                && other.length > 0.5 * other.thick;
+            let pair = [bone.kin.min(other.kin), bone.kin.max(other.kin)];
+            let is_known = |(known, at, _): &([usize; 2], Vec3, Crook)| {
+                *known == pair && at.distance(bone.start) < 1e-3
+            };
+            if !is_joint || crooks.iter().any(is_known) {
+                continue;
+            }
+            let turn = (other.turn.inverse() * bone.turn).normalize();
+            let turn = if turn.w < 0.0 { -turn } else { turn };
+            let bend = turn.to_scaled_axis().reject_from_normalized(bone.axis);
+            let angle = bend.length();
+            if angle <= CREASED[0] {
+                continue;
+            }
+            let half = Quat::from_scaled_axis(bend * 0.5);
+            let way = other.turn * half * bend.cross(bone.axis).normalize_or_zero();
+            let crook = Crook {
+                at: bone.posed_start,
+                way,
+                thick: 0.5 * (bone.thick + other.thick),
+                sharp: smoothly(CREASED, angle),
+            };
+            crooks.push((pair, bone.start, crook));
+        }
+    }
+    crooks.into_iter().map(|(_, _, crook)| crook).collect()
 }
 
 impl Hold {
@@ -178,6 +253,7 @@ pub struct OneSkin {
     /// Only the bones, at rest.
     rest: Field,
     holds: Vec<Hold>,
+    crooks: Vec<Crook>,
     /// How far out nobody needs to know exactly how far it is.
     far: f32,
 }
@@ -209,9 +285,11 @@ impl OneSkin {
         let muscles = parts.iter().filter(|part| part.is_muscle);
         let softest = muscles.map(|part| part.softness).fold(0.0, f32::max);
         let thickest = holds.iter().map(|hold| hold.thick).fold(0.0, f32::max);
+        let crooks = crooks(&holds);
         Some(Self {
             rest,
             holds,
+            crooks,
             far: (FAR * thickest).max(MELTS * softest),
         })
     }
@@ -222,6 +300,10 @@ impl OneSkin {
 
     pub fn holds(&self) -> &[Hold] {
         &self.holds
+    }
+
+    pub fn crooks(&self) -> &[Crook] {
+        &self.crooks
     }
 
     pub fn far(&self) -> f32 {
@@ -432,6 +514,12 @@ impl OneSkin {
             .min_by(|a, b| loose(a).total_cmp(&loose(b)))
     }
 
+    /// How much a point is on the inside of a bent joint, from 0 to 1.
+    pub(crate) fn crease(&self, p: Vec3) -> f32 {
+        let crooks = self.crooks.iter().map(|crook| crook.holds(p));
+        crooks.fold(0.0, f32::max)
+    }
+
     /// Distance to the flesh, or to something in front of it from far away.
     pub(crate) fn distance(&self, p: Vec3) -> f32 {
         let least = self.holds.iter().map(|hold| hold.away_now(p) - hold.reach);
@@ -444,7 +532,20 @@ impl OneSkin {
 
     /// The place of the resting body that is at a point of the skin.
     pub(crate) fn to_rest(&self, p: Vec3) -> Option<Vec3> {
-        self.back(p).map(|(q, _)| q)
+        let crease = self.crease(p);
+        let stiff = |hold: &Hold| hold.carried_back(p);
+        if crease >= 1.0 {
+            return self.nearest_now(p).map(stiff);
+        }
+        let (soft, _) = self.back(p)?;
+        let stiff = self.nearest_now(p).filter(|_| crease > 0.0).map(stiff);
+        Some(stiff.map_or(soft, |stiff| soft.lerp(stiff, crease)))
+    }
+
+    /// The bone that is nearest to a point now, in its own thickness.
+    fn nearest_now(&self, p: Vec3) -> Option<&Hold> {
+        let away = |hold: &Hold| hold.away_now(p) / hold.thick;
+        self.holds.iter().min_by(|a, b| away(a).total_cmp(&away(b)))
     }
 
     /// Where a place of the resting body is now, and how it is turned.
