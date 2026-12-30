@@ -3370,8 +3370,17 @@ impl Armature {
             [] => &bare[pose][..],
             flesh => flesh,
         });
+        let hard = bones.iter().filter(|bone| self.is_solid(JointId(**bone)));
+        let hard = hard.filter_map(|bone| self.solid_bone(self.name(JointId(*bone))));
+        let hard = hard.map(|(rest, pivot)| {
+            let (to, turn) = frames[1][pivot];
+            let posed = rest.carried(self.joint(pivot).1.position, turn, to);
+            (rest, posed)
+        });
+        let (hard, posed_hard): (Vec<_>, Vec<_>) = hard.unzip();
         let pieces = strap.shapes(&StrapBed {
             under: [&lower, &posed_lower],
+            hard: [&hard, &posed_hard],
             ends,
             flesh: beds,
             bends: &bends,
