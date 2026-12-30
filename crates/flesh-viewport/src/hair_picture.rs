@@ -266,9 +266,11 @@ impl Tile {
                     let t = (n as f32 + 0.5) / count as f32;
                     let aside = (1.0 - narrow) * (2.0 * t - 1.0);
                     let back = chance(n);
-                    // Or it would end like something cut from paper.
-                    let short = mix(0.65, 1.0, chance(n + 64));
-                    for hair in &mut hairs {
+                    let most = mix(0.8, 1.0, chance(n + 64));
+                    for (i, hair) in hairs.iter_mut().enumerate() {
+                        // Or it would end like something cut from paper.
+                        let own = chance(4096 * (n + 1) + i as u32).sqrt();
+                        let short = most * mix(0.45, 1.0, own);
                         hair.depth += 1.5 * back;
                         for dot in &mut hair.dots {
                             dot.at = Vec2::new(aside + narrow * dot.at.x, short * dot.at.y);

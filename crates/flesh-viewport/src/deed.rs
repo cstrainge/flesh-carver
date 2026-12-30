@@ -69,6 +69,7 @@ impl Deed {
             Brush::Trim => 2,
             Brush::Twist => 3,
             Brush::Swell => 4,
+            Brush::Own => 5,
             _ => 0,
         }
     }
@@ -155,6 +156,7 @@ impl Deed {
                 ("Scar", "Heals into a scar", colors::BONE),
                 ("Gash", "Leaves a fresh wound", colors::ALARM),
             ],
+            Brush::Own => [("Brush", "Does what its plugin says", colors::CLAY); 2],
             Brush::Hair => [("Hair", "Pulls hair out of the skin", colors::BONE); 2],
             Brush::Feathers => {
                 [(

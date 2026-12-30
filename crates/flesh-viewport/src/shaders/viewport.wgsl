@@ -668,9 +668,32 @@ struct Tint {
 const TINT_WIDTH = 1024u;
 const TINT_HEAD = 2u;
 const TINT_NODES = 5.0;
+const NO_BRICK = 0xffffffffu;
+// How many bricks further on a look is searched for.
+const TINT_TRIES = 12.0;
 
 fn tint_entry(i: u32) -> vec2u {
     return textureLoad(tint_table, vec2u(i % TINT_WIDTH, i / TINT_WIDTH), 0).xy;
+}
+
+// Which brick this place is in, counted in bricks, or NO_BRICK. `on` is 0 for the skin, and
+// `last` the last slot of the table.
+fn tint_brick(at: vec3f, on: u32, last: u32) -> u32 {
+    let which = vec3u(vec3i(floor(at)) & vec3i(1023));
+    let place = which.x | (which.y << 10u) | (which.z << 20u);
+    let mixed = (place * 0x9e3779b1u) ^ (on * 0x85ebca77u);
+    var slot = (mixed ^ (mixed >> 15u)) & last;
+    while spend() {
+        let entry = tint_entry(TINT_HEAD + slot);
+        if entry.y == 0u {
+            break;
+        }
+        if entry.x == place && (entry.y >> 20u) == on {
+            return (entry.y & 0xfffffu) - 1u;
+        }
+        slot = (slot + 1u) & last;
+    }
+    return NO_BRICK;
 }
 
 // `surface_normal` has to have been there before. It knows where the skin was at rest.
@@ -680,36 +703,44 @@ fn tinted(p: vec3f, plate: u32) -> Tint {
     if head.y == 0u {
         return none;
     }
-    var q = clay_middle;
+    let on = select(plate + 1u, 0u, plate == NO_PLATE);
+    let side = bitcast<f32>(head.x);
+    var at: vec3f;
+    var found = NO_BRICK;
     if plate != NO_PLATE {
-        q = in_plate(plate, p);
-    } else if (sizes.clay & 3u) == 0u {
-        clay_at = clay_data[CLAY_LOOKS];
-        if clay_at == 0u {
-            return none;
+        at = in_plate(plate, p) / side;
+        found = tint_brick(at, on, head.y);
+    } else {
+        var q = clay_middle;
+        let has_clay = (sizes.clay & 3u) != 0u;
+        if !has_clay {
+            clay_at = clay_data[CLAY_LOOKS];
+            if clay_at == 0u {
+                return none;
+            }
         }
-        q = clay_to_mold(skin_source(p).at, 0.0).xyz;
+        // No clay may be near, but a look can be.
+        if !has_clay || all(q == vec3f(0.0)) {
+            q = clay_to_mold(skin_source(p).at, 0.0, false).xyz;
+        }
+        at = q / side;
+        found = tint_brick(at, on, head.y);
+        if found == NO_BRICK {
+            // At a sharp bend the place found is off the skin that was there, so look for that
+            // skin toward the surface of the closest bone.
+            let out = clay_out(q);
+            let steps = min(ceil(abs(out.w) / side), TINT_TRIES);
+            for (var i = 1.0; i <= steps && found == NO_BRICK && spend(); i += 1.0) {
+                at = (q - out.xyz * (sign(out.w) * min(i * side, abs(out.w)))) / side;
+                found = tint_brick(at, on, head.y);
+            }
+        }
         clay_at = 0u;
     }
-    let at = q / bitcast<f32>(head.x);
-    let brick = floor(at);
-    let which = vec3u(vec3i(brick) & vec3i(1023));
-    let place = which.x | (which.y << 10u) | (which.z << 20u);
-    let on = select(plate + 1u, 0u, plate == NO_PLATE);
-    let mixed = (place * 0x9e3779b1u) ^ (on * 0x85ebca77u);
-    var slot = (mixed ^ (mixed >> 15u)) & head.y;
-    var found = 0u;
-    while spend() {
-        let entry = tint_entry(TINT_HEAD + slot);
-        if entry.y == 0u {
-            return none;
-        }
-        if entry.x == place && (entry.y >> 20u) == on {
-            found = (entry.y & 0xfffffu) - 1u;
-            break;
-        }
-        slot = (slot + 1u) & head.y;
+    if found == NO_BRICK {
+        return none;
     }
+    let brick = floor(at);
     let wide = tint_entry(1u);
     let corner = vec3f(vec3u(found % wide.x, found / wide.x % wide.x, found / wide.x / wide.x));
     let node = corner * TINT_NODES + 0.5 + (at - brick) * (TINT_NODES - 1.0);
