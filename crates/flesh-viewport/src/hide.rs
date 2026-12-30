@@ -56,7 +56,7 @@ fn tile_words(tile: &Tile) -> [u32; TILE] {
         bits(tile.out.x),
         bits(tile.out.y),
         bits(tile.out.z),
-        bits(look.high),
+        half(look.high, look.solid),
         half(look.square, look.dome),
         half(look.ridge, look.lean),
         half(look.gap, look.dirt),

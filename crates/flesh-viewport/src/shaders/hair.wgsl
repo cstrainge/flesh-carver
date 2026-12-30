@@ -19,7 +19,8 @@ struct View {
 struct LockPoint {
     center: vec3f,
     radius: f32,
-    // Points out of the lock, without twisting from one point to the next.
+    // Points out of the lock, without twisting from one point to the next. Away from the skin
+    // if the lock lies on it, and the longer the flatter it lies, up to 1.
     side: vec3f,
     // Something about the whole lock, another thing at each point. See the numbers below.
     extra: f32,
@@ -287,7 +288,7 @@ fn strand(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u3
     }
     // Fur is lit as one coat and not lock by lock. The side of a lock points away from the skin.
     let coat = middle.side - along * dot(middle.side, along);
-    out = mix(out / max(length(out), 1e-6), coat / max(length(coat), 1e-6), 0.8 * fur * spread);
+    out = mix(out / max(length(out), 1e-6), coat / max(length(coat), 1e-6), 0.8 * fur * spread * min(length(middle.side), 1.0));
     let depth = dot(q, view.forward);
     return Strand(
         vec4f(

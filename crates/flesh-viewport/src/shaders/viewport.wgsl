@@ -553,41 +553,65 @@ fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
     return clamp(1.0 - 7.0 * hidden, 0.0, 1.0);
 }
 
-// A ball of clay with the iris and the pupil cut into it, as on a statue. Keep the cuts the same
-// as `carved` in the baker.
+// A ball of clay with the iris and the pupil cut into it, as on a statue. The ray goes on into the
+// cuts, so that the hole of the pupil has walls and is dark because no light gets there.
 fn carved_eye(eye: Eye, pupil: f32, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32) -> vec3f {
-    let q = (p - eye.center) * eye.gaze / eye.size;
-    let from_middle = length(q.xy);
-    var color = eye.white;
+    var q = (p - eye.center) * eye.gaze / eye.size;
+    let round = length(q);
+    var deep = 0.0;
     var bent = n;
     if q.z > 0.0 {
-        let cuts = eye_cuts(q.xy, pupil);
-        color = mix(mix(eye.white, eye.iris, cuts.x), eye.white * 0.12, cuts.y);
-        // The groove around the iris has two sides, and one of them faces the lamp.
-        let away = eye.gaze * vec3f(q.xy / max(from_middle, 1e-4), 0.0);
-        let side = (from_middle - IRIS_GROOVE) / IRIS_GROOVE_WIDTH;
-        bent = normalize(n + away * (1.2 * side * exp(-side * side)));
+        let way = ray * eye.gaze;
+        for (var i = 0; i < 32 && round - length(q) < eye_cut(q.xy, pupil); i++) {
+            q += way * 0.02;
+        }
+        // Halfway back and forth to where it meets the clay, or the walls get steps.
+        for (var back = 0.01; back > 0.0006 && length(q) < round - 1e-4; back *= 0.5) {
+            let is_out = round - length(q) < eye_cut(q.xy, pupil);
+            q += way * select(-back, back, is_out);
+        }
+        deep = max(round - length(q), 0.0);
+        let right = vec2f(0.012, 0.0);
+        let slope = vec2f(
+            eye_cut(q.xy + right, pupil) - eye_cut(q.xy - right, pupil),
+            eye_cut(q.xy + right.yx, pupil) - eye_cut(q.xy - right.yx, pupil),
+        ) / 0.024;
+        // Steeper than this is a wall, and a pixel sees no more of it than that.
+        let steep = slope * min(1.0, 2.5 / max(length(slope), 1e-6));
+        // Deep in the hole it is only dark, without walls that could be told apart.
+        let shown = 1.0 - smoothstep(0.03, 0.4 * PUPIL_CUT, deep);
+        bent = normalize(n + eye.gaze * vec3f(steep * shown, 0.0));
     }
+    let share = 1.0 - smoothstep(0.9 * IRIS_CUT * CARVED_IRIS, IRIS_CUT * CARVED_IRIS, length(q.xy));
+    let color = mix(eye.white, eye.iris, share * step(0.0, q.z));
+    // Light hardly gets into so small a hole, wherever it comes from.
+    let open = occlusion * (1.0 - 0.9 * smoothstep(0.02, 0.5 * PUPIL_CUT, deep));
+    let lit = shadow * (1.0 - smoothstep(0.01, 0.3 * PUPIL_CUT, deep));
     let key = view.lamp;
-    let direct = max((dot(bent, key) + 0.35) / 1.35, 0.0) * mix(0.25, 1.0, shadow) * 2.4;
-    let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(bent, view.sky)) * mix(0.35, 1.0, occlusion);
-    let gloss = pow(max(dot(bent, normalize(key - ray)), 0.0), 30.0) * 0.05 * shadow;
-    return color * (direct + sky) + vec3f(gloss);
+    let direct = max((dot(bent, key) + 0.35) / 1.35, 0.0) * mix(0.12, 1.0, lit) * 2.4;
+    let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(bent, view.sky)) * mix(0.15, 1.0, open);
+    let gloss = pow(max(dot(bent, normalize(key - ray)), 0.0), 30.0) * 0.05 * lit;
+    return color * (direct * mix(0.4, 1.0, open) + sky) + vec3f(gloss);
 }
 
-const IRIS_GROOVE = 0.68;
-const IRIS_GROOVE_WIDTH = 0.07;
+// How large the iris of a carved eye is, for that of a wet one, and where its edge is.
+const CARVED_IRIS = 0.72;
+const IRIS_CUT = 0.68;
+const PUPIL_CUT = 0.45;
 
-// How much of a place on the front of the ball is iris, and how deep it is cut.
-fn eye_cuts(at: vec2f, pupil: f32) -> vec2f {
+// How deep the front of a carved eye is cut. Keep it the same as `eye_cut` in the baker.
+fn eye_cut(place: vec2f, pupil: f32) -> f32 {
+    let at = place / CARVED_IRIS;
     let from_middle = length(at);
-    let side = (from_middle - IRIS_GROOVE) / IRIS_GROOVE_WIDTH;
-    let groove = 0.6 * exp(-side * side);
-    let hole = 1.0 - smoothstep(0.85, 1.1, from_pupil(at, pupil));
-    // What sculptors leave standing in the hole, which looks like a glint.
-    let glint = 1.0 - smoothstep(0.07, 0.11, length(at - vec2f(-0.09, 0.13)));
-    let is_round = select(0.0, 1.0, pupil == 0.0);
-    return vec2f(1.0 - smoothstep(0.62, 0.7, from_middle), max(groove, hole * (1.0 - glint * is_round)));
+    // A shallow dish, deepest at its edge.
+    let dish = 0.05 * (1.0 - smoothstep(0.62, IRIS_CUT, from_middle)) * smoothstep(0.1, 0.6, from_middle);
+    var hole = 1.0 - smoothstep(0.9, 1.05, from_pupil(at, pupil));
+    if pupil == 0.0 {
+        // Sculptors leave a tab at the upper edge, which catches the light like a glint.
+        let hangs = length(vec2f(at.x + 0.05, min(at.y - 0.18, 0.0)));
+        hole *= smoothstep(0.065, 0.095, hangs);
+    }
+    return max(dish, PUPIL_CUT * hole);
 }
 
 // How far a place is from the middle of the pupil, which ends at 1.
@@ -755,8 +779,10 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, 1e6);
-        if eyed.ball < layers.skin && eyed.ball <= layers.hard {
-            return eyeball(eye_at(eyed.index), p, n, ray, shadow, occlusion);
+        let eye = eye_at(eyed.index);
+        // Both are the same ball, worked out in two ways that differ a little.
+        if eyed.ball < layers.skin && eyed.ball <= layers.hard + 0.03 * eye.size {
+            return eyeball(eye, p, n, ray, shadow, occlusion);
         }
     }
     let skin = layers.skin - scar.raised + scar.carved;
