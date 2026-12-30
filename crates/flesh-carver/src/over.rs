@@ -19,6 +19,7 @@ use gpui::{
 };
 
 use crate::{
+    layers::TITLE,
     look::{self, with_tip},
     paint::{color as tint, paint},
     rooms::Rooms,
@@ -72,15 +73,18 @@ pub fn brush_width(desk: &Desk<'_>) -> f32 {
 }
 
 /// What the sign for the edit layer in hand says.
-fn sign_text(desk: &Desk<'_>) -> Option<String> {
-    let layer = desk.layer.as_ref()?;
+fn sign_text(desk: &Desk<'_>, shows_list: bool) -> Option<String> {
+    let Some(layer) = &desk.layer else {
+        // Without the list in sight, this is the way to it.
+        return (!shows_list && desk.can_make_sliders).then(|| TITLE.to_owned());
+    };
     let why = desk.why_not_on_layer.clone();
     Some(why.unwrap_or_else(|| format!("Working on {}", layer.label)))
 }
 
 /// About how wide it is. It covers no more of the creature than it has to.
-pub fn sign_width(desk: &Desk<'_>) -> f32 {
-    sign_text(desk).map_or(0.0, |text| 26.0 + 8.0 * text.chars().count() as f32)
+pub fn sign_width(desk: &Desk<'_>, shows_list: bool) -> f32 {
+    sign_text(desk, shows_list).map_or(0.0, |text| 26.0 + 8.0 * text.chars().count() as f32)
 }
 
 fn from_corner(at: Point<Pixels>, area: Bounds<Pixels>) -> [f32; 2] {
@@ -173,7 +177,7 @@ impl Shell {
 
     /// Which edit layer everything goes on, or why nothing can.
     fn sign(&self, desk: &Desk<'_>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let text = sign_text(desk)?;
+        let text = sign_text(desk, self.rooms_now().side > 0.0)?;
         let is_stuck = desk.why_not_on_layer.is_some();
         let color = if is_stuck { ALARM } else { BONE };
         let sign = look::button("edit layer in hand", false)
@@ -186,7 +190,10 @@ impl Shell {
                 this.point_at("Edit layers: ");
                 cx.notify();
             }));
-        let more = "The edit layer that everything you do goes on. Click for all of them";
+        let more = match desk.layer {
+            Some(_) => "The edit layer that everything you do goes on. Click for all of them",
+            None => "Keeps what you do apart, so that you can hide or fade it later",
+        };
         Some(with_tip(sign, more).into_any_element())
     }
 

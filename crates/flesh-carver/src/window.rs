@@ -535,7 +535,7 @@ impl Shell {
         let room = window.viewport_size();
         self.rooms = Rooms::new([room.width, room.height].map(f32::from), self.folds);
         self.rooms.brush = over::brush_width(&self.app.desk());
-        self.rooms.sign = over::sign_width(&self.app.desk());
+        self.rooms.sign = over::sign_width(&self.app.desk(), self.rooms.side > 0.0);
         self.rooms.opens_stack = self.stack.is_open();
         let desk = self.app.desk();
         let has_told = desk.message.is_some() && desk.choices.is_some();
