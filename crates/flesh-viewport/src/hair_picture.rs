@@ -177,12 +177,12 @@ fn hairs(lock: &Lock, number: u32) -> Vec<Strand> {
         let dots = (0..=STEPS).map(|i| {
             let t = i as f32 / STEPS as f32;
             let away = off(&told, seed, t * reach, spread, radius(t * reach));
-            let shade = mix(0.5, 1.0, smoothstep(-1.0, 0.8, away.y))
-                * mix(0.6, 1.0, smoothstep(0.0, 0.25, t))
+            let shade = mix(mix(0.5, 0.75, fur), 1.0, smoothstep(-1.0, 0.8, away.y))
+                * mix(mix(0.6, 0.8, fur), 1.0, smoothstep(0.0, 0.25, t))
                 * mix(0.7, 1.3, luck(5));
             Dot {
                 at: Vec2::new(away.x * radius(t * reach), t * reach),
-                half: thick * (1.0 - 0.7 * t * t),
+                half: thick * (1.0 - mix(0.7, 0.95, fur.max(1.0 - spread)) * t * t),
                 color: root.lerp(tip, t) * shade,
                 lean: (0.6 * away.x).clamp(-0.8, 0.8),
             }
