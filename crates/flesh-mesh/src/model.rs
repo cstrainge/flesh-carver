@@ -447,7 +447,7 @@ impl Model {
                     let own = limb.map(|limb| skeleton.on_solid(armature, &limb.name, p));
                     [host(p), own.unwrap_or_else(|| host(p))]
                 };
-                let version = |cut| seat(plate, window, CUTS - cut, &shares);
+                let version = |cut| seat(plate, window, CUTS - cut, shares);
                 pieces.push(Piece {
                     name: format!("{name}_seat"),
                     kind: Kind::Skin,
