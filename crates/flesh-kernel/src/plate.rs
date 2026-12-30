@@ -7,11 +7,12 @@ use std::{
 use glam::{IVec3, Mat3, Quat, Vec2, Vec3, Vec4};
 
 use crate::{
-    Coords, Drift, Field, Form, Part, Shift, TaperedCapsule,
+    Coords, Drift, Field, Part, Shades, Shift, Stuff, TaperedCapsule,
     capsule::square_front,
     fat::Fat,
     field::descend,
     memo::{Digest, Key, Memo},
+    shades::light,
 };
 
 /// The steepest that the grooves around a solid limb are cut.
@@ -55,6 +56,9 @@ const LEAST_UNIT: f32 = 0.15;
 const FIRST: f32 = 1e-4;
 /// How often the nearest place on the curve of a solid limb is brought closer.
 const LIMB_STEPS: usize = 5;
+/// The longest of those steps, in pieces of the curve. Inside of a bend many places are about as
+/// near, and longer ones jump back and forth past the nearest.
+const LONGEST: f32 = 0.5;
 /// How far the straight pieces between its points can be from the curve, for how thick it is.
 const STRAIGHT: f32 = 0.1;
 
@@ -110,6 +114,9 @@ pub struct Plate {
     /// How much deeper it sinks when that joint is bent as far as a knee goes, in
     /// thicknesses. Below 0 it comes out.
     pub sink: f32,
+    /// Its color as a screen shows it, and how much it shines, from 0 to 1.
+    pub color: Vec3,
+    pub shine: f32,
 }
 
 /// The end of a stroke meets its start when it comes this close, relative to its length.
@@ -246,6 +253,8 @@ impl Plate {
             loose: 0.0,
             ride: None,
             sink: 0.0,
+            color: Stuff::Plate.shown(),
+            shine: 0.0,
         })
     }
 
@@ -279,12 +288,14 @@ impl Plate {
             loose,
             ride,
             sink,
+            color,
+            shine,
         } = self;
         digest.put((name, home, sharp, holes, is_rod, stretches));
         digest.numbers([*along, *dome, *thickness, *depth, *raw, *swell, *loose]);
         digest.put(ride.is_some());
-        digest.numbers([ride.unwrap_or_default(), *sink]);
-        digest.point(*lift).put(outline.len());
+        digest.numbers([ride.unwrap_or_default(), *sink, *shine]);
+        digest.point(*color).point(*lift).put(outline.len());
         for corner in outline {
             digest.point(*corner);
         }
@@ -497,11 +508,11 @@ impl Plate {
             home,
             ridden: Vec3::ZERO,
             is_limb: false,
-            color: Form::BONE,
-            tip_color: Form::DARK,
+            color: self.color,
+            tip_color: Stuff::ClawTip.shown(),
             fade: 0.0,
             mottle: 0.0,
-            shine: 0.0,
+            shine: self.shine,
             radii: Vec::new(),
             narrow: 1.0,
             hollow: 1.0,
@@ -811,7 +822,7 @@ pub struct PosedPlate {
     /// Whether it is a solid piece of a limb, by the name of its first joint, and not a
     /// plate that was drawn.
     pub is_limb: bool,
-    /// See [`Form`]. Drawn plates are all of bone.
+    /// See [`Form`].
     pub color: Vec3,
     pub shine: f32,
     pub tip_color: Vec3,
@@ -887,8 +898,8 @@ impl PosedPlate {
             },
             ridden: Vec3::ZERO,
             is_limb: true,
-            color: Form::BONE,
-            tip_color: Form::DARK,
+            color: Stuff::Plate.shown(),
+            tip_color: Stuff::ClawTip.shown(),
             fade: 0.0,
             mottle: 0.0,
             shine: 0.0,
@@ -952,26 +963,34 @@ impl PosedPlate {
     }
 
     /// The light that its color stands for, rather than the numbers that a screen shows.
-    pub fn light(&self) -> Vec3 {
-        light(self.color)
+    /// It is that of the clay where nobody painted it.
+    pub fn light(&self, clay: &Shades) -> Vec3 {
+        let stuff = if self.is_limb {
+            Stuff::Claw
+        } else {
+            Stuff::Plate
+        };
+        clay.worn(stuff, light(self.color))
     }
 
     /// The same for the color at its tip.
-    pub fn tip_light(&self) -> Vec3 {
-        light(self.tip_color)
+    pub fn tip_light(&self, clay: &Shades) -> Vec3 {
+        clay.worn(Stuff::ClawTip, light(self.tip_color))
     }
 
     /// The light of a place on it, which can run into another color toward the tip and have
     /// blotches. Keep it the same as `plate_light` in `field.wgsl`.
-    pub fn light_at(&self, p: Vec3) -> Vec3 {
+    pub fn light_at(&self, p: Vec3, clay: &Shades) -> Vec3 {
         let q = self.turn.inverse() * (p - self.origin);
         let [first, .., last] = self.path[..] else {
-            return self.light();
+            return self.light(clay);
         };
         let way = last - first;
         let along = ((q - first).dot(way) / way.length_squared().max(1e-12)).clamp(0.0, 1.0);
         let along = along * along * (3.0 - 2.0 * along);
-        let plain = self.light().lerp(self.tip_light(), self.fade * along);
+        let plain = self
+            .light(clay)
+            .lerp(self.tip_light(clay), self.fade * along);
         // Blotches of two sizes, as wide as the limb is thick and a third of it.
         let q = q / self.thickness.max(1e-6);
         let spots = 0.65 * blotch(1.7 * q) + 0.35 * blotch(5.3 * q);
@@ -989,9 +1008,12 @@ impl PosedPlate {
     fn curve(&self, piece: usize, t: f32) -> (Vec4, Vec4, Vec4) {
         let last = self.path.len() - 1;
         let at = |i: usize| self.path[i].extend(self.radius_at(i));
+        // Counted by how long the pieces are, or a short one next to a long one swings out.
+        let far = |i: usize| self.path[i].distance(self.path[i + 1]).max(1e-9);
+        let long = far(piece);
         let slope = |i: usize| {
             let (before, after) = (i.saturating_sub(1), (i + 1).min(last));
-            (at(after) - at(before)) / (after - before) as f32
+            (at(after) - at(before)) * (long / (before..after).map(far).sum::<f32>())
         };
         let [a, b, from, to] = [at(piece), at(piece + 1), slope(piece), slope(piece + 1)];
         let s = 1.0 - t;
@@ -1111,13 +1133,15 @@ impl PosedPlate {
             // Outside of a tight bend a longer step would end up far past the place.
             let slow = (-round.dot(bend.truncate() * squash)).max(0.0);
             let pull = round.dot(pace) + round.length() * way.w;
-            t = from + pull / (pace.length_squared() + slow).max(1e-12);
+            let step = pull / (pace.length_squared() + slow).max(1e-12);
+            t = from + step.clamp(-LONGEST, LONGEST);
             if t > 1.0 && piece + 2 < self.path.len() {
                 piece += 1;
-                t = (t - 1.0).min(1.0);
+                // Not further, because the next piece can have another length.
+                t = 0.0;
             } else if t < 0.0 && piece > 0 {
                 piece -= 1;
-                t = (t + 1.0).max(0.0);
+                t = 1.0;
             } else if (t.clamp(0.0, 1.0) - from).abs() < 1e-3 {
                 break;
             }
@@ -1345,14 +1369,6 @@ impl PosedPlate {
 fn tatter(q: Vec3) -> f32 {
     0.6 * (0.5 * q.x + 1.7 * (0.34 * q.y + 1.1).sin() + 0.2 * q.z).sin()
         + 0.4 * (1.05 * q.y + 1.9 * (0.55 * q.x + 0.25 * q.z).sin()).sin()
-}
-
-/// The light that a color on a screen gives off.
-fn light(shown: Vec3) -> Vec3 {
-    shown.map(|shown| match shown {
-        dark if dark <= 0.04045 => dark / 12.92,
-        light => ((light + 0.055) / 1.055).powf(2.4),
-    })
 }
 
 /// Smooth random numbers from 0 to 1, one for each unit cube and mixed in between.

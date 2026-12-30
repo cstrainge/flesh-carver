@@ -14,9 +14,11 @@ use flesh_creature::MaskLabel;
 use flesh_kernel::{Armature, Cuts, Field, Finish, Floor, Mask, Move, Scar};
 use flesh_mesh::{
     Coats, Inside, Layer, Model, Print, Size, Solid, Texture, bake, unreal_file, write_fbx,
-    write_glb, write_obj, write_unreal_fbx,
+    write_glb, write_obj, write_unity_fbx, write_unreal_fbx,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::hair_strips::{BUDGETS, Growth, feather_bones, strands, strips};
 
 /// How many textures are written at the same time.
 const PACKERS: usize = 3;
@@ -27,6 +29,9 @@ pub const NORMAL: usize = 4096;
 pub const HERO: usize = 8192;
 /// Sizes for crowds and small devices.
 pub const SMALLER: [usize; 2] = [2048, 1024];
+
+/// The most for pictures of hair. Many strips share them.
+const HAIR: usize = 2048;
 
 /// What to say to that.
 pub const TEXTURES: &str = "With its bones, every level of detail and its textures. Larger ones show \
@@ -60,6 +65,8 @@ pub struct Settings {
     pub in_layers: bool,
     /// Makes an `.fbx` that can be dropped into Unreal with nothing to set.
     pub for_unreal: bool,
+    /// The same for our plugin in Unity.
+    pub for_unity: bool,
     /// Our plugin in Unreal looks after the textures, so the `.fbx` doesn't name them.
     pub is_sent: bool,
     /// Which level of detail an `.obj` or a `.glb` has, from 0, the finest, to 2. An `.fbx` has them all.
@@ -75,6 +82,7 @@ impl Default for Settings {
         Self {
             in_layers: false,
             for_unreal: false,
+            for_unity: false,
             is_sent: false,
             version: 0,
             size: Size::default(),
@@ -83,16 +91,16 @@ impl Default for Settings {
     }
 }
 
-/// What a creature has that no file gets yet, in words for the artist. `None` if all of it goes
-/// along.
+/// What a creature has that does not go into an `.obj`, in words for the artist.
+/// `None` if all of it goes along.
 pub fn left_behind(scars: &[Vec<Scar>]) -> Option<&'static str> {
     let shown = || scars.iter().flatten().filter(|scar| scar.is_visible());
     let has_hair = shown().any(|scar| scar.hair().is_some());
     let has_feathers = shown().any(|scar| scar.row().is_some());
     match (has_hair, has_feathers) {
-        (true, true) => Some("Hair and feathers can't go along yet, so they stay here."),
-        (true, false) => Some("Hair can't go along yet, so it stays here."),
-        (false, true) => Some("Feathers can't go along yet, so they stay here."),
+        (true, true) => Some("An .obj leaves the hair and feathers out."),
+        (true, false) => Some("An .obj leaves the hair out."),
+        (false, true) => Some("An .obj leaves the feathers out."),
         (false, false) => None,
     }
 }
@@ -106,9 +114,16 @@ pub struct Exported {
     /// What to tell the artist.
     pub told: String,
     pub files: Vec<PathBuf>,
-    /// What its moves are called.
-    pub moves: Vec<String>,
+    pub moves: Vec<Played>,
     pub skeleton: Skeleton,
+}
+
+/// A move that went along.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Played {
+    pub name: String,
+    /// Whether it goes on and on.
+    pub loops: bool,
 }
 
 /// What an animation has to fit. Creatures can share their animations if this is the same.
@@ -211,6 +226,7 @@ pub(crate) fn coats(
                 .collect(),
             cuts: Cuts::following(flesh, scars, before.inside.cuts, clay),
         },
+        shades: *flesh.shades(),
     }
 }
 
@@ -239,21 +255,41 @@ pub fn export(
     let masks: Vec<_> = masks
         .map(|label| painted(flesh, label, scars, None))
         .collect();
-    let behind = left_behind(scars).map_or(String::new(), |what| format!(" {what}"));
+    // Without a picture, strips of hair are just planks.
+    let is_bare = path
+        .extension()
+        .is_some_and(|ending| ending.eq_ignore_ascii_case("obj"));
+    let mut growth = Growth::default();
+    // Rows that a slider hides still have their bones.
+    let mut grown = scars.iter().flatten();
+    if !is_bare && grown.any(|scar| scar.hair().is_some() || scar.row().is_some()) {
+        doing("Turning hair and feathers into strips".into());
+        growth = strips(flesh, scars, BUDGETS, settings.side.min(HAIR));
+        doing("Turning flesh into quads".into());
+    }
+    let feathers = |posed: &Field| feather_bones(posed, scars);
     if !settings.in_layers {
         let mut model = Model::variant(name, armature, original, flesh)?;
         model.size = settings.size;
-        model.add_moves(armature, original, flesh, moves, floor);
-        let mut done = write(&model, floor, scars, &masks, &coats, path, settings, doing)?;
-        done.told += &behind;
-        return Ok(done);
+        model.add_strips(&growth.strips);
+        model.add_moves_with(armature, original, flesh, moves, floor, Some(&feathers));
+        let looks = Looks {
+            scars,
+            masks: &masks,
+            coats: &coats,
+            hair: &growth.pictures,
+        };
+        return write(&model, floor, &looks, path, settings, doing);
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ending = path.extension().unwrap_or_default().to_string_lossy();
     let mut layers = Model::layers(name, armature, original, flesh)?;
-    for (_, model) in &mut layers {
+    for (layer, model) in &mut layers {
         model.size = settings.size;
-        model.add_moves(armature, original, flesh, moves, floor);
+        if layer == "flesh" {
+            model.add_strips(&growth.strips);
+        }
+        model.add_moves_with(armature, original, flesh, moves, floor, Some(&feathers));
     }
     if layers.len() < 2 {
         return Err("it has nothing hard in it that could be a layer of its own".into());
@@ -263,7 +299,17 @@ pub fn export(
         let layer = layer.replace(|c: char| !c.is_alphanumeric() && c != '-', "_");
         let file = format!("{stem}_{layer}.{ending}");
         let path = path.with_file_name(file);
-        write(model, floor, scars, &masks, &coats, &path, settings, doing)
+        let looks = Looks {
+            scars,
+            masks: &masks,
+            coats: &coats,
+            hair: if layer == "flesh" {
+                &growth.pictures
+            } else {
+                &[]
+            },
+        };
+        write(model, floor, &looks, &path, settings, doing)
     });
     let mut all = told.collect::<Result<Vec<_>, _>>()?.into_iter();
     let mut first = all.next().expect("there are at least two");
@@ -271,7 +317,6 @@ pub fn export(
         first.told += &format!(" {}", layer.told);
         first.files.extend(layer.files);
     }
-    first.told += &behind;
     Ok(first)
 }
 
@@ -283,13 +328,22 @@ pub fn print(
     print: &Print,
     path: &Path,
 ) -> Result<String, Box<dyn Error>> {
-    let solid = Solid::new(flesh, print)?;
-    solid.write_stl(BufWriter::new(File::create(path)?))?;
+    let solids = Solid::with_strands(flesh, &strands(flesh, scars), print)?;
     let file = path.file_name().unwrap_or_default().to_string_lossy();
-    let mut told = format!(
-        "Exported {file}, {:.0} mm at its longest, with {:.0} ml of resin",
+    let mut told = if let [solid] = &*solids {
+        solid.write_stl(BufWriter::new(File::create(path)?))?;
+        format!("Exported {file}")
+    } else {
+        let folder = write_pieces(&solids, path)?;
+        let count = solids.len();
+        format!("Exported {count} pieces to {folder}, numbered from the ground up")
+    };
+    let solid = &solids[0];
+    let volume = solids.iter().map(|solid| solid.volume).sum::<f32>();
+    told += &format!(
+        ", {:.0} mm at its longest, with {:.0} ml of resin",
         print.size,
-        solid.volume.max(1.0)
+        volume.max(1.0)
     );
     if solid.drains > 0 {
         told += &format!(" and {} drain holes", solid.drains);
@@ -298,19 +352,57 @@ pub fn print(
         told += &format!(". {notice}");
     }
     told.push('.');
-    if let Some(behind) = left_behind(scars) {
-        told += &format!(" {behind}");
-    }
     Ok(told)
 }
 
-#[expect(clippy::too_many_arguments)]
+/// Puts each piece in a folder next to where one file would go. Returns its name.
+fn write_pieces(solids: &[Solid], path: &Path) -> io::Result<String> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let folder = format!("{stem}_pieces");
+    let there = path.with_file_name(&folder);
+    fs::create_dir_all(&there)?;
+    let file = |i: usize| there.join(format!("{stem}_{i}.stl"));
+    for (i, solid) in solids.iter().enumerate() {
+        solid.write_stl(BufWriter::new(File::create(file(i + 1))?))?;
+    }
+    // Those left from last time would not fit.
+    let old = (solids.len() + 1..).map(file);
+    for old in old.take_while(|old| old.is_file()) {
+        fs::remove_file(old)?;
+    }
+    Ok(folder)
+}
+
+/// What textures show.
+struct Looks<'a> {
+    scars: &'a [Vec<Scar>],
+    masks: &'a [Mask],
+    coats: &'a Coats,
+    /// These are ready.
+    hair: &'a [Texture],
+}
+
+impl Looks<'_> {
+    /// A `.glb` takes how see-through hair is from the color.
+    fn see_through(&self) -> Vec<Texture> {
+        let mut all = self.hair.to_vec();
+        let opacity = self.hair.iter().find(|one| one.shows == "opacity");
+        let color = all.iter_mut().find(|one| one.shows == "color");
+        if let (Some(opacity), Some(color)) = (opacity, color) {
+            let pixels = color.pixels.as_chunks::<3>().0.iter().zip(&opacity.pixels);
+            color.pixels = pixels
+                .flat_map(|(rgb, a)| [rgb[0], rgb[1], rgb[2], *a])
+                .collect();
+            color.channels = 4;
+        }
+        all
+    }
+}
+
 fn write(
     model: &Model,
     floor: Option<&Floor>,
-    scars: &[Vec<Scar>],
-    masks: &[Mask],
-    coats: &Coats,
+    looks: &Looks<'_>,
     path: &Path,
     settings: &Settings,
     doing: Hears<'_>,
@@ -330,6 +422,9 @@ fn write(
         Some("obj") => {
             whole(path, |to| write_obj(&model.joined(), version, to))?;
             told += ". An .obj has only quads, without bones, moves or textures.";
+            if let Some(behind) = left_behind(looks.scars) {
+                told += &format!(" {behind}");
+            }
         }
         Some(ending @ ("fbx" | "glb")) => {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -341,9 +436,10 @@ fn write(
             let (ready, next) = mpsc::sync_channel::<Texture>(0);
             let next = Mutex::new(next);
             doing("Painting the textures".into());
-            let called = |texture: &Texture| match settings.for_unreal {
-                true => unreal_file(&model.name, &texture.file()),
-                false => texture.file(),
+            let called = |texture: &Texture| match texture.file() {
+                file if settings.for_unreal => unreal_file(&model.name, &file),
+                file if settings.for_unity => file.replace("_orm.", "_surface."),
+                file => file,
             };
             let pack = || -> io::Result<()> {
                 loop {
@@ -356,11 +452,19 @@ fn write(
             };
             thread::scope(|scope| {
                 let packers = [(); PACKERS].map(|()| scope.spawn(pack));
-                let scars = scars.iter().flatten();
-                let baked = bake(model, scars, masks, coats, settings.side, |texture| {
+                let mut hand = |texture: Texture| {
                     files.push(there.join(called(&texture)));
                     doing(format!("Painting the textures, {} done", files.len() - 1));
                     ready.send(texture)
+                };
+                let hair = match ending {
+                    "glb" => looks.see_through(),
+                    _ => looks.hair.to_vec(),
+                };
+                let handed = hair.into_iter().try_for_each(&mut hand);
+                let scars = looks.scars.iter().flatten();
+                let baked = handed.and_then(|()| {
+                    bake(model, scars, looks.masks, looks.coats, settings.side, hand)
                 });
                 drop(ready);
                 for packer in packers {
@@ -379,6 +483,9 @@ fn write(
                     let folder = (!settings.is_sent).then_some(&*folder);
                     return write_unreal_fbx(&model, folder, to);
                 }
+                if settings.for_unity {
+                    return write_unity_fbx(&model.for_engine(ground), to);
+                }
                 write_fbx(&model.joined(), Some(&folder), to)
             })?;
             told += &format!(". Its textures are in {folder}.");
@@ -391,7 +498,14 @@ fn write(
     Ok(Exported {
         told,
         files,
-        moves: model.clips.iter().map(|clip| clip.name.clone()).collect(),
+        moves: model
+            .clips
+            .iter()
+            .map(|clip| Played {
+                name: clip.name.clone(),
+                loops: clip.loops,
+            })
+            .collect(),
         skeleton: Skeleton::of(model),
     })
 }
@@ -412,12 +526,24 @@ fn whole(path: &Path, write: impl FnOnce(BufWriter<&File>) -> io::Result<()>) ->
     written
 }
 
+/// Unity's order: how much metal, how much light gets into folds, how much of the fine shape
+/// shows, and how smooth it is. All of its ways to draw read this one. Ours has the second, how
+/// rough it is, and the first.
+fn for_unity(surface: &[u8]) -> Vec<u8> {
+    let pixels = surface.as_chunks::<3>().0.iter();
+    let turned = pixels.flat_map(|[light, rough, metal]| [*metal, *light, 255, 255 - rough]);
+    turned.collect()
+}
+
 fn save(texture: &Texture, path: &Path, settings: &Settings) -> io::Result<()> {
     let to = BufWriter::new(File::create(path)?);
     let side = texture.side as u32;
     let mut png = png::Encoder::new(to, side, side);
+    let is_surface = settings.for_unity && texture.shows == "orm";
     png.set_color(match texture.channels {
+        _ if is_surface => png::ColorType::Rgba,
         1 => png::ColorType::Grayscale,
+        4 => png::ColorType::Rgba,
         _ => png::ColorType::Rgb,
     });
     if texture.shows == "color" {
@@ -431,6 +557,8 @@ fn save(texture: &Texture, path: &Path, settings: &Settings) -> io::Result<()> {
             *green = 255 - *green;
         }
         png.write_image_data(&pixels)?;
+    } else if is_surface {
+        png.write_image_data(&for_unity(&texture.pixels))?;
     } else {
         png.write_image_data(&texture.pixels)?;
     }

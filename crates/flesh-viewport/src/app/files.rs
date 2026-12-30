@@ -2,6 +2,8 @@
 
 use std::{error::Error, sync::Mutex};
 
+use rayon::prelude::*;
+
 use super::{opening::Source, *};
 use crate::{
     engines::{self, Engine, EngineKind, Project},
@@ -52,6 +54,7 @@ impl App {
             Some(Next::Quit) => {
                 self.end_trip();
                 self.keeper.finish();
+                self.portrait.finish();
                 self.is_done = true;
             }
             None => {}
@@ -285,15 +288,24 @@ impl App {
     /// Has the next picture drawn that is not there yet. One at a time, and only while
     /// somebody looks at them, so that the graphics card stays free.
     pub(super) fn draw_next(&mut self) {
+        if self.is_drawing || self.prefabs.is_empty() {
+            return;
+        }
         let is_soon = |prefab: &&Prefab| matches!(prefab.picture, Picture::Soon);
-        let next = self.prefabs.iter().find(is_soon);
-        if let Some(path) = next.and_then(|prefab| prefab.drawn_from.clone())
-            && !self.is_drawing
-        {
+        let mut wanted = self.prefabs.iter().filter(is_soon);
+        if !self.has_looked {
+            // Reading them all can take a moment, but not as long as drawing one.
+            self.has_looked = true;
+            let wanted: Vec<_> = wanted.filter_map(Prefab::sketch).collect();
+            self.is_drawing = true;
+            self.errands.push(Errand::Work(Box::new(move || {
+                Picked::Drawn(wanted.into_par_iter().map(prefabs::Sketch::find).collect())
+            })));
+        } else if let Some(path) = wanted.find_map(|prefab| prefab.drawn_from.clone()) {
             self.is_drawing = true;
             self.errands.push(Errand::Work(Box::new(move || {
                 let picture = prefabs::draw(&path);
-                Picked::Drawn(path, picture)
+                Picked::Drawn(vec![(path, picture)])
             })));
         }
     }
@@ -301,6 +313,7 @@ impl App {
     pub(super) fn close_choices(&mut self) {
         self.choices = None;
         self.prefabs = Vec::new();
+        self.has_looked = false;
     }
 
     pub(super) fn ask_where_to_keep_body(&mut self) {
@@ -372,7 +385,11 @@ impl App {
         self.studio.finish_clay();
         let flesh = self.studio.standing_flesh();
         let scars = self.studio.strokes().to_vec();
-        let work = self.begin("Casting it in one piece");
+        let work = self.begin(if print.most.is_some() {
+            "Cutting it into pieces"
+        } else {
+            "Casting it in one piece"
+        });
         self.errands.push(Errand::Work(Box::new(move || {
             let told = export::print(&flesh, &scars, &print, &path);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
@@ -401,9 +418,9 @@ impl App {
         }
         let endings = EngineKind::ALL.map(EngineKind::ending);
         let mut dialog = rfd::AsyncFileDialog::new()
-            .set_title("Which game? Pick its .uproject or project.godot")
-            .add_filter("Unreal or Godot project", &endings);
-        // Next to the last one, or where Unreal puts them. Godot has no such place.
+            .set_title("Which game? Pick its .uproject, its project.godot or a Unity scene")
+            .add_filter("Unreal, Godot or Unity project", &endings);
+        // Next to the last one, or where Unreal puts them. The others have no such place.
         let last = self.prefs.folders().project;
         let last = last.and_then(|last| last.parent().map(Path::to_owned));
         let usual = last.unwrap_or(shelf::documents().join("Unreal Projects"));
@@ -427,6 +444,9 @@ impl App {
         if !self.can_send() {
             return;
         }
+        if kind == EngineKind::Unity {
+            return self.say("Make the project in Unity Hub, then send the creature there.");
+        }
         let called = kind.name();
         if Engine::find(kind, self.prefs.folders().engine(kind)).is_none() {
             let dialog = rfd::AsyncFileDialog::new();
@@ -438,7 +458,7 @@ impl App {
                         Wants::Folder,
                     )
                 }
-                EngineKind::Godot => {
+                EngineKind::Godot | EngineKind::Unity => {
                     self.say("Godot can be anywhere. Show me the program, just this once.");
                     (dialog.set_title("Where is the Godot program?"), Wants::Open)
                 }
@@ -448,7 +468,7 @@ impl App {
         let usual = match kind {
             // Where Unreal puts them.
             EngineKind::Unreal => shelf::documents().join("Unreal Projects"),
-            EngineKind::Godot => shelf::documents().join("Godot Projects"),
+            EngineKind::Godot | EngineKind::Unity => shelf::documents().join("Godot Projects"),
         };
         let ending = kind.ending();
         let mut dialog = rfd::AsyncFileDialog::new()
@@ -473,7 +493,9 @@ impl App {
             (None, EngineKind::Unreal) => {
                 self.say("There is no Unreal in that folder. Nothing was made.");
             }
-            (None, EngineKind::Godot) => self.say("That is not Godot. Nothing was made."),
+            (None, EngineKind::Godot | EngineKind::Unity) => {
+                self.say("That is not Godot. Nothing was made.")
+            }
         }
     }
 
@@ -528,10 +550,8 @@ impl App {
         }
         let (name, to) = (engines::name(self.name()), project.name());
         let side = self.order.side / 1024;
-        let behind = export::left_behind(self.studio.strokes());
-        let behind = behind.map_or(String::new(), |what| format!(" {what}"));
         self.say(format!(
-            "Sending {name} to {to} with {side}K textures. That takes a minute or two.{behind}"
+            "Sending {name} to {to} with {side}K textures. That takes a minute or two."
         ));
         let settings = project.settings(Settings {
             side: self.order.side,
@@ -565,7 +585,7 @@ impl App {
                 Err(error) => format!("Nothing was sent: {error}"),
             };
             drop(sending);
-            Picked::Exported(told + &behind)
+            Picked::Exported(told)
         })));
     }
 
@@ -720,7 +740,7 @@ mod tests {
         let lock = flesh_kernel::Scar::lock(0.02, 0.5, &flesh, &run).unwrap();
         assert!(export::left_behind(&[vec![lock.clone()]]).is_some());
         assert!(export::left_behind(app.studio.strokes()).is_none());
-        let row = lock.with_row(flesh_kernel::FeatherRow {
+        let row = lock.clone().with_row(flesh_kernel::FeatherRow {
             count: 3,
             quills: std::sync::Arc::default(),
         });
@@ -728,12 +748,19 @@ mod tests {
         assert!(told.contains("eathers"), "{told}");
         let told = export::print(
             &flesh,
-            &[vec![lock]],
+            &[vec![lock.clone()]],
             &Print::default(),
             &folder.join("worm.stl"),
         );
         let told = told.unwrap();
-        assert!(told.contains("Hair"), "{told}");
+        assert!(!told.contains("hair"), "{told}");
+        // It reaches from the side of the worm to the tip of the hair, 0.6 of 0.98 m.
+        let bytes = fs::read(folder.join("worm.stl")).unwrap();
+        let wide = bytes[84..]
+            .chunks(50)
+            .map(|face| f32::from_le_bytes(face[12..16].try_into().unwrap()));
+        let [low, high] = wide.fold([0.0_f32; 2], |[low, high], x| [low.min(x), high.max(x)]);
+        assert!(high - low > 50.0, "no hair from {low} to {high}");
 
         app.errands();
         let order = Parcel {
@@ -754,6 +781,45 @@ mod tests {
         app.go_on_to(app.now());
         let shown = app.desk().message.unwrap();
         assert!(shown.starts_with("Exported worm.fbx"), "{shown}");
+
+        // Its hair comes along in what can show it, and a plain mesh says that it doesn't.
+        for (file, has_hair) in [
+            ("furry.fbx", true),
+            ("furry.glb", true),
+            ("furry.obj", false),
+        ] {
+            let path = folder.join(file);
+            let told = export::export(
+                "worm",
+                app.studio.armature(),
+                None,
+                &flesh,
+                &[],
+                None,
+                &[vec![lock.clone()]],
+                &[],
+                &path,
+                &export::Settings {
+                    side: 64,
+                    ..export::Settings::default()
+                },
+                &|_| (),
+            );
+            let told = told.unwrap().told;
+            assert_eq!(told.contains("hair"), !has_hair, "{told}");
+            let bytes = fs::read(&path).unwrap();
+            let is_in = bytes.windows(4).any(|part| part == b"hair");
+            assert_eq!(is_in, has_hair, "{file}");
+            if file.ends_with(".glb") {
+                let text = String::from_utf8_lossy(&bytes);
+                let pictures = text.split("\"uri\":\"").skip(1);
+                let pictures: Vec<_> = pictures.filter_map(|rest| rest.split('"').next()).collect();
+                assert!(pictures.len() > 3);
+                for picture in pictures {
+                    assert!(folder.join(picture).exists(), "{picture} is missing");
+                }
+            }
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 

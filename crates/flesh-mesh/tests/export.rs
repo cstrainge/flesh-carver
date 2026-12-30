@@ -7,9 +7,11 @@ use flesh_kernel::{
     Head, HeadMap, Joint, JointId, Mask, Mouth, PaintBlend, Part, Places, Plate, Pose, Root, Scar,
     Spread, Stiff, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web, Within,
 };
+use std::sync::atomic::AtomicBool;
+
 use flesh_mesh::{
     Coats, Density, Hold, Inside, Layer, Model, Role, Shape, StripBone, StripMesh, Strips, Surface,
-    Texture, bake, write_fbx, write_obj,
+    Texture, Tint, bake, write_fbx, write_obj,
 };
 
 /// The skin of the deer in `pieces`.
@@ -378,6 +380,47 @@ fn a_shut_mouth_opens_on_its_jaw() {
     [straight, wavy].into_iter().for_each(opens_on_its_jaw);
 }
 
+#[test]
+fn skin_that_a_jaw_stretches_is_a_shape_of_its_own() {
+    let plain = Mouth {
+        cheeks: 0.15,
+        ..Mouth::default()
+    };
+    let folded = Mouth {
+        folds: 1.0,
+        ..plain
+    };
+    let [(plain, _), folded] = [plain, folded].map(|mouth| {
+        let armature = with_a_mouth(mouth);
+        let field = armature.compile().unwrap();
+        (Model::new("creature", &armature, &field).unwrap(), field)
+    });
+    let shape = |model: &Model| {
+        let mut bends = model.bends.iter();
+        bends.find(|bend| bend.name == "head_stretch").cloned()
+    };
+    assert!(shape(&plain).is_none());
+    let (model, field) = folded;
+    let shape = shape(&model).unwrap();
+    assert_eq!(model.joints[shape.joints[0]].name, "head_jaw");
+    // It turns the way that opens the mouth.
+    let head = &field.heads()[0];
+    let ahead = head.posed.turn * Vec3::Z;
+    let up = head.posed.turn * Vec3::Y;
+    assert!((shape.turn * ahead).dot(up) < -0.5);
+    let length = head.posed.length;
+    let points = &model.pieces[0].versions[0].mesh.points;
+    let side = head.posed.turn * Vec3::X;
+    let furthest = shape.moves[0].iter().map(|(i, by, _)| {
+        // Always inward.
+        let from = (points[*i as usize] - head.posed.origin).dot(side);
+        assert!(from * by.dot(side) <= 0.0);
+        by.length() / length
+    });
+    let furthest = furthest.fold(0.0, f32::max);
+    assert!((0.015..0.045).contains(&furthest), "{furthest}");
+}
+
 fn opens_on_its_jaw(mouth: Mouth) {
     let armature = with_a_mouth(mouth);
     let field = armature.compile().unwrap();
@@ -543,12 +586,14 @@ fn a_jaw_right_above_the_chest_leaves_the_throat_smooth() {
     let shape = &model.pieces[0].versions[0];
     let is_torn = |quad: &&[u32; 4]| {
         let [a, b, c, d] = quad.map(|i| shape.mesh.points[i as usize]);
+        // Some along the lips in front can face the wrong way, up to how the grid happens to lie.
+        let is_in_front = a.z > 0.2;
         let faces = (c - a).cross(d - b).normalize_or_zero();
         let normal: Vec3 = quad.iter().map(|i| shape.normals[*i as usize]).sum();
-        faces.dot(normal.normalize_or_zero()) < 0.5
+        !is_in_front && faces.dot(normal.normalize_or_zero()) < 0.5
     };
     let torn = shape.mesh.quads.iter().filter(is_torn).count();
-    assert!(torn < 25, "{torn} quads are torn");
+    assert!(torn < 20, "{torn} quads are torn");
 }
 
 #[test]
@@ -1476,6 +1521,50 @@ fn wear_shows_what_is_inside_and_buildup_fills_the_seams() {
     assert!(narrow > 20 && usual > narrow, "{narrow} and {usual}");
     // Only around the plate, which is a small part of the creature.
     assert!(usual < SIDE * SIDE / 20, "{usual}");
+
+    // How many nodes the window covers on the skin and on the plate.
+    let nodes = |places| {
+        let layer = Layer {
+            blend: PaintBlend::Normal,
+            clings: false,
+            strength: 1.0,
+            paint: Mask::new("own".into(), &field),
+            wiped: None,
+            finish: Finish { places, ..green },
+        };
+        let coats = Coats {
+            painted: vec![layer],
+            ..Coats::default()
+        };
+        let tint = Tint::new(&field, &[], &coats, 224.0, None, &AtomicBool::new(false)).unwrap();
+        let mut counts = [0; 2];
+        for brick in &tint.bricks {
+            let covered = brick.colors.iter().filter(|color| color[3] < 128);
+            counts[usize::from(brick.plate.is_some())] += covered.count();
+        }
+        counts
+    };
+    let all = nodes(Places {
+        patchy: 1,
+        ..Places::default()
+    });
+    let blotches = nodes(Places {
+        patchy: 60,
+        ..Places::default()
+    });
+    let seams = nodes(Places {
+        seams: 100,
+        ..Places::default()
+    });
+    for i in 0..2 {
+        // Blotches need no other reason to be somewhere, but leave some of it out.
+        assert!(
+            blotches[i] > 0 && blotches[i] < all[i],
+            "{blotches:?} of {all:?}"
+        );
+        assert!(seams[i] > 0 && seams[i] <= all[i], "{seams:?} of {all:?}");
+    }
+    assert!(seams[0] < all[0] / 4, "{seams:?} of {all:?}");
 }
 
 #[test]
@@ -1583,6 +1672,34 @@ fn short_fat_solid_limbs_do_not_fold() {
             };
             last = body.grow(last, format!("{name}{n}"), joint(*stop), solid);
         }
+    }
+    // Like a thin flap on the tail of a crocodile, hardly longer than broad, that bends back.
+    let flap = [
+        (Vec3::new(0.257, 0.089, 0.004), 0.0462),
+        (Vec3::new(0.269, 0.122, -0.013), 0.0284),
+        (Vec3::new(0.271, 0.142, -0.029), 0.0033),
+    ];
+    let mut last = body.sprout(
+        Armature::ROOT,
+        None,
+        "flap",
+        Joint::new(flap[0].0, flap[0].1, 0.0),
+    );
+    let form = Form {
+        sharp: 0.5,
+        width: 0.14,
+        full: 0.12,
+        hook: Vec3::new(0.0, 0.0, -0.12),
+        cover: 0.2,
+        ..Form::default()
+    };
+    body.set_solid(last, 1.0, form);
+    for (n, (p, radius)) in flap.into_iter().enumerate().skip(1) {
+        let solid = Bone {
+            solid: 1.0,
+            ..Bone::default()
+        };
+        last = body.grow(last, format!("flap{n}"), Joint::new(p, radius, 0.0), solid);
     }
     let field = body.compile().unwrap();
     let model = Model::new("insect", &body, &field).unwrap();

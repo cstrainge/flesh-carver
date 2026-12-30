@@ -102,6 +102,8 @@ impl Pattern {
             loose: 0.0,
             ride: None,
             sink: 0.0,
+            color: crate::Stuff::Plate.shown(),
+            shine: 0.0,
         };
         let mut pattern = Self {
             middle,

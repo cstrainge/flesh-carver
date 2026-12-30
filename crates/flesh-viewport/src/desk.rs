@@ -113,8 +113,21 @@ pub struct Handles {
 pub const WHICH: &str = "Its file was changed outside the app, and you have changes here that \
                          are not saved. If you take the file's, Undo brings yours back.";
 
+impl Desk<'_> {
+    /// All tools, those of plugins after the ones in the program.
+    pub fn tools(&self) -> impl Iterator<Item = Tool> + use<'_> {
+        let outside = self.plugged.iter().filter_map(|one| one.tool);
+        Tool::ALL.into_iter().chain(outside.map(Tool::Plug))
+    }
+}
+
 /// What the panels show.
 pub struct Desk<'a> {
+    /// The commands and tools of plugins.
+    pub plugged: &'a [crate::plugged::Plugged],
+    /// The one whose panel is open.
+    pub open_plug: Option<&'a crate::plugged::Plugged>,
+    pub is_plugin_at_work: bool,
     pub camera: OrbitCamera,
     /// What the view turns around right now.
     pub turns: Option<Axis>,
@@ -163,13 +176,15 @@ pub struct Desk<'a> {
     pub print: Option<Print>,
     /// The same for an export.
     pub order: Option<Parcel>,
-    /// What of the creature neither of them can take along.
+    /// What of the creature an `.obj` can't take along.
     pub stays_behind: Option<&'static str>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub show_bones: bool,
     /// How strongly they cover what is behind them.
     pub bone_strength: f32,
+    /// The color of clay that nobody has painted, as on the screen.
+    pub clay: [u8; 3],
     pub is_mirrored: bool,
     /// Whether the creature has two sides to work on.
     pub can_mirror: bool,
@@ -350,6 +365,8 @@ pub struct Desk<'a> {
     /// the window.
     pub pins: Vec<[f32; 2]>,
     pub cracks: Vec<[f32; 2]>,
+    /// The joints at their limit that keep a pull from going on.
+    pub stopped: Vec<[f32; 2]>,
     /// The line that a limb is being laid along.
     pub drawn: Vec<[f32; 2]>,
     /// What a drag with Pose does.
@@ -491,6 +508,12 @@ pub struct Ghost {
 /// readable by serde, and must not say where a file is. See [`trip`](crate::trip).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
+    /// Opens the panel of a plugin's command, or takes its tool in hand.
+    PickPlug(String),
+    TurnPlugDial(String, String, f32),
+    RunPlug(String),
+    /// Takes back all that it did, too.
+    StopPlug,
     /// Opens or closes the timeline.
     Animate(bool),
     PickMove(String),

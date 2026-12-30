@@ -315,11 +315,16 @@ impl App {
                     }));
             self.pointer = match self.tool {
                 Tool::Muscle if !is_on_muscle => CursorIcon::Default,
-                Tool::Pose | Tool::Stretch | Tool::Shape | Tool::Muscle | Tool::Fat => {
-                    CursorIcon::Move
-                }
+                Tool::Pose
+                | Tool::Stretch
+                | Tool::Shape
+                | Tool::Muscle
+                | Tool::Fat
+                | Tool::Plug(_) => CursorIcon::Move,
                 Tool::Fan if self.studio.feature() == Some(Feature::Mouth) => {
-                    match self.studio.mouth_under(self.camera.eye(), ray) {
+                    let eye = self.camera.eye();
+                    match self.studio.mouth_under(eye, ray) {
+                        Some(true) if self.studio.is_on_mouth_corner(eye, ray) => CursorIcon::Grab,
                         Some(true) => CursorIcon::Move,
                         _ if !self.makes() => CursorIcon::Default,
                         Some(false) => CursorIcon::Copy,

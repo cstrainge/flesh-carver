@@ -27,6 +27,7 @@ use crate::{
     WebPanel,
     bony::{self, Bones},
     crease::Line,
+    head,
     pad::stamp,
     scar,
     snug::{Snug, Tight},
@@ -916,15 +917,21 @@ impl Clay {
     /// Whether a stroke is sculpting, not a scar, and some of it is on this clay. If this is
     /// paint, the same for strokes of the same mask.
     pub fn is_under(&self, stroke: &[Scar]) -> bool {
-        self.is_under_on(None, stroke)
+        self.is_under_where(stroke, |name| self.mold.has(name))
     }
 
-    /// The same once this clay is on another body, whose bones can have other names.
-    fn is_under_on(&self, body: Option<&Field>, stroke: &[Scar]) -> bool {
-        let is_there = |name: &str| match body.filter(|_| self.is_skin_mold()) {
-            Some(body) => body.part(name).is_some(),
-            None => self.mold.has(name),
-        };
+    /// The names of what this clay is on, or will be once it is on another body.
+    fn parts_on<'a>(&'a self, body: Option<&'a Field>) -> HashSet<&'a str> {
+        match (&*self.mold, body) {
+            (Mold::Plate(plate), _) => HashSet::from([&*plate.name]),
+            (Mold::Body(own), body) => {
+                let parts = body.unwrap_or(own).parts().iter();
+                parts.map(|part| &*part.name).collect()
+            }
+        }
+    }
+
+    fn is_under_where(&self, stroke: &[Scar], is_there: impl Fn(&str) -> bool) -> bool {
         let is_here = |scar: &Scar| {
             let anchors = scar.points().iter().flatten();
             let is_kind = match &self.mask {
@@ -941,10 +948,6 @@ impl Clay {
         stroke.iter().any(is_here)
     }
 
-    fn is_skin_mold(&self) -> bool {
-        self.mold.body().is_some()
-    }
-
     /// What belongs in this clay: this tight skin and these creases, and those of the strokes
     /// that are on it, or that will be once it is on another body.
     fn tasks<'a>(
@@ -952,14 +955,15 @@ impl Clay {
         body: Option<&Field>,
         tight: Option<&'a Tight>,
         creases: &'a [Crease],
-        strokes: &'a [Vec<Scar>],
+        strokes: impl IntoIterator<Item = &'a Vec<Scar>>,
     ) -> Vec<Task<'a>> {
         // Paint and plates have neither.
         let tight = tight.filter(|_| self.has_creases());
         let creases = creases.iter().filter(|_| self.has_creases());
-        let strokes = strokes
-            .iter()
-            .filter(|stroke| self.is_under_on(body, stroke));
+        let names = self.parts_on(body);
+        let strokes = strokes.into_iter();
+        let strokes =
+            strokes.filter(|stroke| self.is_under_where(stroke, |name| names.contains(name)));
         let creases = creases.map(Task::Crease);
         let tight = tight.into_iter().map(Task::Tight);
         tight
@@ -1140,13 +1144,22 @@ impl Clay {
         self.holds_on(None, strokes)
     }
 
+    /// The same, for a caller who knows already which strokes can be on it.
+    pub fn holds_these<'a>(&self, strokes: impl IntoIterator<Item = &'a Vec<Scar>>) -> bool {
+        self.holds_on(None, strokes)
+    }
+
     /// The same for the strokes that belong on a body, in any pose. Strokes on bones that this
     /// clay has never seen are missing then.
     pub fn holds_all_of(&self, body: &Field, strokes: &[Vec<Scar>]) -> bool {
         self.holds_on(Some(body), strokes)
     }
 
-    fn holds_on(&self, body: Option<&Field>, strokes: &[Vec<Scar>]) -> bool {
+    fn holds_on<'a>(
+        &self,
+        body: Option<&Field>,
+        strokes: impl IntoIterator<Item = &'a Vec<Scar>>,
+    ) -> bool {
         let is_stroke = |deed: &&Deed| matches!(deed, Deed::Stroke(_));
         let own: Vec<_> = self.strokes.iter().map(|(deed, _)| deed).collect();
         let own: Vec<_> = own.into_iter().filter(is_stroke).collect();
@@ -3407,6 +3420,22 @@ impl Clay {
         self.spared.iter().filter(is_near).collect()
     }
 
+    /// The heads near a stroke whose mouths it does not fill, since it did not start in there. Without that, what swells a lip goes on over the gums, up to a torn edge where
+    /// the clay ends.
+    fn mouths_near(&self, dab: &Dab) -> Vec<&PosedHead> {
+        let Some(body) = self.mold.body().filter(|_| !dab.brush.grabs()) else {
+            return Vec::new();
+        };
+        let at = dab.spot.at;
+        let is_near = |head: &&PosedHead| {
+            let (center, radius) = head.bounding_sphere();
+            head.mouth.is_some()
+                && center.distance(at) < radius + dab.width
+                && head.in_mouth(at) < 0.5
+        };
+        body.heads().iter().filter(is_near).collect()
+    }
+
     /// What [`Brush::Smooth`] makes of a page. On the coarse grid it evens out how far the nodes
     /// are inside the surface, which is what `stands` has.
     /// How far a dab of [`Brush::Smooth`] would sink the body around what is under it. All that
@@ -3524,6 +3553,7 @@ impl Clay {
         let fine = grid > 0;
         let voxel = self.step(grid);
         let spared = self.spared_near(dab);
+        let mouths = self.mouths_near(dab);
         let ways = dab.flow.map(|flow| {
             // Nobody sees what is deep inside, or was. Twisted flesh can be steep.
             let far = if self.is_sketch { 1.5 } else { 2.5 };
@@ -3753,6 +3783,12 @@ impl Clay {
                 after
             } else {
                 before + (after - before) * dab.unspared(&spared, q)
+            };
+            let after = if mouths.is_empty() || after <= before {
+                after
+            } else {
+                let inside = mouths.iter().map(|head| head.within_lips(q));
+                before + (after - before) * (1.0 - inside.fold(0.0, f32::max))
             };
             if after != before {
                 new.get_or_insert_with(|| Box::new(*old))[i] = after;
@@ -4538,6 +4574,10 @@ pub struct CoatBone {
     pub hold: f32,
 }
 
+/// How badly posed skin has to miss its place on the mold to lose some of its clay, and all of
+/// it. The skin of a closed hand stays below the first nearly everywhere.
+const LOST: (f32, f32) = (0.35, 0.7);
+
 /// How often a point is brought closer to where it was on the mold.
 pub const TRIES: usize = 4;
 /// How much faster places on the mold can go by than here where flesh bends, and at most
@@ -4552,6 +4592,9 @@ const BALL: f32 = 1.3;
 const HOLD: f32 = 6.0;
 /// How far a joint is bent when its ball starts to hold, and when it holds fully, in radians.
 const HOLDS: [f32; 2] = [0.1, 0.5];
+/// How thick what holds the clay on a head is, relative to its length, and how hard it holds.
+const HEAD_WIDE: f32 = 0.17;
+const HEAD_HOLD: f32 = 40.0;
 
 impl Coat {
     /// `field` is the creature without this clay.
@@ -4579,6 +4622,9 @@ impl Coat {
             joints.filter_map(|i| find(&clay.bones[*i].name)).collect()
         });
         hold_joints(&mut bones, &joints.collect::<Vec<_>>());
+        if let Some(mold) = clay.mold.body() {
+            hold_heads(&mut bones, parts.len(), field.heads(), mold.heads());
+        }
         let is_still = clay.mold.body().is_some_and(|mold| field.is_still(mold));
         let jaws = field.heads().iter().filter(|head| !head.is_jaw_at_rest());
         let mut coat = Self {
@@ -4790,15 +4836,29 @@ impl Coat {
         if skin >= self.clay.reach() {
             return 0.0;
         }
-        self.to_mold(p, skin)
-            .map_or(0.0, |q| self.clay.lookup(q, self.is_before))
+        self.place(p, skin).map_or(0.0, |(q, share)| {
+            self.clay.lookup(q, self.is_before) * share
+        })
     }
 
     /// Where a point near the skin was on the mold. `skin` is how far it is from the skin,
     /// without clay. `None` if the mold does not have that part of the body.
     pub fn to_mold(&self, p: Vec3, skin: f32) -> Option<Vec3> {
+        self.place(p, skin).map(|(q, _)| q)
+    }
+
+    /// Whether clay hardly shows at a point on the skin, because something else covers that skin
+    /// on the mold.
+    pub fn is_lost(&self, p: Vec3, skin: f32) -> bool {
+        self.place(p, skin).is_some_and(|(_, share)| share < 0.5)
+    }
+
+    /// [`Coat::to_mold`], and how much of the clay there belongs to this place, from 0 to 1.
+    /// Skin that something else covers on the mold, such as the flank behind a leg, has no place
+    /// there. It would get torn bits of clay from whatever is close.
+    fn place(&self, p: Vec3, skin: f32) -> Option<(Vec3, f32)> {
         if self.is_still {
-            return Some(p);
+            return Some((p, 1.0));
         }
         let p = self.jaws.iter().fold(p, |p, head| head.relaxed(p));
         let near = |bone: &CoatBone| {
@@ -4809,6 +4869,7 @@ impl Coat {
         let there = there.filter(|(_, bone)| !bone.around.is_empty());
         let (number, owner) = there.min_by(|a, b| near(a.1).total_cmp(&near(b.1)))?;
         let mut q = carry(&owner.now, &owner.mold, p);
+        let mut unsettled = 0.0;
         for _ in 0..TRIES {
             let (mut at, mut back, mut total) = (Vec3::ZERO, Vec3::ZERO, 0.0);
             for i in &owner.around {
@@ -4822,6 +4883,7 @@ impl Coat {
             // Every bone says how far off it is, seen from its side.
             let step = back / total;
             q += step;
+            unsettled = step.length() / self.clay.voxel;
             // Where all the bones moved as one, the first guess was right.
             if step.length_squared() < (0.01 * self.clay.voxel).powi(2) {
                 break;
@@ -4843,13 +4905,28 @@ impl Coat {
         }
         // The flesh may be fuller here than it was there. Deep in a fold this can go a long
         // way, and then the card's coarser numbers end up somewhere else. So these are the same.
+        let mut share = 1.0;
+        let mut last = None;
         for _ in 0..2 {
             let Some((base, slope)) = self.clay.base_as(q, as_drawn) else {
                 break;
             };
-            q -= slope * ((base - skin) / slope.length_squared().max(0.25));
+            let step = slope * ((base - skin) / slope.length_squared().max(0.25));
+            // From skin to skin it goes straight along one slope, and the first step gets there.
+            if let Some((first_slope, first_step)) = last {
+                let far = Vec3::length(first_step) + self.clay.voxel;
+                let turn = slope.distance(first_slope);
+                // Between two parts that melt together the flesh is less steep than by the skin.
+                let long = (Vec3::length(first_step) / self.clay.voxel).min(1.0);
+                let flat = (1.0 - Vec3::length(first_slope)).max(0.0) * long;
+                let miss = turn + unsettled + 2.0 * (flat + (base - skin).abs() / far);
+                let lost = ((miss - LOST.0) / (LOST.1 - LOST.0)).clamp(0.0, 1.0);
+                share = 1.0 - lost * lost * (3.0 - 2.0 * lost);
+            }
+            last = Some((slope, step));
+            q -= step;
         }
-        Some(q)
+        Some((q, share))
     }
 }
 
@@ -4935,6 +5012,54 @@ fn hold_joints(bones: &mut Vec<CoatBone>, joints: &[Vec<usize>]) {
             mold,
             around: Vec::new(),
             hold: HOLD * holds * holds * (3.0 - 2.0 * holds),
+        });
+    }
+}
+
+/// Puts something into every head that its neck bends under. A head keeps its shape, so what
+/// is sculpted on it goes along with it, and not with the bones of the neck beside it.
+/// The first `count` bones are the creature's own.
+fn hold_heads(bones: &mut Vec<CoatBone>, count: usize, heads: &[PosedHead], mold: &[PosedHead]) {
+    for head in heads {
+        let Some(before) = mold.iter().find(|before| before.name == head.name) else {
+            continue;
+        };
+        let core = |head: &PosedHead| {
+            let radius = HEAD_WIDE * head.posed.length;
+            let [start, end] = head::CORE.map(|z| head.posed.outside(Vec3::Z * z));
+            let sections = [crate::CrossSection::default(); 2];
+            let up = head.posed.turn * Vec3::Y;
+            TaperedCapsule::new(start, end, radius, radius, up, sections)
+        };
+        let [was, now] = [before, head].map(core);
+        let (middle, reach) = before.bounding_sphere();
+        let is_near = |bone: &CoatBone| {
+            let (center, radius) = bone.mold.bounding_sphere();
+            !bone.around.is_empty() && center.distance(middle) < radius + reach
+        };
+        // Nothing to hold where all of them went the same way. The third place is off the
+        // head's axis, to notice when it only rolls around that.
+        let aside = before.posed.turn * Vec3::Y * was.radii()[0];
+        let places = [was.start(), was.end(), was.start() + aside];
+        let slips = |bone: &CoatBone| {
+            places.into_iter().any(|p| {
+                let to = carry(&was, &now, p);
+                carry(&bone.mold, &bone.now, p).distance(to) > 1e-5
+            })
+        };
+        let near = |bone: &CoatBone| is_near(bone) && slips(bone);
+        if !bones[..count].iter().any(near) {
+            continue;
+        }
+        let holder = bones.len();
+        for bone in bones.iter_mut().filter(|bone| is_near(bone)) {
+            bone.around.push(holder);
+        }
+        bones.push(CoatBone {
+            now,
+            mold: was,
+            around: Vec::new(),
+            hold: HEAD_HOLD,
         });
     }
 }

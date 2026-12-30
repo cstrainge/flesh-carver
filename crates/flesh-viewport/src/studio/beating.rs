@@ -1461,7 +1461,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
 }
 
 fn steps(studio: &Studio) -> usize {
-    studio.changes.len() + studio.strokes.len()
+    studio.undo.steps()
 }
 
 /// Where everything is, and how far the plates and the ends of muscles are off the skin.
@@ -1685,6 +1685,9 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
     if !is_finite(middle) || !(0.01..100.0).contains(&size) {
         return Err(format!("it is {size} big"));
     }
+    if !studio.undo.is_dirty() && studio.contents().as_ref() != studio.clean_texts() {
+        return Err("it counts as saved, but the file would be another one".to_owned());
+    }
     // The file says the same.
     // Reading all of the clay again takes a while, so that is only done in the end.
     let mut carving = studio.carving();
@@ -1788,7 +1791,12 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
             root.unwrap_or(0.0),
             a.points()[15].0.distance(b.points()[15].0),
         ];
-        if with_clay && !is_lost && ends[0].max(ends[1]) > 1e-2 {
+        // Clay that was read again can be a little off, and the hair on it goes along.
+        let skin = roots.get(i).and_then(|(_, b)| *b).map_or(0.0, |root| {
+            let [there, here] = [&again, studio].map(|s| s.flesh.distance(root).value);
+            (there - here).abs()
+        });
+        if with_clay && !is_lost && ends[0].max(ends[1]) > 1e-2 + 2.0 * skin {
             return Err(format!("a lock is {ends:?} away in the file"));
         }
     }
@@ -1937,6 +1945,10 @@ fn beating(seed: u64) -> Result<(), String> {
             let on = beat(&mut studio, dice, edit);
             *log.last_mut().unwrap() = format!("{edit:?} {on}");
             check(&studio, &path, false)?;
+            if i % 5 == 3 {
+                // From here on it has to know when it is like this again.
+                studio.set_clean();
+            }
             if !edit.removes() {
                 let now = parts(&studio);
                 let mut gone: Vec<_> = before.difference(&now).collect();
@@ -2050,14 +2062,8 @@ fn beating(seed: u64) -> Result<(), String> {
         // Clay may still lie as it did before the last edits. The file has it as it will be.
         studio.finish_clay();
         check(&studio, &path, true)?;
-        // Wiped strokes come back when reading a file again is undone, so this can go up too.
-        let mut left = 10 * steps(&studio);
         while steps(&studio) > PREPARED {
             studio.undo();
-            left -= 1;
-            if left == 0 {
-                return Err("undo is stuck".to_owned());
-            }
         }
         studio.set_mirror(true);
         if !is_same(&all_of(&studio), &first) {

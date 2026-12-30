@@ -102,6 +102,15 @@ impl App {
         }
     }
 
+    pub(super) fn warn_of_lost_clay(&mut self) {
+        if self.studio.is_sculpting_in_vain() {
+            self.say(
+                "Another part covers this skin at rest, so clay can't show here. \
+                 Stretch that part away from it first.",
+            );
+        }
+    }
+
     pub(super) fn pull_stroke(&mut self) {
         if self.is_dragged && self.cursor != self.grabbed_at {
             let ray = self.ray(self.cursor);
@@ -306,6 +315,7 @@ impl App {
             | Drag::Strap
             | Drag::Muscles
             | Drag::Fat
+            | Drag::Plug
             | Drag::Sac
             | Drag::VeinLimb
             | Drag::Shape
@@ -377,6 +387,7 @@ impl App {
                 let rays = spots.into_iter().map(|(at, press)| (self.ray(at), press));
                 let rays: Vec<_> = rays.collect();
                 self.studio.sculpt_along(self.camera.eye(), &rays);
+                self.warn_of_lost_clay();
             }
             Drag::String => {
                 for (at, _) in spots {
@@ -621,10 +632,14 @@ impl App {
     pub(super) fn put_back(&mut self) {
         match self.drag {
             Some((_, Drag::Box)) => self.drag = None,
+            Some((_, Drag::Plug)) => {
+                self.drag = None;
+                self.stop_plug();
+            }
             Some((MouseButton::Left, _)) if self.is_dragged => {
-                let before = self.studio.edits();
+                let before = self.studio.place();
                 self.let_go();
-                if self.studio.edits() != before {
+                if self.studio.place() != before {
                     self.studio.undo();
                 }
                 self.changed = true;
@@ -671,6 +686,7 @@ impl App {
                 self.studio.sac_release();
                 self.changed = true;
             }
+            Some((_, Drag::Plug)) => self.release_plug(),
             Some((_, Drag::Fat)) => {
                 self.pull_fat();
                 self.studio.release_fat()

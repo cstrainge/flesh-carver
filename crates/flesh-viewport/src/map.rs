@@ -358,6 +358,13 @@ impl SpaceMap {
         head[18] = f32::to_bits(least);
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&head));
 
+        if !is_all && change.is_none() {
+            // A color, for example. All of the map still holds.
+            self.grid = Some(grid);
+            self.waited.set(Duration::ZERO);
+            return;
+        }
+
         let mut changes = vec![u32::from(is_all), change.spheres.len() as u32, 0, 0];
         // Webs that changed are among the spheres.
         let webs = Vec::new();

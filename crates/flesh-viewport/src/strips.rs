@@ -30,6 +30,8 @@ struct Limits {
     many: f32,
     /// The most ever.
     most: f32,
+    /// How much of what a piece takes can be put down to waiting, which smaller ones do not cure.
+    waiting: f32,
 }
 
 /// For a card of its own.
@@ -40,6 +42,7 @@ const OWN: Limits = Limits {
     most_first: 262_144.0,
     many: 524_288.0,
     most: MOST,
+    waiting: 0.0,
 };
 /// For one that everything else on the screen waits for. On a small one, any piece takes about 50.
 const SHARED: Limits = Limits {
@@ -49,9 +52,25 @@ const SHARED: Limits = Limits {
     most_first: 65536.0,
     many: 131_072.0,
     most: 524_288.0,
+    waiting: 0.0,
+};
+/// For an image that is drawn while nothing moves. The window stands still during each piece, and a
+/// hand that goes on may not notice.
+const BITES: Limits = Limits {
+    fast: 16.0,
+    slow: 40.0,
+    first: 8192.0,
+    most_first: 65536.0,
+    many: 131_072.0,
+    most: 524_288.0,
+    waiting: 100.0,
 };
 /// Larger than any image.
 const MOST: f32 = 1e9;
+/// The most samples for a piece with more than one to a pixel. Next to a piece with nothing in it
+/// there can be one where all rays graze the skin, and those take many times longer. Nobody waits
+/// for such an image, so it does not have to be as fast as it could be.
+const MOST_FINE: f32 = 65536.0;
 /// The fewest pixels along the sides of a piece.
 const LEAST_SIDE: u32 = 8;
 
@@ -69,6 +88,8 @@ pub struct Strips {
     roof: Cell<f32>,
     /// How many samples the last piece had that was too slow, and how long it took.
     slow: Cell<Option<[f32; 2]>>,
+    /// The milliseconds that a piece seems to take however small it is.
+    waiting: Cell<f32>,
     /// How many rows the pieces have that go from side to side now.
     band: Cell<u32>,
     /// How many samples there were along each side of a pixel.
@@ -98,16 +119,32 @@ impl Piece {
     }
 }
 
+/// Software that draws in place of a card limits how long the loops of a few pixels next to each
+/// other can take together, so cuts always go between the same pixels. Otherwise some of them would
+/// come out differently from one image to the next.
+fn whole(side: u32) -> u32 {
+    side / LEAST_SIDE * LEAST_SIDE
+}
+
 impl Strips {
     /// For a card of its own, or one that the rest of the screen is drawn with too.
     pub fn new(is_shared: bool) -> Self {
-        let limits = if is_shared { SHARED } else { OWN };
+        Self::within(if is_shared { SHARED } else { OWN })
+    }
+
+    /// For an image that the window draws a bit of whenever it has a moment.
+    pub fn for_bites() -> Self {
+        Self::within(BITES)
+    }
+
+    fn within(limits: Limits) -> Self {
         Self {
             limits,
             most: Cell::new(limits.first),
             slowest: Cell::new(0.0),
             before: Cell::new(MOST),
             slow: Cell::new(None),
+            waiting: Cell::new(0.0),
             roof: Cell::new(limits.most),
             band: Cell::new(LEAST_SIDE),
             on_side: Cell::new(1),
@@ -118,6 +155,14 @@ impl Strips {
     /// Whether no image has been drawn yet, so that each piece has to be timed.
     pub fn is_new(&self) -> bool {
         self.is_new.get()
+    }
+
+    /// The most samples for any piece of this kind of image.
+    fn limit(&self) -> f32 {
+        match self.on_side.get() {
+            0 | 1 => self.limits.most,
+            _ => self.limits.most.min(MOST_FINE),
+        }
     }
 
     /// The next piece of an image with this many `[columns, rows]`, and this many samples along
@@ -133,7 +178,7 @@ impl Strips {
             self.doubt();
         }
         let each = (on_side * on_side) as f32;
-        let samples = self.most.get();
+        let samples = self.most.get().min(self.limit());
         let [x, y] = [*done % columns, *done / columns];
         let left = rows - y;
         if x == 0 {
@@ -145,13 +190,13 @@ impl Strips {
             } else {
                 (samples / each).sqrt()
             };
-            let high = (high as u32).clamp(LEAST_SIDE.min(left), left);
+            let high = whole(high as u32).clamp(LEAST_SIDE.min(left), left);
             // No sliver at the end.
             let high = if left - high < LEAST_SIDE { left } else { high };
             self.band.set(high);
         }
         let high = self.band.get().min(left);
-        let wide = (samples / (each * high as f32)) as u32;
+        let wide = whole((samples / (each * high as f32)) as u32);
         let wide = wide.clamp(LEAST_SIDE.min(columns - x), columns - x);
         let wide = if columns - x - wide < LEAST_SIDE {
             columns - x
@@ -175,15 +220,21 @@ impl Strips {
         let took = 1000.0 * took.as_secs_f32();
         self.slowest.set(self.slowest.get().max(took));
         let most = self.most.get();
-        if took > self.limits.slow {
+        if took > self.limits.slow + self.waiting.get() {
             let last = self.slow.replace(Some([samples, took]));
             if let Some([larger, before]) = last
                 && samples < 0.6 * larger
                 && took > 0.7 * before
             {
                 // That did not help, so it waits for something else.
+                self.waiting.set(took.min(self.limits.waiting));
                 self.most.set(larger);
-                self.roof.set(self.roof.get().max(larger));
+                let roof = match self.limits.waiting > 0.0 {
+                    // The others were not too large either.
+                    true => self.limits.most,
+                    false => self.roof.get().max(larger),
+                };
+                self.roof.set(roof);
             } else {
                 self.most.set((0.5 * samples).max(FEWEST).min(most));
                 // It would soon be too slow again.
@@ -191,7 +242,7 @@ impl Strips {
                     .set(self.roof.get().min(0.7 * samples).max(FEWEST));
             }
         } else if self.is_new()
-            && (EMPTY_FIRST..self.limits.fast).contains(&took)
+            && (EMPTY_FIRST..self.limits.fast + self.waiting.get()).contains(&took)
             && samples > 0.5 * most
         {
             // There is something in it, so the next ones will not take much longer.
@@ -220,13 +271,18 @@ impl Strips {
         let most = self.most.get();
         // Never by much, because the next image may have more creature in it. One with next to
         // nothing in it says nothing about that, and does not need larger pieces either.
+        let fast = self.limits.fast + self.waiting.get();
         let can_grow = if most < self.limits.many {
-            slowest < self.limits.fast
+            slowest < fast
         } else {
-            (EMPTY..0.8 * self.limits.fast).contains(&slowest)
+            (EMPTY..0.8 * fast).contains(&slowest)
         };
+        // No piece can take less than it waits.
+        self.waiting.set(self.waiting.get().min(slowest));
         if can_grow {
-            self.most.set((2.0 * most).min(self.roof.get()));
+            // Larger ones than there were may take any time.
+            let most = (2.0 * most).min(self.limit().max(most));
+            self.most.set(most.min(self.roof.get()));
         }
     }
 
@@ -249,6 +305,7 @@ impl Strips {
         self.slowest.set(0.0);
         self.before.set(MOST);
         self.slow.set(None);
+        self.waiting.set(0.0);
         self.roof.set(self.limits.most);
         self.is_new.set(true);
     }
@@ -276,6 +333,7 @@ mod tests {
             let [x, y] = piece.corner;
             let [across, down] = [x + piece.size[0], y + piece.size[1]];
             assert!(across <= SIZE[0] && down <= SIZE[1]);
+            assert_eq!([x % LEAST_SIDE, y % LEAST_SIDE], [0; 2]);
             // Every eighth pixel will do.
             let spots = (y..down)
                 .step_by(8)
@@ -369,8 +427,12 @@ mod tests {
             let work = all - took.len() as f32;
             assert!(longest(&took) < 2.0 * OWN.fast, "{} ms", longest(&took));
             // Even the first time, when nothing is known until the creature comes.
+            let least = match on_side {
+                1 => 0.0,
+                _ => (SIZE[0] * SIZE[1] * on_side * on_side) as f32 / MOST_FINE,
+            };
             assert!(
-                (took.len() as f32) < 0.35 * work + 16.0,
+                (took.len() as f32) < 0.35 * work + 16.0 + 1.2 * least,
                 "{} pieces for {work} ms",
                 took.len()
             );
@@ -497,6 +559,50 @@ mod tests {
         for turn in 0..40 {
             let took = image(&strips, 1, 45.0, |_, _| 1e-3);
             assert!(longest(&took) < 200.0, "{turn}: {}", longest(&took));
+        }
+    }
+
+    #[test]
+    fn a_hand_that_goes_on_never_waits_long_for_a_sharp_image() {
+        let creature = |cost: f32| {
+            move |x: u32, y: u32| {
+                let is_there = (900..1700).contains(&x) && (300..1300).contains(&y);
+                if is_there { cost } else { 1e-6 }
+            }
+        };
+        // A body full of muscles on a fast card, and close up.
+        for cost in [2e-4, 1e-3] {
+            let strips = Strips::for_bites();
+            for turn in 0..40 {
+                let took = image(&strips, 1, 1.0, creature(cost));
+                assert!(longest(&took) < 70.0, "{turn}: {}", longest(&took));
+                assert!(took.len() < 900, "{turn}: {} pieces", took.len());
+            }
+        }
+        // Where any piece takes longer than that, small ones would only add up.
+        let strips = Strips::for_bites();
+        for turn in 0..40 {
+            let took = image(&strips, 1, 45.0, creature(4e-4));
+            assert!(longest(&took) < 200.0, "{turn}: {}", longest(&took));
+            assert!(
+                turn < 10 || took.len() < 100,
+                "{turn}: {} pieces",
+                took.len()
+            );
+        }
+    }
+
+    #[test]
+    fn an_edge_that_nothing_warns_of_is_no_danger() {
+        // Seen on a real card: 250,000 samples along one edge took 900 ms, next to nothing.
+        let edge = |x: u32, y: u32| {
+            let is_edge = (840..1008).contains(&x) && (560..728).contains(&y);
+            if is_edge { 3.6e-3 } else { 1e-5 }
+        };
+        let strips = Strips::new(false);
+        for _ in 0..3 {
+            let took = image(&strips, 3, 1.0, edge);
+            assert!(longest(&took) < 300.0, "{}", longest(&took));
         }
     }
 

@@ -21,6 +21,8 @@ The .stl files go next to their creatures.
   --out FILE.stl     Where to put it, for a single creature
   --size MM          How long its longest side gets (default 100)
   --hollow MM        Make it hollow with walls this thick, and holes to drain it
+  --pieces MM        Cut it into pieces up to this long, which peg together. They go in a folder
+  --gap MM           How much room pegs have on each side (default 0.2)
   --set NAME=VALUE   Move a slider first. Can be repeated. The creature's file stays as it is
   --fat AMOUNT       From -1, skin and bones, to 1, plump
   --strict           Fail if anything in a creature cannot be read, instead of leaving it out";
@@ -37,6 +39,8 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
             "--out" => out = Some(PathBuf::from(value()?)),
             "--size" => how.size = length(&flag, &value()?, [5.0, 2000.0])?,
             "--hollow" => how.wall = Some(length(&flag, &value()?, [0.5, 50.0])?),
+            "--pieces" => how.most = Some(length(&flag, &value()?, [20.0, 2000.0])?),
+            "--gap" => how.gap = length(&flag, &value()?, [0.0, 2.0])?,
             "--set" => changes.sliders.push(slider(&flag, &value()?)?),
             "--fat" => changes.fat = Some(fat(&value()?)?),
             "--strict" => strict = true,

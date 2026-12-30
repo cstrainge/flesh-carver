@@ -9,10 +9,21 @@ use crate::{
     mouth::{PARTED, SWELL},
 };
 
+/// How dark it is far down a gullet.
+const GLOOM: f32 = 0.94;
+/// How deep what goes along with stretched skin is, and over how much more that fades.
+const SINKS: [f32; 2] = [0.045, 0.03];
+/// How deep behind the skin of a shut head the inside of the mouth starts for strokes from
+/// outside, and over how much more they fade out, and the same for the distance from the mouth.
+const BEHIND_LIPS: [f32; 2] = [0.004, 0.018];
+const AROUND_MOUTH: [f32; 2] = [0.03, 0.03];
 /// Headroom on the slope, which is measured on the surface and not proven.
 const SLOPE_MARGIN: f32 = 1.05;
 /// How blunt the ends of a head are. 2 is an ellipse, and more is boxier.
 const BLUNT: f32 = 2.4;
+/// How far out from the line, relative to the skin, distances are smooth on the line itself. A
+/// mouth that goes through there would get a crease otherwise.
+const MIDST: f32 = 0.5;
 
 /// How finely a head is looked over to measure it.
 const ALONG: usize = 128;
@@ -24,6 +35,10 @@ const RADII: [f32; 2] = [0.004, 2.0];
 const LEAST_CELLS: f32 = 1.1;
 /// The steepest that pulls make a skin. See [`HeadMap::slope`].
 const STEEPEST: f32 = 6.0;
+/// How much steeper than that, or than it was, a pull makes a skin that has a nose or lips on it
+/// already, and the steepest that it gets that way.
+const STEEPER: f32 = 1.25;
+const TOO_STEEP: f32 = 14.0;
 /// How many shapes are kept, so that nothing is worked out twice during a drag.
 const KEPT: usize = 8;
 
@@ -140,11 +155,15 @@ impl HeadMap {
     /// Changes how far the skin is from the line at each number of the grid. `by` gets how
     /// far along and around that is, and gives back a factor.
     fn scaled(&self, by: impl Fn(f32, f32) -> f32) -> Arc<Self> {
+        self.reshaped(|radius, along, around| radius * by(along, around))
+    }
+
+    fn reshaped(&self, to: impl Fn(f32, f32, f32) -> f32) -> Arc<Self> {
         let rows = self.radii.len() / self.spokes;
         let radii = self.radii.iter().enumerate().map(|(i, radius)| {
             let along = (i / self.spokes) as f32 / (rows - 1) as f32;
             let around = (i % self.spokes) as f32 / (self.spokes - 1) as f32;
-            (radius * by(along, around)).clamp(RADII[0], RADII[1])
+            to(*radius, along, around).clamp(RADII[0], RADII[1])
         });
         let map = Self::new(radii.collect(), self.spokes, self.ends);
         map.expect("the grid is as it was")
@@ -195,14 +214,23 @@ impl HeadMap {
             bump(row, (i % self.spokes) as f32 / (self.spokes - 1) as f32)
         });
         let peak = sample(&grid.collect::<Vec<_>>(), self.spokes, place[0], place[1]);
-        let mut by = by.clamp(0.05, 20.0).ln() / peak;
+        let by = by.clamp(0.05, 20.0);
+        let own = self.radius(place[0], place[1]);
         // A pull goes no further than a skin that can still be drawn.
-        for _ in 0..6 {
-            let map = self.scaled(|along, around| (by * bump(along, around)).exp());
-            if map.slope <= STEEPEST.max(self.slope) {
+        let steepest = (STEEPER * self.slope).min(TOO_STEEP);
+        let steepest = steepest.max(STEEPEST).max(1.01 * self.slope);
+        let mut share = 1.0 / peak;
+        for _ in 0..8 {
+            // Skin that comes out keeps the size of what is on it, such as a nose. Skin that
+            // goes in never gets past the line.
+            let map = self.reshaped(|radius, along, around| match by > 1.0 {
+                true => radius + share * bump(along, around) * (by - 1.0) * own,
+                false => radius * (share * bump(along, around) * by.ln()).exp(),
+            });
+            if map.slope <= steepest {
                 return map;
             }
-            by *= 0.6;
+            share *= 0.7;
         }
         self.scaled(|_, _| 1.0)
     }
@@ -241,9 +269,15 @@ impl HeadMap {
     /// Distance to the skin of a head of length 1. It runs along z from the origin, with
     /// y up.
     fn height(&self, q: Vec3) -> f32 {
-        let away = q.x.hypot(q.y);
+        let mut away = q.x.hypot(q.y);
         let around = q.x.abs().atan2(q.y) / std::f32::consts::PI;
-        let radius = self.radius(q.z, around);
+        let mut radius = self.radius(q.z, around);
+        if away < MIDST * radius {
+            let within = 1.0 - away / (MIDST * radius);
+            let round = 0.5 * (self.radius(q.z, 0.25) + self.radius(q.z, 0.75));
+            radius += (round - radius) * within * within * (3.0 - 2.0 * within);
+            away = 0.5 * (away * away / (MIDST * radius) + MIDST * radius);
+        }
         let [back, front] = self.ends;
         let end = if q.z < 0.5 { back } else { front };
         let past = (end - q.z.min(1.0 - q.z)) / end;
@@ -434,6 +468,23 @@ impl Head {
         })
     }
 
+    /// The same head with its skin pulled as in [`HeadMap::pull`]. The mouth goes along.
+    pub fn pulled(&self, along: f32, around: f32, by: f32, size: f32) -> Self {
+        let map = self.map.pull(along, around, by, size);
+        let to = |q: Vec3| {
+            let around = q.x.abs().atan2(q.y) / std::f32::consts::PI;
+            let [was, now] = [&self.map, &map].map(|map| map.radius(q.z, around));
+            Vec3::new(q.x * now / was, q.y * now / was, q.z)
+        };
+        let mouth = self.mouth;
+        let mouth = mouth.map(|mouth| mouth.followed(|q| self.map.height(q), to));
+        Self {
+            map,
+            mouth,
+            ..self.clone()
+        }
+    }
+
     /// Takes a pull at the resting skin of this head along to `to`, which is what became of
     /// the head as its skin was pulled and its ends were [`stretched`](Self::stretched). It
     /// holds the same skin, as much of it, and takes it as far.
@@ -478,12 +529,17 @@ impl Head {
 
     /// Puts it on its bone, with its jaw as far open as `open`, or else as it is at rest.
     /// `None` if the bone has no length.
-    fn teeth_of(&self, mouth: Mouth) -> Vec<Tooth> {
-        static TEETH: Memo<Vec<Tooth>, 64> = Memo::new();
+    fn teeth_of(&self, mouth: Mouth) -> ([f32; 3], f32, Vec<Tooth>) {
+        static TEETH: Memo<([f32; 3], f32, Vec<Tooth>), 64> = Memo::new();
         let mut digest = Digest::new();
         self.map.digest(&mut digest);
         let key = digest.printed(&mouth).key();
-        TEETH.get(key, || mouth.grow_teeth(|q| self.map.height(q)))
+        TEETH.get(key, || {
+            let mouth = mouth.arched(|q| self.map.height(q));
+            let gullet = mouth.gullet_room(|q| self.map.height(q));
+            let teeth = mouth.grow_teeth(|q| self.map.height(q));
+            (mouth.arch, gullet, teeth)
+        })
     }
 
     pub(crate) fn placed(
@@ -515,6 +571,13 @@ impl Head {
             let open = open.unwrap_or(mouth.open);
             Mouth { open, ..mouth }.limited()
         });
+        let (arch, gullet_wide, teeth) =
+            mouth.map_or_else(Default::default, |mouth| self.teeth_of(mouth));
+        let mouth = mouth.map(|mouth| Mouth {
+            arch,
+            gullet_wide,
+            ..mouth
+        });
         (rest.length() > 0.0 && posed.length() > 0.0).then(|| PosedHead {
             name: self.name.clone(),
             home: self.home.clone(),
@@ -525,7 +588,7 @@ impl Head {
             mouth,
             rest_open,
             is_filled: false,
-            teeth: mouth.map_or(Vec::new(), |mouth| self.teeth_of(mouth)),
+            teeth,
         })
     }
 }
@@ -553,7 +616,8 @@ pub struct HeadPlace {
 }
 
 impl HeadPlace {
-    fn inside(&self, p: Vec3) -> Vec3 {
+    /// Where a point of the world is in the head's frame, relative to its length.
+    pub fn inside(&self, p: Vec3) -> Vec3 {
         self.turn.inverse() * (p - self.origin) / self.length
     }
 
@@ -651,6 +715,12 @@ impl PosedHead {
         self.shut(self.posed.inside(p))
     }
 
+    /// How far it is from the corner of its mouth to the front, relative to its length.
+    pub fn mouth_length(&self) -> f32 {
+        let mouth = self.mouth;
+        mouth.map_or(0.0, |mouth| mouth.length(|q| self.map.height(q)))
+    }
+
     /// Where on the head a point is, in this pose.
     pub fn spot(&self, p: Vec3) -> HeadSpot {
         let place = &self.posed;
@@ -668,7 +738,9 @@ impl PosedHead {
         let q = place.inside(p);
         let skin = self.map.height(self.shut(q));
         let value = match self.mouth {
-            Some(mouth) if !self.is_filled => mouth.carve(skin, mouth.hollow(q, skin)),
+            Some(mouth) if !self.is_filled => {
+                mouth.carve(skin + mouth.sunk([q; 2]), mouth.hollow(q, skin))
+            }
             _ => skin,
         };
         Distance {
@@ -689,7 +761,9 @@ impl PosedHead {
         };
         // Other flesh may lie under the jaw.
         let away = self.distance(p).value / (NEAR_JAW * self.posed.length);
-        (1.0 - away).clamp(0.0, 1.0) * mouth.jaw_share(self.inside(p))
+        let q = self.inside(p);
+        let share = (1.0 - away).clamp(0.0, 1.0) * mouth.jaw_share(q);
+        mouth.along_with_teeth(q, share, &self.teeth)
     }
 
     /// Whether it has a mouth that is filled with flesh.
@@ -723,7 +797,69 @@ impl PosedHead {
             let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
         };
-        (1.0 - away(0.001, 0.011, mouth.hollow(q, skin))) * away(0.004, 0.014, -skin)
+        let near = 1.0 - away(0.001, 0.011, mouth.hollow(q, skin));
+        near * away(0.004, 0.014, -skin - mouth.sunk([q; 2]))
+    }
+
+    /// How far behind the lips a point is, from 0 on the outside to 1, whether in the hollow
+    /// or in the flesh around it, as far as clay on either jaw gets.
+    pub(crate) fn within_lips(&self, p: Vec3) -> f32 {
+        let Some(mouth) = self.mouth else {
+            return 0.0;
+        };
+        let q = self.inside(p);
+        let skin = self.map.height(mouth.shut(q));
+        let deep = crate::mouth::smooth((-skin - BEHIND_LIPS[0]) / BEHIND_LIPS[1]);
+        if deep <= 0.0 {
+            return 0.0;
+        }
+        deep * (1.0
+            - crate::mouth::smooth((mouth.hollow(q, skin) - AROUND_MOUTH[0]) / AROUND_MOUTH[1]))
+    }
+
+    /// How the skin at a point got to where it is by [sinking in](Mouth::folds), the other way
+    /// around.
+    pub(crate) fn sunk(&self, p: Vec3) -> Vec3 {
+        self.mouth.map_or(Vec3::ZERO, |mouth| {
+            let q = self.inside(p);
+            let sunk = mouth.sunk([q; 2]) * self.posed.length;
+            self.posed.turn * Vec3::X * (q.x.signum() * sunk)
+        })
+    }
+
+    /// How far a point of the skin sinks in when a jaw opens this far, given as it is at rest,
+    /// where it has not [sunk in](Mouth::folds) at all.
+    pub fn sinking(&self, p: Vec3, open: f32) -> Vec3 {
+        let Some(mouth) = self.mouth.filter(|mouth| mouth.folds > 0.0) else {
+            return Vec3::ZERO;
+        };
+        let q = self.posed.inside(p);
+        let rest = self.rest_open;
+        let resting = Mouth {
+            open: rest,
+            ..mouth
+        };
+        let deep = -self.map.height(resting.shut(q));
+        let near = 1.0 - ((deep - SINKS[0]) / SINKS[1]).clamp(0.0, 1.0);
+        if near == 0.0 {
+            return Vec3::ZERO;
+        }
+        let there = resting.turned(q, resting.relaxing(q, open) * self.owns(resting.shut(q)));
+        let sunk = Mouth { open, ..mouth }.sunk([there; 2]) * near;
+        self.posed.turn * Vec3::X * (-q.x.signum() * sunk * self.posed.length)
+    }
+
+    /// How a jaw turns to open this far from how it is at rest.
+    pub fn jaw_turn(&self, open: f32) -> Quat {
+        let turn = Quat::from_rotation_x(open - self.rest_open);
+        self.posed.turn * turn * self.posed.turn.inverse()
+    }
+
+    /// How much light there is inside of the mouth at a point, from 1 at the lips to less the
+    /// further down the throat it is.
+    pub fn mouth_light(&self, p: Vec3) -> f32 {
+        self.mouth
+            .map_or(1.0, |mouth| 1.0 - GLOOM * mouth.gloom(self.inside(p)))
     }
 
     /// The most that how freely the lips move changes per meter.
@@ -759,6 +895,19 @@ impl PosedHead {
         let turn = mouth.relaxing(q, self.rest_open) * self.owns(mouth.shut(q));
         let to = mouth.turned(q, turn);
         self.posed.origin + self.posed.turn * to * self.posed.length
+    }
+
+    /// Like [`relaxed`](Self::relaxed), for the flesh around the teeth too: that goes along
+    /// with its tooth, as [`jaw_share`](Self::jaw_share) says.
+    pub(crate) fn relaxed_lips(&self, p: Vec3) -> Vec3 {
+        let Some(mouth) = self.mouth.filter(|_| !self.is_jaw_at_rest()) else {
+            return p;
+        };
+        let q = self.posed.inside(p);
+        let far = mouth.open - self.rest_open;
+        let share = mouth.relaxing(q, self.rest_open) / far * self.owns(mouth.shut(q));
+        let turn = mouth.along_with_teeth(q, share, &self.teeth) * far;
+        self.posed.outside(mouth.turned(q, turn))
     }
 
     /// The other way: where a point of the skin goes that is given with the jaw as at rest,
@@ -881,10 +1030,17 @@ impl PosedHead {
         let near = (softness - (flesh - head).abs()).max(0.0);
         let melted = flesh.min(head) - near * near / (4.0 * softness);
         // The mouth goes through the bone inside the head too.
-        let mouth = mouth.filter(|_| !self.is_filled);
         mouth.map_or(melted, |mouth| {
-            let hollow = mouth.hollow_between(lips.map(|p| place.inside(p)), skin);
-            mouth.carve(melted / place.length, hollow) * place.length
+            if self.is_filled {
+                // Scales lie on the flesh around the teeth too.
+                let flesh = melted / place.length;
+                return mouth.socketed(flesh, q, &self.teeth).0 * place.length;
+            }
+            let lips = lips.map(|p| place.inside(p));
+            let hollow = mouth.hollow_between(lips, skin);
+            let flesh = melted / place.length + mouth.sunk(lips);
+            let (flesh, room) = mouth.socketed(flesh, q, &self.teeth);
+            mouth.dented(mouth.carve(flesh, hollow), room) * place.length
         })
     }
 

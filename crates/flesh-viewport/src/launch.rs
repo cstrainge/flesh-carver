@@ -3,6 +3,8 @@
 
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
+use flesh_kernel::{Vec3, light};
+
 use crate::{
     Anatomy, Frame, Gpu, Ground, Light, Lock, OrbitCamera, Renderer, Studio, Tool, app, bench,
     dragon, export, fat_ogre, many_knees, save_image,
@@ -40,6 +42,7 @@ exist yet starts out as a bare torso.
   --veins PATTERN  Grows veins by the pattern of this number. Only for an image
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
   --tight AMOUNT   How tight its skin is, from 0 to 1
+  --clay COLOR     Make all that nobody painted of clay in this color, such as 808080
   --floor HEIGHT   Puts a level floor there, in meters. Only for --shot and --bench
   --jiggle AMOUNT  How loose its flesh is, from 0 to 1. Only for --bench
   --mask NAME      Show one of its masks. Only for an image
@@ -73,6 +76,7 @@ struct Options {
     veins: Option<u32>,
     jiggle: Option<f32>,
     tight: Option<f32>,
+    clay: Option<Vec3>,
     floor: Option<f32>,
     mask: Option<String>,
     trial_hair: u32,
@@ -112,6 +116,7 @@ impl Options {
             veins: None,
             jiggle: None,
             tight: None,
+            clay: None,
             floor: None,
             mask: None,
             trial_hair: 0,
@@ -182,6 +187,16 @@ impl Options {
                 "--veins" => options.veins = Some(number(value()?)? as u32),
                 "--fat" => options.fat = Some(number(value()?)?),
                 "--tight" => options.tight = Some(number(value()?)?),
+                "--clay" => {
+                    let text = value()?;
+                    let hex = text.trim_start_matches('#');
+                    let color = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6);
+                    let color = color.ok_or_else(|| {
+                        format!("--clay needs a color like #808080, not {text:?}")
+                    })?;
+                    let [_, red, green, blue] = color.to_be_bytes().map(|v| f32::from(v) / 255.0);
+                    options.clay = Some(light(Vec3::new(red, green, blue)));
+                }
                 "--floor" => options.floor = Some(number(value()?)?),
                 "--jiggle" => options.jiggle = Some(number(value()?)?),
                 "--mask" => options.mask = Some(value()?),
@@ -367,6 +382,10 @@ fn start(
         creature.studio.release_fat();
         creature.studio.finish_clay();
     }
+    if let Some(clay) = options.clay {
+        creature.studio.set_clay(clay);
+        creature.studio.finish_hide();
+    }
     if let Some(jiggle) = options.jiggle {
         creature.studio.set_jiggle(jiggle);
         creature.studio.release_fat();
@@ -394,6 +413,7 @@ fn start(
         creature.studio.finish_clay();
     }
     creature.studio.finish_hide();
+    creature.studio.finish_hair();
     creature.studio.press_flat();
     if let Some(name) = &options.mask {
         let mut masks = creature.studio.masks().iter();

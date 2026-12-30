@@ -1,4 +1,4 @@
-use flesh_kernel::{Armature, Bone, Field, Form, Joint, JointId, Pose, Quat, Vec3};
+use flesh_kernel::{Armature, Bone, Field, Form, Joint, JointId, Pose, Quat, Shades, Vec3};
 
 const R: f32 = 0.05;
 
@@ -312,7 +312,7 @@ fn the_color_runs_into_a_second_one_and_can_have_blotches() {
         let field = body.compile().unwrap();
         let horn = field.plates().iter().find(|plate| plate.is_limb).unwrap();
         (1..=11)
-            .map(|i| horn.light_at(0.1 * i as f32 * Vec3::Y).x)
+            .map(|i| horn.light_at(0.1 * i as f32 * Vec3::Y, &Shades::STANDARD).x)
             .collect::<Vec<_>>()
     };
     let flat = light(0.0, 0.0);
@@ -325,4 +325,54 @@ fn the_color_runs_into_a_second_one_and_can_have_blotches() {
         [f32::min, f32::max].map(|pick| mottled.iter().copied().reduce(pick).unwrap());
     assert!(high > 1.1 * low, "{low} to {high}");
     assert!(low > 0.1 * flat[0] && high < 1.9 * flat[0]);
+}
+
+#[test]
+fn a_flat_curved_blade_has_no_crack_across_it() {
+    let form = Form {
+        sharp: 0.5,
+        width: 0.14,
+        full: 0.12,
+        hook: -Vec3::Z * 0.12,
+        ..Form::default()
+    };
+    let hard = Bone {
+        solid: 1.0,
+        form,
+        front: Vec3::Z,
+        ..Bone::default()
+    };
+    let joint = |y: f32, z: f32, radius: f32| Joint::new(Vec3::new(0.0, y, z), radius, 0.0);
+    let mut armature = Armature::new("root", joint(0.0, -0.3, 0.05));
+    let body = armature.grow(
+        Armature::ROOT,
+        "body",
+        joint(0.0, 0.0, 0.05),
+        Bone::default(),
+    );
+    armature.grow(body, "end", joint(0.0, 0.3, 0.05), Bone::default());
+    // Hardly longer than it is thick, so many places along it are about as near.
+    let root = armature.sprout(body, None, "blade", joint(-0.0034, 0.004, 0.0254));
+    armature.set_solid(root, 1.0, form);
+    let middle = armature.grow(root, "middle", joint(0.0211, -0.0073, 0.0156), hard.clone());
+    armature.grow(middle, "tip", joint(0.0325, -0.0162, 0.0018), hard);
+    let field = armature.compile().unwrap();
+    let plate = &field.plates()[0];
+    // Over the flat of it, close to its rim.
+    const COUNT: usize = 300;
+    let step = 2.4 * plate.radius / COUNT as f32;
+    let at = |i: usize| (i as f32 - 0.5 * COUNT as f32) * step;
+    let mut jumps = 0;
+    for i in 0..COUNT * COUNT {
+        let p = plate.center + Vec3::new(0.0, at(i % COUNT), at(i / COUNT));
+        let away = plate.distance(p);
+        if away.abs() < 0.02 * plate.thickness {
+            let next = [Vec3::Y, Vec3::Z].map(|way| plate.distance(p + way * step));
+            jumps += next
+                .iter()
+                .filter(|next| (*next - away).abs() > 2.0 * step)
+                .count();
+        }
+    }
+    assert_eq!(jumps, 0);
 }

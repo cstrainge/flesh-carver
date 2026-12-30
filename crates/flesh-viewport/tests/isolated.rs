@@ -43,6 +43,8 @@ impl Pair {
 
     fn check(&mut self, studio: &Studio, what: &str) {
         self.old.load(&self.gpu, studio);
+        // With nothing new, which must not get in the way of the next change.
+        self.old.load(&self.gpu, studio);
         self.new.load_anew(&self.gpu, studio);
         let [a, b] = [&self.old, &self.new]
             .map(|renderer| pixels(&self.gpu, renderer, &self.frame).unwrap());

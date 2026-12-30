@@ -111,6 +111,11 @@ pub fn marks(desk: &Desk<'_>, scale: f32, is_on_creature: bool) -> Vec<Mark> {
     for pin in &desk.pins {
         sheet.pin(*pin);
     }
+    for joint in &desk.stopped {
+        let at = sheet.place(*joint);
+        sheet.circle(at, 11.0, (6.0, PANEL));
+        sheet.circle(at, 11.0, (3.0, ALARM));
+    }
     for crack in &desk.cracks {
         sheet.crack(*crack);
     }

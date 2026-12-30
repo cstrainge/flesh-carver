@@ -3,6 +3,18 @@
 use super::*;
 
 impl App {
+    /// Colors of the creature as they look now. Those that nobody picked are the clay's.
+    fn in_clay(&self, stuff: [Stuff; 2], colors: [Vec3; 2]) -> [Vec3; 2] {
+        let shades = self.studio.shades();
+        std::array::from_fn(|i| shades.worn(stuff[i], colors[i]))
+    }
+
+    /// The other way around. When one of two is picked, the other one stays clay.
+    pub(super) fn bare(&self, stuff: [Stuff; 2], colors: [Vec3; 2]) -> [Vec3; 2] {
+        let shades = self.studio.shades();
+        std::array::from_fn(|i| shades.bare(stuff[i], colors[i]))
+    }
+
     pub fn desk(&self) -> Desk<'_> {
         let [width, height] = self.sheet.size.map(|side| side as f32);
         let selected = self.selected();
@@ -343,6 +355,11 @@ impl App {
         let has_comb = is_working && has_comb && !self.is_over_panel();
         let ring = ring.or_else(|| has_comb.then(comb).flatten());
         Desk {
+            plugged: &self.plugins.list,
+            open_plug: (self.plugins.list.iter())
+                .find(|p| self.plugins.open.as_ref() == Some(&p.id))
+                .filter(|p| p.tool.is_none()),
+            is_plugin_at_work: self.is_plugin_at_work(),
             camera: self.camera,
             turns: self.turn.and_then(|turn| turn.axis),
             spindle: self.spindle(pixels),
@@ -370,7 +387,7 @@ impl App {
             picks_strokes: self.picks_strokes,
             has_lock: self.studio.has_lock(),
             hair_way: self.studio.hair_way(),
-            hair_colors: self.studio.hair_colors(),
+            hair_colors: self.in_clay([Stuff::HairRoot, Stuff::HairTip], self.studio.hair_colors()),
             has_hair: !self.studio.locks_of_hair().is_empty(),
             has_stroke: self.studio.has_stroke(),
             veins: self.studio.vein_look(),
@@ -409,6 +426,7 @@ impl App {
             } else {
                 Vec::new()
             },
+            stopped: self.studio.stopped().iter().map(pixels).collect(),
             drawn: self.studio.drawn_line().iter().map(pixels).collect(),
             pull: self.studio.pull_kind(),
             growth: self.studio.growth(),
@@ -486,6 +504,7 @@ impl App {
             can_redo: self.studio.can_redo(),
             show_bones: self.show_bones,
             bone_strength: self.bone_strength,
+            clay: self.clay,
             is_mirrored: self.studio.is_mirrored(),
             can_mirror: self.studio.can_mirror(),
             can_play: self.studio.can_play(),
@@ -524,7 +543,11 @@ impl App {
                 .filter(|_| self.sets_thickness())
                 .and_then(|handle| self.studio.solid(handle))
                 .filter(|(solid, _)| *solid > 0.0)
-                .map(|(_, form)| [form.color, form.tip_color].map(|color| color.to_array())),
+                .map(|(_, form)| {
+                    let colors = [form.color, form.tip_color].map(light);
+                    let colors = self.in_clay([Stuff::Claw, Stuff::ClawTip], colors);
+                    colors.map(|color| flesh_kernel::shown(color).to_array())
+                }),
             bone: selected.and_then(|handle| self.studio.bone_dials(handle)),
             tone: selected
                 .filter(|_| !self.sets_thickness())
@@ -593,12 +616,15 @@ impl App {
             dressed: self.studio.dressed_limb(),
             hide_zone: self.studio.hide_zone(),
             is_hide_painted: self.studio.is_hide_painted(),
-            hide_colors: self.studio.hide_colors(),
-            mouth_colors: self.studio.mouth_colors(),
+            hide_colors: (self.studio.hide_colors())
+                .map(|colors| self.in_clay([Stuff::Scale, Stuff::Mark], colors)),
+            mouth_colors: (self.studio.mouth_colors())
+                .map(|colors| self.in_clay([Stuff::Mouth, Stuff::Tooth], colors)),
             ball: self.studio.tuned_eye().map(|eye| {
                 (
                     eye.has_ball,
-                    [eye.iris, eye.white].map(|color| color.to_array()),
+                    self.in_clay([Stuff::Iris, Stuff::Eye], [eye.iris, eye.white])
+                        .map(|color| color.to_array()),
                 )
             }),
             brushes: self.brushes(),
@@ -678,7 +704,7 @@ impl App {
             searches: self.searches,
             print: self.asks_to_print.then_some(self.print),
             order: self.asks_to_export.then_some(self.order),
-            stays_behind: (self.asks_to_export || self.asks_to_print)
+            stays_behind: (self.asks_to_export && !self.order.for_unreal)
                 .then(|| export::left_behind(self.studio.strokes()))
                 .flatten(),
             recent: &self.recent,
@@ -694,19 +720,23 @@ impl App {
         stem.map_or("Demo arm", |stem| stem.to_str().unwrap_or("?"))
     }
 
+    /// The version, and what exactly it was built from.
+    pub fn version(&self) -> String {
+        let version = env!("CARGO_PKG_VERSION");
+        match &self.travel.build {
+            build if build.is_empty() => version.into(),
+            build => format!("{version} ({build})"),
+        }
+    }
+
     /// What stands in the title bar: the program, what it was built from, and the file.
     pub fn title(&self) -> String {
-        let build = match &self.travel.build {
-            build if build.is_empty() => String::new(),
-            build => format!(" ({build})"),
-        };
         let file = match &self.path {
             Some(path) if self.studio.can_save() && !self.is_new => path
                 .file_name()
                 .map_or_else(|| "?".into(), |name| name.to_string_lossy()),
             _ => format!("{}, no file yet", self.name()).into(),
         };
-        let version = env!("CARGO_PKG_VERSION");
-        format!("Flesh Carver {version}{build} \u{b7} {file}")
+        format!("Flesh Carver {} \u{b7} {file}", self.version())
     }
 }
