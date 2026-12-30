@@ -917,10 +917,10 @@ mod tests {
         let (mut studio, camera, from) = oval();
         studio.deselect();
         assert!(studio.gizmo(&camera).is_none());
-        let undos = studio.changes.len();
+        let undos = studio.undo.steps();
         drag(&mut studio, &camera, from, from);
         assert!(studio.picked().is_some());
-        assert_eq!(studio.changes.len(), undos, "a click changes nothing");
+        assert_eq!(studio.undo.steps(), undos, "a click changes nothing");
 
         let to = plus(from, [0.12, -0.03]);
         drag(&mut studio, &camera, from, to);

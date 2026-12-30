@@ -85,8 +85,7 @@ impl Studio {
     pub(super) fn style_lift(&mut self, styling: Styling) {
         if styling.before != self.strokes {
             let change = Change::Scars(styling.before);
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
+            self.did(change);
             self.courses.take();
         }
     }

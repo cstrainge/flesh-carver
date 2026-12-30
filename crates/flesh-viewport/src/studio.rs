@@ -94,6 +94,7 @@ mod takes;
 mod tight;
 mod tints;
 mod trim;
+mod undo;
 mod veins;
 mod webbing;
 mod webs;
@@ -133,6 +134,8 @@ pub use straps::{Knot, KnotKind, MuscleHold, Strung};
 pub use strings::{HungBeat, HungString, Tied};
 use surveys::Surveys;
 pub use trim::Trimmed;
+pub(crate) use undo::Begun;
+pub use undo::Place;
 use veins::VeinHand;
 pub use webbing::Webbed;
 pub use weight::Ghost;
@@ -145,14 +148,6 @@ pub struct Handle {
     pub joint: JointId,
     pub position: Vec3,
 }
-
-/// Something that was undone.
-pub(crate) enum Edit {
-    Stroke(Vec<Scar>),
-    Change(Box<Change>),
-}
-
-pub(crate) type Undone = Edit;
 
 /// What to put back to undo or redo a pull on a joint.
 pub(crate) enum Change {
@@ -298,19 +293,10 @@ pub struct Studio {
     /// One entry per stroke. A stroke that slips off the flesh and lands
     /// elsewhere leaves several scars.
     pub(crate) strokes: Vec<Vec<Scar>>,
-    /// How many strokes the creature came with. Undo stops there.
-    opened: usize,
     /// What its files held when it was opened or last saved.
     clean: Option<[String; 2]>,
-    /// What each pull on a joint replaced, with the number of strokes there were by
-    /// then.
-    changes: Vec<(usize, Change)>,
-    undone: Vec<Edit>,
-    /// What plugins did in one go: how many edits there were before and after, and whether
-    /// it is undone.
-    transactions: Vec<([usize; 2], [usize; 2], bool)>,
-    /// Strokes that one drag made on linked limbs, and that are undone together.
-    bundles: Vec<Range<usize>>,
+    /// All that was done, to take back and to repeat.
+    pub(crate) undo: undo::History,
     /// The limbs that get what is sculpted on any of them, by their names.
     linked: Vec<Arc<str>>,
     /// Whether a stroke on one segment of a bone goes on the others too.
@@ -415,7 +401,7 @@ pub struct Studio {
     /// Every fan that was made since the creature was opened, in each shape that it had.
     fans: Vec<Made>,
     /// Which of them can be tuned, and after which change that was.
-    fan_found: Cell<(Option<[usize; 3]>, Option<usize>)>,
+    fan_found: Cell<Option<fan::Found>>,
     /// How big the muscle of the selected limb is, and which limb that was.
     pub(crate) muscle_found: Cell<(Option<usize>, Option<f32>)>,
     /// What the next one is.
@@ -515,12 +501,8 @@ impl Studio {
             drawn: Drawn::default(),
             mirror: false,
             strokes: Vec::new(),
-            opened: 0,
             clean: None,
-            changes: Vec::new(),
-            undone: Vec::new(),
-            transactions: Vec::new(),
-            bundles: Vec::new(),
+            undo: undo::History::new(),
             linked: Vec::new(),
             all_segments: false,
             finished: None,
@@ -694,7 +676,6 @@ impl Studio {
         studio.pose = carving.stance().pose(&studio.armature);
         studio.moves = carving.moves.clone().into();
         studio.strokes = carving.strokes.clone();
-        studio.opened = studio.strokes.len();
         studio.masks.labels = carving.masks.clone();
         studio.mirror = carving.mirror;
         studio.standing.set = carving.floor;
@@ -743,7 +724,7 @@ impl Studio {
 
     /// What would be lost if the creature were put away while it is like in these texts.
     pub fn unsaved_in(&self, texts: Option<[String; 2]>) -> Option<Draft> {
-        if texts == self.clean {
+        if !self.undo.is_dirty() && texts == self.clean {
             return None;
         }
         Some(Draft {
@@ -782,7 +763,7 @@ impl Studio {
     /// Whether anything about the creature would be lost if it were put away now.
     /// Undoing all changes since the last save leaves nothing to lose.
     pub fn is_unsaved(&self) -> bool {
-        self.contents() != self.clean
+        self.undo.is_dirty() || self.contents() != self.clean
     }
 
     /// What its files held when it was opened or last saved.
@@ -793,6 +774,7 @@ impl Studio {
     /// Counts the creature as something to lose, whatever it is like.
     pub(crate) fn set_unsaved(&mut self) {
         self.clean = None;
+        self.undo.lose_mark();
     }
 
     /// How big the creature was when it came.
@@ -812,6 +794,7 @@ impl Studio {
     /// Counts the creature as it is now as nothing to lose.
     pub fn set_clean(&mut self) {
         self.clean = self.contents();
+        self.undo.mark_saved();
     }
 
     /// Writes the creature, its scars and its pose to its files. This and
@@ -1817,8 +1800,7 @@ impl Studio {
                 Some(carved) => self.remember_bones(grab.before, grab.pose, carved),
                 None => {
                     let change = Change::Shape(grab.before);
-                    self.changes.push((self.strokes.len(), change));
-                    self.undone.clear();
+                    self.did(change);
                 }
             }
             if is_rounded {
@@ -1892,9 +1874,7 @@ impl Studio {
         let pose = self.pose.carried(&before.armature, &body.armature);
         let pose = std::mem::replace(&mut self.pose, pose);
         let strokes = self.strokes.clone();
-        self.changes
-            .push((self.strokes.len(), Change::Bones(before, pose, strokes)));
-        self.undone.clear();
+        self.did(Change::Bones(before, pose, strokes));
         // A new limb may get the name of this one, and should not move like it.
         self.fit_moves(|stance| {
             stance.rename(|name| body.armature.find(name).map(|_| name.to_owned()));
@@ -1967,8 +1947,7 @@ impl Studio {
     /// Makes a change to the bones one step to undo, given what there was before.
     pub(crate) fn remember_bones(&mut self, body: Body, pose: Pose, strokes: Vec<Vec<Scar>>) {
         let change = Change::Bones(body, pose, strokes);
-        self.changes.push((self.strokes.len(), change));
-        self.undone.clear();
+        self.did(change);
     }
 
     /// Wipes off the scar under a ray. Returns false if there is none.
@@ -1977,9 +1956,8 @@ impl Studio {
             return false;
         };
         let change = Change::Scars(self.strokes.clone());
-        self.changes.push((self.strokes.len(), change));
-        self.undone.clear();
-        // Its place stays, because undo goes by the number of strokes.
+        self.did(change);
+        // Its place stays, because others are known by their number.
         let wiped = self.wiped(stroke, scar);
         self.strokes[stroke].drain(wiped.clone());
         self.strands[stroke].drain(wiped);
@@ -2012,8 +1990,7 @@ impl Studio {
         }
         let relaxed = self.pose.relaxed();
         let pose = std::mem::replace(&mut self.pose, relaxed);
-        self.changes.push((self.strokes.len(), Change::Pose(pose)));
-        self.undone.clear();
+        self.did(Change::Pose(pose));
         self.repose();
     }
 
@@ -2344,22 +2321,6 @@ impl Studio {
         }
     }
 
-    /// Whether [`undo`](Self::undo) would do anything.
-    pub fn can_undo(&self) -> bool {
-        let [changes, strokes] = self.floor();
-        self.changes.len() > changes || self.strokes.len() > strokes
-    }
-
-    /// How many changes and strokes there are to take back.
-    pub fn edits(&self) -> [usize; 2] {
-        [self.changes.len(), self.strokes.len()]
-    }
-
-    /// Whether [`redo`](Self::redo) would do anything.
-    pub fn can_redo(&self) -> bool {
-        !self.undone.is_empty()
-    }
-
     /// Puts the brush down. Returns false if the ray misses the flesh.
     pub fn press(&mut self, origin: Vec3, ray: Vec3) -> bool {
         let Some(hit) = self.seen().raycast(origin, ray) else {
@@ -2409,68 +2370,11 @@ impl Studio {
                 self.onto_layer(&mut stroke);
                 self.strokes.push(stroke);
                 self.dose_strokes();
-                self.undone.clear();
+                self.undo.did_strokes(self.strokes.len() - 1);
             }
         }
         self.strands = self.strokes.iter().map(|s| self.trace(s)).collect();
         self.settle();
-    }
-
-    pub(crate) fn take_undone(&mut self) -> Vec<Edit> {
-        std::mem::take(&mut self.undone)
-    }
-
-    pub(crate) fn put_undone(&mut self, undone: Vec<Edit>) {
-        self.undone = undone;
-    }
-
-    /// Makes one step of all edits since there were this many.
-    pub(crate) fn bundle_edits(&mut self, from: [usize; 2]) {
-        let to = self.edits();
-        let is_before = |end: &[usize; 2]| end[0] <= from[0] && end[1] <= from[1];
-        self.transactions
-            .retain(|(_, end, is_undone)| !is_undone && is_before(end));
-        self.transactions.push((from, to, false));
-    }
-
-    /// Something was done since those were undone, so they cannot come back.
-    fn forget_transactions(&mut self) {
-        if self.undone.is_empty() {
-            self.transactions.retain(|(.., is_undone)| !is_undone);
-        }
-    }
-
-    /// Takes back the latest scar or pull on a joint since the creature was opened, or all
-    /// that a plugin did in one go.
-    pub fn undo(&mut self) {
-        self.forget_transactions();
-        let now = self.edits();
-        let mut all = self.transactions.iter_mut();
-        let whole = all.find(|(_, to, is_undone)| *to == now && !is_undone);
-        let Some((from, _, is_undone)) = whole else {
-            return self.undo_one();
-        };
-        *is_undone = true;
-        let from = *from;
-        while self.edits() != from && self.can_undo() {
-            self.undo_one();
-        }
-    }
-
-    /// Repeats what was undone last, like [`undo`](Self::undo).
-    pub fn redo(&mut self) {
-        self.forget_transactions();
-        let now = self.edits();
-        let mut all = self.transactions.iter_mut();
-        let whole = all.find(|(from, _, is_undone)| *from == now && *is_undone);
-        let Some((_, to, is_undone)) = whole else {
-            return self.redo_one();
-        };
-        *is_undone = false;
-        let to = *to;
-        while self.edits() != to && self.can_redo() {
-            self.redo_one();
-        }
     }
 
     /// Grows a limb as one step to undo, and returns the name of its tip.
@@ -2486,76 +2390,6 @@ impl Studio {
         self.remember_bones(body, pose, strokes);
         self.rebuild();
         Some(tip)
-    }
-
-    fn undo_one(&mut self) {
-        // A pull with as many strokes before it as there are now came last.
-        let strokes = self.strokes.len();
-        let [first, opened] = self.floor();
-        let latest = self.changes.get(first..).and_then(|new| new.last());
-        let is_change = latest.is_some_and(|(then, _)| *then == strokes);
-        if let Some((_, before)) = self.changes.pop_if(|_| is_change) {
-            let reshaped = before.reshapes();
-            // Where the sliders stand tells how much of the strokes shows.
-            if let Some(document) = self.document.as_mut().filter(|_| reshaped) {
-                document.undo();
-            }
-            let after = self.swap(before);
-            self.undone.push(Edit::Change(Box::new(after)));
-            if reshaped {
-                self.rebuild();
-            }
-        } else if strokes > opened
-            && let Some(stroke) = self.strokes.pop()
-        {
-            self.pick_mask_of(&stroke);
-            self.undone.push(Edit::Stroke(stroke));
-            while self.is_bundled(self.strokes.len())
-                && let Some(stroke) = self.strokes.pop()
-            {
-                self.undone.push(Edit::Stroke(stroke));
-            }
-            self.repose();
-            let strokes = self.strokes.len();
-            let latest = self.changes.get(first..).and_then(|new| new.last());
-            if matches!(latest, Some((then, Change::FirstMask(_))) if *then == strokes) {
-                self.undo_one();
-            }
-        }
-        self.find_stroke_again();
-    }
-
-    fn redo_one(&mut self) {
-        match self.undone.pop() {
-            Some(Edit::Stroke(stroke)) => {
-                self.pick_mask_of(&stroke);
-                self.strokes.push(stroke);
-                while self.is_bundled(self.strokes.len())
-                    && let Some(Edit::Stroke(stroke)) =
-                        self.undone.pop_if(|edit| matches!(edit, Edit::Stroke(_)))
-                {
-                    self.strokes.push(stroke);
-                }
-                self.repose();
-            }
-            Some(Edit::Change(after)) => {
-                let reshaped = after.reshapes();
-                if let Some(document) = self.document.as_mut().filter(|_| reshaped) {
-                    document.redo();
-                }
-                let before = self.swap(*after);
-                self.changes.push((self.strokes.len(), before));
-                if reshaped {
-                    self.rebuild();
-                }
-                let is_first_mask = matches!(self.changes.last(), Some((_, Change::FirstMask(_))));
-                if is_first_mask && matches!(self.undone.last(), Some(Edit::Stroke(_))) {
-                    self.redo_one();
-                }
-            }
-            None => {}
-        }
-        self.find_stroke_again();
     }
 
     /// Puts back an earlier or later body or pose, and returns the current one.
@@ -3304,7 +3138,7 @@ mod tests {
         let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         studio.grab(3, &camera, camera.ray(0.0, 0.0), Tool::Stretch);
         studio.drop_joint();
-        assert!(studio.changes.is_empty());
+        assert!(studio.undo.steps() == 0);
     }
 
     #[test]
@@ -3480,7 +3314,7 @@ mod tests {
         sprout(&mut studio, biceps, [0.005, 0.0], &camera);
         studio.drop_joint();
         assert!(everything(&studio) == before);
-        assert!(studio.changes.is_empty());
+        assert!(studio.undo.steps() == 0);
         // The end of a finger gets longer instead of growing a finger of its own.
         let tip = studio.handles()[handle(&studio, "middle.tip")].position;
         let last = studio.handles()[handle(&studio, "middle.last")].position;

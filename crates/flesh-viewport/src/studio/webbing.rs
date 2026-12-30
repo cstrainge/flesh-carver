@@ -282,9 +282,7 @@ impl Studio {
         };
         self.drop_line();
         self.web_in_hand = Some(name);
-        self.changes
-            .push((self.strokes.len(), Change::Shape(pull.before)));
-        self.undone.clear();
+        self.did(Change::Shape(pull.before));
         if let Some(document) = &mut self.document {
             document.release();
         }

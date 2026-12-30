@@ -8,7 +8,7 @@ use flesh_kernel::Vec3;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Studio, Tool, tools::PlugTool};
+use crate::{Studio, Tool, studio::Place, tools::PlugTool};
 
 /// Whatever runs plugins.
 pub trait Plugs {
@@ -115,16 +115,15 @@ enum Ask {
 
 /// All that a plugin does until it is done, which is one step to undo.
 pub struct Transaction {
-    edits: [usize; 2],
-    undone: Vec<crate::studio::Undone>,
+    begun: crate::studio::Begun,
     /// The same for the creature's file.
     redo: Vec<String>,
 }
 
 impl Transaction {
     /// Where the creature was when it started.
-    pub(crate) fn edits(&self) -> [usize; 2] {
-        self.edits
+    pub(crate) fn place(&self) -> Place {
+        self.begun.place()
     }
 }
 
@@ -134,8 +133,7 @@ impl Studio {
     pub fn start_transaction(&mut self) -> Transaction {
         self.drop_joint();
         Transaction {
-            edits: self.edits(),
-            undone: self.take_undone(),
+            begun: self.undo.begin(),
             redo: (self.document.as_mut()).map_or(Vec::new(), |document| document.take_redo()),
         }
     }
@@ -143,14 +141,10 @@ impl Studio {
     /// Makes one step to undo of all since the start of it, or takes all of it back.
     pub fn end_transaction(&mut self, transaction: Transaction, keeps: bool) {
         self.drop_joint();
-        let from = transaction.edits;
-        if self.edits() != from && keeps {
-            return self.bundle_edits(from);
+        if keeps && self.place() != transaction.begun.place() {
+            return self.undo.commit(transaction.begun);
         }
-        while self.edits() != from && self.can_undo() {
-            self.undo();
-        }
-        self.put_undone(transaction.undone);
+        self.roll_back(transaction.begun);
         if let Some(document) = &mut self.document {
             document.put_redo(transaction.redo);
         }

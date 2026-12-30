@@ -12,9 +12,13 @@ if (-not $AsUser) {
     Add-LocalGroupMember -SID S-1-5-32-545 -Member carver
     icacls $PWD /grant 'carver:(OI)(CI)RX' /q | Out-Null
     icacls "$PWD/target" /grant 'carver:(OI)(CI)M' /q | Out-Null
+    # Windows Server lets only administrators install anything. Ordinary Windows has no such rule.
+    $rule = 'HKLM:\Software\Policies\Microsoft\Windows\Installer'
+    New-Item -Force $rule | Out-Null
+    Set-ItemProperty $rule DisableMSI 0 -Type DWord
     $user = [PSCredential]::new("$env:COMPUTERNAME\carver", $password)
     $run = Start-Process pwsh "-NoProfile -File `"$PSCommandPath`" -AsUser" -Credential $user `
-        -LoadUserProfile -WorkingDirectory $PWD -PassThru `
+        -LoadUserProfile -UseNewEnvironment -WorkingDirectory $PWD -PassThru `
         -RedirectStandardOutput target/logs/explorer.txt -RedirectStandardError target/logs/explorer-wrong.txt
     if (-not $run.WaitForExit(240000)) { $run.Kill($true) }
     Get-Content target/logs/explorer.txt, target/logs/explorer-wrong.txt

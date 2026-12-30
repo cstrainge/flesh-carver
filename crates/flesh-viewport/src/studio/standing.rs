@@ -47,9 +47,7 @@ impl Studio {
     pub fn release_floor(&mut self) {
         let before = self.standing.before.take();
         if let Some(before) = before.filter(|before| *before != self.standing.set) {
-            self.changes
-                .push((self.strokes.len(), Change::Floor(before)));
-            self.undone.clear();
+            self.did(Change::Floor(before));
         }
     }
 
