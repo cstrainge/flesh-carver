@@ -8,7 +8,10 @@ use std::{
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
 
@@ -323,12 +326,24 @@ fn place(path: &Path) -> Option<(String, PathBuf)> {
 }
 
 /// Draws a file with another copy of the program, so that the window is never held up and
-/// nothing that goes wrong there can reach it. This takes a while.
-pub(crate) fn draw(path: &Path, does: Does) -> Picture {
-    draw_with(std::env::current_exe().ok(), path, does).unwrap_or(Picture::Missing)
+/// nothing that goes wrong there can reach it. This takes a while, and stops halfway when
+/// it is no longer `is_watched`.
+pub(crate) fn draw(path: &Path, does: Does, is_watched: &AtomicBool) -> Picture {
+    let program = std::env::current_exe().ok();
+    match draw_with(program, path, does, is_watched) {
+        Some(picture) => picture,
+        // The next one who looks gets it.
+        None if !is_watched.load(Ordering::Relaxed) => Picture::Soon,
+        None => Picture::Missing,
+    }
 }
 
-fn draw_with(program: Option<PathBuf>, path: &Path, does: Does) -> Option<Picture> {
+fn draw_with(
+    program: Option<PathBuf>,
+    path: &Path,
+    does: Does,
+    is_watched: &AtomicBool,
+) -> Option<Picture> {
     let (file, picture) = place(path)?;
     let folder = picture.parent()?;
     fs::create_dir_all(folder).ok()?;
@@ -353,7 +368,9 @@ fn draw_with(program: Option<PathBuf>, path: &Path, does: Does) -> Option<Pictur
     let is_drawn = loop {
         match artist.try_wait() {
             Ok(Some(end)) => break end.success(),
-            Ok(None) if start.elapsed() < LONGEST => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) if start.elapsed() < LONGEST && is_watched.load(Ordering::Relaxed) => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             _ => {
                 let _ = artist.kill();
                 let _ = artist.wait();
@@ -494,7 +511,37 @@ mod tests {
         };
         assert!(matches!(broken.find().1, Picture::Broken(_)));
         // Without a program that can draw there is none, and nobody waits for it.
-        assert!(draw_with(None, &file, Does::Starts).is_none());
+        assert!(draw_with(None, &file, Does::Starts, &AtomicBool::new(true)).is_none());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A big creature keeps the graphics card busy for long, and that is needed for the one
+    /// that was picked.
+    #[test]
+    #[cfg(unix)]
+    fn a_picture_that_nobody_waits_for_is_given_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("flesh_given_up_{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let [file, slow] = ["thing.flesh", "slow"].map(|name| folder.join(name));
+        fs::write(&file, "one").unwrap();
+        fs::write(&slow, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+        let is_watched = AtomicBool::new(true);
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                is_watched.store(false, Ordering::Relaxed);
+            });
+            assert!(draw_with(Some(slow), &file, Does::Starts, &is_watched).is_none());
+        });
+        assert!(start.elapsed() < Duration::from_secs(20));
+        // It gets drawn when somebody looks again.
+        assert!(matches!(
+            draw(&file, Does::Starts, &is_watched),
+            Picture::Soon
+        ));
         fs::remove_dir_all(folder).unwrap();
     }
 }
