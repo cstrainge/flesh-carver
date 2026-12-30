@@ -10,8 +10,8 @@ use flesh_kernel::{
 use std::sync::atomic::AtomicBool;
 
 use flesh_mesh::{
-    Coats, Density, Hold, Inside, Layer, Model, Role, Shape, StripBone, StripMesh, Strips, Surface,
-    Texture, Tint, bake, write_fbx, write_obj,
+    Bend, Coats, Density, Hold, Inside, Layer, Model, Role, Shape, StripBone, StripMesh, Strips,
+    Surface, Texture, Tint, bake, write_fbx, write_obj,
 };
 
 /// The skin of the deer in `pieces`.
@@ -669,6 +669,49 @@ fn what_is_sculpted_stays_when_a_joint_bends() {
             p.x.abs() > 0.2,
             "{p} on the belly goes {way} when a hand bends"
         );
+    }
+}
+
+/// The sides of a vein face every way, which must not send its points all over the bent skin.
+#[test]
+fn a_thin_ridge_stays_whole_when_a_joint_bends() {
+    let joint = |y, radius| Joint::new(Vec3::new(0.0, y, 0.0), radius, 0.02);
+    let mut trunk = Armature::new("hips", joint(0.0, 0.15));
+    let waist = trunk.grow(Armature::ROOT, "waist", joint(0.3, 0.12), Bone::default());
+    trunk.grow(waist, "chest", joint(0.6, 0.15), Bone::default());
+    let mut field = trunk.compile().unwrap();
+    let mut clay = Clay::new(field.clone());
+    for x in [-0.06, 0.0, 0.06] {
+        let mut vein = Scar::sculpting(Brush::Clay, 0.012, 1.0);
+        for i in 0..=60 {
+            let near = Vec3::new(x, 0.1 + 0.4 * i as f32 / 60.0, 0.13);
+            vein.extend(clay.bind(Surface::skin(&field).settle(near)));
+        }
+        clay.add(&[vein]);
+    }
+    field.set_clay(Some(Arc::new(clay)));
+
+    let model = Model::new("trunk", &trunk, &field).unwrap();
+    let skin = &model.pieces[0].versions[0].mesh;
+    let bends = model.bends.iter();
+    let bends: Vec<&Bend> = bends
+        .filter(|bend| bend.name.starts_with("waist"))
+        .collect();
+    assert!(!bends.is_empty());
+    for bend in bends {
+        let mut ways = vec![Vec3::ZERO; skin.points.len()];
+        for (i, way, _) in &bend.moves[0] {
+            ways[*i as usize] = *way;
+        }
+        let sides = skin
+            .quads
+            .iter()
+            .flat_map(|quad| (0..4).map(|k| [quad[k], quad[(k + 1) % 4]].map(|i| i as usize)));
+        let is_torn = |[a, b]: &[usize; 2]| {
+            ways[*a].distance(ways[*b]) > 5.0 * skin.points[*a].distance(skin.points[*b])
+        };
+        let torn = sides.filter(is_torn).count();
+        assert!(torn < 1000, "{torn} sides are torn by {}", bend.name);
     }
 }
 

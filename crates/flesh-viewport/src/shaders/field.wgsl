@@ -437,7 +437,12 @@ fn in_section(index: u32, t: f32, q: vec3f) -> vec3f {
     let s = &segments[index];
     let lean = mix((*s).bow0, (*s).bow1, t);
     let along = normalize(vec3f(lean.x, 1.0, lean.y));
-    let tipped = vec3f(0.0, (*s).twist.x, 1.0);
+    // The section turns along with flesh that is wrung.
+    var tipped = vec3f(0.0, (*s).twist.x, 1.0);
+    if any((*s).wring != vec2f(0.0)) {
+        let wrung = mix((*s).wring.x, (*s).wring.y, t);
+        tipped = vec3f(sin(wrung), tipped.y, cos(wrung));
+    }
     let front = normalize(tipped - along * dot(tipped, along));
     return vec3f(dot(q, cross(along, front)), dot(q, along), dot(q, front));
 }
@@ -485,8 +490,9 @@ fn start_ball(index: u32, p: vec3f) -> f32 {
     var q = in_frame(index, p);
     if is_mitred(index) {
         q = in_section(index, 0.0, q);
+    } else {
+        q = unwrung(index, 0.0, q);
     }
-    q = unwrung(index, 0.0, q);
     let away = length(q);
     let n = select(vec3f(0.0, 0.0, 1.0), q / max(away, 1e-20), away > 0.0);
     return away - (*s).radii.x * section_reach((*s).section0, n)
@@ -564,7 +570,7 @@ fn segment_within(index: u32, p: vec3f, span: vec2f) -> f32 {
     }
     let away = length(from_bone);
     let ahead = select(vec3f(0.0, 0.0, 1.0), from_bone / max(away, 1e-20), away > 0.0);
-    let n = unwrung(index, t, ahead);
+    let n = select(unwrung(index, t, ahead), ahead, is_mitred(index));
     let section = mix((*s).section0, (*s).section1, t * t * (3.0 - 2.0 * t));
     let curve = t * (1.0 - t) * ((*s).bend.x * (1.0 - t) - (*s).bend.y * t);
     let hump = 4.0 * t * (1.0 - t);
@@ -962,7 +968,7 @@ const CLAY_LOOKS = 22u;
 const CLAY_HEAD = 23u;
 const PATCH_WORDS = 20u;
 // The words of one bone, of one cell and of one page.
-const BONE_WORDS = 35u;
+const BONE_WORDS = 36u;
 const CELL_WORDS = 67u;
 const PAGE_WORDS = 365u;
 // The same as in clay.rs of the kernel.
@@ -1255,10 +1261,15 @@ fn clay_to_mold(posed: vec3f, skin: f32, skips: bool) -> vec4f {
     }
     let first = clay_at + (clay_data[owner + 31u] & 0x7fffffffu);
     let count = clay_data[owner + 15u];
+    var foot = vec3f(0.0);
     let voxel = clay_number(clay_at + CLAY_VOXEL);
     var unsettled = 0.0;
+    var firm = 0.0;
     for (var step = 0; step < tries; step++) {
         var back = vec4f(0.0);
+        foot = vec3f(0.0);
+        firm = 0.0;
+        // `clay_away` and `clay_carry` in one, because this runs more than anything else here.
         for (var i = 0u; i < count && spend(); i++) {
             let word = clay_at + CLAY_HEAD + clay_data[first + i] * BONE_WORDS;
             let now = clay_bone_now(word);
@@ -1275,7 +1286,12 @@ fn clay_to_mold(posed: vec3f, skin: f32, skips: bool) -> vec4f {
             }
             let turned = mold.side.xyz * seen.x + mold.axis.xyz * seen.y + mold.front.xyz * seen.z;
             back += vec4f(turned, 1.0) * weight;
+            firm += clay_number(word + 35u) * weight;
+            let t = from_axis.x * mold.axis.w;
+            foot += (mold.start.xyz + mold.axis.xyz * t) * weight;
         }
+        foot /= back.w;
+        firm /= back.w;
         let back_step = back.xyz / back.w;
         q += back_step;
         unsettled = length(back_step) / voxel;
@@ -1303,9 +1319,14 @@ fn clay_to_mold(posed: vec3f, skin: f32, skips: bool) -> vec4f {
         at = clay_bricks(q);
         cell = clay_cell(at);
     }
-    // The flesh may be fuller here than it was there.
+    // The flesh may be fuller here than it was there. At a crease the way to the skin turns, and
+    // the way out from the bones takes over.
+    let out = (q - foot) / max(length(q - foot), 1e-9);
+    // Only at the point of a joint, where the way to the skin cannot be trusted.
+    let pointed = min(4.0 * firm, 1.0);
     var share = 1.0;
-    var first_slope = vec3f(0.0);
+    var first_way = vec3f(0.0);
+    var first_steep = 0.0;
     var first_step = 0.0;
     for (var step = 0; step < 2 && cell != 0u; step++) {
         let base = clay_page(clay_data[cell], fract(at) * 8.0);
@@ -1317,25 +1338,30 @@ fn clay_to_mold(posed: vec3f, skin: f32, skips: bool) -> vec4f {
             }
         }
         let slope = base.yzw / voxel;
-        let off = slope * ((base.x - skin) / max(dot(slope, slope), 0.25));
+        let steep = length(slope);
+        let agrees = clamp((dot(slope, out) / max(steep, 1e-6) - 0.5) / 0.3, 0.0, 1.0);
+        let own = 1.0 - (1.0 - agrees) * pointed;
+        let way = mix(out, slope, own);
+        let off = mix(out, slope / max(steep * steep, 0.25), own) * (base.x - skin);
         q -= off;
         if step == 0 {
-            first_slope = slope;
+            first_way = way;
+            first_steep = steep;
             first_step = length(off);
             at = clay_bricks(q);
             cell = clay_cell(at);
         } else {
             // Skin that something else covers on the mold has no place there, see `Coat::place`.
-            let flat = max(1.0 - length(first_slope), 0.0) * min(first_step / voxel, 1.0);
+            let flat = max(1.0 - first_steep, 0.0) * min(first_step / voxel, 1.0);
             let left = abs(base.x - skin) / (first_step + voxel);
-            let miss = distance(slope, first_slope) + unsettled + 2.0 * (flat + left);
+            let miss = distance(way, first_way) + unsettled + 2.0 * (flat + left);
             let lost = smoothstep(CLAY_LOST.x, CLAY_LOST.y, miss);
             if lost > 0.0 {
                 // In the crook of a joint the skin has a place, right on its own bone.
                 let mold = clay_bone(owner + 16u);
                 let on = clay_away(mold, q + off);
                 let far = abs(on.y - clay_radius(mold, on.x) - skin) / voxel;
-                share = 1.0 - lost * smoothstep(CLAY_OFF_BONE.x, CLAY_OFF_BONE.y, far);
+                share = 1.0 - (1.0 - firm) * lost * smoothstep(CLAY_OFF_BONE.x, CLAY_OFF_BONE.y, far);
             }
         }
     }
@@ -2898,7 +2924,7 @@ fn walk(p: vec3f, start: f32, cell: u32, count: u32, list: u32, kind: u32) -> Wa
 }
 
 // Skin that bends as one piece. See one_skin.rs in the kernel for all of this.
-const HOLD_SIZE = 29u;
+const HOLD_SIZE = 31u;
 const HOLD_STARTS = 5u;
 const HOLD_STEPS = 24;
 const HOLDERS = 4;
@@ -2962,6 +2988,33 @@ fn unspun(turn: vec4f, v: vec3f) -> vec3f {
     return rotated(vec4f(-turn.xyz, turn.w), v);
 }
 
+// How far along the resting bone at `at` a point is, from 0 to 1.
+fn hold_along(at: u32, q: vec3f) -> f32 {
+    let offset = q - head_vector(at);
+    return clamp(dot(offset, head_vector(at + 4u)) / max(head_data[at + 3u], 1e-6), 0.0, 1.0);
+}
+
+// The same along the bone as it is now.
+fn hold_along_now(at: u32, p: vec3f) -> f32 {
+    let offset = p - head_vector(at + 8u);
+    return clamp(dot(offset, head_vector(at + 12u)) / max(head_data[at + 11u], 1e-6), 0.0, 1.0);
+}
+
+// How its flesh is turned there. It can be wrung.
+fn hold_turn(at: u32, along: f32) -> vec4f {
+    let turn = head_four(at + 16u);
+    let half = 0.5 * mix(head_data[at + 29u], head_data[at + 30u], along);
+    if half == 0.0 {
+        return turn;
+    }
+    let by = head_vector(at + 4u) * sin(half);
+    let own = cos(half);
+    return vec4f(
+        turn.w * by + own * turn.xyz + cross(turn.xyz, by),
+        turn.w * own - dot(turn.xyz, by),
+    );
+}
+
 // Whether all bones that `hold_carry` found last move as one.
 var<private> is_stiff: bool = false;
 
@@ -2991,12 +3044,22 @@ fn hold_carry(hold: u32, q: vec3f) -> vec3f {
         let own_kin = head_data[at + 26u];
         is_stiff = is_stiff && (kin < 0.0 || kin == own_kin);
         kin = own_kin;
-        let bone_turn = head_four(at + 16u);
+        let start = head_four(at);
+        let part = hold_along(at, q);
+        let bone_turn = hold_turn(at, part);
+        var bone_shift = head_four(at + 20u);
+        if head_data[at + 29u] != 0.0 || head_data[at + 30u] != 0.0 {
+            is_stiff = false;
+            let away = head_vector(at + 8u) - rotated(bone_turn, start.xyz);
+            bone_shift = 0.5 * vec4f(
+                bone_turn.w * away + cross(away, bone_turn.xyz),
+                -dot(away, bone_turn.xyz),
+            );
+        }
         let share = select(weight, -weight, dot(bone_turn, own_turn) < 0.0);
         turn += bone_turn * share;
-        shift += head_four(at + 20u) * share;
-        let start = head_four(at);
-        let along = clamp(dot(q - start.xyz, head_vector(at + 4u)), 0.0, start.w);
+        shift += bone_shift * share;
+        let along = part * start.w;
         let more = head_data[at + 11u] / max(start.w, 1e-6) - 1.0;
         longer += head_vector(at + 12u) * (along * more * weight);
         total += weight;
@@ -3140,7 +3203,7 @@ fn skin_back(p: vec3f, places_only: bool) -> vec4f {
                 break;
             }
             let at = hold_at(hold);
-            q = unspun(head_four(at + 16u), p - head_vector(at + 8u)) + head_vector(at);
+            q = unspun(hold_turn(at, hold_along_now(at, p)), p - head_vector(at + 8u)) + head_vector(at);
             x = q;
             holders = 0;
             is_second = false;
@@ -3154,7 +3217,7 @@ fn skin_back(p: vec3f, places_only: bool) -> vec4f {
         var is_over = false;
         var room = 0.0;
         if phase == BACK_BEGIN {
-            let turn = head_four(hold_at(hold) + 16u);
+            let turn = hold_turn(hold_at(hold), hold_along(hold_at(hold), q));
             back = mat3x3f(
                 unspun(turn, vec3f(1.0, 0.0, 0.0)),
                 unspun(turn, vec3f(0.0, 1.0, 0.0)),
@@ -3389,7 +3452,7 @@ fn skin_near(posed: vec3f, p: vec3f, page: u32) -> vec4f {
     var rooms = vec2f(0.0);
     var total = vec2f(1e-6);
     let start = warp_at(page, first);
-    let turn = head_four(hold_at(start.hold) + 16u);
+    let turn = hold_turn(hold_at(start.hold), hold_along(hold_at(start.hold), start.place));
     let first_place = start.place + unspun(turn, posed - corner - vec3f(first) * spacing);
     var other_hold = start.hold;
     var other_place = first_place;
@@ -3412,7 +3475,7 @@ fn skin_near(posed: vec3f, p: vec3f, page: u32) -> vec4f {
         if away > most {
             most = away;
             other_hold = other.hold;
-            let own = head_four(hold_at(other.hold) + 16u);
+            let own = hold_turn(hold_at(other.hold), hold_along(hold_at(other.hold), other.place));
             other_place = other.place + unspun(own, posed - corner - vec3f(id) * spacing);
         }
     }
@@ -3424,8 +3487,8 @@ fn skin_near(posed: vec3f, p: vec3f, page: u32) -> vec4f {
         let hold = select(other_hold, start.hold, i == 0u);
         let its_room = select(rooms.y, rooms.x, i == 0u);
         let thick = hold_thick(hold);
-        let own = head_four(hold_at(hold) + 16u);
         var q = select(other_place, first_place, i == 0u);
+        let own = hold_turn(hold_at(hold), hold_along(hold_at(hold), q));
         var off = hold_carry(hold, q) - p;
         var back = mat3x3f(
             unspun(own, vec3f(1.0, 0.0, 0.0)),
@@ -3521,7 +3584,8 @@ fn crease_place(p: vec3f, crease: f32) {
     }
     if skin_place.w > 0.0 || crease >= 1.0 {
         let at = hold_at(hold);
-        let stiff = unspun(head_four(at + 16u), p - head_vector(at + 8u)) + head_vector(at);
+        let turn = hold_turn(at, hold_along_now(at, p));
+        let stiff = unspun(turn, p - head_vector(at + 8u)) + head_vector(at);
         skin_place = vec4f(mix(skin_place.xyz, stiff, crease), 1.0);
     }
 }

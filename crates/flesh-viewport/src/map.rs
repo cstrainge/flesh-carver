@@ -476,16 +476,12 @@ impl SpaceMap {
         let slow = if gpu.is_shared() { SLOW_SHARED } else { SLOW };
         if is_all || self.whole.get() > slow {
             // All at once could keep the card busy for longer than it stands.
-            let wait = || {
-                // This only fails if the card is lost, which `Gpu::is_lost` tells.
-                let _ = device.poll(wgpu::PollType::wait_indefinitely());
-            };
             let run = |pipeline, groups| {
                 let mut encoder = encoder();
                 add(&mut encoder, pipeline, groups);
                 gpu.run(encoder);
             };
-            wait();
+            gpu.wait();
             let start = Instant::now();
             run(&programs.blocks, of_blocks);
             run(&programs.touched, of_blocks);
@@ -510,7 +506,9 @@ impl SpaceMap {
             if is_all {
                 self.whole.set(start.elapsed());
             }
-            self.waited.set(start.elapsed());
+            let took = start.elapsed();
+            gpu.count_wait(took);
+            self.waited.set(took);
             return;
         }
         self.waited.set(Duration::ZERO);

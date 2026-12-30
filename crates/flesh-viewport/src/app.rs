@@ -4,7 +4,7 @@ use std::{
     cell::Cell,
     f32::consts::TAU,
     path::{Path, PathBuf},
-    sync::mpsc::{Receiver, TryRecvError},
+    sync::mpsc::{Receiver, TryRecvError, channel},
     sync::{
         Arc, Weak,
         atomic::{AtomicBool, Ordering},
@@ -117,6 +117,8 @@ const WORK_CHECK: Duration = Duration::from_millis(500);
 const WRITE_CHECK: Duration = Duration::from_millis(50);
 /// How long to wait before looking again whether new clay is done.
 const CLAY_CHECK: Duration = Duration::from_millis(100);
+/// What takes less than this may be done while the window waits.
+const AT_ONCE: Duration = Duration::from_millis(4);
 /// The same for a move that is being worked out.
 const TAKE_CHECK: Duration = Duration::from_millis(50);
 /// The same for what is being measured for the brush.
@@ -254,6 +256,7 @@ pub fn start_in(
     let camera = between_panels(camera);
     let mut app = App {
         plugins: plugs::Plugins::default(),
+        under_pointer: Cell::new(None),
         has_own_place: false,
         errands: Vec::new(),
         wants_drawing: Cell::new(true),
@@ -297,6 +300,9 @@ pub fn start_in(
         gliding: None,
         ground: None,
         tall: None,
+        tall_took: Duration::ZERO,
+        measuring: None,
+        measures_again: false,
         shows_ground: choices.ground,
         shows_help: choices.hints,
         keymap: choices.keymap,
@@ -589,6 +595,9 @@ pub enum Tunes {
 
 pub struct App {
     plugins: plugs::Plugins,
+    /// From where the pointer was last followed to the skin, which way, and where it hit.
+    /// The window asks many times for each picture, and finding out takes a while.
+    under_pointer: Cell<Option<([Vec3; 2], Option<Vec3>)>>,
     /// Whether the Sculpt tool changes strokes that are there instead of making new ones.
     picks_strokes: bool,
     /// The stroke that a click would pick.
@@ -663,6 +672,12 @@ pub struct App {
     ground: Option<Ground>,
     /// How tall it was then, at rest and as it is sculpted.
     tall: Option<f32>,
+    /// How long it took to find that out.
+    tall_took: Duration,
+    /// How tall it is by now, once that is known.
+    measuring: Option<Receiver<f32>>,
+    /// Whether something has changed since that began.
+    measures_again: bool,
     shows_ground: bool,
     shows_help: bool,
     has_help_open: bool,
@@ -884,6 +899,12 @@ impl App {
 
     /// Goes on to this moment. Call it before drawing.
     pub fn go_on_to(&mut self, now: Instant) {
+        self.go_on_with_hand(now);
+        self.under_pointer.set(None);
+    }
+
+    fn go_on_with_hand(&mut self, now: Instant) {
+        self.under_pointer.set(None);
         // This goes by the real clock, because no trip has it.
         self.tend_opening(now);
         let now = self.hear_image(now);
@@ -994,6 +1015,39 @@ impl App {
         }
     }
 
+    /// Where the pointer is on the skin. The skin may have changed since it was asked last if
+    /// anything was done in between, but not later than the next step.
+    fn skin_under_pointer(&self) -> Option<Vec3> {
+        let from = [self.camera.eye(), self.ray(self.cursor)];
+        if let Some((last, hit)) = self.under_pointer.get()
+            && last == from
+        {
+            return hit;
+        }
+        let hit = self.studio.seen().raycast(from[0], from[1]);
+        self.under_pointer.set(Some((from, hit)));
+        hit
+    }
+
+    /// Finds out how tall the creature is by now. One with many muscles takes so long that the
+    /// window would stop each time the hand lets go, so that is done on the side.
+    fn measure(&mut self) {
+        if self.tall_took < AT_ONCE || self.is_on_trip() {
+            self.tall = None;
+            self.measuring = None;
+            return;
+        }
+        if self.measuring.is_some() {
+            self.measures_again = true;
+            return;
+        }
+        let (send, tall) = channel();
+        let measure = self.studio.measure_height();
+        // Nobody waits for it any more if there is another creature by then.
+        std::thread::spawn(move || send.send(measure()));
+        self.measuring = Some(tall);
+    }
+
     /// What to draw, and whether nothing moves.
     pub fn frame(&mut self) -> (Frame, bool) {
         self.hear_thought();
@@ -1015,10 +1069,25 @@ impl App {
         // While a hand is on the creature, the squares on the ground keep their size.
         if self.changed && is_still {
             self.ground = None;
-            self.tall = None;
+            self.measure();
+        }
+        if let Some(measuring) = &self.measuring {
+            match measuring.try_recv() {
+                Ok(tall) => {
+                    self.tall = Some(tall);
+                    self.measuring = None;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.measuring = None,
+            }
+            if self.measuring.is_none() && std::mem::take(&mut self.measures_again) {
+                self.measure();
+            }
         }
         if self.tall.is_none() {
+            let start = Instant::now();
             self.tall = Some(self.studio.sculpted_height());
+            self.tall_took = start.elapsed();
         }
         if self.shows_ground && self.ground.is_none() {
             self.ground = Some(Ground::on(self.studio.standing_on(), self.studio.flesh()));
@@ -1067,6 +1136,7 @@ impl App {
         let written = self.writing.is_some().then(|| now + WRITE_CHECK);
         let clay_comes =
             (self.studio.is_remaking() || self.studio.is_tinting()).then(|| now + CLAY_CHECK);
+        let tall_comes = self.measuring.is_some().then(|| now + CLAY_CHECK);
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
         let stroke_goes_on = self.studio.is_stroke_waiting().then(|| now + STROKE_CHECK);
         let take_comes = self.studio.take_done().map(|_| now + TAKE_CHECK);
@@ -1078,6 +1148,7 @@ impl App {
             .into_iter()
             .chain(message_ends)
             .chain(clay_comes)
+            .chain(tall_comes)
             .chain(written)
             .chain(survey_comes)
             .chain(stroke_goes_on)
@@ -3322,5 +3393,33 @@ pub mod tests {
             }
         }
         assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    /// A creature that takes long to measure keeps the height it had until the new one is known.
+    #[test]
+    fn a_heavy_creature_is_measured_on_the_side() {
+        let mut app = table();
+        app.frame();
+        app.tall_took = Duration::from_secs(1);
+        app.act(Action::Pick(Tool::Shape));
+        let top = joint(&app, 1);
+        drag(&mut app, top, Point::new(top.x + 60.0, top.y));
+        app.changed = true;
+        app.frame();
+        let before = app.tall;
+        app.measure();
+        assert!(before.is_some() && app.tall == before);
+        assert!(app.next_change(Instant::now()).is_some());
+        // Whatever changes meanwhile counts too, but only one is under way at a time.
+        app.measure();
+        assert!(app.measures_again);
+        let start = Instant::now();
+        while app.measuring.is_some() && start.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(5));
+            app.changed = false;
+            app.frame();
+        }
+        assert!(!app.measures_again);
+        assert_eq!(app.tall, Some(app.studio.sculpted_height()));
     }
 }

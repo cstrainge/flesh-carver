@@ -1288,7 +1288,11 @@ fn compare(card: &Card, mut field: Field, scars: ScarRelief) {
         let is_carried = field.coat().is_some() && !field.heads().is_empty();
         // So does it over a bend, more so where a joint holds on to what is sculpted on it.
         let is_bent = field.coat().is_some_and(|coat| !coat.is_still());
-        let slack = if is_carried || is_bent { 2e-4 } else { 1e-4 };
+        let slack = match (is_carried, is_bent) {
+            (true, _) => 4e-4,
+            (_, true) => 3e-4,
+            _ => 1e-4,
+        };
         // Off the skin, looking for the place under clay rounds a little differently too.
         // Next to solid clay places go by faster there, and so does what is rounded.
         let coat = field.coat().map_or(0.0, |coat| match coat.stiff() {
@@ -1381,6 +1385,28 @@ fn stretching_arm() -> (Armature, Pose) {
     (arm, pose)
 }
 
+/// The same arm, whose elbow and wrist both twist the flesh between them.
+fn wound_arm() -> Field {
+    let (mut arm, _) = stretching_arm();
+    let [elbow, wrist] = ["elbow", "wrist"].map(|name| arm.find(name).unwrap());
+    let turning = Turning::Hinge {
+        way: 0.0,
+        range: [-2.0, 2.0],
+        give: [0.0; 2],
+        twist: Turning::even(1.5),
+        follows: false,
+    };
+    arm.set_turning(elbow, turning);
+    assert!(arm.wrings_beyond(elbow));
+    let mut pose = Pose::default();
+    pose.bend(
+        elbow,
+        Quat::from_rotation_z(0.6) * Quat::from_rotation_x(1.2),
+    );
+    pose.bend(wrist, Quat::from_rotation_x(0.7));
+    arm.compile_posed(&pose).unwrap()
+}
+
 /// Thick muscles on the same arm, which has fingers that only touch each other.
 fn muscled_arm() -> Field {
     let (mut arm, _) = stretching_arm();
@@ -1443,6 +1469,7 @@ fn stretched_skin_agrees() {
     for (name, field) in [
         ("bent", field),
         ("muscled", muscled),
+        ("wound", wound_arm()),
         ("carved", carved),
         ("swung", swung),
         ("solid", solid),

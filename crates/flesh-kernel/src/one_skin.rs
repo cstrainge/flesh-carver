@@ -88,6 +88,8 @@ pub struct Hold {
     /// The way from rest to the pose as a dual quaternion.
     pub turn: Quat,
     pub shift: Vec4,
+    /// How far its flesh is turned about it on top of that, at its start and at its end.
+    pub wring: [f32; 2],
     /// The bones that have a say around this one, itself included.
     pub around: Vec<usize>,
     /// The first of the bones that move as one with it. It can be this one.
@@ -138,7 +140,8 @@ fn crooks(holds: &[Hold]) -> Vec<Crook> {
             if !is_joint || crooks.iter().any(is_known) {
                 continue;
             }
-            let turn = (other.turn.inverse() * bone.turn).normalize();
+            let [before, own] = [other, bone].map(|hold| hold.turn_at(hold.along(bone.start)));
+            let turn = (before.inverse() * own).normalize();
             let turn = if turn.w < 0.0 { -turn } else { turn };
             let bend = turn.to_scaled_axis().reject_from_normalized(bone.axis);
             let angle = bend.length();
@@ -146,7 +149,7 @@ fn crooks(holds: &[Hold]) -> Vec<Crook> {
                 continue;
             }
             let half = Quat::from_scaled_axis(bend * 0.5);
-            let way = other.turn * half * bend.cross(bone.axis).normalize_or_zero();
+            let way = before * half * bend.cross(bone.axis).normalize_or_zero();
             let crook = Crook {
                 at: bone.posed_start,
                 way,
@@ -187,6 +190,7 @@ impl Hold {
             reach: sphere - 0.5 * from.length(),
             turn,
             shift: Vec4::from(shift),
+            wring: [0, 1].map(|end| to.wring()[end] - from.wring()[end]),
             around: Vec::new(),
             kin: 0,
         }
@@ -210,18 +214,51 @@ impl Hold {
         away * away
     }
 
+    /// How far along the resting bone a point is, from 0 to 1.
+    fn along(&self, q: Vec3) -> f32 {
+        ((q - self.start).dot(self.axis) / self.length.max(1e-6)).clamp(0.0, 1.0)
+    }
+
+    /// The same along the bone as it is now.
+    fn along_now(&self, p: Vec3) -> f32 {
+        let along = (p - self.posed_start).dot(self.posed_axis);
+        (along / self.posed_length.max(1e-6)).clamp(0.0, 1.0)
+    }
+
+    /// How its flesh is turned at `t` along it.
+    fn turn_at(&self, t: f32) -> Quat {
+        let [from, to] = self.wring;
+        if self.wring == [0.0; 2] {
+            return self.turn;
+        }
+        self.turn * Quat::from_axis_angle(self.axis, from + (to - from) * t)
+    }
+
+    /// The second half of the dual quaternion for one of those turns.
+    fn shift_with(&self, turn: Quat) -> Vec4 {
+        if self.wring == [0.0; 2] {
+            return self.shift;
+        }
+        let away = self.posed_start - turn * self.start;
+        Vec4::from(Quat::from_xyzw(away.x, away.y, away.z, 0.0) * turn * 0.5)
+    }
+
     /// Whether two bones move as one.
     fn is_with(&self, other: &Self) -> bool {
+        if self.wring != [0.0; 2] || other.wring != [0.0; 2] {
+            // One that is wrung does not even move as one with itself.
+            return std::ptr::eq(self, other);
+        }
         self.turn.dot(other.turn).abs() > 0.999_999
             && self.carried(self.start).distance(other.carried(self.start)) < 1e-5
     }
 
     fn carried(&self, q: Vec3) -> Vec3 {
-        self.turn * (q - self.start) + self.posed_start
+        self.turn_at(self.along(q)) * (q - self.start) + self.posed_start
     }
 
     fn carried_back(&self, p: Vec3) -> Vec3 {
-        self.turn.inverse() * (p - self.posed_start) + self.start
+        self.turn_at(self.along_now(p)).inverse() * (p - self.posed_start) + self.start
     }
 
     /// How much longer the bone is now than at rest, up to where the point is.
@@ -264,7 +301,9 @@ impl OneSkin {
     pub(crate) fn new(rest: Field, parts: &[Part], heads: &[PosedHead]) -> Option<Self> {
         let bones = parts.iter().filter(|part| !part.is_muscle);
         let mut holds: Vec<Hold> = bones.map(|part| Hold::new(part, heads)).collect();
-        let is_still = |hold: &Hold| hold.is_with(&holds[0]) && hold.length == hold.posed_length;
+        let is_still = |hold: &Hold| {
+            hold.is_with(&holds[0]) && hold.wring == [0.0; 2] && hold.length == hold.posed_length
+        };
         if holds.iter().all(is_still) {
             return None;
         }
@@ -329,7 +368,9 @@ impl OneSkin {
             // It fades to nothing where it is left out.
             let weight = (-loose).exp() - (-WEAK).exp();
             // Both signs are the same turn.
-            let own = Vec4::from(bone.turn);
+            let own = bone.turn_at(bone.along(q));
+            let away = bone.shift_with(own);
+            let own = Vec4::from(own);
             let share = weight
                 * if own.dot(Vec4::from(hold.turn)) < 0.0 {
                     -1.0
@@ -337,7 +378,7 @@ impl OneSkin {
                     1.0
                 };
             turn += own * share;
-            shift += bone.shift * share;
+            shift += away * share;
             longer += bone.stretch(q) * weight;
             total += weight;
         }
@@ -359,7 +400,7 @@ impl OneSkin {
     /// Returns where that ends, and how far off it is.
     fn follow(&self, hold: &Hold, p: Vec3, mut q: Vec3) -> (Vec3, f32) {
         let mut off = self.carry(hold, q) - p;
-        let mut back = Mat3::from_quat(hold.turn.inverse());
+        let mut back = Mat3::from_quat(hold.turn_at(hold.along(q)).inverse());
         let (mut is_fresh, mut stride) = (false, 1.0);
         for _ in 0..STEPS {
             if off.length() < EXACT * hold.thick {

@@ -2,7 +2,7 @@
 
 use flesh_kernel::{
     Armature, Bone, Contour, Field, Head, HeadMap, Joint, JointId, Mouth, Pose, Quat, Shaped,
-    Strap, Vec3,
+    Strap, Turning, Vec3,
 };
 
 /// A limb along Y whose three bones share one contour, with an oval, uneven outline.
@@ -209,5 +209,54 @@ fn an_ear_goes_with_its_head_whether_that_has_a_mouth_or_not() {
             let [was, is] = [was, is].map(|p| field.distance(p).value);
             assert!(is < 0.0 && was > 0.01, "{t} {was} {is} {}", mouth.is_some());
         }
+    }
+}
+
+/// A knee that twists the limb beyond it leaves the flesh behind where that starts, and it
+/// catches up along the way.
+#[test]
+fn skin_winds_along_a_limb_that_its_joint_twists() {
+    let (mut body, [knee, ankle]) = limb();
+    body.set_turning(
+        knee,
+        Turning::Hinge {
+            way: 0.0,
+            range: [-2.0, 2.0],
+            give: [0.0; 2],
+            twist: Turning::even(1.5),
+            follows: false,
+        },
+    );
+    assert!(body.wrings_beyond(knee));
+    let rest = body.compile().unwrap();
+    let mut pose = Pose::default();
+    pose.bend(knee, Quat::from_rotation_y(1.2));
+    // Something else has to bend too, or it is only the limb that turns.
+    pose.bend(ankle, Quat::from_rotation_x(0.5));
+    let field = body.compile_posed(&pose).unwrap();
+    assert!(field.one_skin().is_some());
+    // Where the outline is widest, seen along the limb.
+    let widest = |field: &Field, y: f32| {
+        let away = |i: usize| {
+            let angle = (i as f32 * 0.5).to_radians();
+            let way = Vec3::new(angle.sin(), 0.0, angle.cos());
+            let mut far = 0.0;
+            for _ in 0..60 {
+                far -= field.distance(Vec3::Y * y + way * far).value;
+            }
+            (far, angle)
+        };
+        (0..360)
+            .map(away)
+            .fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a })
+            .1
+    };
+    for (y, wound) in [(0.32, 0.08), (0.39, 0.36), (0.45, 0.6)] {
+        let turned = widest(&field, y) - widest(&rest, y);
+        let turned = turned.sin().atan2(turned.cos());
+        assert!(
+            (turned - wound).abs() < 0.12,
+            "{turned} instead of {wound} at {y}"
+        );
     }
 }

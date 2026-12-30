@@ -62,8 +62,8 @@ pub struct Joint {
     /// See [`Armature::set_glide`].
     pub glide: f32,
     /// How much of its twist wrings the limb before it, from 0 to 1. A hand turns over
-    /// because the whole forearm does, up to the elbow. At 0 all of that is right at the
-    /// joint.
+    /// because the whole forearm does, up to the elbow. An elbow wrings the limb beyond it
+    /// instead. At 0 all of that is right at the joint.
     pub wring: f32,
     /// How thick the hard bone inside of the flesh is here, as a share of that. `None` is as
     /// thick as usual. See [`Armature::core`].
