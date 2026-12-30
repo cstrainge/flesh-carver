@@ -5225,8 +5225,6 @@ impl Coat {
                 // In the crook of a joint the search ends far off as well. But there the skin
                 // does have a place. Only what goes along with its bone into other flesh was
                 // covered, and that has none even where the search happens to find one far away.
-                let (t, _) = axis(&owner.mold, start);
-                let miss = miss + q.distance(start) / radius(&owner.mold, t).max(1e-6);
                 if miss > LOST.0 {
                     let lost = ((miss - LOST.0) / (LOST.1 - LOST.0)).clamp(0.0, 1.0);
                     let lost = lost * lost * (3.0 - 2.0 * lost);

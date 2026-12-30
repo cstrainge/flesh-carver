@@ -1325,10 +1325,7 @@ fn clay_to_mold(posed: vec3f, skin: f32, skips: bool) -> vec4f {
             // In the crook of a joint the search ends far off as well. But there the skin does have
             // a place. Only what goes along with its bone into other flesh was covered, and that
             // has none even where the search happens to find one far away.
-            let mold = clay_bone(owner + 16u);
-            let thick = max(clay_radius(mold, clay_away(mold, start).x), 1e-6);
-            let gone = distance(q + off, start) / thick;
-            let miss = distance(slope, first_slope) + unsettled + 2.0 * (flat + left) + gone;
+            let miss = distance(slope, first_slope) + unsettled + 2.0 * (flat + left);
             let lost = smoothstep(CLAY_LOST.x, CLAY_LOST.y, miss);
             if lost > 0.0 {
                 let started = clay_bricks(start);
