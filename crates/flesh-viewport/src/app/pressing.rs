@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Why a brush does nothing where it was pressed.
+pub(super) const TOO_HARD: &str = "Plates are too hard to fold, and eyes and teeth take no clay.";
+
 impl App {
     /// Uses the tool on what is under the cursor. Returns `None` if there is nothing.
     pub(super) fn press(&mut self) -> Option<Drag> {
@@ -24,6 +27,9 @@ impl App {
             self.changed |= self.studio.lay_flat();
         }
         if let Some(drag) = self.press_split() {
+            return Some(drag);
+        }
+        if let Some(drag) = self.press_bend() {
             return Some(drag);
         }
         self.was_making = false;
@@ -475,7 +481,7 @@ impl App {
                 }
                 // The flesh is there, so what is in the way is bone.
                 self.studio.seen().raycast(eye, ray)?;
-                self.say("Plates are too hard to fold, and eyes and teeth take no clay.");
+                self.say(TOO_HARD);
                 Some(Drag::Done)
             }
             Tool::Vein => None,

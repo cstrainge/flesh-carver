@@ -22,6 +22,8 @@ program="$app/Contents/MacOS/flesh-carver"
 codesign --verify --strict --deep "$app"
 lipo "$program" -verify_arch arm64 x86_64
 [ -f "$app/Contents/Resources/LIBRARIES.txt" ]
+[ -f "$app/Contents/Resources/models/mantis.flesh" ]
+[ -f "$app/Contents/Resources/models/parts/claw.flesh" ]
 # Nothing that only a Mac with developer tools has.
 ! otool -L "$program" | grep -v ':$' | grep -v '^	/usr/lib/\|^	/System/'
 "$program" check "$creature"

@@ -944,7 +944,7 @@ pub(crate) fn bind(flesh: &Field, p: Vec3) -> Vec<Anchor> {
     // Crisp joints blend over too short a stretch for skin to follow, so the
     // scar spreads the bend over at least the thickness of the limb.
     let bone = &owner.posed;
-    let radius = p.distance(bone.start().lerp(bone.end(), bone.coords(p).t));
+    let radius = p.distance(bone.middle(bone.coords(p).t));
     let mut weights = flesh.weights(p, 2.0 * radius);
     // Only through a shared joint. A finger that happens to touch another must
     // not drag the other's scars along.

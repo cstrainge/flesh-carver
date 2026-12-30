@@ -170,19 +170,21 @@ fn hairs(lock: &Lock, number: u32) -> Vec<Strand> {
         let first = (told[1] as u32).wrapping_mul(1024);
         let seed = mixed(first.wrapping_add(index));
         let luck = |i: u32| chance(seed.wrapping_add(i));
-        let reach = 1.0 - 0.3 * luck(3) * luck(4) * spread;
+        // On a strip of its own a lock of fur would look like a leaf if they all went to its end.
+        let ragged = mix(1.0, mix(0.55, 1.0, luck(14).sqrt()), fur * spread);
+        let reach = (1.0 - 0.3 * luck(3) * luck(4) * spread) * ragged;
         let front = off(&told, seed, 0.5, spread, radius(0.5)).y;
         let thick = mix(1.0, 1.3, spread) / share.sqrt();
         let thick = thick * mix(1.0, FINE, fur * spread);
         let dots = (0..=STEPS).map(|i| {
             let t = i as f32 / STEPS as f32;
             let away = off(&told, seed, t * reach, spread, radius(t * reach));
-            let shade = mix(0.5, 1.0, smoothstep(-1.0, 0.8, away.y))
-                * mix(0.6, 1.0, smoothstep(0.0, 0.25, t))
+            let shade = mix(mix(0.5, 0.75, fur), 1.0, smoothstep(-1.0, 0.8, away.y))
+                * mix(mix(0.6, 0.8, fur), 1.0, smoothstep(0.0, 0.25, t))
                 * mix(0.7, 1.3, luck(5));
             Dot {
                 at: Vec2::new(away.x * radius(t * reach), t * reach),
-                half: thick * (1.0 - 0.7 * t * t),
+                half: thick * (1.0 - mix(0.7, 0.95, fur.max(1.0 - spread)) * t * t),
                 color: root.lerp(tip, t) * shade,
                 lean: (0.6 * away.x).clamp(-0.8, 0.8),
             }

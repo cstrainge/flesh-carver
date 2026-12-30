@@ -1,0 +1,16 @@
+{
+  "id": "sculpt",
+  "name": "Sculpt",
+  "version": "1.0.0",
+  "app": "0.1",
+  "tools": [
+    {
+      "id": "sculpt",
+      "label": "Sculpt",
+      "more": "Draw on the skin with the brush in hand",
+      "drives": "Sculpt",
+      "brushes": ["Clay", "Inflate", "Flat", "Crease", "Smooth", "Folds", "Bone"],
+      "draws": true
+    }
+  ]
+}

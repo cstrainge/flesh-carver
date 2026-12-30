@@ -13,7 +13,7 @@ use glam::Vec2;
 use rayon::prelude::*;
 
 use crate::{
-    Kind, Model, Piece, Shape,
+    Kind, Model, Piece, Shape, Undercoat,
     model::limbs,
     through::{Layers, Through},
     tint::{Corner, Relief, Stain},
@@ -146,7 +146,15 @@ pub fn bake<'a, E>(
             continue;
         }
         let who = who(&pieces, side);
-        let look = |piece: &Patch, spot: &Spot, uv| ground.look(piece, spot, uv);
+        let look = |piece: &Patch, spot: &Spot, uv| {
+            let mut look = ground.look(piece, spot, uv);
+            if matches!(kind, Kind::Skin | Kind::Plate)
+                && let Some((fur, hides)) = coats.under.over(spot.p)
+            {
+                look.color = shades(linear(look.color).lerp(fur, hides));
+            }
+            look
+        };
         let sheet = Sheet {
             who: &who,
             pieces: &pieces,
@@ -216,6 +224,8 @@ pub struct Coats {
     pub inside: Inside,
     /// The clay under all of that.
     pub shades: Shades,
+    /// Thick fur over all of that, which only a texture needs to know about.
+    pub under: Undercoat,
 }
 
 impl Coats {
@@ -1646,25 +1656,37 @@ fn from_pupil(pupil: Pupil, q: Vec3) -> f32 {
     }
 }
 
-/// The iris and the pupil are cut into a ball of clay. Keep it the same as `eye_cuts` in
-/// `viewport.wgsl`.
+/// How large the iris of a carved eye is, for that of a wet one, where its edge is, and how deep
+/// the pupil goes.
+const CARVED_IRIS: f32 = 0.72;
+const IRIS_CUT: f32 = 0.68;
+const PUPIL_CUT: f32 = 0.45;
+
+/// How deep the front of a carved eye is cut. Keep it the same as `eye_cut` in `viewport.wgsl`.
+fn eye_cut(place: Vec2, pupil: Pupil) -> f32 {
+    let at = place / CARVED_IRIS;
+    let from_middle = at.length();
+    let dish =
+        0.05 * (1.0 - smoothstep(0.62, IRIS_CUT, from_middle)) * smoothstep(0.1, 0.6, from_middle);
+    let mut hole = 1.0 - smoothstep(0.9, 1.05, from_pupil(pupil, at.extend(0.0)));
+    if pupil == Pupil::Round {
+        let hangs = Vec2::new(at.x + 0.05, (at.y - 0.18).min(0.0)).length();
+        hole *= smoothstep(0.065, 0.095, hangs);
+    }
+    dish.max(PUPIL_CUT * hole)
+}
+
+/// The iris and the pupil are cut into a ball of clay. The mesh stays round, so what little light
+/// gets into the cuts is part of the color.
 fn carved([iris, white]: [Vec3; 2], eye: &PosedEye, p: Vec3) -> Vec3 {
     let q = eye.gaze.inverse() * (p - eye.center) / eye.size;
     if q.z <= 0.0 {
         return white;
     }
-    let from_middle = q.truncate().length();
-    let side = (from_middle - 0.68) / 0.07;
-    let groove = 0.6 * (-side * side).exp();
-    let hole = 1.0 - smoothstep(0.85, 1.1, from_pupil(eye.pupil, q));
-    let glint = 1.0 - smoothstep(0.07, 0.11, q.truncate().distance(Vec2::new(-0.09, 0.13)));
-    let left = if eye.pupil == Pupil::Round {
-        1.0 - glint
-    } else {
-        1.0
-    };
-    let flat = white.lerp(iris, 1.0 - smoothstep(0.62, 0.7, from_middle));
-    flat.lerp(0.12 * white, groove.max(hole * left))
+    let edge = IRIS_CUT * CARVED_IRIS;
+    let share = 1.0 - smoothstep(0.9 * edge, edge, q.truncate().length());
+    let deep = eye_cut(q.truncate(), eye.pupil);
+    white.lerp(iris, share) * (1.0 - 0.9 * smoothstep(0.02, 0.5 * PUPIL_CUT, deep))
 }
 
 fn painted_eye([iris, white]: [Vec3; 2], eye: &PosedEye, p: Vec3) -> Vec3 {
@@ -1729,6 +1751,17 @@ fn smoothstep(from: f32, to: f32, v: f32) -> f32 {
 
 fn bits(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// The other way around than [`shades`].
+fn linear(color: [u8; 3]) -> Vec3 {
+    Vec3::from(color.map(|v| {
+        let v = f32::from(v) / 255.0;
+        match v <= 0.040_45 {
+            true => v / 12.92,
+            false => ((v + 0.055) / 1.055).powf(2.4),
+        }
+    }))
 }
 
 /// An amount of light as the screen takes it (sRGB).

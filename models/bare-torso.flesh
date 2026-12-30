@@ -1,0 +1,11 @@
+// Hips, waist and chest, ready for limbs.
+creature creature {
+  anatomy {
+    bone body {
+      points   = [(0, 0, 0), (0, 0.2, 0.02), (0, 0.42, 0), (0, 0.64, -0.02)]
+      radius   = [0.145, 0.115, 0.165, 0.06]
+      aspect   = [1.55, 1.4, 1.6, 1]
+      softness = 0.08
+    }
+  }
+}
