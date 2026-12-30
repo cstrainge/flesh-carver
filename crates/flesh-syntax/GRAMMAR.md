@@ -444,7 +444,8 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 ## Fusing
 
 Flesh melts where it is connected: around the joint that two bones share, and near the
-place where a limb leaves the body. Everywhere else it only touches. `fuse fuse1 { parts =
+place where a limb leaves the body. Everywhere else it only touches. Limbs that overlap at
+rest keep the shape they were built with, and only what a pose adds is squeezed out. `fuse fuse1 { parts =
 [arm_left, body] }` melts two limbs together wherever they meet. The viewport writes this
 too. A limb can be fused with itself. `parts` can hold more than two limbs, and then each of
 them melts with all the others. Cutting off a limb takes it out of the list, and a `fuse` with
