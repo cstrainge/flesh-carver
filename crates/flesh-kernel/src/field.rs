@@ -1166,6 +1166,19 @@ impl Field {
         self.hide.as_ref()
     }
 
+    /// The light of bare skin at a point: clay, or what soft skin in a gap is painted with.
+    pub fn bare_light(&self, p: Vec3) -> Vec3 {
+        let plates = self.plates.iter().filter(|plate| !plate.windows.is_empty());
+        let near = plates.filter(|plate| p.distance(plate.center) < plate.radius);
+        let mut found = near.flat_map(|plate| {
+            let q = plate.inside(p);
+            let windows = plate.windows.iter().filter(move |window| window.holds(q));
+            windows.filter_map(|window| window.paint())
+        });
+        let clay = || self.shades().of_kind(Stuff::Flesh);
+        found.next().unwrap_or_else(clay)
+    }
+
     /// What the skin at a point of the surface wears. There is nothing inside of mouths.
     pub fn worn(&self, p: Vec3) -> Option<Worn> {
         self.worn_from(self.pulled(self.undrifted(p)).at)

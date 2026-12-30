@@ -1196,6 +1196,12 @@ impl Document {
         for (name, new, old, plain) in [
             ("color", form.color, old.color, plain.color),
             ("tip_color", form.tip_color, old.tip_color, plain.tip_color),
+            (
+                "seat_color",
+                form.seat_color,
+                old.seat_color,
+                plain.seat_color,
+            ),
         ] {
             if new != plain || old != plain {
                 lines.push((name, hex(new)));

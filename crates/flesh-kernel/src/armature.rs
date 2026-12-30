@@ -1185,6 +1185,7 @@ impl Armature {
                     thick: from.radius.max(1e-4),
                     open,
                     lean: now.reject_from_normalized(axis),
+                    color: crate::light(limb.bone.form.seat_color),
                 };
                 (way != Vec3::ZERO).then_some((first, window))
             })

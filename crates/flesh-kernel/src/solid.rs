@@ -40,6 +40,8 @@ pub struct Form {
     /// from 0 to 1.
     pub tip_color: Vec3,
     pub fade: f32,
+    /// The color of the soft skin in the gap that `seat` opens.
+    pub seat_color: Vec3,
     /// How uneven the color is, from 0 for flat to 1 for dark and light blotches.
     pub mottle: f32,
     /// How glossy it is there, from 0 to 1.
@@ -61,6 +63,7 @@ impl Default for Form {
             rings: 12.0,
             color: Stuff::Claw.shown(),
             tip_color: Stuff::ClawTip.shown(),
+            seat_color: Stuff::Flesh.shown(),
             fade: 0.0,
             mottle: 0.0,
             shine: 0.3,
@@ -99,8 +102,12 @@ impl Form {
             Some("rings must be within 1 to 60")
         } else if !(narrowest..=widest).contains(&self.width) {
             Some("width must be within 0.05 to 14")
-        } else if !(self.hook.is_finite() && self.color.is_finite() && self.tip_color.is_finite()) {
-            Some("hook, color and tip_color must be finite")
+        } else if !(self.hook.is_finite()
+            && self.color.is_finite()
+            && self.tip_color.is_finite()
+            && self.seat_color.is_finite())
+        {
+            Some("hook, color, tip_color and seat_color must be finite")
         } else {
             None
         }

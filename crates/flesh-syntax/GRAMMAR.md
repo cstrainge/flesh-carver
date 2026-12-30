@@ -365,7 +365,8 @@ blade is a mix of these, and each goes for the whole limb except `solid`.
    right at it. That is what makes a nail, a claw or a horn look set in the flesh.
 7. `seat` is for a limb that comes out of something hard, from 0 for none to 1. It opens a gap
    around it there, with a raised rim and soft, folded skin further in, so that the limb can
-   swing. The gap stays where it is when the limb moves.
+   swing. The gap stays where it is when the limb moves. `seat_color` is the color of that skin,
+   and without one it is clay.
 8. `ridges` is how deep the grooves around it are, from 0 to 1, and `rings` how many there are
    along it, up to 60. Without `ridges` there are none.
 9. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1. Without a color it is

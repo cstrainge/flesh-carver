@@ -640,6 +640,19 @@ impl App {
                     self.studio.set_solid(handle, solid, form);
                 }
             }
+            Action::GapColor(color) => {
+                self.tuning = Some(Tuning::Dial);
+                if let Some(handle) = self.selected()
+                    && let Some((solid, form)) = self.studio.solid(handle)
+                {
+                    let [color] = self.bare([Stuff::Flesh], [light(color.into())]);
+                    let form = Form {
+                        seat_color: shown(color),
+                        ..form
+                    };
+                    self.studio.set_solid(handle, solid, form);
+                }
+            }
             Action::WholeLimb => {
                 self.is_whole = true;
                 self.studio.open_solid(None);

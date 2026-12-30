@@ -834,6 +834,35 @@ const WINDOW_FOLDS = 3.2;
 const WINDOW_SPREAD = 0.18;
 const WINDOW_EDGE = 0.16;
 
+const WINDOW_UNDER = 0.4;
+
+// The color of bare skin at `p`, which is `clay` unless it is painted soft skin in an opening.
+// Keep it the same as `bare_light` in the kernel's field.rs.
+fn bare_light(p: vec3f, clay: vec3f) -> vec3f {
+    for (var i = 0u; i < sizes.plates && spend(); i++) {
+        if plates[i].windows == 0u || distance(p, plates[i].center) >= plates[i].radius {
+            continue;
+        }
+        let q = in_plate(i, p);
+        let first = plates[i].first + plates[i].count;
+        for (var k = 0u; k < plates[i].windows; k++) {
+            let root = corners[first + 4u * k];
+            let axis = corners[first + 4u * k + 1u];
+            let paint = corners[first + 4u * k + 3u];
+            let offset = q - root.xyz;
+            let along = dot(offset, axis.xyz);
+            let out = length(offset - axis.xyz * along);
+            let open = corners[first + 4u * k + 2u].w;
+            let wide = root.w * (1.0 + WINDOW_GAP * open + WINDOW_UNDER)
+                + WINDOW_SPREAD * max(along, 0.0);
+            if paint.w > 0.0 && along >= -root.w && along < axis.w && out < wide {
+                return paint.xyz;
+            }
+        }
+    }
+    return clay;
+}
+
 struct Opened {
     hard: f32,
     // Distance to the soft skin that closes the openings.
@@ -847,9 +876,9 @@ fn plate_opened(index: u32, q: vec3f, whole: f32) -> Opened {
     var soft = 1e6;
     let first = plates[index].first + plates[index].count;
     for (var i = 0u; i < plates[index].windows && spend(); i++) {
-        let root = corners[first + 3u * i];
-        let axis = corners[first + 3u * i + 1u];
-        let lean = corners[first + 3u * i + 2u];
+        let root = corners[first + 4u * i];
+        let axis = corners[first + 4u * i + 1u];
+        let lean = corners[first + 4u * i + 2u];
         let unit = root.w;
         let open = lean.w;
         let offset = q - root.xyz;

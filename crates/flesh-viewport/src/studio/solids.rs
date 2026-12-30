@@ -365,6 +365,20 @@ mod tests {
         assert_eq!(count(&studio), 0);
         dial(&mut studio, leg, "Solid", 1.0);
         assert_eq!(count(&studio), 2, "one for each leg");
+        // Its soft skin is clay until somebody paints it, and then on both sides.
+        let paints = |studio: &Studio| {
+            let plates = studio.flesh().plates().iter();
+            let windows = plates.flat_map(|plate| &plate.windows);
+            windows.filter_map(|window| window.paint()).count()
+        };
+        assert_eq!(paints(&studio), 0);
+        let (solid, form) = studio.solid(leg).unwrap();
+        let green = Form {
+            seat_color: Vec3::new(0.4, 0.6, 0.2),
+            ..form
+        };
+        studio.set_solid(leg, solid, green);
+        assert_eq!(paints(&studio), 2);
         assert!(
             studio
                 .flesh()

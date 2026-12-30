@@ -546,7 +546,7 @@ pub(crate) struct PlateShape {
 impl PlateShape {
     /// Where its corners and its openings are.
     pub fn corners(&self) -> Range<usize> {
-        self.first as usize..(self.first + self.count + 3 * self.windows) as usize
+        self.first as usize..(self.first + self.count + 4 * self.windows) as usize
     }
 
     /// The same but for that, and for its colors.
@@ -646,6 +646,9 @@ pub(crate) fn plate_shapes(field: &Field) -> (Vec<PlateShape>, Vec<[f32; 4]>) {
             corners.push(window.root.extend(window.thick).into());
             corners.push(window.axis.extend(window.long).into());
             corners.push(window.lean.extend(window.open).into());
+            let paint = window.paint();
+            let is_painted = f32::from(u8::from(paint.is_some()));
+            corners.push(paint.unwrap_or_default().extend(is_painted).into());
         }
     }
     (plates, corners)

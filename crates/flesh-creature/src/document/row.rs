@@ -198,6 +198,7 @@ impl Document {
             "cover",
             "color",
             "tip_color",
+            "seat_color",
             "fade",
             "mottle",
             "shine",

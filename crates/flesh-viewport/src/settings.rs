@@ -2193,6 +2193,12 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             act: |colors| Action::SolidColors([colors[0], colors[1]]),
         });
     }
+    if let Some(color) = desk.gap_color {
+        list.push(Setting::Colors {
+            colors: vec![("Skin in the gap", color)],
+            act: |colors| Action::GapColor(colors[0]),
+        });
+    }
     if desk.turning.is_some() {
         list.push(Setting::Own(Own::Lock));
         list.extend(set_limits(desk));

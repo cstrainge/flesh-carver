@@ -1929,6 +1929,11 @@ fn form(properties: &Properties<'_>) -> Result<Form, &'static str> {
             Some(Value::Color(color)) => shown(*color),
             Some(_) => return Err("tip_color"),
         },
+        seat_color: match properties.get("seat_color") {
+            None => plain.seat_color,
+            Some(Value::Color(color)) => shown(*color),
+            Some(_) => return Err("seat_color"),
+        },
         fade: number("fade", plain.fade, part)?,
         mottle: number("mottle", plain.mottle, part)?,
         bulge: number("bulge", plain.bulge, part)?,

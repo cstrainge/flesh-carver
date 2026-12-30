@@ -1,6 +1,6 @@
 use glam::Vec3;
 
-use crate::PosedPlate;
+use crate::{PosedPlate, Stuff};
 
 /// How much further than the limb a window is wide, how high its rim is and how far out,
 /// how deep the soft skin lies in it, and how high its folds are, in radii of the limb.
@@ -38,6 +38,8 @@ pub struct Window {
     pub open: f32,
     /// Which way the limb leans out of the axis, as long as the sine of how far.
     pub lean: Vec3,
+    /// The color of the soft skin in it, as light.
+    pub color: Vec3,
 }
 
 /// What is left of something hard with a window in it.
@@ -121,6 +123,20 @@ impl Window {
         hard + SUNK * self.open * unit - high * wave
     }
 
+    /// If soft skin at `p` belongs to it.
+    pub(crate) fn holds(&self, p: Vec3) -> bool {
+        let from = p - self.root;
+        let along = from.dot(self.axis);
+        let out = from.reject_from_normalized(self.axis).length();
+        let wide = self.thick * (1.0 + GAP * self.open + UNDER) + SPREAD * along.max(0.0);
+        (-self.thick..self.long).contains(&along) && out < wide
+    }
+
+    /// Its color, or `None` if it is clay.
+    pub fn paint(&self) -> Option<Vec3> {
+        (!Stuff::Flesh.is_unpainted(self.color)).then_some(self.color)
+    }
+
     /// Cuts it into what is `hard` away from `p`.
     pub(crate) fn cut(&self, p: Vec3, hard: f32) -> Cut {
         let from = p - self.root;
@@ -168,6 +184,7 @@ mod tests {
             thick: 0.5,
             open: 1.0,
             lean: Vec3::ZERO,
+            color: Vec3::ZERO,
         }
     }
 

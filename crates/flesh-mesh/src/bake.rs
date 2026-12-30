@@ -845,7 +845,7 @@ impl<'a> Ground<'a> {
     /// What all looks and sculpted scars come to at a point of the skin, where `out` is the way
     /// out.
     pub(crate) fn skin_tint(&self, p: Vec3, out: Vec3, near: Near) -> Stain {
-        let flesh = self.field.shades().of_kind(Stuff::Flesh);
+        let flesh = self.field.bare_light(p);
         let asks_under = self.coats.iter().any(|coat| {
             let places = &coat.finish.places;
             places.muscle > 0 || places.bone > 0
@@ -1447,7 +1447,8 @@ impl<'a> Ground<'a> {
 
         let (muscle, bone, raw) = self.under(p);
         let clay = field.shades();
-        let [flesh, gums] = [Stuff::Flesh, Stuff::Mouth].map(|stuff| clay.of_kind(stuff));
+        let gums = clay.of_kind(Stuff::Mouth);
+        let flesh = field.bare_light(p);
         let mouths = field.heads().iter().map(|head| {
             let color = head
                 .mouth
