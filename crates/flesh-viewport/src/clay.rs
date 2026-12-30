@@ -17,7 +17,7 @@ const BONES_FOR_LOOKS: usize = 22;
 const LOOKS: &str = "looks for all";
 /// Words of a patch of solid clay.
 const PATCH: usize = 20;
-const BONE: usize = 35;
+const BONE: usize = 36;
 const CELL: usize = 67;
 const PAGE_WORDS: usize = PAGE.div_ceil(2);
 
@@ -477,7 +477,7 @@ fn bone_words(coat: &Coat) -> Vec<u32> {
         words.extend(shape(&bone.now, bone.around.len() as u32).as_flattened());
         words.extend(shape(&bone.mold, list).as_flattened());
         words.extend(bone.now.wring().map(f32::to_bits));
-        words.push(bone.hold.to_bits());
+        words.extend([bone.hold, bone.firm].map(f32::to_bits));
         lists.extend(bone.around.iter().map(|i| *i as u32));
     }
     words.extend(lists);

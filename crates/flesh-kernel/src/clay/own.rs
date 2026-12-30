@@ -8,7 +8,7 @@ use glam::{Quat, Vec3};
 use super::{Clay, Dab, EMPTY, FINER, NODES, Page, SIDE, children};
 use crate::{
     Here, OUT, Recipe, Scar, TURN, TaperedCapsule,
-    recipe::{Mixed, SIZE},
+    recipe::{COVER, Mixed, SIZE},
 };
 
 /// How far off [`Here::Hollow`] looks, in widths.
@@ -83,6 +83,13 @@ impl Clay {
             .is_some_and(|own| own.mixed.looks_at(here))
     }
 
+    /// Whether the dab in hand only carries clay along, and how far at most.
+    pub(super) fn own_carries(&self) -> Option<f32> {
+        let own = self.own.as_ref()?;
+        let recipe = &own.recipe;
+        recipe.only_drags().then(|| recipe.furthest(&own.mixed))
+    }
+
     /// Whether a dab does nothing to a page for sure.
     pub(super) fn own_skips(&self, own: &Own, dab: &Dab, corner: Vec3, voxel: f32) -> bool {
         let half = 0.5 * SIDE as f32 * voxel / dab.width;
@@ -131,6 +138,17 @@ impl Clay {
         evens
     }
 
+    /// How much of a mask a dab covers, at each node of a page.
+    pub(super) fn own_cover(&self, own: &Own, dab: &Dab, corner: Vec3, voxel: f32) -> Box<Page> {
+        let mut wants = [false; OUT.len()];
+        wants[COVER] = true;
+        let shows = |here: Here, page: &mut Page| {
+            self.show(own, dab, corner, voxel, here, page, None);
+        };
+        let [.., cover] = own.recipe.run(&own.mixed, wants, shows);
+        cover.unwrap_or_else(|| Box::new(EMPTY))
+    }
+
     /// One page after a dab, or `None` if that changes nothing.
     #[expect(clippy::too_many_arguments)]
     pub(super) fn own_shape(
@@ -145,6 +163,9 @@ impl Clay {
     ) -> Option<Box<Page>> {
         let voxel = self.step(grid);
         let recipe = &own.recipe;
+        let carries = recipe.only_drags();
+        // One of the grids brings the skin of the body itself.
+        let brings_body = !carries || self.is_own(dab, grid);
         let brick = ((corner - self.low) / (SIDE as f32 * voxel)).round();
         let brick = brick.to_array().map(|x| x as i32);
         let is_plain = grid == 1
@@ -152,7 +173,7 @@ impl Clay {
                 .iter()
                 .all(|at| self.page_at(*at, 2).is_none());
         let looks = |here: &[Here]| here.iter().any(|here| own.mixed.looks_at(*here));
-        let others = (looks(&[Here::Depth, Here::Clay]) || recipe.drags()).then(|| {
+        let others = (looks(&[Here::Depth, Here::Clay]) || recipe.drags() && !carries).then(|| {
             if is_plain {
                 return self.coarse_height(brick, false);
             }
@@ -184,11 +205,11 @@ impl Clay {
             before: before.as_deref(),
         };
         let mut wants = [true; OUT.len()];
-        wants[1] = false;
+        (wants[1], wants[COVER]) = (false, false);
         let shows = |here: Here, page: &mut Page| {
             self.show(own, dab, corner, voxel, here, page, Some(&known));
         };
-        let [rise, _, side, ahead, up] = recipe.run(&own.mixed, wants, shows);
+        let [rise, _, side, ahead, up, _] = recipe.run(&own.mixed, wants, shows);
         let ways = [
             (
                 side,
@@ -214,9 +235,15 @@ impl Clay {
                 .sum();
             if way != Vec3::ZERO {
                 let source = q + way * dab.width;
-                let drawn = self.rough_base(q) - self.rough_base(source);
-                let others = others.as_ref().map_or(0.0, |others| others[i]);
-                change += self.lookup(source, false) - others + drawn - before;
+                if brings_body {
+                    change += self.rough_base(q) - self.rough_base(source);
+                }
+                change += if carries {
+                    self.sample(source, grid, false) - before
+                } else {
+                    let others = others.as_ref().map_or(0.0, |others| others[i]);
+                    self.lookup(source, false) - others - before
+                };
             }
             if change == 0.0 {
                 continue;
@@ -270,7 +297,9 @@ impl Clay {
             }
         };
         let place = |i: usize| corner + node(i) * voxel;
-        let height = |q: Vec3| self.lookup(q, false);
+        // Paint is no height, and the skin that it is on is all there is.
+        let is_paint = self.mask.is_some();
+        let height = |q: Vec3| if is_paint { 0.0 } else { self.lookup(q, false) };
         // How far the body is, and what is known of that already.
         let body = |i: usize| match known.and_then(|known| known.base) {
             Some(base) => base[i],
@@ -278,9 +307,10 @@ impl Clay {
         };
         let clay = |i: usize| match known.and_then(|known| Some((known.old, known.others?))) {
             Some((old, others)) => old[i] + others[i],
-            None => height(place(i)),
+            None => self.lookup(place(i), false),
         };
         let less = width.recip();
+        let as_paint = if is_paint { 1.0 } else { less };
         match here {
             Here::Side => {
                 let across = dab.spot.across();
@@ -299,7 +329,8 @@ impl Clay {
                 }
             }
             Here::Body => fill(page, less, body),
-            Here::Clay => fill(page, less, clay),
+            Here::Clay => fill(page, as_paint, clay),
+            Here::Depth if is_paint => fill(page, less, body),
             Here::Depth => match known {
                 Some(&Known {
                     old,
@@ -315,8 +346,8 @@ impl Clay {
                 _ => fill(page, less, |i| body(i) - clay(i)),
             },
             Here::Before => match known.and_then(|known| known.before) {
-                Some(before) => fill(page, less, |i| before[i]),
-                None => fill(page, less, |i| self.lookup(place(i), true)),
+                Some(before) => fill(page, as_paint, |i| before[i]),
+                None => fill(page, as_paint, |i| self.lookup(place(i), true)),
             },
             Here::Level => {
                 let (at, out) = dab.flanks[0];
@@ -412,7 +443,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::{Anchor, Armature, Bone, Brush, Field, Joint};
+    use crate::{Anchor, Armature, Bone, Brush, Field, Joint, Mask};
 
     const NEAR: &str = "much = strength * press\nflat = fade((abs(up) - 0.2) / 0.4)\n\
         by_body = fade(abs(body) / 0.45 - 0.4)\n";
@@ -450,7 +481,7 @@ mod tests {
         ),
         (
             Brush::Pinch,
-            0.2,
+            0.01,
             "detail = 0.5
              thick = 0.6
              from_side = 0.9 * much * side * fade(away) * flat / 7.1111",
@@ -540,6 +571,48 @@ mod tests {
             clay.lookup(clay.land(q, 0.02).0, false)
         });
         places.collect()
+    }
+
+    #[test]
+    fn a_recipe_paints_a_mask_as_the_round_brush_does() {
+        let text = "cover = abs(strength) * press * fade((away - 0.2) / 0.8)";
+        let recipe = Arc::new(Recipe::new("round", text, &[]).unwrap());
+        let body = arm();
+        let clay = Clay::new(body.clone());
+        let name: Arc<str> = "dirt".into();
+        let painted = |strokes: &[Scar]| {
+            let mut mask = Mask::new(name.clone(), &body);
+            let strokes: Vec<_> = strokes.iter().map(|scar| vec![scar.clone()]).collect();
+            mask.follow(&body, &strokes);
+            let places = (0..6000).map(|i| {
+                let turn = (i % 100) as f32 * std::f32::consts::TAU / 100.0;
+                let q = Vec3::new(
+                    0.2 * turn.sin(),
+                    0.3 + 0.006 * (i / 100) as f32,
+                    0.2 * turn.cos(),
+                );
+                let paint = mask.clay(None).unwrap();
+                paint.lookup(clay.land(q, 0.02).0, false)
+            });
+            places.collect::<Vec<_>>()
+        };
+        for width in [0.03, 0.12] {
+            let round = |strength| line(&clay, &Scar::painting(name.clone(), width, strength));
+            let own = |strength| {
+                let blank = Scar::own(recipe.clone(), width, strength).on_mask(name.clone());
+                line(&clay, &blank)
+            };
+            // What is painted, and what is left where it gets wiped off again.
+            let theirs = [painted(&[round(0.8)]), painted(&[round(0.8), round(-0.5)])];
+            let ours = [painted(&[own(0.8)]), painted(&[own(0.8), own(-0.5)])];
+            for (a, b) in theirs.iter().zip(&ours) {
+                let most = a.iter().copied().fold(0.0, f32::max);
+                assert!(most > 0.2, "{width}: {most}");
+                let both = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+                let off = both.fold(0.0, f32::max);
+                assert!(off < 1e-3, "{width}: {off}");
+            }
+        }
     }
 
     /// The brushes that come with the app can be written as recipes, which do the same and

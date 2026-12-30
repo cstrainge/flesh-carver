@@ -156,7 +156,7 @@ fn blend_fills_crooks_and_shares_the_rest() {
     assert_eq!(blend(3.0, 2.0, 0.0, 9.0).distance.value, 2.0);
     // On the joint's own ball it adds a fifth of that, to hide seams.
     assert_near(blend(1.0, 1.0, 0.4, 1.0).distance.value, 0.98, 1e-6);
-    assert_eq!(blend(1.0, 0.9, 0.4, 1.0).distance.value, 0.9);
+    assert_eq!(blend(1.0, 0.8, 0.4, 1.0).distance.value, 0.8);
 
     assert_eq!(blend(1.0, 1.0, 0.4, 1.0).share, 0.5);
     assert_eq!(blend(1.0, 2.0, 0.4, 1.0).share, 0.0);
@@ -400,5 +400,41 @@ fn a_bone_can_run_the_way_its_front_faces() {
         }
         let above = bone.distance(Vec3::new(0.0, 0.3, 0.5)).value;
         assert!((above - 0.274).abs() < 2e-3, "{above}");
+    }
+}
+
+#[test]
+fn the_inner_side_of_a_slight_bend_is_one_hollow_curve() {
+    // Along the inside of a bent limb the skin turns one way only. With a ridge and a groove
+    // it would turn back and forth.
+    for (bend, softness) in [(10.0f32, 0.05), (25.0, 0.02), (25.0, 0.055), (50.0, 0.05)] {
+        let joint = |p, radius| Joint::new(p, radius, softness);
+        let way = |angle: f32| Vec3::new(angle.sin(), angle.cos(), 0.0);
+        let half = 0.5 * bend.to_radians();
+        let mut limb = Armature::new("a", joint(-0.4 * way(-half), 0.047));
+        let middle = limb.grow(
+            Armature::ROOT,
+            "b",
+            joint(Vec3::ZERO, 0.047),
+            Bone::default(),
+        );
+        limb.grow(middle, "c", joint(0.4 * way(half), 0.047), Bone::default());
+        let field = limb.compile().unwrap();
+        let skin: Vec<f32> = (-80..=80)
+            .map(|i| {
+                let from = Vec3::new(1.0, 0.0005 * i as f32, 0.0);
+                field.raycast(from, Vec3::NEG_X).unwrap().x
+            })
+            .collect();
+        let step = 8;
+        let turns =
+            (step..skin.len() - step).map(|i| skin[i - step] - 2.0 * skin[i] + skin[i + step]);
+        let most = turns.clone().fold(f32::MIN, f32::max);
+        let least = turns.fold(f32::MAX, f32::min);
+        // The little softness that hides seams still swells by a hair.
+        assert!(
+            most > 0.0 && least > -0.002 * softness,
+            "{bend} {softness}: {least} {most}"
+        );
     }
 }

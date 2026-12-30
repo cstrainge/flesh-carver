@@ -92,8 +92,16 @@ pub const SIZE: &str = "size";
 pub const TURN: &str = "turn";
 
 /// What comes out of a recipe: how far the skin moves out, how much of the way it goes to being
-/// as even as what is around it, and where the clay is brought from.
-pub const OUT: [&str; 5] = ["rise", "evens", "from_side", "from_ahead", "from_up"];
+/// as even as what is around it, where the clay is brought from, and how much of a mask is painted.
+pub const OUT: [&str; 6] = [
+    "rise",
+    "evens",
+    "from_side",
+    "from_ahead",
+    "from_up",
+    "cover",
+];
+pub(crate) const COVER: usize = 5;
 
 /// What a recipe can say about the whole brush.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -364,7 +372,33 @@ impl Recipe {
 
     /// Whether it brings clay from somewhere else.
     pub fn drags(&self) -> bool {
-        self.out[2..].iter().any(Option::is_some)
+        self.out[2..COVER].iter().any(Option::is_some)
+    }
+
+    /// Whether it paints a mask, where the dab that covers the most at a place counts.
+    pub fn paints(&self) -> bool {
+        self.out[COVER].is_some()
+    }
+
+    /// Whether that is all it does. Then clay of each fineness gets carried by itself, and
+    /// nothing fine is lost on the way.
+    pub fn only_drags(&self) -> bool {
+        self.drags() && !self.paints() && self.out[..2].iter().all(Option::is_none)
+    }
+
+    /// How far it brings clay from at most, in widths.
+    pub fn furthest(&self, mixed: &Mixed) -> f32 {
+        let within = [-1.0, 1.0];
+        let bounds = self.bounds(mixed, |here| match here {
+            Here::Side | Here::Ahead | Here::Up => Some(within),
+            Here::Away => Some([0.0, 1.0]),
+            _ => None,
+        });
+        let ways = self.out[2..COVER].iter().flatten().map(|i| {
+            let [low, high] = bounds[*i as usize];
+            low.abs().max(high.abs()).min(1.0)
+        });
+        ways.map(|way| way * way).sum::<f32>().sqrt()
     }
 
     /// Leaves out the steps that nothing goes on from.
@@ -532,6 +566,17 @@ impl Recipe {
         wants: [bool; OUT.len()],
         here: impl Fn(Here) -> Option<[f32; 2]>,
     ) -> bool {
+        let bounds = self.bounds(mixed, here);
+        let mut out = self
+            .out
+            .iter()
+            .zip(wants)
+            .filter_map(|(out, wants)| out.filter(|_| wants));
+        out.all(|i| bounds[i as usize] == [0.0; 2])
+    }
+
+    /// The least and the most that each step can come to.
+    fn bounds(&self, mixed: &Mixed, here: impl Fn(Here) -> Option<[f32; 2]>) -> Vec<[f32; 2]> {
         let mut bounds: Vec<[f32; 2]> = Vec::with_capacity(self.steps.len());
         for (i, step) in self.steps.iter().enumerate() {
             if self.is_even[i] {
@@ -554,12 +599,7 @@ impl Recipe {
             let is_sound = !bound[0].is_nan() && !bound[1].is_nan();
             bounds.push(if is_sound { bound } else { ANY });
         }
-        let mut out = self
-            .out
-            .iter()
-            .zip(wants)
-            .filter_map(|(out, wants)| out.filter(|_| wants));
-        out.all(|i| bounds[i as usize] == [0.0; 2])
+        bounds
     }
 }
 
@@ -1017,7 +1057,9 @@ mod tests {
     fn value(text: &str, here: impl Fn(Here) -> f32) -> f32 {
         let recipe = Recipe::new("test", text, &["size"]).unwrap();
         let mixed = recipe.mix(&[0.5, 1.0, 0.0, 0.1, 0.01, 7.0, 0.25]);
-        let [rise, ..] = recipe.run(&mixed, [true; 5], |what, page| page.fill(here(what)));
+        let [rise, ..] = recipe.run(&mixed, [true; OUT.len()], |what, page| {
+            page.fill(here(what))
+        });
         rise.unwrap()[17]
     }
 
@@ -1106,11 +1148,11 @@ mod tests {
                     let low = random(here as usize);
                     is_known(here).then(|| [low, low + wide(here)])
                 };
-                if !recipe.is_nothing(&mixed, [true; 5], bounds) {
+                if !recipe.is_nothing(&mixed, [true; OUT.len()], bounds) {
                     continue;
                 }
                 skipped += 1;
-                let [rise, ..] = recipe.run(&mixed, [true; 5], |here, page| {
+                let [rise, ..] = recipe.run(&mixed, [true; OUT.len()], |here, page| {
                     for (i, value) in page.iter_mut().enumerate() {
                         let share = noise::hash(i as u32, here as u32, k);
                         *value =
@@ -1149,7 +1191,7 @@ mod tests {
         let start = std::time::Instant::now();
         let mut sum = 0.0;
         for _ in 0..count {
-            let [rise, ..] = recipe.run(&mixed, [true; 5], |_, page| {
+            let [rise, ..] = recipe.run(&mixed, [true; OUT.len()], |_, page| {
                 *page = std::hint::black_box(line)
             });
             sum += rise.unwrap()[7];

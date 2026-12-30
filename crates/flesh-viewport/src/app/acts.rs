@@ -6,6 +6,7 @@ use super::{opening::Source, *};
 
 impl App {
     pub fn act(&mut self, action: Action) {
+        self.under_pointer.set(None);
         if self.waits_for_plugin(Some(&action)) {
             return;
         }
