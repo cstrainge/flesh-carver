@@ -19,6 +19,9 @@ pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const HIDING: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// For soft edges, and while something moves.
 const SAMPLES: [u32; 2] = [4, 1];
+/// Half the least width of a hair for each of those, in pixels. Four samples find thinner ones,
+/// and fade them by how little of the pixel they fill.
+const LEAST: [f64; 2] = [0.15, 0.25];
 /// The most strands in a lock, and how far apart the numbers of their first strands are.
 const STRIDE: u32 = 1024;
 /// How many triangles all hair is drawn with at most. A graphics card that takes too long over
@@ -488,14 +491,18 @@ impl HairLayer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |count, vertex, fragment, topology| {
+        let pipeline = |count, least, vertex, fragment, topology| {
+            let constants = [("LEAST", least)];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(fragment),
                 layout: Some(&pipelines),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some(vertex),
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: if vertex == "strand" { &constants } else { &[] },
+                        ..Default::default()
+                    },
                     buffers: &[],
                 },
                 primitive: wgpu::PrimitiveState {
@@ -525,16 +532,19 @@ impl HairLayer {
             })
         };
         Self {
-            pipelines: SAMPLES.map(|count| {
+            pipelines: [0, 1].map(|kind| {
+                let (count, least) = (SAMPLES[kind], LEAST[kind]);
                 [
                     pipeline(
                         count,
+                        least,
                         "cover",
                         "body",
                         wgpu::PrimitiveTopology::TriangleList,
                     ),
                     pipeline(
                         count,
+                        least,
                         "strand",
                         "hair",
                         wgpu::PrimitiveTopology::TriangleStrip,
@@ -841,6 +851,44 @@ mod tests {
         for i in changed {
             assert!(i % 120 < 40 && i / 120 < 30, "hair shows at pixel {i}");
         }
+    }
+
+    #[test]
+    fn a_hair_thinner_than_a_pixel_is_faint() {
+        let Ok(gpu) = Gpu::open(&wgpu::Instance::default(), None) else {
+            eprintln!("skipped: no graphics device");
+            return;
+        };
+        let studio = Studio::new(clawed_arm());
+        let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        let frame = Frame {
+            camera,
+            size: [120, 90],
+            samples: 1,
+            show_bones: false,
+            bone_strength: 1.0,
+            lit_bone: None,
+            hot_handle: None,
+            tool: Tool::Pose,
+            ground: None,
+            light: Light::default(),
+        };
+        let away = camera.eye().distance(studio.flesh().bounding_sphere().0);
+        let corner = camera.eye() + camera.ray(-0.55, 0.4) * away;
+        let pixel = away / 90.0;
+        let mut renderer = Renderer::new(&gpu, SNAPSHOT, &studio);
+        let bare = pixels(&gpu, &renderer, &frame).unwrap();
+        let mut shows = |radius: f32| -> u32 {
+            let mut lock = upright(corner, 12.0 * pixel, radius);
+            lock.strands = 1;
+            renderer.set_hair(&gpu, &studio, &[lock]);
+            let hairy = pixels(&gpu, &renderer, &frame).unwrap();
+            let off = bare.iter().zip(&hairy).map(|(a, b)| a.abs_diff(*b));
+            off.map(u32::from).sum()
+        };
+        let (thin, wide) = (shows(0.01 * pixel), shows(pixel));
+        assert!(thin > 0, "it is gone");
+        assert!(4 * thin < wide, "{thin} of {wide}");
     }
 
     #[test]
