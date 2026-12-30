@@ -6,6 +6,7 @@
 //! how it made each one, and as long as nobody has changed it by other means, it can
 //! still be tuned.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use flesh_creature::pieces::FanShape as Shape;
@@ -98,6 +99,10 @@ pub(super) struct Made {
     twins: FanNames,
 }
 
+/// How much thinner than its plan says a joint of a fan is. The bone inside a head gets that way
+/// where the skin around it is pushed in.
+type Thinner = HashMap<String, f32>;
+
 /// A fan in the hand.
 pub(super) struct FanGrab {
     pub(super) before: Body,
@@ -110,6 +115,7 @@ pub(super) struct FanGrab {
     pub(super) piece: Option<Arc<Piece>>,
     /// The parts that it replaces.
     old: [FanNames; 2],
+    thin: Thinner,
     work: Work,
     /// What the wheel has turned and nothing has come of yet.
     pub(super) wheel: f32,
@@ -367,13 +373,21 @@ impl Studio {
         for name in made.names.rays.iter().chain(&made.twins.rays) {
             bare.remove(bare.find(&format!("{name}.1"))?);
         }
+        let flesh = bare.compile().ok()?;
+        let bare = before.moved_to(bare);
+        let old = [made.names.clone(), made.twins.clone()];
+        let thin = match made.plan.shape.has_heads {
+            true => thinner(&bare, &flesh, made, &old, &before.armature)?,
+            false => Thinner::new(),
+        };
         Some(FanGrab {
-            flesh: bare.compile().ok()?,
-            bare: before.moved_to(bare),
+            flesh,
+            bare,
             before,
             plan: Some(made.plan.clone()),
             piece: None,
-            old: [made.names.clone(), made.twins.clone()],
+            old,
+            thin,
             work,
             wheel: 0.0,
             has_moved: false,
@@ -460,6 +474,7 @@ impl Studio {
             plan: None,
             piece: self.piece_to_copy().cloned(),
             old: Default::default(),
+            thin: Thinner::new(),
             work: Work::Pull {
                 seat,
                 center,
@@ -549,10 +564,11 @@ impl Studio {
         if let Some(piece) = &grab.piece {
             return self.show_piece(grab, piece);
         }
+        let thin = &grab.thin;
         let body = grab.plan.as_ref().and_then(|plan| {
             let mut plan = plan.clone();
             let halves = plan.settle(&grab.bare.armature, self.mirror);
-            build(&grab.bare, &grab.flesh, &plan, halves, &grab.old)
+            build(&grab.bare, &grab.flesh, &plan, halves, &grab.old, thin)
         });
         let body = body.map_or_else(|| grab.bare.clone(), |(body, ..)| body);
         self.pose = self.pose.carried(&self.armature, &body.armature);
@@ -614,7 +630,9 @@ impl Studio {
         let kept = grab.plan.as_ref().and_then(|plan| {
             let mut plan = plan.clone();
             let halves = plan.settle(&grab.bare.armature, self.mirror);
-            let (body, fans, names) = build(&grab.bare, &grab.flesh, &plan, halves, &grab.old)?;
+            let thin = &grab.thin;
+            let (body, fans, names) =
+                build(&grab.bare, &grab.flesh, &plan, halves, &grab.old, thin)?;
             let (body, names) = match &mut self.document {
                 Some(document) => write(document, &fans, halves, &grab.old)?,
                 None => (body, names),
@@ -1067,6 +1085,7 @@ fn build(
     plan: &Plan,
     halves: Halves,
     old: &[FanNames; 2],
+    thin: &Thinner,
 ) -> Option<(Body, Vec<Fan>, [FanNames; 2])> {
     let rays = plan.rays(&bare.armature, flesh, halves);
     let fan = |rays| Fan {
@@ -1079,13 +1098,41 @@ fn build(
         Halves::Twins(_) => twins(&bare.armature, &rays),
         _ => None,
     };
-    let fans: Vec<Fan> = std::iter::once(rays).chain(twin).map(fan).collect();
+    let mut fans: Vec<Fan> = std::iter::once(rays).chain(twin).map(fan).collect();
     let names = names(&bare.armature, plan, halves, old);
+    for (fan, names) in fans.iter_mut().zip(&names) {
+        for (ray, name) in fan.rays.iter_mut().zip(&names.rays) {
+            for (i, (_, radius)) in ray.points.iter_mut().enumerate() {
+                *radius *= thin.get(&format!("{name}.{i}")).unwrap_or(&1.0);
+            }
+        }
+    }
     let mut body = bare.clone();
     for (fan, names) in fans.iter().zip(&names) {
         add(&mut body, fan, names)?;
     }
     Some((body, fans, names))
+}
+
+/// Which joints of a fan are thinner on a body than its plan says.
+fn thinner(
+    bare: &Body,
+    flesh: &Field,
+    made: &Made,
+    old: &[FanNames; 2],
+    body: &Armature,
+) -> Option<Thinner> {
+    let (planned, ..) = build(bare, flesh, &made.plan, made.halves, old, &Thinner::new())?;
+    let planned = &planned.armature;
+    let radius = |body: &Armature, name: &str| Some(body.joint_at_rest(body.find(name)?).radius);
+    let names = old.iter().flat_map(|names| &names.rays);
+    let names =
+        names.flat_map(|ray| (0..=made.plan.shape.bones).map(move |i| format!("{ray}.{i}")));
+    let thin = names.filter_map(|name| {
+        let share = radius(body, &name)? / radius(planned, &name)?;
+        (share < 1.0 - 1e-4).then_some((name, share))
+    });
+    Some(thin.collect())
 }
 
 /// Names that nothing on the body has. They stay as they are while a fan is in hand, so
@@ -1307,7 +1354,14 @@ impl Made {
             points: Vec::new(),
         };
         let old = [self.names.clone(), self.twins.clone()];
-        let made = build(&bare, &flesh, &self.plan, self.halves, &old);
+        let made = build(
+            &bare,
+            &flesh,
+            &self.plan,
+            self.halves,
+            &old,
+            &Thinner::new(),
+        );
         let Some((made, ..)) = made else {
             return false;
         };
@@ -1319,7 +1373,9 @@ impl Made {
                 let (Some(a), Some(b)) = (a, b) else {
                     return false;
                 };
-                a.position.distance(b.position) < SLACK && (a.radius - b.radius).abs() < SLACK
+                let is_as_thick = (a.radius - b.radius).abs() < SLACK;
+                let is_thinner = self.plan.shape.has_heads && b.radius < a.radius;
+                a.position.distance(b.position) < SLACK && (is_as_thick || is_thinner)
             })
         });
         let web = |body: &Armature, name: &str| {

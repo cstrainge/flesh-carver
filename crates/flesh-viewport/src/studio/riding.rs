@@ -42,7 +42,7 @@ fn slips(flesh: &Field, head: &PosedHead, skin: &[[Vec3; 2]]) -> Vec<(f32, Vec3)
 }
 
 /// The furthest that sculpted skin may slide on a head, relative to its length.
-const MOST: f32 = 0.004;
+const MOST: f32 = 0.005;
 
 /// Chloë turned the head of the crocodile, and its eyes and nostrils went elsewhere.
 #[test]

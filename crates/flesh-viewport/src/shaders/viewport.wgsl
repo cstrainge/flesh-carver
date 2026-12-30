@@ -392,6 +392,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
         makes_short = false;
         goes_short = false;
         found = flesh;
+        found_ball = is_ball;
         let slope = min(flesh.slope, 1.15 * steep);
         // Until the flesh is close, scars cannot matter. This keeps their steeper
         // slope from slowing down the whole ray.
@@ -561,6 +562,9 @@ var<private> takes_care: bool;
 
 // What the last ray that met the creature came upon.
 var<private> found: Flesh;
+// Whether an eyeball was the nearest of what is hard there. Asking again where the ray ends would
+// not do, because that can be a little further on.
+var<private> found_ball: bool;
 
 // What a ray does: follow the samples, look for the exact place, or look at the flesh all along.
 // Where it passes close by, it first looks for how close it gets.
@@ -804,9 +808,8 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let bare_tissue = mix(lined, view.mouth.xyz, socket);
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
     if head_data[1] > 0.0 {
-        let eyed = with_eyes(p, 1e6);
-        if eyed.ball < layers.skin && eyed.ball <= layers.hard {
-            return eyeball(eye_at(eyed.index), p, n, ray, shadow, occlusion);
+        if found_ball && layers.hard < layers.skin {
+            return eyeball(eye_at(with_eyes(p, 1e6).index), p, n, ray, shadow, occlusion);
         }
     }
     let skin = layers.skin - scar.raised + scar.carved;

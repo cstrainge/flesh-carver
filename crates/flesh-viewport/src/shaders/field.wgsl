@@ -2370,6 +2370,9 @@ struct Melted {
     horizon: f32,
 }
 
+// Whether an eyeball is the nearest of what is hard at the last place.
+var<private> is_ball: bool = false;
+
 // How far under the skin of a head with a mouth the last place was. `with_heads` only makes it
 // more, so set it to 0 before.
 var<private> under_skin: f32;
@@ -3573,6 +3576,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         if pulled.stretch != 1.0 {
             ball = with_eyes(posed, 1e6).ball;
         }
+        is_ball = ball <= layers.hard;
         layers.hard = min(layers.hard, ball);
         layers.slope = max(layers.slope, head_data[6]);
     }

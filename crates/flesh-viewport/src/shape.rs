@@ -99,6 +99,8 @@ pub(crate) struct Pinch {
     /// The end that it is near, and how the way out of that looks, until it is clear whether
     /// the pull goes along there.
     near_end: Option<(usize, Vec3)>,
+    /// How straight the pull has to go along there, as the cosine of the angle.
+    straight: f32,
     length: f32,
     /// What other limbs have under the skin of the head.
     under: Vec<Under>,
@@ -176,6 +178,15 @@ impl Under {
 const NEAR_END: f32 = 0.35;
 /// How straight, as the cosine of the angle.
 const STRAIGHT: f32 = 0.85;
+/// The same where the skin slants toward the end.
+const SLANTS: f32 = 0.7;
+/// How much of the head at each end only goes in and out there. Further in, skin that faces that
+/// way can be pulled to the side as well, such as a wedge or a lip.
+const TIP: f32 = 0.12;
+
+/// How much further than the hand skin goes at most when it goes mostly toward the camera or
+/// away from it.
+const MOST_GAIN: f32 = 1.5;
 
 /// Skin that faces this much along a head is the end of it, where that rounds off. The
 /// brow over a snout can face as much to the front.
@@ -533,13 +544,17 @@ impl Studio {
         let seen = out.reject_from_normalized(facing);
         // From straight ahead, the tip can only go to the side.
         let end = end.filter(|_| seen.length() >= LEAST_SEEN);
+        let from_end = spot.along.min(1.0 - spot.along);
+        let slants = end.filter(|_| from_end > TIP);
+        let end = end.filter(|_| slants.is_none());
         let seen = match end {
             Some(_) => seen,
             None => spot.out.reject_from_normalized(facing),
         };
         // The side of a snout, seen from the side, can go along it too.
         let near_end = match spot.along {
-            along if along > 1.0 - NEAR_END => Some((1, front)),
+            _ if slants == Some(0) => Some((0, -front)),
+            along if slants.is_some() || along > 1.0 - NEAR_END => Some((1, front)),
             along if along < NEAR_END => Some((0, -front)),
             _ => None,
         };
@@ -559,6 +574,7 @@ impl Studio {
             covered: (spot.away / skin.max(1e-4)).clamp(1.0, MOST_COVERED),
             end,
             near_end,
+            straight: if slants.is_some() { SLANTS } else { STRAIGHT },
             length,
             size: self.pinch_size,
             spot,
@@ -581,11 +597,12 @@ impl Studio {
                 return true;
             }
             pinch.near_end = None;
-            if pull.normalize().dot(seen.normalize()).abs() > STRAIGHT {
+            if pull.normalize().dot(seen.normalize()).abs() > pinch.straight {
                 (pinch.end, pinch.seen) = (Some(end), seen);
             }
         }
-        let by = pull.dot(pinch.seen) / pinch.seen.length_squared();
+        let looks = pinch.seen.length();
+        let by = pull.dot(pinch.seen) / (looks * looks.max(1.0 / MOST_GAIN));
         let away = pinch.spot.away.max(1e-4);
         let HeadSpot { along, around, .. } = pinch.spot;
         // The nose, or the crown of a skull, can go in further than the bone inside if that gets
