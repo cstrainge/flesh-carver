@@ -511,4 +511,27 @@ mod tests {
         }
         assert!(walls > 5, "{walls}");
     }
+
+    #[test]
+    fn a_brush_with_a_formula_stops_too() {
+        let [rest, bones] = limb();
+        let recipe = crate::Recipe::new("dig", "rise = -0.3 * fade(away)", &[]).unwrap();
+        let recipe = Arc::new(recipe);
+        let gaps_with = |stops: bool| {
+            let mut strokes = dig(&rest, 0.09, 3, true);
+            let (_, body) = sculpted_with(&rest, &strokes);
+            let clay = Clay::new(rest.clone());
+            let mut scar = Scar::own(recipe.clone(), 0.05, 1.0).with_stop(stops);
+            for i in 0..9 {
+                let from = Vec3::new(0.0, 0.36 + 0.01 * i as f32, 1.0);
+                scar.extend(clay.bind(body.raycast(from, -Vec3::Z).unwrap()));
+            }
+            strokes.push(vec![scar]);
+            let (_, body) = sculpted_with(&rest, &strokes);
+            least(&gaps(&body, &bones))
+        };
+        let [stops, breaks] = [true, false].map(gaps_with);
+        assert!(stops > -0.0005, "{stops}");
+        assert!(breaks < -0.003, "{breaks}");
+    }
 }

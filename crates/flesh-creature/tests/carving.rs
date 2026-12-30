@@ -576,7 +576,8 @@ fn cuts_and_what_they_show_are_kept() {
     assert!(cut.clone().count() == 7 && cut.clone().filter(|scar| scar.cuts()).count() == 6);
     assert_eq!(cut.clone().filter(|scar| scar.tapers()).count(), 1);
     assert_eq!(cut.clone().filter(|scar| scar.stops()).count(), 3);
-    assert_eq!(cut.filter(|scar| scar.gash() == charred).count(), 4);
+    // How a cut looks is only kept where there is one.
+    assert_eq!(cut.filter(|scar| scar.gash() == charred).count(), 3);
 }
 
 #[test]
