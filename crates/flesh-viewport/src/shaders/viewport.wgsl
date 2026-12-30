@@ -167,12 +167,10 @@ fn surface_normal(p: vec3f, h: f32, skin: f32) -> vec3f {
     }
     clay_measure(p, h * sqrt(3.0), skin);
     var slope = vec3f(0.0);
-    goes_short = true;
     for (var i = 0u; i < 4u; i++) {
         let way = cube_corner(i);
         slope += way * field_distance(p + way * h);
     }
-    goes_short = false;
     clay_measured();
     return normalize(slope);
 }
@@ -348,17 +346,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
             }
             break;
         }
-        // Looks that close in on the skin are next to each other. How far off a fold is, which a
-        // short list does not know, only matters to one that walks.
-        goes_short = state != WALKS && distance(p, short_at) < 0.5 * short_reach;
-        makes_short = !goes_short;
-        if makes_short {
-            let edge = map_number(MAP_EDGE);
-            short_reach = clamp(4.0 * view.pixel * t, SHORT_LEAST * edge, SHORT_MOST * edge);
-        }
         let flesh = flesh_in(p, view.flesh_slope, cell.at);
-        makes_short = false;
-        goes_short = false;
         found = flesh;
         let slope = min(flesh.slope, 1.15 * steep);
         // Until the flesh is close, scars cannot matter. This keeps their steeper
@@ -963,7 +951,6 @@ fn pixels_away(point: vec3f, ray: vec3f) -> f32 {
 // The color, and how far straight ahead the body is, or 0 where there is none.
 fn shade(uv: vec2f) -> vec4f {
     steps_left = MOST_STEPS;
-    short_at = vec3f(1e30);
     let ray = normalize(view.forward + view.right * uv.x + view.up * uv.y);
     var color = background(uv);
     var t = -1.0;
