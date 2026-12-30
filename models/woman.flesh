@@ -70,7 +70,7 @@ creature woman {
         [0.847, 0.860, 0.883, 0.937, 1.022, 0.922, 0.779, 0.672, 0.534, 0.531, 0.492, 0.457, 0.425, 0.394, 0.368, 0.345, 0.328, 0.318, 0.315, 0.315, 0.318, 0.315, 0.315, 0.318, 0.328, 0.345, 0.368, 0.394, 0.425, 0.457, 0.492, 0.531, 0.534, 0.672, 0.779, 0.922, 1.022, 0.937, 0.883, 0.860],
         [0.846, 0.859, 0.888, 0.937, 1.072, 0.963, 0.823, 0.956, 0.692, 0.592, 0.575, 0.535, 0.510, 0.485, 0.468, 0.439, 0.414, 0.400, 0.396, 0.402, 0.414, 0.402, 0.396, 0.400, 0.414, 0.439, 0.468, 0.485, 0.510, 0.535, 0.575, 0.592, 0.692, 0.956, 0.823, 0.963, 1.072, 0.937, 0.888, 0.859],
       ]
-      turns = [cone(35deg, 0deg, 0deg, 30deg), cone(14deg, 0deg, 0deg, 10deg), cone(14deg, 0deg, 0deg, 10deg), cone(14deg, 0deg, 0deg, 10deg), cone(30deg, 0deg, 0deg, 25deg), cone(30deg, 0deg, 0deg, 25deg), cone(30deg, 0deg, 0deg, 25deg)]
+      turns = [free, cone(14deg, 0deg, 0deg, 10deg), cone(14deg, 0deg, 0deg, 10deg), cone(14deg, 0deg, 0deg, 10deg), cone(30deg, 0deg, 0deg, 25deg), cone(30deg, 0deg, 0deg, 25deg), cone(30deg, 0deg, 0deg, 25deg)]
     }
     bone head {
       parent = spine.points[6]
@@ -104,7 +104,7 @@ creature woman {
         [1.707, 1.920, 1.868, 1.815, 1.807, 1.806, 1.815, 1.800, 1.765, 1.639, 1.564, 1.634, 1.703, 1.750, 1.796, 1.888, 2.017, 2.041, 1.961, 1.872, 1.676, 1.491, 1.429, 1.465],
         [1.441, 1.607, 1.508, 1.411, 1.341, 1.225, 1.242, 1.397, 1.600, 1.609, 1.653, 1.716, 1.771, 1.854, 1.880, 1.936, 1.872, 1.827, 1.797, 1.775, 1.672, 1.521, 1.406, 1.364],
       ]
-      turns = [cone(22deg, 0deg, 0deg, 10deg), lock]
+      turns = [cone(30deg, 0deg, 0deg, 10deg), lock]
     }
     bone shoulder_right {
       parent = spine.points[4.108]
@@ -130,7 +130,7 @@ creature woman {
         [1.707, 1.465, 1.429, 1.491, 1.676, 1.872, 1.961, 2.041, 2.017, 1.888, 1.796, 1.750, 1.703, 1.634, 1.564, 1.639, 1.765, 1.800, 1.815, 1.806, 1.807, 1.815, 1.868, 1.920],
         [1.441, 1.364, 1.406, 1.521, 1.672, 1.775, 1.797, 1.827, 1.872, 1.936, 1.880, 1.854, 1.771, 1.716, 1.653, 1.609, 1.600, 1.397, 1.242, 1.225, 1.341, 1.411, 1.508, 1.607],
       ]
-      turns = [cone(22deg, 0deg, 0deg, 10deg), lock]
+      turns = [cone(30deg, 0deg, 0deg, 10deg), lock]
     }
     bone arm_left {
       parent = shoulder_left.points[1]
@@ -168,7 +168,7 @@ creature woman {
         [0.590, 0.538, 0.482, 0.454, 0.453, 0.475, 0.526, 0.595, 0.621, 0.598, 0.609, 0.623, 0.627, 0.586, 0.517, 0.474, 0.458, 0.478, 0.528, 0.591],
         [0.603, 0.563, 0.505, 0.457, 0.431, 0.433, 0.461, 0.523, 0.610, 0.632, 0.641, 0.602, 0.513, 0.446, 0.399, 0.386, 0.398, 0.438, 0.506, 0.593],
       ]
-      turns = [cone(100deg, 0deg, 0deg, 80deg), hinge(0deg, -39deg, 106deg, 0deg, 75deg, 0), hinge(75.3deg, -65deg, 75deg, 25deg, 10deg)]
+      turns = [cone(140deg, 0deg, 0deg, 130deg), hinge(0deg, -39deg, 106deg, 0deg, 75deg, 0), hinge(75.3deg, -65deg, 75deg, 25deg, 10deg)]
     }
     bone arm_right {
       parent = shoulder_right.points[1]
@@ -206,7 +206,7 @@ creature woman {
         [0.590, 0.591, 0.528, 0.478, 0.458, 0.474, 0.517, 0.586, 0.627, 0.623, 0.609, 0.598, 0.621, 0.595, 0.526, 0.475, 0.453, 0.454, 0.482, 0.538],
         [0.603, 0.593, 0.506, 0.438, 0.398, 0.386, 0.399, 0.446, 0.513, 0.602, 0.641, 0.632, 0.610, 0.523, 0.461, 0.433, 0.431, 0.457, 0.505, 0.563],
       ]
-      turns = [cone(100deg, 0deg, 0deg, 80deg), hinge(0deg, -39deg, 106deg, 0deg, 75deg, 0), hinge(-75.3deg, -65deg, 75deg, 25deg, 10deg)]
+      turns = [cone(140deg, 0deg, 0deg, 130deg), hinge(0deg, -39deg, 106deg, 0deg, 75deg, 0), hinge(-75.3deg, -65deg, 75deg, 25deg, 10deg)]
     }
     bone hip_left {
       parent = spine.points[0]
@@ -324,7 +324,7 @@ creature woman {
         [0.635, 0.653, 0.647, 0.597, 0.524, 0.464, 0.425, 0.397, 0.376, 0.363, 0.357, 0.359, 0.366, 0.379, 0.396, 0.419, 0.449, 0.488, 0.536, 0.585, 0.632, 0.663, 0.657, 0.626, 0.589, 0.556, 0.534, 0.518, 0.501, 0.485, 0.474, 0.470, 0.472, 0.481, 0.497, 0.517, 0.549, 0.589, 0.614, 0.623],
         [0.759, 0.765, 0.754, 0.698, 0.608, 0.522, 0.470, 0.443, 0.423, 0.403, 0.389, 0.375, 0.368, 0.365, 0.366, 0.374, 0.392, 0.426, 0.476, 0.548, 0.617, 0.627, 0.584, 0.532, 0.499, 0.486, 0.488, 0.501, 0.510, 0.508, 0.507, 0.510, 0.518, 0.536, 0.566, 0.606, 0.656, 0.708, 0.745, 0.756],
       ]
-      turns = [cone(75deg, 0deg, 50deg, 40deg), hinge(180deg, -11deg, 134deg, 3deg, 12deg, 0), cone(35deg, 0deg, 0deg, 15deg)]
+      turns = [cone(95deg, 0deg, 48deg, 45deg), hinge(180deg, -11deg, 134deg, 3deg, 12deg, 0), cone(35deg, 0deg, 0deg, 15deg)]
     }
     bone leg_right {
       parent = hip_right.points[2]
@@ -372,7 +372,7 @@ creature woman {
         [0.635, 0.623, 0.614, 0.589, 0.549, 0.517, 0.497, 0.481, 0.472, 0.470, 0.474, 0.485, 0.501, 0.518, 0.534, 0.556, 0.589, 0.626, 0.657, 0.663, 0.632, 0.585, 0.536, 0.488, 0.449, 0.419, 0.396, 0.379, 0.366, 0.359, 0.357, 0.363, 0.376, 0.397, 0.425, 0.464, 0.524, 0.597, 0.647, 0.653],
         [0.759, 0.756, 0.745, 0.708, 0.656, 0.606, 0.566, 0.536, 0.518, 0.510, 0.507, 0.508, 0.510, 0.501, 0.488, 0.486, 0.499, 0.532, 0.584, 0.627, 0.617, 0.548, 0.476, 0.426, 0.392, 0.374, 0.366, 0.365, 0.368, 0.375, 0.389, 0.403, 0.423, 0.443, 0.470, 0.522, 0.608, 0.698, 0.754, 0.765],
       ]
-      turns = [cone(75deg, 0deg, 50deg, 40deg), hinge(-180deg, -11deg, 134deg, 3deg, 12deg, 0), cone(35deg, 0deg, 0deg, 15deg)]
+      turns = [cone(95deg, 0deg, 48deg, 45deg), hinge(-180deg, -11deg, 134deg, 3deg, 12deg, 0), cone(35deg, 0deg, 0deg, 15deg)]
     }
     bone foot_left {
       parent = leg_left.points[2]
@@ -2506,7 +2506,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_thumb_right {
@@ -2516,7 +2515,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_index_left {
@@ -2526,7 +2524,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_index_right {
@@ -2536,7 +2533,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_middle_left {
@@ -2546,7 +2542,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_middle_right {
@@ -2556,7 +2551,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_ring_left {
@@ -2566,7 +2560,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_ring_right {
@@ -2576,7 +2569,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_little_left {
@@ -2586,7 +2578,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_little_right {
@@ -2596,7 +2587,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_big_toe_left {
@@ -2606,7 +2596,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_big_toe_right {
@@ -2616,7 +2605,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_second_toe_left {
@@ -2626,7 +2614,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_second_toe_right {
@@ -2636,7 +2623,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_third_toe_left {
@@ -2646,7 +2632,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_third_toe_right {
@@ -2656,7 +2641,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_fourth_toe_left {
@@ -2666,7 +2650,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_fourth_toe_right {
@@ -2676,7 +2659,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_little_toe_left {
@@ -2686,7 +2668,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     plate nail_little_toe_right {
@@ -2696,7 +2677,6 @@ creature woman {
       depth = 1.35
       swell = 0
       sharp = [0, 6]
-      color = #5A2A2C
       shine = 0.5
     }
     eye eye_left {

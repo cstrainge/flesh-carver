@@ -160,10 +160,7 @@ impl Shell {
                     .on_click(cx.listener(|this, _, _, cx| this.show_about(cx))),
             )
             .child(div().flex_1())
-            .children(
-                desk.can_go_back
-                    .then(|| press("Never mind", Action::GoBack)),
-            );
+            .child(press("Never mind", Action::GoBack));
         let grid = div()
             .id(("prefabs", open as usize))
             .flex()
@@ -223,6 +220,7 @@ impl Shell {
             .child(card.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
+                    // The first click may only be there to get to the window.
                     if can_go_back {
                         this.act(Action::GoBack, window, cx);
                     }

@@ -9,8 +9,8 @@ use rayon::prelude::*;
 
 use crate::{
     Clay, Coat, Crease, Distance, Drift, Fold, Meeting, Member, Mouth, OneSkin, Pad, Pelt,
-    PosedEye, PosedHead, PosedPelt, PosedPlate, PosedSac, PosedTug, Press, Shaped, Stiff,
-    TaperedCapsule, WebPanel, Worn,
+    PosedEye, PosedHead, PosedPelt, PosedPlate, PosedSac, PosedTug, Press, Shades, Shaped, Stiff,
+    Stuff, TaperedCapsule, WebPanel, Worn,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, FULL_SEAM, NO_BALL, melt, seam},
     memo::{Digest, Key},
@@ -47,6 +47,66 @@ struct Near {
     members: Vec<Member>,
     /// Which of those are in each group.
     groups: Vec<Vec<usize>>,
+    /// The same for smaller cells inside of it, where it is crowded, each once something was
+    /// measured there.
+    finer: OnceLock<Box<[OnceLock<Near>]>>,
+}
+
+impl Near {
+    /// More members than this are worth a closer look.
+    const MANY: usize = 10;
+    /// How often a cell is cut up at most, and into how many along each side.
+    const DEPTH: usize = 2;
+    const FINER: usize = 3;
+
+    /// What of this matters to one of the smaller cells in it, which starts at `corner`.
+    fn within(&self, field: &Field, corner: Vec3, side: f32) -> Self {
+        let mut parts: Vec<_> = self.members.iter().map(|member| member.part).collect();
+        parts.sort_unstable();
+        parts.dedup();
+        let near = field.reaching(&parts, corner, side);
+        let mut places = vec![None; self.members.len()];
+        let mut members = Vec::new();
+        let kept = self.members.iter().zip(&mut places);
+        for (member, place) in kept.filter(|(member, _)| near.contains(&member.part)) {
+            *place = Some(members.len());
+            members.push(*member);
+        }
+        let mut groups = Vec::new();
+        for group in &self.groups {
+            let group: Vec<_> = group.iter().filter_map(|i| places[*i]).collect();
+            if !group.is_empty() && !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+        Self {
+            members,
+            groups,
+            finer: OnceLock::new(),
+        }
+    }
+
+    /// What matters at `p`, in a cell that starts at `corner` and has sides this long.
+    fn at(&self, field: &Field, p: Vec3, mut corner: Vec3, mut side: f32) -> &Self {
+        let mut cell = self;
+        for _ in 0..Self::DEPTH {
+            if cell.members.len() <= Self::MANY {
+                break;
+            }
+            side /= Self::FINER as f32;
+            let last = Vec3::splat(Self::FINER as f32 - 1.0);
+            let own = ((p - corner) / side).floor().clamp(Vec3::ZERO, last);
+            corner += own * side;
+            let [x, y, z] = own.to_array().map(|v| v as usize);
+            let finer = cell
+                .finer
+                .get_or_init(|| (0..Self::FINER.pow(3)).map(|_| OnceLock::new()).collect());
+            let whole = cell;
+            cell = finer[(z * Self::FINER + y) * Self::FINER + x]
+                .get_or_init(|| whole.within(field, corner, side));
+        }
+        cell
+    }
 }
 
 /// How far a point is from each of some members and from the balls they start from, once
@@ -127,7 +187,10 @@ impl Shortcuts {
         let block = &self.blocks[place(at, Self::BLOCKS)];
         let cells = block.get_or_init(|| self.look(field, self.low + at * self.block));
         let own = ((from - at) * Self::CELLS as f32).min(Vec3::splat(Self::CELLS as f32 - 1.0));
-        Some(&cells[place(own, Self::CELLS)])
+        let own = own.floor();
+        let side = self.block / Self::CELLS as f32;
+        let corner = self.low + at * self.block + own * side;
+        Some(cells[place(own, Self::CELLS)].at(field, p, corner, side))
     }
 }
 
@@ -323,6 +386,8 @@ pub struct Field {
     /// Whether these are the bones inside of a creature.
     is_bones: bool,
     hide: Option<PosedPelt>,
+    /// What all that nobody painted looks like.
+    shades: Shades,
     joint_detail: Option<Arc<dyn Detail>>,
     shortcuts: Option<Arc<Shortcuts>>,
     flesh_slope: f32,
@@ -411,6 +476,7 @@ impl Field {
             is_looking_back: false,
             is_bones: false,
             hide: None,
+            shades: Shades::STANDARD,
             joint_detail: None,
             shortcuts: None,
             flesh_slope: 1.0,
@@ -581,7 +647,8 @@ impl Field {
     /// is between `least` and `most`, unless it is further open anyway.
     pub fn with_mouths_ajar(&self, least: f32, most: f32) -> Self {
         const TRIES: usize = 5;
-        let shut = self.without_openings();
+        let mut shut = self.without_openings();
+        shut.wear(None);
         let chins: Vec<Vec<Vec3>> = self.heads.iter().map(|head| shut.chin(head)).collect();
         let ajar = |head: &PosedHead| head.mouth.map_or(most, |mouth| mouth.ajar(least, most));
         let most: Vec<f32> = self.heads.iter().map(ajar).collect();
@@ -604,7 +671,8 @@ impl Field {
 
     /// Places all over the skin of a lower jaw, where no other flesh covers it.
     fn chin(&self, head: &PosedHead) -> Vec<Vec3> {
-        const STEPS: usize = 10;
+        // Few of them end up on the jaw.
+        const STEPS: usize = 20;
         let Some(mouth) = head.mouth else {
             return Vec::new();
         };
@@ -635,7 +703,12 @@ impl Field {
             }
         }
         if let Some(hide) = &self.hide {
-            open.hide = Some(hide.moved(|p| open.opened(self.closed(p))));
+            open.hide = None;
+            open.measure();
+            // Pieces are where the skin would be if it did not sink in, and `wear_at` looks there.
+            let whole = open.without_stretched_skin().with_shortcuts();
+            let bare = open.without_openings().with_shortcuts();
+            open.hide = Some(hide.moved(&whole, &bare, |p| open.opened(self.closed(p))));
         }
         open.measure();
         open
@@ -653,10 +726,28 @@ impl Field {
         still
     }
 
+    /// The same where jaws stretch no skin, however far they are open.
+    pub fn without_stretched_skin(&self) -> Self {
+        let mut plain = self.clone();
+        let mouths = plain
+            .heads
+            .iter_mut()
+            .filter_map(|head| head.mouth.as_mut());
+        mouths.for_each(|mouth| mouth.folds = 0.0);
+        plain.measure();
+        plain
+    }
+
     /// Where a point of the skin goes when the mouths [opened](Self::with_mouths_open) for
     /// it are at rest again.
     pub fn closed(&self, p: Vec3) -> Vec3 {
         self.heads.iter().fold(p, |p, head| head.relaxed(p))
+    }
+
+    /// The same for a mesh, where nothing may be left behind between the lips.
+    pub fn closed_lips(&self, p: Vec3) -> Vec3 {
+        let heads = self.heads.iter();
+        heads.fold(p, |p, head| head.relaxed_lips(p))
     }
 
     /// The other way: where a point of the skin goes that is given with the jaws as they are
@@ -808,6 +899,12 @@ impl Field {
         field
     }
 
+    /// Distance to the skin as it shows, drawn up to the plates that came through it. Those
+    /// stick out of [`whole_skin`](Self::whole_skin) without that.
+    pub fn shown_skin(&self, p: Vec3) -> f32 {
+        self.skin(p, self.undrifted(p))
+    }
+
     /// Whether the surface at a point is a plate, an eye or a tooth, and not skin.
     pub fn is_hard_at(&self, p: Vec3) -> bool {
         self.hard(p) < self.skin(p, self.undrifted(p))
@@ -929,6 +1026,7 @@ impl Field {
         field.look_back(self.is_looking_back);
         // Scales go by places. Those of the rest have no skin left to show on.
         field.wear(self.hide.clone());
+        field.shades = self.shades;
         Some(field)
     }
 
@@ -1078,7 +1176,12 @@ impl Field {
     /// Puts scales and the like on the skin, or takes them off. They go where the bones and
     /// the clay are now, so they have to be put on again when those change.
     pub fn set_hide(&mut self, pelt: Option<&Pelt>) {
-        self.hide = pelt.map(|pelt| pelt.posed(self));
+        // Pieces are where the skin would be if it did not sink in, and `wear_at` looks there.
+        let sinks = |head: &PosedHead| head.mouth.is_some_and(|mouth| mouth.folds > 0.0);
+        self.hide = pelt.map(|pelt| match self.heads.iter().any(sinks) {
+            true => pelt.posed(&self.without_stretched_skin()),
+            false => pelt.posed(self),
+        });
         self.measure();
     }
 
@@ -1106,7 +1209,8 @@ impl Field {
             t * t * (3.0 - 2.0 * t)
         };
         let share = self.heads.iter().map(inside).fold(1.0, f32::min);
-        let mut worn = hide.at(p);
+        let full = self.heads.iter().map(|head| head.sunk(p)).sum::<Vec3>();
+        let mut worn = hide.at(p + full);
         worn.height *= share;
         Some(worn)
     }
@@ -1118,6 +1222,16 @@ impl Field {
         self.eyes.iter().map(|eye| eye.dark(p)).fold(0.0, f32::max)
     }
 
+    /// The clay that it is made of, where nobody painted it.
+    pub fn shades(&self) -> &Shades {
+        &self.shades
+    }
+
+    /// Its hide has colors of its own, see [`Hide::in_clay`](crate::Hide::in_clay).
+    pub fn set_shades(&mut self, shades: Shades) {
+        self.shades = shades;
+    }
+
     /// The color of the tooth nearest to `p`, as light.
     pub fn ivory_at(&self, p: Vec3) -> Vec3 {
         let nearest = self
@@ -1125,7 +1239,8 @@ impl Field {
             .iter()
             .min_by(|a, b| a.bite(p).total_cmp(&b.bite(p)));
         let mouth = nearest.and_then(|head| head.mouth);
-        mouth.map_or(Mouth::IVORY, |mouth| mouth.ivory)
+        let ivory = mouth.map_or(Mouth::IVORY, |mouth| mouth.ivory);
+        self.shades.worn(Stuff::Tooth, ivory)
     }
 
     /// Says which clay keeps its shape when the creature moves. It goes for clay that is put
@@ -1418,7 +1533,10 @@ impl Field {
             let bent = if crease < 1.0 { skin.distance(p) } else { 0.0 };
             let stiff = if crease > 0.0 { self.as_stiff(p) } else { 0.0 };
             self.muscled(bent + crease * (stiff - bent), p)
-        } else if let Some(Near { members, groups }) = near {
+        } else if let Some(Near {
+            members, groups, ..
+        }) = near
+        {
             let mut memo = [[None; 2]; MEMO];
             groups.iter().fold(f32::INFINITY, |nearest, group| {
                 let group = group.iter().map(|i| (*i, members[*i]));

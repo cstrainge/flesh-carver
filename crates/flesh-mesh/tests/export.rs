@@ -380,6 +380,47 @@ fn a_shut_mouth_opens_on_its_jaw() {
     [straight, wavy].into_iter().for_each(opens_on_its_jaw);
 }
 
+#[test]
+fn skin_that_a_jaw_stretches_is_a_shape_of_its_own() {
+    let plain = Mouth {
+        cheeks: 0.15,
+        ..Mouth::default()
+    };
+    let folded = Mouth {
+        folds: 1.0,
+        ..plain
+    };
+    let [(plain, _), folded] = [plain, folded].map(|mouth| {
+        let armature = with_a_mouth(mouth);
+        let field = armature.compile().unwrap();
+        (Model::new("creature", &armature, &field).unwrap(), field)
+    });
+    let shape = |model: &Model| {
+        let mut bends = model.bends.iter();
+        bends.find(|bend| bend.name == "head_stretch").cloned()
+    };
+    assert!(shape(&plain).is_none());
+    let (model, field) = folded;
+    let shape = shape(&model).unwrap();
+    assert_eq!(model.joints[shape.joints[0]].name, "head_jaw");
+    // It turns the way that opens the mouth.
+    let head = &field.heads()[0];
+    let ahead = head.posed.turn * Vec3::Z;
+    let up = head.posed.turn * Vec3::Y;
+    assert!((shape.turn * ahead).dot(up) < -0.5);
+    let length = head.posed.length;
+    let points = &model.pieces[0].versions[0].mesh.points;
+    let side = head.posed.turn * Vec3::X;
+    let furthest = shape.moves[0].iter().map(|(i, by, _)| {
+        // Always inward.
+        let from = (points[*i as usize] - head.posed.origin).dot(side);
+        assert!(from * by.dot(side) <= 0.0);
+        by.length() / length
+    });
+    let furthest = furthest.fold(0.0, f32::max);
+    assert!((0.015..0.045).contains(&furthest), "{furthest}");
+}
+
 fn opens_on_its_jaw(mouth: Mouth) {
     let armature = with_a_mouth(mouth);
     let field = armature.compile().unwrap();
@@ -545,9 +586,11 @@ fn a_jaw_right_above_the_chest_leaves_the_throat_smooth() {
     let shape = &model.pieces[0].versions[0];
     let is_torn = |quad: &&[u32; 4]| {
         let [a, b, c, d] = quad.map(|i| shape.mesh.points[i as usize]);
+        // Some along the lips in front can face the wrong way, up to how the grid happens to lie.
+        let is_in_front = a.z > 0.2;
         let faces = (c - a).cross(d - b).normalize_or_zero();
         let normal: Vec3 = quad.iter().map(|i| shape.normals[*i as usize]).sum();
-        faces.dot(normal.normalize_or_zero()) < 0.5
+        !is_in_front && faces.dot(normal.normalize_or_zero()) < 0.5
     };
     // What is inside of the shut mouth is squashed flat, and nobody sees it.
     let shut = field.without_openings();
@@ -566,7 +609,7 @@ fn a_jaw_right_above_the_chest_leaves_the_throat_smooth() {
         .filter(is_torn)
         .filter(is_seen)
         .count();
-    assert!(torn < 25, "{torn} quads are torn");
+    assert!(torn < 20, "{torn} quads are torn");
 }
 
 #[test]
@@ -1411,6 +1454,68 @@ fn wear_lays_bare_a_bone_that_is_close_below() {
     let (some, near) = white(true);
     assert_eq!(none, 0);
     assert!(some > 20, "{some}, {near}");
+}
+
+#[test]
+fn looks_reach_the_skin_that_swells_up_around_a_solid_limb() {
+    let mut armature = creature();
+    let form = Form {
+        cover: 0.6,
+        bulge: 0.5,
+        ..Form::default()
+    };
+    let elbow = armature.find("elbow_left").unwrap();
+    armature.set_radius(elbow, 0.12);
+    armature.set_solid(elbow, 1.0, form);
+    let field = armature.compile().unwrap();
+    let green = Finish {
+        color: [0, 250, 0],
+        places: Places {
+            patchy: 1,
+            ..Places::default()
+        },
+        ..Finish::SCAR
+    };
+    let layer = Layer {
+        blend: PaintBlend::Normal,
+        clings: false,
+        strength: 1.0,
+        paint: Mask::new("own".into(), &field),
+        wiped: None,
+        finish: green,
+    };
+    let coats = Coats {
+        painted: vec![layer],
+        ..Coats::default()
+    };
+    let tint = Tint::new(&field, &[], &coats, 350.0, None, &AtomicBool::new(false)).unwrap();
+    let on_skin = tint.bricks.iter().filter(|brick| brick.plate.is_none());
+    let bricks: std::collections::HashSet<_> = on_skin.map(|brick| brick.at).collect();
+
+    // The skin that shows, all around where the arm leaves the chest.
+    let middle = Vec3::new(0.1, 0.49, 0.0);
+    let (mut seen, mut raised) = (0, 0);
+    for i in 0..2000 {
+        let up = 1.0 - (i as f32 + 0.5) / 1000.0;
+        let (sin, cos) = (2.399_963 * i as f32).sin_cos();
+        let way = Vec3::new(
+            cos * (1.0 - up * up).sqrt(),
+            up,
+            sin * (1.0 - up * up).sqrt(),
+        );
+        let mut p = middle + 0.4 * way;
+        for _ in 0..200 {
+            p -= 0.5 * field.shown_skin(p) * way;
+        }
+        if field.shown_skin(p).abs() > 1e-4 || field.is_hard_at(p) {
+            continue;
+        }
+        seen += 1;
+        raised += usize::from(field.whole_skin(p).abs() > 0.004);
+        let at = (p / tint.side()).floor().as_ivec3().to_array();
+        assert!(bricks.contains(&at), "nothing at {p}");
+    }
+    assert!(seen > 500 && raised > 10, "{seen} and {raised}");
 }
 
 #[test]

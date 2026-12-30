@@ -176,13 +176,15 @@ pub struct Desk<'a> {
     pub print: Option<Print>,
     /// The same for an export.
     pub order: Option<Parcel>,
-    /// What of the creature neither of them can take along.
+    /// What of the creature an `.obj` can't take along.
     pub stays_behind: Option<&'static str>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub show_bones: bool,
     /// How strongly they cover what is behind them.
     pub bone_strength: f32,
+    /// The color of clay that nobody has painted, as on the screen.
+    pub clay: [u8; 3],
     pub is_mirrored: bool,
     /// Whether the creature has two sides to work on.
     pub can_mirror: bool,

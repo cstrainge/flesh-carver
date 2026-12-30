@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cell::Cell,
     collections::HashMap,
     error::Error,
@@ -11,7 +12,7 @@ use std::{
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{
     Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Hold, Mask, Part, Rises, ScarRelief,
-    Vec3, quantized,
+    Shades, Stuff, Vec3, quantized,
 };
 use wgpu::util::DeviceExt;
 
@@ -593,10 +594,15 @@ impl PlateShape {
         self.first as usize..(self.first + self.count) as usize
     }
 
-    /// The same but for that.
+    /// The same but for that, and for its colors.
     pub fn is_like(&self, other: &Self) -> bool {
-        let first = self.first;
-        bytemuck::bytes_of(self) == bytemuck::bytes_of(&Self { first, ..*other })
+        let own = Self {
+            first: self.first,
+            color: self.color,
+            tip_color: self.tip_color,
+            ..*other
+        };
+        bytemuck::bytes_of(self) == bytemuck::bytes_of(&own)
     }
 }
 
@@ -656,13 +662,13 @@ pub(crate) fn plate_shapes(field: &Field) -> (Vec<PlateShape>, Vec<[f32; 4]>) {
             narrow: plate.narrow,
             hollow: plate.hollow,
             shine: plate.shine,
-            color: plate.light().into(),
+            color: plate.light(field.shades()).into(),
             bulge: plate.bulge,
             collar: plate.collar,
             ridge: plate.ridge,
             rings: plate.rings,
             fade: plate.fade,
-            tip_color: plate.tip_light().into(),
+            tip_color: plate.tip_light(field.shades()).into(),
             mottle: plate.mottle,
         });
         let start = corners.len();
@@ -761,6 +767,16 @@ pub(crate) fn web_shapes(field: &Field, segment: impl Fn(usize) -> Option<usize>
 
 /// The same as `HOLD_SIZE`.
 pub(crate) const HOLD_NUMBERS: usize = 29;
+/// The hair that shows, in the clay where nobody colored it.
+fn hair_in_clay(studio: &Studio) -> Cow<'_, [Lock]> {
+    let mut locks = studio.seen_hair();
+    let clay = studio.shades();
+    if *clay != Shades::STANDARD {
+        let locks = locks.to_mut();
+        locks.iter_mut().for_each(|lock| lock.wear_clay(clay));
+    }
+    locks
+}
 
 /// How many numbers a skin takes in the shader: its rows, its spokes and the grid.
 fn map_size(map: &HeadMap) -> usize {
@@ -769,8 +785,14 @@ fn map_size(map: &HeadMap) -> usize {
 
 /// The same as `HEAD_START`, `HEAD_SIZE`, `EYE_SIZE` and `TUG_SIZE` in `field.wgsl`.
 pub(crate) const HEADS_START: usize = 9;
-pub(crate) const HEAD_NUMBERS: usize = 63;
+pub(crate) const HEAD_NUMBERS: usize = 76;
 pub(crate) const EYE_NUMBERS: usize = 167;
+/// Those of a head and of an eye that only say what it looks like: colors, and whether an eye is
+/// clay.
+pub(crate) const HEAD_COLORS: [Range<usize>; 2] = [53..56, 57..60];
+pub(crate) const EYE_COLORS: Range<usize> = 26..33;
+/// Added to the shape of the pupil of an eye that nobody painted. The same as in viewport.wgsl.
+const EYE_OF_CLAY: f32 = 4.0;
 pub(crate) const TUG_NUMBERS: usize = 9;
 
 /// The heads and eyes of a [`Field`], laid out for the shader.
@@ -785,6 +807,7 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
 /// `segments` is how many of them there are for the body as it is now.
 pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
     const SIZE: usize = HEAD_NUMBERS;
+    let clay = field.shades();
     let heads = field.heads();
     const TOOTH: usize = 12;
     const EYE: usize = EYE_NUMBERS;
@@ -836,10 +859,16 @@ pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
             numbers.extend([mouth.steepness(), mouth.bends as f32]);
             numbers.extend(mouth.lips);
             numbers.push(mouth.tongue);
-            numbers.extend(mouth.color.to_array());
+            numbers.extend(clay.worn(Stuff::Mouth, mouth.color).to_array());
             numbers.push(head.lip() / place.length);
-            numbers.extend(mouth.ivory.to_array());
+            numbers.extend(clay.worn(Stuff::Tooth, mouth.ivory).to_array());
             numbers.extend([mouth.cheeks, mouth.throat, mouth.round_corners]);
+            numbers.push(mouth.gums);
+            numbers.extend(mouth.arch);
+            numbers.push(mouth.ridges);
+            numbers.push(mouth.gullet_wide);
+            numbers.extend(mouth.gullet_ends().map(|end| end.to_array()).concat());
+            numbers.extend([mouth.folds, mouth.fold_edge(), mouth.sockets]);
             teeth += head.teeth.len() * TOOTH;
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
@@ -854,7 +883,7 @@ pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
         numbers.extend(tooth.root.to_array());
         numbers.push(tooth.radius);
         numbers.extend(tooth.tip.to_array());
-        numbers.push(f32::from(tooth.is_lower));
+        numbers.push(f32::from(tooth.is_lower) + 2.0 * f32::from(tooth.is_outside));
         numbers.extend((tooth.thin * tooth.flat).to_array());
         numbers.push(tooth.blunt);
     }
@@ -870,9 +899,10 @@ pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
             numbers.extend((eye.gaze * axis).to_array());
         }
-        numbers.extend([eye.cornea(), eye.pupil as u32 as f32]);
-        numbers.extend(eye.iris.to_array());
-        numbers.extend(eye.white.to_array());
+        let (colors, is_clay) = eye.colors(clay);
+        let pupil = eye.pupil as u32 as f32 + if is_clay { EYE_OF_CLAY } else { 0.0 };
+        numbers.extend([eye.cornea(), pupil]);
+        numbers.extend(colors.into_iter().flat_map(|color| color.to_array()));
         numbers.extend(eye.rim);
         for lid in &eye.lids {
             numbers.extend([lid.way.x, lid.way.y, lid.open, lid.shut]);
@@ -1122,6 +1152,10 @@ struct View {
     line: f32,
     lit_end: [f32; 3],
     is_outline: u32,
+    flesh: [f32; 4],
+    mouth: [f32; 4],
+    raw: [f32; 4],
+    stain: [f32; 4],
 }
 
 /// The colors of the masks, one after the other, as the screen takes them. None of them looks
@@ -1167,6 +1201,8 @@ struct Kind {
 pub struct Renderer {
     format: wgpu::TextureFormat,
     strips: Strips,
+    /// Those of images that are drawn bit by bit, while the window waits.
+    bites: Strips,
     /// Those of outlines, which are drawn in between.
     outlines: Strips,
     /// Those of portraits, which must not mix up what is known about the image in the window.
@@ -1198,6 +1234,8 @@ pub struct Renderer {
     scar_slope: f32,
     scar_height: f32,
     is_bone: bool,
+    /// What it is made of where nobody painted it.
+    shades: Shades,
     bounds: (Vec3, f32),
 }
 
@@ -1271,7 +1309,7 @@ impl Renderer {
         };
         let strips = || Strips::new(gpu.is_shared());
         let mut hair = HairLayer::new(gpu, format);
-        hair.set(gpu, &studio.seen_hair());
+        hair.set(gpu, &hair_in_clay(studio));
 
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
@@ -1312,6 +1350,7 @@ impl Renderer {
             shape,
             format,
             strips: strips(),
+            bites: Strips::for_bites(),
             outlines: strips(),
             portraits: strips(),
             distance: Cell::new(0.0),
@@ -1327,6 +1366,7 @@ impl Renderer {
             scar_slope: 0.0,
             scar_height: 0.0,
             is_bone: false,
+            shades: Shades::STANDARD,
             bounds: (Vec3::ZERO, 0.0),
         };
         renderer.bodies.insert(body, Later::ready(pipeline));
@@ -1377,7 +1417,7 @@ impl Renderer {
     }
 
     fn follow_hair(&mut self, gpu: &Gpu, studio: &Studio) {
-        let locks = studio.seen_hair();
+        let locks = hair_in_clay(studio);
         match studio.seen().drift() {
             Some(drift) => {
                 let carried = locks.iter().map(|lock| lock.carried(drift));
@@ -1456,6 +1496,7 @@ impl Renderer {
         self.bodies.insert(bald, Later::ready(pipeline));
         // It may take far longer than the last one did.
         self.strips.doubt();
+        self.bites.doubt();
     }
 
     /// Catches up with a creature that has changed.
@@ -1527,8 +1568,10 @@ impl Renderer {
         let parts = flesh.parts().len();
         if change.is_other || parts > self.parts + self.parts / 4 {
             self.strips.doubt();
+            self.bites.doubt();
         } else if change.is_all {
             self.strips.doubt_a_little();
+            self.bites.doubt_a_little();
         }
         self.parts = parts;
         self.bind_group = bind(
@@ -1565,6 +1608,7 @@ impl Renderer {
         self.scar_slope = scars.slope() * steep;
         self.scar_height = scars.max_relief();
         self.is_bone = flesh.is_bones();
+        self.shades = *flesh.shades();
         let (center, radius) = flesh.bounding_sphere();
         self.bounds = (center, radius + self.scar_height);
     }
@@ -1588,7 +1632,8 @@ impl Renderer {
         while !self.draw_until(gpu, target, frame, &mut done, None) {}
     }
 
-    /// Goes on with an image, and stops soon after `until`. Returns whether it is finished.
+    /// Goes on with an image, and stops soon after `until`. Its pieces are small then, because
+    /// the hand has to wait for the last one. Returns whether it is finished.
     /// `done` keeps track of how far it is, and starts at 0. Nothing else may be drawn with this renderer in between.
     pub fn draw_until(
         &self,
@@ -1612,15 +1657,19 @@ impl Renderer {
         until: Option<Instant>,
     ) -> bool {
         let samples = frame.samples.max(1);
+        let strips = match until {
+            Some(_) => &self.bites,
+            None => &self.strips,
+        };
         self.look(gpu, frame, share, false);
         // What is still under way would count as time for the first piece.
         wait(gpu);
-        while let Some(piece) = self.strips.next(done, frame.size, samples) {
+        while let Some(piece) = strips.next(done, frame.size, samples) {
             let start = Instant::now();
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             self.draw_piece(gpu, &mut encoder, target, frame, piece, true, [None, None]);
             gpu.run(encoder);
-            self.strips.learn(piece.samples(samples), start.elapsed());
+            strips.learn(piece.samples(samples), start.elapsed());
             if gpu.is_lost() {
                 // Nothing that it is told now makes a difference.
                 *done = u32::MAX;
@@ -1631,7 +1680,7 @@ impl Renderer {
         }
         let is_done = *done >= frame.size[0] * frame.size[1];
         if is_done {
-            self.strips.finish();
+            strips.finish();
         }
         is_done
     }
@@ -1801,6 +1850,7 @@ impl Renderer {
         let distance = frame.camera.distance;
         if !is_outline && self.distance.replace(distance) > 1.5 * distance {
             self.strips.doubt();
+            self.bites.doubt();
         }
         let [width, height] = frame.size.map(|side| side as f32);
         let [right, up, forward] = frame.camera.axes();
@@ -1811,6 +1861,7 @@ impl Renderer {
         let words = &tiles.words[..tiles.words.len().min(overlay::WORDS)];
         gpu.queue
             .write_buffer(&self.tiles, 0, bytemuck::cast_slice(words));
+        let shade = |stuff| self.shades.of_kind(stuff).extend(0.0).into();
         let view = View {
             eye: frame.camera.eye().into(),
             scar_slope: self.scar_slope,
@@ -1859,6 +1910,10 @@ impl Renderer {
             line: (height / 900.0).max(share).max(0.5),
             lit_end: lit[1].into(),
             is_outline: is_outline.into(),
+            flesh: shade(Stuff::Flesh),
+            mouth: shade(Stuff::Mouth),
+            raw: shade(Stuff::Raw),
+            stain: shade(Stuff::Stain),
         };
         send(size_of::<View>());
         gpu.queue

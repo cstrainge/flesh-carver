@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flesh_kernel::{Mouth, Quat, Vec3, twin_name};
+use flesh_kernel::{Mouth, PosedHead, Quat, Vec3, twin_name};
 
 use super::{Studio, faces::Pull};
 use crate::{Dial, OrbitCamera};
@@ -18,6 +18,20 @@ pub enum Feature {
 const LIPS: f32 = 0.012;
 /// How far around that reaches.
 const BEND: f32 = 0.05;
+/// This close to its corner, a drag makes a mouth wider. It counts as much up and down.
+const CORNER: f32 = 0.025;
+/// How much of its length shut lips look closed from the corner on.
+const PARTS: f32 = 0.3;
+
+/// How far a point of the shut head is in front of the corner of its mouth, and above it.
+/// `None` if that is too far to take hold of the corner.
+fn at_corner(mouth: Mouth, head: &PosedHead, hit: Vec3) -> Option<[f32; 2]> {
+    let [ahead, above] = mouth.from_lips(head.shut_at(hit));
+    let ahead = ahead * (1.0 - mouth.corner);
+    // Lips that are shut part only some way in front of the corner, and that looks like it.
+    let near = (ahead - PARTS * head.mouth_length()).max((-ahead).max(0.0));
+    (near.hypot(above) < CORNER).then_some([ahead, above])
+}
 
 /// What a drag on a mouth changes.
 #[derive(Clone, Copy)]
@@ -25,6 +39,8 @@ enum Hold {
     Jaw,
     /// The place from the corner, at 0, to the front, at 1.
     Lips(f32),
+    /// How far in front of the pointer and above it the corner is.
+    Corner([f32; 2]),
     /// Which one of the upper or the lower jaw.
     Tooth(usize, usize),
 }
@@ -68,6 +84,18 @@ impl Studio {
     pub fn mouth_under(&self, origin: Vec3, ray: Vec3) -> Option<bool> {
         let hit = self.seen().raycast(origin, ray)?;
         Some(self.flesh().head_at(hit)?.mouth.is_some_and(is_cut))
+    }
+
+    /// Whether a drag from here would take hold of the corner of a mouth.
+    pub fn is_on_mouth_corner(&self, origin: Vec3, ray: Vec3) -> bool {
+        let hit = self.seen().raycast(origin, ray);
+        let found = hit.and_then(|hit| Some((hit, self.flesh().head_at(hit)?)));
+        found.is_some_and(|(hit, head)| {
+            let mouth = head.mouth.filter(|mouth| is_cut(*mouth));
+            mouth.is_some_and(|mouth| {
+                head.tooth_at(hit).is_none() && at_corner(mouth, head, hit).is_some()
+            })
+        })
     }
 
     /// Selects the mouth of the head under a ray, to tune it. Returns false if there is none.
@@ -122,6 +150,10 @@ impl Studio {
                 let way = Quat::from_rotation_x(open) * way;
                 let way = head.posed.turn * way * (length / now);
                 (Hold::Tooth(jaw, tooth.index), Pull::along(camera, hit, way))
+            } else if let Some([ahead, above]) = at_corner(from, head, hit).filter(|_| is_shown) {
+                let up = head.posed.turn * Vec3::Y * length;
+                let hold = Hold::Corner([-ahead, -above]);
+                (hold, Pull::along(camera, hit, up))
             } else if is_shown && above.abs() < LIPS && (0.0..=1.0).contains(&ahead) {
                 let up = head.posed.turn * Vec3::Y * length;
                 (Hold::Lips(ahead), Pull::along(camera, hit, up))
@@ -178,12 +210,28 @@ impl Studio {
         let Some(grab) = self.in_hand.get::<JawGrab>() else {
             return;
         };
+        let mut mouth = grab.from;
+        if let Hold::Corner(off) = grab.hold {
+            // It goes where the pointer is on the skin.
+            let hit = self.seen().raycast(origin, ray);
+            let mut heads = self.flesh().heads().iter();
+            let head = heads.find(|head| head.name == grab.head);
+            let Some((hit, head)) = hit.zip(head) else {
+                return;
+            };
+            let [ahead, above] = mouth.from_lips(head.shut_at(hit));
+            let corner = mouth.corner + ahead * (1.0 - mouth.corner) + off[0];
+            let mouth = mouth.with_corner(corner).bent(0.0, above + off[1], BEND);
+            let head = grab.head.clone();
+            self.set_mouth(&head, mouth);
+            return;
+        }
         let Some(by) = grab.pull.by(origin, ray) else {
             return;
         };
-        let mut mouth = grab.from;
         match grab.hold {
             Hold::Jaw => mouth.open += by,
+            Hold::Corner(_) => {}
             Hold::Lips(ahead) => mouth = mouth.bent(ahead, by, BEND),
             Hold::Tooth(jaw, index) => mouth = mouth.with_longer(jaw, index, by),
         }
@@ -245,7 +293,7 @@ impl Studio {
             range,
         };
         vec![
-            dial("Open", self.opening(&head), [0.0, Mouth::WIDEST]),
+            dial("Open", self.opening(&head), [0.0, mouth.stop]),
             dial("Wide", 1.0 - mouth.corner, [1.0 - Mouth::NONE, 0.9]),
             dial("Low", mouth.line, [-Mouth::STEEPEST, Mouth::STEEPEST]),
             dial("Smile", mouth.smile, [-1.0, 1.0]),
@@ -256,14 +304,25 @@ impl Studio {
             dial("Blunt", mouth.blunt, [0.0, 1.0]),
             dial("Flat", mouth.flat, [0.0, 1.0]),
             dial("Overbite", mouth.overbite, [0.0, 1.0]),
+            dial("Gums", mouth.gums, [0.0, Mouth::HIGHEST_GUMS]),
+            dial("Ridged roof", mouth.ridges, [0.0, 1.0]),
             dial("Lips", mouth.full, [0.0, 2.0]),
             dial("Tongue", mouth.tongue, [0.0, 1.0]),
             dial("Lean", mouth.lean, [-0.5, 1.0]),
             dial("Crooked", mouth.uneven, [0.0, 1.0]),
-            dial("Cheeks", mouth.cheeks, [0.0, 0.4]),
+            dial("Interlock", mouth.cross, [0.0, 1.0]),
+            dial("Stops at", mouth.stop, [0.05, Mouth::WIDEST]),
+            dial(
+                "Cheeks",
+                mouth.cheeks,
+                [0.0, mouth.widest_cheeks().min(0.4)],
+            ),
             dial("Throat", mouth.throat, [0.5, 1.9]),
             dial("Round corners", mouth.round_corners, [0.005, 0.2]),
             dial("Hinge", mouth.hinge.x, [-0.1, 0.5]),
+            dial("Gullet", mouth.gullet, [0.0, 1.0]),
+            dial("Stretched corners", mouth.folds, [0.0, 1.0]),
+            dial("Sockets", mouth.sockets, [0.0, 1.0]),
         ]
     }
 
@@ -295,7 +354,18 @@ impl Studio {
         match index {
             // Or it would stop early if the throat is close.
             0 => mouth = mouth.opened(value),
-            1 => mouth.corner = 1.0 - value,
+            // The smile goes along. Lips that made up for it would bend a little more with
+            // each time that both dials go to and fro.
+            1 => {
+                let straight = Mouth {
+                    smile: 0.0,
+                    ..mouth
+                };
+                mouth = Mouth {
+                    smile: mouth.smile,
+                    ..straight.with_corner(1.0 - value)
+                }
+            }
             2 => mouth.line = value,
             3 => mouth.smile = value,
             4 => mouth = mouth.with_teeth(value.round() as usize),
@@ -305,14 +375,21 @@ impl Studio {
             8 => mouth.blunt = value,
             9 => mouth.flat = value,
             10 => mouth.overbite = value,
-            11 => mouth.full = value,
-            12 => mouth.tongue = value,
-            13 => mouth.lean = value,
-            14 => mouth.uneven = value,
-            15 => mouth.cheeks = value,
-            16 => mouth.throat = value,
-            17 => mouth.round_corners = value,
-            _ => mouth.hinge.x = value,
+            11 => mouth.gums = value,
+            12 => mouth.ridges = value,
+            13 => mouth.full = value,
+            14 => mouth.tongue = value,
+            15 => mouth.lean = value,
+            16 => mouth.uneven = value,
+            17 => mouth.cross = value,
+            18 => mouth.stop = value,
+            19 => mouth.cheeks = value,
+            20 => mouth.throat = value,
+            21 => mouth.round_corners = value,
+            22 => mouth.hinge.x = value,
+            23 => mouth.gullet = value,
+            24 => mouth.folds = value,
+            _ => mouth.sockets = value,
         }
         self.set_mouth(&head, mouth.limited());
     }
@@ -411,8 +488,37 @@ mod tests {
         studio.undo();
         assert_eq!(text(&studio), wide);
 
+        // A drag at the corner makes it wider and lifts it.
+        studio.set_mouth_dial(0, 0.0);
+        studio.jaw_release();
+        let mouth = mouths(&studio)[0].unwrap();
+        let shut = text(&studio);
+        let on_lips = |along: f32, up: f32| {
+            let q = Vec3::Z * along;
+            let q = q + Vec3::Y * (up - mouth.from_lips(q)[1]);
+            let [x, y] = camera.locate(place.origin + place.turn * q * place.length);
+            camera.ray(x, y)
+        };
+        let corner = on_lips(mouth.corner, 0.0);
+        assert!(studio.is_on_mouth_corner(camera.eye(), corner));
+        assert!(!studio.is_on_mouth_corner(camera.eye(), on_lips(0.95, 0.0)));
+        assert!(studio.jaw_press(&camera, corner));
+        studio.jaw_drag(camera.eye(), on_lips(mouth.corner - 0.1, 0.03));
+        studio.jaw_release();
+        let wider = mouths(&studio)[0].unwrap();
+        assert!(
+            (mouth.corner - wider.corner - 0.1).abs() < 0.02,
+            "{wider:?}"
+        );
+        assert!((wider.lips[0] - mouth.lips[0] - 0.03).abs() < 0.012);
+        assert_eq!(mouths(&studio)[1], Some(wider));
+        studio.undo();
+        assert_eq!(text(&studio), shut);
+        studio.undo();
+        assert_eq!(text(&studio), wide);
+
         // The dials change both, as one step.
-        assert_eq!(studio.mouth_dials().len(), 19);
+        assert_eq!(studio.mouth_dials().len(), 26);
         for value in [3.0, 7.4, 12.2] {
             studio.set_mouth_dial(4, value);
         }

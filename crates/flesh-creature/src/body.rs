@@ -905,9 +905,12 @@ fn head(
     for (property, set) in [
         ("mouth_line", (|m, x| m.line = x) as fn(&mut Mouth, f32)),
         ("mouth_corner", |m, x| m.corner = x),
+        ("mouth_stop", |m, x| m.stop = x),
         ("mouth_open", |m, x| m.open = x),
         ("mouth_smile", |m, x| m.smile = x),
         ("mouth_overbite", |m, x| m.overbite = x),
+        ("teeth_cross", |m, x| m.cross = x),
+        ("teeth_sockets", |m, x| m.sockets = x),
         ("teeth_thickness", |m, x| m.thick = x),
         ("teeth_blunt", |m, x| m.blunt = x),
         ("teeth_flat", |m, x| m.flat = x),
@@ -918,6 +921,10 @@ fn head(
         ("teeth_length", |m, x| m.long = x),
         ("teeth_fangs", |m, x| m.fangs = x),
         ("mouth_tongue", |m, x| m.tongue = x),
+        ("mouth_ridges", |m, x| m.ridges = x),
+        ("mouth_gullet", |m, x| m.gullet = x),
+        ("mouth_folds", |m, x| m.folds = x),
+        ("mouth_gums", |m, x| m.gums = x),
         ("mouth_cheeks", |m, x| m.cheeks = x),
         ("mouth_throat", |m, x| m.throat = x),
         ("mouth_round", |m, x| m.round_corners = x),
@@ -1177,17 +1184,19 @@ fn hide(part: &Part<'_>, properties: &Properties<'_>) -> Result<Hide, Notice> {
 
 /// The numbers of a [`Grain`], and the least and the most that they can be.
 pub(crate) type GrainNumber = (&'static str, [f32; 2], fn(&mut Grain) -> &mut f32);
-pub(crate) const GRAIN: [GrainNumber; 15] = [
+pub(crate) const GRAIN: [GrainNumber; 17] = [
     ("size", [0.0, 1.0], |grain| &mut grain.size),
     ("long", [0.2, 5.0], |grain| &mut grain.long),
     ("square", [0.0, 1.0], |grain| &mut grain.square),
     ("uneven", [0.0, 1.0], |grain| &mut grain.uneven),
     ("stagger", [0.0, 0.5], |grain| &mut grain.stagger),
+    ("rails", [0.0, 1.0], |grain| &mut grain.rails),
     ("gap", [0.0, 1.0], |grain| &mut grain.gap),
     ("relief", [0.0, 1.0], |grain| &mut grain.relief),
     ("rough", [0.0, 1.0], |grain| &mut grain.rough),
     ("dome", [0.0, 1.0], |grain| &mut grain.dome),
-    ("ridge", [0.0, 3.0], |grain| &mut grain.ridge),
+    ("ridge", [0.0, 8.0], |grain| &mut grain.ridge),
+    ("keel", [0.0, 1.0], |grain| &mut grain.keel),
     ("lean", [0.0, 1.0], |grain| &mut grain.lean),
     ("marks", [0.0, 1.0], |grain| &mut grain.marks),
     ("speckle", [0.0, 1.0], |grain| &mut grain.speckle),
@@ -1249,7 +1258,7 @@ fn plate(
     let stretches = number("stretch", 0.0)? > 0.5;
     let ride = number("ride", -1.0)?;
     let color = match properties.get("color") {
-        None => Form::BONE,
+        None => flesh_kernel::Stuff::Plate.shown(),
         Some(Value::Color(color)) => shown(*color),
         Some(_) => return Err(fail("needs a color like `#5c1a22` for `color`")),
     };

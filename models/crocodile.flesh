@@ -87,7 +87,7 @@ creature crocodile {
       parent = nape.tip
       points = [(0, 0, 0), (0, 0, 0.085)]
       radius = [0.1504, 0.1456]
-      turns = lock
+      turns = [cone(22deg, 0, 0, 12deg), lock]
       front = (0, 1, 0)
       softness = 0.1
       tone = 0.6
@@ -104,7 +104,7 @@ creature crocodile {
       parent = body.points[0]
       points = [(0, 0, 0), (0, -0.004, -0.22), (0, -0.018, -0.5), (0, -0.046, -0.82), (0, -0.087, -1.15), (0, -0.137, -1.5), (0, -0.182, -1.82), (0, -0.216, -2.1)]
       radius = [0.1457, 0.1356, 0.114, 0.0902, 0.0675, 0.0452, 0.0272, 0.0063]
-      turns = [cone(28deg, 0, 0, 7deg), cone(28deg, 0, 0, 7deg), cone(28deg, 0, 0, 7deg), cone(28deg, 0, 0, 7deg), cone(28deg, 0, 0, 7deg), cone(28deg, 0, 0, 7deg), cone(28deg, 0, 0, 7deg)]
+      turns = [hinge(90deg, -28deg, 28deg, 12deg, 7deg), hinge(90deg, -28deg, 28deg, 12deg, 7deg), hinge(90deg, -28deg, 28deg, 12deg, 7deg), hinge(90deg, -28deg, 28deg, 12deg, 7deg), hinge(90deg, -28deg, 28deg, 12deg, 7deg), hinge(90deg, -28deg, 28deg, 12deg, 7deg), hinge(90deg, -28deg, 28deg, 12deg, 7deg)]
       front = (0, 1, 0)
       softness = 0.1
       tone = 0.4
@@ -1148,7 +1148,7 @@ creature crocodile {
       softness = 0.11
       muscle = [1.05, 0.9]
       tone = 0.6
-      turns = [cone(50deg, 0, 0, 35deg), hinge(124deg, -50deg, 55deg, 12deg, 8deg), cone(40deg, 0, 0, 20deg)]
+      turns = [cone(36deg, 0, 0, 25deg), hinge(124deg, -50deg, 55deg, 12deg, 8deg), cone(40deg, 0, 0, 20deg)]
       skin = [
         [1.033, 1.023, 1.020, 1.021, 1.026, 1.036, 1.050, 1.068, 1.087, 1.102, 1.109, 1.106, 1.094, 1.079, 1.065, 1.058, 1.060, 1.072, 1.088, 1.102, 1.104, 1.092, 1.072, 1.050],
         [1.069, 1.048, 1.039, 1.040, 1.049, 1.068, 1.094, 1.127, 1.162, 1.190, 1.203, 1.197, 1.176, 1.148, 1.124, 1.113, 1.121, 1.148, 1.185, 1.215, 1.220, 1.195, 1.151, 1.105],
@@ -1173,7 +1173,7 @@ creature crocodile {
       softness = 0.11
       muscle = [1.05, 0.9]
       tone = 0.6
-      turns = [cone(50deg, 0, 0, 35deg), hinge(-124deg, -50deg, 55deg, 12deg, 8deg), cone(40deg, 0, 0, 20deg)]
+      turns = [cone(36deg, 0, 0, 25deg), hinge(-124deg, -50deg, 55deg, 12deg, 8deg), cone(40deg, 0, 0, 20deg)]
       skin = [
         [1.033, 1.050, 1.072, 1.092, 1.104, 1.102, 1.088, 1.072, 1.060, 1.058, 1.065, 1.079, 1.094, 1.106, 1.109, 1.102, 1.087, 1.068, 1.050, 1.036, 1.026, 1.021, 1.020, 1.023],
         [1.069, 1.105, 1.151, 1.195, 1.220, 1.215, 1.185, 1.148, 1.121, 1.113, 1.124, 1.148, 1.176, 1.197, 1.203, 1.190, 1.162, 1.127, 1.094, 1.068, 1.049, 1.040, 1.039, 1.048],
@@ -1366,7 +1366,7 @@ creature crocodile {
       softness = 0.06
       muscle = [1.05, 0.9]
       tone = 0.6
-      turns = [cone(50deg, 0, 0, 35deg), hinge(42deg, -50deg, 55deg, 12deg, 8deg), cone(40deg, 0, 0, 20deg)]
+      turns = [cone(36deg, 0, 0, 25deg), hinge(42deg, -50deg, 55deg, 12deg, 8deg), cone(40deg, 0, 0, 20deg)]
       skin = [
         [1.003, 1.002, 1.002, 1.002, 1.003, 1.005, 1.008, 1.013, 1.018, 1.024, 1.027, 1.028, 1.026, 1.023, 1.020, 1.019, 1.021, 1.024, 1.026, 1.024, 1.019, 1.013, 1.008, 1.004],
         [1.008, 1.006, 1.005, 1.007, 1.010, 1.015, 1.024, 1.037, 1.053, 1.069, 1.080, 1.083, 1.078, 1.068, 1.060, 1.059, 1.067, 1.078, 1.083, 1.077, 1.061, 1.041, 1.025, 1.014],
@@ -1391,7 +1391,7 @@ creature crocodile {
       softness = 0.06
       muscle = [1.05, 0.9]
       tone = 0.6
-      turns = [cone(50deg, 0, 0, 35deg), hinge(-42deg, -50deg, 55deg, 12deg, 8deg), cone(40deg, 0, 0, 20deg)]
+      turns = [cone(36deg, 0, 0, 25deg), hinge(-42deg, -50deg, 55deg, 12deg, 8deg), cone(40deg, 0, 0, 20deg)]
       skin = [
         [1.003, 1.004, 1.008, 1.013, 1.019, 1.024, 1.026, 1.024, 1.021, 1.019, 1.020, 1.023, 1.026, 1.028, 1.027, 1.024, 1.018, 1.013, 1.008, 1.005, 1.003, 1.002, 1.002, 1.002],
         [1.008, 1.014, 1.025, 1.041, 1.061, 1.077, 1.083, 1.078, 1.067, 1.059, 1.060, 1.068, 1.078, 1.083, 1.080, 1.069, 1.053, 1.037, 1.024, 1.015, 1.010, 1.007, 1.005, 1.006],
@@ -1557,7 +1557,7 @@ creature crocodile {
       parent = skull.tip
       points = [(0, 0, 0.06), (0, -0.012, 0.608)]
       radius = [0.033, 0.0065]
-      turns = [cone(22deg, 0, 0, 12deg), lock]
+      turns = lock
       front = (0, 1, 0)
       softness = 0.09
     }
@@ -1618,24 +1618,28 @@ creature crocodile {
       softness = 0.07
       mouth_hinge = [0.02, 0.0]
       mouth_line = 0.02
-      mouth_corner = 0.275
+      mouth_corner = 0.33
       mouth_open = 0
+      teeth_sockets = 0.8
+      mouth_folds = 0.4
+      mouth_gullet = 1
+      mouth_cheeks = 0.18
       mouth_lips = [0.0065, -0.0014, -0.0179, -0.028, -0.0296, -0.0276, -0.0201, -0.0065, 0.0033, -0.005, -0.0263, -0.0309, -0.0325, -0.0203, -0.0262, 0.0038, -0.0113, -0.0216, -0.0102, -0.0013]
       mouth_overbite = 1
       mouth_tongue = 0.8
       mouth_stop = 0.8
       mouth_full = 0.5
       mouth_color = #66503f
-      teeth_count = 18
+      teeth_count = 20
       teeth_color = #8c7449
       teeth_cross = 0.9
       teeth_length = 0.046
       teeth_thickness = 1.3
-      teeth_lean = 0.34
+      teeth_lean = 0.36
       teeth_uneven = 0.45
       teeth_fangs = 0
-      teeth_upper = [0.44, 0.61, 0.69, 0.72, 0.75, 0.76, 0.84, 0.82, 1.25, 1.71, 1.05, 0.72, 0.58, 0.7, 1.1, 1.23, 0.78, 0.61]
-      teeth_lower = [0.6, 0.63, 0.64, 0.64, 0.64, 0.64, 0.63, 0.62, 0.64, 0.6, 0.58, 0.6, 1.91, 0.85, 0.6, 0.62, 0.73, 0.5]
+      teeth_upper = [0.42, 0.42, 0.44, 0.61, 0.69, 0.72, 0.75, 0.76, 0.82, 0.84, 1.25, 1.71, 1.05, 0.72, 0.3, 0.6, 1.1, 1.23, 0.78, 0.61]
+      teeth_lower = [0.55, 0.55, 0.5, 0.6, 0.63, 0.64, 0.64, 0.64, 0.64, 0.63, 0.64, 0.62, 0.6, 0.3, 1.3, 0.85, 0.6, 0.62, 0.73, 0.58]
     }
     eye eye1_left {
       parent = snout.points[0.225]

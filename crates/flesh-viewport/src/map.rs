@@ -308,11 +308,17 @@ impl SpaceMap {
         head[18] = f32::to_bits(least);
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&head));
 
-        self.grid = Some(grid);
         if self.pages.size() < 4 * (2 + pages) as u64 {
             self.pages = buffer(device, 2 + pages);
             is_all = true;
         }
+        if !is_all && change.is_none() {
+            // A color, for example. All of the map still holds.
+            self.grid = Some(grid);
+            self.waited.set(Duration::ZERO);
+            return;
+        }
+        self.grid = Some(grid);
         if is_all {
             queue.write_buffer(&self.pages, 0, &[0; 8]);
         }
