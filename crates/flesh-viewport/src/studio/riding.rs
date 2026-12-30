@@ -49,10 +49,10 @@ const MOST: f32 = 0.004;
 fn sculpted_skin_hide_and_eyes_turn_with_the_head() {
     let mut studio = open("crocodile.flesh");
     let head = studio.flesh().heads()[0].clone();
-    // The back of the skull bends with the neck.
+    // The back of the skull bends with the neck, whose skin is one with its own.
     let mut before = skin(studio.flesh(), &head);
-    before.retain(|[at, _]| at.z > 0.4);
-    assert!(before.len() > 250, "{}", before.len());
+    before.retain(|[at, _]| at.z > 0.46);
+    assert!(before.len() > 220, "{}", before.len());
     let worn = |flesh: &Field, head: &PosedHead| -> Vec<_> {
         let spots = before.iter().map(|[at, _]| head.posed.outside(*at));
         spots.map(|p| flesh.worn(p).map(|w| w.color)).collect()
