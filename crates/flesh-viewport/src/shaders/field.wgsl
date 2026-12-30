@@ -5,6 +5,12 @@
 // number in a buffer says, and a graphics card that is stuck in one is reset, which takes other
 // programs down with it. One that runs out is only a little wrong.
 const MOST_STEPS = 60000u;
+// What a ray that ran out has at least to look for the skin a few times, and later for its paint and
+// light.
+const SPARE_STEPS = 12000u;
+// And to measure the normal, which looks at all of the flesh four times. If that is cut short, the
+// skin comes out black.
+const NORMAL_STEPS = 24000u;
 var<private> steps_left: u32 = MOST_STEPS;
 
 // Counts a step of a loop. Returns false if there are none left.

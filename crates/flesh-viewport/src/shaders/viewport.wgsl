@@ -267,7 +267,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                     return -1.0;
                 }
                 ran_out = true;
-                steps_left = SPARE_STEPS;
+                lend_steps(SPARE_STEPS);
                 most = i + MAX_STEPS;
                 // Back to where it last knew that nothing is before it.
                 if state == WALKS {
@@ -529,15 +529,21 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     return -1.0;
 }
 
-// Whether the ray at hand ran out of steps, and what it got to finish with: enough to look for the
-// skin a few times and to light it.
+// Whether the ray at hand ran out of steps, and how many it got on top.
 var<private> ran_out: bool;
-const SPARE_STEPS = 12000u;
+var<private> steps_lent: u32;
 const SPARE_LOOKS = 6;
+
+fn lend_steps(least: u32) {
+    if steps_left < least {
+        steps_lent += least - steps_left;
+        steps_left = least;
+    }
+}
 
 // How many steps the ray at hand took.
 fn steps_taken() -> u32 {
-    return MOST_STEPS + select(0u, SPARE_STEPS, ran_out) - steps_left;
+    return MOST_STEPS + steps_lent - steps_left;
 }
 
 // Whether rays look at the flesh itself wherever they come close to it.
@@ -1102,6 +1108,7 @@ fn eased(light: vec3f) -> vec3f {
 // The color, and how far straight ahead the body is, or 0 where there is none.
 fn shade(uv: vec2f) -> vec4f {
     steps_left = MOST_STEPS;
+    steps_lent = 0u;
     ran_out = false;
     let ray = normalize(view.forward + view.right * uv.x + view.up * uv.y);
     var color = background(uv);
@@ -1114,11 +1121,8 @@ fn shade(uv: vec2f) -> vec4f {
         if t < 0.0 {
             break;
         }
-        if steps_left < SPARE_STEPS && !ran_out {
-            // Light takes some, too.
-            ran_out = true;
-            steps_left += SPARE_STEPS;
-        }
+        ran_out |= steps_left < SPARE_STEPS;
+        lend_steps(NORMAL_STEPS);
         normal = surface_normal(view.eye + ray * t, max(view.pixel * t, 2e-4), found.skin);
         if takes_care || ran_out || dot(normal, ray) <= 0.0 {
             break;
@@ -1129,6 +1133,8 @@ fn shade(uv: vec2f) -> vec4f {
     if t >= 0.0 {
         let p = view.eye + ray * t;
         let layers = found;
+        // Without any for its paint, skin would come out as bare clay.
+        lend_steps(SPARE_STEPS);
         color = eased(clay(p, normal, ray, layers));
         if view.show_plates != 0u && layers.skin < layers.hard {
             color = mix(color, BONE, buried_cover(ray, t));

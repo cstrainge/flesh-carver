@@ -67,21 +67,26 @@ impl Abilities {
         ];
         let lacks = self.lacks.switches();
         let has = lacks.map(|(name, lacks)| (name, !lacks));
-        switches
-            .into_iter()
-            .chain(has)
-            .fold(FIELD_SHADER.to_owned(), |shader, (name, is_on)| {
+        let shader = switches.into_iter().chain(has).fold(
+            FIELD_SHADER.to_owned(),
+            |shader, (name, is_on)| {
                 let all = format!("const {name}: bool = true;");
                 debug_assert!(shader.contains(&all), "{name} is no switch");
                 shader.replace(&all, &format!("const {name}: bool = {is_on};"))
-            })
-            .replace(
-                "const MOST_STEPS = 60000u;",
-                match self.runs_out {
-                    true => "const MOST_STEPS = 80u;",
-                    false => "const MOST_STEPS = 60000u;",
-                },
-            )
+            },
+        );
+        if !self.runs_out {
+            return shader;
+        }
+        let few = [
+            ("MOST_STEPS = 60000u", "MOST_STEPS = 80u"),
+            ("SPARE_STEPS = 12000u", "SPARE_STEPS = 100u"),
+            ("NORMAL_STEPS = 24000u", "NORMAL_STEPS = 1200u"),
+        ];
+        few.into_iter().fold(shader, |shader, (all, few)| {
+            debug_assert!(shader.contains(all), "{all} is not there");
+            shader.replace(all, few)
+        })
     }
 }
 
@@ -2326,16 +2331,13 @@ mod tests {
                     light: Light::default(),
                 };
                 // Flesh is far redder than what is behind it.
-                let covers = |renderer| -> Vec<bool> {
-                    let image = pixels(&gpu, renderer, &frame).unwrap();
-                    image
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|pixel| pixel[0] > pixel[2])
-                        .collect()
-                };
-                let [whole, short] = [covers(&renderers[0]), covers(&renderers[1])];
+                let images = renderers
+                    .each_ref()
+                    .map(|renderer| pixels(&gpu, renderer, &frame).unwrap());
+                let [whole, short] = images.each_ref().map(|image| -> Vec<bool> {
+                    let pixels = image.as_chunks::<4>().0.iter();
+                    pixels.map(|pixel| pixel[0] > pixel[2]).collect()
+                });
                 let flesh = whole.iter().filter(|covers| **covers).count();
                 assert!(
                     flesh > 5000,
@@ -2354,6 +2356,15 @@ mod tests {
                 assert!(
                     holes < 10,
                     "{holes} holes in {flesh} pixels at {yaw}, {on_ground}"
+                );
+                // And it has its light.
+                let [bright, dull] = images.each_ref().map(|image| image.as_chunks::<4>().0);
+                let black = (0..short.len())
+                    .filter(|&i| is_inside(i) && bright[i][0] > 60 && dull[i][0] < bright[i][0] / 2)
+                    .count();
+                assert!(
+                    black < 10,
+                    "{black} of {flesh} pixels are too dark at {yaw}, {on_ground}"
                 );
             }
         }
