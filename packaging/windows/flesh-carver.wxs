@@ -33,6 +33,23 @@
         </RegistryKey>
         <RegistryValue Root="HKMU" Key="Software\Classes\.flesh" Type="string" Value="FleshCarver.Creature" />
       </Component>
+      <!-- Shows creatures as their own icons in Explorer. Windows runs it in a process of its own. -->
+      <Component Id="Explorer" Directory="INSTALLFOLDER">
+        <File Id="Explorer" Source="$(Staged)/flesh-carver-explorer.dll" KeyPath="yes" />
+        <!-- The same number is in packaging/windows/explorer/src/lib.rs. -->
+        <RegistryKey Root="HKMU" Key="Software\Classes\CLSID\{748B3AC8-5D9D-41B0-B5E8-2AAAE51B1AA2}">
+          <RegistryValue Type="string" Value="Flesh Carver thumbnails" />
+          <RegistryValue Key="InprocServer32" Type="string" Value="[#Explorer]" />
+          <RegistryValue Key="InprocServer32" Name="ThreadingModel" Type="string" Value="Apartment" />
+        </RegistryKey>
+        <RegistryKey Root="HKMU" Key="Software\Classes\FleshCarver.Creature">
+          <!-- What all thumbnails go by. -->
+          <RegistryValue Key="ShellEx\{E357FCCD-A995-4576-B01F-234630154E96}" Type="string" Value="{748B3AC8-5D9D-41B0-B5E8-2AAAE51B1AA2}" />
+          <!-- No small icon of the program in the corner, and no frame. -->
+          <RegistryValue Name="TypeOverlay" Type="string" Value="" />
+          <RegistryValue Name="Treatment" Type="integer" Value="0" />
+        </RegistryKey>
+      </Component>
       <Component Id="StartMenu" Directory="INSTALLFOLDER">
         <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Flesh Carver" Target="[#Program]"
                   Description="Sculpt creatures" Icon="FleshCarver.ico" />
@@ -48,6 +65,7 @@
       <Files Directory="INSTALLFOLDER" Include="$(Staged)/**">
         <Exclude Files="$(Staged)/flesh-carver.exe" />
         <Exclude Files="$(Staged)/flesh-carver.com" />
+        <Exclude Files="$(Staged)/flesh-carver-explorer.dll" />
       </Files>
     </Feature>
 
