@@ -4549,6 +4549,9 @@ pub struct CoatBone {
     pub around: Vec<usize>,
     /// How hard it pulls, compared with a plain bone.
     pub hold: f32,
+    /// How sure it is, from 0 to 1, that the skin near it was skin on the mold too, and not
+    /// inside of something. Then no clay is lost there.
+    pub firm: f32,
 }
 
 /// How badly posed skin has to miss its place on the mold to lose some of its clay, and all of
@@ -4593,6 +4596,7 @@ impl Coat {
                 mold: bone.map_or(&part.rest, |bone| &bone.rest).clone(),
                 around,
                 hold: 1.0,
+                firm: 0.0,
             }
         });
         let mut bones: Vec<_> = bones.collect();
@@ -4851,9 +4855,11 @@ impl Coat {
         let mut q = carry(&owner.now, &owner.mold, p);
         let mut foot = Vec3::ZERO;
         let mut unsettled = 0.0;
+        let mut firm = 0.0;
         for _ in 0..TRIES {
             let (mut at, mut back, mut total) = (Vec3::ZERO, Vec3::ZERO, 0.0);
             foot = Vec3::ZERO;
+            firm = 0.0;
             for i in &owner.around {
                 let bone = &self.bones[*i];
                 let weight = bone.hold * pull(&bone.mold, q);
@@ -4861,11 +4867,13 @@ impl Coat {
                 at += place * weight;
                 back += turned_back(bone, q, p - place) * weight;
                 foot += foot_on(&bone.mold, q) * weight;
+                firm += bone.firm * weight;
                 total += weight;
             }
             // Every bone says how far off it is, seen from its side.
             let step = back / total;
             foot /= total;
+            firm /= total;
             q += step;
             unsettled = step.length() / self.clay.voxel;
             // Where all the bones moved as one, the first guess was right.
@@ -4912,7 +4920,8 @@ impl Coat {
                 let flat = f32::max(1.0 - first_steep, 0.0) * long;
                 let miss = turn + unsettled + 2.0 * (flat + (base - skin).abs() / far);
                 let lost = ((miss - LOST.0) / (LOST.1 - LOST.0)).clamp(0.0, 1.0);
-                share = 1.0 - lost * lost * (3.0 - 2.0 * lost);
+                // The point of an elbow is out in the open, however far the way to it was.
+                share = 1.0 - (1.0 - firm) * lost * lost * (3.0 - 2.0 * lost);
             }
             last = Some((way, steep, step));
             q -= step;
@@ -4984,6 +4993,7 @@ fn hold_joints(bones: &mut Vec<CoatBone>, joints: &[Vec<usize>]) {
         if holds == 0.0 {
             continue;
         }
+        let holds = holds * holds * (3.0 - 2.0 * holds);
         let radius = |bone: &TaperedCapsule| BALL * bone.radii()[1];
         let mold = TaperedCapsule::sphere(end, radius(&bones[before].mold));
         let limbs = [before, after].map(|i| &bones[i].mold);
@@ -4995,6 +5005,7 @@ fn hold_joints(bones: &mut Vec<CoatBone>, joints: &[Vec<usize>]) {
             let [a, b] = [a, b].map(|bone| bone.mold.end().distance(end));
             a.total_cmp(&b)
         });
+        let has_point = point.is_some();
         let turn = match point {
             // Held any other way, it would come off what is sculpted on it.
             Some(point) => facing(&point.now, 0.0) * facing(&point.mold, 0.0).inverse(),
@@ -5015,7 +5026,8 @@ fn hold_joints(bones: &mut Vec<CoatBone>, joints: &[Vec<usize>]) {
             now: now.carried(now.start(), turn, now.start()),
             mold,
             around: Vec::new(),
-            hold: HOLD * holds * holds * (3.0 - 2.0 * holds),
+            hold: HOLD * holds,
+            firm: if has_point { holds } else { 0.0 },
         });
     }
 }
@@ -5073,6 +5085,7 @@ fn hold_heads(bones: &mut Vec<CoatBone>, count: usize, heads: &[PosedHead], mold
             mold: was,
             around: Vec::new(),
             hold: HEAD_HOLD,
+            firm: 0.0,
         });
     }
 }

@@ -916,7 +916,7 @@ const CLAY_LOOKS = 22u;
 const CLAY_HEAD = 23u;
 const PATCH_WORDS = 20u;
 // The words of one bone, of one cell and of one page.
-const BONE_WORDS = 35u;
+const BONE_WORDS = 36u;
 const CELL_WORDS = 67u;
 const PAGE_WORDS = 365u;
 // The same as in clay.rs of the kernel.
@@ -1201,9 +1201,11 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
     var foot = vec3f(0.0);
     let voxel = clay_number(clay_at + CLAY_VOXEL);
     var unsettled = 0.0;
+    var firm = 0.0;
     for (var step = 0; step < CLAY_TRIES; step++) {
         var back = vec4f(0.0);
         foot = vec3f(0.0);
+        firm = 0.0;
         // `clay_away` and `clay_carry` in one, because this runs more than anything else here.
         for (var i = 0u; i < count && spend(); i++) {
             let word = clay_at + CLAY_HEAD + clay_data[first + i] * BONE_WORDS;
@@ -1221,10 +1223,12 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
             }
             let turned = mold.side.xyz * seen.x + mold.axis.xyz * seen.y + mold.front.xyz * seen.z;
             back += vec4f(turned, 1.0) * weight;
+            firm += clay_number(word + 35u) * weight;
             let t = from_axis.x * mold.axis.w;
             foot += (mold.start.xyz + mold.axis.xyz * t) * weight;
         }
         foot /= back.w;
+        firm /= back.w;
         let back_step = back.xyz / back.w;
         q += back_step;
         unsettled = length(back_step) / voxel;
@@ -1262,7 +1266,7 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
             let flat = max(1.0 - first_steep, 0.0) * min(first_step / voxel, 1.0);
             let left = abs(base.x - skin) / (first_step + voxel);
             let miss = distance(way, first_way) + unsettled + 2.0 * (flat + left);
-            share = 1.0 - smoothstep(CLAY_LOST.x, CLAY_LOST.y, miss);
+            share = 1.0 - (1.0 - firm) * smoothstep(CLAY_LOST.x, CLAY_LOST.y, miss);
         }
         q -= off;
     }
