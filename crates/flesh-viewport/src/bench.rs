@@ -367,6 +367,7 @@ impl<'a> Stage<'a> {
                 self.renderer.load(self.gpu, studio);
             }
             let loaded = Instant::now();
+            let is_slimmer = self.renderer.slim_down_now(self.gpu);
             let waited = self.renderer.settle(self.gpu);
             let waited = if changes { waited } else { Duration::ZERO };
             let mapped = Instant::now();
@@ -377,7 +378,7 @@ impl<'a> Stage<'a> {
             }
             // The first one also gets everything ready, and so does the first that is pressed by
             // the floor. The window does that on the side.
-            if i == 0 || self.renderer.programs() != programs {
+            if i == 0 || is_slimmer || self.renderer.programs() != programs {
                 started += start.elapsed();
             } else {
                 thinking.push(thought - start);

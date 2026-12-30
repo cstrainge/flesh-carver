@@ -153,6 +153,9 @@ impl Engine {
     pub fn draw(&mut self, target: &wgpu::TextureView, frame: &Frame, share: f32) {
         // The renderer cannot go on with the sharp one after that.
         self.start_over();
+        if self.coming.is_none() {
+            self.creature.slim_down(&self.gpu);
+        }
         self.creature
             .draw_at(&self.gpu, target, frame, &mut self.pace, share);
     }
