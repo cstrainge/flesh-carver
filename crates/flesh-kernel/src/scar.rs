@@ -446,6 +446,7 @@ impl Scar {
     /// less the thicker they are. New ones do that. Those from before end in a cliff around each,
     /// even around an arm where it grows out of the chest, and have to stay the way they were. The
     /// same goes for steep edges of a wide stroke, which had ripples.
+    /// Brushes that even out, like Smooth, leave thin limbs alone as a whole either way.
     pub fn eases(&self) -> bool {
         self.eases
     }

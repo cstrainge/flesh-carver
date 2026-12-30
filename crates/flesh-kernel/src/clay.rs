@@ -2135,12 +2135,13 @@ impl Clay {
             return vec![(Vec::new(), false); points.len()];
         };
         let parts = body.parts();
+        let slopes = slopes(scar);
         let is_thin = |i: usize| {
             let [a, b] = parts[i].rest.radii();
             // The bones of a fin are part of its skin.
             let mut webs = body.webs().iter();
             let has_web = webs.any(|web| web.bones.contains(&i));
-            let is_thin = match scar.eases() {
+            let is_thin = match slopes {
                 true => slimness(&parts[i].rest, scar.width()) > 0.0,
                 false => a.max(b) < THIN * scar.width(),
             };
@@ -2178,7 +2179,7 @@ impl Clay {
                     *other != holder && !carries_on
                 });
             }
-            let is_slim = || !scar.eases() || slimness(&parts[holder].rest, scar.width()) > 0.5;
+            let is_slim = || !slopes || slimness(&parts[holder].rest, scar.width()) > 0.5;
             (thin.clone(), thin.contains(&holder) && is_slim())
         });
         spared.collect()
@@ -2190,7 +2191,7 @@ impl Clay {
         let width = scar.width();
         let parts = parts.iter().filter_map(|i| {
             let limb = body?.parts()[*i].rest.clone();
-            let [much, least] = match scar.eases() {
+            let [much, least] = match slopes(scar) {
                 true => [slimness(&limb, width), EASED * limb.thickest()],
                 false => [1.0, 0.0],
             };
@@ -5960,6 +5961,17 @@ fn curve(x: f32, is_soft: bool) -> [f32; 4] {
         0.5 * (x * (x * (4.0 - 3.0 * x) + 1.0)),
         0.5 * (x * x * (x - 1.0)),
     ]
+}
+
+/// Whether what a stroke does slopes down to the limbs that it only crosses. What evens out leaves
+/// them alone as a whole: it piles nothing up that could end in a cliff, and levelling a thumb
+/// would pull the palm beside it down.
+fn slopes(scar: &Scar) -> bool {
+    let evens = match scar.recipe() {
+        Some(own) => own.evens(),
+        None => scar.brush().is_some_and(|(brush, _)| brush.evens()),
+    };
+    scar.eases() && !evens
 }
 
 /// How much a brush this wide spares a limb that it only crosses, for a stroke that eases.
