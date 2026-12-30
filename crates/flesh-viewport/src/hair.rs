@@ -352,7 +352,7 @@ pub(crate) fn out_of(flesh: &Field, p: Vec3, size: f32) -> Vec3 {
 }
 
 /// The same, going by how far any place is `away` from the body.
-fn uphill(away: &impl Fn(Vec3) -> f32, p: Vec3, size: f32) -> Vec3 {
+pub(crate) fn uphill(away: &impl Fn(Vec3) -> f32, p: Vec3, size: f32) -> Vec3 {
     let h = 0.02 * size + 1e-4;
     let along = |e: Vec3| away(p + e * h) - away(p - e * h);
     Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z)).normalize_or(Vec3::Y)
