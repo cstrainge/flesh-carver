@@ -310,6 +310,24 @@ impl Studio {
         let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
+        let [right, _, facing] = camera.axes();
+        if !self.open_stroke(blank, hit, [facing, right]) {
+            return false;
+        }
+        if !self.is_moving_lump() {
+            self.sculpt_land(hit);
+        }
+        true
+    }
+
+    /// Gets everything ready for a stroke that starts at a place on the skin or on a plate. Returns
+    /// false if the brush does nothing to what is there.
+    pub(crate) fn open_stroke(
+        &mut self,
+        blank: Scar,
+        hit: Vec3,
+        [facing, right]: [Vec3; 2],
+    ) -> bool {
         let plate = self.sculpted_plate(hit);
         let brush = blank.brush().map(|(brush, _)| brush);
         let in_bone = self.is_in_bones() && plate.is_none();
@@ -365,7 +383,6 @@ impl Studio {
             Vec::new()
         };
         let is_move = brush.is_some_and(Brush::grabs);
-        let [right, _, facing] = camera.axes();
         self.strokes.push(Vec::new());
         self.strands.push(Vec::new());
         self.shape_stroke(mask.as_ref(), &plate, &twin, |clay, _| clay.begin());
@@ -380,9 +397,6 @@ impl Studio {
             hold: is_move.then_some([hit, q, facing, right]),
             echoes,
         });
-        if !is_move {
-            self.sculpt_land(hit);
-        }
         true
     }
 
@@ -440,6 +454,65 @@ impl Studio {
         }
     }
 
+    /// Where rays meet what the brush in hand is on. The clay of its own stroke does not count.
+    pub(crate) fn meet(&mut self, origin: Vec3, rays: &[Vec3]) -> Vec<Option<Vec3>> {
+        let on = self.sculpting.as_ref();
+        let on = on.map(|sculpting| (sculpting.plate.clone(), sculpting.blank.mask().is_none()));
+        let is_clay = on.as_ref().is_some_and(|(_, is_clay)| *is_clay);
+        self.look_back(is_clay);
+        self.seen.take();
+        let hits = rays.iter().map(|ray| {
+            let hit = self.seen().raycast(origin, *ray)?;
+            let is_there = match &on {
+                Some((None, _)) => !self.flesh().is_hard_at(hit),
+                Some((plate, _)) => self.sculpted_plate(hit) == *plate,
+                None => true,
+            };
+            is_there.then_some(hit)
+        });
+        let hits = hits.collect();
+        self.look_back(false);
+        self.seen.take();
+        hits
+    }
+
+    /// Adds dabs to a stroke with a [brush of its own](Scar::own), and puts them in the clay: where
+    /// each is, how hard the pen presses there, and its numbers.
+    pub(crate) fn own_dabs(&mut self, dabs: &[(Vec3, f32, Vec<f32>)]) {
+        for (at, press, numbers) in dabs {
+            let Some(sculpting) = &mut self.sculpting else {
+                return;
+            };
+            if sculpting.touch.is_none() {
+                sculpting.done = 0;
+                let blank = sculpting.blank.clone();
+                if let Some(stroke) = self.strokes.last_mut() {
+                    stroke.push(blank);
+                }
+                for copy in &mut sculpting.echoes {
+                    copy.land();
+                }
+            }
+            sculpting.touch = Some([*at; 3]);
+            self.point_with(*at, *press, numbers);
+        }
+        self.spread_clay(false);
+    }
+
+    /// Ends the stretch of such a stroke. The next dab starts another one.
+    pub(crate) fn own_lift(&mut self) {
+        if self
+            .sculpting
+            .as_ref()
+            .is_some_and(|sculpting| sculpting.touch.is_some())
+        {
+            self.spread_clay(true);
+        }
+        if let Some(sculpting) = &mut self.sculpting {
+            sculpting.touch = None;
+        }
+    }
+
     fn sculpt_past(&mut self, origin: Vec3, ray: Vec3) {
         let Some(sculpting) = &self.sculpting else {
             return;
@@ -462,19 +535,8 @@ impl Studio {
         }
         let width = sculpting.blank.width();
         let touch = sculpting.touch;
-        let plate = sculpting.plate.clone();
         // The clay of this stroke would lift the brush, and that would lift the clay.
-        let is_clay = sculpting.blank.mask().is_none();
-        self.look_back(is_clay);
-        self.seen.take();
-        let hit = self.seen().raycast(origin, ray);
-        let is_there = |hit: &Vec3| match &plate {
-            None => !self.flesh().is_hard_at(*hit),
-            plate => self.sculpted_plate(*hit) == *plate,
-        };
-        let hit = hit.filter(is_there);
-        self.look_back(false);
-        self.seen.take();
+        let hit = self.meet(origin, &[ray])[0];
         match (hit, touch) {
             (None, _) => self.sculpt_lift(),
             // A leap means the brush slid past an edge onto something behind it.
@@ -492,6 +554,14 @@ impl Studio {
 
     /// Takes the brush off the skin.
     pub fn sculpt_release(&mut self) {
+        if self
+            .sculpting
+            .as_ref()
+            .is_some_and(|it| it.blank.recipe().is_some())
+        {
+            // It has all of its dabs.
+            self.own_lift();
+        }
         self.sculpt_lift();
         let Some(sculpting) = self.sculpting.take() else {
             return;
@@ -629,6 +699,10 @@ impl Studio {
     }
 
     fn sculpt_point(&mut self, p: Vec3, press: f32) {
+        self.point_with(p, press, &[]);
+    }
+
+    fn point_with(&mut self, p: Vec3, press: f32, numbers: &[f32]) {
         let Some(sculpting) = &self.sculpting else {
             return;
         };
@@ -638,7 +712,7 @@ impl Studio {
                 .ground(sculpting.blank.mask(), plate.as_deref())
                 .bind(q);
             if let Some(scar) = self.strokes.last_mut().and_then(|stroke| stroke.last_mut()) {
-                scar.extend_pressed(anchors, press);
+                scar.extend_with(anchors, press, numbers);
             }
         }
     }
