@@ -1245,6 +1245,11 @@ fn plate(
     let lift = lift.ok_or_else(|| fail("needs its `lift` written like `(0, 0.2, 0)`"))?;
     let stretches = number("stretch", 0.0)? > 0.5;
     let ride = number("ride", -1.0)?;
+    let color = match properties.get("color") {
+        None => Form::BONE,
+        Some(Value::Color(color)) => shown(*color),
+        Some(_) => return Err(fail("needs a color like `#5c1a22` for `color`")),
+    };
     let [out, deep] = Plate::SINKS;
     let [_, bare] = Plate::DEPTHS;
     let mut plate = Plate {
@@ -1265,6 +1270,8 @@ fn plate(
         loose: number("loose", 0.0)?.clamp(0.0, 1.0),
         ride: (ride >= 0.0).then_some(ride.min(1.0)),
         sink: number("sink", 0.0)?.clamp(out, deep),
+        color,
+        shine: number("shine", 0.0)?.clamp(0.0, 1.0),
     };
     if !plate.has_sound_holes() {
         return Err(fail(

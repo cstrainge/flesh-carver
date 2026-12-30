@@ -17,6 +17,7 @@ use crate::{
     commands::Entry,
     engines::EngineKind,
     keymap::{Cap, Keymap, Keys, Role},
+    place::{Panels, Place},
 };
 
 const FILE: &str = "preferences.toml";
@@ -78,6 +79,7 @@ impl Folders {
         match kind {
             EngineKind::Unreal => self.unreal.clone(),
             EngineKind::Godot => self.godot.clone(),
+            EngineKind::Unity => None,
         }
     }
 }
@@ -519,6 +521,23 @@ impl Prefs {
         });
     }
 
+    /// Where the window was.
+    pub fn place(&self) -> Option<Place> {
+        Place::read(&self.known)
+    }
+
+    pub fn keep_place(&mut self, place: &Place) {
+        self.change(|table| place.put(table));
+    }
+
+    pub fn panels(&self) -> Panels {
+        Panels::read(&self.known)
+    }
+
+    pub fn keep_panels(&mut self, panels: &Panels) {
+        self.change(|table| panels.put(table));
+    }
+
     pub fn set_project(&mut self, project: &Path) {
         let project = Some(project.to_owned());
         self.keep_folders(&Folders {
@@ -532,6 +551,7 @@ impl Prefs {
         let place = match kind {
             EngineKind::Unreal => &mut folders.unreal,
             EngineKind::Godot => &mut folders.godot,
+            EngineKind::Unity => return,
         };
         *place = Some(engine.to_owned());
         self.keep_folders(&folders);

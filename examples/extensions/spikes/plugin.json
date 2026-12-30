@@ -1,0 +1,21 @@
+{
+  "id": "spikes",
+  "name": "Spikes",
+  "version": "1.0.0",
+  "app": "0.1",
+  "commands": [
+    {
+      "id": "grow",
+      "label": "Grow spikes",
+      "more": "Covers the bones in spikes that stand out from the body",
+      "tags": ["thorns", "quills", "porcupine", "make it dangerous"],
+      "menu": "Tools",
+      "inputs": [
+        { "id": "count", "label": "How many", "kind": "number", "range": [1, 40], "value": 8 },
+        { "id": "length", "label": "Length", "kind": "number", "range": [0.5, 6], "value": 2.5 },
+        { "id": "chaos", "label": "Chaos", "kind": "number", "range": [0, 1], "value": 0.4 },
+        { "id": "seed", "label": "Another try", "kind": "number", "range": [1, 99], "value": 1 }
+      ]
+    }
+  ]
+}

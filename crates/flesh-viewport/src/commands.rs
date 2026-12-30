@@ -167,8 +167,8 @@ impl Command {
         Self { words, ..self }
     }
 
-    fn keys<const N: usize>(self, keys: [Keys; N]) -> Self {
-        let keys = keys.into();
+    fn keys(self, keys: impl IntoIterator<Item = Keys>) -> Self {
+        let keys = keys.into_iter().collect();
         Self { keys, ..self }
     }
 
@@ -294,11 +294,14 @@ pub fn turning_keys(keymap: &Keymap) -> Option<String> {
 
 /// The first key of a tool, as it is printed on the keyboard.
 pub fn tool_key(keymap: &Keymap, tool: Tool) -> Option<String> {
-    let at_first = [plain(tool.key())];
+    let at_first: Vec<_> = tool.key().map(plain).into_iter().collect();
     Some(keymap.keys(&tool_id(tool), &at_first).first()?.label())
 }
 
 fn tool_id(tool: Tool) -> String {
+    if let Tool::Plug(tool) = tool {
+        return tool.about().id.clone();
+    }
     let name = tool.card().label.to_lowercase();
     let words = name.split(|c: char| !c.is_alphanumeric());
     let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
@@ -574,9 +577,10 @@ pub fn all(desk: &Desk<'_>) -> Vec<Command> {
 
 fn everything(desk: &Desk<'_>) -> Vec<Command> {
     let mut list = files(desk);
-    list.extend(Tool::ALL.map(|tool| pick(desk, tool)));
+    list.extend(desk.tools().map(|tool| pick(desk, tool)));
     list.extend(edits(desk));
     list.extend(views(desk));
+    list.extend(plugged(desk));
     // Before the settings of all tools, because it is what the artist has in hand.
     list.extend(joints_and_masks(desk));
     list.extend(expressions(desk));
@@ -596,7 +600,7 @@ fn everything(desk: &Desk<'_>) -> Vec<Command> {
         let fresh = [Action::Pick(Tool::Sculpt)];
         add(&mut list, "Sculpt", &fresh, settings::brushes(desk));
     }
-    for tool in Tool::ALL.into_iter().filter(|tool| *tool != desk.tool) {
+    for tool in desk.tools().filter(|tool| *tool != desk.tool) {
         let settings = settings::tool(desk, tool);
         add(
             &mut list,
@@ -718,13 +722,13 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         .under(Menu::File, 2),
         Command::new(
             "Send to game engine",
-            "Straight into your Unreal or Godot project, and again to update it",
+            "Straight into your Unreal, Godot or Unity project, and again to update it",
             Action::SendToGame,
         )
         .under(Menu::File, 2),
         Command::new(
             "Send to another game",
-            "Asks which Unreal or Godot project, and remembers it",
+            "Asks which project, and remembers it",
             Action::SendElsewhere,
         )
         .under(Menu::File, 2),
@@ -771,12 +775,17 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
 fn pick(desk: &Desk<'_>, tool: Tool) -> Command {
     let card = tool.card();
     let label = format!("Tool: {}", card.label);
-    let purpose = desk.keymap.say(&page::purpose(tool));
+    let is_it = |p: &&crate::plugged::Plugged| p.tool.map(Tool::Plug) == Some(tool);
+    let plugged = desk.plugged.iter().find(is_it);
+    let from = plugged.map_or(String::new(), |p| format!(" From {}.", p.from));
+    let words = plugged.map_or("", |p| &p.words);
+    let purpose = desk.keymap.say(&page::purpose(tool)) + &from;
     Command::new(label, purpose, Action::Pick(tool))
+        .id(tool_id(tool))
         .under(Menu::Tools, tool.tab() as usize)
         .on(tool == desk.tool)
-        .words(tool.tab().label())
-        .keys([plain(tool.key())])
+        .words(format!("{} {words}", tool.tab().label()))
+        .keys(tool.key().map(plain))
 }
 
 fn edits(desk: &Desk<'_>) -> Vec<Command> {
@@ -819,6 +828,24 @@ fn edits(desk: &Desk<'_>) -> Vec<Command> {
         .under(Menu::Edit, 3)
         .keys([plain("[")]),
     ]
+}
+
+/// What plugins bring along, in a part of its own at the end of the menu.
+fn plugged(desk: &Desk<'_>) -> Vec<Command> {
+    let open = desk.open_plug.map(|plugged| &plugged.id);
+    let command = |one: &crate::plugged::Plugged| {
+        let more = format!("{}. From {}.", one.more, one.from);
+        Command::new(&*one.label, more, Action::PickPlug(one.id.clone()))
+            .id(one.id.clone())
+            .words(&*one.words)
+            .on(open == Some(&one.id))
+            .under(Menu::Tools, 99)
+    };
+    let commands = desk
+        .plugged
+        .iter()
+        .filter(|one| one.tool.is_none() && one.drives.is_none());
+    commands.map(command).collect()
 }
 
 fn views(desk: &Desk<'_>) -> Vec<Command> {
@@ -1358,7 +1385,7 @@ mod tests {
         assert!(menus.iter().all(|parts| !parts.is_empty()));
         let shown = menus.iter().flatten().flatten().count();
         let mut own = files(&desk);
-        own.extend(Tool::ALL.map(|tool| pick(&desk, tool)));
+        own.extend(desk.tools().map(|tool| pick(&desk, tool)));
         own.extend(edits(&desk));
         own.extend(views(&desk));
         let missing: Vec<_> = own.iter().filter(|one| one.menu.is_none()).collect();
@@ -1422,8 +1449,9 @@ mod tests {
         let list = all(&app.desk());
         for tab in Tab::ALL {
             let found = find(&list, tab.label(), &[]);
-            assert!(tab.tools().next().is_some(), "{tab:?} is empty");
-            for tool in tab.tools() {
+            let tools: Vec<_> = Tool::ALL.into_iter().filter(|it| it.tab() == tab).collect();
+            assert!(!tools.is_empty(), "{tab:?} is empty");
+            for tool in tools {
                 let action = Action::Pick(tool);
                 let has_it = found.iter().any(|it| it.command.run == [action.clone()]);
                 assert!(has_it, "{tool:?} in {tab:?}");
@@ -1636,7 +1664,7 @@ mod tests {
         }
         assert!(has("step-back-or-in-again", &bare(Key::Space)));
         for tool in Tool::ALL {
-            assert!(has(&tool_id(tool), &plain(tool.key())), "{tool:?}");
+            assert!(has(&tool_id(tool), &plain(tool.key().unwrap())), "{tool:?}");
         }
         for (id, key, _) in HOLDS {
             assert!(has(id, &plain(key)), "{id}");

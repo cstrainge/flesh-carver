@@ -191,6 +191,9 @@ const PRESSES: bool = true;
 /// Whether the samples of a pixel share their steps, see `Abilities`.
 const SHARES_STEPS: bool = true;
 
+/// Whether smooth skin is lit by the flesh too, and not by the samples in the map, see `Abilities`.
+const ASKS_FLESH: bool = true;
+
 fn has_press() -> bool {
     if !PRESSES {
         return false;
@@ -669,10 +672,14 @@ fn off_rod(index: u32, away: vec3f, radius: f32) -> f32 {
     return max(near, length(away) - radius * max(1.0 / narrow, 1.0));
 }
 
-fn rod_slope(first: u32, i: u32, last: u32) -> vec4f {
-    let before = max(i, 1u) - 1u;
-    let after = min(i + 1u, last);
-    return (corners[first + after] - corners[first + before]) / f32(after - before);
+// Which way the curve goes at a point of a tube, for a piece that is this `long`. It counts how
+// long the pieces are, or a short one next to a long one swings out.
+fn rod_slope(first: u32, i: u32, last: u32, long: f32) -> vec4f {
+    let before = corners[first + max(i, 1u) - 1u];
+    let here = corners[first + i];
+    let after = corners[first + min(i + 1u, last)];
+    let far = distance(before.xyz, here.xyz) + distance(here.xyz, after.xyz);
+    return (after - before) * (long / max(far, 1e-9));
 }
 
 // Distance to the curve through the points of a tube, from a place that is close: `t` of
@@ -688,8 +695,9 @@ fn off_curve(index: u32, q: vec3f, near: u32, t: f32) -> f32 {
     for (var step = 0u; step < 5u; step++) {
         let a = corners[first + piece];
         let b = corners[first + piece + 1u];
-        let start = rod_slope(first, piece, last);
-        let end = rod_slope(first, piece + 1u, last);
+        let long = distance(a.xyz, b.xyz);
+        let start = rod_slope(first, piece, last, long);
+        let end = rod_slope(first, piece + 1u, last, long);
         let u = clamp(along, 0.0, 1.0);
         let s = 1.0 - u;
         let spot = a * (s * s * (1.0 + 2.0 * u)) + b * (u * u * (3.0 - 2.0 * u))
@@ -710,13 +718,15 @@ fn off_curve(index: u32, q: vec3f, near: u32, t: f32) -> f32 {
         // Outside of a tight bend a longer step would end up far past the place.
         let slow = max(-dot(whole, bend.xyz * squash), 0.0);
         let more = (dot(whole, pace) + length(whole) * way.w) / max(dot(pace, pace) + slow, 1e-12);
-        along = u + more;
+        // Inside of a bend many places are about as near, and longer steps jump back and forth.
+        along = u + clamp(more, -0.5, 0.5);
         if along > 1.0 && piece + 1u < last {
             piece++;
-            along = min(along - 1.0, 1.0);
+            // Not further, because the next piece can have another length.
+            along = 0.0;
         } else if along < 0.0 && piece > 0u {
             piece--;
-            along = max(along + 1.0, 0.0);
+            along = 1.0;
         } else if abs(clamp(along, 0.0, 1.0) - u) < 1e-3 {
             break;
         }
