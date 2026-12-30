@@ -302,10 +302,12 @@ impl App {
             self.errands.push(Errand::Work(Box::new(move || {
                 Picked::Drawn(wanted.into_par_iter().map(prefabs::Sketch::find).collect())
             })));
-        } else if let Some(path) = wanted.find_map(|prefab| prefab.drawn_from.clone()) {
+        } else if let Some((path, does)) =
+            wanted.find_map(|prefab| Some((prefab.drawn_from.clone()?, prefab.does)))
+        {
             self.is_drawing = true;
             self.errands.push(Errand::Work(Box::new(move || {
-                let picture = prefabs::draw(&path);
+                let picture = prefabs::draw(&path, does);
                 Picked::Drawn(vec![(path, picture)])
             })));
         }

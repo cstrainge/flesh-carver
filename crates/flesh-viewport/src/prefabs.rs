@@ -317,18 +317,18 @@ fn place(path: &Path) -> Option<(String, PathBuf)> {
     let file = format!("{:016x}", number(&[path.as_os_str().as_encoded_bytes()]));
     // A new version may draw it differently.
     let version = env!("CARGO_PKG_VERSION").as_bytes();
-    let now = number(&[&fs::read(path).ok()?, version]);
+    let now = number(&[&fs::read(path).ok()?, version, portrait::LOOK.as_bytes()]);
     let picture = pictures()?.join(format!("{file}-{now:016x}.png"));
     Some((file, picture))
 }
 
 /// Draws a file with another copy of the program, so that the window is never held up and
 /// nothing that goes wrong there can reach it. This takes a while.
-pub(crate) fn draw(path: &Path) -> Picture {
-    draw_with(std::env::current_exe().ok(), path).unwrap_or(Picture::Missing)
+pub(crate) fn draw(path: &Path, does: Does) -> Picture {
+    draw_with(std::env::current_exe().ok(), path, does).unwrap_or(Picture::Missing)
 }
 
-fn draw_with(program: Option<PathBuf>, path: &Path) -> Option<Picture> {
+fn draw_with(program: Option<PathBuf>, path: &Path, does: Does) -> Option<Picture> {
     let (file, picture) = place(path)?;
     let folder = picture.parent()?;
     fs::create_dir_all(folder).ok()?;
@@ -336,6 +336,10 @@ fn draw_with(program: Option<PathBuf>, path: &Path) -> Option<Picture> {
     let mut command = Command::new(program?);
     command.arg(path).arg("--shot").arg(&draft);
     command.args(["--size", SIZE, "--zoom", CLOSE, "--no-bones"]);
+    if does != Does::Adds {
+        // As in Open recent. From the front, long ones are nearly only a head.
+        command.args(["--yaw", "45", "--pitch", "14"]);
+    }
     command.stdin(Stdio::null()).stdout(Stdio::null());
     command.stderr(Stdio::null());
     #[cfg(windows)]
@@ -490,7 +494,7 @@ mod tests {
         };
         assert!(matches!(broken.find().1, Picture::Broken(_)));
         // Without a program that can draw there is none, and nobody waits for it.
-        assert!(draw_with(None, &file).is_none());
+        assert!(draw_with(None, &file, Does::Starts).is_none());
         fs::remove_dir_all(folder).unwrap();
     }
 }
