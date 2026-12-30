@@ -407,6 +407,8 @@ pub struct Look {
     pub run: [f32; 2],
     /// How much of the spot is fine specks.
     pub speckle: f32,
+    /// How much of its color shows, from 0 to 1. The bare skin shows through the rest.
+    pub solid: f32,
 }
 
 impl Look {
@@ -878,7 +880,8 @@ impl Pelt {
     }
 
     /// The same with the painted hides only where these masks have paint. Where that gets
-    /// thin, so do they: pieces are smaller and flatter there, and more and more are missing.
+    /// thin, so do they: pieces are smaller, flatter and paler there, and more and more are
+    /// missing.
     pub fn painted(&self, masks: &[Mask]) -> Self {
         let paint = spread(&self.pieces, |piece| {
             let paint = |coat: &Vec<Arc<str>>| {
@@ -926,6 +929,8 @@ impl Pelt {
             ease((paint - STRAGGLE * piece.look.seed) / (1.0 - STRAGGLE))
         });
         let is_left = |paint: f32| paint > 0.1;
+        // Next to other pieces, bare skin that shows through would be a seam.
+        let fades = self.skin.is_none() && self.pieces.iter().all(|piece| piece.coat > 0);
         let mut places = vec![None; paint.len()];
         let left = paint
             .iter()
@@ -939,6 +944,9 @@ impl Pelt {
         let pieces = pieces.map(|(piece, paint)| {
             let mut piece = piece.clone();
             piece.look.high *= paint;
+            if fades {
+                piece.look.solid = ease((paint - 0.1) / 0.9);
+            }
             let size = SMALLEST + (1.0 - SMALLEST) * paint;
             piece.look.half = piece.look.half.map(|half| half * size);
             // Those that are gone left bare skin on purpose, and nothing grows to cover that.
@@ -1890,6 +1898,7 @@ impl<'a> Covering<'a> {
             marked: (255.0 / 4.0 * around).round() / 255.0,
             run: sides.map(|[from, to]| (63.0 * (to - from)).round() / 127.0),
             speckle: (127.0 * grain.speckle.min(1.0)).round() / 127.0,
+            solid: 1.0,
         };
         let steep = steepness(&look);
         look.high *= (look.steepest() / steep.max(1e-6)).min(1.0);
@@ -2080,7 +2089,7 @@ impl Tile {
 pub struct Worn {
     pub height: f32,
     pub color: Vec3,
-    /// 1 on a piece, and 0 where there is none.
+    /// 1 on a piece, 0 where there is none, and between them on one that fades.
     pub cover: f32,
 }
 
@@ -2308,7 +2317,7 @@ impl PosedPelt {
         let edge = (0.5 * (second - first)).min(END - first).max(0.0);
         let look = &tile.look;
         let clean = ease(edge / look.gap);
-        let cover = ease((END - first) / 0.2);
+        let cover = look.solid * ease((END - first) / 0.2);
         let color = look.color.lerp(look.mark, look.spotted([x, y], index))
             * (1.0 - look.dirt * (1.0 - clean))
             * (1.0 - 0.35 * look.rough * look.pits([x, y]));

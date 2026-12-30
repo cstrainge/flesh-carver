@@ -123,6 +123,25 @@ fn a_brush_nobody_planned_for() {
         assert_eq!(app.studio().contents().unwrap(), before, "{tool}");
         app.act(Action::Redo);
         assert_eq!(app.studio().contents().unwrap(), after, "{tool}");
+        // It can be picked and made smaller, although the app does not know this brush.
+        app.act(Action::Pick(Tool::Sculpt));
+        app.act(Action::PickStrokes(true));
+        for step in 0..60 {
+            let at = way[0].lerp(way[way.len() - 1], step as f32 / 60.0);
+            app.moved(in_window(&app, at));
+            app.button(MouseButton::Left, true);
+            app.button(MouseButton::Left, false);
+            if app.studio().has_stroke() {
+                break;
+            }
+        }
+        assert!(app.studio().has_stroke(), "{tool}");
+        let brushes = app.desk().brushes;
+        let smaller = Action::Sculpt(brushes.with(brushes.picked, 0.7 * brushes.width(), 0.5));
+        app.answer(vec![smaller], None, false);
+        assert_ne!(app.studio().contents().unwrap(), after, "{tool}");
+        app.act(Action::Undo);
+        assert_eq!(app.studio().contents().unwrap(), after, "{tool}");
         app.act(Action::Undo);
     }
 }
