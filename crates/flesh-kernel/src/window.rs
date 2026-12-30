@@ -248,6 +248,28 @@ impl Window {
         hard + SUNK * self.open * unit - high * wave
     }
 
+    /// How far around it nothing is raw or swells up, in radii of the limb, and how far on it
+    /// takes to get as raw as elsewhere.
+    pub(crate) const CALM: [f32; 2] = [0.5, 1.2];
+
+    /// From 0 in it to 1 far away from it.
+    pub(crate) fn beyond(&self, p: Vec3) -> f32 {
+        let from = p - self.root;
+        let along = from.dot(self.axis);
+        let wide = self.thick * (1.0 + GAP * self.open);
+        let side = match along > 0.0 {
+            true => {
+                let out = from.reject_from_normalized(self.axis).length();
+                (out - wide - SPREAD * along) * 0.984
+            }
+            false => from.length() - wide,
+        };
+        let away = side.max(along - self.long) / self.thick;
+        let [from, to] = Self::CALM;
+        let part = ((away - from) / (to - from)).clamp(0.0, 1.0);
+        part * part * (3.0 - 2.0 * part)
+    }
+
     /// If soft skin at `p` belongs to it.
     pub(crate) fn holds(&self, p: Vec3) -> bool {
         let from = p - self.root;

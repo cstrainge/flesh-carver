@@ -1008,6 +1008,9 @@ impl<'a> Ground<'a> {
                 continue;
             }
             let near = plate.distance(p) / plate.thickness;
+            if plate.peel > 0.0 && plate.is_in_window(p) {
+                continue;
+            }
             if plate.peel > 0.0 {
                 raw = raw.max(plate.torn * (1.0 - smoothstep(0.3, 2.6, near)));
             } else {
@@ -1544,7 +1547,11 @@ impl<'a> Ground<'a> {
         let hard = |p: Vec3| field.plate_distance(plate, p) - self.relief.plate_relief(p);
         let (p, normal) = settled(spot, hard);
         let over = field.whole_skin(p);
-        let torn = field.plates()[plate].torn;
+        // Around an opening nothing was torn.
+        let torn = match field.plates()[plate].is_in_window(p) {
+            true => 0.0,
+            false => field.plates()[plate].torn,
+        };
         let edge = torn * (1.0 - smoothstep(0.0, 0.004, over));
         let stain = edge
             .max(-180.0 * self.relief.plate_relief(p))

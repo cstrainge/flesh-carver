@@ -875,6 +875,8 @@ struct Layers {
     clear: f32,
     // Which plate is nearest.
     plate: u32,
+    // Which plate has an opening here.
+    opened: u32,
 }
 
 // Drapes skin over the plates, or tears it open around them.
@@ -892,28 +894,26 @@ const WINDOW_EDGE = 0.16;
 // With the bit further that its color goes.
 const WINDOW_UNDER = 0.6;
 
-// The color of bare skin at `p`, which is `clay` unless it is painted soft skin in an opening.
-// Keep it the same as `bare_light` in the kernel's field.rs.
-fn bare_light(p: vec3f, clay: vec3f) -> vec3f {
-    for (var i = 0u; i < count_plates() && spend(); i++) {
-        if plates[i].windows == 0u || distance(p, plates[i].center) >= plates[i].radius {
-            continue;
-        }
-        let q = in_plate(i, p);
-        let first = plates[i].first + plates[i].count;
-        for (var k = 0u; k < plates[i].windows; k++) {
-            let root = corners[first + 4u * k];
-            let axis = corners[first + 4u * k + 1u];
-            let paint = corners[first + 4u * k + 3u];
-            let offset = q - root.xyz;
-            let along = dot(offset, axis.xyz);
-            let out = length(offset - axis.xyz * along);
-            let open = corners[first + 4u * k + 2u].w;
-            let wide = root.w * (1.0 + WINDOW_GAP * open + WINDOW_UNDER)
-                + WINDOW_SPREAD * max(along, 0.0);
-            if paint.w > 0.0 && along >= -root.w && along < axis.w && out < wide {
-                return paint.xyz;
-            }
+// The color of bare skin at `p`, which is `clay` unless it is painted soft skin in an opening of
+// the plate `i`. The same as `bare_light` in the kernel's field.rs, which looks for the plate.
+fn bare_light(p: vec3f, clay: vec3f, i: u32) -> vec3f {
+    if i == NO_PLATE {
+        return clay;
+    }
+    let q = in_plate(i, p);
+    let first = plates[i].first + plates[i].count;
+    for (var k = 0u; k < plates[i].windows; k++) {
+        let root = corners[first + 4u * k];
+        let axis = corners[first + 4u * k + 1u];
+        let paint = corners[first + 4u * k + 3u];
+        let offset = q - root.xyz;
+        let along = dot(offset, axis.xyz);
+        let out = length(offset - axis.xyz * along);
+        let open = corners[first + 4u * k + 2u].w;
+        let wide = root.w * (1.0 + WINDOW_GAP * open + WINDOW_UNDER)
+            + WINDOW_SPREAD * max(along, 0.0);
+        if paint.w > 0.0 && along >= -root.w && along < axis.w && out < wide {
+            return paint.xyz;
         }
     }
     return clay;
@@ -923,6 +923,8 @@ struct Opened {
     hard: f32,
     // Distance to the soft skin that closes the openings.
     soft: f32,
+    // Distance to the nearest opening, in radii of what comes out of it.
+    away: f32,
 }
 
 // Cuts the openings into a plate that is `whole` away without them, as in `window.rs`.
@@ -930,6 +932,7 @@ fn plate_opened(index: u32, q: vec3f, whole: f32) -> Opened {
     var raised = whole;
     var opened = -1e6;
     var soft = 1e6;
+    var nearest = 1e6;
     let first = plates[index].first + plates[index].count;
     for (var i = 0u; i < plates[index].windows && spend(); i++) {
         let root = corners[first + 4u * i];
@@ -947,6 +950,7 @@ fn plate_opened(index: u32, q: vec3f, whole: f32) -> Opened {
             side = (out - wide - WINDOW_SPREAD * along) * 0.984;
         }
         let away = max(side, along - axis.w);
+        nearest = min(nearest, away / unit);
         let x = clamp(side / (WINDOW_BAND * unit) - 0.35, -1.0, 1.0);
         let left = 1.0 - x * x;
         let near = clamp((axis.w - along) / unit, 0.0, 1.0);
@@ -968,11 +972,11 @@ fn plate_opened(index: u32, q: vec3f, whole: f32) -> Opened {
             - fold * sin(6.2831853 * WINDOW_FOLDS * out / unit + uneven);
         soft = min(soft, max(sunk, away - 0.5 * unit));
     }
-    return Opened(max(raised, opened), soft);
+    return Opened(max(raised, opened), soft, nearest);
 }
 
 fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
-    var layers = Layers(flesh, 1e6, slope, 0.0, 0.0, 1e6, NO_PLATE);
+    var layers = Layers(flesh, 1e6, slope, 0.0, 0.0, 1e6, NO_PLATE, NO_PLATE);
     if !HAS_PLATES || sizes.corners < 2u {
         return layers;
     }
@@ -1016,9 +1020,21 @@ fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
         let thickness = plates[i].thickness;
         let q = in_plate(i, p);
         var hard = plate_distance(i, q);
+        // Soft skin in an opening grew there, so it is not raw.
+        var torn = plates[i].torn;
+        var bulge = plates[i].bulge;
+        var soft = softness;
         if plates[i].windows != 0u {
             let opened = plate_opened(i, q, hard);
             hard = opened.hard;
+            // It would swell and melt out over the rim as well.
+            let calm = smoothstep(0.5, 1.2, opened.away);
+            torn *= calm;
+            bulge *= calm;
+            soft = max(softness * calm, 1e-9);
+            if opened.away < 0.6 {
+                layers.opened = i;
+            }
             layers.skin = min(layers.skin, opened.soft);
         }
         var surface = Coated(hard, plates[i].slope, 1e6);
@@ -1029,23 +1045,23 @@ fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
         }
         if surface.distance < layers.hard {
             layers.hard = surface.distance;
-            layers.torn = plates[i].torn;
+            layers.torn = torn;
             layers.plate = i;
         }
         layers.slope = max(layers.slope, surface.slope);
         layers.clear = min(layers.clear, surface.clear);
-        layers.raw = max(layers.raw, plates[i].torn * (1.0 - smoothstep(0.3, 2.6, hard / thickness)));
+        layers.raw = max(layers.raw, torn * (1.0 - smoothstep(0.3, 2.6, hard / thickness)));
         var held = hard + peel;
         if stray > 0.0 {
             held += stray * tatter(q / thickness);
         }
-        let near = max(softness - abs(layers.skin - held), 0.0);
-        layers.skin = min(layers.skin, held) - near * near / (4.0 * softness);
+        let near = max(soft - abs(layers.skin - held), 0.0);
+        layers.skin = min(layers.skin, held) - near * near / (4.0 * soft);
         // The flesh swells up in a ring around it, and rolls down to it.
         if hard < collar {
             let out = max(hard / collar, 0.0);
             let left = 1.0 - out * out;
-            layers.skin -= plates[i].bulge * left * left * (0.888 + 1.065 * out);
+            layers.skin -= bulge * left * left * (0.888 + 1.065 * out);
         }
     }
     return layers;
@@ -2856,6 +2872,8 @@ struct Flesh {
     horizon: f32,
     // Which plate is nearest, or `NO_PLATE` where teeth are nearer.
     plate: u32,
+    // Which plate has an opening here, or `NO_PLATE`.
+    opened: u32,
 }
 
 // The blended bones, what their folds push out, and plates, without scars. `slope` is that
@@ -3038,6 +3056,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         layers.slope * pulled.stretch,
         min(horizon_from_here / pulled.stretch, pulled.horizon / steep),
         layers.plate,
+        layers.opened,
     );
 }
 

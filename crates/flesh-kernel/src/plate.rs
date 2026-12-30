@@ -1312,7 +1312,11 @@ impl PosedPlate {
 
     pub fn slope(&self) -> f32 {
         let ring = COLLAR_SLOPE * self.bulge / self.collar.max(1e-9);
-        self.steepness * (1.0 + ring) + TATTER * TATTER_SLOPE * self.torn
+        let [from, to] = Window::CALM;
+        let thin = self.windows.iter().map(|window| window.thick);
+        let calm = 1.5 * (self.bulge + 0.25 * self.softness)
+            / ((to - from) * thin.fold(f32::INFINITY, f32::min));
+        self.steepness * (1.0 + ring) + calm + TATTER * TATTER_SLOPE * self.torn
     }
 
     /// Whether it can change the skin at a point that is `skin` away from it.
@@ -1331,13 +1335,24 @@ impl PosedPlate {
 
     /// Lets the skin, `skin` away, swell up around the plate that is `hard` away. It is
     /// highest a little way out and rolls down to the plate, which leaves a seam.
-    pub(crate) fn swollen(&self, skin: f32, hard: f32) -> f32 {
+    pub(crate) fn swollen(&self, p: Vec3, skin: f32, hard: f32) -> f32 {
         if hard >= self.collar {
             return skin;
         }
         let out = (hard / self.collar).max(0.0);
         let left = 1.0 - out * out;
-        skin - self.bulge * left * left * (0.888 + 1.065 * out)
+        skin - self.bulge * self.beyond_windows(p) * left * left * (0.888 + 1.065 * out)
+    }
+
+    /// From 0 in its openings to 1 far away from them. Skin that swells up or melts into it
+    /// there would creep out over their rims.
+    fn beyond_windows(&self, p: Vec3) -> f32 {
+        if self.windows.is_empty() {
+            return 1.0;
+        }
+        let q = self.inside(p);
+        let beyond = self.windows.iter().map(|window| window.beyond(q));
+        beyond.fold(1.0, f32::min)
     }
 
     /// Closes the openings in it with soft skin, where there is none yet.
@@ -1370,6 +1385,14 @@ impl PosedPlate {
         let q = self.inside(p);
         let moved = self.windows.iter().fold(q, |q, window| window.under(q));
         if moved == q { p } else { self.outside(moved) }
+    }
+
+    /// Whether soft skin at `p` would lie in one of its openings. It grew there, so it is not raw.
+    pub fn is_in_window(&self, p: Vec3) -> bool {
+        !self.windows.is_empty() && {
+            let q = self.inside(p);
+            self.windows.iter().any(|window| window.holds(q))
+        }
     }
 
     /// How high the highest rim around an opening stands out.
@@ -1407,9 +1430,10 @@ impl PosedPlate {
         if self.torn > 0.0 {
             held += self.stray() * tatter(self.inside(p) / self.thickness);
         }
-        let near = (self.softness - (skin - held).abs()).max(0.0);
-        let skin = skin.min(held) - near * near / (4.0 * self.softness);
-        self.swollen(skin, hard)
+        let softness = (self.softness * self.beyond_windows(p)).max(1e-9);
+        let near = (softness - (skin - held).abs()).max(0.0);
+        let skin = skin.min(held) - near * near / (4.0 * softness);
+        self.swollen(p, skin, hard)
     }
 
     /// The point of a sheet above or below `p`, in the plate's frame. A rod's points are
