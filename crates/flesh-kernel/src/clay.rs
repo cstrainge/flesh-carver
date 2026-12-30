@@ -1883,6 +1883,25 @@ impl Clay {
     /// Does some of the points of a stroke. A point is best left until the one after it
     /// is known, which tells where the brush was heading.
     pub fn sculpt(&mut self, scar: &Scar, which: Range<usize>) {
+        let is_end = which.end == scar.points().len();
+        self.sculpt_roughly(scar, which);
+        if is_end {
+            self.even_out(scar);
+        }
+    }
+
+    /// Does what is left to do at the end of a stroke that was sculpted
+    /// [roughly](Self::sculpt_roughly).
+    pub fn even_out(&mut self, scar: &Scar) {
+        let is_one = |(brush, _): (Brush, f32)| brush.grabs() || brush == Brush::Trim;
+        if !scar.brush().is_none_or(is_one) {
+            self.round_off();
+        }
+    }
+
+    /// Like [`sculpt`](Self::sculpt), but leaves out what evens out the end of a stroke. That can
+    /// take as long as a few dabs.
+    pub fn sculpt_roughly(&mut self, scar: &Scar, which: Range<usize>) {
         let Some((brush, strength)) = scar.brush() else {
             return;
         };
@@ -1938,15 +1957,10 @@ impl Clay {
         }
         let near = |i: usize| points.get(i).copied().flatten();
         if brush == Brush::Edge {
-            let is_end = which.end == points.len();
             self.sharpen(&points, which, scar, strength, &spared);
-            if is_end {
-                self.round_off();
-            }
             self.spared.clear();
             return;
         }
-        let is_end = which.end == points.len();
         let recipe = scar.recipe().cloned();
         let width_at = |i: usize| match &recipe {
             Some(_) => own::width(scar, i),
@@ -1990,6 +2004,12 @@ impl Clay {
         let body = self.mold.body();
         let body = body.filter(|_| brush == Brush::Bone || looks_at(Here::Bony));
         let bones = body.map(Bones::new);
+        // From here on it is paint like any other, which only looks different.
+        let paints = recipe.as_ref().is_some_and(|own| own.paints());
+        let brush = match paints && self.mask.is_some() {
+            true => Brush::Paint,
+            false => brush,
+        };
         let tip = scar.tip();
         let is_stamped = brush == Brush::Paint && !tip.is_plain();
         self.hardness = (f32::from(tip.hardness) / 100.0).min(0.99);
@@ -2067,9 +2087,6 @@ impl Clay {
         self.spared.clear();
         self.shown = None;
         self.print = None;
-        if is_end {
-            self.round_off();
-        }
     }
 
     /// For each point of a stroke, the parts that the brush has to spare there, and whether
@@ -2448,7 +2465,7 @@ impl Clay {
             Brush::Paint => {
                 // A broad brush covers the fine paint too. Paint never needs the finest grid.
                 self.work(dab, 1);
-                if self.is_broad(width) && self.print.is_none() {
+                if self.is_broad(width * dab.detail) && self.print.is_none() {
                     self.work(dab, 0);
                 }
             }
@@ -2829,7 +2846,11 @@ impl Clay {
             brush if brush.grabs() && fine && !is_own => Some(dab.pull.length() * dab.steps as f32),
             Brush::Pinch if !is_own => Some(PINCH / OVERLAP * dab.width),
             Brush::Own if !is_own && carries.is_some() => carries.map(|far| far * dab.width),
-            Brush::Paint if fine && self.is_broad(dab.width) && self.print.is_none() => Some(0.0),
+            Brush::Paint
+                if fine && self.is_broad(dab.width * dab.detail) && self.print.is_none() =>
+            {
+                Some(0.0)
+            }
             _ => None,
         };
         let mut bricks = bricks;
@@ -2856,7 +2877,10 @@ impl Clay {
             let middle = corner(*at) + 0.5 * brick;
             if dab.brush == Brush::Paint {
                 // It is only ever looked up right on the surface.
-                return self.rough_base(middle).abs() < 1.2 * (0.87 * brick + self.voxel);
+                let is_near = self.rough_base(middle).abs() < 1.2 * (0.87 * brick + self.voxel);
+                let own = self.own.as_deref().filter(|_| is_near);
+                return is_near
+                    && own.is_none_or(|own| !self.own_skips(own, &dab, corner(*at), voxel));
             }
             if let Some(own) = &self.own {
                 return !self.own_skips(own, &dab, corner(*at), voxel);
@@ -3436,7 +3460,11 @@ impl Clay {
         let goal = if dab.strength > 0.0 { 1.0 } else { 0.0 };
         // The coarse grid is too coarse for a stamp.
         let print = self.print.as_deref();
-        let is_broad = self.is_broad(dab.width) && print.is_none();
+        let is_broad = self.is_broad(dab.width * dab.detail) && print.is_none();
+        let cover = self
+            .own
+            .as_deref()
+            .map(|own| self.own_cover(own, dab, corner, voxel));
         let [across, ahead] = [dab.spot.across(), dab.spot.ahead()];
         let mut new: Option<Box<Page>> = None;
         for (i, &now) in old.iter().enumerate() {
@@ -3465,14 +3493,18 @@ impl Clay {
                     after.min(now)
                 }
             };
-            let shape = match print {
-                Some(print) => {
+            let shape = match (print, &cover) {
+                (_, Some(cover)) => cover[i].max(0.0),
+                (Some(print), _) => {
                     let off = (q - at) / dab.width;
                     print.at(off.dot(across), off.dot(ahead))
                 }
-                None => fade(((away - self.hardness) / (1.0 - self.hardness)).max(0.0)),
+                _ => fade(((away - self.hardness) / (1.0 - self.hardness)).max(0.0)),
             };
-            let weight = shape * dab.strength.abs().min(1.0);
+            let weight = match cover {
+                Some(_) => shape,
+                None => shape * dab.strength.abs().min(1.0),
+            };
             // Most of it is done already by the dab before.
             if after(weight) == now {
                 continue;
@@ -4837,6 +4869,9 @@ pub struct CoatBone {
     pub around: Vec<usize>,
     /// How hard it pulls, compared with a plain bone.
     pub hold: f32,
+    /// How sure it is, from 0 to 1, that the skin near it was skin on the mold too, and not
+    /// inside of something. Then no clay is lost there.
+    pub firm: f32,
 }
 
 /// How badly posed skin has to miss its place on the mold to lose some of its clay, and all of
@@ -4861,6 +4896,9 @@ const BALL: f32 = 1.3;
 const HOLD: f32 = 6.0;
 /// How far a joint is bent when its ball starts to hold, and when it holds fully, in radians.
 const HOLDS: [f32; 2] = [0.1, 0.5];
+/// How well the way to the skin has to agree with the way out from the bones to count at all,
+/// and to count alone, as the cosine between them. The same as in the shader.
+const TURNS: [f32; 2] = [0.5, 0.8];
 /// How thick what holds the clay on a head is, relative to its length, and how hard it holds.
 const HEAD_WIDE: f32 = 0.17;
 const HEAD_HOLD: f32 = 40.0;
@@ -4882,6 +4920,7 @@ impl Coat {
                 mold: bone.map_or(&part.rest, |bone| &bone.rest).clone(),
                 around,
                 hold: 1.0,
+                firm: 0.0,
             }
         });
         let mut bones: Vec<_> = bones.collect();
@@ -5159,19 +5198,27 @@ impl Coat {
         let there = there.filter(|(_, bone)| !bone.around.is_empty());
         let (number, owner) = there.min_by(|a, b| near(a.1).total_cmp(&near(b.1)))?;
         let mut q = carry(&owner.now, &owner.mold, p);
+        let mut foot = Vec3::ZERO;
         let mut unsettled = 0.0;
+        let mut firm = 0.0;
         for _ in 0..TRIES {
             let (mut at, mut back, mut total) = (Vec3::ZERO, Vec3::ZERO, 0.0);
+            foot = Vec3::ZERO;
+            firm = 0.0;
             for i in &owner.around {
                 let bone = &self.bones[*i];
                 let weight = bone.hold * pull(&bone.mold, q);
                 let place = carry(&bone.mold, &bone.now, q);
                 at += place * weight;
                 back += turned_back(bone, q, p - place) * weight;
+                foot += foot_on(&bone.mold, q) * weight;
+                firm += bone.firm * weight;
                 total += weight;
             }
             // Every bone says how far off it is, seen from its side.
             let step = back / total;
+            foot /= total;
+            firm /= total;
             q += step;
             unsettled = step.length() / self.clay.voxel;
             // Where all the bones moved as one, the first guess was right.
@@ -5204,35 +5251,46 @@ impl Coat {
                 q = below;
             }
         }
-        // The flesh may be fuller here than it was there. Deep in a fold this can go a long
-        // way, and then the card's coarser numbers end up somewhere else. So these are the same.
+        // The flesh may be fuller here than it was there. The way to the skin turns at every
+        // crease, which would tear apart what is sculpted next to one. The way out from the
+        // bones hardly does, so that takes over there. Deep in a fold this can go a long way, and
+        // then the card's coarser numbers end up somewhere else. So these are the same.
+        let out = (q - foot).normalize_or_zero();
+        // Only at the point of a joint, where the way to the skin cannot be trusted.
+        let pointed = (4.0 * firm).min(1.0);
         let mut share = 1.0;
         let mut last = None;
         for _ in 0..2 {
             let Some((base, slope)) = base(q) else {
                 break;
             };
-            let step = slope * ((base - skin) / slope.length_squared().max(0.25));
-            // From skin to skin it goes straight along one slope, and the first step gets there.
-            if let Some((first_slope, first_step)) = last {
+            let steep = slope.length();
+            let agrees = slope.dot(out) / steep.max(1e-6);
+            let own = ((agrees - TURNS[0]) / (TURNS[1] - TURNS[0])).clamp(0.0, 1.0);
+            let own = 1.0 - (1.0 - own) * pointed;
+            let step = out.lerp(slope / (steep * steep).max(0.25), own) * (base - skin);
+            // From skin to skin it goes straight along one way, and the first step gets there.
+            let way = out.lerp(slope, own);
+            if let Some((first_way, first_steep, first_step)) = last {
                 let far = Vec3::length(first_step) + self.clay.voxel;
-                let turn = slope.distance(first_slope);
+                let turn = way.distance(first_way);
                 // Between two parts that melt together the flesh is less steep than by the skin.
                 let long = (Vec3::length(first_step) / self.clay.voxel).min(1.0);
-                let flat = (1.0 - Vec3::length(first_slope)).max(0.0) * long;
+                let flat = f32::max(1.0 - first_steep, 0.0) * long;
                 let miss = turn + unsettled + 2.0 * (flat + (base - skin).abs() / far);
                 let lost = ((miss - LOST.0) / (LOST.1 - LOST.0)).clamp(0.0, 1.0);
                 let lost = lost * lost * (3.0 - 2.0 * lost);
                 if lost > 0.0 {
                     // In the crook of a joint the search ends far off as well. But there the
                     // skin does have a place, right on its own bone.
+                    // And the point of an elbow is out in the open, however far the way to it was.
                     let (t, away) = axis(&owner.mold, q);
                     let off = (away - radius(&owner.mold, t) - skin).abs() / self.clay.voxel;
                     let off = ((off - OFF_BONE.0) / (OFF_BONE.1 - OFF_BONE.0)).clamp(0.0, 1.0);
-                    share = 1.0 - lost * off * off * (3.0 - 2.0 * off);
+                    share = 1.0 - (1.0 - firm) * lost * off * off * (3.0 - 2.0 * off);
                 }
             }
-            last = Some((slope, step));
+            last = Some((way, steep, step));
             q -= step;
         }
         Some((q, share))
@@ -5302,9 +5360,24 @@ fn hold_joints(bones: &mut Vec<CoatBone>, joints: &[Vec<usize>]) {
         if holds == 0.0 {
             continue;
         }
-        let turn = turns[0].slerp(turns[1], 0.5);
+        let holds = holds * holds * (3.0 - 2.0 * holds);
         let radius = |bone: &TaperedCapsule| BALL * bone.radii()[1];
         let mold = TaperedCapsule::sphere(end, radius(&bones[before].mold));
+        let limbs = [before, after].map(|i| &bones[i].mold);
+        let sticks_out = |bone: &&CoatBone| {
+            is_there(bone) && sticks_out(&bone.mold, limbs, radius(&bones[before].mold))
+        };
+        let points = bones[..count].iter().filter(sticks_out);
+        let point = points.max_by(|a, b| {
+            let [a, b] = [a, b].map(|bone| bone.mold.end().distance(end));
+            a.total_cmp(&b)
+        });
+        let has_point = point.is_some();
+        let turn = match point {
+            // Held any other way, it would come off what is sculpted on it.
+            Some(point) => facing(&point.now, 0.0) * facing(&point.mold, 0.0).inverse(),
+            None => turns[0].slerp(turns[1], 0.5),
+        };
         let now = TaperedCapsule::sphere(bones[before].now.end(), radius(&bones[before].now));
         let ball = bones.len();
         let there = [before, after].map(|i| bones[i].mold.clone());
@@ -5320,9 +5393,19 @@ fn hold_joints(bones: &mut Vec<CoatBone>, joints: &[Vec<usize>]) {
             now: now.carried(now.start(), turn, now.start()),
             mold,
             around: Vec::new(),
-            hold: HOLD * holds * holds * (3.0 - 2.0 * holds),
+            hold: HOLD * holds,
+            firm: if has_point { holds } else { 0.0 },
         });
     }
+}
+
+/// Whether a bone is the point of a joint, like that of an elbow: it starts there and leaves it
+/// where neither of the two limbs of the joint does.
+fn sticks_out(bone: &TaperedCapsule, [before, after]: [&TaperedCapsule; 2], near: f32) -> bool {
+    let way = |bone: &TaperedCapsule| (bone.end() - bone.start()).normalize_or_zero();
+    let [from, to] = [bone.start(), bone.end()].map(|p| p.distance(before.end()));
+    let is_beside = |limb: Vec3| limb.dot(way(bone)) > 0.7;
+    from < near && to > from && !is_beside(-way(before)) && !is_beside(way(after))
 }
 
 /// Puts something into every head that its neck bends under. A head keeps its shape, so what
@@ -5369,6 +5452,7 @@ fn hold_heads(bones: &mut Vec<CoatBone>, count: usize, heads: &[PosedHead], mold
             mold: was,
             around: Vec::new(),
             hold: HEAD_HOLD,
+            firm: 0.0,
         });
     }
 }
@@ -5401,6 +5485,12 @@ fn axis(bone: &TaperedCapsule, p: Vec3) -> (f32, f32) {
     let from = p - bone.start();
     let t = (from.dot(along) * bone.inv_length()).clamp(0.0, 1.0);
     (t, (from - along * (t * bone.length())).length())
+}
+
+/// The closest place on the line of a bone.
+fn foot_on(bone: &TaperedCapsule, p: Vec3) -> Vec3 {
+    let [_, along, _] = bone.frame();
+    bone.start() + along * (axis(bone, p).0 * bone.length())
 }
 
 fn radius(bone: &TaperedCapsule, t: f32) -> f32 {
