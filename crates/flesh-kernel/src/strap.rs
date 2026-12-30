@@ -1056,13 +1056,14 @@ impl Strap {
         if self.is_eased() {
             line = self.eased(&stations, line, across);
         }
-        let springs = self.springs(0.0);
         let (pieces, air) = self.pieces(
             &stations,
             line.clone(),
-            1.0,
-            [1.0; 2],
-            springs,
+            Pulled {
+                swell: 1.0,
+                open: [1.0; 2],
+                springs: self.springs(0.0),
+            },
             &bed.all(0),
             None,
         );
@@ -1104,21 +1105,27 @@ impl Strap {
             let was = posed_seat * rest_seat.inverse() * first(rest);
             was.dot(first(&posed)).clamp(0.0, 1.0)
         });
+        let pulled = Pulled {
+            swell,
+            open: swung,
+            springs,
+        };
         let flesh = bed.all(1);
-        let (pieces, _) = self.pieces(stations, posed, swell, swung, springs, &flesh, Some(air));
+        let (pieces, _) = self.pieces(stations, posed, pulled, &flesh, Some(air));
         pieces
     }
 
-    /// Its flesh along a line. `swell` is how much thicker it is than at rest, `open` how much
-    /// of the width of each end is left, and `springs` how far a taut one stands out.
-    /// `rest_air` is how much air was under it at rest. Returns how much there is now, too.
+    /// Its flesh along a line. `rest_air` is how much air was under it at rest. Returns how much
+    /// there is now, too.
     fn pieces(
         &self,
         stations: &[Bulge],
         mut line: Line,
-        swell: f32,
-        open: [f32; 2],
-        springs: f32,
+        Pulled {
+            swell,
+            open,
+            springs,
+        }: Pulled,
         flesh: &[&TaperedCapsule],
         rest_air: Option<&[f32]>,
     ) -> (Vec<TaperedCapsule>, Vec<f32>) {
@@ -1203,6 +1210,16 @@ impl Strap {
         });
         (pieces.collect(), air)
     }
+}
+
+/// What a pose does to the shape of a strap.
+struct Pulled {
+    /// How much thicker it is than at rest.
+    swell: f32,
+    /// How much of the width of each end is left.
+    open: [f32; 2],
+    /// How far a taut one stands out.
+    springs: f32,
 }
 
 /// What about a strap is the same in every pose.
