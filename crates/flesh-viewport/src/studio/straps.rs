@@ -23,7 +23,7 @@ const BEND: f32 = 0.28;
 /// A bend that takes a muscle no farther aside, relative to its length, goes.
 const HAIR: f32 = 0.01;
 /// The dials from here on are about all muscles of a group together.
-pub(super) const COUNT: usize = 9;
+pub(super) const COUNT: usize = 10;
 /// Bulges that are dragged this close to another, along the muscle, melt into it.
 const MELTS: f32 = 0.05;
 /// How far a hand moves before it counts, in window heights. Less is a click.
@@ -1159,6 +1159,7 @@ impl Studio {
             dial("Tone", strap.tone, [0.0, 1.0]),
             dial("Soft", strap.soft, [0.0, 1.0]),
             dial("Tendon", strap.taut, [0.0, 1.0]),
+            dial("Hang free", strap.free, [0.0, 1.0]),
             dial("Bulge at", thickest_at(strap), [0.0, 1.0]),
         ]
         .into_iter()

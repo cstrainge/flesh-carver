@@ -3248,9 +3248,14 @@ impl Armature {
 
         // Their flesh at rest and in the pose.
         let on = |bone: usize| {
-            let lying = parts
-                .iter()
-                .filter(|(_, owner, part)| !is_strap(part) && self.lies_on(*owner, bone));
+            // The root has no bone of its own, only those that go on from it. A thigh beside it
+            // can swing anywhere, so what holds on to the root must not hold on to that.
+            let is_next = |owner: usize| {
+                bone == 0 && self.parent(owner) == Some(0) && !self.is_sprout(JointId(owner))
+            };
+            let lying = parts.iter().filter(|(_, owner, part)| {
+                !is_strap(part) && (self.lies_on(*owner, bone) || is_next(*owner))
+            });
             let (rest, posed): (Vec<_>, Vec<_>) =
                 lying.map(|(.., part)| (&part.rest, &part.posed)).unzip();
             [rest, posed]
