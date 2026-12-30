@@ -265,7 +265,7 @@ pub fn export(
     let mut grown = scars.iter().flatten();
     if !is_bare && grown.any(|scar| scar.hair().is_some() || scar.row().is_some()) {
         doing("Turning hair and feathers into strips".into());
-        growth = strips(flesh, scars, BUDGETS, settings.side.min(HAIR));
+        growth = strips(armature, flesh, scars, BUDGETS, settings.side.min(HAIR));
         coats.under = std::mem::take(&mut growth.under);
         doing("Turning flesh into quads".into());
     }

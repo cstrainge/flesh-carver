@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     Anatomy, Dial, Lock, OrbitCamera,
-    hair::{evenly, out_of, pushed_out},
+    hair::{evenly, out_of, pushed_out, uphill},
 };
 
 /// How many places along a lock its shape goes by, and which of them have a dot.
@@ -938,16 +938,62 @@ pub(super) fn seed(stroke: usize, side: usize) -> u32 {
 
 /// A lock in the pose of `flesh`. `None` if what it was on is gone.
 pub(super) fn hung(flesh: &Field, lock: &Scar, seed: u32) -> Option<Lock> {
-    let (_, fill) = lock.brush()?;
+    laid(flesh, lock, seed).map(|laid| laid.lock)
+}
+
+/// The bone that a lock mostly goes with.
+pub(crate) fn held_by(lock: &Scar) -> Option<&str> {
+    let anchors = lock.points().first()?.iter();
+    let most = anchors.max_by(|a, b| a.weight.total_cmp(&b.weight))?;
+    Some(&most.bone)
+}
+
+/// A lock and the place where it grows.
+pub(crate) struct Grown {
+    pub lock: Lock,
+    pub root: Vec3,
+    /// Out of the skin there.
+    pub out: Vec3,
+    /// Whether it grows on a hard part of the body, and not on what lies over that.
+    pub is_on_part: bool,
+}
+
+pub(crate) fn laid(flesh: &Field, scar: &Scar, seed: u32) -> Option<Grown> {
+    let hair = scar.hair()?;
+    let (_, fill) = scar.brush()?;
     // One that belongs to a slider gets thicker with it.
-    let width = lock.dose() * lock.width();
+    let width = scar.dose() * scar.width();
     if width <= 0.0 {
         return None;
     }
-    let around = lock.around(flesh, 2.0 * width)?;
-    let run = lock.run_in(flesh, &around);
+    let around = scar.around(flesh, 2.0 * width)?;
+    let (seat, turn) = scar.seat(flesh)?;
+    let bone = held_by(scar)?;
+    let plate = flesh.plates().iter().position(|plate| *plate.name == *bone);
+    let own = |p: Vec3| plate.map_or(f32::INFINITY, |plate| flesh.plate_distance(plate, p));
+    let depth = own(seat);
+    let is_on_part = depth.abs() < width;
+    if is_on_part && around.distance(seat) < depth - width {
+        // Another part covers it, such as one side of a bent joint. Nobody sees it until that
+        // moves away, so it must not come out there.
+        let root = (0..3).fold(seat, |p, _| p - uphill(&own, p, width) * own(p));
+        let along = hair.iter().map(|p| root + turn * *p);
+        let run: Vec<_> = std::iter::once(root).chain(along).collect();
+        return Some(Grown {
+            lock: Lock::draped(&own, &run, width, fill, scar.look(), seed),
+            root,
+            out: uphill(&own, root, 12.0 * width),
+            is_on_part,
+        });
+    }
+    let run = scar.run_in(flesh, &around);
     let away = |p: Vec3| around.roughly(p);
-    (run.len() > 1).then(|| Lock::draped(&away, &run, width, fill, lock.look(), seed))
+    (run.len() > 1).then(|| Grown {
+        lock: Lock::draped(&away, &run, width, fill, scar.look(), seed),
+        root: run[0],
+        out: out_of(flesh, run[0], 12.0 * width),
+        is_on_part,
+    })
 }
 
 fn length(run: &[Vec3]) -> f32 {

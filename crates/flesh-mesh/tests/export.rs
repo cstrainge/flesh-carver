@@ -2406,6 +2406,7 @@ fn strips_go_with_the_skin_that_they_grow_from() {
     let hair = Strips {
         name: "hair".into(),
         bones: Vec::new(),
+        parts: Vec::new(),
         versions: vec![strip(0.8, Hold::Skin(root)); 3],
     };
     let feathers = Strips {
@@ -2415,6 +2416,7 @@ fn strips_go_with_the_skin_that_they_grow_from() {
             root,
             turn: Quat::IDENTITY,
         }],
+        parts: Vec::new(),
         versions: vec![strip(0.8, Hold::Bone(0)); 3],
     };
     let before = model.pieces.len();
