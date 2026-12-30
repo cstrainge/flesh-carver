@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use crate::{
     Bend, Clip, Density, Face, Mesh, MeshError, Surface,
     bends::{Bending, Moves, bends, plate_shares, stretches},
-    bits::{ball, is_stub, limb, teeth},
+    bits::{ball, is_stub, limb, seat, teeth},
     cage::missing,
     clips::JIGGLE,
     expressions::faces,
@@ -182,6 +182,13 @@ pub struct Piece {
     pub versions: Vec<Shape>,
 }
 
+impl Piece {
+    /// If it is the skin of the creature itself, and not soft skin in a hard piece.
+    pub(crate) fn is_body(&self) -> bool {
+        self.kind == Kind::Skin && self.on.is_none()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Shape {
     pub mesh: Mesh,
@@ -324,7 +331,9 @@ impl Model {
         let weigh = |mesh: &Mesh| skeleton.weights(&ajar, mesh);
         // Lids are thin, so nothing that looks for their outside may find the hollow behind.
         // How they are made knows that shape, and only the normals need it.
-        let [full, empty] = [ajar.with_full_sockets(), ajar.without_balls()];
+        let [full, empty] = [ajar.with_full_sockets(), ajar.without_balls()]
+            // Skin that closes a gap around a hard limb is made on its own.
+            .map(Field::without_windows);
         let mut skin = match layer {
             Layer::Bones => Vec::new(),
             _ => versions([&full, &empty].map(Surface::skin), density, weigh)?,
@@ -423,6 +432,28 @@ impl Model {
                     }
                 }
                 Err(MeshError(why)) => notices.push(format!("{} is missing: {why}", plate.name)),
+            }
+        }
+        for (i, plate) in field.plates().iter().enumerate().filter(|_| is_hard) {
+            for window in 0..plate.windows.len() {
+                let limb = field.seated_in(i, window);
+                let name = limb.map_or(&plate.name, |limb| &limb.name);
+                let home = armature.plates().iter().find(|p| p.name == plate.name);
+                let host = |p: Vec3| match home {
+                    Some(plate) => vec![(skeleton.mover(armature, &plate.home), 1.0)],
+                    None => skeleton.on_solid(armature, &plate.name, p),
+                };
+                let shares = |p: Vec3| {
+                    let own = limb.map(|limb| skeleton.on_solid(armature, &limb.name, p));
+                    [host(p), own.unwrap_or_else(|| host(p))]
+                };
+                let version = |cut| seat(plate, window, CUTS - cut, &shares);
+                pieces.push(Piece {
+                    name: format!("{name}_seat"),
+                    kind: Kind::Skin,
+                    on: Some(plate.name.to_string()),
+                    versions: (0..=CUTS).map(version).collect(),
+                });
             }
         }
         let eyes = field.eyes().iter().zip(&skeleton.eyes);

@@ -839,6 +839,25 @@ impl Field {
         field
     }
 
+    /// The same creature with nothing cut out of its hard parts for limbs.
+    pub fn without_windows(mut self) -> Self {
+        for plate in &mut self.plates {
+            plate.windows.clear();
+        }
+        self
+    }
+
+    /// The solid limb that comes out of a window of a plate.
+    pub fn seated_in(&self, plate: usize, window: usize) -> Option<&PosedPlate> {
+        let host = &self.plates[plate];
+        let root = host.outside(host.windows.get(window)?.root);
+        let limbs = self.plates.iter().enumerate();
+        let limbs = limbs.filter(|(i, limb)| *i != plate && limb.is_limb);
+        let away = |limb: &PosedPlate| limb.limb_spot(0.0, glam::Vec2::ZERO, 0.0).distance(root);
+        let nearest = limbs.map(|(_, limb)| limb);
+        nearest.min_by(|a, b| away(a).total_cmp(&away(b)))
+    }
+
     /// The same creature with smooth skin where its eyes are.
     pub fn without_eyes(&self) -> Self {
         let mut field = self.clone();

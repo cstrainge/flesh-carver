@@ -1018,9 +1018,9 @@ pub(crate) fn shapes_of(
 ) -> impl Iterator<Item = (usize, &str, &[Moves])> {
     let bends = model.bends.iter().enumerate();
     bends.filter_map(move |(which, bend)| {
-        let versions = match model.pieces[piece].kind {
-            Kind::Skin => Some(&bend.moves).filter(|moves| !moves.is_empty())?,
-            _ => &bend.plates.iter().find(|(plate, _)| *plate == piece)?.1,
+        let versions = match model.pieces[piece].is_body() {
+            true => Some(&bend.moves).filter(|moves| !moves.is_empty())?,
+            false => &bend.plates.iter().find(|(plate, _)| *plate == piece)?.1,
         };
         Some((which, bend.name.as_str(), versions.as_slice()))
     })

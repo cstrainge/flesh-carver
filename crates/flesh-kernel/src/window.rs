@@ -15,6 +15,9 @@ const PRESSED: f32 = 1.6;
 const FOLDS: f32 = 3.2;
 /// How much wider it gets further out, since a limb swings further there.
 const SPREAD: f32 = 0.18;
+/// Where soft skin starts inside of the limb, and how far it goes on under the rim, for a mesh.
+const INNER: f32 = 0.6;
+const UNDER: f32 = 0.4;
 /// How rounded its edge is.
 const EDGE: f32 = 0.16;
 
@@ -83,6 +86,41 @@ impl Window {
         Some(Self { long, ..*self })
     }
 
+    /// A point of the soft skin in it, see [`PosedPlate::window_spot`]. `hard` is how far the
+    /// surface is without a window.
+    pub(crate) fn spot(&self, turn: f32, out: f32, hard: impl Fn(Vec3) -> f32) -> Vec3 {
+        let side = self.axis.any_orthonormal_vector();
+        let way = side * turn.cos() + self.axis.cross(side) * turn.sin();
+        let inner = INNER * self.thick;
+        let mut along = self.long;
+        let mut nearest = (f32::INFINITY, self.root);
+        for _ in 0..48 {
+            let wide = self.thick * (1.0 + GAP * self.open + UNDER) + SPREAD * along.max(0.0);
+            let p = self.root + self.axis * along + way * (inner + (wide - inner) * out);
+            let away = self.sunk(p, hard(p));
+            if away.abs() < nearest.0 {
+                nearest = (away.abs(), p);
+            }
+            if away.abs() < 1e-4 * self.thick || along < 0.0 {
+                break;
+            }
+            along -= 0.9 * away;
+        }
+        nearest.1
+    }
+
+    /// How far the soft skin is, as if it went on forever.
+    fn sunk(&self, p: Vec3, hard: f32) -> f32 {
+        let from = p - self.root;
+        let across = from.reject_from_normalized(self.axis);
+        let out = across.length();
+        let unit = self.thick;
+        let leans = self.lean.dot(across) / out.max(1e-6);
+        let high = FOLD * unit * self.open * (1.0 + PRESSED * leans.clamp(-0.5, 1.0));
+        let wave = (std::f32::consts::TAU * FOLDS * out / unit).sin();
+        hard + SUNK * self.open * unit - high * wave
+    }
+
     /// Cuts it into what is `hard` away from `p`.
     pub(crate) fn cut(&self, p: Vec3, hard: f32) -> Cut {
         let from = p - self.root;
@@ -108,10 +146,7 @@ impl Window {
         let round = (edge - (raised + away).abs()).max(0.0);
         let cut = raised.max(-away) + round * round / (4.0 * edge.max(1e-9));
 
-        let leans = self.lean.dot(across) / out.max(1e-6);
-        let high = FOLD * unit * self.open * (1.0 + PRESSED * leans.clamp(-0.5, 1.0));
-        let wave = (std::f32::consts::TAU * FOLDS * out / unit).sin();
-        let sunk = hard + SUNK * self.open * unit - high * wave;
+        let sunk = self.sunk(p, hard);
         // It goes on under the rim.
         Cut {
             raised,

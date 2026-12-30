@@ -1353,6 +1353,13 @@ impl PosedPlate {
         soft.fold(skin, f32::min)
     }
 
+    /// A point of the soft skin in a window: `turn` is how far around the limb, in radians,
+    /// and `out` goes from 0, inside the limb, to 1, under the rim.
+    pub fn window_spot(&self, window: usize, turn: f32, out: f32) -> Vec3 {
+        let window = &self.windows[window];
+        self.outside(window.spot(turn, out, |q| self.whole(q)))
+    }
+
     /// How high the highest rim around an opening stands out.
     pub fn rim_height(&self) -> f32 {
         self.windows.iter().map(Window::rise).fold(0.0, f32::max)

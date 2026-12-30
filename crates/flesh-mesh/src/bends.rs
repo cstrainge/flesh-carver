@@ -114,7 +114,7 @@ pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
         Some(original) => (original.armature, &*original.joints),
         None => (armature, joints),
     };
-    let skin = pieces.iter().filter(|piece| piece.kind == Kind::Skin);
+    let skin = pieces.iter().filter(|piece| piece.is_body());
     let skin = skin.flat_map(|piece| &piece.versions);
     let still = Surface::skin(rest);
     let near = skin.map(|shape| {
@@ -223,7 +223,7 @@ pub(crate) fn stretches(rest: &Field, jaws: &[Option<usize>], pieces: &[Piece]) 
             return None;
         }
         let from = |p: Vec3| head.sinking(p, open) - head.sinking(p, mouth.open);
-        let skin = pieces.iter().filter(|piece| piece.kind == Kind::Skin);
+        let skin = pieces.iter().filter(|piece| piece.is_body());
         let skin = skin.flat_map(|piece| &piece.versions).map(|shape| {
             let points = shape.mesh.points.par_iter().zip(&shape.normals).enumerate();
             let moves = points.filter_map(|(i, (p, normal))| {
@@ -429,7 +429,7 @@ impl Bent<'_> {
         near: &[(Vec<Vec<u32>>, Vec<f32>)],
         is_whole: bool,
     ) -> Option<Bend> {
-        let skin = pieces.iter().find(|piece| piece.kind == Kind::Skin);
+        let skin = pieces.iter().find(|piece| piece.is_body());
         let versions = skin
             .into_iter()
             .flat_map(|skin| skin.versions.iter().map(move |shape| (skin, shape)));
