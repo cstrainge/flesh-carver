@@ -99,8 +99,6 @@ pub(crate) struct Pinch {
     /// The end that it is near, and how the way out of that looks, until it is clear whether
     /// the pull goes along there.
     near_end: Option<(usize, Vec3)>,
-    /// How straight the pull has to go along there, as the cosine of the angle.
-    straight: f32,
     length: f32,
     /// What other limbs have under the skin of the head.
     under: Vec<Under>,
@@ -178,8 +176,6 @@ impl Under {
 const NEAR_END: f32 = 0.35;
 /// How straight, as the cosine of the angle.
 const STRAIGHT: f32 = 0.85;
-/// The same where the skin slants toward the end.
-const SLANTS: f32 = 0.7;
 /// How much of the head at each end only goes in and out there. Further in, skin that faces that
 /// way can be pulled to the side as well, such as a wedge or a lip.
 const TIP: f32 = 0.12;
@@ -553,8 +549,9 @@ impl Studio {
         };
         // The side of a snout, seen from the side, can go along it too.
         let near_end = match spot.along {
-            _ if slants == Some(0) => Some((0, -front)),
-            along if slants.is_some() || along > 1.0 - NEAR_END => Some((1, front)),
+            // Skin that slants that way only comes along as far as the pull reaches.
+            _ if slants.is_some() => None,
+            along if along > 1.0 - NEAR_END => Some((1, front)),
             along if along < NEAR_END => Some((0, -front)),
             _ => None,
         };
@@ -574,7 +571,6 @@ impl Studio {
             covered: (spot.away / skin.max(1e-4)).clamp(1.0, MOST_COVERED),
             end,
             near_end,
-            straight: if slants.is_some() { SLANTS } else { STRAIGHT },
             length,
             size: self.pinch_size,
             spot,
@@ -597,7 +593,7 @@ impl Studio {
                 return true;
             }
             pinch.near_end = None;
-            if pull.normalize().dot(seen.normalize()).abs() > pinch.straight {
+            if pull.normalize().dot(seen.normalize()).abs() > STRAIGHT {
                 (pinch.end, pinch.seen) = (Some(end), seen);
             }
         }

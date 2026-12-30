@@ -147,10 +147,15 @@ impl Flow {
         } else {
             along / own.max(1e-3)
         };
+        // A push that keeps to its own side moves both halves alike. If the middle stayed behind
+        // then, it would stand out as a keel.
+        let sideways = self.push.x.abs() / self.push.length().max(1e-6);
+        let apart = ((sideways - 0.2) / 0.4).clamp(0.0, 1.0);
+        let ahead = bump.min(self.share) + (aside - bump.min(self.share)) * apart;
         let to = Vec3::new(
             (x + aside * beside * self.push.x).max(0.0),
             radius * cos + bump * self.push.y,
-            along + aside * room.min(1.0) * self.push.z,
+            along + ahead * room.min(1.0) * self.push.z,
         );
         let away = to.x.hypot(to.y);
         let around = to.x.atan2(to.y) / std::f32::consts::PI;

@@ -4,8 +4,9 @@ use std::ops::Range;
 
 use bevy_mikktspace::{Geometry, TangentSpace, generate_tangents};
 use flesh_kernel::{
-    Cuts, Detail, Field, Finish, Mask, PaintBlend, PosedCuts, PosedEye, PosedMask, PosedPlate,
-    Pupil, Scar, ScarRelief, Shades, Site, Spread, Strand, Stuff, TaperedCapsule, Vec3, Within,
+    Cuts, Detail, Field, Finish, Mask, PaintBlend, Places, PosedCuts, PosedEye, PosedMask,
+    PosedPlate, Pupil, Scar, ScarRelief, Shades, Site, Spread, Strand, Stuff, TaperedCapsule, Vec3,
+    Within,
     noise::{cellular, fbm, perlin},
 };
 use glam::Vec2;
@@ -954,19 +955,27 @@ impl<'a> Ground<'a> {
         sizes
     }
 
-    /// Whether any look asks how thin the skin is or how close bone is.
-    pub(crate) fn asks_depth(&self) -> bool {
-        self.coats.iter().any(|coat| {
-            let places = &coat.finish.places;
-            places.thin > 0 || places.bone > 0
-        })
+    /// Whether any look asks how thin the skin is, and whether any asks how close bone is.
+    pub(crate) fn asks_depth(&self) -> [bool; 2] {
+        let asks =
+            |place: fn(&Places) -> u8| self.coats.iter().any(|coat| place(&coat.finish.places) > 0);
+        [asks(|places| places.thin), asks(|places| places.bone)]
     }
 
     /// How thin the flesh is at a point of the skin, and how much bone is close below, both from
-    /// 0 to 1.
-    pub(crate) fn depth(&self, p: Vec3, out: Vec3) -> [f32; 2] {
-        let thick = self.thickness(p, out);
-        [1.0 - smoothstep(0.1, 0.6, thick), self.below(p, out).dense]
+    /// 0 to 1, or 0 if nothing `asks` for it.
+    pub(crate) fn depth(&self, p: Vec3, out: Vec3, asks: [bool; 2]) -> [f32; 2] {
+        let thin = if asks[0] {
+            1.0 - smoothstep(0.1, 0.6, self.thickness(p, out))
+        } else {
+            0.0
+        };
+        let bone = if asks[1] {
+            self.below(p, out).dense
+        } else {
+            0.0
+        };
+        [thin, bone]
     }
 
     /// What can make a seam within `radius` of a point, on the skin or on this `plate`.
@@ -1704,25 +1713,37 @@ fn from_pupil(pupil: Pupil, q: Vec3) -> f32 {
     }
 }
 
-/// The iris and the pupil are cut into a ball of clay. Keep it the same as `eye_cuts` in
-/// `viewport.wgsl`.
+/// How large the iris of a carved eye is, for that of a wet one, where its edge is, and how deep
+/// the pupil goes.
+const CARVED_IRIS: f32 = 0.72;
+const IRIS_CUT: f32 = 0.68;
+const PUPIL_CUT: f32 = 0.45;
+
+/// How deep the front of a carved eye is cut. Keep it the same as `eye_cut` in `viewport.wgsl`.
+fn eye_cut(place: Vec2, pupil: Pupil) -> f32 {
+    let at = place / CARVED_IRIS;
+    let from_middle = at.length();
+    let dish =
+        0.05 * (1.0 - smoothstep(0.62, IRIS_CUT, from_middle)) * smoothstep(0.1, 0.6, from_middle);
+    let mut hole = 1.0 - smoothstep(0.9, 1.05, from_pupil(pupil, at.extend(0.0)));
+    if pupil == Pupil::Round {
+        let hangs = Vec2::new(at.x + 0.05, (at.y - 0.18).min(0.0)).length();
+        hole *= smoothstep(0.065, 0.095, hangs);
+    }
+    dish.max(PUPIL_CUT * hole)
+}
+
+/// The iris and the pupil are cut into a ball of clay. The mesh stays round, so what little light
+/// gets into the cuts is part of the color.
 fn carved([iris, white]: [Vec3; 2], eye: &PosedEye, p: Vec3) -> Vec3 {
     let q = eye.gaze.inverse() * (p - eye.center) / eye.size;
     if q.z <= 0.0 {
         return white;
     }
-    let from_middle = q.truncate().length();
-    let side = (from_middle - 0.68) / 0.07;
-    let groove = 0.6 * (-side * side).exp();
-    let hole = 1.0 - smoothstep(0.85, 1.1, from_pupil(eye.pupil, q));
-    let glint = 1.0 - smoothstep(0.07, 0.11, q.truncate().distance(Vec2::new(-0.09, 0.13)));
-    let left = if eye.pupil == Pupil::Round {
-        1.0 - glint
-    } else {
-        1.0
-    };
-    let flat = white.lerp(iris, 1.0 - smoothstep(0.62, 0.7, from_middle));
-    flat.lerp(0.12 * white, groove.max(hole * left))
+    let edge = IRIS_CUT * CARVED_IRIS;
+    let share = 1.0 - smoothstep(0.9 * edge, edge, q.truncate().length());
+    let deep = eye_cut(q.truncate(), eye.pupil);
+    white.lerp(iris, share) * (1.0 - 0.9 * smoothstep(0.02, 0.5 * PUPIL_CUT, deep))
 }
 
 fn painted_eye([iris, white]: [Vec3; 2], eye: &PosedEye, p: Vec3) -> Vec3 {

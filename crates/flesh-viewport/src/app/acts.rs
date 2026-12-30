@@ -1,6 +1,8 @@
 //! Does what a button, a dial or a command asks for.
 
-use super::*;
+use flesh_creature::Clay;
+
+use super::{opening::Source, *};
 
 impl App {
     pub fn act(&mut self, action: Action) {
@@ -38,11 +40,15 @@ impl App {
             Action::StopPlug => self.stop_plug(),
             Action::Pick(tool) => self.pick(tool),
             Action::Depth(depth) => self.go_down_to(depth),
+            // It is there already.
+            Action::Choose if self.choices.is_some() => {}
             Action::Choose => {
                 self.choices = Some(shelf::creatures());
-                self.prefabs = prefabs::all(self.has_begun);
+                self.prefabs = prefabs::all(!self.is_bare);
                 self.has_looked = false;
             }
+            // Without a creature to go back to, there is still clay to begin with.
+            Action::GoBack if self.is_bare => self.bring(Source::New(Clay::Ball), None),
             Action::GoBack => self.close_choices(),
             Action::StopOpening => self.leave_opening(),
             Action::StartFrom(name) => self.put_away(Next::From(name)),
@@ -80,7 +86,12 @@ impl App {
                 }
             }
             Action::Discard => self.go_on(),
-            Action::KeepWorking => self.next = None,
+            Action::KeepWorking => {
+                self.next = None;
+                if !self.is_bare {
+                    self.close_choices();
+                }
+            }
             Action::TakeTheirs => self.take_theirs(),
             Action::KeepMine => self.keep_mine(),
             Action::DecideLater => self.decide_later(),

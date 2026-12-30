@@ -354,7 +354,7 @@ mod tests {
         let creature = Creature::demo();
         let camera = app::first_view(&creature.studio, false);
         let mut app = app::start_in(None, creature, camera, true);
-        app.act(Action::Demo);
+        app.act(Action::GoBack);
         app
     }
 

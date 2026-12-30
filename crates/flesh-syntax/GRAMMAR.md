@@ -688,7 +688,8 @@ hide hide1 {
 3. `mark_size` is how large the spots are in meters. `bands` turns them into bands around
    the limb.
 4. `painted = [scales]` lists masks of the `carving` block, and the hide is only there where
-   one of them has paint. Where the paint is thin, pieces are smaller, flatter and fewer.
+   one of them has paint. Where the paint is thin, pieces are smaller, flatter and fewer,
+   and the bare skin shows through them if no other hide is there.
    On top of a hide without it, it takes the place of that. Where two such patches meet,
    the one with more paint gets the place. `on` counts as well.
 5. `edges = (0.6, -0.6)` says how far up the skin has to face to be the upper side, and

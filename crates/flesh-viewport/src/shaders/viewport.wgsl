@@ -638,41 +638,65 @@ fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
     return clamp(1.0 - 7.0 * hidden, 0.0, 1.0);
 }
 
-// A ball of clay with the iris and the pupil cut into it, as on a statue. Keep the cuts the same
-// as `carved` in the baker.
+// A ball of clay with the iris and the pupil cut into it, as on a statue. The ray goes on into the
+// cuts, so that the hole of the pupil has walls and is dark because no light gets there.
 fn carved_eye(eye: Eye, pupil: f32, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32) -> vec3f {
-    let q = (p - eye.center) * eye.gaze / eye.size;
-    let from_middle = length(q.xy);
-    var color = eye.white;
+    var q = (p - eye.center) * eye.gaze / eye.size;
+    let round = length(q);
+    var deep = 0.0;
     var bent = n;
     if q.z > 0.0 {
-        let cuts = eye_cuts(q.xy, pupil);
-        color = mix(mix(eye.white, eye.iris, cuts.x), eye.white * 0.12, cuts.y);
-        // The groove around the iris has two sides, and one of them faces the lamp.
-        let away = eye.gaze * vec3f(q.xy / max(from_middle, 1e-4), 0.0);
-        let side = (from_middle - IRIS_GROOVE) / IRIS_GROOVE_WIDTH;
-        bent = normalize(n + away * (1.2 * side * exp(-side * side)));
+        let way = ray * eye.gaze;
+        for (var i = 0; i < 32 && round - length(q) < eye_cut(q.xy, pupil); i++) {
+            q += way * 0.02;
+        }
+        // Halfway back and forth to where it meets the clay, or the walls get steps.
+        for (var back = 0.01; back > 0.0006 && length(q) < round - 1e-4; back *= 0.5) {
+            let is_out = round - length(q) < eye_cut(q.xy, pupil);
+            q += way * select(-back, back, is_out);
+        }
+        deep = max(round - length(q), 0.0);
+        let right = vec2f(0.012, 0.0);
+        let slope = vec2f(
+            eye_cut(q.xy + right, pupil) - eye_cut(q.xy - right, pupil),
+            eye_cut(q.xy + right.yx, pupil) - eye_cut(q.xy - right.yx, pupil),
+        ) / 0.024;
+        // Steeper than this is a wall, and a pixel sees no more of it than that.
+        let steep = slope * min(1.0, 2.5 / max(length(slope), 1e-6));
+        // Deep in the hole it is only dark, without walls that could be told apart.
+        let shown = 1.0 - smoothstep(0.03, 0.4 * PUPIL_CUT, deep);
+        bent = normalize(n + eye.gaze * vec3f(steep * shown, 0.0));
     }
+    let share = 1.0 - smoothstep(0.9 * IRIS_CUT * CARVED_IRIS, IRIS_CUT * CARVED_IRIS, length(q.xy));
+    let color = mix(eye.white, eye.iris, share * step(0.0, q.z));
+    // Light hardly gets into so small a hole, wherever it comes from.
+    let open = occlusion * (1.0 - 0.9 * smoothstep(0.02, 0.5 * PUPIL_CUT, deep));
+    let lit = shadow * (1.0 - smoothstep(0.01, 0.3 * PUPIL_CUT, deep));
     let key = view.lamp;
-    let direct = max((dot(bent, key) + 0.35) / 1.35, 0.0) * mix(0.25, 1.0, shadow) * 2.4;
-    let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(bent, view.sky)) * mix(0.35, 1.0, occlusion);
-    let gloss = pow(max(dot(bent, normalize(key - ray)), 0.0), 30.0) * 0.05 * shadow;
-    return color * (direct + sky) + vec3f(gloss);
+    let direct = max((dot(bent, key) + 0.35) / 1.35, 0.0) * mix(0.12, 1.0, lit) * 2.4;
+    let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(bent, view.sky)) * mix(0.15, 1.0, open);
+    let gloss = pow(max(dot(bent, normalize(key - ray)), 0.0), 30.0) * 0.05 * lit;
+    return color * (direct * mix(0.4, 1.0, open) + sky) + vec3f(gloss);
 }
 
-const IRIS_GROOVE = 0.68;
-const IRIS_GROOVE_WIDTH = 0.07;
+// How large the iris of a carved eye is, for that of a wet one, and where its edge is.
+const CARVED_IRIS = 0.72;
+const IRIS_CUT = 0.68;
+const PUPIL_CUT = 0.45;
 
-// How much of a place on the front of the ball is iris, and how deep it is cut.
-fn eye_cuts(at: vec2f, pupil: f32) -> vec2f {
+// How deep the front of a carved eye is cut. Keep it the same as `eye_cut` in the baker.
+fn eye_cut(place: vec2f, pupil: f32) -> f32 {
+    let at = place / CARVED_IRIS;
     let from_middle = length(at);
-    let side = (from_middle - IRIS_GROOVE) / IRIS_GROOVE_WIDTH;
-    let groove = 0.6 * exp(-side * side);
-    let hole = 1.0 - smoothstep(0.85, 1.1, from_pupil(at, pupil));
-    // What sculptors leave standing in the hole, which looks like a glint.
-    let glint = 1.0 - smoothstep(0.07, 0.11, length(at - vec2f(-0.09, 0.13)));
-    let is_round = select(0.0, 1.0, pupil == 0.0);
-    return vec2f(1.0 - smoothstep(0.62, 0.7, from_middle), max(groove, hole * (1.0 - glint * is_round)));
+    // A shallow dish, deepest at its edge.
+    let dish = 0.05 * (1.0 - smoothstep(0.62, IRIS_CUT, from_middle)) * smoothstep(0.1, 0.6, from_middle);
+    var hole = 1.0 - smoothstep(0.9, 1.05, from_pupil(at, pupil));
+    if pupil == 0.0 {
+        // Sculptors leave a tab at the upper edge, which catches the light like a glint.
+        let hangs = length(vec2f(at.x + 0.05, min(at.y - 0.18, 0.0)));
+        hole *= smoothstep(0.065, 0.095, hangs);
+    }
+    return max(dish, PUPIL_CUT * hole);
 }
 
 // How far a place is from the middle of the pupil, which ends at 1.
@@ -729,9 +753,32 @@ struct Tint {
 const TINT_WIDTH = 1024u;
 const TINT_HEAD = 2u;
 const TINT_NODES = 5.0;
+const NO_BRICK = 0xffffffffu;
+// How many bricks further on a look is searched for.
+const TINT_TRIES = 12.0;
 
 fn tint_entry(i: u32) -> vec2u {
     return textureLoad(tint_table, vec2u(i % TINT_WIDTH, i / TINT_WIDTH), 0).xy;
+}
+
+// Which brick this place is in, counted in bricks, or NO_BRICK. `on` is 0 for the skin, and
+// `last` the last slot of the table.
+fn tint_brick(at: vec3f, on: u32, last: u32) -> u32 {
+    let which = vec3u(vec3i(floor(at)) & vec3i(1023));
+    let place = which.x | (which.y << 10u) | (which.z << 20u);
+    let mixed = (place * 0x9e3779b1u) ^ (on * 0x85ebca77u);
+    var slot = (mixed ^ (mixed >> 15u)) & last;
+    while spend() {
+        let entry = tint_entry(TINT_HEAD + slot);
+        if entry.y == 0u {
+            break;
+        }
+        if entry.x == place && (entry.y >> 20u) == on {
+            return (entry.y & 0xfffffu) - 1u;
+        }
+        slot = (slot + 1u) & last;
+    }
+    return NO_BRICK;
 }
 
 // `surface_normal` has to have been there before. It knows where the skin was at rest.
@@ -741,36 +788,44 @@ fn tinted(p: vec3f, plate: u32) -> Tint {
     if head.y == 0u {
         return none;
     }
-    var q = clay_middle;
+    let on = select(plate + 1u, 0u, plate == NO_PLATE);
+    let side = bitcast<f32>(head.x);
+    var at: vec3f;
+    var found = NO_BRICK;
     if plate != NO_PLATE {
-        q = in_plate(plate, p);
-    } else if (sizes.clay & 3u) == 0u {
-        clay_at = clay_data[CLAY_LOOKS];
-        if clay_at == 0u {
-            return none;
+        at = in_plate(plate, p) / side;
+        found = tint_brick(at, on, head.y);
+    } else {
+        var q = clay_middle;
+        let has_clay = (sizes.clay & 3u) != 0u;
+        if !has_clay {
+            clay_at = clay_data[CLAY_LOOKS];
+            if clay_at == 0u {
+                return none;
+            }
         }
-        q = clay_to_mold(skin_source(p).at, 0.0).xyz;
+        // No clay may be near, but a look can be.
+        if !has_clay || all(q == vec3f(0.0)) {
+            q = clay_to_mold(skin_source(p).at, 0.0, false).xyz;
+        }
+        at = q / side;
+        found = tint_brick(at, on, head.y);
+        if found == NO_BRICK {
+            // At a sharp bend the place found is off the skin that was there, so look for that
+            // skin toward the surface of the closest bone.
+            let out = clay_out(q);
+            let steps = min(ceil(abs(out.w) / side), TINT_TRIES);
+            for (var i = 1.0; i <= steps && found == NO_BRICK && spend(); i += 1.0) {
+                at = (q - out.xyz * (sign(out.w) * min(i * side, abs(out.w)))) / side;
+                found = tint_brick(at, on, head.y);
+            }
+        }
         clay_at = 0u;
     }
-    let at = q / bitcast<f32>(head.x);
-    let brick = floor(at);
-    let which = vec3u(vec3i(brick) & vec3i(1023));
-    let place = which.x | (which.y << 10u) | (which.z << 20u);
-    let on = select(plate + 1u, 0u, plate == NO_PLATE);
-    let mixed = (place * 0x9e3779b1u) ^ (on * 0x85ebca77u);
-    var slot = (mixed ^ (mixed >> 15u)) & head.y;
-    var found = 0u;
-    while spend() {
-        let entry = tint_entry(TINT_HEAD + slot);
-        if entry.y == 0u {
-            return none;
-        }
-        if entry.x == place && (entry.y >> 20u) == on {
-            found = (entry.y & 0xfffffu) - 1u;
-            break;
-        }
-        slot = (slot + 1u) & head.y;
+    if found == NO_BRICK {
+        return none;
     }
+    let brick = floor(at);
     let wide = tint_entry(1u);
     let corner = vec3f(vec3u(found % wide.x, found / wide.x % wide.x, found / wide.x / wide.x));
     let node = corner * TINT_NODES + 0.5 + (at - brick) * (TINT_NODES - 1.0);

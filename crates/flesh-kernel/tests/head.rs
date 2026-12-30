@@ -2,7 +2,7 @@ use std::{f32::consts::TAU, sync::Arc};
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, Expression, Eye, Field, Head, HeadMap, Joint, Mouth, Pose,
-    PosedHead, Quat, Scar, Tug, Vec2, Vec3,
+    PosedHead, Quat, Recipe, Scar, Tug, Vec2, Vec3,
 };
 
 /// The skin of the deer in `pieces`.
@@ -1756,6 +1756,16 @@ fn clay_stays_where_it_is_on_a_head_whose_neck_bends() {
 
 #[test]
 fn what_swells_the_lips_stays_out_of_the_mouth() {
+    swells_only_the_lips(Scar::sculpting(Brush::Inflate, 0.05, 1.0));
+}
+
+#[test]
+fn what_swells_the_lips_with_a_brush_of_its_own_stays_out_of_the_mouth() {
+    let recipe = Recipe::new("swell", "rise = 0.2 * fade(away)", &[]).unwrap();
+    swells_only_the_lips(Scar::own(recipe.into(), 0.05, 1.0));
+}
+
+fn swells_only_the_lips(mut lump: Scar) {
     let mut armature = neck();
     armature.head_mut("head").unwrap().mouth = Some(Mouth {
         teeth: 0,
@@ -1765,7 +1775,6 @@ fn what_swells_the_lips_stays_out_of_the_mouth() {
     let mouth = mold.heads()[0].mouth.unwrap();
     let place = mold.heads()[0].posed;
     let mut clay = Clay::new(mold.clone());
-    let mut lump = Scar::sculpting(Brush::Inflate, 0.05, 1.0);
     let line = mouth.hinge.y + mouth.line.tan() * (0.75 - mouth.hinge.x);
     for along in [0.74, 0.76] {
         let [from, to] = [1.0, 0.0].map(|x| place.outside(Vec3::new(x, line - 0.02, along)));
