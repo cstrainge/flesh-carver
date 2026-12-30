@@ -24,6 +24,7 @@ use crate::{
     hide::hide_words,
     later::Later,
     overlay::{self, Overlay},
+    slim::{Lacks, Slims, Version},
     strips::{Piece, Strips},
     tint::TintLayer,
 };
@@ -52,6 +53,10 @@ pub(crate) struct Abilities {
     /// Lights smooth skin by the flesh too, and not by samples of it. That is slow, and shows
     /// what the quick way gets wrong.
     pub asks_flesh: bool,
+    /// What it leaves out.
+    pub lacks: Lacks,
+    /// Gives rays so few steps that many run out, to see what becomes of those.
+    pub runs_out: bool,
 }
 
 impl Abilities {
@@ -63,13 +68,23 @@ impl Abilities {
             ("SHARES_STEPS", self.shares_steps),
             ("ASKS_FLESH", self.asks_flesh),
         ];
+        let lacks = self.lacks.switches();
+        let has = lacks.map(|(name, lacks)| (name, !lacks));
         switches
             .into_iter()
+            .chain(has)
             .fold(FIELD_SHADER.to_owned(), |shader, (name, is_on)| {
                 let all = format!("const {name}: bool = true;");
                 debug_assert!(shader.contains(&all), "{name} is no switch");
                 shader.replace(&all, &format!("const {name}: bool = {is_on};"))
             })
+            .replace(
+                "const MOST_STEPS = 60000u;",
+                match self.runs_out {
+                    true => "const MOST_STEPS = 80u;",
+                    false => "const MOST_STEPS = 60000u;",
+                },
+            )
     }
 
     /// Those that it takes to draw this.
@@ -87,6 +102,9 @@ impl Abilities {
             presses: self.presses && most.presses,
             bends: self.bends && most.bends,
             shares_steps: self.shares_steps && most.shares_steps,
+            // Those that leave something out are picked apart from this.
+            lacks: Lacks::default(),
+            runs_out: self.runs_out && most.runs_out,
             asks_flesh: self.asks_flesh && most.asks_flesh,
         }
     }
@@ -1203,11 +1221,15 @@ pub struct Frame {
     pub light: Light,
 }
 
-/// What something that draws the body can do.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Kind {
-    is_hairy: bool,
-    abilities: Abilities,
+/// What to do about programs that the card has not got ready yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Haste {
+    /// Wait for what the creature needs.
+    Waits,
+    /// Leave out what cannot be drawn until it is there.
+    Hurries,
+    /// Never make any but those that are there.
+    Stays,
 }
 
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
@@ -1226,14 +1248,16 @@ pub struct Renderer {
     parts: usize,
     hair: HairLayer,
     /// What draws the body, each made when it is first needed. The first one always stays.
-    bodies: HashMap<Kind, Later<wgpu::RenderPipeline>>,
+    bodies: HashMap<Version, Later<wgpu::RenderPipeline>>,
     /// Which of them the creature is bound to, and which one it needs.
-    body: Kind,
-    needs: Kind,
-    /// Whether all of them have [`Abilities::shares_steps`].
-    shares_steps: bool,
-    /// Whether to wait for that, or to leave out what cannot be drawn until it is there.
-    is_patient: bool,
+    body: Version,
+    needs: Version,
+    /// What all of them can do besides that.
+    base: Abilities,
+    /// Versions of these without what the creature does not have.
+    slims: Slims,
+    lacks: Lacks,
+    haste: Haste,
     bind_group: wgpu::BindGroup,
     kept: Kept,
     view_buffer: wgpu::Buffer,
@@ -1282,7 +1306,12 @@ impl Renderer {
             shares_steps,
             ..Abilities::default()
         };
-        Self::able(gpu, format, studio, abilities, is_patient)
+        let haste = if is_patient {
+            Haste::Waits
+        } else {
+            Haste::Hurries
+        };
+        Self::able(gpu, format, studio, abilities, haste)
     }
 
     fn able(
@@ -1290,7 +1319,7 @@ impl Renderer {
         format: wgpu::TextureFormat,
         studio: &Studio,
         abilities: Abilities,
-        is_patient: bool,
+        haste: Haste,
     ) -> Self {
         let device = &gpu.device;
         let body = if studio.all_hair().is_empty() {
@@ -1303,8 +1332,7 @@ impl Renderer {
             let pipeline = body_pipeline(device, format, body, abilities);
             (map.join().expect("the map"), pipeline)
         });
-        let how = [is_patient, abilities.shares_steps];
-        Self::with(gpu, format, studio, map, (body, pipeline), how)
+        Self::with(gpu, format, studio, map, (body, pipeline), abilities, haste)
     }
 
     pub(crate) fn with(
@@ -1313,10 +1341,11 @@ impl Renderer {
         studio: &Studio,
         mut map: SpaceMap,
         (body, pipeline): (Body, wgpu::RenderPipeline),
-        [is_patient, shares_steps]: [bool; 2],
+        abilities: Abilities,
+        haste: Haste,
     ) -> Self {
         let device = &gpu.device;
-        let body = Kind {
+        let body = Version {
             is_hairy: matches!(body, Body::Hairy),
             abilities: Abilities::default(),
         };
@@ -1357,8 +1386,10 @@ impl Renderer {
             bodies: Default::default(),
             body,
             needs: body,
-            shares_steps,
-            is_patient,
+            base: abilities,
+            slims: Slims::default(),
+            lacks: Lacks::of(studio.seen()),
+            haste,
             kept,
             shape,
             format,
@@ -1400,7 +1431,7 @@ impl Renderer {
         let abilities = Abilities::default();
         self.expect(
             gpu,
-            Kind {
+            Version {
                 is_hairy: true,
                 abilities,
             },
@@ -1410,7 +1441,7 @@ impl Renderer {
     /// From now on nothing waits for the card to get ready. What it cannot draw yet is left out
     /// until [`has_more_come`](Self::has_more_come).
     pub fn hurry(&mut self) {
-        self.is_patient = false;
+        self.haste = Haste::Hurries;
     }
 
     /// Whether something is left out because it cannot be drawn yet.
@@ -1441,12 +1472,12 @@ impl Renderer {
     }
 
     /// Starts to make what draws such a body, if nobody has.
-    fn expect(&mut self, gpu: &Gpu, body: Kind) {
+    fn expect(&mut self, gpu: &Gpu, body: Version) {
         let (device, format) = (gpu.device.clone(), self.format);
-        let abilities = Abilities {
-            shares_steps: self.shares_steps,
-            ..body.abilities
-        };
+        if self.haste == Haste::Stays {
+            return;
+        }
+        let abilities = self.with_base(body.abilities);
         self.bodies.entry(body).or_insert_with(|| {
             Later::new(move || {
                 let hair = if body.is_hairy {
@@ -1460,7 +1491,7 @@ impl Renderer {
         self.map.expect(&gpu.device, body.abilities);
     }
 
-    fn is_ready(&self, body: Kind) -> bool {
+    fn is_ready(&self, body: Version) -> bool {
         self.bodies.get(&body).is_some_and(Later::is_ready) && self.map.is_ready(body.abilities)
     }
 
@@ -1471,8 +1502,8 @@ impl Renderer {
     }
 
     /// The best one for what the creature needs that is ready.
-    fn best(&self) -> Kind {
-        let Kind {
+    fn best(&self) -> Version {
+        let Version {
             is_hairy,
             abilities,
         } = self.needs;
@@ -1486,7 +1517,7 @@ impl Renderer {
         // Hair that is missing shows less than flesh in the wrong place.
         let by_worth = [(true, true), (false, true), (true, false), (false, false)];
         let by_worth = by_worth.into_iter().flat_map(|(presses, bends)| {
-            [is_hairy, !is_hairy].map(|is_hairy| Kind {
+            [is_hairy, !is_hairy].map(|is_hairy| Version {
                 is_hairy,
                 abilities: only(presses, bends),
             })
@@ -1495,14 +1526,64 @@ impl Renderer {
         ready.expect("the first one stays")
     }
 
+    /// These, with what all versions can do.
+    fn with_base(&self, abilities: Abilities) -> Abilities {
+        Abilities {
+            presses: abilities.presses,
+            bends: abilities.bends,
+            ..self.base
+        }
+    }
+
+    /// The one that leaves out all that it can.
+    fn version(&self) -> Version {
+        Version {
+            abilities: Abilities {
+                lacks: self.lacks,
+                ..self.with_base(self.body.abilities)
+            },
+            is_hairy: self.body.is_hairy,
+        }
+    }
+
+    /// Gets a version ready on the side that leaves out what the creature does not have, and
+    /// draws with it from when it is there. That is a lot faster. Call it before each image in a
+    /// window, once what draws all has come.
+    pub fn slim_down(&mut self, gpu: &Gpu) {
+        self.follow_slim(gpu, false);
+    }
+
+    /// The same, but waits for it. Returns whether that took any time.
+    pub(crate) fn slim_down_now(&mut self, gpu: &Gpu) -> bool {
+        self.follow_slim(gpu, true)
+    }
+
+    fn follow_slim(&mut self, gpu: &Gpu, is_patient: bool) -> bool {
+        if !is_patient && self.waits_for_more() {
+            // This one is not for long.
+            return false;
+        }
+        let version = self.version();
+        let slims = &mut self.slims;
+        let is_new = slims.follow(gpu, self.format, &mut self.map, version, is_patient);
+        if is_new {
+            self.strips.doubt_a_little();
+            self.bites.doubt_a_little();
+        }
+        is_new
+    }
+
     fn pipeline(&self) -> &wgpu::RenderPipeline {
+        if let Some(slim) = self.slims.find(self.version()) {
+            return slim;
+        }
         let made = self.bodies.get(&self.body).and_then(Later::made);
         made.expect("only what is there is picked")
     }
 
     /// Draws a body without hair with something better from now on.
     pub(crate) fn set_bald(&mut self, pipeline: wgpu::RenderPipeline) {
-        let bald = Kind {
+        let bald = Version {
             is_hairy: false,
             abilities: Abilities::default(),
         };
@@ -1540,7 +1621,13 @@ impl Renderer {
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
         let flesh = studio.seen();
-        self.needs = Kind {
+        let lacks = Lacks::of(flesh);
+        if std::mem::replace(&mut self.lacks, lacks) != lacks {
+            // What draws it now may take longer.
+            self.strips.doubt();
+            self.bites.doubt();
+        }
+        self.needs = Version {
             is_hairy: !self.hair.is_empty(),
             abilities: Abilities::for_flesh(flesh),
         };
@@ -1550,7 +1637,7 @@ impl Renderer {
             let abilities = Abilities::default();
             self.expect(
                 gpu,
-                Kind {
+                Version {
                     abilities,
                     ..self.needs
                 },
@@ -1566,7 +1653,7 @@ impl Renderer {
             soon.abilities.bends = true;
             self.expect(gpu, soon);
         }
-        if self.is_patient {
+        if self.haste == Haste::Waits {
             self.wait_for(self.needs);
         }
         let body = self.best();
@@ -1598,7 +1685,7 @@ impl Renderer {
         self.measure(studio);
     }
 
-    fn wait_for(&mut self, body: Kind) {
+    fn wait_for(&mut self, body: Version) {
         if let Some(made) = self.bodies.get_mut(&body) {
             made.get();
         }
@@ -2334,7 +2421,7 @@ mod tests {
                 asks_flesh,
                 ..Abilities::default()
             };
-            Renderer::able(&gpu, SNAPSHOT, &studio, abilities, true)
+            Renderer::able(&gpu, SNAPSHOT, &studio, abilities, Haste::Waits)
         });
         for turn in [0.0, 0.3] {
             camera.yaw += turn;
@@ -2358,6 +2445,92 @@ mod tests {
                 count < 30,
                 "{count} numbers are different after turning by {turn}"
             );
+        }
+    }
+
+    /// A ray that skims an edge can take more steps than it has. Behind the edge there is flesh.
+    #[test]
+    fn rays_that_run_out_of_steps_leave_no_holes() {
+        let gpu = match Gpu::open(&wgpu::Instance::default(), None) {
+            Ok(gpu) => gpu,
+            Err(error) => {
+                eprintln!("SKIPPED, no graphics device: {error}");
+                return;
+            }
+        };
+        let mut studio = Studio::new(clawed_arm());
+        // With the hand bent back, the palm is behind its edge.
+        for (joint, turn) in [("wrist", 0.6), ("elbow", 0.4)] {
+            assert!(
+                studio
+                    .turn_joint(joint, glam::Quat::from_rotation_z(turn))
+                    .is_some(),
+                "{joint}"
+            );
+        }
+        // Flesh pressed flat on the ground takes more steps everywhere.
+        for on_ground in [false, true] {
+            if on_ground {
+                let mut floor = studio.standing_on();
+                floor.height += 0.02;
+                studio.set_floor(floor);
+                studio.release_floor();
+                assert!(studio.press_flat() && studio.flesh().press().is_some());
+            }
+            let wrist = studio.flesh().part("wrist").unwrap().posed.end();
+            let renderers = [false, true].map(|runs_out| {
+                let abilities = Abilities {
+                    runs_out,
+                    ..Abilities::default()
+                };
+                Renderer::able(&gpu, SNAPSHOT, &studio, abilities, Haste::Waits)
+            });
+            for yaw in [1.6, 2.8] {
+                let mut camera = OrbitCamera::framing((wrist, 0.16));
+                camera.yaw = yaw;
+                let frame = Frame {
+                    camera,
+                    size: [160, 160],
+                    samples: 1,
+                    show_bones: false,
+                    bone_strength: 1.0,
+                    lit_bone: None,
+                    hot_handle: None,
+                    tool: Tool::Pose,
+                    ground: None,
+                    light: Light::default(),
+                };
+                // Flesh is far redder than what is behind it.
+                let covers = |renderer| -> Vec<bool> {
+                    let image = pixels(&gpu, renderer, &frame).unwrap();
+                    image
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|pixel| pixel[0] > pixel[2])
+                        .collect()
+                };
+                let [whole, short] = [covers(&renderers[0]), covers(&renderers[1])];
+                let flesh = whole.iter().filter(|covers| **covers).count();
+                assert!(
+                    flesh > 5000,
+                    "only {flesh} pixels of flesh at {yaw}, {on_ground}"
+                );
+                // The outline may be off by a pixel, but nothing further in.
+                let is_inside = |i: usize| {
+                    let [x, y] = [i % 160, i / 160];
+                    (2..158).contains(&x)
+                        && (2..158).contains(&y)
+                        && (0..25).all(|k| whole[(y + k / 5 - 2) * 160 + x + k % 5 - 2])
+                };
+                let holes = (0..short.len())
+                    .filter(|&i| !short[i] && is_inside(i))
+                    .count();
+                assert!(
+                    holes < 10,
+                    "{holes} holes in {flesh} pixels at {yaw}, {on_ground}"
+                );
+            }
         }
     }
 }

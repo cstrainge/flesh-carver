@@ -2161,6 +2161,27 @@ impl Field {
         None
     }
 
+    /// The same, but only at every so many micrometers along the ray. How far apart the looks on
+    /// the way there are depends on all clay, also on what is still on its way. Where the same
+    /// hand puts a stroke must not.
+    pub fn raycast_evenly(&self, origin: Vec3, ray: Vec3) -> Option<Vec3> {
+        const STEP: f32 = 1e-5;
+        /// It is never this far off, unless the ray just grazes the skin.
+        const MOST: i32 = 64;
+        let hit = self.raycast(origin, ray)?;
+        let first = ((hit - origin).dot(ray) / STEP).round() as i32;
+        let at = |i: i32| origin + ray * (i as f32 * STEP);
+        let is_out = |i: i32| self.distance(at(i)).value > 0.0;
+        let step = match is_out(first) {
+            true => (first + 1..first + MOST).find(|i| !is_out(*i)),
+            false => (first - MOST..first)
+                .rev()
+                .find(|i| is_out(*i))
+                .map(|i| i + 1),
+        };
+        Some(at(step.unwrap_or(first)))
+    }
+
     /// Where a ray goes in between a place outside and one inside.
     fn way_in(&self, origin: Vec3, ray: Vec3, [mut outside, mut inside]: [f32; 2]) -> f32 {
         while inside - outside > 2e-5 {
