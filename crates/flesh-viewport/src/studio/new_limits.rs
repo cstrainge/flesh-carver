@@ -123,8 +123,8 @@ mod tests {
         let (mut studio, camera, _) = mirror::tests::ball("limits_of_the_twist");
         mirror::tests::grow_arm(&mut studio, &camera);
         let body = studio.armature.clone();
-        let joints = body.joints(&Pose::default()).into_iter().map(|j| j.0);
-        let joint = joints.filter(|j| body.turns(*j)).last().unwrap();
+        let mut joints = body.joints(&Pose::default()).into_iter().map(|j| j.0);
+        let joint = joints.rfind(|j| body.turns(*j)).unwrap();
         let cone = |twist| Turning::Cone {
             width: 0.3,
             way: 0.0,

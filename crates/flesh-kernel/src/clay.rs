@@ -5851,6 +5851,7 @@ mod tests {
                 softness: 0.0,
                 detail: None,
                 is_muscle: false,
+                along: [0.0, 1.0],
                 continues: false,
                 is_secondary: false,
                 rooting: Rooting::GoesOn,
