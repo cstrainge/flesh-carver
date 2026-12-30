@@ -278,7 +278,7 @@ mod tests {
 
         studio.save().unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains(" bones\n"), "{text}");
+        assert!(text.contains(" bones eases\n"), "{text}");
         let mut again = Studio::open(Document::open(&path).unwrap()).unwrap();
         assert!(!again.is_unsaved());
         assert!((furthest(&again, &camera, x, y) - lifted).abs() < 1e-4);

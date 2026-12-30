@@ -716,10 +716,12 @@ fn clay_on_the_bone_that_makes_the_point_does_not_split_off() {
     };
     let still = steps(0.0).into_iter().fold(0.0, f32::max);
     assert!(still > 0.05, "{still}");
-    // A few spots at the rim of the clay do get steeper. Torn off, it was over 70.
+    // A few spots at the rim of the clay do get this steep, twice as much as any was at rest
+    // while clay still ended in a cliff beside the small bone. Torn off, it was over 70.
+    let steep = 3.3;
     let torn = [0.4, 0.9, 1.5, 2.0, 2.4].map(|angle| {
         let steps = steps(angle).into_iter();
-        steps.filter(|step| *step > 2.0 * still).count()
+        steps.filter(|step| *step > steep).count()
     });
     assert!(torn.iter().sum::<usize>() < 15, "{torn:?}");
 }

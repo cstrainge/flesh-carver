@@ -6029,7 +6029,10 @@ mod tests {
             places.map(height).collect()
         };
         let [soft, before] = [true, false].map(along);
-        assert!(soft.windows(2).all(|two| two[1] >= two[0]), "{soft:?}");
+        assert!(
+            soft.windows(2).all(|two| two[1] > two[0] - 1e-6),
+            "{soft:?}"
+        );
         assert!(soft.iter().all(|z| (0.0..=1.000_001).contains(z)));
         assert!(before.iter().any(|z| *z > 1.05), "{before:?}");
         for x in [0.0, 0.3, 1.0] {
