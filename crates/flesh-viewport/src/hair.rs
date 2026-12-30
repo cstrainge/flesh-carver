@@ -267,24 +267,38 @@ impl Lock {
         self.vane.map(|vane| vane.side)
     }
 
+    /// Away from the skin under a lock that lies on it, and how flat it lies, from 0 to 1. Its
+    /// root is sunk in, so it rises there. Of one that stands up any side is as good, but it has
+    /// to stay the same one while it moves.
+    fn off_skin(&self) -> (Vec3, f32) {
+        let [(root, _), (first, _), ..] = self.points;
+        let along = (self.points[POINTS - 1].0 - first).normalize_or(Vec3::Y);
+        let rise = (first - root).normalize_or_zero();
+        let off = rise.reject_from_normalized(along);
+        let any = along.any_orthonormal_vector();
+        (
+            (off + 0.1 * any).normalize_or(any),
+            (2.0 * off.length()).min(1.0),
+        )
+    }
+
     fn packed(&self) -> [LockPoint; POINTS] {
-        let mut side = Vec3::ZERO;
+        let (mut side, flat) = match self.vane {
+            Some(vane) => (vane.side, 1.0),
+            None => self.off_skin(),
+        };
         let told = self.told();
         std::array::from_fn(|i| {
             let (center, radius) = self.points[i];
             let before = self.points[i.saturating_sub(1)].0;
             let after = self.points[(i + 1).min(POINTS - 1)].0;
             let along = (after - before).normalize_or(Vec3::Y);
-            if i == 0 {
-                side = self
-                    .vane
-                    .map_or(along.any_orthonormal_vector(), |vane| vane.side);
-            }
             side = (side - along * side.dot(along)).normalize_or(along.any_orthonormal_vector());
             LockPoint {
                 center: center.into(),
                 radius,
-                side: side.into(),
+                // The shader wants to know how flat it lies too.
+                side: (side * flat.max(0.05)).into(),
                 extra: told[i],
             }
         })
@@ -758,6 +772,28 @@ mod tests {
         lock.look.fur = 1.0;
         assert_eq!(lock.told()[15], 1.0);
         assert!(lock.steps() < STEPS);
+    }
+
+    #[test]
+    fn a_lock_knows_how_flat_it_lies() {
+        let lying = |way: Vec3| {
+            let mut lock = upright(Vec3::ZERO, 0.1, 0.01);
+            for (i, (at, _)) in lock.points.iter_mut().enumerate() {
+                *at = way * (0.1 * i as f32 / (POINTS - 1) as f32);
+            }
+            lock.points[0].0 -= 0.006 * Vec3::Y;
+            Vec3::from(lock.packed()[8].side)
+        };
+        let flat = lying(Vec3::X);
+        assert!(flat.y > 0.9 && flat.length() <= 1.001, "{flat}");
+        // Next to upright it doesn't jump to another side for the smallest change.
+        let upright = lying(Vec3::Y);
+        let nearly = lying(Vec3::new(1e-3, 1.0, 0.0).normalize());
+        assert!(upright.length() < 0.1, "{upright}");
+        assert!(
+            upright.normalize().dot(nearly.normalize()) > 0.9,
+            "{upright} {nearly}"
+        );
     }
 
     #[test]
