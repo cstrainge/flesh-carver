@@ -373,7 +373,7 @@ impl Studio {
             let (bone, t) = limb.row(i / spokes, rows);
             let around = (i % spokes) as f32 / spokes as f32 * TAU;
             let bone = &limb.bones[bone].posed;
-            let on = bone.start().lerp(bone.end(), t);
+            let on = bone.middle(t);
             [on, bone.skin_at(t, around).0]
         });
         Some((limb.name.to_string(), contour, places.collect()))
@@ -423,7 +423,7 @@ impl Studio {
         let away = posed.skin_at(at.t, around).1;
         let long: f32 = limb.bones.iter().map(|part| part.rest.length()).sum();
         let reach = (self.pinch_size * long).max(LEAST_REACH * away);
-        let on = posed.start().lerp(posed.end(), at.t);
+        let on = posed.middle(at.t);
         let out = (hit - on).reject_from_normalized(posed.frame()[1]);
         let out = out.normalize_or(posed.frame()[2]);
         let [_, up, facing] = camera.axes();

@@ -215,7 +215,7 @@ impl Studio {
         let last = last.or(self.armature.eyes().last());
         let size = || {
             let bone = &self.flesh().part(&eye.home)?.posed;
-            let seat = bone.start().lerp(bone.end(), eye.along);
+            let seat = bone.middle(eye.along);
             Some((SIZE * hit.distance(seat)).clamp(SIZES[0], SIZES[1]))
         };
         Some(match last {

@@ -27,6 +27,7 @@
 mod alike;
 mod armature;
 mod beat;
+mod bend;
 mod blend;
 mod bond;
 mod bones;
@@ -92,9 +93,10 @@ mod wrinkle;
 pub use alike::{Alike, Echo};
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use beat::Beat;
+pub use bend::{BentBone, bow_between, bow_middle, bow_through};
 pub use blend::PaintBlend;
 pub use bones::{SegmentBox, resized, segment_name};
-pub use capsule::{Bow, Coords, TaperedCapsule};
+pub use capsule::{BoneLine, Bow, Coords, TaperedCapsule, square_front};
 pub use capture::CAPTURED;
 pub use clay::{
     Between, Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises,

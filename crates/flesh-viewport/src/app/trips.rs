@@ -299,6 +299,12 @@ impl App {
         self.hear(|| Step::Held(held));
         self.hear(|| Step::Pen(pen));
         self.hear(|| Step::Moved([cursor.x, cursor.y]));
+        if let Some(layer) = self.studio.layer_name() {
+            self.hear(|| Step::Asked {
+                actions: vec![Action::PickLayer(Some(layer))],
+                is_pressing: false,
+            });
+        }
         self.say(
             self.keymap
                 .tell("Recording. Press `T` when something sucks."),

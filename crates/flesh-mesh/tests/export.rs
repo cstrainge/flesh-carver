@@ -172,6 +172,37 @@ fn all_variants_of_a_creature_have_the_same_rig() {
     assert_ne!(rig(&alone), rig(&base));
 }
 
+#[test]
+fn a_bent_bone_is_still_one_bone() {
+    let straight = model();
+    let mut armature = creature();
+    let hand = armature.find("hand_left").unwrap();
+    armature.set_bow(hand, Vec2::new(0.0, 0.2));
+    let field = armature.compile().unwrap();
+    let bent = Model::new("creature", &armature, &field).unwrap();
+    assert_eq!(rig(&bent), rig(&straight));
+    let middle = field.part("hand_left").unwrap().posed.middle(0.5);
+    let straight = armature.joint_at_rest(armature.parent_of(hand).unwrap());
+    let straight = straight
+        .position
+        .midpoint(armature.joint_at_rest(hand).position);
+    assert!(middle.distance(straight) > 0.05);
+    let mesh = &bent.pieces[0].versions[0].mesh;
+    let near = |p: Vec3| {
+        let away = mesh.points.iter().map(|q| p.distance(*q));
+        away.fold(f32::INFINITY, f32::min)
+    };
+    let thick = field.part("hand_left").unwrap().posed.radius(0.5);
+    assert!(
+        (near(middle) - thick).abs() < 0.3 * thick,
+        "{}",
+        near(middle)
+    );
+    let off = mesh.points.iter().map(|p| field.whole_skin(*p).abs());
+    let off = off.filter(|off| *off > 2e-3).count();
+    assert!(off * 100 < mesh.points.len(), "{off}");
+}
+
 /// A body with the same thin feeler on both sides, and two thick fingers on each that
 /// press together.
 fn mirrored() -> Armature {

@@ -30,7 +30,7 @@ Neither the certificate nor the password belongs in this repository. For another
 the names at the top of the script.
 
 The [commands for a build](command-line.md) work from inside the app as well. Use an alias, not
-a link, or it does not find its ready-made pieces:
+a link, or it does not find its starter models and parts:
 
 ```sh
 alias flesh-carver='"/Applications/Flesh Carver.app/Contents/MacOS/flesh-carver"'
