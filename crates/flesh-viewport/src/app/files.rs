@@ -34,7 +34,7 @@ impl App {
         self.let_go();
         self.finish_tuning();
         self.next = Some(next);
-        if !self.studio.is_unsaved() {
+        if self.is_bare || !self.studio.is_unsaved() {
             self.go_on();
         }
     }
@@ -143,7 +143,6 @@ impl App {
         self.aim = None;
         self.tool = first_tool(starts_empty);
         self.close_choices();
-        self.has_begun = true;
         self.hovered = None;
         self.selected = None;
         self.naming = None;

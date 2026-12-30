@@ -319,7 +319,7 @@ impl Echo {
             });
             let press = scar.press(i);
             let spacing = Clay::spacing_for(echo, press);
-            let mut add = |q: Vec3| echo.extend_pressed(clay.bind(q), press);
+            let mut add = |q: Vec3| echo.extend_with(clay.bind(q), press, scar.numbers(i));
             let Some(mut end) = self.end else {
                 add(spot.at);
                 self.end = Some(spot.at);
