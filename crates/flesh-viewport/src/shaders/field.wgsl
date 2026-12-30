@@ -2744,44 +2744,6 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     return flesh_in(p, slope, cell_at(p).at);
 }
 
-// What counted at `short_at`, for more looks at most `short_reach` from there. A cell marks many
-// parts that only matter elsewhere in it.
-const MOST_SHORT = 64u;
-var<private> short_list: array<u32, MOST_SHORT>;
-var<private> short_away: array<f32, MOST_SHORT>;
-var<private> short_count: u32 = 0u;
-var<private> short_at: vec3f = vec3f(1e30);
-var<private> short_reach: f32 = 0.0;
-// Whether the next look makes that list, and whether it goes by it.
-var<private> makes_short: bool = false;
-var<private> goes_short: bool = false;
-
-fn add_short(i: u32, away: f32) {
-    if short_count < MOST_SHORT {
-        short_list[short_count] = i;
-        short_away[short_count] = away;
-    }
-    short_count++;
-}
-
-// Leaves out what is too far from the flesh, which is at `d`, to pull on it.
-fn end_short(d: f32, softest: f32) {
-    if short_count > MOST_SHORT {
-        short_at = vec3f(1e30);
-        return;
-    }
-    let count = short_count;
-    short_count = 0u;
-    for (var at = 0u; at < count; at++) {
-        let i = short_list[at];
-        let slack = (segments[i].steep + 2.0) * short_reach;
-        if short_away[at] < d + segments[i].softness + softest + slack {
-            short_list[short_count] = i;
-            short_count++;
-        }
-    }
-}
-
 // The same, where only the parts can matter that are marked in the cell whose words start at
 // `cell`. All of them can if that is 0.
 fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
@@ -2820,17 +2782,9 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         height = map_number(MAP_FOLDS);
         horizon = MAP_BEYOND * map_number(MAP_EDGE);
     }
-    let is_short = goes_short && distance(posed, short_at) <= short_reach;
-    let records = makes_short && pulled.stretch == 1.0 && !has_drift();
-    var next_short = 0u;
-    var softest = 0.0;
-    if makes_short {
-        short_count = 0u;
-        short_at = select(vec3f(1e30), posed, records);
-    }
     loop {
         // The next segment that is marked.
-        while !is_short && bits == 0u && spend() {
+        while bits == 0u && spend() {
             word++;
             if cell == 0u {
                 bits = 0xffffffffu;
@@ -2848,19 +2802,11 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
             }
             bits = map[cell + CELL_MASKS + word];
         }
-        var i = word * 32u + countTrailingZeros(bits);
-        if is_short {
-            if next_short >= short_count {
-                break;
-            }
-            i = short_list[next_short];
-            next_short++;
-        }
-        if (!is_short && bits == 0u) || i >= count || !spend() {
+        let i = word * 32u + countTrailingZeros(bits);
+        if bits == 0u || i >= count || !spend() {
             break;
         }
         bits &= bits - 1u;
-        var is_listed = false;
         if segments[i].fold_height > 0.0 {
             let line = segments[i].fold_along;
             let from_center = p - segments[i].fold_center;
@@ -2868,10 +2814,6 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
             let from_fold = from_center - line * on_line;
             let radius = segments[i].fold_radius;
             let away = length(from_fold);
-            if records && away < radius + short_reach {
-                is_listed = true;
-                add_short(i, -1e30);
-            }
             if away < radius {
                 let near = 1.0 - away * away / (radius * radius);
                 let across = dot(from_fold, segments[i].fold_normal) / segments[i].fold_width;
@@ -2913,7 +2855,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         let softness = segments[i].softness;
         // Too far beyond the flesh so far to change the blend.
         let beyond = min(d + softness, nearest_group + 2.0 * softness);
-        if length(p - segments[i].center) - segments[i].reach >= beyond + select(0.0, 2.0 * short_reach, records) {
+        if length(p - segments[i].center) - segments[i].reach >= beyond {
             continue;
         }
         var ball = 1e6;
@@ -2921,16 +2863,9 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
             ball = start_ball(i, p);
         }
         let away = segment_distance(i, p);
-        if records && !is_listed {
-            add_short(i, away);
-            softest = max(softest, softness);
-        }
         d = min(d, smooth_min(under, away, softness, ball, segments[i].seam));
     }
     d = min(d, nearest_group);
-    if records {
-        end_short(d, softest);
-    }
     let web_count = count_webs();
     let web_marks = cell + CELL_MASKS + sizes.map + mark_words(sizes.plates);
     for (var row = 0u; row < web_count && spend(); row += 32u) {
