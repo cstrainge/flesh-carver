@@ -40,6 +40,8 @@ pub enum About {
     Selected,
     /// The creature as a whole, and how it is shown.
     Creature,
+    /// The edit layers. The window has a list of its own for them, always in sight.
+    Layers,
 }
 
 pub enum Setting {

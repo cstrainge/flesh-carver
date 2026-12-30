@@ -4791,6 +4791,10 @@ pub struct CoatBone {
 /// it. The skin of a closed hand stays below the first nearly everywhere.
 const LOST: (f32, f32) = (0.35, 0.7);
 
+/// How many cells of the grid skin may be off its own bone's skin on the mold and still have its
+/// place there, and from where on it has none, see [`Coat::place`]. The shader has it as well.
+const OFF_BONE: (f32, f32) = (1.0, 3.0);
+
 /// How often a point is brought closer to where it was on the mold.
 pub const TRIES: usize = 4;
 /// How much faster places on the mold can go by than here where flesh bends, and at most
@@ -5128,6 +5132,17 @@ impl Coat {
             }
             q += off / total.max(1.0);
         }
+        // Deep in the crook of a bent joint, skin comes from further out than any clay is known.
+        // Skin that is not on this bone now is on a limb that the clay has not heard of yet, and
+        // must not get what was sculpted on another one.
+        let is_on = || near(owner) - skin < radius(&owner.now, axis(&owner.now, p).0);
+        if self.clay.base(q).is_none() && is_on() {
+            let below = under(&owner.mold, q, skin);
+            let is_skin = |(base, _): (f32, Vec3)| (base - skin).abs() < self.clay.voxel * 8.0;
+            if self.clay.base(below).is_none_or(is_skin) {
+                q = below;
+            }
+        }
         // The flesh may be fuller here than it was there. The way to the skin turns at every
         // crease, which would tear apart what is sculpted next to one. The way out from the
         // bones hardly does, so that takes over there. Deep in a fold this can go a long way, and
@@ -5156,8 +5171,16 @@ impl Coat {
                 let flat = f32::max(1.0 - first_steep, 0.0) * long;
                 let miss = turn + unsettled + 2.0 * (flat + (base - skin).abs() / far);
                 let lost = ((miss - LOST.0) / (LOST.1 - LOST.0)).clamp(0.0, 1.0);
-                // The point of an elbow is out in the open, however far the way to it was.
-                share = 1.0 - (1.0 - firm) * lost * lost * (3.0 - 2.0 * lost);
+                let lost = lost * lost * (3.0 - 2.0 * lost);
+                if lost > 0.0 {
+                    // In the crook of a joint the search ends far off as well. But there the
+                    // skin does have a place, right on its own bone.
+                    // And the point of an elbow is out in the open, however far the way to it was.
+                    let (t, away) = axis(&owner.mold, q);
+                    let off = (away - radius(&owner.mold, t) - skin).abs() / self.clay.voxel;
+                    let off = ((off - OFF_BONE.0) / (OFF_BONE.1 - OFF_BONE.0)).clamp(0.0, 1.0);
+                    share = 1.0 - (1.0 - firm) * lost * off * off * (3.0 - 2.0 * off);
+                }
             }
             last = Some((way, steep, step));
             q -= step;
@@ -5365,6 +5388,13 @@ fn foot_on(bone: &TaperedCapsule, p: Vec3) -> Vec3 {
 fn radius(bone: &TaperedCapsule, t: f32) -> f32 {
     let [r0, r1] = bone.radii();
     r0 + (r1 - r0) * t
+}
+
+/// The place that is `skin` away from a bone, straight below or above a point.
+fn under(bone: &TaperedCapsule, p: Vec3, skin: f32) -> Vec3 {
+    let (t, away) = axis(bone, p);
+    let middle = bone.start().lerp(bone.end(), t);
+    middle + (p - middle) * ((radius(bone, t) + skin) / away.max(1e-6))
 }
 
 /// Takes a point along from one shape of a bone to another.

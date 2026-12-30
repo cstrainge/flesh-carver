@@ -58,6 +58,29 @@ impl App {
         }
     }
 
+    /// Writes down which edit layer is in hand, for when this file is opened again.
+    pub(super) fn keep_layer(&mut self) {
+        if self.travel.is_replay {
+            return;
+        }
+        if let Some(path) = &self.path {
+            let layer = self.studio.layer_name();
+            self.prefs.keep_layer(path, layer.as_deref());
+        }
+    }
+
+    /// Takes the edit layer in hand that was in hand when this file was closed. A recording
+    /// would not know about that.
+    pub(super) fn take_up_layer(&mut self) {
+        if self.is_on_trip() {
+            return;
+        }
+        let layer = self.path.as_deref().and_then(|path| self.prefs.layer(path));
+        if let Some(layer) = layer {
+            self.studio.pick_layer(Some(&layer));
+        }
+    }
+
     /// What was open and folded in the window the last time.
     pub fn panels(&self) -> Panels {
         self.prefs.panels()

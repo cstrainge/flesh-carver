@@ -4,6 +4,7 @@
 use flesh_creature::MaskLabel;
 use flesh_kernel::{Brush, CAPTURED};
 
+pub use crate::sliders::{layer_menu, layer_strengths};
 use crate::{
     Kind, MASK_COLORS, Print, Room, Tool, TurnGrip,
     colors::{Color, NOD, SWAY, TWIST},
