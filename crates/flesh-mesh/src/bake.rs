@@ -13,7 +13,7 @@ use glam::Vec2;
 use rayon::prelude::*;
 
 use crate::{
-    Kind, Model, Piece, Shape,
+    Kind, Model, Piece, Shape, Undercoat,
     model::limbs,
     through::{Layers, Through},
     tint::{Corner, Relief, Stain},
@@ -146,7 +146,15 @@ pub fn bake<'a, E>(
             continue;
         }
         let who = who(&pieces, side);
-        let look = |piece: &Patch, spot: &Spot, uv| ground.look(piece, spot, uv);
+        let look = |piece: &Patch, spot: &Spot, uv| {
+            let mut look = ground.look(piece, spot, uv);
+            if matches!(kind, Kind::Skin | Kind::Plate)
+                && let Some((fur, hides)) = coats.under.over(spot.p)
+            {
+                look.color = shades(linear(look.color).lerp(fur, hides));
+            }
+            look
+        };
         let sheet = Sheet {
             who: &who,
             pieces: &pieces,
@@ -216,6 +224,8 @@ pub struct Coats {
     pub inside: Inside,
     /// The clay under all of that.
     pub shades: Shades,
+    /// Thick fur over all of that, which only a texture needs to know about.
+    pub under: Undercoat,
 }
 
 impl Coats {
@@ -1745,6 +1755,17 @@ fn smoothstep(from: f32, to: f32, v: f32) -> f32 {
 
 fn bits(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// The other way around than [`shades`].
+fn linear(color: [u8; 3]) -> Vec3 {
+    Vec3::from(color.map(|v| {
+        let v = f32::from(v) / 255.0;
+        match v <= 0.040_45 {
+            true => v / 12.92,
+            false => ((v + 0.055) / 1.055).powf(2.4),
+        }
+    }))
 }
 
 /// An amount of light as the screen takes it (sRGB).
