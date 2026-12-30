@@ -66,7 +66,16 @@ pub fn strips(flesh: &Field, strokes: &[Vec<Scar>], budgets: [usize; 3], side: u
     let panels = panels(flesh, strokes);
     let feathers: Vec<_> = panels.iter().flat_map(|panel| &panel.feathers).collect();
     if locks.is_empty() && feathers.is_empty() {
-        return Growth::default();
+        let bones: Vec<_> = panels.into_iter().map(|panel| panel.bone).collect();
+        let hidden = (!bones.is_empty()).then(|| Strips {
+            name: "feathers".into(),
+            bones,
+            versions: Default::default(),
+        });
+        return Growth {
+            strips: hidden.into_iter().collect(),
+            pictures: Vec::new(),
+        };
     }
 
     let (hair_kinds, hair_kind) = kinds(&locks.iter().map(|lock| &lock.lock).collect::<Vec<_>>());

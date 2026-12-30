@@ -53,6 +53,7 @@ jobs:
         with: { name: libraries, path: target/staged }
       - run: packaging/windows/build.ps1
       - run: packaging/windows/try.ps1
+      - run: packaging/windows/try-explorer.ps1
       - uses: actions/upload-artifact@v7
         if: always()
         with:

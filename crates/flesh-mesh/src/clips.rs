@@ -5,10 +5,13 @@ use std::f32::consts::PI;
 
 use flesh_kernel::{Armature, Field, Floor, JointId, Move, Pose, Quat, Take, Vec3};
 
+use rayon::prelude::*;
+
 use crate::{
-    Bend, Model,
+    Bend, Model, StripBone,
     bends::GLIDES,
     expressions::{is_sided, own_turns},
+    maps::HashMap,
     model::{Original, Skeleton, secondary},
 };
 
@@ -56,6 +59,21 @@ impl Model {
         moves: &[Move],
         floor: Option<&Floor>,
     ) {
+        self.add_moves_with(armature, original, rest, moves, floor, None);
+    }
+
+    /// The same for a creature with [`Strips`](crate::Strips) that have bones of their own.
+    /// `strip_bones` says where those are on posed flesh, in any order. Without it, they are
+    /// stiff on the joint they grow from.
+    pub fn add_moves_with(
+        &mut self,
+        armature: &Armature,
+        original: Option<&Armature>,
+        rest: &Field,
+        moves: &[Move],
+        floor: Option<&Floor>,
+        strip_bones: Option<&StripBones>,
+    ) {
         if moves.is_empty() {
             return;
         }
@@ -68,11 +86,15 @@ impl Model {
             rest,
             skeleton: Skeleton::new([armature, first], rest, &secondary),
             secondary,
+            strip_bones,
         };
         let clips = moves.iter().filter_map(|one| mover.clip(self, one));
         self.clips = clips.collect();
     }
 }
+
+/// Where the bones of strips are on posed flesh.
+pub type StripBones<'a> = dyn Fn(&Field) -> Vec<StripBone> + Sync + 'a;
 
 struct Mover<'a> {
     armature: &'a Armature,
@@ -81,6 +103,7 @@ struct Mover<'a> {
     /// Has the same joints as the model.
     skeleton: Skeleton,
     secondary: Vec<JointId>,
+    strip_bones: Option<&'a StripBones<'a>>,
 }
 
 impl Mover<'_> {
@@ -111,7 +134,13 @@ impl Mover<'_> {
             }
             placed
         });
-        let placed: Vec<_> = placed.collect();
+        let mut placed: Vec<_> = placed.collect();
+        placed
+            .par_iter_mut()
+            .zip(&poses)
+            .for_each(|(placed, [_, bare])| {
+                self.place_strips(model, bare, placed);
+            });
         let far = STILL * self.rest.bounding_sphere().1;
         let tracks = model.joints.iter().enumerate().filter_map(|(joint, own)| {
             // How a joint that is turned and placed like this is so for its parent.
@@ -222,6 +251,31 @@ impl Mover<'_> {
             placed.push(at.unwrap_or((own[i], joint.position)));
         }
         placed
+    }
+
+    /// Adds where the joints of strips are, which come after all others.
+    fn place_strips(&self, model: &Model, pose: &Pose, placed: &mut Vec<(Quat, Vec3)>) {
+        let rest = &model.joints;
+        let first = placed.len();
+        for joint in &rest[first..] {
+            let on = joint.parent.unwrap_or(0);
+            let (turn, place) = placed[on];
+            placed.push((turn, place + turn * (joint.position - rest[on].position)));
+        }
+        let Some(find) = self.strip_bones.filter(|_| rest.len() > first) else {
+            return;
+        };
+        let Ok(mut flesh) = self.armature.compile_posed(pose) else {
+            return;
+        };
+        flesh.set_clay(self.rest.coat().map(|coat| coat.clay().clone()));
+        let found = find(&flesh);
+        let found: HashMap<_, _> = found.iter().map(|bone| (&*bone.name, bone)).collect();
+        for (joint, placed) in rest.iter().zip(placed).skip(first) {
+            if let Some(bone) = found.get(&*joint.name) {
+                *placed = ((bone.turn * joint.turn.inverse()).normalize(), bone.root);
+            }
+        }
     }
 
     /// How much of the shape of a bend shows in a pose.
