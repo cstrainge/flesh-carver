@@ -3,12 +3,14 @@
 //! The rows of a `skin` are spread evenly over the points of a limb. With one point more or
 //! less, all of them would slide along it.
 
+use std::sync::Arc;
+
 use flesh_syntax::ast::{Expr, Primitive};
 use flesh_syntax::{Edit, Node};
 
-use flesh_kernel::Contour;
+use flesh_kernel::{Contour, Vec3};
 
-use super::{Document, last_line};
+use super::{Document, last_line, own_block, tuple};
 
 /// The most rows that a `skin` can have.
 const MOST: usize = 64;
@@ -70,14 +72,75 @@ impl Document {
         if !self.is_bone(limb) {
             return false;
         }
-        let rows = to.numbers().chunks(to.spokes());
-        let rows = rows.map(|row| {
-            let numbers: Vec<_> = row.iter().map(|out| format!("{out:.3}")).collect();
-            format!("\n        [{}],", numbers.join(", "))
-        });
-        let skin = format!("[{}\n      ]", rows.collect::<String>());
-        self.set_lines("bone", limb, Some(vec![("skin", skin)]))
+        self.set_lines("bone", limb, Some(vec![("skin", written(to))]))
     }
+}
+
+impl Document {
+    /// How far the ends of a muscle are written down to be from their bones. `None` for one
+    /// that the creature inherits, or if a slider or something else decides it.
+    pub fn muscle_offsets(&self, name: &str) -> Option<[Vec3; 2]> {
+        let block = own_block(self.tree(), &self.name, "muscle", name)?;
+        let offset = |property: &str| {
+            let text = last_line(block, property)?.value()?.text();
+            let text = text.trim().strip_prefix('(')?.strip_suffix(')')?.to_owned();
+            let numbers = text.split(',').map(|n| n.trim().parse::<f32>().ok());
+            let numbers = numbers.collect::<Option<Vec<_>>>()?;
+            Some(Vec3::from(<[f32; 3]>::try_from(numbers).ok()?))
+        };
+        Some([offset("from_offset")?, offset("to_offset")?])
+    }
+
+    /// Gives limbs these skins and muscles these offsets, all as one move in a drag. It is a
+    /// lot faster than one by one. Returns false if the file keeps any of them from changing.
+    pub fn set_skins(
+        &mut self,
+        skins: &[(String, Arc<Contour>)],
+        muscles: &[(String, [Vec3; 2])],
+    ) -> bool {
+        if !skins.iter().all(|(limb, _)| self.is_bone(limb)) {
+            return false;
+        }
+        let first = skins.first().map(|(limb, _)| &**limb);
+        let first = first.or(muscles.first().map(|(name, _)| &**name));
+        self.drag = Some(self.start(first.unwrap_or_default()));
+        let skins = skins.iter();
+        let skins = skins.map(|(limb, skin)| ("bone", limb, vec![("skin", written(skin))]));
+        let muscles = muscles.iter().map(|(name, [from, to])| {
+            let lines = vec![("from_offset", tuple(*from)), ("to_offset", tuple(*to))];
+            ("muscle", name, lines)
+        });
+        // What comes from a base has no block here yet.
+        let mut others = Vec::new();
+        let mut edits = Vec::new();
+        for (kind, name, lines) in skins.chain(muscles) {
+            let Some(block) = own_block(self.tree(), &self.name, kind, name) else {
+                others.push((kind, name, lines));
+                continue;
+            };
+            for (property, value) in lines {
+                let Some(edit) = Edit::set_property(block.node(), property, &value) else {
+                    return false;
+                };
+                edits.push(edit);
+            }
+        }
+        let Ok(tree) = self.tree().apply(edits) else {
+            return false;
+        };
+        self.set_tree(tree);
+        let mut others = others.into_iter();
+        others.all(|(kind, name, lines)| self.write_lines(kind, name, Some(lines)))
+    }
+}
+
+/// A skin as it is written down.
+fn written(skin: &Contour) -> String {
+    let rows = skin.numbers().chunks(skin.spokes()).map(|row| {
+        let numbers: Vec<_> = row.iter().map(|out| format!("{out:.3}")).collect();
+        format!("\n        [{}],", numbers.join(", "))
+    });
+    format!("[{}\n      ]", rows.collect::<String>())
 }
 
 fn rows(value: Node<'_>) -> Option<Vec<Vec<f64>>> {

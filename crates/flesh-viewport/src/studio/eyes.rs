@@ -12,8 +12,9 @@ use crate::{Dial, OrbitCamera};
 const SIZE: f32 = 0.3;
 /// The smallest and largest eyes, in meters.
 const SIZES: [f32; 2] = [0.002, 0.08];
-/// How near the middle an eye has to be to be the only one, as a share of straight ahead.
-const MIDDLE: f32 = 0.12;
+/// How near the middle an eye has to be to be the only one, relative to its size. Any nearer
+/// and two would run into each other.
+const MIDDLE: f32 = 0.9;
 /// The lids count as the eye too, up to here from its middle, relative to its size.
 const LIDS: f32 = 1.25;
 /// A press this far out from the middle, relative to the edge of the opening, pulls the edge.
@@ -38,6 +39,8 @@ pub(crate) struct EyeGrab {
     /// `None` while it is new.
     name: Option<Arc<str>>,
     eye: Eye,
+    /// From the bone it looks out of to the skin.
+    far: f32,
     /// The point of its rim that is being pulled.
     corner: Option<usize>,
     /// If that goes away from the face: where it was grabbed and how much the edge stood out.
@@ -159,7 +162,9 @@ impl Studio {
     /// The eye under a ray, by its ball or its lids.
     pub fn eye_under(&self, origin: Vec3, ray: Vec3) -> Option<Arc<str>> {
         let hit = self.seen().raycast(origin, ray)?;
-        let away = |eye: &flesh_kernel::PosedEye| hit.distance(eye.center) / eye.size;
+        let away = |eye: &flesh_kernel::PosedEye| {
+            eye.entered(origin, ray, hit).distance(eye.center) / eye.size
+        };
         let eyes = self.flesh().eyes().iter().filter(|eye| away(eye) < LIDS);
         let nearest = eyes.min_by(|a, b| away(a).total_cmp(&away(b)));
         nearest.map(|eye| eye.name.clone())
@@ -184,14 +189,16 @@ impl Studio {
         }
         let hit = self.seen().raycast(camera.eye(), ray);
         let hit = hit.filter(|hit| !self.flesh().is_hard_at(*hit));
-        let Some(eye) = hit.and_then(|hit| self.new_eye(hit)) else {
+        let Some((eye, hit)) = hit.and_then(|hit| Some((self.new_eye(hit)?, hit))) else {
             return false;
         };
+        let far = depth_of(self.flesh(), &eye, hit);
         let grab = EyeGrab {
             before: self.body(),
             bare: self.flesh().clone(),
             name: None,
             eye,
+            far,
             corner: None,
             out: None,
         };
@@ -233,11 +240,15 @@ impl Studio {
         if let Some(twin) = self.other(name) {
             bare.remove_eye(&twin);
         }
+        let eye = self.eye_named(name)?.clone();
+        let mut posed = self.flesh().eyes().iter();
+        let center = posed.find(|eye| eye.name == *name)?.center;
         Some(EyeGrab {
             bare: bare.compile_posed(&self.pose).ok()?,
             before,
             name: Some(name.clone()),
-            eye: self.eye_named(name)?.clone(),
+            far: depth_of(self.flesh(), &eye, center),
+            eye,
             corner: None,
             out: None,
         })
@@ -247,7 +258,8 @@ impl Studio {
     fn corner_under(&self, origin: Vec3, ray: Vec3, name: &str) -> Option<usize> {
         let hit = self.seen().raycast(origin, ray)?;
         let mut eyes = self.flesh().eyes().iter();
-        let (at, share) = eyes.find(|eye| *eye.name == *name)?.on_rim(hit);
+        let eye = eyes.find(|eye| *eye.name == *name)?;
+        let (at, share) = eye.on_rim(eye.entered(origin, ray, hit));
         let rim = &self.eye_named(name)?.rim;
         let away = |i: &usize| at.angle_to(rim[*i].truncate()).abs();
         let nearest = (0..rim.len()).min_by(|a, b| away(a).total_cmp(&away(b)));
@@ -353,8 +365,9 @@ impl Studio {
             return;
         }
         let hit = grab.bare.raycast(origin, ray);
-        let there = hit.and_then(|hit| Eye::on("new", &grab.bare, hit, 1.0));
-        if let Some(there) = there {
+        let there = hit.and_then(|hit| Some((Eye::on("new", &grab.bare, hit, 1.0)?, hit)));
+        if let Some((there, hit)) = there {
+            grab.far = depth_of(&grab.bare, &there, hit);
             grab.eye = Eye {
                 home: there.home,
                 along: there.along,
@@ -391,22 +404,32 @@ impl Studio {
     }
 
     /// Puts the eye in hand on the body as it was before, and its twin if the mirror is on.
+    /// One from the middle becomes two as soon as they have room side by side.
     fn show_eye(&mut self, grab: &EyeGrab) {
         let body = &grab.before.armature;
         let mut eye = grab.eye.clone();
         let is_twin = |name: &Arc<str>| self.other(name).is_some();
         let has_twin = grab.name.as_ref().is_some_and(is_twin);
         let is_in_middle = |home: &str| body.find(home).is_some_and(|home| body.is_in_middle(home));
-        if self.mirror
-            && !has_twin
-            && is_in_middle(&eye.home)
-            && eye.toward.x.abs() < MIDDLE * eye.toward.length()
-        {
+        let aside = grab.far * eye.toward.x.abs() / eye.toward.length();
+        if self.mirror && !has_twin && is_in_middle(&eye.home) && aside < MIDDLE * eye.size {
             eye.toward.x = 0.0;
         }
         let twin = eye.twin(body).filter(|_| self.mirror);
+        let old = grab.name.as_ref();
+        let was_alone = |name: &Arc<str>| {
+            let old = body.eyes().iter().find(|eye| eye.name == *name);
+            // What an expression does with it would be lost.
+            let is_it = |part: &str| part.split('.').next() == Some(name);
+            let mut expressions = body.expressions().iter();
+            let is_used = expressions.any(|e| e.openings.iter().any(|(part, _)| is_it(part)));
+            !has_twin && !is_used && old.is_some_and(|eye| eye.toward.x == 0.0)
+        };
+        let split = old.filter(|name| twin.is_some() && was_alone(name));
         let shown = match &grab.name {
+            Some(name) if split.is_some() => self.split_eye(body, name, eye, twin),
             Some(name) => {
+                self.eye_in_hand = Some(name.clone());
                 let twin = twin.zip(self.other(name));
                 self.change_eye(body, eye, twin.map(|(twin, name)| Eye { name, ..twin }))
             }
@@ -440,6 +463,24 @@ impl Studio {
                     *old = eye;
                 }
             }
+        }
+        Some(())
+    }
+
+    /// Two eyes, one on each side, in place of the one called `name`.
+    fn split_eye(
+        &mut self,
+        body: &flesh_kernel::Armature,
+        name: &str,
+        eye: Eye,
+        twin: Option<Eye>,
+    ) -> Option<()> {
+        self.open_eye(body, eye, twin)?;
+        if let Some(document) = &mut self.document {
+            document.also(|document| document.delete_eye(name));
+            self.armature = document.build().armature?;
+        } else {
+            self.armature.remove_eye(name);
         }
         Some(())
     }
@@ -601,6 +642,14 @@ impl Studio {
     }
 }
 
+/// How far a place on the skin is from the bone that an eye there looks out of.
+fn depth_of(field: &Field, eye: &Eye, at: Vec3) -> f32 {
+    let bone = field.part(&eye.home).map(|part| &part.posed);
+    bone.map_or(0.0, |bone| {
+        at.distance(bone.start().lerp(bone.end(), eye.along))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use flesh_creature::Document;
@@ -640,7 +689,50 @@ mod tests {
             "{a} {b}"
         );
         assert!(a.x.abs() > 0.2 * radius);
+        // Small ones fit side by side where big ones are one. That one becomes two when it is
+        // pulled to the side.
+        studio.undo();
+        assert!(studio.eye_press(&camera, ray(0.0, 0.2)));
+        studio.eye_release();
+        studio.set_eye_dial(0, 0.05 * radius);
+        studio.eye_release();
+        assert_eq!(studio.armature.eyes().len(), 1);
+        let one = text(&studio);
+        assert!(studio.eye_press(&camera, ray(0.0, 0.2)));
+        studio.eye_drag(camera.eye(), ray(0.02, 0.2));
+        assert_eq!(studio.armature.eyes().len(), 1);
+        studio.eye_drag(camera.eye(), ray(0.08, 0.2));
+        assert_eq!(studio.armature.eyes().len(), 2);
+        assert!(studio.tuned_eye().is_some());
+        studio.eye_drag(camera.eye(), ray(0.01, 0.2));
+        assert_eq!(text(&studio), one);
+        studio.eye_drag(camera.eye(), ray(0.08, 0.2));
+        studio.eye_release();
+        assert_eq!(studio.flesh.eyes().len(), 2);
+        studio.undo();
+        assert_eq!(text(&studio), one);
+        // An empty one is held by its middle, however deep it is.
+        assert!(studio.eye_press(&camera, ray(0.0, 0.2)));
+        studio.eye_release();
+        studio.set_ball(false);
+        studio.set_eye_dial(8, 2.0);
+        studio.eye_release();
+        let deep = studio.armature.eyes()[0].depth;
+        assert!(deep > 1.9, "{deep}");
+        let name = studio.armature.eyes()[0].name.clone();
+        let middle = ray(0.0, 0.2);
+        assert_eq!(studio.eye_under(camera.eye(), middle), Some(name));
+        assert!(!studio.is_on_edge(camera.eye(), middle));
+        while text(&studio) != one {
+            studio.undo();
+        }
+        studio.undo();
+        studio.undo();
+        assert_eq!(text(&studio), bare);
+        assert!(studio.eye_press(&camera, ray(0.4, 0.2)));
+        studio.eye_release();
         let pair = text(&studio);
+        let a = eyes(&studio)[0];
 
         // The one on the other side takes this one along.
         assert!(studio.eye_press(&camera, ray(-0.4, 0.2)));

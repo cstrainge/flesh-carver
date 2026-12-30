@@ -8,6 +8,7 @@ Makes the body wider, narrower, deeper or flatter where you pull.
 ## Good to know
 - Only the place that you pull changes. The waist can stay narrow under a broad chest.
 - **One side** pulls only the skin near the pointer. Use it for a calf, a brow or a snout.
+- The further you drag, the more skin comes along. So one big pull makes a big form.
 - Where limbs lie on each other, click the one you want first. Then the pull goes to that one.
 
 ## In detail
@@ -20,6 +21,11 @@ in: the ball of a thumb, a calf, a brow or a snout. **Reach** sets how much come
 
 Where limbs run into each other, select one first and the pull goes to that one. Heads always work
 this way. Skin that faces you comes out with a pull up.
+
+Skin goes where your hand goes, to the side as well as out. A short drag moves a small spot, and a
+long one takes the skin around it along, so you can draw out a whole muzzle in one go. Eyes, ears
+and horns ride along with a head. If a body is made of several limbs, all of them that are joined
+there come along, unless you select one first.
 
 On a head, pull the tip of the nose or the back of the skull to make it longer. A skull can be
 pulled straight out of a neck that is thicker than it.

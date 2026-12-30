@@ -621,16 +621,19 @@ impl Field {
         let mut shut = self.without_openings();
         shut.wear(None);
         let chins: Vec<Vec<Vec3>> = self.heads.iter().map(|head| shut.chin(head)).collect();
-        let mut wide = vec![most; self.heads.len()];
+        let ajar = |head: &PosedHead| head.mouth.map_or(most, |mouth| mouth.ajar(least, most));
+        let most: Vec<f32> = self.heads.iter().map(ajar).collect();
+        let mut wide = most.clone();
         for k in 1..TRIES {
             let open = shut.with_each_mouth_open(&wide);
-            let less = most + (least - most) * k as f32 / (TRIES - 1) as f32;
-            for ((wide, head), chin) in wide.iter_mut().zip(&open.heads).zip(&chins) {
+            let part = k as f32 / (TRIES - 1) as f32;
+            let heads = open.heads.iter().zip(&chins).zip(&most);
+            for (wide, ((head, chin), most)) in wide.iter_mut().zip(heads) {
                 let deep = BURIED * head.posed.length;
                 let is_buried = |p: &&Vec3| open.distance(head.opened(**p).0).value < -deep;
                 // Some skin at the throat always folds into the neck.
                 if chin.par_iter().filter(is_buried).count() * 10 > chin.len() {
-                    *wide = less;
+                    *wide = most + (least - most) * part;
                 }
             }
         }
@@ -855,6 +858,15 @@ impl Field {
             .iter_mut()
             .for_each(|head| head.is_filled = true);
         field.set_eyes(Vec::new());
+        field
+    }
+
+    /// The same creature with flesh in its mouths, and its eyes as they are.
+    pub fn with_full_mouths(&self) -> Self {
+        let mut field = self.clone();
+        let heads = field.heads.iter_mut();
+        heads.for_each(|head| head.is_filled = true);
+        field.measure();
         field
     }
 

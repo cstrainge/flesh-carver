@@ -13,6 +13,8 @@ pub struct Surface<'a> {
     middle: Option<f32>,
     /// The same creature without eyes and mouths, if it has any.
     smooth: Option<&'a Field>,
+    /// The same creature with its mouths, if they are full here.
+    hollow: Option<&'a Field>,
     /// What was measured before, if it does not have to be exact.
     quick: Option<&'a Quick>,
 }
@@ -31,6 +33,8 @@ const FACING: usize = 12;
 /// How far apart places are where distances are measured, relative to the creature, if that
 /// has to be quick.
 const QUICK: f32 = 1.2e-3;
+/// The same is relative to a head this far around its middle, relative to its length.
+const AROUND_HEAD: f32 = 0.9;
 /// How far the two sides of a mirrored creature may differ, relative to its size.
 const LOPSIDED: f32 = 1.5e-3;
 
@@ -52,6 +56,7 @@ impl<'a> Surface<'a> {
             swell: 0.0,
             middle: None,
             smooth: None,
+            hollow: None,
             quick: None,
         };
         if surface.is_mirrored(middle) {
@@ -67,6 +72,27 @@ impl<'a> Surface<'a> {
             .field()
             .filter(|_| has_mouths || !self.eyes().is_empty());
         field.map(Field::without_openings)
+    }
+
+    /// The creature with flesh in its mouths.
+    pub(crate) fn with_full_mouths(self) -> Field {
+        let field = self.field().expect("only skin has mouths");
+        field.with_full_mouths()
+    }
+
+    /// That one, which knows where the mouths were. The outside of thin lips is easily
+    /// mistaken for the inside without it.
+    pub(crate) fn full(self, full: &'a Field) -> Self {
+        let hollow = self.field();
+        Self {
+            hollow,
+            ..self.on(full)
+        }
+    }
+
+    /// The same with the mouths it had.
+    pub(crate) fn hollow(self) -> Self {
+        self.hollow.map_or(self, |field| self.on(field))
     }
 
     pub(crate) fn without_eyes(self) -> Field {
@@ -101,6 +127,7 @@ impl<'a> Surface<'a> {
             Some(field) => Self {
                 of: Of::Skin(field),
                 smooth: None,
+                hollow: None,
                 quick: None,
                 ..self
             },
@@ -108,7 +135,7 @@ impl<'a> Surface<'a> {
         }
     }
 
-    fn field(self) -> Option<&'a Field> {
+    pub(crate) fn field(self) -> Option<&'a Field> {
         match self.of {
             Of::Skin(field) => Some(field),
             Of::Plate(..) => None,
@@ -205,7 +232,13 @@ impl<'a> Surface<'a> {
 
     /// Somewhere to keep distances for [`quickly`](Self::quickly).
     pub(crate) fn notes(self) -> Quick {
-        Quick::new(QUICK * self.bounds().1)
+        let quick = Quick::new(QUICK * self.bounds().1);
+        // The lids and lips of a small head are finer than that.
+        self.heads().iter().fold(quick, |quick, head| {
+            let (head, long) = (&head.posed, head.posed.length);
+            let middle = head.outside(Vec3::Z * 0.5);
+            quick.finer(middle, AROUND_HEAD * long, QUICK * long)
+        })
     }
 
     /// The same, but roughly. Every place is only measured once.
@@ -346,7 +379,7 @@ impl<'a> Surface<'a> {
 
     pub(crate) fn gradient(self, p: Vec3) -> Vec3 {
         const H: f32 = 4e-4;
-        let h = self.quick.map_or(H, |quick| 0.5 * quick.cell);
+        let h = self.quick.map_or(H, |quick| 0.5 * quick.cell(p));
         // Four corners of a cube say as much as six points along the axes.
         let corners = [
             Vec3::new(1.0, -1.0, -1.0),

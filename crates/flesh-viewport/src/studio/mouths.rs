@@ -293,7 +293,7 @@ impl Studio {
             range,
         };
         vec![
-            dial("Open", self.opening(&head), [0.0, mouth.stop]),
+            dial("Open", self.opening(&head), [0.0, mouth.widest()]),
             dial("Wide", 1.0 - mouth.corner, [1.0 - Mouth::NONE, 0.9]),
             dial("Low", mouth.line, [-Mouth::STEEPEST, Mouth::STEEPEST]),
             dial("Smile", mouth.smile, [-1.0, 1.0]),
@@ -312,11 +312,7 @@ impl Studio {
             dial("Crooked", mouth.uneven, [0.0, 1.0]),
             dial("Interlock", mouth.cross, [0.0, 1.0]),
             dial("Stops at", mouth.stop, [0.05, Mouth::WIDEST]),
-            dial(
-                "Cheeks",
-                mouth.cheeks,
-                [0.0, mouth.widest_cheeks().min(0.4)],
-            ),
+            dial("Cheeks", mouth.cheeks, [0.0, mouth.most_cheeks().min(0.4)]),
             dial("Throat", mouth.throat, [0.5, 1.9]),
             dial("Round corners", mouth.round_corners, [0.005, 0.2]),
             dial("Hinge", mouth.hinge.x, [-0.1, 0.5]),
@@ -352,7 +348,8 @@ impl Studio {
             return self.turn_face(&head, value);
         }
         match index {
-            0 => mouth.open = value,
+            // Or it would stop early if the throat is close.
+            0 => mouth = mouth.opened(value),
             // The smile goes along. Lips that made up for it would bend a little more with
             // each time that both dials go to and fro.
             1 => {

@@ -617,14 +617,28 @@ fn a_jaw_right_above_the_chest_leaves_the_throat_smooth() {
     let shape = &model.pieces[0].versions[0];
     let is_torn = |quad: &&[u32; 4]| {
         let [a, b, c, d] = quad.map(|i| shape.mesh.points[i as usize]);
-        // Some along the lips in front can face the wrong way, up to how the grid happens to lie.
-        let is_in_front = a.z > 0.2;
         let faces = (c - a).cross(d - b).normalize_or_zero();
         let normal: Vec3 = quad.iter().map(|i| shape.normals[*i as usize]).sum();
-        !is_in_front && faces.dot(normal.normalize_or_zero()) < 0.5
+        faces.dot(normal.normalize_or_zero()) < 0.5
     };
-    let torn = shape.mesh.quads.iter().filter(is_torn).count();
-    assert!(torn < 20, "{torn} quads are torn");
+    // What is inside of the shut mouth is squashed flat, and nobody sees it.
+    let shut = field.without_openings();
+    let is_seen = |quad: &&[u32; 4]| {
+        let middle = quad
+            .iter()
+            .map(|i| shape.mesh.points[*i as usize])
+            .sum::<Vec3>()
+            * 0.25;
+        shut.distance(middle).value > -1e-3
+    };
+    let torn = shape.mesh.quads.iter().filter(is_torn).filter(is_seen);
+    // By area, since small quads along the lips are squashed to less than anyone can see.
+    let area = |quad: &[u32; 4]| {
+        let [a, b, c, d] = quad.map(|i| shape.mesh.points[i as usize]);
+        0.5 * (c - a).cross(d - b).length()
+    };
+    let torn = torn.map(area).sum::<f32>() * 1e6;
+    assert!(torn < 2.0, "{torn} mm² of skin are torn");
 }
 
 #[test]

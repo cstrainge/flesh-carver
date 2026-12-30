@@ -2752,11 +2752,12 @@ creature man {
       mouth_cheeks = 0.21
       mouth_gums = 0.02
       mouth_stop = 0.55
+      mouth_gullet = 1
       mouth_ridges = 0.4
       mouth_throat = 1.0
       mouth_round = 0.045
       mouth_full = 0.08
-      mouth_tongue = 0.6
+      mouth_tongue = 0.8
       mouth_smile = 0
       teeth_count = 8
       teeth_length = 0.03

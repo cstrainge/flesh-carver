@@ -183,6 +183,18 @@ impl Eye {
         })
     }
 
+    /// The same eye on the same bone, where its way out goes through `p`.
+    pub(crate) fn moved_to(&self, flesh: &Field, p: Vec3) -> Option<Self> {
+        let part = flesh.part(&self.home)?;
+        let along = part.posed.coords(p).t.clamp(0.01, 1.0);
+        let toward = Seat::on(&part.posed, along).inside(p).try_normalize()?;
+        Some(Self {
+            along,
+            toward,
+            ..self.clone()
+        })
+    }
+
     /// The same eye on the other side of `body`. `None` if it is in the middle, or if the
     /// bone that it is on has no twin. Name it before use.
     pub fn twin(&self, body: &Armature) -> Option<Self> {
@@ -581,11 +593,37 @@ impl PosedEye {
     /// wide open, and how far out it is relative to the edge.
     pub fn on_rim(&self, p: Vec3) -> (Vec2, f32) {
         let q = self.turn.inverse() * (p - self.center) / self.size;
-        let over = |lid: &&Lid| q.truncate().dot(lid.way) > lid.shut;
+        let q = self.flat(q, q.length()).0;
+        let over = |lid: &&Lid| q.dot(lid.way) > lid.shut;
         let lids = self.lids.iter().filter(over);
-        let q = lids.fold(q.truncate(), |q, lid| lid.unfolded(q));
+        let q = lids.fold(q, |q, lid| lid.unfolded(q));
         let share = q.length() / radius(&self.rim, q).0;
         (q * Vec2::new(self.front, 1.0), share)
+    }
+
+    /// Where a ray that ends at `hit` went into the opening, if that is down in an empty one,
+    /// or else `hit`.
+    pub fn entered(&self, origin: Vec3, ray: Vec3, hit: Vec3) -> Vec3 {
+        let inside = |p: Vec3| self.turn.inverse() * (p - self.center) / self.size;
+        let (from, to) = (inside(origin), inside(hit));
+        if self.has_ball || to.z >= self.skin || from.z <= self.skin {
+            return hit;
+        }
+        let share = (from.z - self.skin) / (from.z - to.z);
+        let at = origin + ray * (ray.dot(hit - origin) * share);
+        let is_in = self.on_rim(at).1 < 1.0;
+        if is_in { at } else { hit }
+    }
+
+    /// Where a place is across the opening, and by how much distances there are too long.
+    /// Through the lids it is cut straight at the middle of the ball, so their edges stand on
+    /// it and do not thin out toward the corners. Skin on top of them is cut straight down.
+    fn flat(&self, q: Vec3, away: f32) -> (Vec2, f32) {
+        if !self.is_round {
+            return (q.truncate(), 1.0);
+        }
+        let wider = LIDS / away.clamp(HOLLOW, LIDS);
+        (q.truncate() * wider, 1.0 / wider)
     }
 
     /// How far ahead the middle of the smaller ball in front is.
@@ -628,7 +666,6 @@ impl PosedEye {
         let edge = self.edge(way.normalize_or(Vec2::X)) + way * LINE;
         let hidden = over.clamp(0.0, 1.0);
         let (sin, cos) = ((over - hidden).clamp(0.0, 1.0) * FRAC_PI_2).sin_cos();
-        let height = |away: f32, flat: Vec2| (away * away - flat.length_squared()).max(0.0).sqrt();
         let round = way * (RIM * (1.0 - cos));
         if !self.is_round {
             let flat = (edge + round) * (1.0 + over.min(0.0));
@@ -638,7 +675,7 @@ impl PosedEye {
         }
         if over < 0.0 {
             // Around the hollow, from the inside of the lids to the back.
-            let front = (edge.length() / HOLLOW).min(1.0).asin();
+            let front = (edge.length() / LIDS).min(1.0).asin();
             let (away, ahead) = (front + (PI - front) * -over).sin_cos();
             let back = if ahead < 0.0 { self.back } else { HOLLOW };
             let q = (way.normalize_or_zero() * (away * HOLLOW)).extend(ahead * back);
@@ -646,8 +683,9 @@ impl PosedEye {
         }
         let lift = self.lifted(edge, 0.0);
         let away = HOLLOW + (LIDS - RIM + lift - HOLLOW) * hidden + RIM * sin;
-        let flat = edge + round;
-        self.center + self.turn * flat.extend(height(away, flat)) * self.size
+        let flat = (edge + round) / LIDS;
+        let ahead = (1.0 - flat.length_squared()).max(0.0).sqrt();
+        self.center + self.turn * flat.extend(ahead) * (away * self.size)
     }
 
     /// How far along its way a lid would reach if it was wide open, at a place across it.
@@ -670,8 +708,7 @@ impl PosedEye {
 
     /// How far a lid at a height is turned around the middle, `across` from its line.
     fn turned(along: f32, across: f32) -> f32 {
-        let ball = LIDS - RIM;
-        let ring = (ball * ball - across * across).max(0.01).sqrt();
+        let ring = (LIDS * LIDS - across * across).max(0.01).sqrt();
         (along / ring).clamp(-1.0, 1.0).asin()
     }
 
@@ -699,8 +736,9 @@ impl PosedEye {
         let q = self.turn.inverse() * (p - self.center) / self.size;
         let near = ((REACH - q.length()) / 0.35).clamp(0.0, 1.0);
         let is_far = q.z < self.floor.min(0.0) || near == 0.0;
+        let flat = self.flat(q, q.length()).0;
         let share = |lid: &Lid| {
-            let (along, across) = (q.truncate().dot(lid.way), q.truncate().dot(lid.way.perp()));
+            let (along, across) = (flat.dot(lid.way), flat.dot(lid.way.perp()));
             let above = along - lid.shut;
             if is_far || above <= 0.0 {
                 return 0.0;
@@ -747,8 +785,9 @@ impl PosedEye {
         if away - reach >= (skin + SOCKET).max(RIM - skin) {
             return skin * self.size;
         }
-        let gap = self.gap(q.truncate());
-        let lifted = self.lifted(q.truncate(), gap);
+        let (flat, scale) = self.flat(q, away);
+        let gap = self.gap(flat) * scale;
+        let lifted = self.lifted(flat, gap);
         if self.is_round {
             let socket = away - LIDS - lifted;
             let near = (SOCKET - (skin - socket).abs()).max(0.0);
@@ -768,8 +807,9 @@ impl PosedEye {
         if away - REACH - self.most_lift >= RIM - skin {
             return skin * self.size;
         }
-        let gap = self.gap(q.truncate());
-        let slot = self.opening(q, away, gap, self.lifted(q.truncate(), gap));
+        let (flat, scale) = self.flat(q, away);
+        let gap = self.gap(flat) * scale;
+        let slot = self.opening(q, away, gap, self.lifted(flat, gap));
         // Where nothing lies on it, its rim is round already.
         let covers = (high / (RIM * self.size)).clamp(0.0, 1.0);
         let near = (RIM - (skin + slot).abs()).max(0.0);

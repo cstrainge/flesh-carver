@@ -18,10 +18,13 @@ const CORNERS: usize = SIDE as usize + 1;
 /// are blended. That is close enough to move points around, and much faster for creatures
 /// of many parts.
 pub(crate) struct Quick {
-    pub cell: f32,
+    cell: f32,
     /// Tells it apart from all others, also from those that are gone.
     id: u64,
     blocks: RwLock<HashMap<[i32; 3], Arc<Block>>>,
+    /// Spheres with something finer in them, such as a face on a whole body, and smaller cubes
+    /// for those.
+    finer: Vec<(Vec3, f32, Self)>,
 }
 
 /// Measured distances as bits. Those that nobody asked for yet are [`UNKNOWN`].
@@ -49,10 +52,34 @@ impl Quick {
             cell,
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             blocks: RwLock::default(),
+            finer: Vec::new(),
         }
     }
 
+    /// The same with smaller cubes in a sphere.
+    pub fn finer(mut self, center: Vec3, radius: f32, cell: f32) -> Self {
+        if cell < self.cell {
+            self.finer.push((center, radius, Self::new(cell)));
+        }
+        self
+    }
+
+    fn finest(&self, p: Vec3) -> &Self {
+        let mut finer = self.finer.iter();
+        let is_in = |(center, radius, _): &&(Vec3, f32, Self)| p.distance(*center) < *radius;
+        finer.find(is_in).map_or(self, |(.., finer)| finer)
+    }
+
+    /// How large the cubes at a point are.
+    pub fn cell(&self, p: Vec3) -> f32 {
+        self.finest(p).cell
+    }
+
     pub fn distance(&self, p: Vec3, measure: impl Fn(Vec3) -> f32) -> f32 {
+        self.finest(p).blended(p, measure)
+    }
+
+    fn blended(&self, p: Vec3, measure: impl Fn(Vec3) -> f32) -> f32 {
         let at = p / self.cell;
         let low = at.floor();
         if !low.is_finite() || low.abs().max_element() > 1e6 {

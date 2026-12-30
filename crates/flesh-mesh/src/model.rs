@@ -16,7 +16,7 @@ use crate::{
     clips::JIGGLE,
     expressions::faces,
     iron::soften,
-    mesh,
+    lips, mesh,
     pack::pack,
     unwrap::{Flat, unwrap},
     weights::{Shares, held, mix, strongest},
@@ -79,6 +79,8 @@ pub struct Model {
     pub size: Size,
     /// The creature with its mouths open, for looking at its lips.
     pub(crate) open: Field,
+    /// The same with flesh in its mouths, for the skin around them. An open jaw folds that.
+    pub(crate) shut: Field,
 }
 
 /// How large a model gets in a file.
@@ -344,6 +346,9 @@ impl Model {
             }
             let old = std::mem::replace(&mut shape.mesh.points, closed);
             spread_cheeks(shape, &old, &ajar, Surface::skin(&shut));
+            lips::join(ajar.heads(), Surface::skin(&shut), &mut shape.mesh);
+            unfold_cheeks(shape, &old, &ajar, Surface::skin(&shut));
+            skeleton.stretch_cheeks(shape, &old, &ajar);
             close_normals(shape, &old, &ajar, &skeleton.jaws);
             if !ajar.heads().is_empty() {
                 shape.open = old;
@@ -468,6 +473,7 @@ impl Model {
             notices,
             size: Size::default(),
             open: ajar,
+            shut: field.with_full_mouths().without_balls(),
         })
     }
 
@@ -670,18 +676,41 @@ fn areas(quads: &[[u32; 4]], points: &[Vec3]) -> Vec<f32> {
     areas
 }
 
+/// The most rounds of looking for folds in the cheeks behind a shut mouth.
+const UNFOLD: usize = 40;
+/// How far from the hollow of a mouth skin is cheek, in radii of the lips.
+const CHEEK_FROM: f32 = 1.2;
+/// How far around skin that a jaw pulls along partly its pull is spread, relative to the length
+/// of the head.
+const CHEEK_FAR: f32 = 0.12;
+/// How much shorter that is on lips and in a mouth.
+const LIP_FAR: f32 = 3.0;
+/// In how many steps.
+const CHEEK_ROUNDS: usize = 400;
+
+/// Which points of a skin are not on lips or in a mouth. `open` is where they are with the
+/// mouths `ajar`.
+fn outside_mouths(mesh: &Mesh, open: &[Vec3], ajar: &Field) -> Vec<bool> {
+    let is_lip = mesh.lips();
+    let is_outside = |(p, is_lip): (&Vec3, &bool)| {
+        if !mesh.lips.is_empty() {
+            return !is_lip;
+        }
+        let away = |head: &flesh_kernel::PosedHead| head.from_mouth(*p) * head.posed.length;
+        let mut heads = ajar.heads().iter();
+        heads.all(|head| away(head) > CHEEK_FROM * head.lip())
+    };
+    open.par_iter().zip(&is_lip).map(is_outside).collect()
+}
+
 /// Shut jaws squash the cheeks behind the corners of the mouth to a line. This spreads the
-/// points there evenly over the `shut` skin. They keep their weights, so the cheeks still
-/// stretch when the jaw opens.
+/// points there evenly over the `shut` skin. [`Skeleton::stretch_cheeks`] then has
+/// to weigh them again.
 fn spread_cheeks(shape: &mut Shape, open: &[Vec3], ajar: &Field, shut: Surface) {
     let mesh = &mut shape.mesh;
     let (before, after) = (areas(&mesh.quads, open), areas(&mesh.quads, &mesh.points));
-    let is_outside = |i: usize| {
-        let heads = ajar.heads().iter();
-        heads
-            .map(|head| head.from_mouth(open[i]) * head.posed.length / head.lip())
-            .all(|away| away > 1.2)
-    };
+    let is_outside = outside_mouths(mesh, open, ajar);
+    let is_outside = |i: usize| is_outside[i];
     let mut is_loose: Vec<bool> = (0..open.len())
         .map(|i| mesh.points[i] != open[i] && after[i] < SQUASHED * before[i])
         .collect();
@@ -704,6 +733,57 @@ fn spread_cheeks(shape: &mut Shape, open: &[Vec3], ajar: &Field, shut: Surface) 
         let moved: Vec<Vec3> = moved.collect();
         for (i, p) in loose.iter().zip(moved) {
             mesh.points[*i] = p;
+        }
+    }
+}
+
+/// Evens out the skin behind the corners of shut mouths where a quad is still folded over.
+fn unfold_cheeks(shape: &mut Shape, open: &[Vec3], ajar: &Field, shut: Surface) {
+    let mesh = &mut shape.mesh;
+    let is_outside = outside_mouths(mesh, open, ajar);
+    // Only there, since eyes and the throat have folds of their own.
+    let is_cheek = |i: usize| {
+        let p = mesh.points[i];
+        let mut heads = ajar.heads().iter();
+        heads.any(|head| {
+            let (middle, reach) = head.bounding_sphere();
+            let is_near = open[i].distance(middle) < reach && head.from_mouth(open[i]) < CHEEK_FAR;
+            let is_behind = head.behind_corners(p) * head.flat() >= 1.0;
+            is_near && (is_behind || is_outside[i] && head.flat() > 0.0)
+        })
+    };
+    let is_cheek: Vec<bool> = (0..open.len()).map(is_cheek).collect();
+    let near = mesh.neighbors();
+    for _ in 0..UNFOLD {
+        let folded = mesh.quads.par_iter().filter(|quad| {
+            if !quad.iter().all(|i| is_cheek[*i as usize]) {
+                return false;
+            }
+            let [a, b, c, d] = quad.map(|i| mesh.points[i as usize]);
+            let out = shut.gradient((a + b + c + d) * 0.25);
+            [[a, b, d], [b, c, a], [c, d, b], [d, a, c]]
+                .iter()
+                .any(|[p, next, last]| (next - p).cross(last - p).dot(out) <= 0.0)
+        });
+        let folded: Vec<&[u32; 4]> = folded.collect();
+        if folded.is_empty() {
+            break;
+        }
+        let around = folded.into_iter().flatten().flat_map(|i| {
+            let i = *i as usize;
+            near[i].iter().map(|n| *n as usize).chain([i])
+        });
+        let mut loose: Vec<usize> = around.filter(|i| is_cheek[*i]).collect();
+        loose.sort_unstable();
+        loose.dedup();
+        let moved = loose.par_iter().map(|i| {
+            let around = near[*i].iter().map(|n| mesh.points[*n as usize]);
+            let middle = around.sum::<Vec3>() / near[*i].len() as f32;
+            shut.settle(mesh.points[*i].lerp(middle, 0.7))
+        });
+        let moved: Vec<Vec3> = moved.collect();
+        for (i, p) in loose.into_iter().zip(moved) {
+            mesh.points[i] = p;
         }
     }
 }
@@ -1408,6 +1488,82 @@ impl Skeleton {
             mix(&mut all, &self.with_openings(field, place, limbs), part);
         }
         all
+    }
+
+    /// Spreads the pull of the jaws evenly over cheeks and throat, along the skin and with the
+    /// mouths shut. Lips only follow close to their corners. `open` is where the
+    /// points were with the mouths `ajar`: what is squashed to a line since then would
+    /// otherwise tear along it.
+    fn stretch_cheeks(&self, shape: &mut Shape, open: &[Vec3], ajar: &Field) {
+        let is_outside = outside_mouths(&shape.mesh, open, ajar);
+        let is_outside = |i: usize| is_outside[i];
+        let near = shape.mesh.neighbors();
+        let points = &shape.mesh.points;
+        for (head, jaw) in ajar.heads().iter().zip(&self.jaws) {
+            let Some(jaw) = *jaw else {
+                continue;
+            };
+            let share = |shares: &Shares| {
+                let own = shares.iter().find(|(joint, _)| *joint == jaw);
+                own.map_or(0.0, |(_, share)| *share)
+            };
+            let was: Vec<f32> = shape.weights.iter().map(share).collect();
+            // Around all skin that goes along only partly. The cheeks of a snout are long, and
+            // bend with its jaw as they are.
+            let far = CHEEK_FAR * head.posed.length * head.flat();
+            if far == 0.0 {
+                continue;
+            }
+            let mut away = vec![f32::INFINITY; points.len()];
+            let mut edge: Vec<usize> = (0..points.len())
+                .filter(|i| {
+                    let differs = |n: &u32| (was[*n as usize] - was[*i]).abs() > 0.02;
+                    near[*i].iter().any(differs)
+                })
+                .collect();
+            edge.iter().for_each(|i| away[*i] = 0.0);
+            while !edge.is_empty() {
+                let mut next = Vec::new();
+                for i in edge {
+                    for n in near[i].iter().map(|n| *n as usize) {
+                        let slow = if is_outside(n) { 1.0 } else { LIP_FAR };
+                        let to = away[i] + slow * points[i].distance(points[n]);
+                        if to < far && to < away[n] - 1e-6 {
+                            away[n] = to;
+                            next.push(n);
+                        }
+                    }
+                }
+                edge = next;
+            }
+            let loose: Vec<usize> = (0..points.len()).filter(|i| away[*i] < far).collect();
+            let mut now = was.clone();
+            for _ in 0..CHEEK_ROUNDS {
+                let evened = loose.par_iter().map(|i| {
+                    let [mut sum, mut total] = [0.0; 2];
+                    for n in near[*i].iter().map(|n| *n as usize) {
+                        let part = 1.0 / points[*i].distance(points[n]).max(1e-3 * far);
+                        sum += part * now[n];
+                        total += part;
+                    }
+                    0.1 * now[*i] + 0.9 * sum / total.max(1e-12)
+                });
+                let evened: Vec<f32> = evened.collect();
+                loose.iter().zip(evened).for_each(|(i, to)| now[*i] = to);
+            }
+            for i in loose {
+                let shares = &mut shape.weights[i];
+                shares.retain(|(joint, _)| *joint != jaw);
+                if was[i] > 0.99 {
+                    *shares = vec![(self.joints[jaw].parent.unwrap_or(jaw), 1.0)];
+                }
+                let others: f32 = shares.iter().map(|(_, share)| share).sum();
+                let less = (1.0 - now[i]) / others.max(1e-6);
+                shares.iter_mut().for_each(|(_, other)| *other *= less);
+                shares.push((jaw, now[i]));
+                *shares = strongest(std::mem::take(shares));
+            }
+        }
     }
 
     fn with_openings(&self, field: &Field, p: Vec3, mut shares: Shares) -> Shares {

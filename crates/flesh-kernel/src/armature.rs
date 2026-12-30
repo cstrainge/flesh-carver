@@ -9,9 +9,9 @@ use glam::{Quat, Vec2, Vec3};
 use rayon::prelude::*;
 
 use crate::{
-    Beat, CrossSection, Expression, Eye, Field, Fold, Form, Head, Hide, Miter, Pad, Part, Plate,
-    PosedPlate, PosedTug, Root, Rooting, Sac, Shaped, Side, Strap, Sway, TaperedCapsule, Tie, Tug,
-    Turning, Web, WebPanel,
+    Beat, CrossSection, Expression, Eye, Field, Flow, Fold, Form, Head, Hide, Miter, Pad, Part,
+    Plate, PosedPlate, PosedTug, Root, Rooting, Sac, Shaped, Side, Strap, Sway, TaperedCapsule,
+    Tie, Tug, Turning, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -150,10 +150,12 @@ pub struct JointId(pub(crate) usize);
 
 /// How thick a bone is next to the flesh around it from where on it can show through that.
 const THICK: f32 = 0.85;
-/// The bulk of a muscled limb is a muscle on each side of a thinner core. All of
-/// these are relative to the limb's radius.
+
 /// How far a knee bends, in radians. A plate that sinks into it has sunk all the way then.
 const DEEP_BEND: f32 = 2.4;
+
+/// The bulk of a muscled limb is a muscle on each side of a thinner core. All of
+/// these are relative to the limb's radius.
 const CORE: f32 = 0.55;
 /// How thick the muscle and the one behind it are, and how far from the bone.
 const FRONT: [f32; 2] = [0.75, 0.42];
@@ -1350,6 +1352,117 @@ impl Armature {
             (shift.length() > 1e-5).then(|| (JointId(index), limb.joint.position + shift))
         });
         seats.collect()
+    }
+
+    /// Where limbs that sit on the skin of a head, such as ears and horns, have to start at
+    /// rest to stay on it, now that it has another shape than in `before`. Only those that
+    /// have to move are listed.
+    ///
+    /// `before` must have the same joints, all of them in the same places except for the end of
+    /// the bone inside the head and what goes along with that.
+    pub fn reseated_on(
+        &self,
+        head: &str,
+        before: &Self,
+        flow: Option<&Flow>,
+    ) -> Vec<(JointId, Vec3)> {
+        let find = |body: &Self| body.heads.iter().find(|own| *own.name == *head).cloned();
+        let (Some(was), Some(now)) = (find(before), find(self)) else {
+            return Vec::new();
+        };
+        let Some(home) = self.find(&was.home) else {
+            return Vec::new();
+        };
+        // One can also start at the other end of the bone inside the head, as a nose may.
+        let root = self.parent_of(home).map(|root| root.0);
+        let inside: Vec<usize> = std::iter::successors(Some(home), |joint| self.parent_of(*joint))
+            .map(|joint| joint.0)
+            .collect();
+        let sits = |index: usize, limb: &Limb| {
+            let next = limb.sprout.and_then(|sprout| sprout.next);
+            let is_on = match next {
+                Some(next) => next == home.0,
+                None => limb.parent == home.0 || Some(limb.parent) == root,
+            };
+            is_on && !inside.contains(&index)
+        };
+        let on_it = || {
+            (1..)
+                .zip(&self.limbs)
+                .filter(|(index, limb)| sits(*index, limb))
+        };
+        if on_it().next().is_none() {
+            return Vec::new();
+        }
+        let place = |body: &Self| {
+            let field = body.compile().ok()?;
+            let head = field.heads().iter().find(|own| *own.name == *head);
+            head.map(|head| head.rest)
+        };
+        let (Some(there), Some(here)) = (place(before), place(self)) else {
+            return Vec::new();
+        };
+        let long = |body: &Self| {
+            body.start_of_bone(home)
+                .distance(body.joint(home.0).1.position)
+        };
+        let bone = long(self) / long(before).max(1e-6);
+        let to = |index: usize| {
+            let place = before.limbs.get(index - 1)?.joint.position;
+            let to = was.carried_place(&now, bone, flow, there.inside(place))?;
+            Some((JointId(index), here.outside(to)))
+        };
+        let moves = |(joint, to): &(JointId, Vec3)| {
+            to.distance(self.limbs[joint.0 - 1].joint.position) > 1e-5
+        };
+        let seats = on_it().flat_map(|(index, _)| {
+            // What lies on the skin all along goes with it joint by joint, such as a nose.
+            // What stands on it only starts somewhere else, such as a horn.
+            let next = |joint: &usize| {
+                let mut limbs = (1..).zip(&self.limbs);
+                let next = limbs.find(|(_, limb)| limb.parent == *joint && limb.sprout.is_none());
+                next.map(|(index, _)| index)
+            };
+            let joints: Vec<usize> = std::iter::successors(Some(index), next).collect();
+            let all: Option<Vec<_>> = joints.iter().map(|joint| to(*joint)).collect();
+            let seats = match all {
+                Some(all) if all.len() > 1 && all.iter().any(moves) => all,
+                _ => to(index).filter(moves).into_iter().collect(),
+            };
+            seats.into_iter()
+        });
+        seats.collect()
+    }
+
+    /// The eyes on a head as they are once they went along with its skin, which slid as `flow`
+    /// says since `before`. Only those that have to move are listed.
+    pub fn eyes_on(&self, head: &str, before: &Self, flow: Option<&Flow>) -> Vec<Eye> {
+        let Some(flow) = flow.filter(|flow| flow.slides()) else {
+            return Vec::new();
+        };
+        let (Ok(was), Ok(now)) = (before.compile(), self.compile()) else {
+            return Vec::new();
+        };
+        let find = |field: &Field| field.heads().iter().find(|own| *own.name == *head).cloned();
+        let (Some(there), Some(here)) = (find(&was), find(&now)) else {
+            return Vec::new();
+        };
+        let eyes = before.eyes.iter().filter(|eye| eye.home == there.home);
+        let moved = eyes.filter_map(|eye| {
+            let center = was.eyes().iter().find(|own| own.name == eye.name)?.center;
+            let q = there.inside(center);
+            let around = q.x.abs().atan2(q.y) / std::f32::consts::PI;
+            let [along, turned] = flow.to([q.z, around]);
+            if (along - q.z).abs().max((turned - around).abs()) < 1e-4 {
+                return None;
+            }
+            let away = q.truncate().length() * here.map.skin(along, turned)
+                / there.map.skin(q.z, around).max(1e-4);
+            let (sin, cos) = (turned * std::f32::consts::PI).sin_cos();
+            let q = Vec3::new(away * sin * q.x.signum(), away * cos, along);
+            eye.moved_to(&now, here.posed.outside(q))
+        });
+        moved.collect()
     }
 
     /// Pairs of limbs that melt together wherever they meet, by the first part of their

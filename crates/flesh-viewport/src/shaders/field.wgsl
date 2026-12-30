@@ -215,6 +215,37 @@ fn count_eyes() -> u32 {
     return u32(head_data[1]);
 }
 
+// How far from the middle of an eye its lids and socket get, relative to its size.
+const EYE_AROUND = 2.5;
+
+// Whether a ray, up to `far` along it, gets close to a mouth or a socket. Skin in front of those
+// can be thinner than what is between two samples of the map, and only there do rays have to look
+// out for that.
+fn passes_hollow(origin: vec3f, ray: vec3f, far: f32) -> bool {
+    var does = false;
+    let heads = count_heads();
+    for (var i = 0u; i < heads && !does && spend(); i++) {
+        let at = HEAD_START + i * HEAD_SIZE;
+        if head_data[at + 19u] > 0.0 {
+            let half = 0.5 * head_data[at + 3u];
+            let middle = head_vector(at) + head_vector(at + 10u) * half;
+            does = passes(origin, ray, far, middle, half + head_data[at + 15u]);
+        }
+    }
+    let eyes = count_eyes();
+    for (var i = 0u; i < eyes && !does && spend(); i++) {
+        let at = u32(head_data[2]) + i * EYE_SIZE;
+        does = passes(origin, ray, far, head_vector(at), EYE_AROUND * head_data[at + 3u]);
+    }
+    return does;
+}
+
+fn passes(origin: vec3f, ray: vec3f, far: f32, middle: vec3f, radius: f32) -> bool {
+    let to = middle - origin;
+    let nearest = to - ray * clamp(dot(to, ray), 0.0, far);
+    return dot(nearest, nearest) < radius * radius;
+}
+
 fn count_tugs() -> u32 {
     if !HAS_HEADS {
         return 0u;
@@ -1693,6 +1724,16 @@ fn eye_evened(beyond: f32, grows: f32, least: f32) -> f32 {
     return near / grows + (beyond - near) * least;
 }
 
+// Where a place is across the opening, and by how much distances there are too long. The
+// same as `flat` in eye.rs.
+fn eye_flat(at: u32, q: vec3f, away: f32) -> vec3f {
+    if head_data[at + 165u] == 0.0 {
+        return vec3f(q.xy, 1.0);
+    }
+    let wider = EYE_LIDS / clamp(away, EYE_HOLLOW, EYE_LIDS);
+    return vec3f(q.xy * wider, 1.0 / wider);
+}
+
 // Distance to the edge of the opening between the lids, across it.
 fn eye_gap(at: u32, q: vec2f) -> f32 {
     let open = eye_rim(at, q);
@@ -1806,8 +1847,9 @@ fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
         }
         let turn = mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u));
         let q = (p - head_vector(at)) * turn / size;
-        let gap = eye_gap(at, q.xy);
-        let lifted = eye_lifted(at, q.xy, gap);
+        let across = eye_flat(at, q, away);
+        let gap = eye_gap(at, across.xy) * across.z;
+        let lifted = eye_lifted(at, across.xy, gap);
         let is_round = head_data[at + 165u] > 0.0;
         if is_round {
             let socket = away - EYE_LIDS - lifted;
@@ -1866,8 +1908,9 @@ fn reopened(p: vec3f, flesh: f32, high: f32) -> f32 {
         if away - reach >= EYE_RIM - skin {
             continue;
         }
-        let gap = eye_gap(at, q.xy);
-        let slot = eye_opening(at, q, away, gap, eye_lifted(at, q.xy, gap));
+        let across = eye_flat(at, q, away);
+        let gap = eye_gap(at, across.xy) * across.z;
+        let slot = eye_opening(at, q, away, gap, eye_lifted(at, across.xy, gap));
         // Where nothing lies on it, its rim is round already.
         let covers = clamp(high / (EYE_RIM * size), 0.0, 1.0);
         let near = max(EYE_RIM - abs(skin + slot), 0.0);
@@ -1885,6 +1928,10 @@ const MOUTH_HOLLOW = 0.04;
 const MOUTH_FURROW = 0.006;
 const MOUTH_SWELL = 0.7;
 const MOUTH_TONGUE = 0.03;
+const MOUTH_LIES = 0.3;
+const MOUTH_SUNK = 0.004;
+const MOUTH_GROOVE = 0.25;
+const MOUTH_GROOVE_WIDE = 0.02;
 const MOUTH_CHEEK = 0.9;
 const MOUTH_GUM_DEEP = 0.042;
 const MOUTH_GUM_WIDE = 0.013;
@@ -1899,6 +1946,8 @@ const MOUTH_RIDGE_FADE = 0.03;
 const MOUTH_PALATE = 0.02;
 const MOUTH_GUM_SOON = 0.01;
 const MOUTH_SEAL = vec2f(0.006, 0.012);
+const MOUTH_ROUND = 0.09;
+const MOUTH_SNUG = 1.8;
 const MOUTH_INWARD = 3.0;
 const MOUTH_SHALLOW = 0.1;
 const TOOTH_SIZE = 12u;
@@ -2165,11 +2214,22 @@ fn mouth_ridge(mouth: Mouth, open: f32, lip: f32, deep: f32) -> f32 {
 }
 
 // Room behind the lips for gums. See `Mouth::with_gums`.
-fn mouth_gums(mouth: Mouth, gap: f32, lips: vec2f, deep: f32, gums: vec2f) -> f32 {
+fn mouth_gums(
+    mouth: Mouth,
+    gap: f32,
+    side: f32,
+    lips: vec2f,
+    deep: f32,
+    gums: vec2f,
+) -> f32 {
     let share = min(mouth.gums / MOUTH_GUM_SOON, 1.0);
     let roof = mouth.gums + MOUTH_PALATE * share;
     let behind = max(gums.y - MOUTH_GUM_DEEP - MOUTH_GUM_WIDE - MOUTH_FURROW, 0.0);
-    let tongue = mouth.tongue * level(MOUTH_SWELL * behind, MOUTH_TONGUE + roof);
+    let lies = min(mouth.open / MOUTH_LIES, 1.0);
+    let top = roof + MOUTH_TONGUE - lies * (MOUTH_TONGUE + MOUTH_SUNK);
+    let across = side / MOUTH_GROOVE_WIDE;
+    let groove = lies * MOUTH_GROOVE * exp(-across * across);
+    let tongue = mouth.tongue * level(MOUTH_SWELL * behind, top) * (1.0 - groove);
     let high = max(lips.x - roof, lips.y - roof + tongue);
     let room = round_max(MOUTH_THICK - deep, high, MOUTH_GUM_ROUND);
     let open = -round_max(-gap, -room, MOUTH_GUM_ROUND);
@@ -2185,6 +2245,14 @@ fn mouth_roof(mouth: Mouth, side: f32, along: f32, deep: f32) -> f32 {
     let inside = clamp((deep - MOUTH_RIDGE_FROM) / MOUTH_RIDGE_FADE, 0.0, 1.0);
     let turn = 6.2831853 * (along + MOUTH_RIDGE_BOW * side * side) / MOUTH_RIDGE_APART;
     return mouth.ridges * inside * MOUTH_RIDGE * (1.0 + cos(turn));
+}
+
+// How far the corner goes back between the jaws, relative to how far it is from them.
+fn mouth_drawn(mouth: Mouth) -> f32 {
+    let tight = clamp(2.0 - 2.0 * mouth.round / MOUTH_ROUND, 0.0, 1.0);
+    let half = max(0.5 * mouth.open * (mouth.corner - mouth.hinge.x), 1e-4);
+    let snug = MOUTH_SNUG * min(mouth.round / half, 1.0);
+    return MOUTH_CHEEK + tight * (snug - MOUTH_CHEEK);
 }
 
 // Distance to the hollow of the mouth, where the skin of the head is `skin` away.
@@ -2209,21 +2277,23 @@ fn mouth_hollow(mouth: Mouth, on_upper: vec3f, on_lower: vec3f, skin: f32) -> f3
             mouth_gum_depth(mouth, on_upper.x, upper.x, -skin),
             mouth_gum_depth(mouth, on_lower.x, lower.x, -skin),
         );
-        gap = mouth_gums(mouth, gap, vec2f(above, below) / mouth.steep, -skin, gums);
+        gap = mouth_gums(mouth, gap, on_lower.x, vec2f(above, below) / mouth.steep, -skin, gums);
     }
     let between = min(round_max(above, below, mouth.round), 0.0);
-    let corner = mouth.corner - mouth.hinge.x - max(upper.x, lower.x) + MOUTH_CHEEK * between;
+    let drawn = mouth_drawn(mouth);
+    let corner = mouth.corner - mouth.hinge.x - max(upper.x, lower.x) + drawn * between;
     let inward = MOUTH_INWARD * min(mouth.cheeks / MOUTH_SHALLOW, 1.0);
     let inside = level(inward * deep, max(mouth.cheeks, 1e-6));
-    let slower = (1.0 + MOUTH_CHEEK) / (1.0 + MOUTH_CHEEK + inward);
-    let back = (corner - 2.0 * rise - inside) / (1.0 + MOUTH_CHEEK) * slower;
+    let slower = (1.0 + drawn) / (1.0 + drawn + inward);
+    let back = (corner - 2.0 * rise - inside) / (1.0 + drawn) * slower;
     let hollow = max(round_max(gap, back, 0.3 * mouth.round * slower), skin - MOUTH_AHEAD);
     if mouth.gullet <= 0.0 {
         return hollow;
     }
     let away = from_gullet(mouth, on_upper.x, upper).x;
     let gullet = max(away - mouth.gullet, skin + GULLET_SKIN);
-    return -round_max(-hollow, -gullet, 0.5 * mouth.gullet);
+    let both = -round_max(-hollow, -gullet, 0.5 * mouth.gullet);
+    return min(hollow, max(both, skin + GULLET_SKIN));
 }
 
 // How far a place is from the middle of the gullet, and how far along that it is.
@@ -2326,7 +2396,7 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
             turn = (mouth.open - rest) * max(below, 0.0) / mouth.open;
         }
         let cheek = draped(below, mouth.open);
-        if drape > 0.0 && below < mouth.throat {
+        if drape > 0.0 && below < mouth.throat && cheek < mouth.throat - rest {
             var low = cheek;
             var high = cheek + rest;
             for (var step = 0; step < DRAPE_STEPS; step++) {
@@ -2348,13 +2418,20 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
     return p;
 }
 
+// How steep the line of the mouth on a snout is at most, and past that, in how much teeth turn
+// to follow it, in radians.
+const SNOUT = vec2f(-0.4, 0.6);
+const SNOUT_TURNS = 0.5;
+
 // Distance to the nearest tooth of the head at `at`, to the flesh around the roots, and to what
 // flesh makes way for, relative to its length. See `Tooth` in the kernel.
 fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> vec3f {
     let upper = vec3f(abs(q.x), q.yz);
     let shut = turned(q.zy - mouth.hinge, mouth.open) + mouth.hinge;
     let lower = vec3f(upper.x, shut.y, shut.x);
-    let throat = -vec3f(0.0, -sin(mouth.line), cos(mouth.line));
+    let over = mouth.line - clamp(mouth.line, SNOUT.x, SNOUT.y);
+    let steep = mouth.line * smoothstep(0.0, 1.0, abs(over) / SNOUT_TURNS);
+    let throat = vec3f(0.0, sin(steep), -cos(steep));
     let start = u32(head_data[at + 24u]);
     let count = u32(head_data[at + 25u]);
     var nearest = vec3f(1e6);
@@ -2468,6 +2545,13 @@ struct Melted {
     horizon: f32,
 }
 
+// Whether an eyeball is the nearest of what is hard at the last place.
+var<private> is_ball: bool = false;
+
+// How far under the skin of a head with a mouth the last place was. `with_heads` only makes it
+// more, so set it to 0 before.
+var<private> under_skin: f32;
+
 // Melts heads into the flesh. The skin comes from where `pulled` says, but teeth stay.
 fn with_heads(posed: vec3f, pulled: Pulled, flesh: f32, slope: f32) -> Melted {
     let p = pulled.at;
@@ -2501,6 +2585,7 @@ fn with_heads(posed: vec3f, pulled: Pulled, flesh: f32, slope: f32) -> Melted {
         let near = max(softness - abs(melted.distance - head), 0.0);
         melted.distance = min(melted.distance, head) - near * near / (4.0 * softness);
         if has_mouth {
+            under_skin = max(under_skin, -head);
             // Teeth stay this close to the skin.
             let overbite = head_data[at + 26u];
             var bitten = q / size;
@@ -2894,6 +2979,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         if pulled.stretch != 1.0 {
             ball = with_eyes(posed, 1e6).ball;
         }
+        is_ball = ball <= layers.hard;
         layers.hard = min(layers.hard, ball);
         layers.slope = max(layers.slope, head_data[6]);
     }

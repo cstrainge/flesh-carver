@@ -1467,10 +1467,17 @@ pub(super) mod tests {
         studio.jaw_release();
         let mouth = studio.armature.heads()[0].mouth;
         assert!(mouth.is_some());
+        let bone = |studio: &Studio| {
+            let end = studio.armature.find(&studio.armature.heads()[0].home);
+            studio.armature.joint_at_rest(end.unwrap()).radius
+        };
+        let thin = bone(&studio);
         pull_fan(&mut studio, &camera, camera.locate(there), [0.0, 0.1]);
         assert_eq!(studio.armature.heads().len(), 1);
         assert_eq!(studio.armature.heads()[0].map, shape);
         assert_eq!(studio.armature.heads()[0].mouth, mouth);
+        // The bone inside stays as thin as the pushed in skin made it.
+        assert!((bone(&studio) - thin).abs() < 1e-5, "{}", bone(&studio));
         studio.undo();
         studio.undo();
         studio.undo();

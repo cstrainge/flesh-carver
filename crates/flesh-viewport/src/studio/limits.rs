@@ -2417,6 +2417,38 @@ mod tests {
     }
 
     #[test]
+    fn what_sticks_out_from_a_limb_turns_it_like_a_handle() {
+        let (mut studio, mut camera, folder) = beast("sideways");
+        (camera.yaw, camera.pitch) = (0.6, 0.3);
+        let [_, _, facing] = camera.axes();
+        let eye = camera.eye();
+        let [elbow, wrist] = ["arm_left.2", "arm_left.3"].map(|name| place(&studio, name));
+        let hand = elbow.lerp(wrist, 0.6);
+        assert!(studio.grab_to_swing(&camera, (hand - eye).normalize()));
+        // As if a nose was there, as far out as the limb is long.
+        let along = (wrist - elbow).reject_from(facing);
+        let nose = elbow + facing.cross(along);
+        let mut grab = studio.grab.take().unwrap();
+        let pivot = studio.armature.find("arm_left.2").unwrap();
+        grab.handhold = studio.handhold(pivot, wrist, nose, facing);
+        // It goes along the limb, which turns that by as much as if the end was pulled.
+        let turned = grab
+            .handhold
+            .unwrap()
+            .turned(wrist, nose - 0.5 * along, facing);
+        let angle = (turned - elbow).reject_from(facing).angle_between(along);
+        assert!((angle - 0.5_f32.atan()).abs() < 1e-3, "{angle}");
+        assert!((turned.distance(elbow) - wrist.distance(elbow)).abs() < 1e-4);
+        // Right at the pivot there is nothing to turn it with.
+        assert!(
+            studio
+                .handhold(pivot, wrist, elbow + 0.1 * along, facing)
+                .is_none()
+        );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn the_sample_arm_moves_like_an_arm() {
         let studio = Studio::new(crate::clawed_arm());
         let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());

@@ -312,7 +312,7 @@ The specification's example leaves these open:
     multiplied by. The rows are spread evenly over the points, from the first to the last.
     Each goes around the limb, from the front over the side and the back and to the front
     again: over the creature's left on a limb that runs upward. All rows have equally many
-    numbers, from 4 to 48, and there are 2 to 64 rows. The flesh is smooth between them, and
+    numbers, from 4 to 128, and there are 2 to 64 rows. The flesh is smooth between them, and
     runs across the joints without a seam. `aspect`, `pinch` and `flatten` come on top.
 13. `crease` is how deep the skin creases at each point, from 0, which it is without this, to
     1. One number goes for all, and a list is spread along the limb like `radius`. Only
@@ -568,7 +568,8 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     `mouth_ridges` is how much the roof of the mouth has ridges across it, from 0 for a
     smooth one, which it is by default, to 1. `mouth_gums` is how far from where the lips meet the gums are, up to 0.1. Then the teeth
     stand in a ridge behind the lips. With the same number as `teeth_length`, upper and
-    lower teeth meet. At 0, which it is by default, the teeth stand in the lips.
+    lower teeth meet. At 0, which it is by default, the teeth stand in the lips,
+    except on a flat face such as a person's: there they always stand in a round arch behind them.
     `mouth_cheeks` is how far the mouth goes on behind its corners, inside of the cheeks, for
     a face with a small mouth and teeth further back. It is 0 unless it says so.
     `mouth_throat` is how far down around its hinge the jaw goes, from 0.5 to 1.9, which it
@@ -578,7 +579,8 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     1. `mouth_folds` is how much the skin behind the corners sinks in and folds when an open
     jaw stretches it, from 0 to 1. Both are 0 unless it says so.
     `mouth_round` is how round its corners are, 0.09 unless it says so. Lips that are short
-    from the corner to the front need less.
+    from the corner to the front need less. From 0.045 down, the corners stay in place when the
+    jaw opens, as in a flat face, instead of going back into the cheeks.
 12. `teeth_thickness` is how thick the teeth are for their length. 1 is as usual.
 13. `teeth_lean` is how far the teeth lean out of the mouth, in radians. Below zero they
     lean in.

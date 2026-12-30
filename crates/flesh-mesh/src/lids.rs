@@ -32,18 +32,90 @@ pub(crate) struct Lid {
     over: f32,
 }
 
+/// How often the lift of the lids is evened out along them.
+const EVEN: usize = 6;
+/// How many rings of points around lids belong to the fold that skin makes there.
+const BESIDE: usize = 4;
+
+impl Mesh {
+    /// The points in the skin right around lids, without those of the lids.
+    pub(crate) fn beside_lids(&self, near: &[Vec<u32>]) -> Vec<usize> {
+        let lids: HashSet<usize> = self.lids.iter().map(|lid| lid.point as usize).collect();
+        let mut all = lids.clone();
+        let mut edge: Vec<usize> = lids.iter().copied().collect();
+        for _ in 0..BESIDE {
+            let around = edge.iter().flat_map(|i| &near[*i]).map(|n| *n as usize);
+            edge = around.filter(|n| all.insert(*n)).collect();
+        }
+        let mut beside: Vec<usize> = all.difference(&lids).copied().collect();
+        beside.sort_unstable();
+        beside
+    }
+}
+
+/// Evens out how far the points of the skin around lids went from where they were in the
+/// `smooth` mesh. In the fold there, some land on the lid and their neighbors on the skin.
+pub(crate) fn even_beside(mesh: &mut Mesh, smooth: &[Vec3]) {
+    if mesh.lids.is_empty() {
+        return;
+    }
+    let near = mesh.neighbors();
+    let beside = mesh.beside_lids(&near);
+    for _ in 0..EVEN {
+        let went = |i: usize| mesh.points[i] - smooth[i];
+        let evened = beside.iter().map(|i| {
+            let around: Vec3 = near[*i].iter().map(|n| went(*n as usize)).sum();
+            0.5 * (went(*i) + around / near[*i].len() as f32)
+        });
+        let evened: Vec<Vec3> = evened.collect();
+        for (i, went) in beside.iter().zip(evened) {
+            mesh.points[*i] = smooth[*i] + went;
+        }
+    }
+}
+
 /// Puts the points of the lids where they belong.
 pub(crate) fn place(surface: Surface, mesh: &mut Mesh) {
-    for lid in &mesh.lids {
+    let places: Vec<Vec3> = mesh
+        .lids
+        .iter()
+        .map(|lid| surface.eyes()[lid.eye].lid(lid.way, lid.over))
+        .collect();
+    // Skin that flows into the lids can lift them a bit.
+    let lifts = mesh.lids.iter().zip(&places).map(|(lid, p)| {
         let eye = &surface.eyes()[lid.eye];
-        let p = eye.lid(lid.way, lid.over);
-        mesh.points[lid.point as usize] = if lid.over < 1.0 {
-            p
-        } else {
-            // Skin that flows into the lids can lift them a bit.
-            let on = surface.settle(p);
-            p + (on - p).clamp_length_max(if eye.has_ball { 0.15 } else { 0.5 } * eye.size)
-        };
+        let most = if eye.has_ball { 0.15 } else { 0.5 } * eye.size;
+        let is_out = lid.over >= 1.0;
+        is_out.then(|| (surface.settle(*p) - *p).clamp_length_max(most))
+    });
+    let mut lifts: Vec<Option<Vec3>> = lifts.collect();
+    // Where the skin and a lid meet at an angle, some points go to one and their neighbors to
+    // the other, which looks like scratches.
+    let index: HashMap<u32, usize> = (0..places.len()).map(|i| (mesh.lids[i].point, i)).collect();
+    let mut beside = vec![Vec::new(); places.len()];
+    for quad in &mesh.quads {
+        for k in 0..4 {
+            let ends = [quad[k], quad[(k + 1) % 4]].map(|p| index.get(&p).copied());
+            let [Some(a), Some(b)] = ends else { continue };
+            let is_along = (mesh.lids[a].over - mesh.lids[b].over).abs() < 1e-4;
+            if is_along && lifts[a].is_some() && lifts[b].is_some() {
+                beside[a].push(b);
+                beside[b].push(a);
+            }
+        }
+    }
+    for _ in 0..EVEN {
+        let evened = lifts.iter().zip(&beside).map(|(lift, beside)| {
+            let others: Vec3 = beside.iter().filter_map(|i| lifts[*i]).sum();
+            lift.map(|lift| match beside.len() {
+                0 => lift,
+                count => 0.5 * (lift + others / count as f32),
+            })
+        });
+        lifts = evened.collect();
+    }
+    for ((lid, p), lift) in mesh.lids.iter().zip(places).zip(lifts) {
+        mesh.points[lid.point as usize] = p + lift.unwrap_or(Vec3::ZERO);
     }
 }
 

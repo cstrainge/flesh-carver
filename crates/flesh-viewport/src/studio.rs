@@ -249,8 +249,8 @@ pub(crate) struct Grab {
     facing: Vec3,
     /// From where the pointer took hold to the joint.
     offset: Vec3,
-    /// How much further the joint goes than the pointer.
-    lever: f32,
+    /// What it turns around in a swing, from where the pointer took hold.
+    handhold: Option<Handhold>,
     /// Whether only the joint before it turns in a pose.
     swings: bool,
     /// Where it last went.
@@ -383,6 +383,8 @@ pub struct Studio {
     /// The side of a body in the hand, to make it wider or deeper.
     pub(crate) molding: Option<Molding>,
     pub(crate) pinch: Option<Pinch>,
+    /// The head whose skin was pulled last.
+    pub(crate) pinched: Option<Arc<str>>,
     pub(crate) side_pull: Option<SidePull>,
     /// The pose to go back to after playing.
     resting: Option<Pose>,
@@ -479,6 +481,22 @@ const ON_JOINT: f32 = 1.5;
 /// How much further than the pointer a joint goes at most.
 const MOST_LEVER: f32 = 4.0;
 
+/// How a hand turns what it holds.
+struct Handhold {
+    pivot: Vec3,
+    /// From there to where the hand took hold, across the view.
+    from: Vec3,
+}
+
+impl Handhold {
+    /// Where a place goes once the hand is at `to`.
+    fn turned(&self, at: Vec3, to: Vec3, facing: Vec3) -> Vec3 {
+        let to = (to - self.pivot).reject_from(facing);
+        let by = self.from.cross(to).dot(facing).atan2(self.from.dot(to));
+        self.pivot + Quat::from_axis_angle(facing, by) * (at - self.pivot)
+    }
+}
+
 impl Studio {
     const BRUSH: f32 = 0.0065;
     /// The narrowest and widest strokes.
@@ -560,6 +578,7 @@ impl Studio {
             pinch_size: crate::shape::PINCH,
             molding: None,
             pinch: None,
+            pinched: None,
             side_pull: None,
             resting: None,
             moves: Arc::new([]),
@@ -1231,25 +1250,22 @@ impl Studio {
         let [_, _, facing] = camera.axes();
         if let Some(mut grab) = self.grab.take() {
             grab.swings = true;
-            grab.lever = self.lever(pivot, position, position - grab.offset, facing);
+            grab.handhold = self.handhold(pivot, position, position - grab.offset, facing);
             self.grab = Some(grab);
         }
         true
     }
 
-    /// How much further a joint goes than the place where the hand is, if both swing around
-    /// `pivot`. So the flesh stays under the pointer.
-    fn lever(&self, pivot: JointId, at: Vec3, hand: Vec3, facing: Vec3) -> f32 {
-        let Some(pivot) = self.handle_of(pivot).map(|handle| self.handles[handle]) else {
-            return 1.0;
-        };
-        let [whole, part] = [at, hand].map(|at| (at - pivot.position).reject_from(facing));
-        let share = part.dot(whole) / whole.length_squared();
-        if share.is_finite() && share > 0.0 {
-            (1.0 / share).clamp(1.0, MOST_LEVER)
-        } else {
-            1.0
-        }
+    /// What turns a joint `at` a place so that the flesh stays under the `hand`. That may be
+    /// far off to the side of it, like a nose. `None` if it is too close to the pivot.
+    fn handhold(&self, pivot: JointId, at: Vec3, hand: Vec3, facing: Vec3) -> Option<Handhold> {
+        let pivot = self.handles.iter().find(|handle| handle.joint == pivot)?;
+        let from = (hand - pivot.position).reject_from(facing);
+        let whole = (at - pivot.position).reject_from(facing).length();
+        (from.length() > whole / MOST_LEVER).then_some(Handhold {
+            pivot: pivot.position,
+            from,
+        })
     }
 
     pub(crate) fn hold(&self, joint: JointId, tool: Tool, from: Vec3, facing: Vec3) -> Grab {
@@ -1262,7 +1278,7 @@ impl Studio {
             from,
             facing,
             offset: Vec3::ZERO,
-            lever: 1.0,
+            handhold: None,
             swings: false,
             to: from,
             follow: Follow::Limb,
@@ -1430,7 +1446,10 @@ impl Studio {
             return;
         };
         if let Some(under) = grab.under(origin, ray) {
-            grab.to = grab.from + (under + grab.offset - grab.from) * grab.lever;
+            grab.to = match &grab.handhold {
+                Some(handhold) => handhold.turned(grab.from, under, grab.facing),
+                None => under + grab.offset,
+            };
             grab.follow = follow;
             let to = grab.to;
             self.draw_on(&mut grab, origin, to);
