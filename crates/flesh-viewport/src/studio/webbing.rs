@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use flesh_creature::Called;
-use flesh_kernel::{Armature, Field, Quat, Root, Side, Vec3, Web};
+use flesh_kernel::{Armature, Field, Quat, Root, Side, Vec2, Vec3, Web};
 
 use super::{Body, Change, Studio, webs::center};
 use crate::OrbitCamera;
@@ -134,28 +134,43 @@ impl Studio {
         }
     }
 
-    /// The point of the line that is close to a place in the image, unless the body hides it.
-    pub fn line_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<usize> {
+    /// Where the line is close to a place in the image, unless the body hides it, and the point
+    /// of the line that is nearest to that. Between two limbs it crosses the air.
+    pub fn line_near(
+        &self,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> Option<(usize, Vec3)> {
         let [_, _, forward] = camera.axes();
         let away = |p: Vec3| (p - camera.eye()).dot(forward);
         let skin = self.flesh().raycast(camera.eye(), camera.ray(at[0], at[1]));
         let slack = 0.05 * self.flesh().bounding_sphere().1;
         let skin = skin.map_or(f32::INFINITY, away) + slack;
-        let line = self.web_line().into_iter().enumerate();
-        let near = line.filter(|(_, p)| away(*p) < skin).map(|(i, p)| {
-            let [x, y] = camera.locate(p);
-            (i, (x - at[0]).hypot(y - at[1]))
+        let line = self.web_line();
+        let at = Vec2::from(at);
+        let near = (0..line.len()).filter_map(|i| {
+            let from = line[i];
+            let to = line.get(i + 1).copied().unwrap_or(from);
+            let [start, end] = [from, to].map(|p| Vec2::from(camera.locate(p)));
+            let along = (at - start).dot(end - start) / (end - start).length_squared();
+            let along = if along.is_finite() {
+                along.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let place = from.lerp(to, along);
+            let far = start.lerp(end, along).distance(at);
+            let nearest = i + usize::from(along > 0.5);
+            (away(place) < skin && far < reach).then_some((far, (nearest, place)))
         });
-        let near = near.min_by(|a, b| a.1.total_cmp(&b.1))?;
-        (near.1 < reach).then_some(near.0)
+        near.min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, near)| near)
     }
 
     /// Takes hold of the line, to pull a web out of it. Returns false if it is not here.
     pub fn line_grab(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
-        let Some(index) = self.line_near(camera, at, reach) else {
-            return false;
-        };
-        let Some(hit) = self.webbing.line[index].posed(self.flesh()) else {
+        let Some((index, hit)) = self.line_near(camera, at, reach) else {
             return false;
         };
         self.webbing.bare = Some(self.flesh().without_webs(|_| true));
@@ -267,9 +282,7 @@ impl Studio {
         };
         self.drop_line();
         self.web_in_hand = Some(name);
-        self.changes
-            .push((self.strokes.len(), Change::Shape(pull.before)));
-        self.undone.clear();
+        self.did(Change::Shape(pull.before));
         if let Some(document) = &mut self.document {
             document.release();
         }
@@ -890,7 +903,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_sample_arm_gets_a_fold_between_thumb_and_finger() {
-        let text = include_str!("../../../../samples/arm.flesh");
+        let text = include_str!("../../samples/arm.flesh");
         let mut studio = open("arm", text);
         let before = studio.contents();
         let webs = studio.armature.webs().len();
@@ -966,5 +979,32 @@ pub(super) mod tests {
         assert!(studio.has_line());
         assert!(!studio.can_undo());
         assert_eq!(studio.contents(), before);
+    }
+
+    #[test]
+    fn a_line_can_be_grabbed_where_it_crosses_the_air() {
+        let mut studio = open("air", BEAST);
+        let camera = facing(&studio, 0.0, 0.0);
+        // From an arm to the spine below it, with air between them.
+        draw(
+            &mut studio,
+            &camera,
+            &[Vec3::new(0.6, 0.83, 0.0), Vec3::new(0.0, 0.2, 0.0)],
+        );
+        let line = studio.web_line();
+        let gap = line.windows(2).max_by(|a, b| {
+            let long = |pair: &&[Vec3]| pair[0].distance(pair[1]);
+            long(a).total_cmp(&long(b))
+        });
+        let middle = gap.map(|pair| pair[0].midpoint(pair[1])).unwrap();
+        let at = camera.locate(middle);
+        assert!(
+            studio
+                .flesh()
+                .raycast(camera.eye(), camera.ray(at[0], at[1]))
+                .is_none()
+        );
+        assert!(studio.line_near(&camera, at, 0.01).is_some());
+        assert!(studio.line_grab(&camera, at, 0.01));
     }
 }

@@ -22,7 +22,8 @@ impl App {
             | Tool::Mask
             | Tool::Hair
             | Tool::Fuse
-            | Tool::Duplicate => None,
+            | Tool::Duplicate
+            | Tool::Plug(_) => None,
         }
     }
 
@@ -211,7 +212,11 @@ impl App {
 
     /// Whether the cursor is over a panel.
     pub(super) fn is_over_panel(&self) -> bool {
-        self.choices.is_some() || self.next.is_some() || !self.crashed.is_empty() || self.is_covered
+        self.is_opening()
+            || self.choices.is_some()
+            || self.next.is_some()
+            || !self.crashed.is_empty()
+            || self.is_covered
     }
 
     /// Whether a drag from here turns or slides the view, whatever is under it.
@@ -321,7 +326,8 @@ impl App {
             | Tool::Hair
             | Tool::Plate
             | Tool::Fuse
-            | Tool::Duplicate => None,
+            | Tool::Duplicate
+            | Tool::Plug(_) => None,
             // New limbs come out of the flesh itself, and muscles go on it.
             Tool::Grow | Tool::Muscle => self.marker_under_cursor(),
             // What is solid has no flesh to pull at, so any place on it will do.
@@ -344,7 +350,10 @@ impl App {
                         .then(|| self.studio.handle_to_swing(eye, ray))
                         .flatten();
                     let is_cutting = self.tool == Tool::Cut;
-                    swing.or_else(|| self.studio.handle_under(eye, ray, is_cutting))
+                    swing.or_else(|| match self.tool {
+                        Tool::Pose => self.studio.handle_to_pull(eye, ray),
+                        _ => self.studio.handle_under(eye, ray, is_cutting),
+                    })
                 })
             }
         }

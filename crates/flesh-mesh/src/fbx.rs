@@ -16,8 +16,8 @@ const SECOND: i64 = 46_186_158_000;
 const BENDING: f64 = 1.0;
 const KEYS: usize = 12;
 /// What shapes are rounded to: a micrometer on a person, and far less than a degree.
-const WAY_STEP: f32 = 1.0 / (1 << 20) as f32;
-const NORMAL_STEP: f32 = 1.0 / (1 << 12) as f32;
+pub(crate) const WAY_STEP: f32 = 1.0 / (1 << 20) as f32;
+pub(crate) const NORMAL_STEP: f32 = 1.0 / (1 << 12) as f32;
 
 enum Value<'a> {
     Bool(bool),
@@ -65,6 +65,16 @@ pub fn write_unreal_fbx(
     finished(scene.and_then(|scene| scene.write(model, textures)))
 }
 
+/// The same for Unity, which has y up and wants the materials without textures: our plugin there
+/// makes them. `model` is [made for engines](Model::for_engine).
+pub fn write_unity_fbx(model: &Model, to: impl Write + Seek) -> io::Result<()> {
+    let scene = Scene::new(to, model.size, false).map(|scene| Scene {
+        is_game: true,
+        ..scene
+    });
+    finished(scene.and_then(|scene| scene.write(model, None)))
+}
+
 /// What a texture is called in Unreal.
 pub fn unreal_file(creature: &str, file: &str) -> String {
     format!("{}_{file}", plain(creature))
@@ -98,6 +108,9 @@ struct Scene<W: Write + Seek> {
     /// In meters.
     unit: f32,
     is_unreal: bool,
+    /// Whether it is for a game engine, Unreal or another one. They get a bone on the ground, and
+    /// only the moves of the artist.
+    is_game: bool,
     /// The bone on the ground, if there is one.
     root: Option<i64>,
 }
@@ -109,6 +122,7 @@ impl<W: Write + Seek> Scene<W> {
             scale: size.scale / unit,
             unit,
             is_unreal,
+            is_game: is_unreal,
             root: None,
             to: Writer::new(to, FbxVersion::V7_4)?,
             last_id: 1_000_000,
@@ -179,22 +193,28 @@ impl<W: Write + Seek> Scene<W> {
             ("bone", [0.8, 0.74, 0.62]),
             ("eye", [0.85, 0.78, 0.55]),
             ("tooth", [0.85, 0.8, 0.68]),
+            ("hair", [0.2, 0.14, 0.1]),
         ];
         let mut materials = Vec::new();
-        for (name, color) in looks {
+        // Most creatures have none of the last one.
+        for (name, color) in looks.into_iter().take(material_count(model)) {
             materials.push(self.material(&self.called(model, name), color)?);
         }
         if let Some(folder) = textures {
             for kind in used_kinds(model) {
                 let material = materials[kind as usize];
-                let file = |shows| match self.is_unreal {
+                let is_unreal = self.is_unreal;
+                let file = |shows| match is_unreal {
                     true => unreal_file(&model.name, &file(kind, shows)),
                     false => file(kind, shows),
                 };
                 let (color, normal) = (file("color"), file("normal"));
                 self.texture(folder, &color, material, "DiffuseColor")?;
-                if matches!(kind, Kind::Skin | Kind::Plate) {
+                if matches!(kind, Kind::Skin | Kind::Plate | Kind::Hair) {
                     self.texture(folder, &normal, material, "NormalMap")?;
+                }
+                if kind == Kind::Hair {
+                    self.texture(folder, &file("opacity"), material, "TransparentColor")?;
                 }
             }
         }
@@ -246,7 +266,7 @@ impl<W: Write + Seek> Scene<W> {
 
     /// Whether there is a clip that bends every joint. A game has no use for it.
     fn shows_off(&self, model: &Model) -> bool {
-        !self.is_unreal && clip_length(model) > 0
+        !self.is_game && clip_length(model) > 0
     }
 
     fn header(&mut self, model: &Model, is_painted: bool) -> Result<(), Error> {
@@ -321,7 +341,7 @@ impl<W: Write + Seek> Scene<W> {
         let bending = shows_off * (bending_joints(model).len() + shifted);
         let played = shows_off * played;
         let clips = shows_off + model.clips.len();
-        let joints = model.joints.len() + usize::from(self.is_unreal);
+        let joints = model.joints.len() + usize::from(self.is_game);
         let shapes_in = |has: &dyn Fn(usize) -> bool| -> usize {
             let pieces = model.pieces.iter().enumerate();
             let pieces = pieces.filter(|(i, _)| has(*i));
@@ -342,6 +362,7 @@ impl<W: Write + Seek> Scene<W> {
         let pictures = used_kinds(model).map(|kind| match kind {
             Kind::Skin | Kind::Plate => 2,
             Kind::Eye | Kind::Tooth => 1,
+            Kind::Hair => 3,
         });
         let pictures = pictures.sum::<usize>() * usize::from(is_painted);
         let counts = [
@@ -350,7 +371,7 @@ impl<W: Write + Seek> Scene<W> {
             ("GlobalSettings", 1),
             ("Model", shapes + joints + model.pieces.len()),
             ("Geometry", shapes + targets),
-            ("Material", 4),
+            ("Material", material_count(model)),
             ("NodeAttribute", joints + model.pieces.len()),
             ("Deformer", shapes + clusters + blends + targets),
             ("Pose", 1),
@@ -462,11 +483,8 @@ impl<W: Write + Seek> Scene<W> {
         let mut joints = Vec::new();
         // Games move a creature by a bone on the ground between its feet.
         let mut root = 0;
-        if self.is_unreal {
-            let is_taken = |joint: &crate::Joint| joint.name.eq_ignore_ascii_case("root");
-            let is_taken = model.joints.iter().any(is_taken);
-            let name = if is_taken { "ground" } else { "root" };
-            root = self.limb(name, Vec3::ZERO, Quat::IDENTITY, 0)?;
+        if self.is_game {
+            root = self.limb(model.root_name(), Vec3::ZERO, Quat::IDENTITY, 0)?;
             self.root = Some(root);
         }
         for joint in &model.joints {
@@ -502,7 +520,7 @@ impl<W: Write + Seek> Scene<W> {
         let attribute = self.object("NodeAttribute", &piece.name, ["NodeAttribute", "LodGroup"])?;
         self.node("TypeFlags", &[Text("LodGroup")])?;
         self.close()?;
-        let group = match self.is_unreal {
+        let group = match self.is_game {
             true => plain(&model.name),
             false => format!("{}_{}", model.name, piece.name),
         };
@@ -534,7 +552,7 @@ impl<W: Write + Seek> Scene<W> {
                 "Mesh",
                 Vec3::ZERO,
                 Quat::IDENTITY,
-                i == 0 || self.is_unreal,
+                i == 0 || self.is_game,
             )?;
             let geometry = self.geometry(&name, shape, piece.kind, &kinds)?;
             let skin = self.object("Deformer", &name, ["Deformer", "Skin"])?;
@@ -976,8 +994,12 @@ fn euler(turn: Quat, last: Option<Vec3>) -> Vec3 {
     }
 }
 
-fn used_kinds(model: &Model) -> impl Iterator<Item = Kind> {
-    let all = [Kind::Skin, Kind::Plate, Kind::Eye, Kind::Tooth].into_iter();
+fn material_count(model: &Model) -> usize {
+    4 + usize::from(used_kinds(model).any(|kind| kind == Kind::Hair))
+}
+
+pub(crate) fn used_kinds(model: &Model) -> impl Iterator<Item = Kind> {
+    let all = [Kind::Skin, Kind::Plate, Kind::Eye, Kind::Tooth, Kind::Hair].into_iter();
     let is_used = |kind: Kind| {
         let mut pieces = model.pieces.iter();
         pieces.any(|piece| {
@@ -990,7 +1012,10 @@ fn used_kinds(model: &Model) -> impl Iterator<Item = Kind> {
 
 /// The shapes of a piece: which bend each belongs to, its name, and what it does with every
 /// version.
-fn shapes_of(model: &Model, piece: usize) -> impl Iterator<Item = (usize, &str, &[Moves])> {
+pub(crate) fn shapes_of(
+    model: &Model,
+    piece: usize,
+) -> impl Iterator<Item = (usize, &str, &[Moves])> {
     let bends = model.bends.iter().enumerate();
     bends.filter_map(move |(which, bend)| {
         let versions = match model.pieces[piece].kind {
@@ -1003,7 +1028,10 @@ fn shapes_of(model: &Model, piece: usize) -> impl Iterator<Item = (usize, &str, 
 
 /// The expressions that move a piece, with what they do to every version. The clip that bends
 /// every joint leaves them alone.
-fn faces_of(model: &Model, piece: usize) -> impl Iterator<Item = (usize, &str, &[Moves])> {
+pub(crate) fn faces_of(
+    model: &Model,
+    piece: usize,
+) -> impl Iterator<Item = (usize, &str, &[Moves])> {
     let faces = model.faces.iter().enumerate();
     faces.filter_map(move |(which, face)| {
         let (_, versions) = face.moves.iter().find(|(own, _)| *own == piece)?;
@@ -1032,7 +1060,7 @@ fn bending_joints(model: &Model) -> std::collections::BTreeSet<usize> {
 }
 
 /// Where a joint is, in units of the file.
-fn placed(model: &Model, joint: usize, scale: f32) -> Mat4 {
+pub(crate) fn placed(model: &Model, joint: usize, scale: f32) -> Mat4 {
     let joint = &model.joints[joint];
     Mat4::from_rotation_translation(joint.turn, joint.position * scale)
 }
@@ -1047,7 +1075,7 @@ fn packed(count: usize) -> Option<ArrayAttributeEncoding> {
 }
 
 /// Rounds to what can be seen, which makes for many zeros that take no room in the file.
-fn rounded(values: impl Iterator<Item = Vec3>, step: f32) -> Vec<Vec3> {
+pub(crate) fn rounded(values: impl Iterator<Item = Vec3>, step: f32) -> Vec<Vec3> {
     values.map(|v| (v / step).round() * step).collect()
 }
 

@@ -6,11 +6,11 @@ use flesh_kernel::{
     Armature, Bone, Expression, Eye, Floor, Head, HeadMap, Joint, Mouth, Move, Pose, Quat, Stance,
     Take, Vec3,
 };
-use flesh_mesh::{Clip, JIGGLE, Model, Surface, write_fbx, write_unreal_fbx};
+use flesh_mesh::{Clip, JIGGLE, Model, Surface, write_fbx, write_glb, write_unreal_fbx};
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
-    let file = include_str!("../../../pieces/deer.flesh");
+    let file = include_str!("../../flesh-creature/pieces/deer.flesh");
     let list = |name: &str| {
         let from = file.find(&format!("{name} = [")).unwrap();
         file[from..].split_once('[').unwrap().1
@@ -199,6 +199,167 @@ fn it_looks_cocks_its_head_and_blinks_once_as_a_clip() {
         assert!(has(name), "no {name}");
     }
     assert!(!has("Bend every joint"));
+
+    // Godot gets it with y up, and all that it shows is worked out from the file alone.
+    let one = model.for_engine(Some(-0.1));
+    let mut file = Vec::new();
+    write_glb(&one, 0, Some("my skins"), &mut file).unwrap();
+    let file = Glb::read(&file);
+    assert_eq!(file.told["nodes"][0]["name"], "root");
+    assert_eq!(file.told["images"][1]["uri"], "my%20skins/skin_color.png");
+    assert_eq!(file.told["animations"][0]["name"], "look");
+    let quads = one.pieces[0].versions[0].mesh.quads.len();
+    let parts = file.told["meshes"][0]["primitives"].as_array().unwrap();
+    let corners = parts.iter().map(|part| file.list(&part["indices"]).len());
+    assert_eq!(corners.sum::<usize>(), 6 * quads);
+    for frame in [0, 20, 30] {
+        let mut theirs = file.played(frame);
+        let points = played(&one, &one.clips[0], frame);
+        let quads = one.pieces[0].versions[0].mesh.quads.iter();
+        let mut ours: Vec<Vec3> = quads.flatten().map(|i| points[*i as usize]).collect();
+        // The order is another, and seams have some points twice.
+        for points in [&mut ours, &mut theirs] {
+            let key = |p: &Vec3| (*p * 1e4).round().as_ivec3().to_array();
+            points.sort_by_key(key);
+            points.dedup_by_key(|p| key(p));
+        }
+        let near = |p: &Vec3, all: &[Vec3]| {
+            let from = all.partition_point(|q| q.x < p.x - 3e-4);
+            let all = all[from..].iter().take_while(|q| q.x < p.x + 3e-4);
+            all.clone().any(|q| q.distance(*p) < 3e-4)
+        };
+        assert!(ours.iter().all(|p| near(p, &theirs)), "at {frame}");
+        assert!(theirs.iter().all(|p| near(p, &ours)), "at {frame}");
+    }
+}
+
+/// A `.glb`, read as an engine would.
+struct Glb {
+    told: serde_json::Value,
+    bytes: Vec<u8>,
+}
+
+impl Glb {
+    fn read(file: &[u8]) -> Self {
+        let number = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!(&file[..4], b"glTF");
+        assert_eq!([number(4), number(8)], [2, file.len()]);
+        let end = 20 + number(12);
+        assert_eq!(
+            (&file[16..20], &file[end + 4..end + 8]),
+            (&b"JSON"[..], &b"BIN\0"[..])
+        );
+        assert_eq!(end + 8 + number(end), file.len());
+        Self {
+            told: serde_json::from_slice(&file[20..end]).unwrap(),
+            bytes: file[end + 8..].to_vec(),
+        }
+    }
+
+    /// All numbers of a list, one after the other.
+    fn list(&self, which: &serde_json::Value) -> Vec<f32> {
+        let list = &self.told["accessors"][which.as_u64().unwrap() as usize];
+        let parts = match list["type"].as_str().unwrap() {
+            "SCALAR" => 1,
+            "VEC2" => 2,
+            "VEC3" => 3,
+            "VEC4" => 4,
+            _ => 16,
+        };
+        let count = list["count"].as_u64().unwrap() as usize * parts;
+        let bytes = |of: &serde_json::Value| {
+            let view = &self.told["bufferViews"][of["bufferView"].as_u64().unwrap() as usize];
+            let at = |name: &str| view[name].as_u64().unwrap() as usize;
+            let bytes = &self.bytes[at("byteOffset")..][..at("byteLength")];
+            let (pairs, fours) = (bytes.as_chunks().0.iter(), bytes.as_chunks().0.iter());
+            match of["componentType"].as_u64().unwrap() {
+                5123 => pairs.map(|b| u16::from_le_bytes(*b).into()).collect(),
+                5125 => fours.map(|b| u32::from_le_bytes(*b) as f32).collect(),
+                _ => fours.map(|b| f32::from_le_bytes(*b)).collect::<Vec<f32>>(),
+            }
+        };
+        let Some(sparse) = list.get("sparse") else {
+            let all = bytes(list);
+            assert_eq!(all.len(), count);
+            return all;
+        };
+        let mut all = vec![0.0; count];
+        let mut values = sparse["values"].clone();
+        values["componentType"] = list["componentType"].clone();
+        let values = bytes(&values);
+        for (i, value) in bytes(&sparse["indices"]).iter().zip(values.chunks(parts)) {
+            all[*i as usize * parts..][..parts].copy_from_slice(value);
+        }
+        all
+    }
+
+    /// Where the points of the mesh are at a frame of the first move.
+    fn played(&self, frame: usize) -> Vec<Vec3> {
+        let nodes = self.told["nodes"].as_array().unwrap();
+        let clip = &self.told["animations"][0];
+        let moved = |node: usize, path: &str| {
+            let mut channels = clip["channels"].as_array().unwrap().iter();
+            let channel = channels.find(|channel| {
+                let target = &channel["target"];
+                target["node"] == node && target["path"] == path
+            })?;
+            let sampler = &clip["samplers"][channel["sampler"].as_u64().unwrap() as usize];
+            let all = self.list(&sampler["output"]);
+            let parts = all.len() / self.list(&sampler["input"]).len();
+            Some(all[frame * parts..][..parts].to_vec())
+        };
+        let skin = &self.told["skins"][0];
+        let mut own = vec![glam::Mat4::IDENTITY; nodes.len()];
+        for (i, node) in nodes.iter().enumerate() {
+            let own_value = |path: &str| {
+                let still = || serde_json::from_value(node.get(path)?.clone()).ok();
+                moved(i, path).or_else(still)
+            };
+            let turn = own_value("rotation").map_or(Quat::IDENTITY, |v| Quat::from_slice(&v));
+            let at = own_value("translation").map_or(Vec3::ZERO, |v| Vec3::from_slice(&v));
+            own[i] *= glam::Mat4::from_rotation_translation(turn, at);
+            // Children come after their parents.
+            for child in node["children"].as_array().into_iter().flatten() {
+                own[child.as_u64().unwrap() as usize] = own[i];
+            }
+        }
+        let binds = self.list(&skin["inverseBindMatrices"]);
+        let binds = binds.chunks(16).map(glam::Mat4::from_cols_slice);
+        let bones: Vec<_> = own
+            .iter()
+            .zip(binds)
+            .map(|(own, bind)| *own * bind)
+            .collect();
+        let mesh = nodes
+            .iter()
+            .position(|node| node.get("mesh").is_some())
+            .unwrap();
+        let strengths = moved(mesh, "weights").unwrap_or_default();
+        let mut all = Vec::new();
+        for part in self.told["meshes"][0]["primitives"].as_array().unwrap() {
+            let has = &part["attributes"];
+            let mut points = self.list(&has["POSITION"]);
+            let targets = part["targets"].as_array().unwrap();
+            assert_eq!(targets.len(), strengths.len());
+            for (target, strength) in targets.iter().zip(&strengths) {
+                let by = self.list(&target["POSITION"]);
+                points
+                    .iter_mut()
+                    .zip(by)
+                    .for_each(|(p, by)| *p += by * strength);
+            }
+            let (on, by) = (self.list(&has["JOINTS_0"]), self.list(&has["WEIGHTS_0"]));
+            let shares = on.chunks(4).zip(by.chunks(4));
+            all.extend(points.chunks(3).zip(shares).map(|(p, (on, by))| -> Vec3 {
+                let p = Vec3::from_slice(p);
+                let shares = on.iter().zip(by);
+                shares
+                    .map(|(bone, by)| bones[*bone as usize].transform_point3(p) * *by)
+                    .sum()
+            }));
+        }
+        all
+    }
 }
 
 #[test]

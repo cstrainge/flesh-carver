@@ -191,8 +191,34 @@ pub(crate) fn teeth(head: &PosedHead, count: usize, joints: [usize; 2]) -> Shape
 const ROUNDS: usize = 24;
 /// The part of its surface that can be folded without a cure, which would dull thin blades.
 const SMALL: f32 = 0.03;
+/// Flat limbs shorter than this, relative to how thick they are, are seen from within.
+const SHORT: f32 = 3.48;
 /// How much of its good surface has to be left.
 const KEPT: f32 = 0.6;
+
+/// Which points are at a fold, and how much surface is folded and how much there is at all.
+/// `distance` is how far the real surface is.
+fn folds(
+    points: &[Vec3],
+    quads: &[[u32; 4]],
+    distance: &impl Fn(Vec3) -> f32,
+) -> (Vec<bool>, f32, f32) {
+    let mut is_folded = vec![false; points.len()];
+    let [mut folded, mut whole] = [0.0, 0.0];
+    for quad in quads {
+        let [a, b, c, d] = quad.map(|i| points[i as usize]);
+        let normal = (c - a).cross(d - b);
+        let area = 0.5 * normal.length();
+        let middle = (a + b + c + d) / 4.0;
+        let ahead = normal.normalize_or_zero() * 0.1 * area.sqrt();
+        whole += area;
+        if distance(middle + ahead) <= distance(middle - ahead) {
+            folded += area;
+            quad.iter().for_each(|i| is_folded[*i as usize] = true);
+        }
+    }
+    (is_folded, folded, whole)
+}
 
 /// Evens out where quads lie on their faces. That happens at the round ends of short, fat
 /// limbs, where points from the end and from the sides settle on the same spot. It keeps
@@ -203,25 +229,7 @@ fn unfold(
     distance: impl Fn(Vec3) -> f32,
     settle: impl Fn(Vec3) -> Vec3,
 ) {
-    // Which points are at a fold, and how much surface is folded or gone.
-    let folds = |points: &[Vec3]| {
-        let mut is_folded = vec![false; points.len()];
-        let [mut folded, mut whole] = [0.0, 0.0];
-        for quad in quads {
-            let [a, b, c, d] = quad.map(|i| points[i as usize]);
-            let normal = (c - a).cross(d - b);
-            let area = 0.5 * normal.length();
-            let middle = (a + b + c + d) / 4.0;
-            let ahead = normal.normalize_or_zero() * 0.1 * area.sqrt();
-            whole += area;
-            if distance(middle + ahead) <= distance(middle - ahead) {
-                folded += area;
-                quad.iter().for_each(|i| is_folded[*i as usize] = true);
-            }
-        }
-        (is_folded, folded, whole)
-    };
-    let (mut is_folded, start, whole) = folds(points);
+    let (mut is_folded, start, whole) = folds(points, quads, &distance);
     if start < SMALL * whole {
         return;
     }
@@ -249,7 +257,7 @@ fn unfold(
                 now[i] = settle(sum / count);
             }
         }
-        let (next, folded, left) = folds(&now);
+        let (next, folded, left) = folds(&now, quads, &distance);
         // Evening out must not eat the limb away.
         if left - folded < KEPT * (whole - start) {
             break;
@@ -282,6 +290,70 @@ pub(crate) fn is_stub(plate: &PosedPlate) -> bool {
     let steps = plate.path.windows(2);
     let long: f32 = steps.map(|step| step[0].distance(step[1])).sum();
     long < 2.0 * plate.thickness
+}
+
+/// Lays the points of a post on a solid limb as they are seen from a place inside of it. That
+/// can't fold, where rows across a short, thick one that bends would cross. Returns nothing if
+/// much of its surface is hidden from there.
+fn seen_from_within(
+    plate: &PosedPlate,
+    post: &[Vec3],
+    distance: &impl Fn(Vec3) -> f32,
+) -> Option<Vec<Vec3>> {
+    // Where it is thick counts for more, or a thin tip would pull the place out of the bend.
+    let (mut sum, mut all) = (Vec3::ZERO, 0.0);
+    for i in 0..=16 {
+        let [one, other] =
+            [1.0, -1.0].map(|front| plate.limb_spot(i as f32 / 16.0, Vec2::new(0.0, front), 0.0));
+        let much = one.distance_squared(other);
+        sum += 0.5 * (one + other) * much;
+        all += much;
+    }
+    let middle = sum / all.max(1e-12);
+    if distance(middle) >= 0.0 {
+        return None;
+    }
+    let ends = [0.0, 1.0].map(|end| plate.limb_spot(end, Vec2::ZERO, 0.0));
+    let way = (ends[1] - ends[0]).normalize_or(Vec3::Y);
+    let front = plate.limb_spot(0.5, Vec2::Y, 0.0) - plate.limb_spot(0.5, Vec2::ZERO, 0.0);
+    let front = front
+        .reject_from_normalized(way)
+        .normalize_or(way.any_orthonormal_vector());
+    let side = way.cross(front);
+    // The points at both ends go right to its tips, also if it bends.
+    let tips = ends.map(|end| (end - middle).normalize_or_zero());
+    let half = 0.5 * ends[0].distance(ends[1]) + plate.thickness;
+    let far = 2.0 * (half + plate.thickness * (1.0 / plate.narrow).max(1.0));
+    let points = post.iter().map(|p| {
+        let out = spread(*p).normalize();
+        let out = side * (out.x * plate.thickness / plate.narrow)
+            + front * (out.z * plate.thickness)
+            + tips[usize::from(out.y > 0.0)] * (out.y.abs() * half);
+        let out = out.normalize();
+        // Out from the middle to where it ends. Something small that was sculpted may hang over.
+        const STEPS: usize = 48;
+        let mut inside = 0.0;
+        let mut outside = None;
+        for i in 1..=STEPS {
+            let at = far * i as f32 / STEPS as f32;
+            match (distance(middle + out * at) < 0.0, outside) {
+                (true, Some(since)) if at - since > 0.3 * plate.thickness => return None,
+                (true, _) => (inside, outside) = (at, None),
+                (false, None) => outside = Some(at),
+                (false, Some(_)) => {}
+            }
+        }
+        let mut outside = outside?;
+        for _ in 0..14 {
+            let at = 0.5 * (inside + outside);
+            match distance(middle + out * at) < 0.0 {
+                true => inside = at,
+                false => outside = at,
+            }
+        }
+        Some(middle + out * outside)
+    });
+    points.collect()
 }
 
 /// A solid limb, with quads that run around it and along it to the tip. `distance` is how
@@ -364,6 +436,12 @@ pub(crate) fn limb(
         p
     };
     let mut points: Vec<Vec3> = post.iter().map(|p| settle(place(p))).collect();
+    let is_flat = plate.narrow < FLAT || plate.narrow > 1.0 / FLAT;
+    let around = match is_flat && long < SHORT * plate.thickness {
+        true => seen_from_within(plate, &post, &distance),
+        false => None,
+    };
+    points = around.unwrap_or(points);
     unfold(&mut points, &quads, &distance, settle);
     // Half of each of its four sides, from the middle of a side to a corner of the square that
     // becomes the ellipse. Those at the edges of a flat one are narrow, and so are its ends, or

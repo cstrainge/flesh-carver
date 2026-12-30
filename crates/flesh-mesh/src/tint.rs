@@ -1,0 +1,416 @@
+//! What a creature's looks come to at every place of its surface, for a view that has no time to
+//! work that out for each pixel.
+//!
+//! The surface of the resting body lies in small bricks of a grid, and plates have bricks of their
+//! own that move along with them. [`bake`](crate::bake) works out the same for textures.
+
+use std::collections::HashSet;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use flesh_kernel::{Clay, Field, Scar, Vec3};
+use rayon::prelude::*;
+
+use crate::{
+    Coats,
+    bake::{Ground, Near, Seams},
+};
+
+/// Steps of the grid along each side of a brick, and the nodes that those are between.
+pub const STEPS: usize = 4;
+pub const NODES: usize = STEPS + 1;
+/// Nodes of a brick.
+pub const BRICK: usize = NODES * NODES * NODES;
+
+/// How many bricks go in one piece of a file.
+const PIECE: usize = 256;
+
+/// The looks on a creature.
+#[derive(Clone, Debug)]
+pub struct Tint {
+    /// How far it is from one node to the next.
+    pub step: f32,
+    pub bricks: Vec<Brick>,
+}
+
+/// The looks in a small cube somewhere on the surface. The nodes are in order of x, then y, then
+/// z.
+#[derive(Clone, Debug)]
+pub struct Brick {
+    /// The plate that it is on, or `None` for the skin.
+    pub plate: Option<Arc<str>>,
+    /// Which one it is along each axis, on the resting body or in the frame of the plate.
+    pub at: [i32; 3],
+    /// The color that looks add, and how much is left of what is under them.
+    pub colors: Box<[[u8; 4]; BRICK]>,
+    /// How rough and how much like metal they make it, both as much as they cover.
+    pub surfaces: Box<[[u8; 4]; BRICK]>,
+}
+
+impl Tint {
+    /// `field` is the creature at rest with all sculpting on it, and `along` about how many steps
+    /// of the grid it is long. `None` once `is_off` says to stop.
+    ///
+    /// If only some places can look different from a tint from `before`, given as spheres, all
+    /// others are taken from that one.
+    pub fn new(
+        field: &Field,
+        scars: &[Vec<Scar>],
+        coats: &Coats,
+        along: f32,
+        before: Option<(&Self, &[(Vec3, f32)])>,
+        is_off: &AtomicBool,
+    ) -> Option<Self> {
+        let (low, high) = field.bounding_box();
+        // It stays the same when sculpting makes the creature a little larger.
+        let long = (high - low).max_element().max(1e-3).log2();
+        let step = (0.25 * (4.0 * long).round()).exp2() / along;
+        let before = before.filter(|(before, _)| before.step == step);
+        let mut tint = Self {
+            step,
+            bricks: Vec::new(),
+        };
+        if coats.is_blank() {
+            return Some(tint);
+        }
+        let is_touched = |p: Vec3, radius: f32| {
+            before.is_none_or(|(_, spots)| {
+                spots
+                    .iter()
+                    .any(|(middle, reach)| p.distance(*middle) < radius + reach)
+            })
+        };
+        let strands = scars.iter().flatten();
+        let strands = strands.filter(|scar| scar.brush().is_none());
+        let strands: Vec<_> = strands.map(|scar| scar.strand(field)).collect();
+        // It is measured a lot.
+        let field = &field.clone().with_shortcuts();
+        let ground = Ground::new(field, &strands, coats, Vec::new());
+        // Paint is on the body without clay.
+        let height = |clay: Option<&Clay>| clay.map_or(0.0, |clay| clay.high().max(clay.depth()));
+        let sizes = ground.relief_sizes();
+        let has_relief = !sizes.is_empty();
+        let asks_depth = ground.asks_depth();
+        let skin_corner = |p: Vec3, out: Vec3| Corner {
+            relief: ground.reliefs(p, out, &sizes, |p| ground.skin_distance(p)),
+            depth: if asks_depth {
+                ground.depth(p, out)
+            } else {
+                [0.0; 2]
+            },
+        };
+        let on_skin = Sheet {
+            plate: None,
+            distance: &|p| ground.skin_distance(p),
+            outside: &|p| p,
+            is_touched: &is_touched,
+            spots: coats
+                .spots(None)
+                .map(|spots| (spots, height(field.coat().map(|coat| &**coat.clay())))),
+            sizes: &sizes,
+            corner: (has_relief || asks_depth).then_some(&skin_corner),
+            seams: &|p, radius| ground.seams_near(p, radius, None),
+            look: &|p, out, near| ground.skin_tint(p, out, near),
+        };
+        tint.bricks = on_skin.bricks([low, high], step, is_off)?;
+        for (i, plate) in field.plates().iter().enumerate() {
+            let reach = Vec3::splat(plate.radius + 2.0 * plate.thickness);
+            let middle = plate.inside(plate.center);
+            let plate_corner = |p: Vec3, out: Vec3| Corner {
+                relief: ground.reliefs(p, out, &sizes, |p| ground.plate_distance(i, p)),
+                depth: [0.0; 2],
+            };
+            let spots = coats.spots(Some(&plate.name));
+            let shell = field.shells().get(i).and_then(|shell| shell.as_deref());
+            let on_plate = Sheet {
+                plate: Some(plate.name.clone()),
+                distance: &|q| ground.plate_distance(i, plate.outside(q)),
+                outside: &|q| plate.outside(q),
+                is_touched: &is_touched,
+                spots: spots.map(|spots| (spots, height(shell))),
+                sizes: &sizes,
+                corner: has_relief.then_some(&plate_corner),
+                seams: &|p, radius| ground.seams_near(p, radius, Some(i)),
+                look: &|p, out, near| ground.plate_tint(i, p, out, near),
+            };
+            let space = [middle - reach, middle + reach];
+            tint.bricks.extend(on_plate.bricks(space, step, is_off)?);
+        }
+        if let Some((old, _)) = before {
+            let side = tint.side();
+            let radius = 0.5 * 3f32.sqrt() * side;
+            let is_kept = |brick: &&Brick| {
+                let middle = (glam::IVec3::from_array(brick.at).as_vec3() + 0.5) * side;
+                match &brick.plate {
+                    None => !is_touched(middle, radius),
+                    Some(name) => {
+                        let plate = field.plate(name);
+                        plate.is_some_and(|plate| !is_touched(plate.outside(middle), radius))
+                    }
+                }
+            };
+            tint.bricks
+                .extend(old.bricks.iter().filter(is_kept).cloned());
+        }
+        Some(tint)
+    }
+
+    /// How many pieces [`pack`](Self::pack) makes of it.
+    pub fn pieces(&self) -> usize {
+        1 + self.bricks.len().div_ceil(PIECE)
+    }
+
+    /// One piece of it, to keep in a file.
+    pub fn pack(&self, piece: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let Some(piece) = piece.checked_sub(1) else {
+            bytes.extend(self.step.to_le_bytes());
+            return bytes;
+        };
+        for brick in self.bricks.iter().skip(piece * PIECE).take(PIECE) {
+            // No name is empty, so that says it is the skin.
+            let name = brick.plate.as_deref().unwrap_or_default();
+            bytes.extend((name.len() as u32).to_le_bytes());
+            bytes.extend(name.as_bytes());
+            bytes.extend(brick.at.iter().flat_map(|at| at.to_le_bytes()));
+            bytes.extend(brick.colors.iter().flatten());
+            bytes.extend(brick.surfaces.iter().flatten());
+        }
+        bytes
+    }
+
+    /// Puts all [pieces](Self::pack) together again. `None` if they do not make sense.
+    pub fn unpack(pieces: &[Vec<u8>]) -> Option<Self> {
+        let (first, rest) = pieces.split_first()?;
+        let step = f32::from_le_bytes(first.as_slice().try_into().ok()?);
+        let unpacked = rest.par_iter().map(|piece| {
+            let mut left = piece.as_slice();
+            let mut bricks = Vec::new();
+            while !left.is_empty() {
+                let size = u32::from_le_bytes(*left.split_off(..4)?.first_chunk()?);
+                let name = std::str::from_utf8(left.split_off(..size as usize)?).ok()?;
+                let mut at = [0; 3];
+                for at in &mut at {
+                    *at = i32::from_le_bytes(*left.split_off(..4)?.first_chunk()?);
+                }
+                let mut shades = || {
+                    let (all, _) = left.split_off(..4 * BRICK)?.as_chunks();
+                    Some(Box::new(*all.first_chunk()?))
+                };
+                bricks.push(Brick {
+                    plate: (!name.is_empty()).then(|| name.into()),
+                    at,
+                    colors: shades()?,
+                    surfaces: shades()?,
+                });
+            }
+            Some(bricks)
+        });
+        let bricks = unpacked.collect::<Option<Vec<_>>>()?.concat();
+        Some(Self { step, bricks })
+    }
+
+    /// How far it is from one brick to the next.
+    pub fn side(&self) -> f32 {
+        STEPS as f32 * self.step
+    }
+}
+
+/// How far down in a fold a point is and how far out on an edge, for each size that looks ask for.
+pub(crate) type Relief = Vec<[f32; 2]>;
+
+/// What is found out only at the corners of a brick, as it is slow and changes little.
+pub(crate) struct Corner {
+    pub relief: Relief,
+    /// How thin the flesh is and how much bone is close below.
+    pub depth: [f32; 2],
+}
+
+type LookAt<'a> = dyn Fn(Vec3, Vec3, Near) -> Stain + Sync + 'a;
+
+/// What a look comes to at a point: a color and how much is left of what is under it, how rough
+/// it is and how much of a metal.
+pub(crate) type Stain = (Vec3, f32, f32, f32);
+
+/// A surface that gets bricks. All points are in its own frame.
+struct Sheet<'a> {
+    plate: Option<Arc<str>>,
+    distance: &'a (dyn Fn(Vec3) -> f32 + Sync),
+    /// Where a point is on the creature.
+    outside: &'a (dyn Fn(Vec3) -> Vec3 + Sync),
+    /// Whether anything within this far of a point of the creature may have changed.
+    is_touched: &'a (dyn Fn(Vec3, f32) -> bool + Sync),
+    /// Balls around all that has a look, if that is not everywhere, and how much further from
+    /// there the surface can be.
+    spots: Option<(Vec<(Vec3, f32)>, f32)>,
+    /// The sizes of folds and edges that looks ask for.
+    sizes: &'a [u8],
+    /// Finds out about a corner, if looks ask for any of that.
+    corner: Option<&'a (dyn Fn(Vec3, Vec3) -> Corner + Sync)>,
+    /// Finds what can make a seam within this far of a point.
+    seams: &'a (dyn Fn(Vec3, f32) -> Seams + Sync),
+    /// Takes a point of the creature and which way is out there, and what is known about its
+    /// brick.
+    look: &'a LookAt<'a>,
+}
+
+impl Sheet<'_> {
+    fn bricks(&self, space: [Vec3; 2], step: f32, is_off: &AtomicBool) -> Option<Vec<Brick>> {
+        let side = STEPS as f32 * step;
+        let [low, high] = space.map(|p| (p / side).floor().as_ivec3());
+        // Cubes that halve until they are bricks, without those that have no surface in them.
+        let widest = (high - low).max_element().max(0) as u32 + 1;
+        let mut wide = widest.next_power_of_two() as i32;
+        let mut cubes = vec![low];
+        // The cubes near any look, for bricks and for each size above them.
+        let marks = self.spots.as_ref().map(|(spots, more)| {
+            let near = spots.par_iter().flat_map_iter(|(middle, reach)| {
+                let ends = [-1.0, 1.0].map(|way| {
+                    let p = (*middle + Vec3::splat(way * (reach + more))) / side;
+                    (p.floor().as_ivec3() - low).clamp(glam::IVec3::ZERO, high - low)
+                });
+                let [a, b] = ends;
+                (a.x..=b.x).flat_map(move |x| {
+                    (a.y..=b.y)
+                        .flat_map(move |y| (a.z..=b.z).map(move |z| glam::IVec3::new(x, y, z)))
+                })
+            });
+            let mut marks = vec![near.collect::<HashSet<_>>()];
+            while marks.len() <= wide.ilog2() as usize {
+                let last = &marks[marks.len() - 1];
+                marks.push(last.iter().map(|at| *at / 2).collect());
+            }
+            marks
+        });
+        loop {
+            let radius = 0.5 * side * wide as f32 * 3f32.sqrt();
+            cubes = cubes
+                .into_par_iter()
+                .filter(|at| {
+                    let marks = marks.as_ref().map(|marks| &marks[wide.ilog2() as usize]);
+                    if marks.is_some_and(|marks| !marks.contains(&((*at - low) / wide))) {
+                        return false;
+                    }
+                    let middle = (at.as_vec3() + 0.5 * wide as f32) * side;
+                    // Distances are not exact everywhere, and posed skin can be a bit elsewhere.
+                    (self.is_touched)((self.outside)(middle), radius)
+                        && (self.distance)(middle).abs() < 1.6 * radius + step
+                })
+                .collect();
+            if wide == 1 {
+                break;
+            }
+            wide /= 2;
+            let parts = (0..8).map(|i| glam::IVec3::new(i & 1, i >> 1 & 1, i >> 2) * wide);
+            let parts: Vec<_> = parts.collect();
+            let split = cubes
+                .iter()
+                .flat_map(|at| parts.iter().map(move |part| *at + *part));
+            cubes = split.collect();
+        }
+        let bricks: Vec<_> = cubes
+            .into_par_iter()
+            .filter_map(|at| self.brick(at, step, is_off))
+            .collect();
+        (!is_off.load(Ordering::Relaxed)).then_some(bricks)
+    }
+
+    /// `None` if there is nothing to see in it.
+    fn brick(&self, at: glam::IVec3, step: f32, is_off: &AtomicBool) -> Option<Brick> {
+        if is_off.load(Ordering::Relaxed) {
+            return None;
+        }
+        let corner = at.as_vec3() * (STEPS as f32 * step);
+        let node = |i: usize| {
+            let at = [i % NODES, i / NODES % NODES, i / NODES / NODES];
+            Vec3::from_array(at.map(|n| n as f32))
+        };
+        // Skin is slow to measure and changes little from node to node, so every other one is
+        // enough.
+        const FEW: usize = STEPS / 2 + 1;
+        let few: [f32; FEW * FEW * FEW] = std::array::from_fn(|i| {
+            let at = [i % FEW, i / FEW % FEW, i / FEW / FEW];
+            let at = Vec3::from_array(at.map(|n| 2.0 * n as f32));
+            (self.distance)(corner + at * step)
+        });
+        let measured = |at: Vec3| {
+            let at = 0.5 * at;
+            let low = at.floor().min(Vec3::splat(FEW as f32 - 2.0));
+            let t = at - low;
+            let [x, y, z] = low.to_array().map(|n| n as usize);
+            let line = |y: usize, z: usize| {
+                let i = x + FEW * (y + FEW * z);
+                (few[i] + (few[i + 1] - few[i]) * t.x, (few[i + 1] - few[i]))
+            };
+            let mix = |a: (f32, f32), b: (f32, f32), t: f32| {
+                (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+            };
+            let [a, b, c, d] = [
+                line(y, z),
+                line(y + 1, z),
+                line(y, z + 1),
+                line(y + 1, z + 1),
+            ];
+            let [near, far] = [mix(a, b, t.y), mix(c, d, t.y)];
+            let (away, along_x) = mix(near, far, t.z);
+            let along_y = (b.0 - a.0) + ((d.0 - c.0) - (b.0 - a.0)) * t.z;
+            (
+                away,
+                Vec3::new(along_x, along_y, far.0 - near.0) / (2.0 * step),
+            )
+        };
+        // What is near the surface, for the folds and edges there.
+        let onto = |at: Vec3| {
+            let (away, steep) = measured(at);
+            let out = steep.normalize_or(Vec3::Y);
+            // What shows there is what the surface next to it looks like.
+            let off = (away / steep.length().max(0.5)).clamp(-4.0 * step, 4.0 * step);
+            (corner + at * step - out * off, out)
+        };
+        let world = |(on, out): (Vec3, Vec3)| {
+            let p = (self.outside)(on);
+            (p, (self.outside)(on + out) - p)
+        };
+        let corners: Option<[Corner; 8]> = self.corner.map(|find| {
+            std::array::from_fn(|i| {
+                let at = [i & 1, i >> 1 & 1, i >> 2].map(|n| (n * STEPS) as f32);
+                let (p, out) = world(onto(Vec3::from_array(at)));
+                find(p, out)
+            })
+        });
+        let side = STEPS as f32 * step;
+        // Nodes are moved onto the surface, by up to a brick.
+        let radius = 0.5 * 3f32.sqrt() * side + side;
+        let seams = (self.seams)((self.outside)(corner + 0.5 * side), radius);
+        let mut colors = Box::new([[0, 0, 0, 255]; BRICK]);
+        let mut surfaces = Box::new([[0; 4]; BRICK]);
+        let mut is_blank = true;
+        for i in 0..BRICK {
+            let (p, out) = world(onto(node(i)));
+            let near = Near {
+                sizes: self.sizes,
+                corners: corners.as_ref(),
+                seams: &seams,
+                part: node(i) / STEPS as f32,
+            };
+            let (color, keep, rough, metal) = (self.look)(p, out, near);
+            if keep > 0.998 {
+                continue;
+            }
+            is_blank = false;
+            let bits = |v: f32| (255.0 * v.clamp(0.0, 1.0)).round() as u8;
+            // Dark colors need more steps than there are, so they are squeezed.
+            let [r, g, b] = color.to_array().map(|v| bits(v.max(0.0).sqrt()));
+            colors[i] = [r, g, b, bits(keep)];
+            surfaces[i] = [bits(rough), bits(metal), 0, 0];
+        }
+        (!is_blank).then(|| Brick {
+            plate: self.plate.clone(),
+            at: at.to_array(),
+            colors,
+            surfaces,
+        })
+    }
+}

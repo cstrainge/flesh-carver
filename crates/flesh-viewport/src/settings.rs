@@ -6,7 +6,8 @@
 
 use flesh_creature::{MaskLabel, Unit};
 use flesh_kernel::{
-    Brush, FatKind, Finish, Floor, Gash, Places, Pupil, Sac, Spread, Veins, Within,
+    Brush, FatKind, Finish, Floor, Gash, PaintBlend, Places, Pupil, Sac, Spread, Stamp, Tip, Veins,
+    Within,
 };
 
 use crate::{
@@ -14,8 +15,11 @@ use crate::{
     MaskBrush, MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
     app::Tunes,
     colors::Color,
-    desk::{Action, Desk, command},
-    expressions, size, sliders,
+    commands,
+    desk::{Action, Desk},
+    expressions,
+    keymap::Role,
+    size, sliders,
     studio::READY_FAT,
     studio::export_groups::label_of,
 };
@@ -237,6 +241,37 @@ fn hint(text: impl Into<String>) -> Setting {
 }
 
 /// All that can be set right now: the tool first, then what is selected, then the creature.
+/// The panel of a plugin's command or tool, made of what it says about its inputs.
+fn plugged(desk: &Desk<'_>) -> Option<Group> {
+    let one = desk.open_plug?;
+    let mut settings = vec![Setting::Hint(format!("{}. From {}.", one.more, one.from))];
+    settings.extend(plug_dials(one));
+    if desk.is_plugin_at_work {
+        let stop = Press::new("Stop", "Takes back all that it did", Action::StopPlug);
+        settings.push(Setting::Buttons(vec![stop]));
+    } else {
+        let run = Press::new(&*one.label, &*one.more, Action::RunPlug(one.id.clone()));
+        settings.push(Setting::Buttons(vec![run]));
+    }
+    Some(Group {
+        title: format!("Plugin: {}", one.label),
+        about: About::Tool,
+        settings,
+    })
+}
+
+fn plug_dials(one: &crate::plugged::Plugged) -> impl Iterator<Item = Setting> {
+    one.dials.iter().map(|dial| {
+        let (id, name) = (one.id.clone(), dial.id.clone());
+        let act = move |value| Action::TurnPlugDial(id.clone(), name.clone(), value);
+        Setting::Slide(Slide {
+            more: dial.more.clone(),
+            counts: dial.is_switch || dial.range[1] >= 20.0,
+            ..Slide::new(&*dial.label, dial.value, dial.range, act)
+        })
+    })
+}
+
 pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     if desk.sets_limits {
         // Nothing else, so that it is clear what they are about.
@@ -250,6 +285,11 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     let dials = desk.dials.iter().enumerate();
     let dials = dials.map(|(i, dial)| {
         let slide = Slide::dial(dial, move |value| Action::Dial(i, value));
+        let slide = match (desk.tunes, &*dial.label) {
+            (Tunes::Lock, "Thickness") => slide.more("How wide the lock is at its root."),
+            (Tunes::Lock, "Fill") => slide.more("How much hair is in it. None makes one hair."),
+            _ => slide,
+        };
         Setting::Slide(match dial.label.strip_suffix(CENTIMETERS) {
             Some(label) => Slide {
                 label: label.to_owned(),
@@ -267,6 +307,11 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     };
     let after = selected.iter().take_while(is_first).count();
     selected.splice(after..after, dials);
+    if let Some(name) = &desk.picked_name
+        && !selected.is_empty()
+    {
+        selected.insert(0, hint(label_of(name)));
+    }
     let [shape, surface] = solid(desk, &mut selected);
     let of_tools = [
         (About::Tool, desk.tool.card().label, tool(desk, desk.tool)),
@@ -274,7 +319,14 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         (About::Selected, "Solid shape", shape),
         (About::Selected, "Solid surface", surface),
     ];
+    let linked = release(desk).filter(|_| desk.tool == Tool::Select && desk.marks.is_empty());
+    let linked = linked.map(|release| Setting::Buttons(vec![release]));
     let on_creature = [
+        (
+            About::Creature,
+            "Linked limbs",
+            linked.into_iter().collect(),
+        ),
         (About::Creature, "Bones", bones(desk)),
         (About::Creature, "Ground", ground(desk)),
     ];
@@ -286,6 +338,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     // A slider or an expression that is being made comes first, because everything else goes into it.
     let shaping = sliders::shaping(desk).into_iter();
     shaping
+        .chain(plugged(desk))
         .chain([titled((About::Creature, "Hidden parts", hidden(desk)))])
         .chain(expressions::shaping(desk))
         // All tools work on what this says, so it must never be out of sight.
@@ -451,16 +504,22 @@ fn solid(desk: &Desk<'_>, selected: &mut Vec<Setting>) -> [Vec<Setting>; 2] {
     parts
 }
 
+/// How strongly the bones show.
+pub const BONE_STRENGTH: &str = "Bone strength";
+
 /// Only while they show.
 fn bones(desk: &Desk<'_>) -> Vec<Setting> {
     let slide = Slide::new(
-        "Strength",
+        BONE_STRENGTH,
         desk.bone_strength,
         [0.05, 1.0],
         Action::BoneStrength,
     );
     let slide = slide.between("faint", "solid");
-    let slide = slide.more("How strongly the bones cover the flesh. B hides them.");
+    let slide = slide.more(
+        desk.keymap
+            .tell("How strongly the bones cover the flesh. `B` hides them."),
+    );
     desk.show_bones
         .then_some(Setting::Slide(slide))
         .into_iter()
@@ -526,7 +585,8 @@ fn ground(desk: &Desk<'_>) -> Vec<Setting> {
     let height = Slide::new("Height", floor.height, range, move |height| {
         Action::Floor(Floor { height, ..floor })
     });
-    let more = "The ground stays where you put it while the creature moves. G hides it.";
+    let more = "The ground stays where you put it while the creature moves. `G` hides it.";
+    let more = desk.keymap.tell(more);
     let tilt = |label, which: usize, more| {
         let act = move |degrees: f32| {
             let mut floor = floor;
@@ -574,6 +634,10 @@ fn selected_title(desk: &Desk<'_>) -> &'static str {
         Tunes::Lock if desk.hair_way == HairWay::Comb => "The comb",
         Tunes::Lock if desk.hair_way == HairWay::Paint => "The brush",
         Tunes::Lock if desk.hair_way == HairWay::Style => "The look",
+        Tunes::Lock if desk.hair_way == HairWay::Feathers => match desk.has_lock {
+            true => "This row",
+            false => "The next row",
+        },
         Tunes::Lock if desk.has_lock => "This lock",
         Tunes::Lock => "The next lock",
         Tunes::Web => "This skin",
@@ -601,8 +665,9 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             } else if desk.tunes == Tunes::Nothing && desk.marks.is_empty() {
                 list.push(hint("Click a part to see what you can set about it."));
                 list.push(hint(format!(
-                    "Shift-click to pick several, or {}-drag a box around them.",
-                    command()
+                    "{}-click to pick several, or {}-drag a box around them.",
+                    desk.keymap.cap(Role::Smooth).label(),
+                    desk.keymap.make()
                 )));
             }
         }
@@ -614,6 +679,16 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 play(desk),
                 relax.unless(!desk.is_posed, "It is at rest"),
             ]));
+            for (index, dial) in desk.face_dials.iter().enumerate() {
+                let act = move |to| Action::OpenFace(index, to);
+                let mut slide =
+                    Slide::new(&*dial.label, dial.value, dial.range, act).more(dial.more);
+                if dial.is_jaw {
+                    slide = slide.degrees();
+                }
+                slide.ends = Some(["Shut", "Open"]);
+                list.push(Setting::Slide(slide));
+            }
             if desk.has_gaze {
                 let more = "Turns all eyes to where you are looking from";
                 let look = Press::new("Look at me", more, Action::LookAtMe);
@@ -733,7 +808,7 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 list.push(hint(format!(
                     "Hold {} and draw a line. From one finger down and up the next, it fills in \
                      between them.",
-                    command()
+                    desk.keymap.make()
                 )));
                 list.push(hint("Click a web to tune it, or drag it to pull its edge."));
             }
@@ -750,7 +825,7 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             if desk.dials.is_empty() && desk.tone.is_none() {
                 list.push(hint(format!(
                     "Hold {} and drag {}",
-                    command(),
+                    desk.keymap.make(),
                     desk.muscles.hint()
                 )));
             }
@@ -778,13 +853,15 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             } else if desk.fattens_spot {
                 list.push(hint("Try a big belly, or skinny legs."));
             } else {
-                let fat = Slide::new("Build", desk.fat, [-1.0, 1.0], Action::Fat);
+                let fat = Slide::new("Build", desk.fat, [-1.0, 1.0], Action::Fat)
+                    .more("How much fat is on the whole creature.");
                 list.push(Setting::Slide(fat.between("bony", "plump")));
             }
             let tight = Slide::new("Skin", desk.tight, [0.0, 1.0], Action::Tight)
                 .more("Pulls the skin in until bones and muscles stop it.");
             list.push(Setting::Slide(tight.between("as shaped", "tight")));
-            let jiggle = Slide::new("Jiggle", desk.jiggle, [0.0, 1.0], Action::Jiggle);
+            let jiggle = Slide::new("Jiggle", desk.jiggle, [0.0, 1.0], Action::Jiggle)
+                .more("How far fat swings on after a movement.");
             list.push(Setting::Slide(jiggle.between("firm", "waterbed")));
             let squish = Slide::new("Squish", desk.squish, [0.0, 1.0], Action::Squish)
                 .more("How much it gives way where it meets the ground. Bone stops it.");
@@ -829,7 +906,7 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
         Tool::Cut => list.push(hint("Undo brings it back.")),
         Tool::Duplicate => match desk.to_match {
             None => list.push(hint("Click the limb that is done first.")),
-            Some(0) => list.push(hint("Now Shift-click another one.")),
+            Some(0) => list.push(hint(desk.keymap.tell("Now Shift-click another one."))),
             Some(count) => {
                 let more = "Every limb like this one gets what you made on it, at its own size.";
                 let label = match count {
@@ -850,6 +927,10 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 }
             }
         },
+        Tool::Plug(tool) => {
+            let one = desk.plugged.iter().find(|one| one.tool == Some(tool));
+            list.extend(one.into_iter().flat_map(plug_dials));
+        }
         Tool::Fuse => {
             if desk.dots.is_empty() && !desk.is_playing {
                 let text = "Nothing touches yet. Pose two parts against each other first.";
@@ -909,6 +990,7 @@ fn hair(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         Press::new(label, more, Action::Hair(way)).picked(desk.hair_way == way)
     };
     let more = "Every drag lays the hair along the way of your hand. Shift does it too.";
+    let more = &desk.keymap.tell(more);
     list.push(Setting::Choice {
         label: "Drag to",
         options: vec![
@@ -920,21 +1002,29 @@ fn hair(desk: &Desk<'_>, list: &mut Vec<Setting>) {
                 "Style",
                 "Waves, clumps and color for what is there.",
             ),
+            does(HairWay::Feathers, "Feathers", "A whole row out of a limb."),
         ],
     });
-    list.push(hint(if desk.hair_way == HairWay::Comb {
+    list.push(hint(desk.keymap.tell(if desk.hair_way == HairWay::Comb {
         "Hair keeps its length and stays out of the body."
     } else if desk.hair_way == HairWay::Paint {
         "It lies the way you drag, and leaves claws, plates, scales and scars bare unless you \
          start on one. Alt takes hair off, and Shift combs it."
     } else if desk.hair_way == HairWay::Style {
         "Set the look below and drag over hair to give it that. New hair gets it too."
+    } else if desk.hair_way == HairWay::Feathers && desk.has_lock {
+        "Drag the dots on the first and the last feather. The others fan out between them, and \
+         open and shut with the limb."
+    } else if desk.hair_way == HairWay::Feathers {
+        "Pull a row out of a limb, as far as the feathers should be long."
     } else if desk.has_lock {
         "The next lock you pull comes out just like it."
     } else {
         "No fill at all makes a single hair, for a whisker or a lash."
-    }));
-    if desk.hair_way == HairWay::Style || desk.hair_way == HairWay::Pull && desk.has_lock {
+    })));
+    if desk.hair_way == HairWay::Style
+        || matches!(desk.hair_way, HairWay::Pull | HairWay::Feathers) && desk.has_lock
+    {
         let [root, tip] = desk.hair_colors.map(|color| color.to_array());
         list.push(Setting::Colors {
             colors: vec![("Roots", root), ("Tips", tip)],
@@ -1021,17 +1111,17 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     });
     if in_hand.brush == Brush::Trim {
         if !desk.has_stroke {
-            list.push(hint(
+            list.push(hint(desk.keymap.tell(
                 "Drag a line across a part, starting beside it. The shaded side comes off. Hold Alt \
                  to take the other side.",
-            ));
+            )));
         }
         return;
     }
     if !desk.has_stroke {
-        list.push(hint(
+        list.push(hint(desk.keymap.tell(
             "Hold Shift to smooth with any brush. Hold Alt for the opposite of the one in hand.",
-        ));
+        )));
     }
     if !desk.has_stroke {
         list.push(Setting::Switch {
@@ -1065,7 +1155,7 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         brushes.set_width(width);
         Action::Sculpt(brushes)
     });
-    let keys = format!("{}+wheel, or [ and ]", command());
+    let keys = commands::size_keys(desk.keymap);
     list.push(Setting::Slide(size.logarithmic().more(keys)));
     // What moves goes where the hand goes.
     if !brushes.picked.grabs() {
@@ -1075,7 +1165,7 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             brushes.set_strength(in_hand.signed(to));
             Action::Sculpt(brushes)
         });
-        let keys = format!("{}+Shift+wheel", command());
+        let keys = desk.keymap.tell("Ctrl+Shift+wheel");
         list.push(Setting::Slide(slide.more(keys)));
         if desk.has_pen && !desk.has_stroke {
             list.push(Setting::Switch {
@@ -1121,8 +1211,11 @@ fn dress(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         options: places.into(),
     });
     if desk.is_hide_painted {
-        list.push(hint("Drag to paint them on. Alt takes them off."));
-        list.push(paint_size(desk.mask_brush));
+        list.push(hint(
+            desk.keymap
+                .tell("Drag to paint them on. Alt takes them off."),
+        ));
+        list.push(paint_size(desk, desk.mask_brush));
         let more = "Below full strength they are smaller, flatter and further apart";
         list.push(paint_strength(desk.mask_brush, more.to_owned()));
     }
@@ -1247,17 +1340,17 @@ fn vein(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     });
     list.push(Setting::Slide(width.logarithmic()));
     list.push(Setting::Slide(height.between("cracks", "ropes")));
-    list.push(hint(
-        "Drag it to bend it. Delete takes it off, with all that come out of it.",
-    ));
+    list.push(hint(desk.keymap.tell(
+        "Drag it to bend it. `Delete` takes it off, with all that come out of it.",
+    )));
 }
 
 /// How broad the brush for masks is.
-fn paint_size(brush: MaskBrush) -> Setting {
+fn paint_size(desk: &Desk<'_>, brush: MaskBrush) -> Setting {
     let size = Slide::new("Size", brush.width, Brushes::WIDTHS, move |width| {
         Action::MaskBrush(MaskBrush { width, ..brush })
     });
-    let keys = format!("{}+wheel, or [ and ]", command());
+    let keys = commands::size_keys(desk.keymap);
     Setting::Slide(size.logarithmic().more(keys))
 }
 
@@ -1267,6 +1360,36 @@ fn paint_strength(brush: MaskBrush, more: String) -> Setting {
         Action::MaskBrush(MaskBrush { strength, ..brush })
     });
     Setting::Slide(strength.more(more))
+}
+
+/// How the brush for paint touches down.
+fn tip(brush: MaskBrush, list: &mut Vec<Setting>) {
+    let act = move |tip| Action::MaskBrush(MaskBrush { tip, ..brush });
+    let ready = Tip::presets().map(|(label, more, tip)| {
+        Press::new(label, more, act(tip)).picked(brush.tip.is_like(&tip))
+    });
+    list.push(Setting::Choice {
+        label: "Brush",
+        options: ready.into(),
+    });
+    let stamps = Stamp::ALL.map(|(stamp, _, label)| {
+        let tip = Tip { stamp, ..brush.tip };
+        let more = "What it leaves where it touches down";
+        Press::new(label, more, act(tip)).picked(brush.tip.stamp == stamp)
+    });
+    list.push(Setting::Choice {
+        label: "Stamp",
+        options: stamps.into(),
+    });
+    for (label, more, range, field) in TIP {
+        let now = f32::from(*field(&mut brush.tip.clone())) / 100.0;
+        let slide = Slide::new(label, now, range, move |value| {
+            let mut tip = brush.tip;
+            *field(&mut tip) = (100.0 * value).round() as u8;
+            act(tip)
+        });
+        list.push(Setting::Slide(slide.more(more)));
+    }
 }
 
 fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
@@ -1284,20 +1407,19 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         return;
     }
     let brush = desk.mask_brush;
-    list.push(paint_size(brush));
+    list.push(paint_size(desk, brush));
     let picked = desk.picked_mask.and_then(|picked| desk.masks.get(picked));
     let is_solid = picked.is_some_and(MaskLabel::is_solid);
-    let more = format!(
-        "How much one stroke leaves. Go over it again for more. {}+Shift+wheel",
-        command()
-    );
+    let more = "How much one stroke leaves. Go over it again for more. Ctrl+Shift+wheel";
+    let more = desk.keymap.tell(more);
     if is_solid {
-        list.push(hint(
+        list.push(hint(desk.keymap.tell(
             "Each patch you paint moves as one piece. The gaps between them bend. Alt makes it \
              soft again.",
-        ));
+        )));
     } else {
         list.push(paint_strength(brush, more));
+        tip(brush, list);
     }
     let Some(picked) = desk.picked_mask else {
         return;
@@ -1314,11 +1436,13 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         is_on: mask.exports,
         act: Action::ExportMask,
     });
+    let mut below = desk.masks[..picked].iter();
+    let has_below = below.any(|label| label.inside.is_none() && !label.is_solid());
     if !is_solid && !mask.is_locked {
-        finish(mask.finish, list);
+        finish(desk, mask.finish, has_below, list);
     }
     if !is_solid && mask.finish.is_some() {
-        layer(picked, mask, desk.masks.len(), list);
+        layer(picked, mask, desk.masks.len(), has_below, list);
     }
     list.push(Setting::Switch {
         label: "Lock",
@@ -1407,7 +1531,7 @@ fn inside(
         }
         surface(look, list);
     }
-    layer(picked, mask, desk.masks.len(), list);
+    layer(picked, mask, desk.masks.len(), false, list);
     list.push(Setting::Switch {
         label: "Lock",
         more: "Keeps changes off it".to_owned(),
@@ -1424,7 +1548,7 @@ fn inside(
 }
 
 /// How the look of a mask goes with those of the others.
-fn layer(picked: usize, mask: &MaskLabel, count: usize, list: &mut Vec<Setting>) {
+fn layer(picked: usize, mask: &MaskLabel, count: usize, has_below: bool, list: &mut Vec<Setting>) {
     list.push(Setting::Switch {
         label: "Hide",
         more: "Leaves its look out. The paint stays".to_owned(),
@@ -1437,6 +1561,21 @@ fn layer(picked: usize, mask: &MaskLabel, count: usize, list: &mut Vec<Setting>)
         list.push(Setting::Slide(
             slide.more("How well its look covers what is below"),
         ));
+        let press = |(blend, _, name, more)| {
+            Press::new(name, more, Action::MaskBlend(blend)).picked(mask.blend == blend)
+        };
+        list.push(Setting::Choice {
+            label: "Mixes as",
+            options: PaintBlend::ALL.into_iter().map(press).collect(),
+        });
+        if has_below || mask.clings {
+            list.push(Setting::Switch {
+                label: "Only on the one below",
+                more: "Shows only where the layer below it is, even if that is hidden".into(),
+                is_on: mask.clings,
+                act: Action::MaskClings,
+            });
+        }
     }
     let mut moves = Vec::new();
     if picked + 1 < count {
@@ -1573,7 +1712,7 @@ fn materials() -> [Material; 8] {
 /// How much of a mask's look goes to each place by itself: what to call it, what it is, and
 /// which number.
 type Place = (&'static str, &'static str, fn(&mut Places) -> &mut u8);
-const PLACES: [Place; 8] = [
+const PLACES: [Place; 10] = [
     ("Folds", "Down in creases and between scales", |to| {
         &mut to.folds
     }),
@@ -1593,9 +1732,19 @@ const PLACES: [Place; 8] = [
     ("On top", "On what faces up, as dust or snow does", |to| {
         &mut to.top
     }),
-    ("Patchy", "Breaks all of that up into blotches", |to| {
-        &mut to.patchy
+    ("On the one below", "Wherever the layer below it is", |to| {
+        &mut to.below
     }),
+    (
+        "Around the one below",
+        "Along the edge of the layer below it, like a rim",
+        |to| &mut to.around,
+    ),
+    (
+        "Patchy",
+        "Breaks all of that up into blotches. By itself, blotches all over",
+        |to| &mut to.patchy,
+    ),
 ];
 
 /// What the brush makes of a cut.
@@ -1608,6 +1757,61 @@ const GASH: [Cutting; 3] = [
     ("Burnt", "Charred, most of all around the rim", |to| {
         &mut to.burnt
     }),
+];
+
+/// How a brush for paint touches down.
+type Tipping = (
+    &'static str,
+    &'static str,
+    [f32; 2],
+    fn(&mut Tip) -> &mut u8,
+);
+const TIP: [Tipping; 6] = [
+    ("Hardness", "How sharp its edge is", [0.0, 1.0], |tip| {
+        &mut tip.hardness
+    }),
+    (
+        "Spacing",
+        "How far apart the stamps are. At 1 they just touch",
+        [0.08, 2.5],
+        |tip| &mut tip.spacing,
+    ),
+    ("Turn", "Turns each stamp at random", [0.0, 1.0], |tip| {
+        &mut tip.turn
+    }),
+    (
+        "Vary size",
+        "Makes some stamps smaller",
+        [0.0, 1.0],
+        |tip| &mut tip.sizes,
+    ),
+    (
+        "Scatter",
+        "Throws them off to the side",
+        [0.0, 1.0],
+        |tip| &mut tip.scatter,
+    ),
+    (
+        "Vary strength",
+        "Makes some stamps weaker",
+        [0.0, 1.0],
+        |tip| &mut tip.fading,
+    ),
+];
+
+/// What a look does that only textures show.
+type Depth = (&'static str, &'static str, fn(&mut Finish) -> &mut i8);
+const DEPTHS: [Depth; 2] = [
+    (
+        "Height",
+        "Stands out of the skin, or sinks in. Shows in exported textures",
+        |look| &mut look.raised,
+    ),
+    (
+        "Light through",
+        "Lets more light into the flesh, or less. Shows in exported textures",
+        |look| &mut look.light,
+    ),
 ];
 
 /// How a look spreads over its places.
@@ -1635,9 +1839,9 @@ const SPREAD: [Spreading; 5] = [
 ];
 
 /// What the creature looks like where a mask is painted.
-fn finish(finish: Option<Finish>, list: &mut Vec<Setting>) {
+fn finish(desk: &Desk<'_>, finish: Option<Finish>, has_below: bool, list: &mut Vec<Setting>) {
     let none = "The mask is only for other programs";
-    let own = "What you paint gets this look when you export. The view does not show it yet";
+    let own = "What you paint gets this look, here and in what you export";
     let look = finish.unwrap_or(Finish::SCAR);
     list.push(Setting::Choice {
         label: "Skin there",
@@ -1656,13 +1860,46 @@ fn finish(finish: Option<Finish>, list: &mut Vec<Setting>) {
         label: "Material",
         options: materials.into(),
     });
+    let turned = |to: Finish| Action::MaskFinish(Some(to));
+    let color = Finish {
+        keeps_color: !look.keeps_color,
+        ..look
+    };
+    let shine = Finish {
+        keeps_shine: !look.keeps_shine,
+        ..look
+    };
+    list.push(Setting::Choice {
+        label: "It changes",
+        options: vec![
+            Press::new("Color", "Off, the color below stays", turned(color))
+                .picked(!look.keeps_color),
+            Press::new("Shine", "Off, shine, pores and metal stay", turned(shine))
+                .picked(!look.keeps_shine),
+        ],
+    });
     surface(look, list);
-    list.push(hint(
+    for (label, more, field) in DEPTHS {
+        let value = f32::from(*field(&mut look.clone())) / 100.0;
+        let slide = Slide::new(label, value, [-1.0, 1.0], move |v| {
+            let mut look = look;
+            *field(&mut look) = (100.0 * v).round() as i8;
+            Action::MaskFinish(Some(look))
+        });
+        list.push(Setting::Slide(slide.more(more)));
+    }
+    list.push(hint(desk.keymap.tell(
         "Where it goes by itself. Paint for more of it, and Alt wipes it off.",
-    ));
+    )));
     for (label, more, field) in PLACES {
         let mut now = look;
         let value = f32::from(*field(&mut now.places)) / 100.0;
+        let mut only = Places::default();
+        *field(&mut only) = 1;
+        let follows = only.below + only.around > 0;
+        if follows && !has_below && value == 0.0 {
+            continue;
+        }
         let slide = Slide::new(label, value, [0.0, 1.0], move |v| {
             let mut look = look;
             *field(&mut look.places) = (100.0 * v).round() as u8;
@@ -1684,10 +1921,15 @@ fn finish(finish: Option<Finish>, list: &mut Vec<Setting>) {
 
 /// The color of a look, and how it shines.
 fn surface(look: Finish, list: &mut Vec<Setting>) {
-    list.push(Setting::Colors {
-        colors: vec![("Color", look.light().to_array())],
-        act: |colors| Action::MaskColor(colors[0]),
-    });
+    if !look.keeps_color {
+        list.push(Setting::Colors {
+            colors: vec![("Color", look.light().to_array())],
+            act: |colors| Action::MaskColor(colors[0]),
+        });
+    }
+    if look.keeps_shine {
+        return;
+    }
     let mut slide = |label, more: &str, field: fn(&mut Finish) -> &mut u8| {
         let mut now = look;
         let value = f32::from(*field(&mut now)) / 100.0;
@@ -1705,7 +1947,7 @@ fn surface(look: Finish, list: &mut Vec<Setting>) {
 }
 
 fn fan(desk: &Desk<'_>, list: &mut Vec<Setting>) {
-    let key = command();
+    let key = desk.keymap.make();
     let eye = format!(
         "Hold {key} and click the skin to open an eye. Drag its middle to move it, or its edge to \
          shape it."
@@ -1824,7 +2066,10 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                     "{count} parts. Drag one and they all go. Delete takes them out."
                 )));
             }
-            list.extend(link_group(desk));
+            // With nothing selected it is with what belongs to the whole creature.
+            if !desk.marks.is_empty() {
+                list.extend(link_group(desk));
+            }
             list.extend(isolate(desk));
             if desk.is_group_locked.is_some() {
                 list.push(Setting::Own(Own::GroupLock));
@@ -2099,14 +2344,17 @@ fn skin(desk: &Desk<'_>, list: &mut Vec<Setting>) {
 
 fn play(desk: &Desk<'_>) -> Press {
     let label = if desk.is_playing { "Stop" } else { "Play" };
-    let more = "Watch it move between rest and this pose (P)";
+    let more = desk
+        .keymap
+        .tell("Watch it move between rest and this pose (`P`)");
     Press::new(label, more, Action::Play)
         .unless(!desk.can_play, "Move a limb first, then watch it go")
 }
 
 fn animate(desk: &Desk<'_>) -> Press {
     let is_open = desk.timeline.is_some();
-    let more = "Make it move from key pose to key pose, on a timeline (N)";
+    let more = "Make it move from key pose to key pose, on a timeline (`N`)";
+    let more = desk.keymap.tell(more);
     Press::new("Animate", more, Action::Animate(!is_open)).picked(is_open)
 }
 

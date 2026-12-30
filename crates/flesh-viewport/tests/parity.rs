@@ -16,7 +16,7 @@ use wgpu::util::DeviceExt;
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
-    let file = include_str!("../../../pieces/deer.flesh");
+    let file = include_str!("../../flesh-creature/pieces/deer.flesh");
     let list = |name: &str| {
         let from = file.find(&format!("{name} = [")).unwrap();
         file[from..].split_once('[').unwrap().1
@@ -178,7 +178,7 @@ fn run(
     let hide = hide_buffer(device, field);
     let mut clay = ClayBuffer::new(device);
     let mask = mask.map(|mask| (mask, Vec3::X));
-    clay.update(device, &gpu.queue, field, mask);
+    clay.update(device, &gpu.queue, field, mask, None);
     let segments = input(bytemuck::cast_slice(&segments));
     let points_in = input(bytemuck::cast_slice(points));
     let moved = MovedSkin::new(device, &gpu.queue, field);
@@ -217,14 +217,7 @@ fn run(
     let mut map = card.map.borrow_mut();
     let no_map = input(&[0; 64]);
     if is_mapped {
-        map.update(
-            device,
-            &gpu.queue,
-            field,
-            scar_height,
-            (&shape, &moved),
-            &Change::all(),
-        );
+        map.update(gpu, field, scar_height, (&shape, &moved), &Change::all());
         shape.push((10, map.buffer()));
     } else {
         shape.push((10, &no_map));
@@ -704,6 +697,33 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
     Arc::new(clay)
 }
 
+/// A leg that lay on a flank and swung off it, with clay over both.
+fn uncovered() -> Field {
+    let joint = |at: [f32; 3], radius: f32| Joint::new(Vec3::from(at), radius, 0.03);
+    let mut body = Armature::new("rump", joint([-0.3, 0.0, 0.0], 0.1));
+    let chest = joint([0.3, 0.0, 0.0], 0.1);
+    let chest = body.grow(Armature::ROOT, "chest", chest, Bone::default());
+    let hip = joint([0.0, 0.0, 0.07], 0.05);
+    let hip = body.sprout(Armature::ROOT, Some((chest, 0.5)), "hip", hip);
+    let foot = joint([0.2, 0.0, 0.1], 0.04);
+    body.grow(hip, "foot", foot, Bone::default());
+    let mold = body.compile().unwrap();
+    let mut clay = Clay::new(mold.clone());
+    for x in [0.08, 0.16] {
+        let mut stroke = Scar::sculpting(Brush::Clay, 0.03, 1.0);
+        for i in -20..=20 {
+            let from = Vec3::new(x, 0.005 * i as f32, 1.0);
+            stroke.extend(clay.bind(mold.raycast(from, -Vec3::Z).unwrap()));
+        }
+        clay.add(&[stroke]);
+    }
+    let mut pose = Pose::default();
+    pose.bend(hip, Quat::from_rotation_z(1.7));
+    let mut posed = body.compile_posed(&pose).unwrap();
+    posed.set_clay(Some(Arc::new(clay)));
+    posed
+}
+
 /// The same body in another pose with clay, some patches of which keep their shape.
 fn solid_clay(rest: &Field, posed: &Field) -> Field {
     let clay = sculpted(rest);
@@ -975,10 +995,59 @@ fn shader_and_kernel_agree() {
         (bony, smooth()),
         (plump, smooth()),
         (touching, smooth()),
+        (uncovered(), smooth()),
         (arm, scarred),
     ];
     for (field, scars) in fields {
         compare(&card, field, scars);
+    }
+}
+
+/// What a normal is measured from, less what is there without measuring one. The last number
+/// of a point is how far around it.
+const MEASURE_SHADER: &str = "
+@group(1) @binding(0) var<storage, read> points: array<vec4f>;
+@group(1) @binding(1) var<storage, read_write> distances: array<f32>;
+
+@compute @workgroup_size(64)
+fn probe(@builtin(global_invocation_id) id: vec3u) {
+    count_all();
+    if id.x < arrayLength(&points) {
+        let p = points[id.x];
+        let there = field_distance(p.xyz);
+        clay_measure(p.xyz, p.w, flesh_near(p.xyz, 1.0).skin);
+        distances[id.x] = field_distance(p.xyz) - there;
+        clay_measured();
+    }
+}
+";
+
+/// To measure a normal, clay is looked at more broadly. It must stay as high as it is, or what
+/// is buried under it, like the root of a claw, counts as the surface.
+#[test]
+fn clay_stays_as_high_while_a_normal_is_measured() {
+    let Some(card) = Card::open() else {
+        return;
+    };
+    let arm = clawed_arm().compile().unwrap();
+    let mut carved = arm.clone();
+    carved.set_clay(Some(sculpted(&arm)));
+    let (plated, _) = plated();
+    for field in [carved, sculpted_plates(&plated)] {
+        let (middle, radius) = field.bounding_sphere();
+        let mut points = Vec::new();
+        for i in 0..4000 {
+            let (x, y) = ((i % 80) as f32 / 40.0 - 1.0, (i / 80) as f32 / 25.0 - 1.0);
+            let from = middle + radius * Vec3::new(x, y, 1.5);
+            if let Some(p) = field.raycast(from, -Vec3::Z) {
+                points.push(p.extend([2e-4, 1e-3][i % 2]).into());
+            }
+        }
+        assert!(points.len() > 200, "{}", points.len());
+        let none = ScarRelief::default();
+        let off = run(&card, &field, &none, None, &points, true, MEASURE_SHADER);
+        let most = off.iter().fold(0.0, |most: f32, off| most.max(off.abs()));
+        assert!(most < 5e-4, "off by {most}");
     }
 }
 
@@ -1151,13 +1220,12 @@ fn compare(card: &Card, mut field: Field, scars: ScarRelief) {
                 near.fold((kernel, kernel), |(low, high), d| (low.min(d), high.max(d)));
             is_solid && kernel < -0.005 && (low - slack..high + slack).contains(&shader)
         };
-        // Where a limb folds shut, clay belongs to whichever side is nearer on the mold. Within
-        // a fraction of a millimeter of the crease rounding picks one of them.
+        // Where a limb folds shut, clay belongs to whichever side is nearer on the mold. Right
+        // on the crease rounding picks one of them.
         let is_on_crease = || {
             let ways = [Vec3::X, Vec3::Y, Vec3::Z].map(|way| [way, -way]);
-            let ways = ways.as_flattened().iter().copied();
-            let near = ways.flat_map(|way| [1e-4 * way, 3e-4 * way]).map(|away| {
-                let p = Vec3::new(point[0], point[1], point[2]) + away;
+            let near = ways.as_flattened().iter().map(|way| {
+                let p = Vec3::new(point[0], point[1], point[2]) + 1e-4 * way;
                 field.distance(p).value
             });
             let (low, high) =

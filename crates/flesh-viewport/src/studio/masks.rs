@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Finish, Mask, Scar, Vec3, Within};
+use flesh_kernel::{Finish, Mask, PaintBlend, Scar, Stamp, Tip, Vec3, Within};
 
-use super::{Change, Studio};
+use super::{Change, Place, Studio};
 use crate::OrbitCamera;
 
 /// The masks of a creature, and the one in hand.
@@ -16,7 +16,7 @@ pub(super) struct Masks {
     /// Whether the one in hand shows.
     is_open: bool,
     /// How many changes there were when its look began to change, until that is one change.
-    tuned: Option<usize>,
+    tuned: Option<Place>,
     /// Its paint. It is only worked out while it shows.
     pub shown: Option<Mask>,
 }
@@ -38,6 +38,9 @@ pub struct MaskBrush {
     pub width: f32,
     /// How much paint one stroke leaves at most, up to 1.
     pub strength: f32,
+    /// How it touches down. Each stroke gets a seed of its own.
+    #[serde(default)]
+    pub tip: Tip,
 }
 
 impl Default for Masks {
@@ -48,6 +51,7 @@ impl Default for Masks {
             brush: MaskBrush {
                 width: 0.07,
                 strength: 1.0,
+                tip: Tip::default(),
             },
             is_open: false,
             tuned: None,
@@ -93,6 +97,7 @@ impl Studio {
         self.masks.brush = MaskBrush {
             width: brush.width.clamp(narrow, wide),
             strength: brush.strength.clamp(0.05, 1.0),
+            tip: brush.tip,
         };
     }
 
@@ -196,9 +201,7 @@ impl Studio {
         self.masks.is_open = true;
         if self.masks.labels.is_empty() {
             let old = self.swap_labels(vec![MaskLabel::new(self.free_name("mask", None))]);
-            self.changes
-                .push((self.strokes.len(), Change::FirstMask(old)));
-            self.undone.clear();
+            self.did(Change::FirstMask(old));
         }
         self.follow_mask();
         let Some(picked) = self.picked_mask() else {
@@ -210,7 +213,17 @@ impl Studio {
         let strength = self.masks.brush.strength;
         let strength = if is_solid { 1.0 } else { strength };
         let strength = if wipes { -strength } else { strength };
-        let blank = Scar::painting(name, self.mask_width(), strength);
+        let mut tip = self.masks.brush.tip;
+        if is_solid {
+            tip = Tip::default();
+        } else if tip.stamp != Stamp::Round || tip.varies() {
+            let sum = hit.to_array().map(f32::to_bits).into_iter();
+            let sum = sum.fold(self.strokes.len() as u32, |sum, bits| {
+                (sum ^ bits).wrapping_mul(0x0100_0193)
+            });
+            tip.seed = (sum >> 16) as u16;
+        }
+        let blank = Scar::painting(name, self.mask_width(), strength).with_tip(tip);
         self.sculpt_with(blank, camera, ray)
     }
 
@@ -311,17 +324,32 @@ impl Studio {
         if self.masks.labels == old {
             return;
         }
-        if self.masks.tuned != Some(self.changes.len()) {
+        if self.masks.tuned != Some(self.place()) {
             let change = Change::Masks(old, self.strokes.clone());
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
-            self.masks.tuned = Some(self.changes.len());
+            self.did(change);
+            self.masks.tuned = Some(self.place());
         }
     }
 
     pub fn finish_release(&mut self) {
         if self.masks.tuned.take().is_some() && self.has_fat_masks() {
             self.repose();
+        }
+    }
+
+    /// Changes how the color of the look of a mask mixes with what is below.
+    pub fn set_mask_blend(&mut self, mask: usize, blend: PaintBlend) {
+        let label = self.masks.labels.get(mask);
+        if label.is_some_and(|label| !label.is_locked) {
+            self.relabel(mask, |label| label.blend = blend);
+        }
+    }
+
+    /// Shows the look of a mask only where the one below it is, or everywhere.
+    pub fn cling_mask(&mut self, mask: usize, clings: bool) {
+        let label = self.masks.labels.get(mask);
+        if label.is_some_and(|label| !label.is_locked) {
+            self.relabel(mask, |label| label.clings = clings);
         }
     }
 
@@ -391,15 +419,14 @@ impl Studio {
 
     /// Makes one step to undo of new masks and of what `keep` leaves of every scar.
     fn change_masks(&mut self, labels: Vec<MaskLabel>, keep: impl Fn(&Scar) -> Option<Scar>) {
-        // The place of a stroke stays, because undo goes by the number of strokes.
+        // The place of a stroke stays, because others are known by their number.
         let strokes = self.strokes.iter();
         let strokes = strokes
             .map(|stroke| stroke.iter().filter_map(&keep).collect())
             .collect();
         let labels = self.swap_labels(labels);
         let change = Change::Masks(labels, std::mem::replace(&mut self.strokes, strokes));
-        self.changes.push((self.strokes.len(), change));
-        self.undone.clear();
+        self.did(change);
         self.repose();
     }
 
@@ -480,7 +507,7 @@ impl Studio {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::PathBuf;
 
     use flesh_creature::Document;
@@ -489,7 +516,7 @@ mod tests {
     use super::*;
 
     /// A ball of clay with an arm on either side, seen from the front.
-    fn beast(name: &str) -> (Studio, OrbitCamera, PathBuf) {
+    pub(in super::super) fn beast(name: &str) -> (Studio, OrbitCamera, PathBuf) {
         let folder = std::env::temp_dir().join(format!("flesh-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("beast.flesh");
@@ -508,7 +535,13 @@ mod tests {
         (studio, camera, path)
     }
 
-    fn stroke(studio: &mut Studio, camera: &OrbitCamera, from: Vec3, to: Vec3, wipes: bool) {
+    pub(in super::super) fn stroke(
+        studio: &mut Studio,
+        camera: &OrbitCamera,
+        from: Vec3,
+        to: Vec3,
+        wipes: bool,
+    ) {
         let [a, b] = [from, to].map(|p| camera.locate(p));
         let ray = |t: f32| camera.ray(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
         assert!(studio.mask_press(camera, ray(0.0), wipes));
@@ -561,6 +594,102 @@ mod tests {
         assert!(paint(&studio, 0.06, 0.0) > 0.95);
         studio.redo();
         assert_eq!(paint(&studio, 0.06, 0.0), half);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_even_patch_of_paint_is_there_all_over() {
+        let (mut studio, camera, path) = beast("mask-even");
+        let hard = Tip {
+            hardness: 100,
+            stamp: Stamp::Square,
+            ..Tip::default()
+        };
+        let brush = studio.mask_brush();
+        let hard = MaskBrush {
+            width: 0.09,
+            tip: hard,
+            ..brush
+        };
+        studio.set_mask_brush(hard);
+        for y in [-0.03, -0.015, 0.0, 0.015, 0.03] {
+            let [from, to] = [0.03, 0.09].map(|x| Vec3::new(x, y, 0.0));
+            stroke(&mut studio, &camera, from, to, false);
+        }
+        let mask = studio.shown_mask().unwrap();
+        let (spots, reach) = mask.spots(None);
+        for i in 0..40 {
+            let x = 0.04 + 0.001 * i as f32;
+            assert!(paint(&studio, x, 0.0) > 0.99);
+            let hit = studio.flesh().raycast(Vec3::new(x, 0.0, 5.0), -Vec3::Z);
+            let hit = hit.unwrap();
+            assert!(
+                spots.iter().any(|spot| spot.distance(hit) < reach),
+                "nothing at {x}"
+            );
+        }
+        studio.set_mask_brush(MaskBrush {
+            width: 0.2,
+            ..brush
+        });
+        stroke(&mut studio, &camera, Vec3::X * 0.03, Vec3::X * 0.09, true);
+        for i in 0..40 {
+            let left = paint(&studio, 0.04 + 0.001 * i as f32, 0.0);
+            assert!(left < 0.01, "{i}: {left}");
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn stamps_are_the_same_on_both_sides_and_after_saving() {
+        let (mut studio, camera, path) = beast("mask-stamps");
+        let look = |studio: &Studio, side: f32| -> Vec<f32> {
+            let mask = studio.shown_mask().unwrap().on(studio.flesh());
+            let at = |i: usize| {
+                let [x, y] = [
+                    0.02 + 0.001 * (i % 80) as f32,
+                    0.001 * (i / 80) as f32 - 0.025,
+                ];
+                let from = Vec3::new(side * x, y, 5.0);
+                let hit = studio.flesh().raycast(from, -Vec3::Z);
+                hit.map_or(0.0, |hit| mask.at(hit, None))
+            };
+            (0..80 * 50).map(at).collect()
+        };
+        let apart = |a: &[f32], b: &[f32]| {
+            let all = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+            all.sum::<f32>() / a.len() as f32
+        };
+        let [from, to] = [0.035, 0.085].map(|x| Vec3::X * x);
+        let mut soft = Vec::new();
+        for (name, _, tip) in Tip::presets() {
+            let brush = studio.mask_brush();
+            studio.set_mask_brush(MaskBrush {
+                width: 0.05,
+                tip,
+                ..brush
+            });
+            stroke(&mut studio, &camera, from, to, false);
+            let left = look(&studio, 1.0);
+            let sum = left.iter().sum::<f32>() / left.len() as f32;
+            assert!((0.01..0.9).contains(&sum), "{name} covers {sum}");
+            let off = apart(&left, &look(&studio, -1.0));
+            assert!(off < 0.02 * sum, "{name} is {off} off on the other side");
+            if soft.is_empty() {
+                soft.clone_from(&left);
+            } else {
+                assert!(apart(&left, &soft) > 0.01, "{name} is like a soft one");
+            }
+            studio.save().unwrap();
+            let mut again = Studio::open(Document::open(&path).unwrap()).unwrap();
+            again.show_masks(true);
+            let off = apart(&left, &look(&again, 1.0));
+            assert!(off < 0.03 * sum, "{name} is {off} off after saving");
+            studio.undo();
+            studio.redo();
+            assert_eq!(left, look(&studio, 1.0), "{name}");
+            studio.undo();
+        }
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

@@ -45,7 +45,8 @@
 //!   of each. A gouge in a plate has the plate's name there and is measured from
 //!   the plate's middle. `press` at the end is how hard the pen pressed there, from 0 to 1,
 //!   and is left out where it is 1. A stroke with `tapers` at the end of its first line is
-//!   narrower too where the pen pressed less.
+//!   narrower too where the pen pressed less. An `edge` with `spares` there hardly cuts into
+//!   what bulges beside it. Without the word it planes that off, as they all did once.
 //! - `trim` slices off what hangs past a line. Its four points are the ends of the line, how
 //!   deep it goes, and one on the side that comes off.
 //! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony`, `vein`, `flat`, `pinch`
@@ -58,7 +59,9 @@
 //!   much.
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
 //!   the name keeps it out of exports. After that can come `hidden`, which leaves its look
-//!   out, `locked`, and `strength` with how much of its look shows. `inside` and a thickness
+//!   out, `locked`, and `strength` with how much of its look shows. `blend`
+//!   and a word such as `multiply` say how its color mixes with what is below, and
+//!   `clings` that it only shows where the mask before it is. `inside` and a thickness
 //!   make it a layer inside the creature, or `bones` or `muscles` for one that is where those
 //!   are, which shows where a stroke with `cuts` (and `ragged`, `wet` or `burnt`, each with how
 //!   much, for what the cut looks like) at the end of
@@ -66,11 +69,19 @@
 //!   lies on top of those of earlier ones. `look #955F57 0.64 0` at the end is what the creature
 //!   looks like there: a color, how much it shines from 0 to 1, and how much is left of the
 //!   pores. `metal` and a number from 0 to 1 can follow, and then where it goes by itself:
-//!   `folds`, `seams`, `edges`, `bone`, `thin`, `muscle` and `top`, each with how much, and `patchy`.
+//!   `folds`, `seams`, `edges`, `bone`, `thin`, `muscle`, `top`, `below` (where the mask before it is) and
+//!   `around` (along the edge of that), each with how much, and `patchy`, which
+//!   breaks that up into blotches, or makes some all over if there is nothing else.
 //!   What is not there is 0. `size`, `contrast`, `blotches` and `seed` say how it spreads there,
 //!   and are 0.5 and for the last one 0 if they are not there. `wears` says how deep it wears the
-//!   surface off, to show what is inside. `paint` is a stroke on one: the name of the mask,
-//!   the width, and how much paint, which is negative if it wiped paint off.
+//!   surface off, to show what is inside. `raised` says how far it stands out of the surface and
+//!   `light` how much more light it lets into the flesh, both down to -1 for the opposite.
+//!   `colorless` and `shineless` leave the color or the shine there as it is. `paint` is a stroke on one: the name of the mask,
+//!   the width, and how much paint, which is negative if it wiped paint off. `tip` after that is
+//!   how the brush touches down: the shape of its stamp, and `hard`, `apart`, `turned`, `sized`,
+//!   `strewn` and `fading` where they are not as in a plain round one, such as
+//!   `paint mud 0.02 1 tip splatter apart 1.2 turned 1 seed 4711`. `seed` picks one of the many
+//!   ways to be random, and `flipped` makes it a mirror image.
 //!   At the end of the line of any stroke, `slider` and the name of a slider of the creature
 //!   say that the stroke comes and goes with it: `crease 0.004 0.5 slider wrinkled`.
 //!   Before that, `bones` says that it is on the bones inside of the flesh and not on the skin.
@@ -79,8 +90,13 @@
 //!   is measured the way the bone lies: to its side, along it, and to its front.
 //!   After that, `look` tells what the hairs are like, if they are not plain brown ones. All its
 //!   numbers go from 0 to 1, and what it does not name is 0: `look wave 0.5 tight 0.4 clump 0.3
-//!   frizz 0.1 stray 0.2 root 0.01 0.005 0.02 tip 0.2 0.05 0.4`. The colors are red, green and
+//!   frizz 0.1 stray 0.2 fur 1 root 0.01 0.005 0.02 tip 0.2 0.05 0.4`. The colors are red, green and
 //!   blue, in linear light.
+//! - `feathers` is a row of them: how wide each is from its shaft, how closed it is from 0 for
+//!   fluff to 1 for a blade, and the points of the line that their roots are on. Then `row` with
+//!   how many there are, and two for each point: which way a feather there goes, as long as it
+//!   is, and which way its flat side looks. They are measured as for `hair`. The first and the
+//!   last point count, and the feathers between them share the turn.
 //! - `lift` goes on with the same stroke elsewhere, where the brush left the flesh.
 //! - `bone` and `spline` tell where the points of a limb were, as its `points` in the
 //!   creature's file. Bones go by the number of a point, so when the file has gained
@@ -97,8 +113,9 @@
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
 use flesh_kernel::{
-    Anchor, Armature, Brush, Coords, FatKind, Finish, Floor, Gash, HairLook, Move, Places, Quat,
-    Scar, Spread, Stance, Vec2, Vec3, Within,
+    Anchor, Armature, Brush, Coords, FatKind, FeatherRow, Finish, Floor, Gash, HairLook,
+    MOST_FEATHERS, Move, PaintBlend, Places, Quat, Quill, Scar, Spread, Stamp, Stance, Tip, Vec2,
+    Vec3, Within,
 };
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
@@ -110,6 +127,8 @@ use std::{fs, io};
 
 /// Comes before the path of a lock of hair.
 const ALONG: &str = "along ";
+/// Comes before how many feathers are in a row, and how they lie.
+const ROW: &str = "row ";
 /// Comes before what its hairs are like.
 const LOOK: &str = "look ";
 
@@ -128,6 +147,19 @@ const PRESS: &str = "press";
 
 /// Says of a stroke that it is narrower where the pen pressed less.
 const TAPERS: &str = "tapers";
+/// What a look does besides its color and shine.
+const RAISED: &str = "raised";
+const LIGHT: &str = "light";
+/// What a look leaves as it is.
+const KEEPS_COLOR: &str = "colorless";
+const KEEPS_SHINE: &str = "shineless";
+/// Before how a brush for paint touches down.
+const TIP: &str = "tip";
+const SEED: &str = "seed";
+const FLIPPED: &str = "flipped";
+
+/// Says of an `edge` that it hardly cuts into what bulges beside it.
+const SPARES: &str = "spares";
 
 /// Ends the line of a stroke that opens the skin.
 const CUTS: &str = "cuts";
@@ -220,6 +252,10 @@ pub struct MaskLabel {
     pub finish: Option<Finish>,
     /// How much of its look shows, from 0 to 100.
     pub strength: u8,
+    /// How the color of its look mixes with what is below.
+    pub blend: PaintBlend,
+    /// Whether it only shows where the one below it is.
+    pub clings: bool,
     /// Whether its look is left out altogether.
     pub is_hidden: bool,
     /// Whether it is safe from brushes and other changes.
@@ -232,6 +268,15 @@ pub struct MaskLabel {
 }
 
 impl MaskLabel {
+    /// Whether its look goes by where the mask below it is.
+    pub fn follows(&self) -> bool {
+        let goes = |finish: Finish| finish.places.below > 0 || finish.places.around > 0;
+        self.inside.is_none()
+            && self
+                .finish
+                .is_some_and(|finish| self.clings || goes(finish))
+    }
+
     /// One without any look, which comes out as a texture.
     pub fn new(name: impl Into<Arc<str>>) -> Self {
         Self {
@@ -239,6 +284,8 @@ impl MaskLabel {
             exports: true,
             finish: None,
             strength: 100,
+            blend: PaintBlend::Normal,
+            clings: false,
             is_hidden: false,
             is_locked: false,
             inside: None,
@@ -265,6 +312,7 @@ impl MaskLabel {
 }
 
 /// The `carving` block of a creature's file.
+#[derive(Clone)]
 pub(crate) struct Carved {
     /// The block as it is in the file, or as it would be if it came from an older one.
     kept: String,
@@ -602,6 +650,12 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
         if mask.strength < 100 {
             let _ = write!(text, " strength {}", f32::from(mask.strength) / 100.0);
         }
+        if mask.blend != PaintBlend::Normal {
+            let _ = write!(text, " blend {}", mask.blend.word());
+        }
+        if mask.clings {
+            text += " clings";
+        }
         if let Some(within) = mask.inside {
             text += " inside ";
             match within {
@@ -698,6 +752,19 @@ fn look(finish: Option<Finish>) -> String {
                 let _ = write!(text, " {word} {}", f32::from(much) / 100.0);
             }
         }
+        for (word, much) in [(RAISED, finish.raised), (LIGHT, finish.light)] {
+            if much != 0 {
+                let _ = write!(text, " {word} {}", f32::from(much) / 100.0);
+            }
+        }
+        for (word, keeps) in [
+            (KEEPS_COLOR, finish.keeps_color),
+            (KEEPS_SHINE, finish.keeps_shine),
+        ] {
+            if keeps {
+                let _ = write!(text, " {word}");
+            }
+        }
         text
     })
 }
@@ -768,6 +835,26 @@ fn stroke_text(stroke: &[Scar]) -> String {
         if i == 0 && scar.is_in_bone() {
             let _ = write!(text, " {IN_BONE}");
         }
+        let mut tip = scar.tip();
+        if tip != Tip::default() {
+            let _ = write!(text, " {TIP} {}", tip.stamp.word());
+            let plain = Tip::default();
+            for (word, field) in Tip::NUMBERS {
+                let much = *field(&mut tip);
+                if much != *field(&mut plain.clone()) {
+                    let _ = write!(text, " {word} {}", f32::from(much) / 100.0);
+                }
+            }
+            if tip.seed > 0 {
+                let _ = write!(text, " {SEED} {}", tip.seed);
+            }
+            if tip.is_flipped {
+                let _ = write!(text, " {FLIPPED}");
+            }
+        }
+        if scar.spares() {
+            let _ = write!(text, " {SPARES}");
+        }
         if scar.tapers() {
             let _ = write!(text, " {TAPERS}");
         }
@@ -792,12 +879,17 @@ fn stroke_text(stroke: &[Scar]) -> String {
             }
             text += "\n";
         }
+        if let Some(row) = scar.row() {
+            let _ = writeln!(text, " {ROW}{}", row_text(row));
+        }
         if let Some(hair) = scar.hair() {
             let along: Vec<_> = hair.iter().map(|p| tuple(*p, 1e5)).collect();
             let _ = writeln!(text, " {ALONG}{}", along.join(" "));
-            if scar.look() != HairLook::default() {
-                let _ = writeln!(text, " {LOOK}{}", look_text(scar.look()));
-            }
+        }
+        if scar.brush().is_some_and(|(brush, _)| brush.grows())
+            && scar.look() != HairLook::default()
+        {
+            let _ = writeln!(text, " {LOOK}{}", look_text(scar.look()));
         }
     }
     text
@@ -810,6 +902,7 @@ fn look_text(look: HairLook) -> String {
         ("clump", look.clump),
         ("frizz", look.frizz),
         ("stray", look.stray),
+        ("fur", look.fur),
     ];
     let mut words: Vec<_> = parts
         .iter()
@@ -821,6 +914,35 @@ fn look_text(look: HairLook) -> String {
         words.push(format!("{word} {red} {green} {blue}"));
     }
     words.join(" ")
+}
+
+fn row_text(row: &FeatherRow) -> String {
+    let quills = row.quills.iter().map(|quill| {
+        let [way, flat] = [(quill.way, 1e5), (quill.flat, 1e4)].map(|(p, fine)| tuple(p, fine));
+        format!(" {way} {flat}")
+    });
+    format!("{}{}", row.count, quills.collect::<String>())
+}
+
+/// `None` if any of it makes no sense.
+fn read_row(text: &str) -> Option<FeatherRow> {
+    let (count, quills) = text.split_once(' ')?;
+    let count = count
+        .parse()
+        .ok()
+        .filter(|n| (1..=MOST_FEATHERS).contains(n))?;
+    let quills = read_tuples(quills)?;
+    let quills = quills.chunks(2).map(|quill| match quill {
+        [way, flat] => Some(Quill {
+            way: *way,
+            flat: *flat,
+        }),
+        _ => None,
+    });
+    Some(FeatherRow {
+        count,
+        quills: quills.collect::<Option<_>>()?,
+    })
 }
 
 /// `None` if any of it makes no sense.
@@ -838,6 +960,7 @@ fn read_look(text: &str) -> Option<HairLook> {
             "clump" => look.clump = next()?,
             "frizz" => look.frizz = next()?,
             "stray" => look.stray = next()?,
+            "fur" => look.fur = next()?,
             "root" => look.root = Vec3::new(next()?, next()?, next()?),
             "tip" => look.tip = Vec3::new(next()?, next()?, next()?),
             _ => return None,
@@ -936,7 +1059,7 @@ type Stretch = (Scar, Vec<Pressed>);
 /// What holds a point, and how hard the pen pressed there.
 type Pressed = (Vec<Anchor>, f32);
 
-const BRUSHES: [Brush; 17] = [
+const BRUSHES: [Brush; 18] = [
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
@@ -951,6 +1074,7 @@ const BRUSHES: [Brush; 17] = [
     Brush::Pinch,
     Brush::Trim,
     Brush::Hair,
+    Brush::Feathers,
     Brush::Tug,
     Brush::Twist,
     Brush::Swell,
@@ -976,6 +1100,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Swell => "swell",
         Brush::Paint => "paint",
         Brush::Hair => "hair",
+        Brush::Feathers => "feathers",
     }
 }
 
@@ -1065,7 +1190,17 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
         if stroke.is_some()
             && let (Some(old), Some((scar, _))) =
                 (contents.written.last_mut(), last_of(&mut strokes))
-            && scar.hair().is_some()
+            && matches!(scar.brush(), Some((Brush::Feathers, _)))
+            && let Some(row) = code.strip_prefix(ROW).and_then(read_row)
+        {
+            *scar = scar.with_row(row);
+            old.go_on(&mut waiting, line, comment);
+            continue;
+        }
+        if stroke.is_some()
+            && let (Some(old), Some((scar, _))) =
+                (contents.written.last_mut(), last_of(&mut strokes))
+            && (scar.hair().is_some() || scar.row().is_some())
             && let Some(look) = code.strip_prefix(LOOK).and_then(read_look)
         {
             *scar = scar.with_look(look);
@@ -1213,6 +1348,28 @@ fn read_gash(text: &str) -> Option<Gash> {
     Some(gash)
 }
 
+/// Reads how a brush for paint touches down.
+fn read_tip(text: &str) -> Option<Tip> {
+    let mut words = text.split_whitespace();
+    let mut tip = Tip {
+        stamp: Stamp::from_word(words.next()?)?,
+        ..Tip::default()
+    };
+    while let Some(word) = words.next() {
+        match word {
+            FLIPPED => tip.is_flipped = true,
+            SEED => tip.seed = words.next()?.parse().ok()?,
+            _ => {
+                let most = f32::from(u8::MAX) / 100.0;
+                let much = read_number(words.next()?).filter(|much| (0.0..=most).contains(much))?;
+                let (_, field) = Tip::NUMBERS.iter().find(|(name, _)| *name == word)?;
+                *field(&mut tip) = (100.0 * much).round() as u8;
+            }
+        }
+    }
+    Some(tip)
+}
+
 /// Reads anything but a point.
 fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>>) -> Option<()> {
     // A mask or a limb can have that name too.
@@ -1249,7 +1406,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         *scar = scar.with_gash(gash);
         return Some(());
     }
-    for word in [CUTS, TAPERS] {
+    for word in [CUTS, TAPERS, SPARES] {
         let plain = line.strip_suffix(word);
         let plain = plain.and_then(|line| line.strip_suffix(' '));
         let plain = plain.filter(|line| (is_stroke || first == "lift") && line.contains(' '));
@@ -1260,8 +1417,18 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         let (scar, _) = last_of(strokes)?;
         *scar = match word {
             CUTS => scar.with_cut(true),
+            SPARES => scar.with_spares(true),
             _ => scar.with_taper(true),
         };
+        return Some(());
+    }
+    let tip = line.rsplit_once(&format!(" {TIP} "));
+    let tip = tip.filter(|_| matches!(first, "paint" | "lift"));
+    // A mask can have that name too.
+    if let Some((line, tip)) = tip.and_then(|(line, tip)| Some((line, read_tip(tip)?))) {
+        read_line(line, contents, strokes)?;
+        let (scar, _) = last_of(strokes)?;
+        *scar = scar.with_tip(tip);
         return Some(());
     }
     let (word, rest) = line.split_once(' ')?;
@@ -1288,6 +1455,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                     _ => return None,
                 };
                 scar.with_girth(girth)
+                    .with_spares(false)
                     .on_slider(first.slider().cloned())
                     .put_in_bone(first.is_in_bone())
             };
@@ -1318,6 +1486,11 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 Some(_) => read_number(words.next()?)?.clamp(0.0, 1.0),
                 None => 1.0,
             };
+            let blend = match words.next_if_eq(&"blend") {
+                Some(_) => PaintBlend::from_word(words.next()?)?,
+                None => PaintBlend::Normal,
+            };
+            let clings = words.next_if_eq(&"clings").is_some();
             let inside = match words.next_if_eq(&"inside") {
                 Some(_) => Some(match words.next()? {
                     BONES => Within::Bones,
@@ -1344,6 +1517,8 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 exports,
                 finish,
                 strength: (100.0 * strength).round() as u8,
+                blend,
+                clings,
                 is_hidden,
                 is_locked,
                 inside,
@@ -1468,7 +1643,9 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             let width = numbers.next()?.filter(|width| *width > 0.0)?;
             let strength = numbers.next()??.clamp(-1.0, 1.0);
             let girth = read_girth(&mut numbers)?;
-            let scar = Scar::sculpting(brush, width, strength).with_girth(girth);
+            let scar = Scar::sculpting(brush, width, strength)
+                .with_girth(girth)
+                .with_spares(false);
             strokes.push(vec![(scar, Vec::new())]);
         }
     }
@@ -1570,12 +1747,26 @@ fn read_finish<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<Finish> 
         color,
         shine: share(words.next())?,
         pores: share(words.next())?,
-        metal: 0,
-        wears: 0,
-        places: Places::default(),
-        spread: Spread::default(),
+        ..Finish::SCAR
     };
     while let Some(word) = words.next() {
+        match word {
+            KEEPS_COLOR => finish.keeps_color = true,
+            KEEPS_SHINE => finish.keeps_shine = true,
+            RAISED | LIGHT => {
+                let much = read_number(words.next()?)?.clamp(-1.0, 1.0);
+                let much = (100.0 * much).round() as i8;
+                *(if word == LIGHT {
+                    &mut finish.light
+                } else {
+                    &mut finish.raised
+                }) = much;
+            }
+            _ => {}
+        }
+        if matches!(word, KEEPS_COLOR | KEEPS_SHINE | RAISED | LIGHT) {
+            continue;
+        }
         let much = share(words.next())?;
         if word == "metal" {
             finish.metal = much;

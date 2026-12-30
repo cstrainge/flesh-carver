@@ -20,7 +20,8 @@
 //! the same for mouths, and lays a palate and a floor inside.
 //!
 //! `webs` adds the skin of fins and wings in straight rows, from limb to limb. Its edges are
-//! hidden in the flesh of those.
+//! hidden in the flesh of those. Limbs that are too thin for anything but to carry it are
+//! tubes of their own (`ribs`).
 //!
 //! On a mirrored creature only one side is made, and the other copies it (`twins`). Plates
 //! need none of this, because their shape is known: `sheet` lays their quads like tiles.
@@ -51,6 +52,7 @@ mod fbx;
 mod finer;
 mod flatten;
 mod flow;
+mod gltf;
 mod iron;
 mod layers;
 mod lids;
@@ -60,23 +62,30 @@ mod maps;
 mod model;
 mod obj;
 mod pack;
+mod pieces;
 mod quick;
+mod ribs;
 mod sheet;
 mod solid;
+mod strips;
 mod surface;
 mod through;
+mod tint;
 mod twins;
 mod unwrap;
 mod webs;
 mod weights;
 
-pub use bake::{Coats, Inside, Layer, Texture, bake};
+pub use bake::{Coats, Inside, Layer, Texture, bake, size_of};
 pub use bends::{Bend, Moves};
 pub use cage::{Density, Mesh, MeshError, mesh};
 pub use clips::{Clip, JIGGLE, Track};
 pub use expressions::Face;
-pub use fbx::{plain, unreal_file, write_fbx, write_unreal_fbx};
+pub use fbx::{plain, unreal_file, write_fbx, write_unity_fbx, write_unreal_fbx};
+pub use gltf::write_glb;
 pub use model::{Joint, Kind, Model, Piece, Role, Shape, Size, Twist};
 pub use obj::write_obj;
 pub use solid::{Print, Solid};
+pub use strips::{Hold, StripBone, StripMesh, Strips};
 pub use surface::Surface;
+pub use tint::{Brick, NODES as BRICK_NODES, Tint};

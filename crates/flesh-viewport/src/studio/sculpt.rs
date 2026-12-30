@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -396,6 +397,19 @@ impl Studio {
         self.sculpting.is_some()
     }
 
+    /// Whether what is being sculpted right now can't show, because another part covers this
+    /// skin at rest.
+    pub fn is_sculpting_in_vain(&self) -> bool {
+        let sculpting = self.sculpting.as_ref().filter(|now| now.plate.is_none());
+        let Some([at, ..]) = sculpting.and_then(|sculpting| sculpting.touch) else {
+            return false;
+        };
+        let flesh = self.flesh();
+        let at = flesh.untugged(at);
+        let coat = flesh.coat();
+        coat.is_some_and(|coat| coat.is_lost(at, flesh.bare_skin(at)))
+    }
+
     /// Whether a lump is in hand, which only cares where the pointer is and not how it
     /// got there.
     pub fn is_moving_lump(&self) -> bool {
@@ -436,7 +450,12 @@ impl Studio {
             if t.is_finite() && t > 0.0 {
                 let way = origin + ray * t - from;
                 // It turns like a knob that is seen from the front.
-                let way = if twists { facing * way.dot(right) } else { way };
+                let way = if twists {
+                    let width = sculpting.blank.width();
+                    facing * Clay::resisted_twist(way.dot(right), width)
+                } else {
+                    way
+                };
                 self.move_lump(q, way);
             }
             return;
@@ -496,7 +515,9 @@ impl Studio {
         stroke.extend(twins);
         // Along the middle only one of the two counts.
         let twins = if sculpting.is_mirrored { count } else { 0 };
-        let is_as_shown = stroke.len() == count + twins;
+        // Flesh that was dragged is only a sketch so far.
+        let is_sketch = stroke.iter().any(Scar::grabs);
+        let is_as_shown = stroke.len() == count + twins && !is_sketch;
         // A copy that did not get to its limb leaves no stroke.
         let mut are_as_shown = are_whole && echoes.len() == all && sculpting.hold.is_none();
         for echo in &mut echoes {
@@ -549,8 +570,7 @@ impl Studio {
         if is_in_one {
             self.in_one.push(from..self.strokes.len());
         }
-        self.bundle(from);
-        self.undone.clear();
+        self.undo.did_strokes(from);
         // Scars lie on top of it.
         self.repose();
     }
@@ -688,7 +708,7 @@ impl Studio {
         let echoes: Vec<_> = echoes.collect();
         let all = [Some(scar), twin].into_iter().flatten().chain(echoes);
         let both: Vec<_> = all.collect();
-        self.shape_stroke(None, &on[0], &on[1], |clay, _| clay.redo(&both));
+        self.shape_stroke(None, &on[0], &on[1], |clay, _| clay.sketch(&both));
     }
 
     /// The plate that shows at a point of the surface.
@@ -935,7 +955,7 @@ impl Studio {
             remake.bare.fits(&rest) && remake.strokes.iter().all(|s| strokes.next() == Some(s))
         });
         if !is_under_way {
-            let is_saved = self.changes.is_empty();
+            let is_saved = self.undo.is_all_strokes();
             let strokes = self.strokes.clone();
             let is_known = behind.is_some() && !self.clay.is_bare();
             // Where only a finger changed, the rest of the arm can stay as it is.
@@ -1003,7 +1023,7 @@ impl Studio {
     }
 
     /// Where the clay of this creature is kept, if it has a file.
-    fn shelf(&self) -> Option<Shelf> {
+    pub(super) fn shelf(&self) -> Option<Shelf> {
         // Only that on the skin is kept. The bones have little.
         let is_kept = self.in_background && !self.is_in_bones();
         let document = self.document.as_ref().filter(|_| is_kept)?;
@@ -1054,14 +1074,51 @@ impl Studio {
 
     /// Brings the clay of all plates up to date with the strokes.
     fn follow_plates(&mut self) {
+        // Asking hundreds of plates about thousands of strokes each takes too long for every
+        // step of a drag. So this goes over the strokes once.
+        let plates = self.flesh.plates().iter();
+        let mut on: HashMap<&str, (bool, Vec<&Vec<Scar>>)> = plates
+            .map(|plate| (&*plate.name, Default::default()))
+            .collect();
+        if on.is_empty() {
+            self.shells.clear();
+            return;
+        }
+        for stroke in &self.strokes {
+            for scar in stroke {
+                if let Some(first) = scar.points().first().and_then(|point| point.first())
+                    && scar.is_clay()
+                    && let Some((is_sculpted, _)) = on.get_mut(&*first.bone)
+                {
+                    *is_sculpted = true;
+                }
+                let mut last = None;
+                for anchor in scar.points().iter().flatten() {
+                    // One after the other is mostly on the same.
+                    if last.is_some_and(|last| Arc::ptr_eq(last, &anchor.bone)) {
+                        continue;
+                    }
+                    last = Some(&anchor.bone);
+                    if let Some((_, strokes)) = on.get_mut(&*anchor.bone)
+                        && !strokes
+                            .last()
+                            .is_some_and(|last| std::ptr::eq(*last, stroke))
+                    {
+                        strokes.push(stroke);
+                    }
+                }
+            }
+        }
+        let holds = |clay: &Clay| {
+            let strokes = clay.plate().and_then(|name| on.get(&**name));
+            clay.holds_these(
+                strokes
+                    .into_iter()
+                    .flat_map(|(_, strokes)| strokes.iter().copied()),
+            )
+        };
         let sculpted = self.flesh.plates().iter().filter_map(|plate| {
-            let mut anchors = self
-                .strokes
-                .iter()
-                .flatten()
-                .filter(|scar| scar.is_clay())
-                .filter_map(|scar| scar.points().first()?.first());
-            if !anchors.any(|anchor| anchor.bone == plate.name) {
+            if !on[&*plate.name].0 {
                 return None;
             }
             let shell = self.shells.iter();
@@ -1073,18 +1130,17 @@ impl Studio {
         self.shells.clear();
         // Doing all strokes again on another shape is too slow for every step of a drag.
         let in_background = self.in_background;
-        let is_reshaped = |clay: &Arc<Clay>| clay.holds(&self.strokes) && !clay.fits(&self.flesh);
-        shells.par_iter_mut().for_each(|clay| {
-            let is_current = clay.holds(&self.strokes) && clay.fits(&self.flesh);
-            if !is_current && !(in_background && is_reshaped(clay)) {
+        let late = shells.par_iter_mut().map(|clay| {
+            let (holds, fits) = (holds(clay), clay.fits(&self.flesh));
+            if holds && !fits && in_background {
+                return Some(clay.clone());
+            }
+            if !holds || !fits {
                 Arc::make_mut(clay).follow(&self.flesh, &self.strokes);
             }
+            None
         });
-        let late: Vec<_> = shells
-            .iter()
-            .filter(|clay| is_reshaped(clay))
-            .cloned()
-            .collect();
+        let late: Vec<_> = late.flatten().collect();
         if !late.is_empty() && self.plates_remake.is_none() {
             let (sender, result) = mpsc::channel();
             let (flesh, strokes) = (self.flesh.clone(), self.strokes.clone());

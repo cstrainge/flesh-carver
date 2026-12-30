@@ -7,9 +7,10 @@ use flesh_viewport::{
     Tool,
     ball::{self, BallPart},
     colors::{ALARM, BONE, DIM, EDGE, OXBLOOD, PANEL},
+    commands,
     desk::{Action, Desk, Spin},
     plain,
-    settings::{About, Group, Setting, Slide},
+    settings::{About, BONE_STRENGTH, Group, Setting, Slide},
 };
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, FontWeight, MouseButton, MouseDownEvent,
@@ -125,7 +126,8 @@ impl Shell {
             Some(place(room).child(inside).into_any_element())
         });
         let stack = Some(self.stack(rooms, &desk, cx));
-        [brush, sign, ball, outline, stack]
+        let title = self.stack_title(rooms).map(IntoElement::into_any_element);
+        [brush, sign, ball, outline, title, stack]
             .into_iter()
             .flatten()
             .collect()
@@ -149,7 +151,8 @@ impl Shell {
                 }));
             with_tip(
                 switch,
-                "What you do on one side happens on the other too (M)",
+                desk.keymap
+                    .tell("What you do on one side happens on the other too (`M`)"),
             )
         });
         if slides.is_empty() && mirror.is_none() {
@@ -320,23 +323,50 @@ impl Shell {
             look::button("ground", shows).on_click(cx.listener(move |this, _, window, cx| {
                 this.act(Action::ShowGround(!shows), window, cx);
             }));
-        let small = |button: gpui::Stateful<gpui::Div>, name: &'static str, tip: &'static str| {
-            with_tip(button, tip)
+        let small = |button: gpui::Stateful<gpui::Div>, name: &'static str, tip: &str| {
+            with_tip(button, desk.keymap.tell(tip))
                 .flex_1()
                 .h(px(26.0))
                 .px(px(4.0))
                 .text_size(px(12.5))
                 .child(name)
         };
-        div()
-            .flex()
-            .gap(px(4.0))
-            .child(small(back, "Back", "The view before this one (comma)"))
+        let shows = desk.show_bones;
+        let bones =
+            look::button("bones", shows).on_click(cx.listener(move |this, _, window, cx| {
+                this.act(Action::ShowBones(!shows), window, cx)
+            }));
+        let row = || div().flex().items_center().gap(px(4.0));
+        let first = row()
+            .child(small(back, "Back", "The view before this one (`,`)"))
             .child(small(
                 ground,
                 "Ground",
-                "A grid under the creature that shows level (G)",
+                "A grid under the creature that shows level (`G`)",
+            ));
+        let groups = plain::groups(desk);
+        let strength = groups.iter().find_map(|group| {
+            let slide = group.settings.iter().find_map(|setting| match setting {
+                Setting::Slide(slide) if slide.label == BONE_STRENGTH => Some(slide),
+                _ => None,
+            })?;
+            let track = self.track("over bones", group, slide, cx);
+            let tip = "How strongly the bones cover the flesh";
+            Some(with_tip(track, tip).flex_1())
+        });
+        let second = row()
+            .child(small(
+                bones,
+                "Bones",
+                "Shows the bones and joints, or hides them to see the creature as it is (`B`)",
             ))
+            .children(strength);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(first)
+            .child(second)
             .into_any_element()
     }
 
@@ -396,10 +426,13 @@ impl Shell {
                     this.act(Action::GoTo(at), window, cx);
                 }),
             );
-        let (words, can) = match (desk.is_close, desk.can_step_in) {
-            (true, _) => ("Space steps back", true),
-            (false, true) => ("Space goes back in", true),
-            (false, false) => ("Whole creature", false),
+        let key = commands::step_key(desk.keymap);
+        let (words, can) = match (desk.is_close, desk.can_step_in, key) {
+            (true, _, Some(key)) => (format!("{key} steps back"), true),
+            (true, _, None) => ("Step back".to_owned(), true),
+            (false, true, Some(key)) => (format!("{key} goes back in"), true),
+            (false, true, None) => ("Go back in".to_owned(), true),
+            (false, false, _) => ("Whole creature".to_owned(), false),
         };
         let step = div()
             .id("step")

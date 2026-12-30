@@ -161,7 +161,11 @@ pub(crate) fn round_off(surface: Surface, mesh: &mut Mesh, pins: &[Vec3], closer
     let normals = points.map(|p| surface.gradient(*p).normalize_or_zero());
     let normals: Vec<Vec3> = normals.collect();
     let iron = Iron::new(surface, mesh, pins);
-    let is_creased = creased(surface, mesh, &iron.near, &normals, closer);
+    let mut is_creased = creased(surface, mesh, &iron.near, &normals, closer);
+    // Skin folds onto lids by itself, and lids do not come along.
+    for i in mesh.beside_lids(&iron.near) {
+        is_creased[i] = false;
+    }
     let moving = (0..is_creased.len()).filter(|i| is_creased[*i] && iron.free[*i]);
     let moving = moving.map(|i| {
         let near = iron.near[i].iter().map(|n| mesh.points[*n as usize]);

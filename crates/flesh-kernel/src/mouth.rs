@@ -325,6 +325,17 @@ impl Mouth {
         Vec3::new(0.0, rise, -back)
     }
 
+    /// The same mouth open this far, with a throat that lets it.
+    pub fn opened(self, to: f32) -> Self {
+        let throat = self.throat.max(to.min(Self::WIDEST) / GAPE);
+        Self {
+            open: to,
+            throat,
+            ..self
+        }
+        .limited()
+    }
+
     /// The furthest that this one opens.
     pub fn widest(&self) -> f32 {
         Self::WIDEST.min(GAPE * self.throat.clamp(0.5, THROAT))
@@ -518,6 +529,42 @@ impl Mouth {
         let bends = self.lips[..self.bends].windows(2);
         let steep = bends.map(|two| (two[1] - two[0]).abs() / step);
         steep.fold(0.0, f32::max).hypot(1.0)
+    }
+
+    /// The left side of the shut lips, on skin that is `skin` away from a point, from the
+    /// corner to the front.
+    pub(crate) fn lips_on(&self, skin: impl Fn(Vec3) -> f32) -> Vec<Vec3> {
+        const PLACES: usize = 16;
+        const FURTHEST: f32 = 2.5;
+        let line = Vec2::from_angle(-self.line);
+        let place = |along: f32, side: f32| {
+            let at = self.hinge + line * along + line.perp() * self.bend(along);
+            Vec3::new(side, at.y, at.x)
+        };
+        // As far as something goes that is true from `low` on.
+        let furthest = |[mut low, mut high]: [f32; 2], is_in: &dyn Fn(f32) -> bool| {
+            for _ in 0..16 {
+                let middle = 0.5 * (low + high);
+                if is_in(middle) {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            low
+        };
+        let corner = self.corner - self.hinge.x;
+        let front = furthest([corner, FURTHEST], &|along| skin(place(along, 0.0)) < 0.0);
+        let places = (0..=PLACES).map(|i| {
+            // Closer together in front, where they go around.
+            let t = (0.5 * std::f32::consts::PI * i as f32 / PLACES as f32).sin();
+            let along = corner + (front - corner) * t;
+            place(
+                along,
+                furthest([0.0, 1.0], &|side| skin(place(along, side)) < 0.0),
+            )
+        });
+        places.collect()
     }
 
     /// Where a point of the shut head is from the corner, at 0, to the front, at 1, and how

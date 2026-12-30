@@ -203,6 +203,9 @@ impl App {
             Tool::Select if is_working => self.studio.group_marks(),
             _ => Vec::new(),
         };
+        if is_working && let Some(limb) = self.limb_in_hand() {
+            marks.push(self.studio.limb_outline(limb, &self.camera));
+        }
         if shows_muscles {
             marks.extend(self.studio.muscle_marks());
         }
@@ -237,6 +240,13 @@ impl App {
             others.extend(hot.flat_map(|limb| self.studio.tree_lines(limb)));
         }
         if is_working && self.drag.is_none() {
+            // What a click would pick, unless a handle or another part is in front of it.
+            let hot = self.hovered.filter(|_| self.tool == Tool::Select);
+            let hot = hot.filter(|_| self.grip.is_none());
+            let hot = hot.filter(|joint| self.studio.is_tucked(*joint));
+            let hot = hot.and_then(|joint| self.studio.whole_limb(joint));
+            let hot = hot.filter(|limb| self.limb_in_hand() != Some(*limb));
+            others.extend(hot.map(|limb| self.studio.limb_outline(limb, &self.camera)));
             let segment = self.segment_under_cursor();
             others.extend(segment.map(|name| self.studio.segment_line(&name)));
         }
@@ -300,8 +310,7 @@ impl App {
         };
         let ring = (is_working && has_ring && self.aim.is_none() && !self.is_over_panel())
             .then(|| {
-                let [x, y] = self.place(self.cursor);
-                let ray = self.camera.ray(x, y);
+                let ray = self.ray(self.cursor);
                 let hit = self.studio.seen().raycast(self.camera.eye(), ray)?;
                 let [right, _, _] = self.camera.axes();
                 let edge = pixels(&(hit + right * width));
@@ -334,6 +343,11 @@ impl App {
         let has_comb = is_working && has_comb && !self.is_over_panel();
         let ring = ring.or_else(|| has_comb.then(comb).flatten());
         Desk {
+            plugged: &self.plugins.list,
+            open_plug: (self.plugins.list.iter())
+                .find(|p| self.plugins.open.as_ref() == Some(&p.id))
+                .filter(|p| p.tool.is_none()),
+            is_plugin_at_work: self.is_plugin_at_work(),
             camera: self.camera,
             turns: self.turn.and_then(|turn| turn.axis),
             spindle: self.spindle(pixels),
@@ -342,6 +356,12 @@ impl App {
             is_close: self.is_close(),
             can_step_in: self.spot.is_some(),
             shows_ground: self.shows_ground,
+            keymap: &self.keymap,
+            shows_help: self.shows_help,
+            has_help_open: self.has_help_open,
+            held: self.modifiers,
+            latched: self.latched,
+            paints: self.paints(),
             floor: self.ground.map(|ground| ground.floor),
             floor_range: {
                 let (center, radius) = self.studio.flesh().bounding_sphere();
@@ -394,6 +414,7 @@ impl App {
             } else {
                 Vec::new()
             },
+            stopped: self.studio.stopped().iter().map(pixels).collect(),
             drawn: self.studio.drawn_line().iter().map(pixels).collect(),
             pull: self.studio.pull_kind(),
             growth: self.studio.growth(),
@@ -477,6 +498,16 @@ impl App {
             is_playing: self.playing.is_some(),
             is_posed: self.studio.is_posed(),
             has_gaze: self.studio.has_gaze(),
+            face_dials: self.studio.face_dials(),
+            face: self.face.as_ref().map(|part| {
+                let [edge, way] = self.studio.face_lines(part);
+                let line = |line: Vec<Vec3>| line.iter().map(pixels).collect();
+                FaceMark {
+                    part: part.clone(),
+                    edge: line(edge),
+                    way: line(way),
+                }
+            }),
             can_animate: self.animate.has_line,
             timeline: self.timeline(),
             thickness: selected
@@ -518,6 +549,10 @@ impl App {
                 .to_copy()
                 .is_some_and(|name| self.studio.can_copy_across(&name)),
             starts_limb: self.limb_in_hand().is_some(),
+            picked_name: selected
+                .filter(|_| self.tool == Tool::Select)
+                .map(|handle| self.studio.handle_name(handle))
+                .and_then(|name| Some(name.rsplit_once('.')?.0.to_owned())),
             is_one_piece: self.limb_in_hand().is_some()
                 && selected.is_some_and(|handle| self.studio.is_tucked(handle)),
             has_whole_limb: self.tool == Tool::Select
@@ -637,6 +672,7 @@ impl App {
             notices: &self.notices,
             message: match &self.message {
                 Some((text, _)) => Some(text),
+                None if self.working.is_some() => self.working.as_deref(),
                 None if self.studio.is_unveiling() => Some("Bringing your sculpting back..."),
                 None if self.studio.is_catching_up() => {
                     Some("Redoing what you sculpted on top of that...")
@@ -648,10 +684,14 @@ impl App {
             searches: self.searches,
             print: self.asks_to_print.then_some(self.print),
             order: self.asks_to_export.then_some(self.order),
+            stays_behind: (self.asks_to_export || self.asks_to_print)
+                .then(|| export::left_behind(self.studio.strokes()))
+                .flatten(),
             recent: &self.recent,
             choices: self.choices.as_deref().filter(|_| self.crashed.is_empty()),
             prefabs: &self.prefabs,
             can_go_back: self.has_begun,
+            opening: self.opening_shown(),
         }
     }
 
@@ -660,19 +700,23 @@ impl App {
         stem.map_or("Demo arm", |stem| stem.to_str().unwrap_or("?"))
     }
 
+    /// The version, and what exactly it was built from.
+    pub fn version(&self) -> String {
+        let version = env!("CARGO_PKG_VERSION");
+        match &self.travel.build {
+            build if build.is_empty() => version.into(),
+            build => format!("{version} ({build})"),
+        }
+    }
+
     /// What stands in the title bar: the program, what it was built from, and the file.
     pub fn title(&self) -> String {
-        let build = match &self.travel.build {
-            build if build.is_empty() => String::new(),
-            build => format!(" ({build})"),
-        };
         let file = match &self.path {
             Some(path) if self.studio.can_save() && !self.is_new => path
                 .file_name()
                 .map_or_else(|| "?".into(), |name| name.to_string_lossy()),
             _ => format!("{}, no file yet", self.name()).into(),
         };
-        let version = env!("CARGO_PKG_VERSION");
-        format!("Flesh Carver {version}{build} \u{b7} {file}")
+        format!("Flesh Carver {} \u{b7} {file}", self.version())
     }
 }

@@ -170,6 +170,10 @@ fn a_cone_stops_at_its_edge() {
         let away = arm(&pose).angle_between(middle);
         assert!(away < width + 1e-3, "{away}");
         let once = body.settled(&pose);
+        // It can tell which joint that was, and how far that got.
+        let short = body.cut_short(&pose);
+        assert_eq!(short, [(shoulder, [turn, once.rotation(shoulder)])]);
+        assert!(body.cut_short(&once).is_empty());
         let twice = body.settled(&once);
         let [once, twice] = [once, twice].map(|pose| pose.rotation(shoulder));
         assert!(once.angle_between(twice) < 1e-3, "{once} {twice}");

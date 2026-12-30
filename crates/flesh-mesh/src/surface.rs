@@ -33,6 +33,8 @@ const FACING: usize = 12;
 /// How far apart places are where distances are measured, relative to the creature, if that
 /// has to be quick.
 const QUICK: f32 = 1.2e-3;
+/// The same is relative to a head this far around its middle, relative to its length.
+const AROUND_HEAD: f32 = 0.9;
 /// How far the two sides of a mirrored creature may differ, relative to its size.
 const LOPSIDED: f32 = 1.5e-3;
 
@@ -210,7 +212,13 @@ impl<'a> Surface<'a> {
 
     /// Somewhere to keep distances for [`quickly`](Self::quickly).
     pub(crate) fn notes(self) -> Quick {
-        Quick::new(QUICK * self.bounds().1)
+        let quick = Quick::new(QUICK * self.bounds().1);
+        // The lids and lips of a small head are finer than that.
+        self.heads().iter().fold(quick, |quick, head| {
+            let (head, long) = (&head.posed, head.posed.length);
+            let middle = head.outside(Vec3::Z * 0.5);
+            quick.finer(middle, AROUND_HEAD * long, QUICK * long)
+        })
     }
 
     /// The same, but roughly. Every place is only measured once.
@@ -342,7 +350,7 @@ impl<'a> Surface<'a> {
 
     pub(crate) fn gradient(self, p: Vec3) -> Vec3 {
         const H: f32 = 4e-4;
-        let h = self.quick.map_or(H, |quick| 0.5 * quick.cell);
+        let h = self.quick.map_or(H, |quick| 0.5 * quick.cell(p));
         // Four corners of a cube say as much as six points along the axes.
         let corners = [
             Vec3::new(1.0, -1.0, -1.0),

@@ -34,6 +34,45 @@ pub(crate) struct Lid {
 
 /// How often the lift of the lids is evened out along them.
 const EVEN: usize = 6;
+/// How many rings of points around lids belong to the fold that skin makes there.
+const BESIDE: usize = 4;
+
+impl Mesh {
+    /// The points in the skin right around lids, without those of the lids.
+    pub(crate) fn beside_lids(&self, near: &[Vec<u32>]) -> Vec<usize> {
+        let lids: HashSet<usize> = self.lids.iter().map(|lid| lid.point as usize).collect();
+        let mut all = lids.clone();
+        let mut edge: Vec<usize> = lids.iter().copied().collect();
+        for _ in 0..BESIDE {
+            let around = edge.iter().flat_map(|i| &near[*i]).map(|n| *n as usize);
+            edge = around.filter(|n| all.insert(*n)).collect();
+        }
+        let mut beside: Vec<usize> = all.difference(&lids).copied().collect();
+        beside.sort_unstable();
+        beside
+    }
+}
+
+/// Evens out how far the points of the skin around lids went from where they were in the
+/// `smooth` mesh. In the fold there, some land on the lid and their neighbors on the skin.
+pub(crate) fn even_beside(mesh: &mut Mesh, smooth: &[Vec3]) {
+    if mesh.lids.is_empty() {
+        return;
+    }
+    let near = mesh.neighbors();
+    let beside = mesh.beside_lids(&near);
+    for _ in 0..EVEN {
+        let went = |i: usize| mesh.points[i] - smooth[i];
+        let evened = beside.iter().map(|i| {
+            let around: Vec3 = near[*i].iter().map(|n| went(*n as usize)).sum();
+            0.5 * (went(*i) + around / near[*i].len() as f32)
+        });
+        let evened: Vec<Vec3> = evened.collect();
+        for (i, went) in beside.iter().zip(evened) {
+            mesh.points[*i] = smooth[*i] + went;
+        }
+    }
+}
 
 /// Puts the points of the lids where they belong.
 pub(crate) fn place(surface: Surface, mesh: &mut Mesh) {

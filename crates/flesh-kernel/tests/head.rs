@@ -7,7 +7,7 @@ use flesh_kernel::{
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
-    let file = include_str!("../../../pieces/deer.flesh");
+    let file = include_str!("../../flesh-creature/pieces/deer.flesh");
     let list = |name: &str| {
         let from = file.find(&format!("{name} = [")).unwrap();
         file[from..].split_once('[').unwrap().1
@@ -1559,5 +1559,48 @@ fn teeth_stay_behind_the_lips_of_a_flat_face_with_big_jowls() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn clay_stays_where_it_is_on_a_head_whose_neck_bends() {
+    let armature = neck();
+    let mold = armature.compile().unwrap();
+    // At the back of the jaw, where the flesh of the neck is near.
+    let on_skin = |field: &Field, along: f32| {
+        let place = field.heads()[0].posed;
+        let [from, to] = [0.8, 0.0].map(|x| {
+            let q = Vec3::new(x, -0.05, along);
+            place.origin + place.turn * q * place.length
+        });
+        (from, (to - from).normalize())
+    };
+    let mut clay = Clay::new(mold.clone());
+    let mut lump = Scar::sculpting(Brush::Inflate, 0.02, 1.0);
+    for along in [0.28, 0.3] {
+        let (from, way) = on_skin(&mold, along);
+        lump.extend(clay.bind(mold.raycast(from, way).unwrap()));
+    }
+    clay.add(&[lump]);
+    let clay = Arc::new(clay);
+    // How far it stands out at places along the head.
+    let heights = |field: &Field| -> Vec<f32> {
+        let mut covered = field.clone();
+        covered.set_clay(Some(clay.clone()));
+        let height = |i| {
+            let (from, way) = on_skin(field, 0.22 + 0.01 * i as f32);
+            let bare = field.raycast(from, way).unwrap();
+            covered.raycast(from, way).unwrap().distance(bare)
+        };
+        (0..15).map(height).collect()
+    };
+    let rest = heights(&mold);
+    let high = rest.iter().copied().fold(0.0, f32::max);
+    assert!(high > 0.0015, "{rest:?}");
+    for nod in [-0.6, 0.6] {
+        let bent = heights(&on_a_neck(nod));
+        let off = rest.iter().zip(&bent).map(|(a, b)| (a - b).abs());
+        let off = off.fold(0.0, f32::max);
+        assert!(off < 0.2 * high, "{off} of {high} at {nod}");
     }
 }

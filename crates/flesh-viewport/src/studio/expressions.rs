@@ -72,7 +72,7 @@ impl Studio {
     /// Returns false if the name is taken or cannot be in the creature's file.
     pub fn new_expression(&mut self, name: &str) -> bool {
         self.finish_expression();
-        let first = self.changes.len();
+        let first = self.undo.steps();
         let expression = Expression {
             name: name.into(),
             ..Expression::default()
@@ -94,11 +94,10 @@ impl Studio {
         self.finish_expression();
         let before = self.pose.clone();
         if self.armature.expression(name).is_some() {
-            self.expressed_from = self.changes.len();
+            self.expressed_from = self.undo.steps();
             self.start_shaping(name);
             let change = Change::Pose(before);
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
+            self.did(change);
         }
     }
 
@@ -121,9 +120,7 @@ impl Studio {
         let before = std::mem::replace(&mut self.pose, pose);
         self.posed_before = None;
         self.tug_in_hand = None;
-        self.changes
-            .push((self.strokes.len(), Change::Pose(before)));
-        self.undone.clear();
+        self.did(Change::Pose(before));
         self.repose();
     }
 
@@ -131,10 +128,10 @@ impl Studio {
     pub fn cancel_expression(&mut self) {
         self.stop_playing();
         self.drop_joint();
-        while self.shaped().is_some() && self.changes.len() > self.expressed_from {
+        while self.shaped().is_some() && self.undo.steps() > self.expressed_from {
             self.undo();
         }
-        self.undone.clear();
+        self.undo.forget_undone();
         self.posed_before = None;
         self.tug_in_hand = None;
     }
@@ -211,8 +208,7 @@ impl Studio {
         self.pose = self.pose.carried(&self.armature, &armature);
         self.armature = armature;
         let change = Change::Bones(before, pose.clone(), self.strokes.clone());
-        self.changes.push((self.strokes.len(), change));
-        self.undone.clear();
+        self.did(change);
         self.repose();
         true
     }
@@ -237,9 +233,7 @@ impl Studio {
         if self.key_pose(&before) {
             return;
         }
-        self.changes
-            .push((self.strokes.len(), Change::Pose(before)));
-        self.undone.clear();
+        self.did(Change::Pose(before));
     }
 
     /// What the pose now says about the expression that is being made.
@@ -460,8 +454,7 @@ impl Studio {
         }
         document.release();
         let change = Change::Shape(grab.before);
-        self.changes.push((self.strokes.len(), change));
-        self.undone.clear();
+        self.did(change);
     }
 
     /// Where the pulls of the expression that is being made have taken the skin, and whether
@@ -527,7 +520,7 @@ mod tests {
 
     use super::*;
 
-    const DEER: &str = include_str!("../../../../pieces/deer.flesh");
+    const DEER: &str = include_str!("../../../flesh-creature/pieces/deer.flesh");
 
     #[test]
     fn a_snarl_is_made_by_dragging_a_face() {

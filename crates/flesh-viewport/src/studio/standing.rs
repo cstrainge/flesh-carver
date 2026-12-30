@@ -47,9 +47,7 @@ impl Studio {
     pub fn release_floor(&mut self) {
         let before = self.standing.before.take();
         if let Some(before) = before.filter(|before| *before != self.standing.set) {
-            self.changes
-                .push((self.strokes.len(), Change::Floor(before)));
-            self.undone.clear();
+            self.did(Change::Floor(before));
         }
     }
 
@@ -126,7 +124,7 @@ mod tests {
         let folder: PathBuf = std::env::temp_dir().join("flesh-floor");
         fs::create_dir_all(&folder).unwrap();
         let path = folder.join("arm.flesh");
-        fs::write(&path, include_str!("../../../../samples/arm.flesh")).unwrap();
+        fs::write(&path, include_str!("../../samples/arm.flesh")).unwrap();
         let open = || Studio::open(flesh_creature::Document::open(&path).unwrap()).unwrap();
 
         let mut studio = open();

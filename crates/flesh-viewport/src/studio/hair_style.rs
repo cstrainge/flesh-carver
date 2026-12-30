@@ -85,8 +85,7 @@ impl Studio {
     pub(super) fn style_lift(&mut self, styling: Styling) {
         if styling.before != self.strokes {
             let change = Change::Scars(styling.before);
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
+            self.did(change);
             self.courses.take();
         }
     }
@@ -115,6 +114,7 @@ impl Studio {
             ("Clumps", look.clump),
             ("Frizz", look.frizz),
             ("Flyaways", look.stray),
+            ("Fur", look.fur),
         ];
         let dial = |(label, value): (&str, f32)| Dial {
             label: label.to_owned(),
@@ -131,7 +131,8 @@ impl Studio {
             1 => &mut look.tight,
             2 => &mut look.clump,
             3 => &mut look.frizz,
-            _ => &mut look.stray,
+            4 => &mut look.stray,
+            _ => &mut look.fur,
         };
         *part = value;
         self.set_hair_look(look);

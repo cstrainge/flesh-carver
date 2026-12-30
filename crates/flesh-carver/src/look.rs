@@ -89,6 +89,16 @@ pub fn with_tip(on: Stateful<Div>, tip: impl Into<SharedString>) -> Stateful<Div
     on.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
 }
 
+/// What a box is for, at its top.
+pub fn title(words: &'static str) -> Div {
+    div()
+        .text_size(px(13.0))
+        .line_height(px(16.0))
+        .font_weight(FontWeight::BOLD)
+        .text_color(tint(BONE))
+        .child(words)
+}
+
 /// Something to click, bright while it `is_on`.
 pub fn button(id: impl Into<ElementId>, is_on: bool) -> Stateful<Div> {
     let (ground, hover) = if is_on {
@@ -96,6 +106,14 @@ pub fn button(id: impl Into<ElementId>, is_on: bool) -> Stateful<Div> {
     } else {
         (RAISED, EDGE)
     };
+    still_button(id)
+        .bg(tint(ground))
+        .hover(move |style| style.bg(tint(hover)))
+        .cursor_pointer()
+}
+
+/// The shape of a button. GPUI takes only one style for under the pointer, so it has none.
+fn still_button(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -106,17 +124,13 @@ pub fn button(id: impl Into<ElementId>, is_on: bool) -> Stateful<Div> {
         .h(px(30.0))
         .px(px(11.0))
         .rounded(px(7.0))
-        .bg(tint(ground))
-        .hover(move |style| style.bg(tint(hover)))
-        .cursor_pointer()
         .font_weight(FontWeight::SEMIBOLD)
 }
 
 /// One that cannot be used now, and says why.
 pub fn dead_button(id: impl Into<ElementId>, why: impl Into<SharedString>) -> Stateful<Div> {
-    let button = button(id, false)
+    let button = still_button(id)
         .bg(tint(PANEL))
-        .hover(|style| style)
         .cursor_default()
         .text_color(tint(DIM.faded(0.55)));
     with_tip(button, why)

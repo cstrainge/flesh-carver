@@ -8,7 +8,7 @@ use flesh_creature::{COPIED, TOUCHES, Work};
 
 use crate::OrbitCamera;
 
-use super::{Body, Change, Studio, own_points};
+use super::{Body, Change, Place, Studio, own_points};
 
 /// Limbs that were made like another one, one after the other.
 #[derive(Clone)]
@@ -16,7 +16,7 @@ pub(super) struct Run {
     from: Arc<str>,
     onto: Vec<Arc<str>>,
     /// How many changes and strokes there were right after.
-    after: [usize; 2],
+    after: Place,
 }
 
 impl Studio {
@@ -140,9 +140,9 @@ impl Studio {
     pub fn duplicate_more(&mut self, onto: &[JointId]) -> Option<usize> {
         self.drop_joint();
         let from = self.finished.clone()?;
-        let now = [self.changes.len(), self.strokes.len()];
+        let now = self.place();
         let run = self.duplicated.take();
-        let run = run.filter(|run| run.from == from && run.after == now && self.undone.is_empty());
+        let run = run.filter(|run| run.from == from && run.after == now && !self.can_redo());
         let mut names: Vec<Arc<str>> = run.iter().flat_map(|run| run.onto.clone()).collect();
         for limb in onto {
             let name = self.armature.name(*limb).into();
@@ -169,7 +169,7 @@ impl Studio {
             self.duplicated = run;
             return None;
         }
-        let after = [self.changes.len(), self.strokes.len()];
+        let after = self.place();
         // If there was nothing to do, there is no step for the next one to join.
         self.duplicated = (run.is_some() || after != now).then_some(Run {
             from,
@@ -222,7 +222,7 @@ impl Studio {
         let done = document.duplicate_under(&own, &others, mirror, starts_over)?;
         let armature = document.build().armature?;
 
-        // Their places stay, because undo goes by the number of strokes.
+        // Their places stay, because others are known by their number.
         let mut free = Vec::new();
         for (i, stroke) in self.strokes.iter_mut().enumerate() {
             let count = stroke.len();
@@ -264,8 +264,7 @@ impl Studio {
             false => Some(Change::Scars(before.strokes)),
         };
         if let Some(change) = change {
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
+            self.did(change);
         }
         self.rebuild();
         Some(done.works.len())
@@ -322,8 +321,7 @@ impl Studio {
             false => Change::Scars(self.strokes.clone()),
         };
         self.strokes.extend(copies);
-        self.changes.push((self.strokes.len(), change));
-        self.undone.clear();
+        self.did(change);
         self.set_body(Body { armature, points });
         self.repose();
         Some(works.len())
@@ -372,6 +370,7 @@ fn copies_of(
             && copy.mask() == old.mask()
             && (copy.slider() == old.slider() || copy.slider().is_none() && is_layered(old))
             && copy.hair().is_some() == old.hair().is_some()
+            && copy.row().map(|row| row.count) == old.row().map(|row| row.count)
             && (copy.width() - old.width()).abs() < near
             && {
                 let own = copy.places(body_of(copy));
@@ -666,7 +665,7 @@ mod tests {
         studio.drop_joint();
         line_on(&mut studio, "index.2");
         let text = studio.contents();
-        let [changes, strokes] = [studio.changes.len(), studio.strokes.len()];
+        let [changes, strokes] = [studio.undo.steps(), studio.strokes.len()];
         assert_eq!(studio.duplicate(index, &[ring]), Some(1));
         assert_eq!(studio.strokes.len(), strokes + 1);
         let done = studio.contents();
@@ -683,7 +682,7 @@ mod tests {
         studio.duplicated = None;
         assert_eq!(studio.duplicate_more(&[ring]), Some(1));
         assert!(studio.contents() == done);
-        assert_eq!(studio.changes.len(), changes + 2);
+        assert_eq!(studio.undo.steps(), changes + 2);
     }
 
     #[test]

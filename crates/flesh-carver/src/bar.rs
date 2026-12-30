@@ -9,6 +9,7 @@ use std::{collections::HashMap, sync::Arc};
 use flesh_viewport::{
     Anatomy, Tab, Tool,
     colors::{BONE, Color, DIM, OXBLOOD, PANEL, RAISED},
+    commands,
     desk::{Action, Desk},
     settings::{self, Setting},
 };
@@ -25,7 +26,7 @@ use crate::{
 pub struct Entry {
     pub name: String,
     pub hint: String,
-    pub key: Option<char>,
+    pub key: Option<String>,
     pub tab: Tab,
     /// The tool that has it.
     tool: Tool,
@@ -41,7 +42,8 @@ pub struct Entry {
 
 /// All of them, tab by tab.
 pub fn entries(desk: &Desk<'_>) -> Vec<Entry> {
-    let tools = Tab::ALL.into_iter().flat_map(Tab::tools);
+    let tools = Tab::ALL.into_iter();
+    let tools = tools.flat_map(|tab| desk.tools().filter(move |tool| tool.tab() == tab));
     tools
         .flat_map(|tool| match tool {
             Tool::Sculpt => brushes(desk),
@@ -58,8 +60,8 @@ fn plain(tool: Tool, desk: &Desk<'_>) -> Entry {
     let card = tool.card();
     Entry {
         name: card.label.to_owned(),
-        hint: card.hint.to_owned(),
-        key: Some(tool.key()),
+        hint: desk.keymap.tell(card.hint),
+        key: commands::tool_key(desk.keymap, tool),
         tab: tool.tab(),
         tool,
         is_on: desk.tool == tool,
@@ -83,7 +85,10 @@ fn brushes(desk: &Desk<'_>) -> Vec<Entry> {
         name: brush.label,
         hint: brush.more,
         // The key takes the brush that was in hand last.
-        key: brush.is_on.then(|| Tool::Sculpt.key()),
+        key: brush
+            .is_on
+            .then(|| commands::tool_key(desk.keymap, Tool::Sculpt))
+            .flatten(),
         tab: Tool::Sculpt.tab(),
         tool: Tool::Sculpt,
         is_on: is_sculpting && brush.is_on,
@@ -111,15 +116,16 @@ pub struct Bar {
 /// How many fit in the strip.
 const STRIP: usize = 6;
 
+/// What is always at hand until the artist changes it.
+const PINS: [&str; 5] = ["Select", "Grow", "Clay", "Smooth", "Pose"];
+
 impl Default for Bar {
     fn default() -> Self {
         Self {
             tab: Tab::Select,
             in_hand: String::new(),
             last: HashMap::new(),
-            pins: ["Select", "Grow", "Clay", "Smooth", "Pose"]
-                .map(str::to_owned)
-                .into(),
+            pins: PINS.map(str::to_owned).into(),
             recent: Vec::new(),
             is_from_strip: false,
             balls: HashMap::new(),
@@ -128,6 +134,17 @@ impl Default for Bar {
 }
 
 impl Bar {
+    /// Pins these, or what it comes with.
+    pub fn pin_all(&mut self, pins: Option<Vec<String>>) {
+        self.pins = pins.unwrap_or(PINS.map(str::to_owned).into());
+        self.pins.truncate(STRIP - 1);
+    }
+
+    /// The pins, if they are not what it comes with.
+    pub fn own_pins(&self) -> Option<Vec<String>> {
+        (self.pins != PINS).then(|| self.pins.clone())
+    }
+
     /// Notices which tool is in hand, however it got there: by a click, a key or the search.
     pub fn follow(&mut self, entries: &[Entry]) {
         let is_from_strip = std::mem::take(&mut self.is_from_strip);
@@ -379,17 +396,17 @@ impl Shell {
                     .child(picture)
                     .child(div().flex_1().min_w_0().truncate().child(name))
                     .when(has_room, |row| row.child(pin))
-                    .children(entry.key.filter(|_| !is_half).map(|key| {
+                    .children(entry.key.clone().filter(|_| !is_half).map(|key| {
                         div()
                             .flex_none()
                             .text_size(px(13.0))
                             .text_color(tint(if entry.is_on { BONE } else { DIM }))
-                            .child(key.to_string())
+                            .child(key)
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.act_all(actions.clone(), window, cx);
                     }));
-                let hint = match entry.key {
+                let hint = match &entry.key {
                     Some(key) if is_half => format!("{}. {} ({key})", entry.name, entry.hint),
                     _ if is_half => format!("{}. {}", entry.name, entry.hint),
                     _ => entry.hint.clone(),
@@ -469,15 +486,22 @@ impl Shell {
                 with_tip(button, format!("{}: {}", entry.name, entry.hint))
             })
             .collect();
+        let title = look::title("Always at hand").id("strip title").px(px(4.0));
+        let title = with_tip(
+            title,
+            "These stay here in every tab. The pin next to a tool in the list above puts it here, \
+             and the free place shows what you used last.",
+        );
         div()
             .flex_none()
-            .grid()
-            .grid_cols(3)
-            .gap(px(2.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
             .p(px(6.0))
             .border_t_1()
             .border_color(tint(RAISED))
-            .children(buttons)
+            .child(title)
+            .child(div().grid().grid_cols(3).gap(px(2.0)).children(buttons))
     }
 }
 

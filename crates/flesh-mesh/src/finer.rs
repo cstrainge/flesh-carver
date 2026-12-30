@@ -12,6 +12,26 @@ const BENT: f32 = 0.08;
 const OFF_HEAD: f32 = 1.4e-3;
 /// How far around an eye that does not hold, relative to its size.
 const AROUND_EYE: f32 = 2.2;
+/// The longest edges that quads may have on a head, relative to its length.
+const EDGE_HEAD: f32 = 0.1;
+/// The same around a mouth, up to so far from it.
+const EDGE_MOUTH: [f32; 2] = [0.03, 0.05];
+/// The same around an eye, up to so far from its middle, both relative to its size. Lids and
+/// lips are sewn in later, and the folds around them need room.
+const EDGE_EYE: [f32; 2] = [0.5, 2.0];
+/// The same around the end of a limb such as a finger, up to so far from it, both relative to how
+/// thick it is there. It would come out chopped off otherwise, and toes would hang together.
+const EDGE_TIP: [f32; 2] = [1.0, 2.2];
+/// The shortest that makes them, relative to the creature. The points of claws need no more.
+const LEAST_TIP: f32 = 6e-3;
+/// How deep in the skin a limb may end, relative to the same, to count as one that ends there.
+const DEEP: f32 = 1.4;
+/// The same where flesh near a head is thin, such as an ear, relative to how thick that is. Its
+/// rim would be ragged otherwise. Thicker flesh than this, relative to the head, does not count.
+const EDGE_THIN: f32 = 2.0;
+const THIN: f32 = 0.04;
+/// How far around a head that is, relative to its length.
+const BY_HEAD: f32 = 0.3;
 /// How often a quad may be cut in nine.
 pub(crate) const ROUNDS: usize = 2;
 /// How many quads there may be after that, next to how many there were.
@@ -25,19 +45,106 @@ const CRUMPLED: f32 = 0.12;
 type Side = (u32, u32);
 type Inside = ([u32; 4], u32);
 
+/// Where limbs end in the open, and how thick they are there.
+fn tips(surface: Surface) -> Vec<(Vec3, f32)> {
+    let Some(field) = surface.field() else {
+        return Vec::new();
+    };
+    let bones = || field.parts().iter().filter(|part| !part.is_muscle);
+    let ends = bones().map(|part| (part.posed.end(), part.posed.radii()[1]));
+    let ends = ends.filter(|(end, thick)| {
+        let goes_on = bones().any(|next| next.posed.start().distance(*end) < 0.1 * thick);
+        !goes_on && surface.distance(*end) > -DEEP * thick
+    });
+    ends.collect()
+}
+
+/// How long the edges of a quad may be at a point of a creature with its openings.
+fn longest(surface: Surface, tips: &[(Vec3, f32)], p: Vec3) -> f32 {
+    let Some(field) = surface.field() else {
+        return f32::INFINITY;
+    };
+    let mut longest = f32::INFINITY;
+    if let Some(head) = field.head_at(p) {
+        longest = EDGE_HEAD * head.posed.length;
+    }
+    for head in field.heads().iter().filter(|head| head.mouth.is_some()) {
+        let [edge, far] = EDGE_MOUTH;
+        let (middle, reach) = head.bounding_sphere();
+        if p.distance(middle) < reach && head.from_mouth(p) < far {
+            longest = longest.min(edge * head.posed.length);
+        }
+    }
+    let [edge, far] = EDGE_TIP;
+    let least = LEAST_TIP * surface.bounds().1;
+    for (tip, thick) in tips {
+        if p.distance(*tip) < far * thick {
+            longest = longest.min((edge * thick).max(least));
+        }
+    }
+    let [edge, far] = EDGE_EYE;
+    for eye in field.eyes() {
+        if p.distance(eye.center) < far * eye.size {
+            longest = longest.min(edge * eye.size);
+        }
+    }
+    longest
+}
+
+/// The same where the flesh behind a point is thin, with the way out there.
+fn thin(surface: Surface, p: Vec3, out: Vec3) -> f32 {
+    let heads = surface.field().map_or(&[][..], |field| field.heads());
+    let near = |head: &&flesh_kernel::PosedHead| {
+        head.distance(p).value < BY_HEAD * head.posed.length
+            && surface.field().is_some_and(|field| {
+                !field
+                    .eyes()
+                    .iter()
+                    .any(|eye| eye.center.distance(p) < EDGE_EYE[1] * eye.size)
+            })
+    };
+    let Some(head) = heads.iter().find(near) else {
+        return f32::INFINITY;
+    };
+    let most = THIN * head.posed.length;
+    let p = surface.settle(p);
+    let mut deep = 0.1 * most;
+    while deep < most {
+        let inside = -surface.distance(p - out * deep);
+        if inside <= 0.0 {
+            return EDGE_THIN * deep;
+        }
+        deep += inside.max(0.05 * most);
+    }
+    f32::INFINITY
+}
+
 impl Mesh {
     /// Cuts quads in nine where the shape is too fine for them, such as in a face. In
     /// between are quads that lead from the small ones to the large ones. `finest` is this
     /// mesh after everything was cut in four `cuts` times and laid on the surface. Nothing
     /// is cut around the points of `spared`. Returns which quad every new one was, or
-    /// `None` if there was nothing to do.
+    /// `None` if there was nothing to do. `whole` still has its eyes and mouths.
     pub(crate) fn refine(
         &mut self,
         surface: Surface,
         finest: &Self,
         cuts: usize,
         spared: &[bool],
+        whole: Surface,
     ) -> Option<Vec<usize>> {
+        let tips = tips(whole);
+        let is_long = |i: &usize| {
+            let quad = self.quads[*i];
+            if quad.iter().any(|i| spared[*i as usize]) {
+                return false;
+            }
+            let [a, b, c, d] = quad.map(|i| self.points[i as usize]);
+            let long = (0.5 * (c - a).cross(d - b).length()).sqrt();
+            let middle = (a + b + c + d) * 0.25;
+            long > longest(whole, &tips, middle)
+                || long > thin(whole, middle, (c - a).cross(d - b).normalize_or_zero())
+        };
         let least = |quad: &[u32; 4]| {
             let middle = quad.iter().map(|i| self.points[*i as usize]).sum::<Vec3>() * 0.25;
             let is_eye = |eye: &PosedEye| eye.center.distance(middle) < AROUND_EYE * eye.size;
@@ -69,11 +176,14 @@ impl Mesh {
         });
         let off: Vec<(f32, f32)> = off.collect();
         let is_off = |i: &usize| off[*i].0 > least(&self.quads[*i]) && off[*i].1 > BENT;
-        let mut worst: Vec<usize> = (0..off.len()).filter(is_off).collect();
+        let (long, short): (Vec<usize>, Vec<usize>) = (0..off.len()).partition(is_long);
+        let mut worst: Vec<usize> = short.into_iter().filter(is_off).collect();
         worst.sort_by(|a, b| off[*b].1.total_cmp(&off[*a].1));
         let most = (MOST - 1.0) * self.quads.len() as f32 / 9.0;
 
         worst.truncate(most as usize);
+        // A face is small on a whole body, but needs as much as one alone.
+        worst.extend(long);
         if worst.is_empty() {
             return None;
         }

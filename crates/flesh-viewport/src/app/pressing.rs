@@ -5,6 +5,10 @@ use super::*;
 impl App {
     /// Uses the tool on what is under the cursor. Returns `None` if there is nothing.
     pub(super) fn press(&mut self) -> Option<Drag> {
+        // The view can still be turned.
+        if self.waits_for_plugin(None) {
+            return None;
+        }
         if self.playing.is_some() && self.animate.is_on {
             // It can be turned around while it goes on.
             return None;
@@ -36,6 +40,9 @@ impl App {
                 "{why}. Pick another edit layer, or the plain creature."
             ));
             return Some(Drag::Done);
+        }
+        if self.plug_in_hand().is_some() {
+            return self.press_plug().then_some(Drag::Plug);
         }
         let (eye, ray) = (self.camera.eye(), self.ray(self.cursor));
         match self.tool {
@@ -221,8 +228,14 @@ impl App {
                 } else if !self.was_making || !self.studio.grab_flesh(&self.camera, ray) {
                     return None;
                 }
+                // The end of a solid part is what gets pulled, and where it starts is what bends.
+                let stiff = handle.filter(|_| self.tool == Tool::Pose);
+                let bends = stiff.and_then(|handle| self.studio.bend_of_solid(handle));
                 self.select(handle);
                 self.touched.clone_from(&self.selected);
+                if bends.is_some() {
+                    self.select(bends);
+                }
                 self.hovered = handle;
                 self.grabbed_at = self.cursor;
                 Some(Drag::Joint)
@@ -386,6 +399,8 @@ impl App {
                     .sac_press(&self.camera, ray)
                     .then_some(Drag::Sac)
             }
+            // Nothing to take hold of there.
+            Tool::Plug(_) => None,
             Tool::Fat => self
                 .studio
                 .press_fat(&self.camera, ray)
@@ -455,6 +470,7 @@ impl App {
                 self.pressed = self.firmness();
                 self.studio.set_press(self.pressed);
                 if self.studio.sculpt_press(&self.camera, ray, smooths, digs) {
+                    self.warn_of_lost_clay();
                     return Some(Drag::Sculpt);
                 }
                 // The flesh is there, so what is in the way is bone.
@@ -494,15 +510,26 @@ impl App {
                     let is_down = self.studio.hair_press(&self.camera, at, takes_off);
                     return is_down.then_some(Drag::Lock);
                 }
-                if self.studio.lock_press(&self.camera, at, reach) {
-                    return Some(Drag::Lock);
+                if !self.makes() {
+                    // One that sticks out past the body can be picked too.
+                    let is_there = self.studio.lock_grab(&self.camera, at, reach)
+                        || match self.studio.pulls_feathers() {
+                            true => self.studio.feather_under(&self.camera, at, reach),
+                            false => self.studio.lock_near(&self.camera, at, reach).is_some(),
+                        };
+                    if is_there {
+                        return Some(Drag::Lock);
+                    }
+                    return self.is_on_skin().then_some(Drag::Bare);
                 }
-                // One that sticks out past the body can be picked too.
-                if self.studio.lock_near(&self.camera, at, reach).is_some() {
+                if self.studio.lock_pull(&self.camera, at, reach) {
                     return Some(Drag::Lock);
                 }
                 self.studio.seen().raycast(eye, ray)?;
-                self.say("Hair does not grow on eyes and teeth.");
+                self.say(match self.studio.pulls_feathers() {
+                    true => "Feathers grow on the soft skin of a limb.",
+                    false => "Hair does not grow on eyes and teeth.",
+                });
                 Some(Drag::Done)
             }
             Tool::Duplicate => {
@@ -527,33 +554,53 @@ impl App {
                 Some(Drag::Done)
             }
             Tool::Cut => {
-                let target = if let Some(name) = self.string_under_cursor().and_then(|s| s.name) {
-                    Target::String(name)
-                } else if let Some((lock, along)) = self.lock_under_cursor() {
-                    Target::Lock(lock, along)
-                } else if self.scar_under_cursor().is_some() {
-                    Target::Scar
-                } else if let Some(eye) = self.studio.eye_under(eye, ray) {
-                    Target::Eye(eye)
-                } else if self.marker_under_cursor().is_none()
-                    && let Some(plate) = self.plate_under_cursor()
-                {
-                    Target::Plate(plate)
-                } else if let Some(strap) = self.strap_under_cursor() {
-                    Target::Strap(strap)
-                } else if let Some(web) = self.web_under_cursor() {
-                    Target::Web(web)
-                } else {
-                    Target::Joint(self.joint_under_cursor()?)
-                };
+                let target = self.part_to_cut()?;
                 self.remove(target);
                 Some(Drag::Done)
             }
         }
     }
 
+    /// What a cut here would take off. What lies on top comes first.
+    pub(super) fn part_to_cut(&self) -> Option<Target> {
+        let kinds = [
+            "string", "lock", "scar", "eye", "plate", "muscle", "web", "joint",
+        ];
+        kinds.iter().find_map(|kind| self.part_under_cursor(kind))
+    }
+
+    /// The part of this kind that is under the pointer.
+    pub(super) fn part_under_cursor(&self, kind: &str) -> Option<Target> {
+        match kind {
+            "string" => (self.string_under_cursor()?.name).map(Target::String),
+            "lock" => {
+                let (lock, along) = self.lock_under_cursor()?;
+                Some(Target::Lock(lock, along))
+            }
+            "scar" => self.scar_under_cursor().map(|_| Target::Scar),
+            "eye" => {
+                let ray = self.ray(self.cursor);
+                (self.studio.eye_under(self.camera.eye(), ray)).map(Target::Eye)
+            }
+            // A joint's marker comes first.
+            "plate" if self.marker_under_cursor().is_some() => None,
+            "plate" => self.plate_under_cursor().map(Target::Plate),
+            "muscle" => self.strap_under_cursor().map(Target::Strap),
+            "web" => self.web_under_cursor().map(Target::Web),
+            "joint" => self.joint_under_cursor().map(Target::Joint),
+            _ => None,
+        }
+    }
+
     /// Takes something off the creature.
     pub(super) fn remove(&mut self, target: Target) {
+        if let Some(why_not) = self.take_off(target) {
+            self.say(why_not);
+        }
+    }
+
+    /// The same, and says why if it has to stay.
+    pub(super) fn take_off(&mut self, target: Target) -> Option<&'static str> {
         let (removed, why_not) = match target {
             Target::String(name) => (
                 self.studio.string_delete(&name),
@@ -610,12 +657,10 @@ impl App {
             ),
             Target::Hole(hole) => (self.studio.close_hole(hole), ""),
         };
-        if !removed && !why_not.is_empty() {
-            self.say(why_not);
-        }
         self.doomed.clear();
         self.hovered = None;
         self.changed = true;
+        (!removed && !why_not.is_empty()).then_some(why_not)
     }
 
     /// What the Delete key takes off, whatever tool is in hand: what the pointer is on,
@@ -903,13 +948,14 @@ impl App {
             let is_on_limb =
                 self.tool == Tool::Duplicate && self.studio.limb_under(&self.camera, at).is_some();
             if is_on_limb {
-                self.say(match self.studio.finished() {
+                let why = match self.studio.finished() {
                     None => "Click the limb that is done first, without Shift.",
                     Some(first) if self.studio.is_hard(first) => {
                         "Shift-click another hard part, or a limb that has one."
                     }
                     Some(_) => "This is the limb that is done. Shift-click another one.",
-                });
+                };
+                self.say(self.keymap.tell(why));
             }
             return is_on_limb;
         }

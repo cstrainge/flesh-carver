@@ -1,14 +1,22 @@
 //! Locks of hair that the artist pulls out of the skin.
 
-use flesh_kernel::{Field, HairLook, Quat, Scar, Vec2, Vec3};
+use std::{
+    collections::HashMap,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use flesh_kernel::{Feather, Field, HairLook, Quat, Scar, Vec2, Vec3};
 use rayon::prelude::*;
 
 use super::{
     Change, Studio,
     combing::Combing,
+    feathers::{Plumage, Pulling},
     growing_hair::{Growing, HairBrush},
     hair_style::Styling,
-    mirror::is_same_run,
+    mirror::{is_same_run, shape_of},
 };
 use crate::{
     Anatomy, Dial, Lock, OrbitCamera,
@@ -26,6 +34,11 @@ const COMBS: [f32; 2] = [0.04, 1.5];
 /// closer to the skin than this share of its length leaves none.
 const SHORTEST: f32 = 1.5;
 const STUBBLE: f32 = 0.12;
+
+/// More locks than this go along with a body that moves, and are laid on it when it has been
+/// still for so long.
+const AT_ONCE: usize = 300;
+const STILL: Duration = Duration::from_millis(150);
 
 /// One lock: the stroke it is, and which side of that.
 pub(super) type Which = (usize, usize);
@@ -50,7 +63,27 @@ pub(super) struct Hair {
     /// Every lock where it is now. At the end are those that are being pulled out.
     pub(super) shown: Vec<Lock>,
     pub(super) which: Vec<Which>,
+    /// How those were laid, if there are many.
+    laid: Laid,
+    pub(super) plumage: Plumage,
+    /// Every feather, and the row that it is in, in the same way.
+    pub(super) plumes: Vec<Lock>,
+    pub(super) plume_of: Vec<Which>,
 }
+
+/// Much hair as it was last laid on the body. While that moves the hair only goes along with it,
+/// and is laid again once the body keeps still.
+#[derive(Default)]
+struct Laid {
+    /// Every lock, with what held it then.
+    locks: Vec<(Which, Scar, Option<Seat>, Option<Lock>)>,
+    /// When the body last moved on without them being laid again.
+    behind: Option<Instant>,
+    /// Those that are being laid on the side, for the body as it has been since then.
+    next: Option<mpsc::Receiver<Vec<Option<Lock>>>>,
+}
+
+type Seat = (Vec3, Quat);
 
 pub(super) enum Grab {
     /// A new lock, through all places that the pointer went.
@@ -66,6 +99,9 @@ pub(super) enum Grab {
     Comb(Box<Combing>),
     Growing(Box<Growing>),
     Styling(Box<Styling>),
+    Feathers(Box<Pulling>),
+    /// The first or the last feather of the picked row, and how both were.
+    Feather(usize, [Feather; 2]),
 }
 
 /// What a drag with the hair tool does.
@@ -79,6 +115,8 @@ pub enum HairWay {
     Comb,
     /// Gives hair its waves and colors.
     Style,
+    /// Pulls a row of feathers out of a limb.
+    Feathers,
 }
 
 /// What letting go of a lock did.
@@ -105,6 +143,10 @@ impl Default for Hair {
             before: None,
             shown: Vec::new(),
             which: Vec::new(),
+            laid: Laid::default(),
+            plumage: Plumage::default(),
+            plumes: Vec::new(),
+            plume_of: Vec::new(),
         }
     }
 }
@@ -120,6 +162,7 @@ impl Studio {
         if self.depth < Anatomy::Hair {
             self.hair.which.clear();
             self.hair.shown.clear();
+            self.hair.laid = Laid::default();
             return;
         }
         let strokes = self.strokes.iter().enumerate();
@@ -127,22 +170,149 @@ impl Studio {
         let which: Vec<Which> = all
             .filter(|(i, side)| self.strokes[*i][*side].hair().is_some())
             .collect();
+        let shown = self.carried(&which).unwrap_or_else(|| {
+            let (flesh, strokes) = (self.flesh(), &self.strokes);
+            let shown = which
+                .par_iter()
+                .map(|(i, side)| hung(flesh, &strokes[*i][*side], seed(*i, *side)));
+            let shown: Vec<_> = shown.collect();
+            self.note_laid(&which, &shown);
+            shown
+        });
+        self.show_hair(which, shown);
+    }
+
+    /// The same if the body has not changed since, and only strokes that `is_new` tells have.
+    pub(super) fn comb_only(&mut self, is_new: impl Fn(usize) -> bool + Sync) {
+        if self.depth < Anatomy::Hair || self.is_hair_behind() {
+            return self.comb();
+        }
+        let which = std::mem::take(&mut self.hair.which).into_iter();
+        let known: HashMap<Which, Lock> = which.zip(self.hair.shown.drain(..)).collect();
+        let strokes = self.strokes.iter().enumerate();
+        let all = strokes.flat_map(|(i, stroke)| (0..stroke.len()).map(move |side| (i, side)));
+        let which: Vec<Which> = all
+            .filter(|(i, side)| self.strokes[*i][*side].hair().is_some())
+            .collect();
         let (flesh, strokes) = (self.flesh(), &self.strokes);
-        let shown = which
-            .par_iter()
-            .map(|(i, side)| hung(flesh, &strokes[*i][*side], seed(*i, *side)));
+        let shown = which.par_iter().map(|(i, side)| {
+            let known = known.get(&(*i, *side)).filter(|_| !is_new(*i));
+            let known = known.cloned();
+            known.or_else(|| hung(flesh, &strokes[*i][*side], seed(*i, *side)))
+        });
         let shown: Vec<_> = shown.collect();
+        self.note_laid(&which, &shown);
+        self.show_hair(which, shown);
+    }
+
+    fn show_hair(&mut self, which: Vec<Which>, shown: Vec<Option<Lock>>) {
         let there = which.into_iter().zip(shown);
         let there = there.filter_map(|(which, lock)| Some((which, lock?)));
         (self.hair.which, self.hair.shown) = there.unzip();
-        self.hair.picked = self
-            .hair
-            .picked
-            .filter(|picked| self.hair.which.contains(picked));
+        self.hair.picked = self.hair.picked.filter(|(stroke, side)| {
+            let scar = self.strokes.get(*stroke).and_then(|s| s.get(*side));
+            scar.is_some_and(|scar| scar.hair().is_some() || scar.row().is_some())
+        });
+        self.preen();
+    }
+
+    /// Remembers how all hair is laid now, if there is much of it.
+    fn note_laid(&mut self, which: &[Which], shown: &[Option<Lock>]) {
+        self.hair.laid = Laid::default();
+        if !self.in_background || which.len() <= AT_ONCE {
+            return;
+        }
+        let flesh = self.flesh();
+        let locks = which.par_iter().zip(shown).map(|((i, side), lock)| {
+            let scar = &self.strokes[*i][*side];
+            ((*i, *side), scar.clone(), scar.seat(flesh), lock.clone())
+        });
+        self.hair.laid.locks = locks.collect();
+    }
+
+    /// All of these where the body has taken them since they were laid, or `None` if they have to
+    /// be laid now.
+    fn carried(&mut self, which: &[Which]) -> Option<Vec<Option<Lock>>> {
+        let moves = self.grab.is_some() || self.resting.is_some() || self.stage.is_some();
+        let laid = &self.hair.laid;
+        if !(moves || laid.behind.is_some()) || laid.locks.len() != which.len() {
+            return None;
+        }
+        let is_same = laid
+            .locks
+            .par_iter()
+            .zip(which)
+            .all(|((then, scar, ..), now)| then == now && *scar == self.strokes[now.0][now.1]);
+        if !is_same || which.is_empty() {
+            return None;
+        }
+        let flesh = self.flesh();
+        let locks = laid.locks.par_iter().map(|(_, scar, seat, lock)| {
+            let ((from, was), (to, is)) = ((*seat)?, scar.seat(flesh)?);
+            Some(lock.as_ref()?.moved(from, is * was.inverse(), to))
+        });
+        let locks = locks.collect();
+        self.hair.laid.next = None;
+        self.hair.laid.behind = Some(Instant::now());
+        Some(locks)
+    }
+
+    /// Whether much hair only goes along with the body, and has yet to be laid on it.
+    pub fn is_hair_behind(&self) -> bool {
+        self.hair.laid.behind.is_some()
+    }
+
+    /// Lays much hair on the body once that has kept still. Returns whether it did. Call it often
+    /// while [`is_hair_behind`](Self::is_hair_behind).
+    pub fn tend_hair(&mut self) -> bool {
+        let laid = &mut self.hair.laid;
+        let Some(behind) = laid.behind.filter(|_| self.hair.grab.is_none()) else {
+            return false;
+        };
+        if let Some(next) = &laid.next {
+            match next.try_recv() {
+                Ok(shown) => {
+                    let which: Vec<Which> = laid.locks.iter().map(|lock| lock.0).collect();
+                    self.note_laid(&which, &shown);
+                    let there = which.into_iter().zip(shown);
+                    let there = there.filter_map(|(which, lock)| Some((which, lock?)));
+                    (self.hair.which, self.hair.shown) = there.unzip();
+                    return true;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => laid.next = None,
+            }
+        } else if behind.elapsed() >= STILL {
+            let strokes = laid.locks.iter();
+            let strokes = strokes.map(|((i, side), scar, ..)| (scar.clone(), seed(*i, *side)));
+            let strokes: Vec<(Scar, u32)> = strokes.collect();
+            let (done, next) = mpsc::channel();
+            laid.next = Some(next);
+            let flesh = self.flesh().clone();
+            thread::spawn(move || {
+                let locks = strokes.par_iter();
+                let locks = locks.map(|(lock, seed)| hung(&flesh, lock, *seed));
+                // Nobody waits for it anymore if the body has moved on.
+                let _ = done.send(locks.collect());
+            });
+        }
+        false
+    }
+
+    /// Lays all hair on the body now, however long that takes.
+    pub fn finish_hair(&mut self) {
+        if self.is_hair_behind() {
+            self.hair.laid = Laid::default();
+            self.comb();
+        }
     }
 
     /// The same if only this stroke is different.
     fn comb_stroke(&mut self, stroke: usize) {
+        let was_row = self.hair.plume_of.iter().any(|(i, _)| *i == stroke);
+        if was_row || self.strokes[stroke].iter().any(|scar| scar.row().is_some()) {
+            return self.preen();
+        }
         let sides = self.strokes[stroke].len();
         let is_as_before = self.hair.shown.len() == self.hair.which.len()
             && self.hair.which.iter().filter(|(i, _)| *i == stroke).count() == sides;
@@ -220,6 +390,11 @@ impl Studio {
     /// Picks the lock at a place of the image, or none. Returns whether there is one.
     pub fn pick_lock(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
         self.lock_release();
+        self.finish_hair();
+        if self.pulls_feathers() {
+            self.hair.picked = self.feathers_near(camera, at, reach);
+            return self.hair.picked.is_some();
+        }
         let near = self.lock_near(camera, at, reach);
         self.hair.picked = near.map(|([stroke, side], _)| (stroke, side));
         self.hair.picked.is_some()
@@ -236,6 +411,12 @@ impl Studio {
             return Vec::new();
         };
         let goes_along = self.mirror && self.is_even_hair(scars);
+        if scars.get(side).is_some_and(|scar| scar.row().is_some()) {
+            let sides = (0..scars.len()).filter(|k| *k == side || goes_along);
+            return sides
+                .flat_map(|k| self.feather_lines((stroke, k)))
+                .collect();
+        }
         let locks = self.hair.which.iter().zip(&self.hair.shown);
         locks
             .filter(|((i, k), _)| *i == stroke && (*k == side || goes_along))
@@ -245,6 +426,9 @@ impl Studio {
 
     /// The dots of the picked lock, from its root to its tip.
     pub fn lock_dots(&self) -> Vec<Vec3> {
+        if self.picked_lock().is_some_and(|scar| scar.row().is_some()) {
+            return self.feather_dots();
+        }
         let picked = self
             .hair
             .which
@@ -265,10 +449,11 @@ impl Studio {
     /// Which of those is at a place of the image.
     pub fn lock_dot_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<usize> {
         let dots = self.lock_dots();
+        let is_row = self.pulls_feathers();
         let gaps = dots.iter().enumerate().map(|(i, dot)| {
             let gap = (Vec2::from(camera.locate(*dot)) - Vec2::from(at)).length();
             // The next lock often starts right beside this one.
-            (i, if i == 0 { 2.0 * gap } else { gap })
+            (i, if i == 0 && !is_row { 2.0 * gap } else { gap })
         });
         let near = gaps.filter(|(_, gap)| *gap < reach);
         near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
@@ -278,6 +463,10 @@ impl Studio {
     /// skin. Returns false if there is neither.
     pub fn lock_press(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
         self.lock_release();
+        self.finish_hair();
+        if self.pulls_feathers() {
+            return self.feathers_press(camera, at, reach);
+        }
         if let Some(dot) = self.lock_dot_near(camera, at, reach)
             && let Some((stroke, side)) = self.hair.picked
         {
@@ -300,6 +489,20 @@ impl Studio {
             lock: Vec::new(),
         });
         true
+    }
+
+    /// Takes hold of a dot of the picked lock or row, and never makes a new one.
+    pub fn lock_grab(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        self.lock_dot_near(camera, at, reach).is_some() && self.lock_press(camera, at, reach)
+    }
+
+    /// Starts to pull a new lock or row out, also from under a dot of the picked one.
+    pub fn lock_pull(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        self.lock_release();
+        let picked = self.hair.picked.take();
+        let is_there = self.lock_press(camera, at, reach);
+        self.hair.picked = picked;
+        is_there
     }
 
     /// Whether a new lock is in hand, which goes through all places that the pointer goes.
@@ -339,6 +542,14 @@ impl Studio {
             Some(Grab::Styling(mut styling)) => {
                 self.style_on(&mut styling, camera, at);
                 self.hair.grab = Some(Grab::Styling(styling));
+            }
+            Some(Grab::Feathers(mut pulling)) => {
+                self.pull_feathers(&mut pulling, camera, at);
+                self.hair.grab = Some(Grab::Feathers(pulling));
+            }
+            Some(Grab::Feather(end, ends)) => {
+                self.turn_feather(end, &ends, camera, at);
+                self.hair.grab = Some(Grab::Feather(end, ends));
             }
             None => {}
         }
@@ -448,26 +659,45 @@ impl Studio {
     /// Lets go of a lock, which makes one step to undo of all that was done to it.
     pub fn lock_release(&mut self) -> Pulled {
         match self.hair.grab.take() {
-            Some(Grab::New { path, mut lock }) => {
+            Some(Grab::New { path, lock }) => {
                 self.hair.shown.truncate(self.hair.which.len());
                 let long: f32 = path.windows(2).map(|p| p[0].distance(p[1])).sum();
                 if lock.is_empty() || long < SHORTEST * self.hair.width * self.size {
                     return Pulled::TooShort;
                 }
-                self.onto_layer(&mut lock);
-                self.strands.push(self.trace(&lock));
-                self.strokes.push(lock);
-                self.undone.clear();
-                self.courses.take();
-                self.hair.picked = Some((self.strokes.len() - 1, 0));
-                self.comb();
+                self.keep_new(lock);
+            }
+            Some(Grab::Feathers(pulling)) => {
+                self.hair.plumes.truncate(self.hair.plume_of.len());
+                if pulling.row.is_empty() {
+                    return Pulled::TooShort;
+                }
+                self.keep_new(pulling.row);
             }
             Some(Grab::Comb(combing)) => self.comb_lift(*combing),
             Some(Grab::Styling(styling)) => self.style_lift(*styling),
             Some(Grab::Growing(growing)) => return self.grow_lift(*growing, None),
-            Some(Grab::Knot { .. }) | None => self.keep_lock(),
+            Some(Grab::Knot { .. } | Grab::Feather(..)) | None => self.keep_lock(),
         }
         Pulled::Fine
+    }
+
+    fn keep_new(&mut self, mut stroke: Vec<Scar>) {
+        self.onto_layer(&mut stroke);
+        self.strands.push(self.trace(&stroke));
+        self.strokes.push(stroke);
+        self.undo.did_strokes(self.strokes.len() - 1);
+        self.courses.take();
+        let last = self.strokes.len() - 1;
+        self.hair.picked = Some((last, 0));
+        self.comb_only(|stroke| stroke == last);
+    }
+
+    /// Puts something else in the place of the picked lock or row.
+    pub(super) fn change_picked(&mut self, scar: Scar) {
+        if let Some(picked) = self.hair.picked {
+            self.change_lock(picked, Some(scar));
+        }
     }
 
     fn keep_lock(&mut self) {
@@ -478,9 +708,7 @@ impl Studio {
             return;
         };
         if before != self.strokes[stroke] {
-            self.changes
-                .push((self.strokes.len(), Change::Stroke(stroke, before)));
-            self.undone.clear();
+            self.did(Change::Stroke(stroke, before));
         }
     }
 
@@ -524,7 +752,7 @@ impl Studio {
                 .is_some_and(|twin| is_same_run(self.flesh(), lock, &twin)),
             [lock, other] => lock.twin(&self.armature).is_some_and(|twin| {
                 // Exact, because one that was moved a little on purpose is another one.
-                let [a, b] = [&twin, other].map(|lock| lock.run(rest));
+                let [a, b] = [&twin, other].map(|lock| shape_of(rest, lock));
                 let gaps = a.iter().zip(&b).map(|(a, b)| a.distance(*b));
                 a.len() == b.len() && gaps.fold(0.0, f32::max) < 0.1 * lock.width()
             }),
@@ -538,7 +766,7 @@ impl Studio {
         let Some(picked) = self.hair.picked else {
             return false;
         };
-        // Its place stays, because undo goes by the number of strokes.
+        // Its place stays, because others are known by their number.
         self.change_lock(picked, None);
         self.hair.picked = Some(picked);
         self.keep_lock();
@@ -569,6 +797,9 @@ impl Studio {
     pub fn lock_dials(&self) -> Vec<Dial> {
         if self.hair.way == HairWay::Paint {
             return self.hair_brush_dials();
+        }
+        if self.pulls_feathers() {
+            return self.feather_dials();
         }
         if self.combs() || self.styles_hair() {
             let mut dials = vec![Dial {
@@ -618,6 +849,9 @@ impl Studio {
     pub fn set_lock_dial(&mut self, index: usize, value: f32) {
         if self.hair.way == HairWay::Paint {
             return self.set_hair_brush_dial(index, value);
+        }
+        if self.pulls_feathers() {
+            return self.set_feather_dial(index, value);
         }
         if self.styles_hair() && index > 0 {
             return self.set_look_dial(index - 1, value);
@@ -696,12 +930,16 @@ pub(super) fn seed(stroke: usize, side: usize) -> u32 {
 
 /// A lock in the pose of `flesh`. `None` if what it was on is gone.
 pub(super) fn hung(flesh: &Field, lock: &Scar, seed: u32) -> Option<Lock> {
-    let run = lock.run(flesh);
     let (_, fill) = lock.brush()?;
     // One that belongs to a slider gets thicker with it.
-    let dose = lock.dose();
-    (run.len() > 1 && dose > 0.0)
-        .then(|| Lock::draped(flesh, &run, dose * lock.width(), fill, lock.look(), seed))
+    let width = lock.dose() * lock.width();
+    if width <= 0.0 {
+        return None;
+    }
+    let around = lock.around(flesh, 2.0 * width)?;
+    let run = lock.run_in(flesh, &around);
+    let away = |p: Vec3| around.roughly(p);
+    (run.len() > 1).then(|| Lock::draped(&away, &run, width, fill, lock.look(), seed))
 }
 
 fn length(run: &[Vec3]) -> f32 {
@@ -714,7 +952,7 @@ mod tests {
     use flesh_kernel::{Follow, mirrored};
 
     use super::*;
-    use crate::studio::sculpt::tests::beast;
+    use crate::{Tool, studio::sculpt::tests::beast};
 
     const REACH: f32 = 0.013;
 
@@ -738,6 +976,115 @@ mod tests {
         for ((a, _), (b, _)) in locks[0].points().iter().zip(locks[1].points()) {
             assert!(mirrored(*a).distance(*b) < 2e-3, "{a} and {b}");
         }
+    }
+
+    /// Some hard limbs that lie close together, with short hair all over them.
+    fn hairy(name: &str) -> Studio {
+        let folder = std::env::temp_dir().join(format!("flesh-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("hairy.flesh");
+        let limb = |name: &str, x: f32| {
+            format!(
+                "bone {name} {{ parent = body.points[0]
+                points = [({x}, 0.1, 0), ({x}, 0.1, 0.3), ({x}, 0.1, 0.6)]
+                radius = 0.05
+ solid = 1
+ }}\n"
+            )
+        };
+        let limbs = [limb("a", -0.12), limb("b", 0.0), limb("c", 0.12)].concat();
+        let text = format!(
+            "creature hairy {{ anatomy {{
+            bone body {{ points = [(0, 0, 0), (0, 0, -0.2)]
+ radius = 0.08
+ }}
+            {limbs} }} }}"
+        );
+        std::fs::write(&path, text).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        let flesh = studio.flesh().clone();
+        for i in 0..AT_ONCE + 60 {
+            let (t, around) = (i as f32 * 0.618 % 1.0, i as f32 * 2.4);
+            let axis = Vec3::new(0.12 * ((i % 3) as f32 - 1.0), 0.1, 0.02 + 0.6 * t);
+            let out = Vec3::new(around.cos(), around.sin(), 0.0);
+            let Some(root) = flesh.raycast(axis + out * 0.055, -out) else {
+                continue;
+            };
+            let run = [
+                root,
+                root + (out + Vec3::Z) * 0.02,
+                root + (out + Vec3::Z * 3.0) * 0.03,
+            ];
+            let lock = Scar::lock(0.006, 0.3, &flesh, &run);
+            studio.strokes.extend(lock.map(|lock| vec![lock]));
+        }
+        studio.repose();
+        assert!(studio.locks_of_hair().len() > AT_ONCE);
+        studio
+    }
+
+    fn pull_limb(studio: &mut Studio, camera: &OrbitCamera) {
+        let handle = studio
+            .handle_named("b.1")
+            .or(studio.handle_named("b.points[1]"));
+        let at = studio.handles()[handle.unwrap()].position;
+        let ray = |p: Vec3| (p - camera.eye()).normalize();
+        studio.grab(handle.unwrap(), camera, ray(at), Tool::Pose);
+        for i in 1..=4 {
+            let to = at + Vec3::new(0.02, 0.01, 0.0) * i as f32;
+            studio.pull(camera.eye(), ray(to), Follow::Limb);
+        }
+    }
+
+    #[test]
+    fn a_lock_is_laid_the_same_whether_it_looks_near_or_everywhere() {
+        let mut studio = hairy("near");
+        let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        pull_limb(&mut studio, &camera);
+        let flesh = studio.flesh();
+        let away = |p: Vec3| flesh.distance(p).value;
+        for (i, stroke) in studio.strokes.iter().enumerate() {
+            let lock = &stroke[0];
+            let (run, width) = (lock.run(flesh), lock.width());
+            let whole = Lock::draped(&away, &run, width, 0.3, lock.look(), seed(i, 0));
+            let near = hung(flesh, lock, seed(i, 0)).unwrap();
+            for ((a, _), (b, _)) in near.points().iter().zip(whole.points()) {
+                assert!(a.distance(*b) < 1e-5, "lock {i}: {a} and {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn much_hair_goes_along_and_is_laid_once_the_body_keeps_still() {
+        let mut studio = hairy("behind");
+        let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        studio.hurry();
+        studio.repose();
+        let before = studio.locks_of_hair().to_vec();
+        pull_limb(&mut studio, &camera);
+        assert!(studio.is_hair_behind());
+        assert_eq!(studio.locks_of_hair().len(), before.len());
+        assert_ne!(studio.locks_of_hair(), before);
+        studio.drop_joint();
+        let start = Instant::now();
+        while !studio.tend_hair() {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!studio.is_hair_behind());
+        let laid = studio.locks_of_hair().to_vec();
+        let mut waiting = hairy("behind");
+        waiting.pose = studio.pose.clone();
+        waiting.repose();
+        assert_eq!(laid, waiting.locks_of_hair());
+
+        // The next drag starts from there, and can be hurried along.
+        pull_limb(&mut studio, &camera);
+        assert!(studio.is_hair_behind());
+        studio.finish_hair();
+        waiting.pose = studio.pose.clone();
+        waiting.repose();
+        assert_eq!(studio.locks_of_hair(), waiting.locks_of_hair());
     }
 
     #[test]

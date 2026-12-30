@@ -32,17 +32,19 @@ impl Studio {
 
     /// Turns the mirror on or off. That is saved with the creature.
     pub fn set_mirror(&mut self, on: bool) {
-        self.mirror = on && self.can_mirror();
+        let is_on = on && self.can_mirror();
+        let before = std::mem::replace(&mut self.mirror, is_on);
+        if self.mirror != before {
+            self.undo.lose_mark();
+        }
     }
 
     /// The same as one step to undo, because it is saved like any other.
     pub fn turn_mirror(&mut self, on: bool) {
-        let before = self.mirror;
-        self.set_mirror(on);
+        let is_on = on && self.can_mirror();
+        let before = std::mem::replace(&mut self.mirror, is_on);
         if self.mirror != before {
-            self.changes
-                .push((self.strokes.len(), Change::Mirror(before)));
-            self.undone.clear();
+            self.did(Change::Mirror(before));
         }
     }
 
@@ -107,8 +109,7 @@ impl Studio {
         }
         let pose = std::mem::replace(&mut self.pose, pose);
         let change = Change::Bones(before, pose, self.strokes.clone());
-        self.changes.push((self.strokes.len(), change));
-        self.undone.clear();
+        self.did(change);
         for picked in [&mut self.picked, &mut self.picked_strap] {
             if let Some(name) = picked.as_deref().and_then(new_name) {
                 *picked = Some(name.into());
@@ -175,32 +176,40 @@ impl Studio {
             return;
         }
         let mut pose = self.pose.clone();
-        for (joint, _) in self.armature.joints(before) {
+        // Looking for twins takes long with hundreds of joints, and most have not moved.
+        let joints = self.armature.joints(before);
+        for &(joint, _) in &joints {
+            if self.pose.rotation(joint) == before.rotation(joint) {
+                continue;
+            }
             let turn = self.pose.rotation(joint) * before.rotation(joint).inverse();
             let twin = self.other(self.armature.name(joint));
             if let Some(twin) = twin.and_then(|twin| self.armature.find(&twin))
-                && self.pose.rotation(joint) != before.rotation(joint)
                 && !self.armature.is_locked(twin)
             {
                 let turned = mirrored_turn(turn) * before.rotation(twin);
                 pose.bend(twin, turned.normalize());
             }
         }
-        for (joint, _) in self.armature.joints(before) {
+        for &(joint, _) in &joints {
             let by = self.pose.glided(joint) - before.glided(joint);
+            if by == Vec2::ZERO {
+                continue;
+            }
             let twin = self.other(self.armature.name(joint));
-            if let Some(twin) = twin.and_then(|twin| self.armature.find(&twin))
-                && by != Vec2::ZERO
-            {
+            if let Some(twin) = twin.and_then(|twin| self.armature.find(&twin)) {
                 pose.glide(twin, before.glided(twin) + mirrored_glide(by));
             }
         }
-        for (joint, _) in self.armature.joints(before) {
+        for &(joint, _) in &joints {
+            let [now, then] = [&self.pose, before].map(|pose| pose.stretched(joint));
+            if now == then && self.pose.is_broken(joint) == before.is_broken(joint) {
+                continue;
+            }
             let twin = self.other(self.armature.name(joint));
             let Some(twin) = twin.and_then(|twin| self.armature.find(&twin)) else {
                 continue;
             };
-            let [now, then] = [&self.pose, before].map(|pose| pose.stretched(joint));
             if now != then {
                 pose.stretch(twin, before.stretched(twin) * now / then);
             }
@@ -272,9 +281,9 @@ impl Studio {
         let twins = stroke.iter().filter_map(|scar| {
             let twin = scar.twin(&self.armature)?;
             // Paint on top of the same paint changes nothing.
-            let is_needed = match scar.hair() {
-                Some(_) => !is_same_run(self.flesh(), scar, &twin),
-                None => scar.mask().is_some() || !lies_on(self.flesh(), scar, &twin),
+            let is_needed = match scar.brush() {
+                Some((brush, _)) if brush.grows() => !is_same_run(self.flesh(), scar, &twin),
+                _ => scar.mask().is_some() || !lies_on(self.flesh(), scar, &twin),
             };
             is_needed.then_some(twin)
         });
@@ -374,8 +383,19 @@ impl Studio {
 
 /// Whether two scars are so close that they look like one.
 /// Whether two locks of hair go the same way.
+/// Where a lock of hair runs, or each feather of a row.
+pub(super) fn shape_of(flesh: &Field, scar: &Scar) -> Vec<Vec3> {
+    if scar.row().is_none() {
+        return scar.run(flesh);
+    }
+    let feathers = scar.plumes(flesh).into_iter();
+    feathers
+        .flat_map(|feather| [feather.root, feather.root + feather.quill.way])
+        .collect()
+}
+
 pub(super) fn is_same_run(flesh: &Field, a: &Scar, b: &Scar) -> bool {
-    let [a_run, b_run] = [a, b].map(|lock| lock.run(flesh));
+    let [a_run, b_run] = [a, b].map(|lock| shape_of(flesh, lock));
     let mut both = a_run.iter().zip(&b_run);
     a_run.len() == b_run.len() && both.all(|(p, q)| p.distance(*q) < a.width())
 }

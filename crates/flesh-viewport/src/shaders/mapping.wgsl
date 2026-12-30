@@ -654,9 +654,25 @@ fn map_warps(
 const SAMPLES = CELL_SAMPLES * CELL_SAMPLES * CELL_SAMPLES;
 var<workgroup> samples: array<f32, SAMPLES>;
 var<workgroup> steepest_sample: atomic<u32>;
+var<workgroup> is_fine: atomic<u32>;
+// How far four samples in a row may be off a parabola, for each unit between them. Smooth skin
+// stays below that, and wrinkles that they are too far apart for do not.
+const FINE = 0.02;
 
 fn sample_index(at: vec3u) -> u32 {
     return at.x + CELL_SAMPLES * (at.y + CELL_SAMPLES * at.z);
+}
+
+// How far a row of four samples is off a parabola, or 0 if none starts at `at` along `way`.
+fn bend(at: vec3u, way: vec3u) -> f32 {
+    if dot(at, way) != 0u {
+        return 0.0;
+    }
+    let first = samples[sample_index(at)];
+    let second = samples[sample_index(at + way)];
+    let third = samples[sample_index(at + 2u * way)];
+    let last = samples[sample_index(at + 3u * way)];
+    return last - 3.0 * third + 3.0 * second - first;
 }
 
 // Fills `solid` in the cells on the list: near the skin with what the distance is, and next to
@@ -710,8 +726,16 @@ fn map_samples(
     let steep = length(change) * f32(CELL_SAMPLES) / edge;
     // Positive numbers are in the same order as their bits.
     atomicMax(&steepest_sample, bitcast<u32>(max(steep, around)));
+    // The same for each row of four that starts here.
+    let off = max(abs(bend(local, vec3u(1u, 0u, 0u))), max(abs(bend(local, vec3u(0u, 1u, 0u))), abs(bend(local, vec3u(0u, 0u, 1u)))));
+    if off > FINE * edge / f32(CELL_SAMPLES) {
+        atomicStore(&is_fine, 1u);
+    }
     workgroupBarrier();
     if is_used && is_close && all(local == vec3u(0u)) {
         map[to + CELL_STEEP] = atomicLoad(&steepest_sample);
+        if atomicLoad(&is_fine) != 0u {
+            map[to + CELL_NEAR] |= CELL_FINE;
+        }
     }
 }

@@ -1,0 +1,75 @@
+<!-- The Windows installer. packaging/windows/build.ps1 makes it.
+
+     It installs for one person and so needs no administrator. `msiexec /i FILE ALLUSERS=1
+     MSIINSTALLPERUSER=""` installs it for everybody on the computer. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Never change the UpgradeCode: Windows knows by it that a new version replaces an old one. -->
+  <Package Name="Flesh Carver" Manufacturer="The FleshCarver contributors" Version="$(Version)"
+           UpgradeCode="AA9EB0DF-117E-4DD3-8BDF-8233B69E6261" Scope="perUserOrMachine" Compressed="yes">
+    <SummaryInformation Description="Installs Flesh Carver $(Version)" />
+    <!-- Builds of the same version replace each other too. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer Flesh Carver is installed already. Uninstall it first if you want this one." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="FleshCarver.ico" SourceFile="crates/flesh-carver/icon/windows.ico" />
+    <Property Id="ARPPRODUCTICON" Value="FleshCarver.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/cstrainge/flesh-carver" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/cstrainge/flesh-carver/issues" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Flesh Carver" />
+    </StandardDirectory>
+
+    <Feature Id="Everything" AllowAbsent="no">
+      <Component Id="Program" Directory="INSTALLFOLDER">
+        <File Id="Program" Source="$(Staged)/flesh-carver.exe" KeyPath="yes" />
+        <!-- A double-click on a creature opens it. -->
+        <RegistryKey Root="HKMU" Key="Software\Classes\FleshCarver.Creature">
+          <RegistryValue Type="string" Value="Flesh Carver Creature" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]creature.ico&quot;" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#Program]&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryValue Root="HKMU" Key="Software\Classes\.flesh" Type="string" Value="FleshCarver.Creature" />
+      </Component>
+      <!-- Shows creatures as their own icons in Explorer. Windows runs it in a process of its own. -->
+      <Component Id="Explorer" Directory="INSTALLFOLDER">
+        <File Id="Explorer" Source="$(Staged)/flesh-carver-explorer.dll" KeyPath="yes" />
+        <!-- The same number is in packaging/windows/explorer/src/lib.rs. -->
+        <RegistryKey Root="HKMU" Key="Software\Classes\CLSID\{748B3AC8-5D9D-41B0-B5E8-2AAAE51B1AA2}">
+          <RegistryValue Type="string" Value="Flesh Carver thumbnails" />
+          <RegistryValue Key="InprocServer32" Type="string" Value="[#Explorer]" />
+          <RegistryValue Key="InprocServer32" Name="ThreadingModel" Type="string" Value="Apartment" />
+        </RegistryKey>
+        <RegistryKey Root="HKMU" Key="Software\Classes\FleshCarver.Creature">
+          <!-- What all thumbnails go by. -->
+          <RegistryValue Key="ShellEx\{E357FCCD-A995-4576-B01F-234630154E96}" Type="string" Value="{748B3AC8-5D9D-41B0-B5E8-2AAAE51B1AA2}" />
+          <!-- No small icon of the program in the corner, and no frame. -->
+          <RegistryValue Name="TypeOverlay" Type="string" Value="" />
+          <RegistryValue Name="Treatment" Type="integer" Value="0" />
+        </RegistryKey>
+      </Component>
+      <Component Id="StartMenu" Directory="INSTALLFOLDER">
+        <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Flesh Carver" Target="[#Program]"
+                  Description="Sculpt creatures" Icon="FleshCarver.ico" />
+        <!-- Windows Installer knows by it whether the shortcut is there. -->
+        <RegistryValue Root="HKCU" Key="Software\FleshCarver" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="Commands" Directory="INSTALLFOLDER">
+        <File Id="Commands" Source="$(Staged)/flesh-carver.com" KeyPath="yes" />
+        <!-- So that `flesh-carver export` works in any terminal. -->
+        <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="no" />
+      </Component>
+      <!-- What else lies beside the program, such as the tools' `extensions` folder. -->
+      <Files Directory="INSTALLFOLDER" Include="$(Staged)/**">
+        <Exclude Files="$(Staged)/flesh-carver.exe" />
+        <Exclude Files="$(Staged)/flesh-carver.com" />
+        <Exclude Files="$(Staged)/flesh-carver-explorer.dll" />
+      </Files>
+    </Feature>
+
+    <CustomAction Id="Start" FileRef="Program" ExeCommand="" Return="asyncNoWait" />
+    <UIRef Id="Pages" />
+  </Package>
+</Wix>

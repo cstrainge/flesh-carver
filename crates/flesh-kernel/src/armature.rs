@@ -164,8 +164,10 @@ const FOLDED_SOFTNESS: f32 = 0.1;
 
 /// How far flesh rises beside the crease of a joint that is folded shut, and how
 /// far from the crease, relative to the thickness of the flesh that meets there.
-const ROLL_HEIGHT: f32 = 0.95;
+const ROLL_HEIGHT: f32 = 0.35;
 const ROLL_WIDTH: f32 = 0.62;
+/// How far around the limb the rolls go, on the same scale. Much more than this is a cuff.
+const ROLL_REACH: f32 = 1.7;
 /// How much of that is left in the softest and the firmest flesh.
 const ROLL_SOFT: f32 = 1.8;
 const ROLL_FIRM: f32 = 0.25;
@@ -644,6 +646,14 @@ impl Armature {
         self.sprout_at(joint.0).is_some()
     }
 
+    /// The first joints of the limbs that [sprout](Self::sprout) from a joint, or from a bone
+    /// that starts there.
+    pub fn sprouts_on(&self, joint: JointId) -> impl Iterator<Item = JointId> {
+        let limbs = (1..).zip(&self.limbs);
+        let limbs = limbs.filter(move |(_, limb)| limb.parent == joint.0 && limb.sprout.is_some());
+        limbs.map(|(index, _)| JointId(index))
+    }
+
     /// The ends of the bone that a limb [sprouts](Self::sprout) from.
     pub fn bone_under(&self, joint: JointId) -> [Option<JointId>; 2] {
         let Some(sprout) = self.sprout_at(joint.0) else {
@@ -1051,11 +1061,20 @@ impl Armature {
     /// The first joint of the solid piece that a joint is in, if it is in one. The piece
     /// goes by its name in [`Field::plates`].
     pub fn solid_root(&self, joint: JointId) -> Option<JointId> {
+        self.solid_root_by(joint, |before| self.solid_after(before))
+    }
+
+    /// The same if it is known which joint comes after each in a solid piece.
+    fn solid_root_by(
+        &self,
+        joint: JointId,
+        after: impl Fn(usize) -> Option<usize>,
+    ) -> Option<JointId> {
         let mut first = self.is_solid(joint).then_some(joint)?;
         while self.sprout_at(first.0).is_none()
             && let Some(before) = self.parent_of(first)
             && self.is_solid(before)
-            && self.solid_after(before.0) == Some(first.0)
+            && after(before.0) == Some(first.0)
         {
             first = before;
         }
@@ -1068,6 +1087,18 @@ impl Armature {
             let limb = &self.limbs[next - 1];
             limb.parent == index && limb.sprout.is_none() && self.is_solid(JointId(*next))
         })
+    }
+
+    /// The same for all joints. Asking for one after the other takes long with hundreds.
+    fn all_solid_after(&self) -> Vec<Option<usize>> {
+        let mut after = vec![None; self.limbs.len() + 1];
+        for (next, limb) in (1..).zip(&self.limbs) {
+            let after = &mut after[limb.parent];
+            if after.is_none() && limb.sprout.is_none() && self.is_solid(JointId(next)) {
+                *after = Some(next);
+            }
+        }
+        after
     }
 
     /// The joints of the solid piece that starts with this one, in order.
@@ -1087,10 +1118,13 @@ impl Armature {
     /// The solid bones, in the pose that puts the joints in these places.
     fn solid_limbs(&self, frames: &[(Vec3, Quat)]) -> Vec<PosedPlate> {
         let joints = (1..=self.limbs.len()).map(JointId);
-        let firsts = joints.filter(|joint| self.solid_root(*joint) == Some(*joint));
+        let after = self.all_solid_after();
+        let root = |joint| self.solid_root_by(joint, |before| after[before]);
+        let firsts = joints.filter(|joint| root(*joint) == Some(*joint));
         let limbs = firsts.map(|first| {
             let limb = &self.limbs[first.0 - 1];
-            let bones = self.solid_piece(first);
+            let next = |joint: &JointId| after[joint.0].map(JointId);
+            let bones: Vec<_> = std::iter::successors(Some(first), next).collect();
             let pivot = self.pivot(first);
             let (to, turn) = frames[pivot];
             let start = self.anchor(first.0);
@@ -3721,12 +3755,14 @@ impl Armature {
         // Ordinary flesh gives as much as it does, and the rest is relative to that.
         let give = self.give(joint);
         let thick = (reach * (0.5 * angle).sin()).min(self.joint(joint).1.radius * 1.6);
+        // Fades out by the middle of the joint, and halfway around the limb. The outside of the
+        // bend is pulled tight, not squeezed.
+        let long = 0.85 * reach + 0.3 * self.joint(joint).1.radius;
+        let broad = long.min(thick * ROLL_REACH);
         (reach > 0.0).then(|| Fold {
             center: at + way * reach * 0.85,
-            along: Vec3::ZERO,
-            // Fades out by the middle of the joint. The outside of the bend is pulled
-            // tight, not squeezed.
-            radius: 0.85 * reach + 0.3 * self.joint(joint).1.radius,
+            along: way * (long - broad),
+            radius: broad,
             normal: axis.cross(way),
             height: thick * ROLL_HEIGHT * give * squeeze,
             width: thick * ROLL_WIDTH,

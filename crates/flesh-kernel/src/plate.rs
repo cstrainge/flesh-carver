@@ -55,6 +55,9 @@ const LEAST_UNIT: f32 = 0.15;
 const FIRST: f32 = 1e-4;
 /// How often the nearest place on the curve of a solid limb is brought closer.
 const LIMB_STEPS: usize = 5;
+/// The longest of those steps, in pieces of the curve. Inside of a bend many places are about as
+/// near, and longer ones jump back and forth past the nearest.
+const LONGEST: f32 = 0.5;
 /// How far the straight pieces between its points can be from the curve, for how thick it is.
 const STRAIGHT: f32 = 0.1;
 
@@ -110,6 +113,9 @@ pub struct Plate {
     /// How much deeper it sinks when that joint is bent as far as a knee goes, in
     /// thicknesses. Below 0 it comes out.
     pub sink: f32,
+    /// Its color as a screen shows it, and how much it shines, from 0 to 1.
+    pub color: Vec3,
+    pub shine: f32,
 }
 
 /// The end of a stroke meets its start when it comes this close, relative to its length.
@@ -246,6 +252,8 @@ impl Plate {
             loose: 0.0,
             ride: None,
             sink: 0.0,
+            color: Form::BONE,
+            shine: 0.0,
         })
     }
 
@@ -279,12 +287,14 @@ impl Plate {
             loose,
             ride,
             sink,
+            color,
+            shine,
         } = self;
         digest.put((name, home, sharp, holes, is_rod, stretches));
         digest.numbers([*along, *dome, *thickness, *depth, *raw, *swell, *loose]);
         digest.put(ride.is_some());
-        digest.numbers([ride.unwrap_or_default(), *sink]);
-        digest.point(*lift).put(outline.len());
+        digest.numbers([ride.unwrap_or_default(), *sink, *shine]);
+        digest.point(*color).point(*lift).put(outline.len());
         for corner in outline {
             digest.point(*corner);
         }
@@ -497,11 +507,11 @@ impl Plate {
             home,
             ridden: Vec3::ZERO,
             is_limb: false,
-            color: Form::BONE,
+            color: self.color,
             tip_color: Form::DARK,
             fade: 0.0,
             mottle: 0.0,
-            shine: 0.0,
+            shine: self.shine,
             radii: Vec::new(),
             narrow: 1.0,
             hollow: 1.0,
@@ -811,7 +821,7 @@ pub struct PosedPlate {
     /// Whether it is a solid piece of a limb, by the name of its first joint, and not a
     /// plate that was drawn.
     pub is_limb: bool,
-    /// See [`Form`]. Drawn plates are all of bone.
+    /// See [`Form`].
     pub color: Vec3,
     pub shine: f32,
     pub tip_color: Vec3,
@@ -989,9 +999,12 @@ impl PosedPlate {
     fn curve(&self, piece: usize, t: f32) -> (Vec4, Vec4, Vec4) {
         let last = self.path.len() - 1;
         let at = |i: usize| self.path[i].extend(self.radius_at(i));
+        // Counted by how long the pieces are, or a short one next to a long one swings out.
+        let far = |i: usize| self.path[i].distance(self.path[i + 1]).max(1e-9);
+        let long = far(piece);
         let slope = |i: usize| {
             let (before, after) = (i.saturating_sub(1), (i + 1).min(last));
-            (at(after) - at(before)) / (after - before) as f32
+            (at(after) - at(before)) * (long / (before..after).map(far).sum::<f32>())
         };
         let [a, b, from, to] = [at(piece), at(piece + 1), slope(piece), slope(piece + 1)];
         let s = 1.0 - t;
@@ -1111,13 +1124,15 @@ impl PosedPlate {
             // Outside of a tight bend a longer step would end up far past the place.
             let slow = (-round.dot(bend.truncate() * squash)).max(0.0);
             let pull = round.dot(pace) + round.length() * way.w;
-            t = from + pull / (pace.length_squared() + slow).max(1e-12);
+            let step = pull / (pace.length_squared() + slow).max(1e-12);
+            t = from + step.clamp(-LONGEST, LONGEST);
             if t > 1.0 && piece + 2 < self.path.len() {
                 piece += 1;
-                t = (t - 1.0).min(1.0);
+                // Not further, because the next piece can have another length.
+                t = 0.0;
             } else if t < 0.0 && piece > 0 {
                 piece -= 1;
-                t = (t + 1.0).max(0.0);
+                t = 1.0;
             } else if (t.clamp(0.0, 1.0) - from).abs() < 1e-3 {
                 break;
             }

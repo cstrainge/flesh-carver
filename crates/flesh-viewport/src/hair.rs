@@ -1,13 +1,16 @@
 use std::{borrow::Cow, cell::RefCell};
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{Drift, Field, HairLook, Vec3};
+use flesh_kernel::{Drift, Feather, Field, HairLook, Quat, Quill, Vec3};
+use rayon::prelude::*;
 
 use crate::Gpu;
 
 /// Points along a [`Lock`], and steps along each strand in it. They match hair.wgsl.
 const POINTS: usize = 16;
 const STEPS: u32 = 12;
+/// The same for fur, which is short.
+const FUR_STEPS: u32 = 6;
 /// How many steps one wave takes, and the most waves along a lock.
 const PER_WAVE: f32 = 12.0;
 const WAVES: f32 = 6.0;
@@ -33,7 +36,30 @@ pub struct Lock {
     look: HairLook,
     /// The same number always gives the same strands.
     seed: u32,
+    vane: Option<Vane>,
 }
+
+/// What makes a lock a feather. Its first strand is the shaft, and the others go off to both
+/// sides.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Vane {
+    /// From 0 for loose fluff to 1 for a closed blade.
+    zipped: f32,
+    /// To the side of the shaft, in the flat of the feather.
+    side: Vec3,
+}
+
+/// How many strands a closed feather is drawn with, how many more fluff has, and the fewest that
+/// still show what it is.
+const BARBS: u32 = 113;
+const FLUFF: f32 = 260.0;
+const FEWEST_BARBS: u32 = 17;
+const BARB_STEPS: u32 = 5;
+/// How much each feather is turned around its shaft, so that it lies over the next.
+/// That has to be more than twice as much as its sides bend down in hair.wgsl.
+const LAP: f32 = 0.16;
+/// How far its tip bends down, compared with its length.
+const SAG: f32 = 0.06;
 
 impl Lock {
     /// The same on skin that has moved. It goes along with its root.
@@ -46,9 +72,10 @@ impl Lock {
     }
 
     /// A lock along `run`, from its root to its tip, that lies on the body where it would go
-    /// through it. `fill` is how much hair is in it, from 0 for a single one to 1.
+    /// through it. How far any place is `away` from that must be right up to twice its width.
+    /// `fill` is how much hair is in it, from 0 for a single one to 1.
     pub(crate) fn draped(
-        flesh: &Field,
+        away: &impl Fn(Vec3) -> f32,
         run: &[Vec3],
         width: f32,
         fill: f32,
@@ -59,22 +86,65 @@ impl Lock {
         let mut points = [(run[0], 0.0); POINTS];
         let mut shift = Vec3::ZERO;
         for (i, point) in points.iter_mut().enumerate() {
-            let thick = width * thickness(i as f32 / (POINTS - 1) as f32);
+            let thick = width * spread(i as f32 / (POINTS - 1) as f32, look.fur);
             let mut at = run[i] + shift;
             if i > 0 {
-                at = pushed_out(flesh, at, 0.8 * thick);
+                at = pushed_off(away, at, 0.8 * thick);
                 // What comes after it goes along, and finds its way back.
                 shift = 0.5 * (at - run[i]);
             }
             *point = (at, thick);
         }
         // It comes out of the skin, and does not show where it ends.
-        points[0].0 -= out_of(flesh, run[0], width) * (0.6 * width);
+        // Out is what it is for all the skin under the lock, and not for a bump in there.
+        points[0].0 -= uphill(away, run[0], 12.0 * width) * (0.6 * width);
         Self {
             points,
             strands: 1 + (fill.clamp(0.0, 1.0).powi(2) * (FULL - 1.0)).round() as u32,
             look,
             seed,
+            vane: None,
+        }
+    }
+
+    /// The same lock after what holds it at `from` has turned and is at `to`.
+    pub(crate) fn moved(&self, from: Vec3, turn: Quat, to: Vec3) -> Self {
+        Self {
+            points: self
+                .points
+                .map(|(p, thick)| (to + turn * (p - from), thick)),
+            ..self.clone()
+        }
+    }
+
+    /// A feather that lies over the one that is `next` to it, which is the way there.
+    pub(crate) fn feather(
+        feather: &Feather,
+        next: Vec3,
+        zipped: f32,
+        look: HairLook,
+        seed: u32,
+    ) -> Self {
+        let Quill { way, flat } = feather.quill;
+        let long = way.length();
+        let side = way.normalize_or(Vec3::Y).cross(flat);
+        let side = side.normalize_or(way.normalize_or(Vec3::Y).any_orthonormal_vector());
+        let side = if side.dot(next) < 0.0 { -side } else { side };
+        let zipped = zipped.clamp(0.0, 1.0);
+        let points = std::array::from_fn(|i| {
+            let t = i as f32 / (POINTS - 1) as f32;
+            let sag = flat * (SAG * long * t * t);
+            (feather.root + way * t - sag, feather.width)
+        });
+        Self {
+            points,
+            strands: BARBS + (FLUFF * (1.0 - zipped).powi(2)) as u32,
+            look,
+            seed,
+            vane: Some(Vane {
+                zipped,
+                side: side * LAP.cos() + flat * LAP.sin(),
+            }),
         }
     }
 
@@ -135,6 +205,7 @@ impl Lock {
             strands: 1,
             look: HairLook::default(),
             seed: 0,
+            vane: None,
         }
     }
 
@@ -149,8 +220,13 @@ impl Lock {
 
     /// In how many steps its strands are drawn. Straight ones need few.
     fn steps(&self) -> u32 {
+        if self.vane.is_some() {
+            return BARB_STEPS;
+        }
         let crooked = if self.look.frizz > 0.0 {
             2 * STEPS
+        } else if self.look.fur >= 0.5 {
+            FUR_STEPS
         } else {
             STEPS
         };
@@ -158,7 +234,7 @@ impl Lock {
     }
 
     /// What hair.wgsl reads from the points, one number from each.
-    fn told(&self) -> [f32; POINTS] {
+    pub(crate) fn told(&self) -> [f32; POINTS] {
         let look = &self.look;
         let [root, tip] = [look.root, look.tip];
         [
@@ -176,9 +252,14 @@ impl Lock {
             tip.x,
             tip.y,
             tip.z,
-            0.0,
-            0.0,
+            f32::from(u8::from(self.vane.is_some())),
+            self.vane.map_or(look.fur, |vane| vane.zipped),
         ]
+    }
+
+    /// To the side of the shaft, if it is a feather.
+    pub(crate) fn vane_side(&self) -> Option<Vec3> {
+        self.vane.map(|vane| vane.side)
     }
 
     fn packed(&self) -> [LockPoint; POINTS] {
@@ -190,7 +271,9 @@ impl Lock {
             let after = self.points[(i + 1).min(POINTS - 1)].0;
             let along = (after - before).normalize_or(Vec3::Y);
             if i == 0 {
-                side = along.any_orthonormal_vector();
+                side = self
+                    .vane
+                    .map_or(along.any_orthonormal_vector(), |vane| vane.side);
             }
             side = (side - along * side.dot(along)).normalize_or(along.any_orthonormal_vector());
             LockPoint {
@@ -215,9 +298,19 @@ fn thinned(locks: &[Lock]) -> Cow<'_, [Lock]> {
     let mut fewer = locks.to_vec();
     for lock in &mut fewer {
         let strands = f64::from(lock.strands.min(STRIDE)) * share;
-        lock.strands = (strands as u32).max(1);
+        let least = if lock.vane.is_some() { FEWEST_BARBS } else { 1 };
+        lock.strands = (strands as u32).max(least);
     }
     fewer.into()
+}
+
+/// In which order locks hide the most of what is drawn after them, so that the card need not
+/// work out its color.
+fn nearest_first(middles: &[Vec3], eye: Vec3) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..middles.len()).collect();
+    let away = |i: &usize| middles[*i].distance_squared(eye);
+    order.sort_by(|a, b| away(a).total_cmp(&away(b)));
+    order
 }
 
 /// How thick a lock is at a place from 0 at its root to 1 at its tip, relative to the most.
@@ -225,22 +318,36 @@ pub(crate) fn thickness(t: f32) -> f32 {
     (0.55 + 1.6 * t).min(1.0) * (1.0 - 0.9 * t.powi(3))
 }
 
+/// The same for a lock that is partly fur, which stays open.
+fn spread(t: f32, fur: f32) -> f32 {
+    let open = (0.8 + 0.8 * t).min(1.0) * (1.0 - 0.2 * t.powi(3));
+    thickness(t) + (open - thickness(t)) * fur
+}
+
 /// The way out of the body.
 pub(crate) fn out_of(flesh: &Field, p: Vec3, size: f32) -> Vec3 {
-    let away = |p: Vec3| flesh.distance(p).value;
+    uphill(&|p| flesh.distance(p).value, p, size)
+}
+
+/// The same, going by how far any place is `away` from the body.
+fn uphill(away: &impl Fn(Vec3) -> f32, p: Vec3, size: f32) -> Vec3 {
     let h = 0.02 * size + 1e-4;
     let along = |e: Vec3| away(p + e * h) - away(p - e * h);
     Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z)).normalize_or(Vec3::Y)
 }
 
 /// The same place, or if that is closer to the body than `least`, one that is not.
-pub(crate) fn pushed_out(flesh: &Field, mut p: Vec3, least: f32) -> Vec3 {
+pub(crate) fn pushed_out(flesh: &Field, p: Vec3, least: f32) -> Vec3 {
+    pushed_off(&|p| flesh.distance(p).value, p, least)
+}
+
+fn pushed_off(away: &impl Fn(Vec3) -> f32, mut p: Vec3, least: f32) -> Vec3 {
     for _ in 0..3 {
-        let sunk = least - flesh.distance(p).value;
+        let sunk = least - away(p);
         if sunk <= 0.05 * least {
             break;
         }
-        p += out_of(flesh, p, least) * sunk;
+        p += uphill(away, p, least) * sunk;
     }
     p
 }
@@ -303,6 +410,8 @@ pub(crate) struct HairLayer {
     locks: wgpu::Buffer,
     /// How many strands are in each lock, and in how many steps each is drawn.
     strands: Vec<[u32; 2]>,
+    /// The middle of each lock.
+    middles: Vec<Vec3>,
     format: wgpu::TextureFormat,
     canvas: RefCell<Option<Canvas>>,
 }
@@ -416,6 +525,7 @@ impl HairLayer {
             layout,
             locks: lock_buffer(device, 64),
             strands: Vec::new(),
+            middles: Vec::new(),
             format,
             canvas: RefCell::default(),
         }
@@ -424,7 +534,7 @@ impl HairLayer {
     /// Shows these locks and no others.
     pub fn set(&mut self, gpu: &Gpu, locks: &[Lock]) {
         let locks = thinned(locks);
-        let points: Vec<LockPoint> = locks.iter().flat_map(Lock::packed).collect();
+        let points: Vec<[LockPoint; POINTS]> = locks.par_iter().map(Lock::packed).collect();
         let bytes: &[u8] = bytemuck::cast_slice(&points);
         if bytes.len() as u64 > self.locks.size() {
             self.locks = lock_buffer(&gpu.device, locks.len().next_power_of_two());
@@ -437,6 +547,8 @@ impl HairLayer {
             .iter()
             .map(|lock| [lock.strands.min(STRIDE), lock.steps()])
             .collect();
+        let middles = locks.iter().map(|lock| lock.points[POINTS / 2].0);
+        self.middles = middles.collect();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -499,6 +611,7 @@ impl HairLayer {
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         [width, height]: [f32; 2],
+        eye: Vec3,
         is_soft: bool,
         clock: Option<&wgpu::QuerySet>,
     ) {
@@ -543,8 +656,9 @@ impl HairLayer {
         pass.set_pipeline(body);
         pass.draw(0..3, 0..1);
         pass.set_pipeline(strands);
-        for (lock, [count, steps]) in (0..).zip(&self.strands) {
-            let first = lock * STRIDE;
+        for lock in nearest_first(&self.middles, eye) {
+            let [count, steps] = self.strands[lock];
+            let first = lock as u32 * STRIDE;
             pass.draw(0..2 * (steps + 1), first..first + count);
         }
     }
@@ -623,7 +737,22 @@ mod tests {
             points: std::array::from_fn(point),
             strands: 1000,
             seed: 0,
+            vane: None,
         }
+    }
+
+    #[test]
+    fn fur_stays_open_at_the_tip_and_hair_is_as_before() {
+        for i in 0..=10 {
+            let t = i as f32 / 10.0;
+            assert!((spread(t, 0.0) - thickness(t)).abs() < 1e-6);
+        }
+        assert!(spread(1.0, 1.0) > 0.7);
+        let mut lock = upright(Vec3::ZERO, 0.1, 0.01);
+        assert_eq!(lock.told()[15], 0.0);
+        lock.look.fur = 1.0;
+        assert_eq!(lock.told()[15], 1.0);
+        assert!(lock.steps() < STEPS);
     }
 
     #[test]
@@ -705,6 +834,13 @@ mod tests {
         let left = triangles(&fewer);
         assert!(left <= TRIANGLES && left > TRIANGLES / 2, "{left}");
         assert_eq!(fewer.len(), many.len());
+    }
+
+    #[test]
+    fn near_locks_are_drawn_before_those_behind_them() {
+        let middles = [3.0, 1.0, 2.0].map(|z| Vec3::Z * z);
+        assert_eq!(nearest_first(&middles, Vec3::ZERO), [1, 2, 0]);
+        assert_eq!(nearest_first(&middles, Vec3::Z * 9.0), [0, 2, 1]);
     }
 
     #[test]

@@ -52,9 +52,7 @@ impl Studio {
         let pose = self.armature.closed(&self.pose, None);
         let pose = std::mem::replace(&mut self.pose, pose);
         let strokes = self.strokes.clone();
-        self.changes
-            .push((self.strokes.len(), Change::Bones(before, pose, strokes)));
-        self.undone.clear();
+        self.did(Change::Bones(before, pose, strokes));
         if is_rounded {
             self.rebuild();
         } else {

@@ -12,6 +12,7 @@ use crate::{
     Bend, Clip, Density, Face, Mesh, MeshError, Surface,
     bends::{Bending, Moves, bends, plate_shares, stretches},
     bits::{ball, is_stub, limb, teeth},
+    cage::missing,
     clips::JIGGLE,
     expressions::faces,
     iron::soften,
@@ -78,6 +79,8 @@ pub struct Model {
     pub size: Size,
     /// The creature with its mouths open, for looking at its lips.
     pub(crate) open: Field,
+    /// The same with flesh in its mouths, for the skin around them. An open jaw folds that.
+    pub(crate) shut: Field,
 }
 
 /// How large a model gets in a file.
@@ -128,6 +131,8 @@ pub enum Role {
     Twist,
     /// Shifts the soft flesh around the middle of a bone, for it to jiggle.
     Jiggle,
+    /// Turns some feathers around their root.
+    Strip,
 }
 
 /// How a long limb wrings when what is at its end twists, like a forearm with its hand. The
@@ -149,6 +154,8 @@ pub enum Kind {
     Plate,
     Eye,
     Tooth,
+    /// Hair and feathers, on strips that are seen from both sides.
+    Hair,
 }
 
 /// What of a creature a model has.
@@ -321,6 +328,14 @@ impl Model {
             Layer::Bones => Vec::new(),
             _ => versions([&full, &empty].map(Surface::skin), density, weigh)?,
         };
+        let mut notices = Vec::new();
+        if let Some(finest) = skin.first() {
+            let lost = missing(Surface::skin(&full), &finest.mesh);
+            notices.extend(
+                lost.iter()
+                    .map(|bone| format!("the end of {bone} is missing")),
+            );
+        }
         let shut = field.without_openings();
         for shape in &mut skin {
             let closed = shape.mesh.points.iter().map(|p| ajar.closed(*p));
@@ -348,7 +363,6 @@ impl Model {
                 versions: skin,
             });
         }
-        let mut notices = Vec::new();
         let stiff = armature.without_strings();
         let is_hard = layer != Layer::Flesh;
         let plates = field.plates().par_iter().enumerate();
@@ -459,6 +473,7 @@ impl Model {
             notices,
             size: Size::default(),
             open: ajar,
+            shut: field.with_full_mouths().without_balls(),
         })
     }
 
@@ -470,10 +485,19 @@ impl Model {
         self.gathered(|i| self.pieces[i].on.as_deref().and_then(place).unwrap_or(i))
     }
 
-    /// The same model as Unreal likes it: a single piece, with z up, standing on the ground
-    /// where its root will be. `ground` is how high that is, which is below its lowest point
-    /// if nobody knows. What it plays moves along.
-    pub fn for_unreal(&self, ground: Option<f32>) -> Self {
+    /// What the bone on the ground is called, which moves a creature through a game.
+    pub(crate) fn root_name(&self) -> &'static str {
+        let is_taken = |joint: &Joint| joint.name.eq_ignore_ascii_case("root");
+        match self.joints.iter().any(is_taken) {
+            true => "ground",
+            false => "root",
+        }
+    }
+
+    /// The same model as game engines like it: a single piece that stands on the ground, where
+    /// its root will be, with y up. `ground` is how high that is, which is below its lowest
+    /// point if nobody knows. What it plays moves along.
+    pub fn for_engine(&self, ground: Option<f32>) -> Self {
         let mut own = self.clone();
         for shape in own.pieces.iter_mut().flat_map(|piece| &mut piece.versions) {
             if !shape.turning.is_empty() {
@@ -511,41 +535,45 @@ impl Model {
             .flat_map(|piece| &piece.versions[0].mesh.points);
         let lowest = points.map(|p| p.y).fold(f32::INFINITY, f32::min);
         let down = Vec3::Y * ground.unwrap_or(if lowest.is_finite() { lowest } else { 0.0 });
+        one.place(|p| p - down, |v| v, Quat::IDENTITY);
+        one
+    }
+
+    /// The same with z up, for Unreal.
+    pub fn for_unreal(&self, ground: Option<f32>) -> Self {
+        let mut one = self.for_engine(ground);
         let turn = |v: Vec3| Vec3::new(v.x, -v.z, v.y);
-        let turned = Quat::from_rotation_x(FRAC_PI_2);
-        for shape in one.pieces.iter_mut().flat_map(|piece| &mut piece.versions) {
-            shape
-                .mesh
-                .points
-                .iter_mut()
-                .for_each(|p| *p = turn(*p - down));
-            shape.normals.iter_mut().for_each(|n| *n = turn(*n));
+        one.place(turn, turn, Quat::from_rotation_x(FRAC_PI_2));
+        one
+    }
+
+    /// Moves and turns all of it. The three say the same, for places, ways and joints.
+    fn place(&mut self, at: impl Fn(Vec3) -> Vec3, way: impl Fn(Vec3) -> Vec3, turned: Quat) {
+        for shape in self.pieces.iter_mut().flat_map(|piece| &mut piece.versions) {
+            shape.mesh.points.iter_mut().for_each(|p| *p = at(*p));
+            shape.normals.iter_mut().for_each(|n| *n = way(*n));
         }
-        let bends = one.bends.iter_mut();
+        let bends = self.bends.iter_mut();
         let bends = bends.flat_map(|b| {
             b.moves
                 .iter_mut()
                 .chain(b.plates.iter_mut().flat_map(|(_, all)| all))
         });
-        let faces = one.faces.iter_mut().flat_map(|face| &mut face.moves);
+        let faces = self.faces.iter_mut().flat_map(|face| &mut face.moves);
         for (_, by, normal) in bends.chain(faces.flat_map(|(_, all)| all)).flatten() {
-            (*by, *normal) = (turn(*by), turn(*normal));
+            (*by, *normal) = (way(*by), way(*normal));
         }
-        for joint in &mut one.joints {
-            joint.position = turn(joint.position - down);
+        for joint in &mut self.joints {
+            joint.position = at(joint.position);
             joint.turn = turned * joint.turn;
         }
-        for track in one.clips.iter_mut().flat_map(|clip| &mut clip.tracks) {
+        for track in self.clips.iter_mut().flat_map(|clip| &mut clip.tracks) {
             // All others are relative to their parents.
-            if one.joints[track.joint].parent.is_none() {
+            if self.joints[track.joint].parent.is_none() {
                 track.turns.iter_mut().for_each(|to| *to = turned * *to);
-                track
-                    .places
-                    .iter_mut()
-                    .for_each(|at| *at = turn(*at - down));
+                track.places.iter_mut().for_each(|p| *p = at(*p));
             }
         }
-        one
     }
 
     /// The same model with every piece made a part of its host.
@@ -713,10 +741,16 @@ fn spread_cheeks(shape: &mut Shape, open: &[Vec3], ajar: &Field, shut: Surface) 
 fn unfold_cheeks(shape: &mut Shape, open: &[Vec3], ajar: &Field, shut: Surface) {
     let mesh = &mut shape.mesh;
     let is_outside = outside_mouths(mesh, open, ajar);
+    // Only there, since eyes and the throat have folds of their own.
     let is_cheek = |i: usize| {
         let p = mesh.points[i];
         let mut heads = ajar.heads().iter();
-        p != open[i] && (is_outside[i] || heads.any(|head| head.behind_corners(p) >= 1.0))
+        heads.any(|head| {
+            let (middle, reach) = head.bounding_sphere();
+            let is_near = open[i].distance(middle) < reach && head.from_mouth(open[i]) < CHEEK_FAR;
+            let is_behind = head.behind_corners(p) * head.flat() >= 1.0;
+            is_near && (is_behind || is_outside[i] && head.flat() > 0.0)
+        })
     };
     let is_cheek: Vec<bool> = (0..open.len()).map(is_cheek).collect();
     let near = mesh.neighbors();
@@ -894,8 +928,10 @@ pub(crate) fn limbs(joints: &[Joint]) -> Vec<usize> {
     for (i, joint) in joints.iter().enumerate() {
         let on = joint.parent.filter(|parent| {
             let children = (0..joints.len()).filter(|j| joints[*j].parent == Some(*parent));
-            matches!(joint.role, Role::Eye | Role::Twist | Role::Jiggle)
-                || is_bone(i) && children.filter(|j| is_bone(*j)).count() == 1
+            matches!(
+                joint.role,
+                Role::Eye | Role::Twist | Role::Jiggle | Role::Strip
+            ) || is_bone(i) && children.filter(|j| is_bone(*j)).count() == 1
         });
         limbs.push(on.map_or(i, |parent| limbs[parent]));
     }

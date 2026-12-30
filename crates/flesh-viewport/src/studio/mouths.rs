@@ -345,7 +345,8 @@ impl Studio {
             return self.turn_face(&head, value);
         }
         match index {
-            0 => mouth.open = value,
+            // Or it would stop early if the throat is close.
+            0 => mouth = mouth.opened(value),
             1 => mouth = mouth.with_corner(1.0 - value),
             2 => mouth.line = value,
             3 => mouth.smile = value,

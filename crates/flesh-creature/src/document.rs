@@ -79,7 +79,7 @@ pub struct Document {
     /// Earlier and later versions of the file's text.
     undo: Vec<String>,
     redo: Vec<String>,
-    carve: Carved,
+    carve: Arc<Carved>,
     /// An older file that is not needed any more. See [`take_merged`](Self::take_merged).
     merged: Option<PathBuf>,
 }
@@ -175,6 +175,20 @@ pub struct Shape {
     pub aspect: f32,
 }
 
+fn contents(
+    library: &Library,
+    name: &str,
+    settled: &Settled,
+    carve: &Carved,
+    carving: &Carving,
+) -> [String; 2] {
+    let body = sliders::on_table(library, name).build();
+    let text = sliders::unsettle(library, name, settled)
+        .map_or_else(|| library.files[0].1.text(), |tree| tree.text());
+    let section = carve.text(carving, &body, &text);
+    [text, section]
+}
+
 /// Unsaved work on a creature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
@@ -264,7 +278,7 @@ impl Document {
         let body = library.creature(&name)?.build();
         let section = section::split(text).map(|(_, section)| section);
         Ok(Self::with_sliders(Document {
-            carve: carve(&library.files[0].1.text(), section, &body)?,
+            carve: Arc::new(carve(&library.files[0].1.text(), section, &body)?),
             library,
             name,
             settled: Settled::new(),
@@ -347,7 +361,7 @@ impl Document {
         }
         self.path = path.to_owned();
         self.saved = text;
-        self.carve.move_to(path);
+        Arc::make_mut(&mut self.carve).move_to(path);
         Ok(())
     }
 
@@ -365,17 +379,31 @@ impl Document {
     /// it.
     pub fn save_carving(&mut self, carving: &Carving) -> Result<(), SaveError> {
         let [_, section] = self.contents(carving);
-        self.carve.keep(section);
+        Arc::make_mut(&mut self.carve).keep(section);
         self.save()
     }
 
     /// What saving would put in the file: the creature, and the `carving` block that goes
     /// below it. As long as that is the same, there is nothing to save.
     pub fn contents(&self, carving: &Carving) -> [String; 2] {
-        let body = self.creature().build();
-        let text = self.text();
-        let section = self.carve.text(carving, &body, &text);
-        [text, section]
+        contents(
+            &self.library,
+            &self.name,
+            &self.settled,
+            &self.carve,
+            carving,
+        )
+    }
+
+    /// The same, to be worked out somewhere else, because a big creature takes a while. It is
+    /// about the creature as it is now, whatever happens to it in between.
+    pub fn contents_aside(
+        &self,
+        carving: Carving,
+    ) -> impl FnOnce() -> [String; 2] + Send + 'static {
+        let (library, name) = (self.library.clone(), self.name.clone());
+        let (settled, carve) = (self.settled.clone(), self.carve.clone());
+        move || contents(&library, &name, &settled, &carve, &carving)
     }
 
     /// The texts of the other files that it is made of, which are those that it inherits.
@@ -417,7 +445,7 @@ impl Document {
             self.saved = String::from_utf8_lossy(&text).into_owned();
         }
         if let Ok(text) = fs::read_to_string(older_file(&self.path)) {
-            self.carve.has_seen(text);
+            Arc::make_mut(&mut self.carve).has_seen(text);
         }
     }
 
@@ -426,7 +454,7 @@ impl Document {
     pub fn stand_in_for(&mut self, other: &Self) {
         self.path.clone_from(&other.path);
         self.saved.clone_from(&other.saved);
-        self.carve.stand_in_for(&other.carve);
+        Arc::make_mut(&mut self.carve).stand_in_for(&other.carve);
     }
 
     /// The older `.carve` file whose scars and pose the last save has put in the creature's
@@ -1169,9 +1197,7 @@ impl Document {
             ("tip_color", form.tip_color, old.tip_color, plain.tip_color),
         ] {
             if new != plain || old != plain {
-                let color = new.clamp(Vec3::ZERO, Vec3::ONE) * 255.0;
-                let [r, g, b] = color.to_array().map(|part| part.round() as u8);
-                lines.push((name, format!("#{r:02X}{g:02X}{b:02X}")));
+                lines.push((name, hex(new)));
             }
         }
         let (kind, limb) = (target.kind.clone(), target.spline.clone());
@@ -1677,7 +1703,9 @@ impl Document {
             dome,
             ride,
             sink,
+            shine,
         ] = plate_numbers(&plate).map(|n| n.to_string());
+        let color = hex(plate.color);
         let outline = corners(&plate.outline);
         let sharp = indexes(&plate.sharp);
         let holes = indexes(&plate.holes);
@@ -1710,6 +1738,12 @@ impl Document {
         }
         if plate.lift != Vec3::ZERO {
             lines.push(("lift", &*lift));
+        }
+        if plate.color != Form::BONE {
+            lines.push(("color", &*color));
+        }
+        if plate.shine != 0.0 {
+            lines.push(("shine", &*shine));
         }
         let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
         Edit::add_primitive(view, kind, name, &lines)
@@ -1777,6 +1811,7 @@ impl Document {
                     "dome",
                     "ride",
                     "sink",
+                    "shine",
                 ]
                 .into_iter()
                 .zip(numbers);
@@ -1792,6 +1827,9 @@ impl Document {
                 }
                 if plate.lift.distance(old.lift) > 1e-4 {
                     lines.push(("lift", tuple(plate.lift)));
+                }
+                if plate.color != old.color {
+                    lines.push(("color", hex(plate.color)));
                 }
                 let place = |plate: &Plate| (plate.home.clone(), plate.along);
                 if place(plate) != place(&old) || plate.outline != old.outline {
@@ -2331,6 +2369,15 @@ impl Document {
         true
     }
 
+    /// What `redo` would bring back. Without it there is nothing, until it is put back.
+    pub fn take_redo(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.redo)
+    }
+
+    pub fn put_redo(&mut self, redo: Vec<String>) {
+        self.redo = redo;
+    }
+
     /// Repeats the last drag that was undone. Returns false if there is none.
     pub fn redo(&mut self) -> bool {
         self.cancel();
@@ -2353,7 +2400,7 @@ impl Document {
         }
         let text = self.carve.after(&self.text());
         save_text(&self.path, &mut self.saved, text)?;
-        if self.carve.is_saved() {
+        if Arc::make_mut(&mut self.carve).is_saved() {
             self.merged = Some(older);
         }
         Ok(())
@@ -2386,8 +2433,15 @@ fn beat_lines(beat: &Beat) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// A color as it is written down.
+fn hex(color: Vec3) -> String {
+    let color = color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0;
+    let [r, g, b] = color.to_array().map(|part| part.round() as u8);
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
 /// The numbers of a plate as they are written down.
-fn plate_numbers(plate: &Plate) -> [Num; 9] {
+fn plate_numbers(plate: &Plate) -> [Num; 10] {
     [
         (plate.thickness, 1e5),
         (plate.depth, 1e2),
@@ -2398,6 +2452,7 @@ fn plate_numbers(plate: &Plate) -> [Num; 9] {
         (plate.dome, 1e2),
         (plate.ride.unwrap_or(-1.0), 1e2),
         (plate.sink, 1e2),
+        (plate.shine, 1e2),
     ]
     .map(|(x, per_unit): (f32, f64)| Num::from((f64::from(x) * per_unit).round() / per_unit))
 }
