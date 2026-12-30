@@ -23,4 +23,28 @@ exports a creature for each row of a table. To try them, set `FLESH_EXTENSIONS` 
 FLESH_EXTENSIONS=examples/extensions cargo run --release -- run spikes.grow models/clawed-arm.flesh --count 5 --out spiky.flesh
 ```
 
+## Brushes
+
+A tool with `"draws": true` gets the whole way of the pointer and how hard the pen presses. Its
+script decides where each dab of the brush lands, how big it is and which way it faces. What a dab
+does to the clay is a formula, which the app runs over all of the clay there:
+
+```ts
+const BUMPS: Brush = {
+  name: "bumps",
+  formula: `
+    rise = 0.1 * press * fade(away) * noise(x * 40, y * 40, z * 40)`,
+};
+```
+
+The formula goes into the creature's file with the stroke. So a creature stays the same when the
+brush changes, and opens without the plugin.
+
+[`examples/extensions/tentacles`](../examples/extensions/tentacles) has two brushes. Suckers sets
+two rows of cups along a limb, sized by how thick the limb is. Melt lets drips run down the skin.
+Everything that they do is in one file, and it uses nothing that other plugins can't use.
+
+The names that a formula knows are listed at `Brush` in
+[`flesh-carver.ts`](../crates/flesh-plugins/sdk/flesh-carver.ts).
+
 The API is new and will change.
