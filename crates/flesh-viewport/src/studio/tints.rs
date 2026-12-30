@@ -415,6 +415,46 @@ mod tests {
     }
 
     #[test]
+    fn pale_looks_do_not_burn_out() {
+        let (mut studio, camera, path) = beast("pale");
+        let ends = [0.03, 0.09].map(|x| Vec3::new(x, 0.0, 0.0));
+        stroke(&mut studio, &camera, ends[0], ends[1], false);
+        studio.set_mask_finish(Some(Finish {
+            color: [0xD8, 0xCB, 0xA6],
+            shine: 0,
+            places: flesh_kernel::Places {
+                everywhere: 100,
+                ..Finish::SCAR.places
+            },
+            ..Finish::SCAR
+        }));
+        studio.show_masks(false);
+        studio.finish_tint();
+        let gpu = Gpu::open(&wgpu::Instance::default(), None).unwrap();
+        let renderer = Renderer::new(&gpu, SNAPSHOT, &studio);
+        let frame = Frame {
+            camera,
+            size: [192, 128],
+            samples: 1,
+            show_bones: false,
+            bone_strength: 1.0,
+            lit_bone: None,
+            hot_handle: None,
+            tool: Tool::Stretch,
+            ground: None,
+            light: Light::default(),
+        };
+        let pixels = pixels(&gpu, &renderer, &frame).unwrap();
+        let (all, _) = pixels.as_chunks::<4>();
+        // Even in full light it is still yellowish.
+        let pale = all.iter().filter(|[r, _, b, _]| *r > 200 && *r > b + 15);
+        let white = all.iter().filter(|[r, g, b, _]| r.min(g).min(b) > &250);
+        let (pale, white) = (pale.count(), white.count());
+        assert!(pale > 1000 && white == 0, "{pale} and {white}");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn looks_stay_on_joints_that_turn() {
         const CREATURE: &str = "creature bent {
   anatomy {
