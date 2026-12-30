@@ -208,13 +208,14 @@ fn turn_between(body: &Armature, [from, to]: [&str; 2], at: f64) -> Option<Quat>
 /// A place on a limb: where it is at rest, which way the limb goes there, and how thick it
 /// is.
 pub(super) fn spot(body: &Armature, limb: &str, at: f64) -> Option<(Vec3, Vec3, f32)> {
-    let point = |i: f64| Some(body.joint_at_rest(body.find(&format!("{limb}.{i}"))?));
+    let joint = |i: f64| body.find(&format!("{limb}.{i}"));
+    let point = |i: f64| Some(body.joint_at_rest(joint(i)?));
     let (here, t) = (at.floor(), at.fract() as f32);
     let a = point(here)?;
     let next = point(here + 1.0);
     let (at, radius) = match &next {
         Some(b) => (
-            a.position.lerp(b.position, t),
+            body.place_between(joint(here)?, joint(here + 1.0)?, t),
             a.radius + (b.radius - a.radius) * t,
         ),
         None => (a.position, a.radius),

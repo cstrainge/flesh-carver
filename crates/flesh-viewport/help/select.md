@@ -10,6 +10,7 @@ Picks any part of the creature, so that you can move, turn, size or delete it.
 
 ## Good to know
 - `Shift`-click picks several parts. Then drag one, and they all go.
+- Drag the dot in the middle of a bone to bend it. Double-click the dot to make it straight.
 - `Esc` in the middle of a drag puts everything back as it was.
 - `O` hides everything but what you picked. Press it again to get the rest back.
 - Drag a small dot on the rim of a plate to give it another corner. Double-click a corner to make it sharp.
@@ -51,6 +52,16 @@ two between them.
 ## Joints
 A joint has arrows too, along its bone, sideways and out of its front, and the square makes it
 thicker.
+
+## Bones that curve
+Pick a limb or one of its joints, and each of its bones has a dot in the middle. Drag it, and the
+bone bends into a bow. It is still one bone when you pose or export it, and the flesh, muscles and
+plates on it come along. Let go close to the straight line, or double-click the dot, and it is
+straight again. **Straighten** does that for the whole limb.
+
+**Smooth curve** runs a limb through its joints without a kink, for a spine, a rib or a collarbone.
+
+Hold `Ctrl` or Cmd, and a dot makes another joint there instead.
 
 ## Several at once
 `Shift`-click to pick several parts, or drag a box around them with `Ctrl` held. Then drag one and
