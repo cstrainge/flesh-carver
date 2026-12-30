@@ -772,7 +772,7 @@ impl Studio {
             return false;
         }
         self.shades = shades;
-        self.wear_hide();
+        self.wear_shades();
         true
     }
 

@@ -6,6 +6,7 @@ use std::{
         mpsc::{Receiver, channel},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use flesh_creature::MaskLabel;
@@ -20,7 +21,13 @@ use crate::{Anatomy, Dial, MaskBrush, OrbitCamera};
 pub(crate) struct Wardrobe {
     worn: Option<Worn>,
     next: Option<Receiver<Worn>>,
+    /// When the clay last became another one, if the pelt has to follow that yet.
+    clay_changed: Option<Instant>,
 }
+
+/// How long the clay has to stay the same before a pelt is laid in it. Putting one on takes too
+/// long to do it while someone drags a color.
+const SETTLED: Duration = Duration::from_millis(300);
 
 /// A pelt, and what it was made for.
 struct Worn {
@@ -82,6 +89,7 @@ impl Studio {
     /// of date.
     pub(super) fn wear_hide(&mut self) {
         self.seen.take();
+        self.wardrobe.clay_changed = None;
         self.flesh.set_shades(self.shades);
         if self.depth < Anatomy::Skin {
             self.flesh.set_hide(None);
@@ -122,11 +130,15 @@ impl Studio {
 
     /// Whether another pelt is being laid.
     pub fn is_laying(&self) -> bool {
-        self.wardrobe.next.is_some()
+        self.wardrobe.next.is_some() || self.wardrobe.clay_changed.is_some()
     }
 
     /// Puts on the pelt that was being laid if it is done. Returns whether it was.
     pub fn change_hide(&mut self) -> bool {
+        let changed = self.wardrobe.clay_changed;
+        if changed.is_some_and(|at| at.elapsed() > SETTLED) {
+            self.wear_hide();
+        }
         let next = self.wardrobe.next.as_ref();
         let Some(worn) = next.and_then(|next| next.try_recv().ok()) else {
             return false;
@@ -137,6 +149,9 @@ impl Studio {
 
     /// Waits until the creature wears what it should.
     pub fn finish_hide(&mut self) {
+        if self.wardrobe.clay_changed.is_some() {
+            self.wear_hide();
+        }
         while let Some(next) = &self.wardrobe.next {
             let Ok(worn) = next.recv() else {
                 self.wardrobe.next = None;
@@ -151,6 +166,18 @@ impl Studio {
         self.wardrobe.worn = Some(worn);
         // The body may have changed again since.
         self.wear_hide();
+    }
+
+    /// Shows the creature in the clay that it is of now. A pelt that nobody has painted follows
+    /// a little later.
+    pub(super) fn wear_shades(&mut self) {
+        let shades = self.shades;
+        self.put_on_both(|flesh| flesh.set_shades(shades));
+        let hides = self.hides_in_clay();
+        let worn = self.wardrobe.worn.as_ref();
+        let is_right = self.wardrobe.next.is_none()
+            && worn.map_or(hides.is_empty(), |worn| worn.hides == hides);
+        self.wardrobe.clay_changed = (!is_right).then(Instant::now);
     }
 
     fn hides_in_clay(&self) -> Vec<Hide> {
@@ -596,6 +623,17 @@ mod tests {
         let worn = studio.flesh().hide().unwrap().tiles().len();
         assert!(worn > 50, "{worn} pieces");
         assert!(studio.hide_in_hand().unwrap().on.is_empty());
+
+        // Nobody has painted it, so it is of whatever clay the creature is of.
+        let color = |studio: &Studio| studio.flesh().hide().unwrap().tiles()[0].look.color;
+        let red = color(&studio);
+        assert!(studio.set_clay(Vec3::new(0.02, 0.06, 0.02)));
+        assert!(!studio.set_clay(Vec3::new(0.02, 0.06, 0.02)));
+        assert!(studio.is_laying() && color(&studio) == red);
+        studio.finish_hide();
+        assert!(!studio.is_laying());
+        let green = color(&studio);
+        assert!(green.y > green.x && red.x > red.y, "{red} {green}");
 
         // The limb that is clicked, and only there on top.
         let (middle, radius) = studio.flesh().bounding_sphere();
