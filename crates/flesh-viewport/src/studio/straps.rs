@@ -950,9 +950,7 @@ impl Studio {
         }
         self.picked_strap = kept;
         self.repose();
-        self.changes
-            .push((self.strokes.len(), Change::Shape(grab.before)));
-        self.undone.clear();
+        self.did(Change::Shape(grab.before));
         if let Some(document) = &mut self.document {
             document.release();
         }
@@ -1024,9 +1022,7 @@ impl Studio {
         if let Some(twin) = &twin {
             self.armature.remove_strap(twin);
         }
-        self.changes
-            .push((self.strokes.len(), Change::Shape(before)));
-        self.undone.clear();
+        self.did(Change::Shape(before));
         self.repose();
         true
     }

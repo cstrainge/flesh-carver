@@ -91,8 +91,7 @@ impl Studio {
             }
             self.strokes.push(stroke);
         }
-        self.bundle(from);
-        self.undone.clear();
+        self.undo.did_strokes(from);
         self.repose();
         Trimmed::Fine
     }

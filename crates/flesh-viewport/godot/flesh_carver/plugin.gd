@@ -154,7 +154,7 @@ func _put_in_scene(called: String, path: String, body: String, is_first: bool) -
 			return true
 	var one: Node3D = load(path).instantiate(PackedScene.GEN_EDIT_STATE_INSTANCE)
 	one.name = called
-	var place := Transform3D.IDENTITY if is_first else _place(top)
+	var place := Transform3D.IDENTITY if is_first else _beside(top, one, _place(top))
 	var undo := get_undo_redo()
 	undo.create_action("Add %s" % called, UndoRedo.MERGE_DISABLE, top)
 	undo.add_do_method(top, "add_child", one, true)
@@ -188,6 +188,47 @@ func _place(top: Node3D) -> Transform3D:
 	# Creatures look along z.
 	var back := from - spot
 	return Transform3D(Basis(Vector3.UP, atan2(back.x, back.z)), spot)
+
+
+## Moves it to the side until it stands in nothing, or leaves it if there is no room.
+func _beside(top: Node3D, one: Node3D, place: Transform3D) -> Transform3D:
+	var box := place * _box(one)
+	var size := maxf(box.size.x, box.size.z)
+	var others: Array[AABB] = []
+	for node: GeometryInstance3D in top.find_children("*", "GeometryInstance3D", true, false):
+		var other := node.global_transform * node.get_aabb()
+		# The floor is below it, and what is many times larger is a room or a landscape.
+		if (
+			node.is_visible_in_tree()
+			and other.end.y > box.position.y + 0.1 * box.size.y
+			and other.position.y < box.end.y
+			and maxf(other.size.x, other.size.z) < 10.0 * size
+		):
+			others.append(other)
+	for step in 41:
+		# Right, left, further right and so on.
+		@warning_ignore("integer_division")
+		var side := (step + 1) / 2 * (-0.25 if step % 2 == 0 else 0.25) * size
+		var way := place.basis.x * side
+		var there := AABB(box.position + way, box.size)
+		if not others.any(func(other: AABB): return other.intersects(there)):
+			return Transform3D(place.basis, place.origin + way)
+	return place
+
+
+## How much room something takes that is in no scene yet.
+func _box(one: Node3D) -> AABB:
+	var all := AABB()
+	for mesh: MeshInstance3D in one.find_children("*", "MeshInstance3D", true, false):
+		var at := Transform3D.IDENTITY
+		var node: Node = mesh
+		while node != one:
+			if node is Node3D:
+				at = node.transform * at
+			node = node.get_parent()
+		var box := at * mesh.get_aabb()
+		all = all.merge(box) if all.has_surface() else box
+	return all
 
 
 ## Points the camera of a new project at its creature.

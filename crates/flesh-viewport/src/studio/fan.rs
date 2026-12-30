@@ -15,7 +15,7 @@ use flesh_kernel::{
     mirrored_turn, twin_name,
 };
 
-use super::{Body, Change, Studio, own_points};
+use super::{Body, Change, Place, Studio, own_points};
 use crate::{Dial, OrbitCamera};
 
 const MOST_RAYS: usize = Shape::MOST_RAYS;
@@ -194,6 +194,10 @@ fn under(camera: &OrbitCamera, at: [f32; 2], from: Vec3, facing: Vec3) -> Option
     (t.is_finite() && t > 0.0).then(|| eye + ray * t)
 }
 
+/// The fan that the panels are for, and when that was looked up: where the creature was and how
+/// many fans there were.
+pub(super) type Found = ((Place, usize), Option<usize>);
+
 impl Studio {
     /// The fan in hand, or the one that was in hand last. `None` if something else has
     /// changed it since.
@@ -213,16 +217,14 @@ impl Studio {
         if self.fan_is_next {
             return None;
         }
-        let now = [self.changes.len(), self.undone.len(), self.fans.len()];
-        let (then, found) = self.fan_found.get();
-        let found = if then == Some(now) {
-            found
-        } else {
+        let now = (self.place(), self.fans.len());
+        let known = self.fan_found.get().filter(|(then, _)| *then == now);
+        let (_, found) = known.unwrap_or_else(|| {
             let mut fans = self.fans.iter();
             let found = fans.rposition(|made| made.is_as_made(&self.armature));
-            self.fan_found.set((Some(now), found));
-            found
-        };
+            (now, found)
+        });
+        self.fan_found.set(Some((now, found)));
         Some(&self.fans[found?].plan)
     }
 
@@ -642,8 +644,7 @@ impl Studio {
         }
         self.pose = self.pose.carried(&self.armature, &body.armature);
         let change = Change::Bones(grab.before, pose, self.strokes.clone());
-        self.changes.push((self.strokes.len(), change));
-        self.undone.clear();
+        self.did(change);
         // What was the other side of it can still be tuned, on its own.
         let other = self.fans.iter().rev().find_map(|fan| {
             let is_twin = [&fan.names, &fan.twins]
@@ -782,9 +783,7 @@ impl Studio {
         if let Some(twin) = &twin {
             self.armature.remove_web(twin);
         }
-        self.changes
-            .push((self.strokes.len(), Change::Shape(before)));
-        self.undone.clear();
+        self.did(Change::Shape(before));
         self.repose();
         true
     }

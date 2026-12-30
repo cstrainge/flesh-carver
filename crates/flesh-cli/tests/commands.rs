@@ -485,3 +485,39 @@ fn a_creature_goes_straight_into_a_godot_project() {
     ends_with(2, &[&send[..], &["--unreal"]].concat());
     ends_with(2, &[&send[..], &["--unit", "cm"]].concat());
 }
+
+#[test]
+fn a_creature_goes_straight_into_a_unity_project() {
+    let folder = Folder::new("unity");
+    let imp = folder.write("my imp.flesh", IMP);
+    for part in ["Assets", "ProjectSettings"] {
+        std::fs::create_dir_all(folder.0.join(part)).unwrap();
+    }
+    folder.write(
+        "ProjectSettings/ProjectVersion.txt",
+        "m_EditorVersion: 6000.3.2f1\n",
+    );
+    let project = folder.0.to_str().unwrap().to_owned();
+    let send = [
+        "export",
+        &imp,
+        "--send-to",
+        &project,
+        "--texture-size",
+        "64",
+    ];
+    ends_with(0, &send);
+    let inbox = folder.0.join(".FleshCarver/my_imp");
+    for file in ["ready", "my_imp.fbx", "my_imp_textures/skin_color.png"] {
+        assert!(inbox.join(file).is_file(), "{file}");
+    }
+    // Metal, light in folds and how smooth it is, as Unity has them.
+    let surface = std::fs::read(inbox.join("my_imp_textures/skin_surface.png")).unwrap();
+    assert_eq!(surface[25], 6, "that is red, green, blue and alpha");
+    assert!(
+        folder
+            .0
+            .join("Assets/FleshCarver/Editor/FleshCarver.cs")
+            .is_file()
+    );
+}
