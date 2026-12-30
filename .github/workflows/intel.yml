@@ -1,0 +1,36 @@
+name: Intel trial
+on:
+  push:
+    branches: [claude/project-thread-qtzsd1]
+    paths: [".github/workflows/intel.yml"]
+permissions: { contents: read, actions: read, statuses: write }
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { build: good, run: "52647707567" }
+          - { build: bad, run: "52672629946" }
+          - { build: newest, run: "52694849758" }
+    runs-on: macos-15-intel
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: Flesh-Carver-Mac, path: target/downloads, run-id: "${{ matrix.run }}", github-token: "${{ github.token }}" }
+      - env: { GH_TOKEN: "${{ github.token }}", B: "${{ matrix.build }}" }
+        run: |
+          n=0
+          say() { n=$((n+1)); gh api -X POST repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA -f state=pending -f context="$B" -f description="$(printf %03d $n) $(echo "$1" | cut -c1-130)" > /dev/null || true; echo "$1"; }
+          hdiutil attach -quiet -noautoopen target/downloads/Flesh-Carver-Mac.dmg
+          cp -R "/Volumes/Flesh Carver/Flesh Carver.app" /Applications/
+          p="/Applications/Flesh Carver.app/Contents/MacOS/flesh-carver"
+          cp .github/arm-old.flesh arm.flesh
+          t() { start=$(date +%s); perl -e 'alarm shift; exec @ARGV' "$@" > /tmp/o.txt 2>&1; c=$?; say "$(( $(date +%s) - start ))s code $c: ${*:3}" ; }
+          t 150 "$p" arm.flesh --shot a.png --size 320x207 --no-bones; tail -3 /tmp/o.txt
+          t 150 "$p" arm.flesh --shot b.png --size 1280x828 --no-bones; tail -3 /tmp/o.txt
+          t 150 "$p" arm.flesh --shot b.png --size 1280x828 --no-bones; tail -3 /tmp/o.txt
+          t 260 "$p" arm.flesh --bench --size 640x414
+          cat /tmp/o.txt; tail -22 /tmp/o.txt | while read -r l; do say "$l"; done
+# 1798613514
