@@ -9,7 +9,10 @@ use super::{
     muscle_groups::{count_dial, step_dials, tuned},
     select::{dot, height_at, length, minus, plus},
 };
-use crate::{Dial, OrbitCamera};
+use crate::{
+    Dial, OrbitCamera,
+    settings::{HANG_FREE, WRAP_AROUND},
+};
 
 /// How far from the middle of a selected muscle the skin still counts as its flesh, relative
 /// to how thick it is.
@@ -1180,7 +1183,7 @@ impl Studio {
             dial("Tone", strap.tone, [0.0, 1.0]),
             dial("Soft", strap.soft, [0.0, 1.0]),
             dial("Tendon", strap.taut, [0.0, 1.0]),
-            dial("Hang free", strap.free, [0.0, 1.0]),
+            dial(HANG_FREE, strap.free, [0.0, 1.0]),
             around_dial(strap.around),
             dial("Bulge at", thickest_at(strap), [0.0, 1.0]),
         ]
@@ -1296,7 +1299,7 @@ impl Studio {
 pub(super) fn around_dial(around: f32) -> Dial {
     let most = TURNS.max(around.abs());
     Dial {
-        label: "Wrap around".to_owned(),
+        label: WRAP_AROUND.to_owned(),
         value: around,
         range: [-most, most],
     }

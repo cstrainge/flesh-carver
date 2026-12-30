@@ -48,6 +48,13 @@ form under the skin.
 **Tendon** makes one a cord that stands out when its joints bend toward it, such as those on the
 back of a hand, and fades when they bend away.
 
+## Around a body
+A muscle that you draw across a chest, a belly or a tail follows its curve. To take it farther,
+turn the view and drag the dot at its end on around the body. Each time around adds a turn. The
+**Wrap around** slider adds and removes turns too, and at 0 the muscle runs straight.
+
+It stays on the skin when the body bends and twists.
+
 ## Outside the body
 A muscle stays in the body however the creature bends. **Hang free** lets it leave: turned all the
 way up, it goes straight from end to end like the string of a bow, with air under it.

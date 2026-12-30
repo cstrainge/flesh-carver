@@ -160,6 +160,10 @@ impl Press {
 
 /// The dial for how much something swings behind the body.
 pub const FLOPPY: &str = "Floppiness";
+/// How far a muscle may leave the body.
+pub const HANG_FREE: &str = "Hang free";
+/// How often a muscle goes around the body.
+pub const WRAP_AROUND: &str = "Wrap around";
 
 impl Slide {
     pub fn new(
@@ -228,6 +232,18 @@ impl Slide {
                  ear. You see it while you pose and in Play.";
             let slide = Self::new(&dial.label, dial.value, dial.range, act);
             return slide.between("stiff", "floppy").more(more);
+        }
+        if dial.label == HANG_FREE {
+            let more = "Muscles stay in the body when it bends. Turn this up to let this one \
+                 leave it and span straight from end to end, like the string of a bow.";
+            let slide = Self::new(&dial.label, dial.value, dial.range, act);
+            return slide.between("in the body", "free").more(more);
+        }
+        if dial.label == WRAP_AROUND {
+            let more = "How many times the muscle goes around the body, to the left or to the \
+                 right. At 0 it runs straight. Its ends stay where they are, so it moves in whole \
+                 turns.";
+            return Self::new(&dial.label, dial.value, dial.range, act).more(more);
         }
         Self {
             counts: low >= 1.0 && low.fract() == 0.0 && high.fract() == 0.0,

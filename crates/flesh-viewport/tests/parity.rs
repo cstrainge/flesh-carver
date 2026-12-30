@@ -202,9 +202,14 @@ fn run(
 }
 
 /// A bent limb of two bones that share one lumpy contour.
-fn contoured(wring: [f32; 2]) -> Field {
+/// `flat` from 0 to 1 is how close to the skin the bones lie on one side.
+fn contoured(wring: [f32; 2], flat: f32) -> Field {
     let spokes = 9;
-    let numbers = (0..7 * spokes).map(|i| 1.0 + 0.4 * (i as f32 * 1.7).sin());
+    let numbers = (0..7 * spokes).map(|i| {
+        let around = (i % spokes) as f32 / spokes as f32 * std::f32::consts::TAU;
+        let lumpy = 1.0 + 0.4 * (i as f32 * 1.7).sin();
+        lumpy + ((1.0 + 0.85 * around.cos()) - lumpy) * flat
+    });
     let contour = Contour::new(numbers.collect(), spokes).unwrap();
     let knee = Vec3::new(0.1, 0.0, 0.0);
     let ends = [Vec3::new(-0.5, 0.1, 0.0), Vec3::new(0.3, -0.5, 0.2)];
@@ -942,8 +947,9 @@ fn shader_and_kernel_agree() {
         (scaly, smooth()),
         (scaly_shut, smooth()),
         (scaly_head, smooth()),
-        (contoured([0.0; 2]), smooth()),
-        (contoured([0.2, 1.3]), smooth()),
+        (contoured([0.0; 2], 0.0), smooth()),
+        (contoured([0.0; 2], 1.0), smooth()),
+        (contoured([0.2, 1.3], 0.0), smooth()),
         (wrung, smooth()),
         (solid(), smooth()),
         (headed, smooth()),

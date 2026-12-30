@@ -420,6 +420,11 @@ is strung. It bunches up when its ends come closer, and thins when they part.
    `bends = [(0.3, 0.2)]` takes the muscle aside three tenths of the way along, by a fifth
    of the way between its ends. That steers it around things. Older files say that with a
    third number in `shape`, as in `(0.3, 0.05, 0.2)`.
+   `around = 1.5` takes the muscle about one and a half times around the body, on the skin.
+   Its two ends set the exact angle, so it goes to the nearest number of turns that fits
+   them. More than 0 is counterclockwise, seen from the end of the bone that `from` is on, and
+   less than 0 is clockwise. It can go around up to 8 times. Without it the muscle runs
+   straight from end to end.
 4. `flat` goes from 0, a round cord, to 1, a broad band.
 5. `tone` is how hard it bunches up, from 0 to 1. Without it that is 0.5.
 6. `wide = [3, 0.8]` makes the two ends three times as wide and four fifths as wide as
@@ -444,7 +449,8 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 ## Fusing
 
 Flesh melts where it is connected: around the joint that two bones share, and near the
-place where a limb leaves the body. Everywhere else it only touches. `fuse fuse1 { parts =
+place where a limb leaves the body. Everywhere else it only touches. Limbs that overlap at
+rest keep the shape they were built with, and only what a pose adds is squeezed out. `fuse fuse1 { parts =
 [arm_left, body] }` melts two limbs together wherever they meet. The viewport writes this
 too. A limb can be fused with itself. `parts` can hold more than two limbs, and then each of
 them melts with all the others. Cutting off a limb takes it out of the list, and a `fuse` with

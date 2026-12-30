@@ -24,7 +24,9 @@ use crate::{
 };
 
 /// What two bones that touch squeeze out.
-static SQUEEZED: Memo<Option<Fold>, 8192> = Memo::new();
+static SQUEEZED: Memo<Option<Squeeze>, 8192> = Memo::new();
+/// How deep two bones are in each other at rest.
+static BUILT: Memo<f32, 8192> = Memo::new();
 
 /// How far from the place where it leaves the body a limb still melts with it, relative
 /// to its thickness there. More is left to melt on one that sticks straight out, because
@@ -487,7 +489,9 @@ impl Layout {
         };
         let mut found: Vec<(Meeting, f32)> = Vec::new();
         let bounds = Bounds::new(parts);
-        for (bones, fold) in presses(kin, &bounds, &bounds.close(), parts, |_| false) {
+        for (bones, Squeeze { fold, .. }) in
+            presses(kin, &bounds, &bounds.close(), parts, |_| false)
+        {
             let mut limbs = bones.map(limb);
             limbs.sort();
             let meeting = Meeting {
@@ -758,7 +762,20 @@ struct Side<'a> {
     core: Vec<(&'a TaperedCapsule, [f32; 2])>,
 }
 
-impl Side<'_> {
+impl<'a> Side<'a> {
+    /// From each part, where it is along the bone and whether it only lies on it.
+    fn new(parts: impl Iterator<Item = (&'a TaperedCapsule, [f32; 2], bool)>) -> Self {
+        let (mut flesh, mut core) = (Vec::new(), Vec::new());
+        for (capsule, along, is_muscle) in parts {
+            flesh.push((capsule, capsule.bounding_sphere()));
+            if !is_muscle {
+                core.push((capsule, along));
+            }
+        }
+        core.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+        Self { flesh, core }
+    }
+
     fn height(&self, p: Vec3) -> f32 {
         let mut nearest = f32::INFINITY;
         for (capsule, (center, radius)) in &self.flesh {
@@ -809,11 +826,64 @@ pub struct Meeting {
     pub is_fused: bool,
 }
 
+/// What two limbs that run into each other squeeze out.
+#[derive(Clone, Copy, Debug)]
+struct Squeeze {
+    /// As if nothing of it was there at rest.
+    fold: Fold,
+    /// How deep they are in each other.
+    depth: f32,
+    /// How high the flesh rises for each unit of that, and at most.
+    rise: [f32; 2],
+}
+
+impl Squeeze {
+    /// What is left of it for limbs that are this deep in each other at rest.
+    ///
+    /// A body that is built out of limbs that overlap is not squeezed. Only what a pose
+    /// adds to that is.
+    fn beyond(mut self, built: f32) -> Option<Fold> {
+        let [each, most] = self.rise;
+        let more = self.depth - built;
+        self.fold.height = (each * more).min(most);
+        (more > 1e-6).then_some(self.fold)
+    }
+}
+
 /// Finds where bones touch that do not melt, and what that squeezes out.
 fn contacts(kin: &Kin, bounds: &Bounds, close: &[(usize, usize)], parts: &[Part]) -> Vec<Fold> {
     let melts = |bones: [usize; 2]| kin.anatomy.is_fused(bones);
     let found = presses(kin, bounds, close, parts, melts);
-    found.into_iter().map(|(_, fold)| fold).collect()
+    let members = |bone: usize| {
+        let own = (0..parts.len()).filter(move |part| kin.anatomy.owners[*part][0] == bone);
+        own.map(|part| (&parts[part].rest, kin.along[part], parts[part].is_muscle))
+    };
+    let left = found.into_par_iter().filter_map(|(bones, squeeze)| {
+        let rooms = rooms(kin.anatomy.grown(bones, &kin.ways));
+        let mut digest = Digest::new();
+        for bone in bones {
+            digest.put(members(bone).count());
+            for (rest, along, is_muscle) in members(bone) {
+                rest.digest(&mut digest);
+                digest.put(is_muscle);
+                for end in along {
+                    digest.put(end.to_bits());
+                }
+            }
+        }
+        for room in rooms {
+            digest.put(room.map(f32::to_bits));
+        }
+        let key = digest.key();
+        let built = BUILT.known(&key).unwrap_or_else(|| {
+            let sides = bones.map(|bone| Side::new(members(bone)));
+            let built = contact(&sides, rooms, 1.0).map_or(0.0, |squeeze| squeeze.depth);
+            BUILT.keep(key, built);
+            built
+        });
+        squeeze.beyond(built)
+    });
+    left.collect()
 }
 
 /// Finds where bones run into each other that would not melt by themselves. Those that
@@ -824,7 +894,7 @@ fn presses(
     close: &[(usize, usize)],
     parts: &[Part],
     skip: impl Fn([usize; 2]) -> bool,
-) -> Vec<([usize; 2], Fold)> {
+) -> Vec<([usize; 2], Squeeze)> {
     let anatomy = &kin.anatomy;
     let bone = |part: usize| anatomy.owners[part][0];
     let mut members = vec![Vec::new(); anatomy.limbs.len()];
@@ -877,20 +947,12 @@ fn presses(
     }
 
     let side = |bone: usize| {
-        let near = &members[bone];
-        let core = near.iter().filter(|part| !parts[**part].is_muscle);
-        let mut core: Vec<_> = core
-            .map(|part| (&parts[*part].posed, kin.along[*part]))
-            .collect();
-        core.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
-        Side {
-            flesh: near
-                .iter()
-                .map(|part| &parts[*part].posed)
-                .map(|capsule| (capsule, capsule.bounding_sphere()))
-                .collect(),
-            core,
-        }
+        let near = members[bone].iter().map(|part| &parts[*part]);
+        let along = members[bone].iter().map(|part| kin.along[*part]);
+        Side::new(
+            near.zip(along)
+                .map(|(part, along)| (&part.posed, along, part.is_muscle)),
+        )
     };
     let new = found.par_iter_mut().filter(|(.., fold)| fold.is_none());
     new.for_each(|(bones, rooms, give, key, fold)| {
@@ -919,21 +981,29 @@ fn rooms(bond: Bond) -> [Option<f32>; 2] {
 
 /// Looks along each of the two bones and goes by both, so that it makes no difference
 /// which is which. The two sides of a creature would come out different otherwise.
-fn contact([a, b]: &[Side<'_>; 2], rooms: [Option<f32>; 2], give: f32) -> Option<Fold> {
+fn contact([a, b]: &[Side<'_>; 2], rooms: [Option<f32>; 2], give: f32) -> Option<Squeeze> {
     let one = contact_along([a, b], rooms, give);
     let two = contact_along([b, a], [rooms[1], rooms[0]], give);
     let (Some(one), Some(two)) = (one, two) else {
         return one.or(two);
     };
     let alike = |v: Vec3, to: Vec3| if v.dot(to) < 0.0 { -v } else { v };
-    let normal = one.normal + alike(two.normal, one.normal);
-    Some(Fold {
-        center: one.center.midpoint(two.center),
-        along: one.along.midpoint(alike(two.along, one.along)),
-        radius: 0.5 * (one.radius + two.radius),
-        normal: normal.normalize_or(one.normal),
-        height: 0.5 * (one.height + two.height),
-        width: 0.5 * (one.width + two.width),
+    let normal = one.fold.normal + alike(two.fold.normal, one.fold.normal);
+    let fold = Fold {
+        center: one.fold.center.midpoint(two.fold.center),
+        along: one
+            .fold
+            .along
+            .midpoint(alike(two.fold.along, one.fold.along)),
+        radius: 0.5 * (one.fold.radius + two.fold.radius),
+        normal: normal.normalize_or(one.fold.normal),
+        height: 0.5 * (one.fold.height + two.fold.height),
+        width: 0.5 * (one.fold.width + two.fold.width),
+    };
+    Some(Squeeze {
+        fold,
+        depth: 0.5 * (one.depth + two.depth),
+        rise: [0, 1].map(|i| 0.5 * (one.rise[i] + two.rise[i])),
     })
 }
 
@@ -997,7 +1067,7 @@ fn has_gap(heights: impl Fn(f32) -> [f32; 2]) -> bool {
 }
 
 /// How far flesh may melt along each side is in `rooms`.
-fn contact_along([a, b]: [&Side<'_>; 2], rooms: [Option<f32>; 2], give: f32) -> Option<Fold> {
+fn contact_along([a, b]: [&Side<'_>; 2], rooms: [Option<f32>; 2], give: f32) -> Option<Squeeze> {
     #[derive(Clone, Copy)]
     struct Press {
         middle: Vec3,
@@ -1103,14 +1173,19 @@ fn contact_along([a, b]: [&Side<'_>; 2], rooms: [Option<f32>; 2], give: f32) -> 
     let width = WIDTH * half;
     let radius = 1.1 * half + 2.0 * width;
     let left = 1.0 - (half / radius) * (half / radius);
-    let rise = (2.0 * RISE * deepest.depth * give).min(RISE_MOST * deepest.thick);
-    Some(Fold {
+    let rise = [2.0 * RISE * give, RISE_MOST * deepest.thick].map(|rise| rise / (left * left));
+    let fold = Fold {
         center: middle + aside * 0.5 * (rims[0] - rims[1]),
         // It thins out toward its ends, where they barely touch.
         along: long * (run.length() - 0.7 * half).max(0.0),
         radius,
         normal: deepest.across,
-        height: rise / (left * left),
+        height: (rise[0] * deepest.depth).min(rise[1]),
         width,
+    };
+    Some(Squeeze {
+        fold,
+        depth: deepest.depth,
+        rise,
     })
 }
