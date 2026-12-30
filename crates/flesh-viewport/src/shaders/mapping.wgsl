@@ -416,7 +416,7 @@ fn has_changed(old: u32, fresh: u32, c: vec3f, r: f32) -> bool {
             return true;
         }
     }
-    // Heads, eyes and clay have no marks, and those of webs do not tell whether they changed.
+    // Heads, eyes and new strokes have no marks, and those of webs do not tell if they changed.
     let d = max(max(map_number(old + CELL_DISTANCE), map_number(fresh + CELL_DISTANCE)), 0.0);
     let first = CHANGE_MARKS + map[MAP_CELL_WORDS] - CELL_MASKS;
     let spheres = changes[CHANGE_SPHERES];

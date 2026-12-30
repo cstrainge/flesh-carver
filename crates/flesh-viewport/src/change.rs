@@ -13,7 +13,7 @@ use crate::{
     },
 };
 
-/// More places than this are put into one.
+/// More places than this are put together.
 const MOST_SPHERES: usize = 64;
 
 /// What is different from the last time.
@@ -58,26 +58,25 @@ impl Change {
         self.spheres.push(center.extend(radius).into());
     }
 
-    /// Puts the spheres into a single one if there are too many.
+    /// Leaves out spheres that are in others. If there are still too many, small ones go into
+    /// the one next to them, and never all into one: a pull that moves both hands would then
+    /// count as one that changes the whole body.
     fn gather(&mut self) {
-        if self.spheres.len() <= MOST_SPHERES {
-            return;
+        let mut all = std::mem::take(&mut self.spheres);
+        all.sort_by(|a, b| b[3].total_cmp(&a[3]));
+        for sphere in all {
+            // How much larger each would have to be to have this one in it.
+            let grown = |other: &[f32; 4]| around(*other, sphere)[3] - other[3];
+            let best = (0..self.spheres.len())
+                .map(|i| (i, grown(&self.spheres[i])))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            match best {
+                Some((i, more)) if more <= 0.0 || self.spheres.len() == MOST_SPHERES => {
+                    self.spheres[i] = around(self.spheres[i], sphere);
+                }
+                _ => self.spheres.push(sphere),
+            }
         }
-        let place = |[x, y, z, _]: [f32; 4]| Vec3::new(x, y, z);
-        let ends = |sign: f32| {
-            let ends = self
-                .spheres
-                .iter()
-                .map(move |sphere| place(*sphere) + sign * sphere[3]);
-            ends.collect::<Vec<_>>()
-        };
-        let low = ends(-1.0).into_iter().fold(Vec3::INFINITY, Vec3::min);
-        let high = ends(1.0).into_iter().fold(Vec3::NEG_INFINITY, Vec3::max);
-        let middle = 0.5 * (low + high);
-        let reach = |sphere: &[f32; 4]| place(*sphere).distance(middle) + sphere[3];
-        let radius = self.spheres.iter().map(reach).fold(0.0, f32::max);
-        self.spheres.clear();
-        self.sphere(middle, radius);
     }
 }
 
@@ -344,17 +343,12 @@ impl Worn {
                 .map(|(a, b)| shape(&a.now) != shape(&b.now) || shape(&a.mold) != shape(&b.mold))
                 .collect();
             change.bones = vec![0; moved.len().div_ceil(32)];
-            for (i, (a, b)) in a.bones().iter().zip(b.bones()).enumerate() {
-                if moved[i] {
-                    set(&mut change.bones, i);
-                }
+            for (i, b) in b.bones().iter().enumerate() {
+                // Cells note which bones the clay near them can be on, so no more is needed than
+                // to say which of those carry it elsewhere.
                 let is_carried = moved[i] || b.around.iter().any(|i| moved[*i]);
-                let has_clay = self.touched[i] || next.touched[i];
-                if (is_carried && has_clay) || self.touched[i] != next.touched[i] {
-                    for bone in [&a.now, &b.now] {
-                        let (center, radius) = around(bone);
-                        change.sphere(center, radius);
-                    }
+                if is_carried || self.touched[i] != next.touched[i] {
+                    set(&mut change.bones, i);
                 }
             }
         }
@@ -470,6 +464,21 @@ struct Slots {
 
 /// Every so many places one is left free.
 const GAP: usize = 4;
+
+/// The smallest sphere with two others in it.
+fn around(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let place = |[x, y, z, _]: [f32; 4]| Vec3::new(x, y, z);
+    let apart = place(a).distance(place(b));
+    if apart + b[3] <= a[3] {
+        return a;
+    }
+    if apart + a[3] <= b[3] {
+        return b;
+    }
+    let radius = 0.5 * (apart + a[3] + b[3]);
+    let middle = place(a).lerp(place(b), (radius - a[3]) / apart);
+    middle.extend(radius).into()
+}
 
 impl Slots {
     fn new(field: &Field) -> Self {
@@ -692,6 +701,36 @@ mod tests {
         assert_eq!(here.parts, [None, Some(1), Some(2), Some(4), Some(5), None]);
         assert!(here.fit([2, 5, 7].into_iter()));
         assert_eq!(here.parts, [None, None, Some(2), None, Some(5), Some(7)]);
+    }
+
+    #[test]
+    fn many_small_changes_stay_where_they_are() {
+        let mut change = Change {
+            is_all: false,
+            is_other: false,
+            segments: Vec::new(),
+            plates: Vec::new(),
+            bones: Vec::new(),
+            spheres: Vec::new(),
+        };
+        // Two hands, far from each other.
+        for i in 0..400 {
+            let side = if i % 2 == 0 { -0.5 } else { 0.5 };
+            let turn = i as f32;
+            let at = Vec3::new(side + 0.05 * turn.sin(), 1.0 + 0.05 * turn.cos(), 0.0);
+            change.sphere(at, 0.01 + 0.0001 * turn);
+        }
+        let all = change.spheres.clone();
+        change.gather();
+        assert!(change.spheres.len() <= MOST_SPHERES);
+        let place = |[x, y, z, _]: [f32; 4]| Vec3::new(x, y, z);
+        for sphere in all {
+            let holds = |other: &&[f32; 4]| {
+                place(**other).distance(place(sphere)) + sphere[3] <= other[3] + 1e-5
+            };
+            assert!(change.spheres.iter().any(|other| holds(&other)));
+        }
+        assert!(change.spheres.iter().all(|sphere| sphere[3] < 0.15));
     }
 
     #[test]
