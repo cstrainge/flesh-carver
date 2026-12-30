@@ -1,0 +1,25 @@
+{
+  "id": "grime",
+  "name": "Grime",
+  "version": "1.0.0",
+  "app": "0.1",
+  "tools": [
+    {
+      "id": "grime",
+      "label": "Grime",
+      "more": "Drag over the skin to let dirt settle into folds, cuts and creases, on a mask of its own",
+      "tags": ["dirt", "dust", "cavity", "mask"],
+      "draws": true,
+      "look": {
+        "tab": "sculpt",
+        "help": "grime.md",
+        "lines": [[[3, 8], [9, 8], [12, 16], [15, 8], [21, 8]]],
+        "dots": [[11, 11], [13, 11], [12, 13]]
+      },
+      "inputs": [
+        { "id": "width", "label": "Width", "kind": "number", "range": [0.01, 0.3], "value": 0.1 },
+        { "id": "deep", "label": "Only in deep ones", "kind": "number", "range": [0, 1], "value": 0.3 }
+      ]
+    }
+  ]
+}
