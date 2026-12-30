@@ -43,6 +43,10 @@ impl Undercoat {
 
     /// The linear color of the fur over a place on the skin, and how much of that it hides.
     pub fn over(&self, at: Vec3) -> Option<(Vec3, f32)> {
+        // Without fur there is no size to divide by either.
+        if self.corners.is_empty() {
+            return None;
+        }
         let mut sum = (Vec3::ZERO, 0.0);
         for (corner, part) in corners(at / self.size) {
             if let Some((color, much)) = self.corners.get(&corner) {
@@ -77,6 +81,11 @@ fn corners(at: Vec3) -> impl Iterator<Item = ([i32; 3], f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_skin_has_none() {
+        assert!(Undercoat::default().over(Vec3::ONE).is_none());
+    }
 
     #[test]
     fn only_thick_fur_colors_the_skin_and_only_there() {

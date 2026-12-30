@@ -2265,53 +2265,69 @@ mod tests {
                 "{joint}"
             );
         }
-        let wrist = studio.flesh().part("wrist").unwrap().posed.end();
-        let renderers = [false, true].map(|runs_out| {
-            let abilities = Abilities {
-                runs_out,
-                ..Abilities::default()
-            };
-            Renderer::able(&gpu, SNAPSHOT, &studio, abilities)
-        });
-        for yaw in [1.6, 2.8] {
-            let mut camera = OrbitCamera::framing((wrist, 0.16));
-            camera.yaw = yaw;
-            let frame = Frame {
-                camera,
-                size: [160, 160],
-                samples: 1,
-                show_bones: false,
-                bone_strength: 1.0,
-                lit_bone: None,
-                hot_handle: None,
-                tool: Tool::Pose,
-                ground: None,
-                light: Light::default(),
-            };
-            // Flesh is far redder than what is behind it.
-            let covers = |renderer| -> Vec<bool> {
-                let image = pixels(&gpu, renderer, &frame).unwrap();
-                image
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|pixel| pixel[0] > pixel[2])
-                    .collect()
-            };
-            let [whole, short] = [covers(&renderers[0]), covers(&renderers[1])];
-            let flesh = whole.iter().filter(|covers| **covers).count();
-            assert!(flesh > 5000, "only {flesh} pixels of flesh at {yaw}");
-            // The outline may be off by a pixel, but nothing further in.
-            let is_inside = |i: usize| {
-                let [x, y] = [i % 160, i / 160];
-                (2..158).contains(&x)
-                    && (2..158).contains(&y)
-                    && (0..25).all(|k| whole[(y + k / 5 - 2) * 160 + x + k % 5 - 2])
-            };
-            let holes = (0..short.len())
-                .filter(|&i| !short[i] && is_inside(i))
-                .count();
-            assert!(holes < 10, "{holes} holes in {flesh} pixels at {yaw}");
+        // Flesh pressed flat on the ground takes more steps everywhere.
+        for on_ground in [false, true] {
+            if on_ground {
+                let mut floor = studio.standing_on();
+                floor.height += 0.02;
+                studio.set_floor(floor);
+                studio.release_floor();
+                assert!(studio.press_flat() && studio.flesh().press().is_some());
+            }
+            let wrist = studio.flesh().part("wrist").unwrap().posed.end();
+            let renderers = [false, true].map(|runs_out| {
+                let abilities = Abilities {
+                    runs_out,
+                    ..Abilities::default()
+                };
+                Renderer::able(&gpu, SNAPSHOT, &studio, abilities)
+            });
+            for yaw in [1.6, 2.8] {
+                let mut camera = OrbitCamera::framing((wrist, 0.16));
+                camera.yaw = yaw;
+                let frame = Frame {
+                    camera,
+                    size: [160, 160],
+                    samples: 1,
+                    show_bones: false,
+                    bone_strength: 1.0,
+                    lit_bone: None,
+                    hot_handle: None,
+                    tool: Tool::Pose,
+                    ground: None,
+                    light: Light::default(),
+                };
+                // Flesh is far redder than what is behind it.
+                let covers = |renderer| -> Vec<bool> {
+                    let image = pixels(&gpu, renderer, &frame).unwrap();
+                    image
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|pixel| pixel[0] > pixel[2])
+                        .collect()
+                };
+                let [whole, short] = [covers(&renderers[0]), covers(&renderers[1])];
+                let flesh = whole.iter().filter(|covers| **covers).count();
+                assert!(
+                    flesh > 5000,
+                    "only {flesh} pixels of flesh at {yaw}, {on_ground}"
+                );
+                // The outline may be off by a pixel, but nothing further in.
+                let is_inside = |i: usize| {
+                    let [x, y] = [i % 160, i / 160];
+                    (2..158).contains(&x)
+                        && (2..158).contains(&y)
+                        && (0..25).all(|k| whole[(y + k / 5 - 2) * 160 + x + k % 5 - 2])
+                };
+                let holes = (0..short.len())
+                    .filter(|&i| !short[i] && is_inside(i))
+                    .count();
+                assert!(
+                    holes < 10,
+                    "{holes} holes in {flesh} pixels at {yaw}, {on_ground}"
+                );
+            }
         }
     }
 }
