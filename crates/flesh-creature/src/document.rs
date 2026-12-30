@@ -2006,6 +2006,7 @@ impl Document {
                 ("free", "0"),
                 ("wide", "[1, 1]"),
                 ("bends", "[]"),
+                ("around", "0"),
                 ("blocks", "1"),
                 ("layer", "1"),
             ] {
@@ -2063,6 +2064,9 @@ impl Document {
             };
             let bends: Vec<_> = strap.bends.iter().map(bend).collect();
             lines.push(("bends", format!("[{}]", bends.join(", "))));
+        }
+        if strap.around != 0.0 {
+            lines.push(("around", to_nearest(strap.around, 1e2)));
         }
         if strap.wide != [1.0; 2] {
             let [start, end] = strap.wide.map(|wide| to_nearest(wide, 1e2));

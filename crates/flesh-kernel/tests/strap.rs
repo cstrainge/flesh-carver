@@ -399,7 +399,7 @@ fn a_bend_steers_a_strap_aside() {
     let strap = arm.strap_mut("muscle1").unwrap();
     let at = strap.bulges[0].at;
     assert_eq!(strap.add_bend(at), 0);
-    assert!(strap.steer(0, &flesh, from, to) && !strap.steer(9, &flesh, from, to));
+    assert!(strap.steer(0, &flesh, None, [from, to]) && !strap.steer(9, &flesh, None, [from, to]));
     let field = bent(&arm, elbow, 0.0);
     let now = field.strap("muscle1").next().unwrap().rest.end();
     assert!((now.z - to.z).abs() < 0.004, "{to} {now}");

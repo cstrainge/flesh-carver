@@ -466,6 +466,7 @@ fn usual(kind: &str, property: &str) -> Option<(Option<&'static str>, Value)> {
         ("bone", "muscle") => (Some("muscle"), Value::List(Vec::new())),
         ("spline" | "bone", "front") => (Some("front"), up(0.0, 0.0, 1.0)),
         ("layer", "amount") => number("amount", 0.0),
+        ("muscle", "around") => number("around", 0.0),
         ("muscle", "flat") => number("flat", 0.0),
         ("muscle", "tone") => number("tone", 0.5),
         ("muscle", "soft") => number("soft", 0.0),

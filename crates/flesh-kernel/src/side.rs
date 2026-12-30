@@ -239,10 +239,11 @@ impl Strap {
         };
         let group = self.group.as_ref();
         let twin_of = |group: &Arc<str>| twin_name(group).map_or_else(|| group.clone(), Into::into);
-        (!is_along && !is_across).then(|| Self {
+        (!(is_along && self.around == 0.0) && !is_across).then(|| Self {
             ends,
             group: group.map(twin_of),
             bends: self.mirrored_bends(),
+            around: -self.around,
             ..self.clone()
         })
     }

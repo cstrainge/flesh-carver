@@ -13,7 +13,7 @@ use super::{
     Body, Change, Strung, Studio,
     carry::Carry,
     select::{ARROW, Gizmo, Grip, SHAKE, dot, length, minus, plus, pull_around, side_seen},
-    straps::{COUNT, bulging_at, size, thickest_at},
+    straps::{AROUND, COUNT, around_dial, bulging_at, size, thickest_at},
 };
 use crate::{Dial, OrbitCamera};
 
@@ -245,8 +245,9 @@ pub(super) fn tuned(strap: &Strap, index: usize, factor: f32, value: f32) -> Str
         4 => strap.soft = value.clamp(0.0, 1.0),
         5 => strap.taut = value.clamp(0.0, 1.0),
         6 => strap.free = value.clamp(0.0, 1.0),
-        7 => return bulging_at(&strap, value),
-        8 => strap.blocks = step(Strap::BLOCKS),
+        AROUND => strap.around = value,
+        8 => return bulging_at(&strap, value),
+        9 => strap.blocks = step(Strap::BLOCKS),
         _ => strap.layer = step(Strap::LAYERS),
     }
     strap
@@ -671,11 +672,12 @@ impl Studio {
     /// Shows changed muscles on the body, on both sides. They only go in the file when
     /// they are let go.
     pub(super) fn show_muscles(&mut self, straps: &[Strap]) {
+        let straps: Vec<_> = straps.iter().map(|strap| self.rewound(strap)).collect();
         let twins: Vec<_> = straps
             .iter()
             .filter_map(|strap| self.twin_of_reshaped(strap))
             .collect();
-        for strap in twins.iter().chain(straps) {
+        for strap in twins.iter().chain(&straps) {
             if let Some(old) = self.armature.strap_mut(&strap.name) {
                 *old = strap.clone();
             }
@@ -825,6 +827,7 @@ impl Studio {
         let layer = 1 + top_layer(old, skin, &straps);
         for strap in &mut straps {
             strap.layer = layer.min(Strap::LAYERS);
+            self.armature.rewind(strap, None, skin);
         }
 
         let stem = self.muscle_kind.stem();
@@ -957,6 +960,7 @@ impl Studio {
             dial("Soft", mean(|strap| strap.soft), [0.0, 1.0]),
             dial("Tendon", mean(|strap| strap.taut), [0.0, 1.0]),
             dial("Hang free", mean(|strap| strap.free), [0.0, 1.0]),
+            around_dial(mean(|strap| strap.around)),
             dial("Bulge at", mean(thickest_at), [0.0, 1.0]),
         ];
         dials.extend(step_dials(first));
@@ -1018,7 +1022,11 @@ impl Studio {
                     let biggest = tune.straps.iter().map(size).fold(0.001, f32::max);
                     let factor = value.max(0.001) / biggest;
                     let straps = tune.straps.iter();
-                    let straps: Vec<_> = straps.map(|s| tuned(s, index, factor, value)).collect();
+                    let mut straps: Vec<_> =
+                        straps.map(|s| tuned(s, index, factor, value)).collect();
+                    for strap in straps.iter_mut().filter(|_| index == AROUND) {
+                        self.wrap(strap);
+                    }
                     self.show_muscles(&straps);
                 }
                 _ => {}
@@ -1067,6 +1075,10 @@ impl Studio {
                 let [here, there] = [middles[k], middles[1 - k]];
                 bring_end(pattern, skin, there, [there, here]);
                 put_ends(skin, straps, pattern, Some(k));
+            }
+            // From the other end, the same way around is the other way.
+            for strap in straps {
+                strap.around = -strap.around;
             }
             Some(())
         })
@@ -1401,6 +1413,7 @@ impl Recipe {
                 deep: 0.0,
                 free: 0.0,
                 bends: Vec::new(),
+                around: 0.0,
                 wide: [1.0; 2],
                 blocks: 1,
                 layer: 1,
@@ -1559,6 +1572,75 @@ mod tests {
                 .map(|p| p + size * Vec3::Z * if p.x < middle.x { -0.3 } else { 0.3 }),
         );
         assert!(most < 1e-3, "{most}");
+    }
+
+    /// Drawn over the belly, a muscle goes around that. Then the hand goes on around the body
+    /// with its end, one view after the other, and it winds up.
+    #[test]
+    fn a_muscle_winds_around_a_body_with_the_hand() {
+        let (mut studio, path) = open("wrapped-around");
+        let (middle, size) = studio.flesh().bounding_sphere();
+        let around = |studio: &Studio| studio.picked_strap().unwrap().around;
+        let level = middle + size * Vec3::Y * -0.1;
+        // Where the skin is on that side of the body.
+        let skin = |studio: &Studio, turn: f32, high: f32| {
+            let way = Vec3::new(turn.sin(), 0.0, turn.cos());
+            let from = level + size * (Vec3::Y * high + 3.0 * way);
+            studio.flesh().raycast(from, -way).unwrap()
+        };
+        let [from, to] = [(-0.9, 0.0), (0.9, 0.05)].map(|(turn, high)| skin(&studio, turn, high));
+        lay(&mut studio, MuscleKind::One, from, to);
+        let first = around(&studio);
+        assert!((0.2..0.45).contains(&first.abs()), "{first}");
+        let name = studio.picked_strap.clone().unwrap();
+        let twin = studio
+            .other(&name)
+            .map(|twin| studio.strap_named(&twin).unwrap().around);
+        assert_eq!(twin, Some(-first));
+
+        studio.set_mirror(false);
+        let sign = first.signum();
+        let mut last = first;
+        let mut turn = 0.9;
+        for _ in 0..5 {
+            let mut camera = front(&studio);
+            camera.yaw = turn + 0.6;
+            let strap = studio.picked_strap().unwrap().clone();
+            let end = studio.strap_ends(&strap).unwrap()[1];
+            turn += 1.2;
+            let to = skin(&studio, turn, 0.05);
+            let [a, b] = [end, to].map(|p| camera.locate(p));
+            assert!(studio.strap_press(&camera, a, REACH, false));
+            for i in 1..=6 {
+                let t = i as f32 / 6.0;
+                studio.strap_drag(&camera, [0, 1].map(|k| a[k] + (b[k] - a[k]) * t), false);
+            }
+            studio.strap_release();
+            let now = around(&studio);
+            assert!(
+                (0.08..0.35).contains(&(sign * (now - last))),
+                "{last} to {now}"
+            );
+            last = now;
+        }
+        assert!(last.abs() > 1.0, "{last}");
+        // All of that goes in the file.
+        studio.save().unwrap();
+        let saved = reopen(&path);
+        assert_eq!(saved.strap_named(&name).unwrap().around, last);
+        // It starts at the other end now, and still lies where it did.
+        studio.pick_muscles(&name);
+        assert!(studio.flip_muscles());
+        assert!((around(&studio) + last).abs() < 0.02, "{}", around(&studio));
+
+        // The slider winds it by whole turns, and all the way down it runs straight.
+        let index = dial(&studio, "Wrap around");
+        studio.set_strap_dial(index, 0.0);
+        studio.finish_strap_dial();
+        assert_eq!(around(&studio), 0.0);
+        studio.set_strap_dial(index, 2.0);
+        studio.finish_strap_dial();
+        assert!((around(&studio) - 2.0).abs() <= 0.5, "{}", around(&studio));
     }
 
     /// Which of the dials has this label.
